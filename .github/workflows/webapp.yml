@@ -1,0 +1,86 @@
+name: WebApp
+
+on:
+  push:
+    paths:
+      - 'webapp/**'
+      - '.github/workflows/webapp.yml'
+  pull_request:
+    paths:
+      - 'webapp/**'
+      - '.github/workflows/webapp.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webapp-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: webapp
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: recjota
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # Os testes clonam um banco por processo a partir de DATABASE_URL e usam
+      # prefixos próprios no Redis (tests/helpers/db.ts).
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota
+      REDIS_URL: redis://localhost:6379
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci --no-audit --no-fund
+
+      - name: Tipos (tsc)
+        run: npm run typecheck
+
+      - name: Lint e formatação (Biome)
+        run: npm run lint
+
+      - name: Testes (unitários e integração com Postgres e Redis)
+        run: npm test
+
+      - name: Build do Next (standalone)
+        run: npm run build
+
+      - name: Build do worker
+        run: npm run worker:build

@@ -21,8 +21,14 @@ export const EXTERNAL_PACKAGES = [
 const serverOnlyStub = {
   name: 'server-only-stub',
   setup(builder) {
-    builder.onResolve({ filter: /^server-only$/ }, () => ({ path: 'server-only', namespace: 'stub' }));
-    builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export {}', loader: 'js' }));
+    builder.onResolve({ filter: /^server-only$/ }, () => ({
+      path: 'server-only',
+      namespace: 'stub',
+    }));
+    builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+      contents: 'export {}',
+      loader: 'js',
+    }));
   },
 };
 

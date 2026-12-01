@@ -183,6 +183,8 @@ export function buildLoggerOptions(overrides: LoggerOptions = {}): LoggerOptions
     base: { app: 'recjota' },
     timestamp: pino.stdTimeFunctions.isoTime,
     redact: { paths: nativeRedactPaths(), censor: REDACTED },
+    // Erros já chegam serializados e mascarados pelo hook abaixo (redactError).
+    serializers: { err: (value: unknown) => value },
     formatters: {
       level: (label) => ({ level: label }),
       bindings: (bindings) => redactDeep(bindings) as Record<string, unknown>,

@@ -1,0 +1,166 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEV_APP_KEY,
+  ENV_VARIABLES,
+  EnvValidationError,
+  env,
+  getEnv,
+  parseEnv,
+  resetEnvCache,
+} from '@/server/lib/env';
+
+/** Leitor mínimo de .env (KEY=valor, aspas duplas opcionais, # comentário). */
+function readDotEnv(file: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
+    if (match?.[1] !== undefined) {
+      values[match[1]] = (match[2] ?? '').replace(/^"(.*)"$/, '$1');
+    }
+  }
+  return values;
+}
+
+const VALID_KEY = Buffer.alloc(32, 1).toString('base64');
+
+function expectInvalid(
+  source: Record<string, string | undefined>,
+  variable: string,
+): EnvValidationError {
+  try {
+    parseEnv(source);
+  } catch (error) {
+    expect(error).toBeInstanceOf(EnvValidationError);
+    const failure = error as EnvValidationError;
+    expect(failure.issues.map((issue) => issue.variable)).toContain(variable);
+    return failure;
+  }
+  throw new Error(`esperava falha de validação em ${variable}`);
+}
+
+describe('parseEnv', () => {
+  it('tem padrões de desenvolvimento para tudo', () => {
+    const parsed = parseEnv({});
+    expect(parsed.NODE_ENV).toBe('development');
+    expect(parsed.APP_URL).toBe('http://localhost:3000');
+    expect(parsed.APP_KEY).toBe(DEV_APP_KEY);
+    expect(parsed.DATABASE_URL).toBe('postgres://postgres@127.0.0.1:54329/recjota');
+    expect(parsed.REDIS_URL).toBe('redis://127.0.0.1:63799');
+    expect(parsed.MAIL_DRIVER).toBe('log');
+    expect(parsed.SMTP_PORT).toBe(587);
+    expect(parsed.SMTP_SECURE).toBe(false);
+    expect(parsed.AGENCY_DEFAULT_TIMEZONE).toBe('America/Sao_Paulo');
+    expect(parsed.IG_API_VERSION).toMatch(/^v\d+\.\d+$/);
+    expect(parsed.IG_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/instagram/callback');
+    expect(parsed.GOOGLE_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/google/callback');
+    expect(parsed.MS_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/microsoft/callback');
+    expect(parsed.MS_TENANT).toBe('common');
+    expect(parsed.PLAYWRIGHT_CHROMIUM_PATH).toBeUndefined();
+    expect(parsed.STORAGE_PATH.startsWith('/')).toBe(true);
+  });
+
+  it('trata variável vazia como ausente e converte tipos', () => {
+    const parsed = parseEnv({
+      APP_URL: 'https://app.agencia.com.br/',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+      MAIL_DRIVER: '',
+      IG_REDIRECT_URI: '',
+    });
+    expect(parsed.APP_URL).toBe('https://app.agencia.com.br');
+    expect(parsed.SMTP_PORT).toBe(465);
+    expect(parsed.SMTP_SECURE).toBe(true);
+    expect(parsed.MAIL_DRIVER).toBe('log');
+    expect(parsed.IG_REDIRECT_URI).toBe('https://app.agencia.com.br/api/oauth/instagram/callback');
+  });
+
+  it('aceita APP_KEY em base64 com ou sem o prefixo do Laravel', () => {
+    expect(parseEnv({ APP_KEY: VALID_KEY }).APP_KEY).toBe(VALID_KEY);
+    expect(parseEnv({ APP_KEY: `base64:${VALID_KEY}` }).APP_KEY).toBe(`base64:${VALID_KEY}`);
+  });
+
+  it('exige APP_KEY própria em produção', () => {
+    const missing = expectInvalid({ NODE_ENV: 'production' }, 'APP_KEY');
+    expect(missing.message).toMatch(/APP_KEY: é obrigatória em produção/);
+    expect(missing.message).toMatch(/Como corrigir: gere uma chave/);
+    expectInvalid({ NODE_ENV: 'production', APP_KEY: DEV_APP_KEY }, 'APP_KEY');
+    expect(parseEnv({ NODE_ENV: 'production', APP_KEY: VALID_KEY }).NODE_ENV).toBe('production');
+  });
+
+  it('recusa APP_KEY que não tem 32 bytes', () => {
+    const failure = expectInvalid({ APP_KEY: Buffer.alloc(16).toString('base64') }, 'APP_KEY');
+    expect(failure.message).toMatch(/16 bytes/);
+    expectInvalid({ APP_KEY: 'não é base64!' }, 'APP_KEY');
+  });
+
+  it('diz qual variável está errada e como corrigir', () => {
+    const failure = expectInvalid(
+      {
+        DATABASE_URL: 'mysql://localhost/recjota',
+        AGENCY_DEFAULT_TIMEZONE: 'Brasil/Brasilia',
+        SMTP_PORT: 'abc',
+        MAIL_DRIVER: 'sendmail',
+        AGENCY_PRIMARY_COLOR: 'azul',
+      },
+      'DATABASE_URL',
+    );
+    const variables = failure.issues.map((issue) => issue.variable);
+    expect(variables).toEqual(
+      expect.arrayContaining([
+        'AGENCY_DEFAULT_TIMEZONE',
+        'SMTP_PORT',
+        'MAIL_DRIVER',
+        'AGENCY_PRIMARY_COLOR',
+      ]),
+    );
+    expect(failure.message).toMatch(/^Configuração de ambiente inválida \(\.env\)/);
+    expect(failure.message).toMatch(/DATABASE_URL: .*Como corrigir: use o formato postgres:\/\//);
+    expect(failure.message).toMatch(/AGENCY_DEFAULT_TIMEZONE: fuso horário desconhecido/);
+  });
+
+  it('recusa APP_URL sem protocolo http(s)', () => {
+    expectInvalid({ APP_URL: 'app.agencia.com.br' }, 'APP_URL');
+    expectInvalid({ APP_URL: 'ftp://app.agencia.com.br' }, 'APP_URL');
+  });
+});
+
+describe('env (leitura preguiçosa de process.env)', () => {
+  it('lê process.env no primeiro acesso e memoiza até resetEnvCache()', () => {
+    vi.stubEnv('AGENCY_NAME', 'Agência Teste');
+    resetEnvCache();
+    expect(env.AGENCY_NAME).toBe('Agência Teste');
+    vi.stubEnv('AGENCY_NAME', 'Outra');
+    expect(getEnv().AGENCY_NAME).toBe('Agência Teste');
+    resetEnvCache();
+    expect(env.AGENCY_NAME).toBe('Outra');
+  });
+
+  it('usa os valores de teste do vitest.config.ts', () => {
+    expect(env.NODE_ENV).toBe('test');
+    expect(env.MAIL_DRIVER).toBe('memory');
+    expect(env.LOG_LEVEL).toBe('silent');
+  });
+
+  it('é somente leitura', () => {
+    expect(() => {
+      (env as { AGENCY_NAME: string }).AGENCY_NAME = 'x';
+    }).toThrow(/somente leitura/);
+  });
+});
+
+describe('.env.example', () => {
+  const example = readDotEnv(new URL('../../../.env.example', import.meta.url).pathname);
+
+  it('documenta todas as variáveis reconhecidas', () => {
+    const missing = ENV_VARIABLES.filter((variable) => !(variable in example));
+    expect(missing).toEqual([]);
+  });
+
+  it('é válido como está (desenvolvimento) e com uma APP_KEY em produção', () => {
+    expect(() => parseEnv(example)).not.toThrow();
+    expect(() =>
+      parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }),
+    ).not.toThrow();
+  });
+});

@@ -73,10 +73,7 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
       { connection, prefix, concurrency: QUEUE_CONCURRENCY[queueName] },
     );
     worker.on('failed', (job, error) => {
-      log.error(
-        { queue: queueName, job: job?.name, jobId: job?.id, err: error },
-        'Job falhou',
-      );
+      log.error({ queue: queueName, job: job?.name, jobId: job?.id, err: error }, 'Job falhou');
     });
     worker.on('error', (error) => {
       log.error({ queue: queueName, err: error }, 'Erro no worker da fila');

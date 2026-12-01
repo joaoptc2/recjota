@@ -34,7 +34,7 @@ type GlobalWithDb = typeof globalThis & { [GLOBAL_KEY]?: DbState };
 
 function state(): DbState {
   const holder = globalThis as GlobalWithDb;
-  const url = getEnv().DATABASE_URL;
+  const { DATABASE_URL: url, DATABASE_POOL_MAX: max } = getEnv();
   const current = holder[GLOBAL_KEY];
   if (current && current.url === url) {
     return current;
@@ -45,7 +45,7 @@ function state(): DbState {
   }
   const pool = new pg.Pool({
     connectionString: url,
-    max: Number(process.env.DATABASE_POOL_MAX ?? 10),
+    max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });

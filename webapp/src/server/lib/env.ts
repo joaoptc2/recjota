@@ -16,7 +16,7 @@ import { isValidTimeZone } from './timezone';
 export const DEV_APP_KEY = 'ZGV2LW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
 
 const APP_KEY_HELP =
-  'gere uma chave com: node -e "console.log(require(\'node:crypto\').randomBytes(32).toString(\'base64\'))" e coloque em APP_KEY no .env';
+  "gere uma chave com: node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64'))\" e coloque em APP_KEY no .env";
 
 /** Dicas de correção mostradas quando a variável é inválida. */
 const HINTS: Record<string, string> = {
@@ -24,6 +24,7 @@ const HINTS: Record<string, string> = {
   APP_URL: 'informe a URL pública com protocolo, ex.: https://app.suaagencia.com.br',
   APP_KEY: APP_KEY_HELP,
   DATABASE_URL: 'use o formato postgres://usuario:senha@host:5432/banco',
+  DATABASE_POOL_MAX: 'informe um número inteiro de conexões, ex.: 10',
   REDIS_URL: 'use o formato redis://host:6379 (ou rediss:// com TLS)',
   REDIS_PREFIX: 'use só letras, números, "-" e "_" (ex.: recjota)',
   STORAGE_PATH: 'informe a pasta onde a mídia é gravada, ex.: /data/storage',
@@ -35,7 +36,8 @@ const HINTS: Record<string, string> = {
   MAIL_FROM: 'use o formato "Nome <email@dominio>" ou só o e-mail',
   AGENCY_PRIMARY_COLOR: 'use uma cor hexadecimal, ex.: #4F46E5',
   AGENCY_DEFAULT_TIMEZONE: 'use um fuso IANA, ex.: America/Sao_Paulo',
-  IG_REDIRECT_URI: 'informe a URL completa do callback, ex.: https://app.suaagencia.com.br/api/oauth/instagram/callback',
+  IG_REDIRECT_URI:
+    'informe a URL completa do callback, ex.: https://app.suaagencia.com.br/api/oauth/instagram/callback',
   IG_API_VERSION: 'use o formato vNN.N, ex.: v23.0',
   GOOGLE_REDIRECT_URI: 'informe a URL completa do callback do Google',
   MS_REDIRECT_URI: 'informe a URL completa do callback da Microsoft',
@@ -45,7 +47,10 @@ const HINTS: Record<string, string> = {
 
 /** Trata `VAR=` (vazio no .env) como ausente, para valer o padrão. */
 function fromEnv<T extends z.ZodType>(schema: T) {
-  return z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), schema);
+  return z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    schema,
+  );
 }
 
 const optionalText = () => fromEnv(z.string().default(''));
@@ -64,89 +69,92 @@ export function decodeAppKey(value: string): Buffer {
   return bytes;
 }
 
+const envShape = {
+  NODE_ENV: fromEnv(z.enum(['development', 'test', 'production']).default('development')),
+  APP_URL: fromEnv(z.url({ protocol: /^https?$/ }).default('http://localhost:3000')),
+  APP_KEY: fromEnv(z.string().optional()),
+  DATABASE_URL: fromEnv(
+    z
+      .string()
+      .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
+      .default('postgres://postgres@127.0.0.1:54329/recjota'),
+  ),
+  REDIS_URL: fromEnv(
+    z
+      .string()
+      .regex(/^rediss?:\/\//, 'precisa começar com redis:// ou rediss://')
+      .default('redis://127.0.0.1:63799'),
+  ),
+  REDIS_PREFIX: fromEnv(
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_:-]+$/, 'caracteres inválidos')
+      .default('recjota'),
+  ),
+  DATABASE_POOL_MAX: fromEnv(z.coerce.number().int().min(1).max(200).default(10)),
+  STORAGE_PATH: fromEnv(z.string().default('storage')),
+  BACKUP_PATH: fromEnv(z.string().default('.tmp/backups')),
+  LOG_LEVEL: fromEnv(
+    z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
+  ),
+
+  MAIL_DRIVER: fromEnv(z.enum(['smtp', 'log', 'memory']).default('log')),
+  SMTP_HOST: fromEnv(z.string().default('localhost')),
+  SMTP_PORT: fromEnv(z.coerce.number().int().min(1).max(65535).default(587)),
+  SMTP_USER: optionalText(),
+  SMTP_PASS: optionalText(),
+  SMTP_SECURE: fromEnv(z.stringbool().default(false)),
+  MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
+
+  AGENCY_NAME: fromEnv(z.string().default('Recjota')),
+  AGENCY_PRIMARY_COLOR: fromEnv(
+    z
+      .string()
+      .regex(/^#(?:[0-9a-fA-F]{3}){1,2}$/, 'precisa ser uma cor hexadecimal')
+      .default('#4F46E5'),
+  ),
+  AGENCY_DEFAULT_TIMEZONE: fromEnv(
+    z.string().refine(isValidTimeZone, 'fuso horário desconhecido').default('America/Sao_Paulo'),
+  ),
+
+  IG_APP_ID: optionalText(),
+  IG_APP_SECRET: optionalText(),
+  IG_REDIRECT_URI: optionalUrl(),
+  IG_API_VERSION: fromEnv(
+    z
+      .string()
+      .regex(/^v\d+\.\d+$/, 'formato inválido')
+      .default('v23.0'),
+  ),
+  IG_WEBHOOK_VERIFY_TOKEN: optionalText(),
+
+  GOOGLE_CLIENT_ID: optionalText(),
+  GOOGLE_CLIENT_SECRET: optionalText(),
+  GOOGLE_API_KEY: optionalText(),
+  GOOGLE_REDIRECT_URI: optionalUrl(),
+
+  MS_CLIENT_ID: optionalText(),
+  MS_CLIENT_SECRET: optionalText(),
+  MS_TENANT: fromEnv(z.string().default('common')),
+  MS_REDIRECT_URI: optionalUrl(),
+
+  VAPID_PUBLIC_KEY: optionalText(),
+  VAPID_PRIVATE_KEY: optionalText(),
+  VAPID_SUBJECT: fromEnv(
+    z
+      .string()
+      .regex(/^(mailto:|https:\/\/)/, 'precisa começar com mailto: ou https://')
+      .default('mailto:nao-responda@localhost'),
+  ),
+
+  PLAYWRIGHT_CHROMIUM_PATH: fromEnv(z.string().optional()),
+};
+
+/** Nomes de todas as variáveis reconhecidas (documentadas no .env.example). */
+export const ENV_VARIABLES = Object.keys(envShape) as ReadonlyArray<keyof typeof envShape>;
+
 const envSchema = z
-  .object({
-    NODE_ENV: fromEnv(z.enum(['development', 'test', 'production']).default('development')),
-    APP_URL: fromEnv(z.url({ protocol: /^https?$/ }).default('http://localhost:3000')),
-    APP_KEY: fromEnv(z.string().optional()),
-    DATABASE_URL: fromEnv(
-      z
-        .string()
-        .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
-        .default('postgres://postgres@127.0.0.1:54329/recjota'),
-    ),
-    REDIS_URL: fromEnv(
-      z
-        .string()
-        .regex(/^rediss?:\/\//, 'precisa começar com redis:// ou rediss://')
-        .default('redis://127.0.0.1:63799'),
-    ),
-    REDIS_PREFIX: fromEnv(
-      z
-        .string()
-        .regex(/^[A-Za-z0-9_:-]+$/, 'caracteres inválidos')
-        .default('recjota'),
-    ),
-    STORAGE_PATH: fromEnv(z.string().default('storage')),
-    BACKUP_PATH: fromEnv(z.string().default('.tmp/backups')),
-    LOG_LEVEL: fromEnv(
-      z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
-    ),
-
-    MAIL_DRIVER: fromEnv(z.enum(['smtp', 'log', 'memory']).default('log')),
-    SMTP_HOST: fromEnv(z.string().default('localhost')),
-    SMTP_PORT: fromEnv(z.coerce.number().int().min(1).max(65535).default(587)),
-    SMTP_USER: optionalText(),
-    SMTP_PASS: optionalText(),
-    SMTP_SECURE: fromEnv(z.stringbool().default(false)),
-    MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
-
-    AGENCY_NAME: fromEnv(z.string().default('Recjota')),
-    AGENCY_PRIMARY_COLOR: fromEnv(
-      z
-        .string()
-        .regex(/^#(?:[0-9a-fA-F]{3}){1,2}$/, 'precisa ser uma cor hexadecimal')
-        .default('#4F46E5'),
-    ),
-    AGENCY_DEFAULT_TIMEZONE: fromEnv(
-      z
-        .string()
-        .refine(isValidTimeZone, 'fuso horário desconhecido')
-        .default('America/Sao_Paulo'),
-    ),
-
-    IG_APP_ID: optionalText(),
-    IG_APP_SECRET: optionalText(),
-    IG_REDIRECT_URI: optionalUrl(),
-    IG_API_VERSION: fromEnv(
-      z
-        .string()
-        .regex(/^v\d+\.\d+$/, 'formato inválido')
-        .default('v23.0'),
-    ),
-    IG_WEBHOOK_VERIFY_TOKEN: optionalText(),
-
-    GOOGLE_CLIENT_ID: optionalText(),
-    GOOGLE_CLIENT_SECRET: optionalText(),
-    GOOGLE_API_KEY: optionalText(),
-    GOOGLE_REDIRECT_URI: optionalUrl(),
-
-    MS_CLIENT_ID: optionalText(),
-    MS_CLIENT_SECRET: optionalText(),
-    MS_TENANT: fromEnv(z.string().default('common')),
-    MS_REDIRECT_URI: optionalUrl(),
-
-    VAPID_PUBLIC_KEY: optionalText(),
-    VAPID_PRIVATE_KEY: optionalText(),
-    VAPID_SUBJECT: fromEnv(
-      z
-        .string()
-        .regex(/^(mailto:|https:\/\/)/, 'precisa começar com mailto: ou https://')
-        .default('mailto:nao-responda@localhost'),
-    ),
-
-    PLAYWRIGHT_CHROMIUM_PATH: fromEnv(z.string().optional()),
-  })
+  .object(envShape)
   .superRefine((value, ctx) => {
     if (value.APP_KEY === undefined) {
       if (value.NODE_ENV === 'production') {

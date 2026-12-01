@@ -241,4 +241,68 @@ Implementação própria, pequena e testável (sem biblioteca de auth):
 
 ## 14. Dependências
 
-Registrar aqui toda dependência adicionada e o porquê.
+Registrar aqui toda dependência adicionada e o porquê. Todas foram instaladas
+de uma vez na Fase A (versões atuais do registro em 2026-12), para que passos
+paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
+
+### Execução (dependencies)
+
+| Pacote | Versão | Por quê |
+|---|---|---|
+| next | 16.4 | Framework web: App Router, Server Components, Server Actions, Route Handlers, saída `standalone` para o Docker |
+| react, react-dom | 19.3 | UI (exigidos pelo Next 16) |
+| drizzle-orm | 0.45 | ORM/consultas tipadas sobre o Postgres (`drizzle-orm/node-postgres`) e migrator usado no start do container e nos testes |
+| pg | 8.23 | Driver do Postgres (pool do node-postgres) |
+| zod | 4.6 | Validação de toda entrada externa, do `.env` e dos payloads de job |
+| @node-rs/argon2 | 2.2 | Hash de senha argon2id (binário nativo pré-compilado, sem node-gyp) |
+| bullmq | 6.7 | Filas e agendadores (`upsertJobScheduler`) do worker |
+| ioredis | 6.1 | Cliente Redis (conexão do BullMQ, rate limit) — o mesmo que o BullMQ usa (deduplicado) |
+| pino | 10.4 | Log estruturado em JSON com `redact` de segredos |
+| sharp | 0.35 | Miniaturas e previews WebP de imagem |
+| file-type | 22.3 | Detecção do MIME real do upload pela assinatura do arquivo |
+| nodemailer | 10.6 | Envio de e-mail por SMTP (fila `mail`) |
+| web-push | 4.0 | Notificações Web Push (VAPID) do PWA |
+| date-fns, @date-fns/tz | 4.4 / 1.5 | Formatação em pt-BR e conversão de fuso (`TZDate`) em `src/server/lib/dates.ts` |
+| ulid | 3.0 | Chave pública das entidades (ULID monotônico) |
+| server-only | 0.0.1 | Impede que módulos de `src/server` entrem em componente cliente (no worker e nos testes vira módulo vazio) |
+| clsx, tailwind-merge | 2.1 / 3.7 | Composição de classes Tailwind nos componentes de UI |
+| lucide-react | 1.84 | Ícones |
+| @radix-ui/react-dialog, -dropdown-menu, -popover, -tabs, -tooltip | 1.x / 2.x | Primitivos acessíveis (foco, teclado, ARIA) para Dialog, menus, popovers, abas e dicas |
+| @dnd-kit/core, @dnd-kit/sortable | 6.3 / 10.0 | Arrastar e soltar (calendário, ordem do carrossel, kanban de tarefas) |
+| playwright-core | 1.65 | PDF dos relatórios com o Chromium do sistema (sem baixar navegador) |
+| mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`scripts/import-laravel.ts`) |
+| archiver | 8.0 | Zip da exportação LGPD |
+
+### Desenvolvimento (devDependencies)
+
+| Pacote | Versão | Por quê |
+|---|---|---|
+| typescript | 7.0 | Checagem de tipos (`npm run typecheck`, `next build`). É a versão estável atual (compilador nativo); `tsc` e o build do Next 16.4 funcionam com ela |
+| @types/node | 22.20 | Tipos do Node **22** (o runtime de produção); fixado na linha 22 de propósito, não na mais nova |
+| @types/react, @types/react-dom, @types/pg, @types/nodemailer, @types/web-push, @types/archiver | — | Tipos dos pacotes que não trazem os seus |
+| tailwindcss, @tailwindcss/postcss, postcss | 4.3 / 4.3 / 8.5 | Tailwind CSS 4 via PostCSS (Next) |
+| drizzle-kit | 0.31 | Gera as migrations SQL em `drizzle/` a partir do schema (`npm run db:generate`) |
+| vitest, @vitest/coverage-v8 | 5.1 | Testes unitários e de integração (Postgres e Redis reais) e cobertura |
+| undici | 8.14 | `MockAgent` para interceptar o `fetch` global nos testes de integrações (`tests/helpers/http.ts`); só testes |
+| @playwright/test | 1.65 | E2E em celular (390 px) e desktop (`playwright.config.ts`) |
+| @biomejs/biome | 2.6 | Lint e formatação (`npm run lint`, `npm run format`) |
+| tsx | 4.23 | Executa TypeScript direto no desenvolvimento (worker, scripts de CLI) |
+| esbuild | 0.28 | Empacota worker, migrate e create-owner em `dist/` para a imagem (`npm run worker:build`), com os pacotes nativos como `external` |
+
+### Decisões de ferramenta
+
+- `server-only` lança erro fora do Next. No worker e nos scripts (tsx) o hook
+  `scripts/server-only-hook.mjs` o troca por um módulo vazio; no bundle do
+  esbuild um plugin faz o mesmo; no Vitest, um alias (`tests/helpers/server-only.ts`).
+- Pacotes nativos ou que leem arquivos próprios em tempo de execução ficam
+  fora do bundle: `serverExternalPackages` no `next.config.ts` (sharp,
+  @node-rs/argon2, pg, bullmq, ioredis, playwright-core, pino) e
+  `EXTERNAL_PACKAGES` em `scripts/build-worker.mjs` (os mesmos + mysql2).
+  Na imagem, o worker os resolve de `/app/worker/node_modules` (produção).
+- Testes de integração: o `globalSetup` cria o banco-modelo
+  `rjt_<host>_<pid>_tpl` com as migrations; cada arquivo de teste roda num
+  processo próprio (pool `forks`) com o banco `rjt_<host>_<pid>_w<worker>_<pid
+  do processo>` clonado do modelo e o mesmo nome como `REDIS_PREFIX`; tudo é
+  apagado no fim. Execuções mortas deixam sobras que o próximo `npm test`
+  remove. Os testes rodam com `TZ=America/Manaus` para pegar dependência do
+  fuso da máquina.

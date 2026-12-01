@@ -1,5 +1,5 @@
 import 'server-only';
-import { type JobsOptions, type Job, Queue } from 'bullmq';
+import { type Job, type JobsOptions, Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { getEnv } from '../lib/env';

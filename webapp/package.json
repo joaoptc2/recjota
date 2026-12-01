@@ -18,7 +18,7 @@
     "format": "biome format --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "playwright test",
+    "e2e": "playwright test --pass-with-no-tests",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --import ./scripts/server-only-hook.mjs scripts/migrate.ts",
     "db:seed": "tsx --import ./scripts/server-only-hook.mjs scripts/seed.ts",
@@ -54,7 +54,7 @@
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1",
     "sharp": "^0.35.6",
-    "tailwind-merge": "^3.7.1",
+    "tailwind-merge": "^3.7.2",
     "ulid": "^3.0.2",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"

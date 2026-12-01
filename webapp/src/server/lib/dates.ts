@@ -113,7 +113,12 @@ export function toUtc(localValue: string, timeZone?: string | null): Date {
   const match = LOCAL_INPUT_PATTERN.exec(localValue.trim());
   const invalid = () =>
     ValidationError.fromIssues(
-      [{ path: [], message: 'Data e hora inválidas. Escolha a data e a hora de novo no calendário.' }],
+      [
+        {
+          path: [],
+          message: 'Data e hora inválidas. Escolha a data e a hora de novo no calendário.',
+        },
+      ],
       'Data e hora inválidas. Escolha a data e a hora de novo no calendário.',
     );
   if (match === null) {

@@ -108,11 +108,15 @@ export class RateLimitedError extends DomainError {
 
   constructor(retryAfterSeconds: number, message?: string) {
     const seconds = Math.max(1, Math.ceil(retryAfterSeconds));
-    super(message ?? `Muitas tentativas em pouco tempo. Aguarde ${describeWait(seconds)} e tente de novo.`, {
-      code: 'rate_limited',
-      status: 429,
-      details: { retryAfterSeconds: seconds },
-    });
+    super(
+      message ??
+        `Muitas tentativas em pouco tempo. Aguarde ${describeWait(seconds)} e tente de novo.`,
+      {
+        code: 'rate_limited',
+        status: 429,
+        details: { retryAfterSeconds: seconds },
+      },
+    );
     this.retryAfterSeconds = seconds;
   }
 }

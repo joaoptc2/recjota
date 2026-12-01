@@ -1,0 +1,25 @@
+# Proxy reverso com HTTPS automático (Let's Encrypt).
+# APP_DOMAIN e ACME_EMAIL vêm do .env (ver docker-compose.yml).
+# Os cabeçalhos de segurança (CSP com nonce, HSTS etc.) são aplicados pela
+# aplicação (src/proxy.ts), não aqui.
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Uploads de vídeo: limite generoso; a aplicação valida o tamanho real.
+	request_body {
+		max_size 1GB
+	}
+
+	reverse_proxy web:3000 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
