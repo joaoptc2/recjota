@@ -1,0 +1,96 @@
+import 'server-only';
+import type { Logger } from '../lib/logger';
+import {
+  DEFAULT_JOB_OPTIONS,
+  getQueue,
+  type JobName,
+  type JobPayload,
+  jobDefinitions,
+  parseJobPayload,
+  QUEUE_NAMES,
+  type QueueName,
+} from './queues';
+
+/**
+ * Agendamentos (equivalente ao routes/console.php do Laravel), em UTC.
+ * Lista declarativa: o worker sincroniza no start — cria/atualiza os daqui e
+ * remove do Redis os que saíram da lista. Ver docs/ARQUITETURA.md, seção 6.
+ */
+
+export type SchedulerDefinition<N extends JobName = JobName> = {
+  /** Nome estável do agendamento (ex.: 'despachar-publicacoes'). */
+  id: string;
+  job: N;
+  payload: JobPayload<N>;
+  description: string;
+} & ({ pattern: string; every?: never } | { every: number; pattern?: never });
+
+/** Ajuda a tipar o payload de acordo com o job. */
+export function defineScheduler<N extends JobName>(
+  definition: SchedulerDefinition<N>,
+): SchedulerDefinition {
+  return definition as unknown as SchedulerDefinition;
+}
+
+/** Agendamentos ativos. Preenchidos pelos módulos à medida que forem implementados. */
+export const schedulers: SchedulerDefinition[] = [];
+
+export interface SyncResult {
+  upserted: string[];
+  removed: string[];
+}
+
+/** Cria/atualiza os agendamentos declarados e remove os órfãos, em todas as filas. */
+export async function syncSchedulers(
+  definitions: readonly SchedulerDefinition[] = schedulers,
+  log?: Logger,
+): Promise<SyncResult> {
+  const ids = new Set<string>();
+  for (const definition of definitions) {
+    if (ids.has(definition.id)) {
+      throw new Error(`Agendamento duplicado: "${definition.id}".`);
+    }
+    ids.add(definition.id);
+  }
+
+  const wanted = new Map<QueueName, SchedulerDefinition[]>();
+  for (const definition of definitions) {
+    const queue = jobDefinitions[definition.job].queue;
+    wanted.set(queue, [...(wanted.get(queue) ?? []), definition]);
+  }
+
+  const result: SyncResult = { upserted: [], removed: [] };
+  for (const queueName of QUEUE_NAMES) {
+    const queue = getQueue(queueName);
+    const desired = wanted.get(queueName) ?? [];
+    const desiredIds = new Set(desired.map((definition) => definition.id));
+
+    for (const existing of await queue.getJobSchedulers()) {
+      const existingId = existing.id ?? existing.key;
+      if (!desiredIds.has(existingId)) {
+        await queue.removeJobScheduler(existingId);
+        result.removed.push(existingId);
+      }
+    }
+
+    for (const definition of desired) {
+      const repeat =
+        definition.pattern !== undefined
+          ? { pattern: definition.pattern, tz: 'UTC' }
+          : { every: definition.every };
+      await queue.upsertJobScheduler(definition.id, repeat, {
+        name: definition.job,
+        data: parseJobPayload(definition.job, definition.payload),
+        opts: {
+          attempts: DEFAULT_JOB_OPTIONS.attempts,
+          removeOnComplete: DEFAULT_JOB_OPTIONS.removeOnComplete,
+          removeOnFail: DEFAULT_JOB_OPTIONS.removeOnFail,
+        },
+      });
+      result.upserted.push(definition.id);
+    }
+  }
+
+  log?.info(result, 'Agendamentos sincronizados');
+  return result;
+}

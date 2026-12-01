@@ -1,0 +1,53 @@
+// Empacota o worker e os scripts de CLI para produção (dist/), sem tsx.
+// Pacotes nativos ou que leem arquivos próprios em tempo de execução ficam
+// fora do bundle (external) e são resolvidos do node_modules da imagem.
+import { rm } from 'node:fs/promises';
+import { build } from 'esbuild';
+
+export const EXTERNAL_PACKAGES = [
+  'sharp',
+  '@node-rs/argon2',
+  'pg',
+  'pg-native',
+  'bullmq',
+  'ioredis',
+  'playwright-core',
+  'pino',
+  'thread-stream',
+  'mysql2',
+];
+
+/** 'server-only' só faz sentido dentro do Next: no worker vira módulo vazio. */
+const serverOnlyStub = {
+  name: 'server-only-stub',
+  setup(builder) {
+    builder.onResolve({ filter: /^server-only$/ }, () => ({ path: 'server-only', namespace: 'stub' }));
+    builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export {}', loader: 'js' }));
+  },
+};
+
+await rm('dist', { recursive: true, force: true });
+
+await build({
+  entryPoints: {
+    worker: 'src/worker/main.ts',
+    migrate: 'scripts/migrate.ts',
+    'create-owner': 'scripts/create-owner.ts',
+  },
+  outdir: 'dist',
+  outExtension: { '.js': '.js' },
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'esm',
+  sourcemap: true,
+  legalComments: 'none',
+  tsconfig: 'tsconfig.json',
+  external: EXTERNAL_PACKAGES,
+  plugins: [serverOnlyStub],
+  // Dependências CommonJS empacotadas em ESM ainda chamam require().
+  banner: {
+    js: "import { createRequire as __recjotaCreateRequire } from 'node:module'; const require = __recjotaCreateRequire(import.meta.url);",
+  },
+  logLevel: 'info',
+});

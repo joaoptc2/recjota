@@ -1,0 +1,27 @@
+# dependências
+node_modules/
+
+# build
+.next/
+dist/
+next-env.d.ts
+*.tsbuildinfo
+
+# serviços locais (Postgres/Redis de desenvolvimento) e mídia
+.tmp/
+storage/
+
+# testes
+coverage/
+test-results/
+playwright-report/
+blob-report/
+
+# segredos
+.env
+.env.*
+!.env.example
+
+# sistema
+.DS_Store
+*.log

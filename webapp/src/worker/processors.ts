@@ -1,0 +1,26 @@
+import 'server-only';
+import type { Job } from 'bullmq';
+import type { JobData, JobName } from '@/server/jobs/queues';
+import type { Logger } from '@/server/lib/logger';
+
+/**
+ * Registro de processadores do worker: nome do job → função que o executa.
+ * O payload já chega validado pelo schema zod do job (src/server/jobs/queues.ts).
+ * Processadores devem ser idempotentes e usar `systemContext()` para acessar
+ * dados de qualquer cliente.
+ */
+
+export interface ProcessorContext {
+  job: Job;
+  logger: Logger;
+}
+
+export type JobProcessor<N extends JobName> = (
+  data: JobData<N>,
+  context: ProcessorContext,
+) => Promise<unknown>;
+
+export type ProcessorRegistry = { [N in JobName]?: JobProcessor<N> };
+
+/** Ainda vazio: cada módulo registra aqui os seus processadores. */
+export const processors: ProcessorRegistry = {};
