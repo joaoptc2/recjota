@@ -1,0 +1,56 @@
+import { eq } from 'drizzle-orm';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { getDb } from '@/server/db/client';
+import { clients, settings } from '@/server/db/schema';
+import { getPortalClient, getShellBranding } from '@/server/modules/shell/queries';
+import { RoleName } from '@/shared/enums';
+import { resetDb } from '../../helpers/db';
+import { createClient, createUser } from '../../helpers/factories';
+
+describe('leituras das cascas (layouts)', () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it('branding: o salvo em Configurações vale sobre o .env', async () => {
+    expect((await getShellBranding()).name).toBe('Recjota');
+    await getDb()
+      .insert(settings)
+      .values([
+        { key: 'agency.name', value: 'Agência Nova', clientId: null },
+        { key: 'agency.support_email', value: 'ajuda@agencia.test', clientId: null },
+      ]);
+    expect(await getShellBranding()).toMatchObject({
+      name: 'Agência Nova',
+      supportEmail: 'ajuda@agencia.test',
+    });
+  });
+
+  it('portal: primeiro cliente vinculado, com a cor dele (ou a da agência) e a inicial', async () => {
+    const acme = await createClient({ name: 'Acme Café', brandColors: { primary: '#B45309' } });
+    const bonsai = await createClient({ name: 'Bonsai Studio', brandColors: null });
+    const user = await createUser({
+      role: RoleName.ClientAdmin,
+      clients: [{ client: acme }, { client: bonsai }],
+    });
+    expect(await getPortalClient(user.id)).toEqual({
+      ulid: acme.ulid,
+      name: 'Acme Café',
+      primaryColor: '#B45309',
+      initial: 'A',
+    });
+
+    // Cliente arquivado sai da conta; o seguinte não tem cor → a da agência.
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, acme.id));
+    expect(await getPortalClient(user.id)).toMatchObject({
+      name: 'Bonsai Studio',
+      primaryColor: '#4F46E5',
+      initial: 'B',
+    });
+  });
+
+  it('portal: usuário sem cliente vinculado não tem cliente (cabeçalho "Seu perfil")', async () => {
+    const user = await createUser({ role: RoleName.ClientViewer });
+    expect(await getPortalClient(user.id)).toBeNull();
+  });
+});

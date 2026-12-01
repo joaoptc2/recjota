@@ -1,0 +1,166 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashSessionToken, SESSION_COOKIE, validateSessionToken } from '@/server/auth/session';
+import { getDb } from '@/server/db/client';
+import { invitations, sessions } from '@/server/db/schema';
+import {
+  acceptInvitationAction,
+  createFirstOwnerAction,
+  inviteUserAction,
+  loginAction,
+  logoutAction,
+  requestPasswordResetAction,
+  revokeInvitationAction,
+  toggleUserActiveAction,
+} from '@/server/modules/users/form-actions';
+import { RoleName } from '@/shared/enums';
+import { resetDb, resetRedis } from '../../helpers/db';
+import { createInvitation, createUser, FACTORY_PASSWORD } from '../../helpers/factories';
+import { useInlineMail } from '../../helpers/mail';
+import { expectRedirect, fakeRequest, resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+
+function form(fields: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    data.set(key, value);
+  }
+  return data;
+}
+
+describe('funções para Server Actions (usuários)', () => {
+  useInlineMail();
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+    resetFakeRequest();
+  });
+
+  it('loginAction grava o cookie httpOnly com o token da sessão e devolve o destino', async () => {
+    const user = await createUser({ role: RoleName.Gestor, email: 'g@agencia.test' });
+    const result = await loginAction(
+      form({ email: 'g@agencia.test', password: FACTORY_PASSWORD, voltar: '/painel/clientes' }),
+    );
+    expect(result).toEqual({ ok: true, redirectTo: '/painel/clientes' });
+    const cookie = fakeRequest.cookies.get(SESSION_COOKIE);
+    expect(cookie?.options).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' });
+    expect(cookie?.options.expires).toBeInstanceOf(Date);
+    const [row] = await getDb().select().from(sessions);
+    expect(row?.userId).toBe(user.id);
+    expect(row?.tokenHash).toBe(hashSessionToken(cookie?.value ?? ''));
+    expect(row?.ip).toBe('203.0.113.10');
+  });
+
+  it('loginAction com erro devolve os campos e o e-mail digitado, nunca a senha', async () => {
+    const result = await loginAction(form({ email: ' x@agencia.test ', password: 'errada' }));
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      errors: { email: ['E-mail ou senha incorretos.'] },
+      values: { email: 'x@agencia.test' },
+    });
+    expect(JSON.stringify(result)).not.toContain('errada');
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(false);
+  });
+
+  it('teto de 20 requisições de login por minuto por IP (429)', async () => {
+    for (let i = 0; i < 20; i++) {
+      await loginAction(form({ email: `n${i}@agencia.test`, password: 'x' }));
+    }
+    const blocked = await loginAction(form({ email: 'n@agencia.test', password: 'x' }));
+    expect(blocked).toMatchObject({ ok: false, status: 429 });
+    expect(blocked.ok === false && blocked.message).toMatch(/^Muitas tentativas em pouco tempo/);
+    // Outro IP passa.
+    resetFakeRequest({ headers: { 'x-forwarded-for': '198.51.100.20' } });
+    const other = await loginAction(form({ email: 'n@agencia.test', password: 'x' }));
+    expect(other).toMatchObject({ ok: false, status: 422 });
+  });
+
+  it('logoutAction apaga a sessão e o cookie', async () => {
+    await createUser({ role: RoleName.Gestor, email: 'g@agencia.test' });
+    await loginAction(form({ email: 'g@agencia.test', password: FACTORY_PASSWORD }));
+    const token = fakeRequest.cookies.get(SESSION_COOKIE)?.value ?? '';
+    expect(await logoutAction()).toEqual({ ok: true, redirectTo: '/entrar' });
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(false);
+    expect((await validateSessionToken(token)).status).toBe('none');
+  });
+
+  it('esqueci a senha: 5 por minuto por IP, sempre a mesma mensagem até lá', async () => {
+    for (let i = 0; i < 5; i++) {
+      expect(await requestPasswordResetAction(form({ email: `p${i}@agencia.test` }))).toEqual({
+        ok: true,
+        message: 'Se este e-mail estiver cadastrado, enviamos um link para redefinir a senha.',
+      });
+    }
+    expect(await requestPasswordResetAction(form({ email: 'p@agencia.test' }))).toMatchObject({
+      ok: false,
+      status: 429,
+    });
+  });
+
+  it('aceite de convite pela ação já entra (cookie) e devolve a área', async () => {
+    const { token } = await createInvitation({ email: 'novo@agencia.test', role: RoleName.Gestor });
+    const result = await acceptInvitationAction(
+      token,
+      form({ name: 'Novo', password: 'senha-123-ok', passwordConfirmation: 'senha-123-ok' }),
+    );
+    expect(result).toEqual({ ok: true, redirectTo: '/painel' });
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(true);
+    const missing = await acceptInvitationAction('b'.repeat(64), form({ name: 'X' }));
+    expect(missing).toMatchObject({ ok: false, status: 404 });
+  });
+
+  it('ações autenticadas usam o usuário do cookie; sem sessão redirecionam para o login', async () => {
+    await expectRedirect(inviteUserAction(form({ email: 'x@a.test', role: 'gestor' })), '/entrar');
+
+    await createUser({ role: RoleName.Owner, email: 'dona@agencia.test' });
+    const gestor = await createUser({ role: RoleName.Gestor, name: 'Gil' });
+    await loginAction(form({ email: 'dona@agencia.test', password: FACTORY_PASSWORD }));
+
+    expect(await inviteUserAction(form({ email: 'Convidado@A.test', role: 'criador' }))).toEqual({
+      ok: true,
+      message: 'Convite enviado para convidado@a.test. O link vale por 7 dias.',
+    });
+    const invalid = await inviteUserAction(form({ email: '', role: 'nada' }));
+    expect(invalid).toMatchObject({
+      ok: false,
+      errors: {
+        email: ['Informe o e-mail de quem vai receber o convite.'],
+        role: ['Escolha um papel válido.'],
+      },
+    });
+
+    const [invitation] = await getDb().select().from(invitations);
+    expect(await revokeInvitationAction(invitation?.ulid ?? '')).toMatchObject({ ok: true });
+    expect(await toggleUserActiveAction(gestor.ulid)).toEqual({
+      ok: true,
+      message: 'Gil desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.',
+    });
+    expect(await toggleUserActiveAction('01JZZZZZZZZZZZZZZZZZZZZZZZ')).toMatchObject({
+      ok: false,
+      status: 404,
+    });
+  });
+
+  it('primeiro acesso pela ação: cria o owner, já entra e vai ao painel; depois responde 404', async () => {
+    const fields = {
+      name: 'Ana',
+      email: 'ana@agencia.test',
+      password: 'senha-longa-1',
+      passwordConfirmation: 'senha-longa-1',
+    };
+    expect(await createFirstOwnerAction(form(fields))).toMatchObject({
+      ok: true,
+      redirectTo: '/painel',
+    });
+    const cookie = fakeRequest.cookies.get(SESSION_COOKIE);
+    expect(cookie?.options).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' });
+    const validation = await validateSessionToken(cookie?.value ?? '');
+    expect(validation).toMatchObject({
+      status: 'active',
+      user: { email: 'ana@agencia.test', role: 'owner' },
+    });
+    expect(await createFirstOwnerAction(form(fields))).toMatchObject({ ok: false, status: 404 });
+  });
+});

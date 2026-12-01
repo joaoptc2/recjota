@@ -6,29 +6,11 @@ import 'server-only';
  * vão em `details` (para log), nunca na mensagem.
  */
 
-export interface DomainErrorOptions {
-  /** Código estável para tratamento programático (ex.: 'forbidden'). */
-  code?: string;
-  /** Status HTTP sugerido para route handlers e páginas de erro. */
-  status?: number;
-  /** Contexto técnico para log. Nunca coloque segredos aqui. */
-  details?: Record<string, unknown>;
-  cause?: unknown;
-}
+import { DomainError, type DomainErrorOptions } from '../../shared/errors';
 
-export class DomainError extends Error {
-  readonly code: string;
-  readonly status: number;
-  readonly details: Record<string, unknown> | undefined;
-
-  constructor(message: string, options: DomainErrorOptions = {}) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    this.name = new.target.name;
-    this.code = options.code ?? 'domain_error';
-    this.status = options.status ?? 400;
-    this.details = options.details;
-  }
-}
+// DomainError e InvalidStateTransition moram em src/shared/errors.ts (a
+// máquina de estados do post, em src/shared/enums, também os lança).
+export { DomainError, type DomainErrorOptions, InvalidStateTransition } from '../../shared/errors';
 
 export class ForbiddenError extends DomainError {
   constructor(
@@ -85,21 +67,6 @@ export class ValidationError extends DomainError {
   /** Atalho para um único campo. */
   static field(field: string, message: string): ValidationError {
     return new ValidationError({ [field]: [message] });
-  }
-}
-
-export class InvalidStateTransition extends DomainError {
-  readonly from: string;
-  readonly to: string;
-
-  constructor(from: string, to: string, message?: string) {
-    super(
-      message ??
-        `Não é possível mudar o status de "${from}" para "${to}". Atualize a página para ver o status atual e tente de novo.`,
-      { code: 'invalid_state_transition', status: 409, details: { from, to } },
-    );
-    this.from = from;
-    this.to = to;
   }
 }
 

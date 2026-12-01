@@ -1,0 +1,86 @@
+/**
+ * Itens de navegação do painel e do portal, na ordem e com os ícones do
+ * Laravel (`../resources/views/layouts/app.blade.php` e `portal.blade.php`,
+ * TELAS-032 e TELAS-035). Código puro: o servidor decide quais itens o
+ * usuário pode abrir (src/server/modules/shell/navigation.ts) e o cliente
+ * marca o ativo pelo caminho atual.
+ */
+
+export const AGENCY_NAV = [
+  { key: 'dashboard', label: 'Painel', href: '/painel', icon: 'dashboard', exact: true },
+  { key: 'clients', label: 'Clientes', href: '/painel/clientes', icon: 'clients' },
+  { key: 'calendar', label: 'Calendário', href: '/painel/calendario', icon: 'calendar' },
+  { key: 'approvals', label: 'Aprovações', href: '/painel/aprovacoes', icon: 'approvals' },
+  { key: 'media', label: 'Biblioteca', href: '/painel/biblioteca', icon: 'media' },
+  { key: 'tasks', label: 'Tarefas', href: '/painel/tarefas', icon: 'tasks' },
+  { key: 'reports', label: 'Relatórios', href: '/painel/relatorios', icon: 'reports' },
+  { key: 'integrations', label: 'Integrações', href: '/painel/integracoes', icon: 'integrations' },
+  { key: 'settings', label: 'Configurações', href: '/painel/configuracoes', icon: 'settings' },
+] as const satisfies readonly NavItem[];
+
+export type AgencyNavKey = (typeof AGENCY_NAV)[number]['key'];
+
+export const PORTAL_NAV = [
+  { key: 'calendar', label: 'Calendário', href: null, icon: 'calendar', soon: true },
+  { key: 'approvals', label: 'Aprovações', href: '/portal/aprovacoes', icon: 'approvals' },
+  { key: 'files', label: 'Arquivos', href: null, icon: 'files', soon: true },
+  { key: 'reports', label: 'Relatórios', href: '/portal/relatorios', icon: 'reports' },
+  { key: 'briefs', label: 'Solicitações', href: null, icon: 'briefs', soon: true },
+] as const satisfies readonly NavItem[];
+
+export interface NavItem {
+  key: string;
+  label: string;
+  /** `null` = item "em breve" (sem link). */
+  href: string | null;
+  icon: string;
+  /** Ativo só no caminho exato (o Painel não fica ativo em /painel/clientes). */
+  exact?: boolean;
+  soon?: boolean;
+}
+
+/** Itens da barra inferior: quantos cabem (4, como no Laravel). */
+export const BOTTOM_NAV_SIZE = 4;
+
+/**
+ * Item ativo: o caminho exato ou qualquer subpágina (`/painel/clientes/<ulid>`
+ * marca "Clientes" — no Laravel não marcava, TELAS-209).
+ */
+export function isNavItemActive(item: Pick<NavItem, 'href' | 'exact'>, pathname: string): boolean {
+  if (item.href === null) {
+    return false;
+  }
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (path === item.href) {
+    return true;
+  }
+  return item.exact !== true && path.startsWith(`${item.href}/`);
+}
+
+/** Barra inferior do painel: os 4 primeiros itens que o usuário pode abrir. */
+export function agencyBottomNav<T extends { key: string; soon?: boolean }>(
+  items: readonly T[],
+): T[] {
+  return items.filter((item) => item.soon !== true).slice(0, BOTTOM_NAV_SIZE);
+}
+
+/**
+ * Barra inferior do portal: os disponíveis primeiro, mantida a ordem
+ * original, 4 itens → Aprovações, Relatórios, Calendário, Arquivos (TELAS-037).
+ */
+export function portalBottomNav<T extends { key: string; soon?: boolean }>(
+  items: readonly T[],
+): T[] {
+  const ready = items.filter((item) => item.soon !== true);
+  const soon = items.filter((item) => item.soon === true);
+  return [...ready, ...soon].slice(0, BOTTOM_NAV_SIZE);
+}
+
+/** Rótulo da tela atual para o cabeçalho do celular (item ativo ou `fallback`). */
+export function activeNavLabel(
+  items: readonly Pick<NavItem, 'href' | 'exact' | 'label'>[],
+  pathname: string,
+  fallback: string,
+): string {
+  return items.find((item) => isNavItemActive(item, pathname))?.label ?? fallback;
+}

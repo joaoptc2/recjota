@@ -1,0 +1,46 @@
+import { test as base, expect, type Page } from '@playwright/test';
+
+/**
+ * Base dos testes e2e: usuários do seed de demonstração (src/server/db/seed.ts)
+ * e uma guarda que falha o teste se o navegador acusar violação de CSP ou
+ * erro de JavaScript — garante que o Next, o script de tema e o service
+ * worker funcionam sob o CSP com nonce.
+ */
+export const DEMO_PASSWORD = 'senha-demo-2026';
+
+export const DEMO = {
+  owner: { name: 'Ana Owner', email: 'owner@agencia.test' },
+  criador: { name: 'Carla Criadora', email: 'criador@agencia.test' },
+  acmeAdmin: { name: 'Marcos da Acme', email: 'aprovador@acme.test' },
+} as const;
+
+export const test = base.extend<{ browserProblems: string[] }>({
+  browserProblems: [
+    async ({ page }, use) => {
+      const problems: string[] = [];
+      page.on('console', (message) => {
+        const text = message.text();
+        if (message.type() === 'error' && /Content Security Policy|Refused to/i.test(text)) {
+          problems.push(text);
+        }
+      });
+      page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+      await use(problems);
+      expect(problems, 'violações de CSP ou erros de JavaScript no navegador').toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+export { expect };
+
+export async function login(page: Page, email: string, password = DEMO_PASSWORD): Promise<void> {
+  await page.goto('/entrar');
+  await page.getByLabel('E-mail').fill(email);
+  await page.getByLabel('Senha').fill(password);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+}
+
+export function isMobile(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 1024) < 640;
+}

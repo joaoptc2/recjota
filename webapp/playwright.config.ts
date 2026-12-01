@@ -1,16 +1,58 @@
-import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { chromium, defineConfig, devices } from '@playwright/test';
 
 /**
  * E2E (Playwright) dos fluxos críticos, em celular (390 px) e desktop.
- * Os testes ficam em tests/e2e e chegam com as funcionalidades (Fase E).
  *
- *   npm run build && npm run e2e
+ *   npm run services:up && npm run build && npm run e2e
  *
- * O servidor sobe na porta 3100 com `next start`; os serviços locais
- * (npm run services:up) precisam estar no ar.
+ * O webServer recria o banco `recjota_e2e` (migrations + seed de
+ * demonstração, scripts/e2e-db.ts) e sobe o build standalone na porta 3100
+ * como a imagem Docker (scripts/e2e-server.mjs), em modo produção (CSP,
+ * cookies `secure`, service worker). Cada
+ * projeto manda um IP próprio em X-Forwarded-For, para os limites de
+ * tentativas de um não atrapalharem o outro.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
-const baseURL = `http://127.0.0.1:${PORT}`;
+// "localhost" (e não 127.0.0.1): o Chromium aceita cookie `secure` em
+// http://localhost, como o servidor de produção grava o da sessão.
+const baseURL = `http://localhost:${PORT}`;
+const DATABASE_URL =
+  process.env.E2E_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:54329/recjota_e2e';
+const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
+
+/**
+ * Navegador: o do Playwright instalado. Se a revisão esperada não estiver
+ * baixada (ambiente com navegadores pré-instalados de outra versão), usa
+ * E2E_CHROMIUM_PATH ou o Chromium disponível em PLAYWRIGHT_BROWSERS_PATH.
+ */
+function chromiumExecutable(): string | undefined {
+  if (process.env.E2E_CHROMIUM_PATH) {
+    return process.env.E2E_CHROMIUM_PATH;
+  }
+  try {
+    if (existsSync(chromium.executablePath())) {
+      return undefined;
+    }
+  } catch {
+    // Sem caminho padrão: procura abaixo.
+  }
+  const base = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const candidates = [
+    base ? join(base, 'chromium_headless_shell') : null,
+    base ? join(base, 'chromium') : null,
+    '/usr/bin/chromium',
+  ];
+  return candidates.find(
+    (candidate): candidate is string => candidate !== null && existsSync(candidate),
+  );
+}
+
+const executablePath = chromiumExecutable();
+
+// Chave fixa só para os testes (32 bytes em base64): nunca usada fora daqui.
+const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -23,6 +65,7 @@ export default defineConfig({
     locale: 'pt-BR',
     timezoneId: 'America/Sao_Paulo',
     trace: 'retain-on-failure',
+    launchOptions: executablePath ? { executablePath } : {},
   },
   projects: [
     {
@@ -33,17 +76,34 @@ export default defineConfig({
         deviceScaleFactor: 3,
         isMobile: true,
         hasTouch: true,
+        extraHTTPHeaders: { 'X-Forwarded-For': '198.51.100.10' },
       },
     },
     {
       name: 'desktop',
-      use: { ...devices['Desktop Chrome'], viewport: { width: 1366, height: 900 } },
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1366, height: 900 },
+        extraHTTPHeaders: { 'X-Forwarded-For': '198.51.100.20' },
+      },
     },
   ],
   webServer: {
-    command: `npm run start -- --port ${PORT}`,
+    command:
+      'npx tsx --import ./scripts/server-only-hook.mjs scripts/e2e-db.ts && node scripts/e2e-server.mjs',
     url: `${baseURL}/api/health`,
     reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
+    timeout: 180_000,
+    env: {
+      PORT: String(PORT),
+      APP_URL: baseURL,
+      APP_KEY: E2E_APP_KEY,
+      DATABASE_URL,
+      REDIS_URL,
+      REDIS_PREFIX: 'recjota_e2e',
+      MAIL_DRIVER: 'log',
+      LOG_LEVEL: 'warn',
+      AGENCY_NAME: 'Agência Demo',
+    },
   },
 });

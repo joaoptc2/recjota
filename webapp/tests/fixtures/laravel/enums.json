@@ -1,0 +1,849 @@
+{
+    "AccountType": {
+        "cases": {
+            "Business": "business",
+            "Creator": "creator"
+        },
+        "methods": {
+            "canPublishStories": {
+                "business": true,
+                "creator": false
+            },
+            "label": {
+                "business": "Business",
+                "creator": "Creator"
+            }
+        },
+        "static": {}
+    },
+    "ApprovalLinkScope": {
+        "cases": {
+            "SinglePost": "single_post",
+            "Batch": "batch",
+            "Period": "period"
+        },
+        "methods": {
+            "label": {
+                "single_post": "Post único",
+                "batch": "Lote",
+                "period": "Período"
+            }
+        },
+        "static": {}
+    },
+    "ApprovalStatus": {
+        "cases": {
+            "NotRequired": "not_required",
+            "Pending": "pending",
+            "Approved": "approved",
+            "Rejected": "rejected",
+            "ChangesRequested": "changes_requested"
+        },
+        "methods": {
+            "badgeClasses": {
+                "not_required": "bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300 dark:ring-slate-400/30",
+                "pending": "bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/30",
+                "approved": "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/30",
+                "rejected": "bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-400/30",
+                "changes_requested": "bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-400/30"
+            },
+            "isDecision": {
+                "not_required": false,
+                "pending": false,
+                "approved": true,
+                "rejected": true,
+                "changes_requested": true
+            },
+            "label": {
+                "not_required": "Sem aprovação",
+                "pending": "Aguardando decisão",
+                "approved": "Aprovado",
+                "rejected": "Reprovado",
+                "changes_requested": "Ajustes solicitados"
+            }
+        },
+        "static": {}
+    },
+    "BriefStatus": {
+        "cases": {
+            "Draft": "draft",
+            "Submitted": "submitted",
+            "InProgress": "in_progress",
+            "Done": "done",
+            "Archived": "archived"
+        },
+        "methods": {
+            "label": {
+                "draft": "Rascunho",
+                "submitted": "Enviado",
+                "in_progress": "Em produção",
+                "done": "Atendido",
+                "archived": "Arquivado"
+            }
+        },
+        "static": {}
+    },
+    "CalendarEventType": {
+        "cases": {
+            "Meeting": "meeting",
+            "Deadline": "deadline",
+            "Campaign": "campaign",
+            "Holiday": "holiday",
+            "Custom": "custom"
+        },
+        "methods": {
+            "label": {
+                "meeting": "Reunião",
+                "deadline": "Prazo",
+                "campaign": "Campanha",
+                "holiday": "Data comemorativa",
+                "custom": "Outro"
+            }
+        },
+        "static": {}
+    },
+    "ClientStatus": {
+        "cases": {
+            "Active": "active",
+            "Paused": "paused",
+            "Churned": "churned"
+        },
+        "methods": {
+            "badgeClasses": {
+                "active": "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/30",
+                "paused": "bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/30",
+                "churned": "bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300 dark:ring-slate-400/30"
+            },
+            "label": {
+                "active": "Ativo",
+                "paused": "Pausado",
+                "churned": "Encerrado"
+            }
+        },
+        "static": {}
+    },
+    "CloudProvider": {
+        "cases": {
+            "GoogleDrive": "google_drive",
+            "OneDrive": "onedrive"
+        },
+        "methods": {
+            "configKey": {
+                "google_drive": "google",
+                "onedrive": "microsoft"
+            },
+            "label": {
+                "google_drive": "Google Drive",
+                "onedrive": "OneDrive"
+            },
+            "mediaSource": {
+                "google_drive": "google_drive",
+                "onedrive": "onedrive"
+            },
+            "slug": {
+                "google_drive": "google",
+                "onedrive": "microsoft"
+            }
+        },
+        "static": {},
+        "fromSlug": {
+            "google": "google_drive",
+            "microsoft": "onedrive",
+            "dropbox": null,
+            "Google": null
+        }
+    },
+    "ConnectionStatus": {
+        "cases": {
+            "Connected": "connected",
+            "Expired": "expired",
+            "Revoked": "revoked",
+            "Error": "error"
+        },
+        "methods": {
+            "isHealthy": {
+                "connected": true,
+                "expired": false,
+                "revoked": false,
+                "error": false
+            },
+            "label": {
+                "connected": "Conectada",
+                "expired": "Token expirado",
+                "revoked": "Acesso revogado",
+                "error": "Com erro"
+            },
+            "trafficLight": {
+                "connected": "green",
+                "expired": "amber",
+                "revoked": "red",
+                "error": "red"
+            }
+        },
+        "static": {}
+    },
+    "ContainerStatusCode": {
+        "cases": {
+            "Expired": "EXPIRED",
+            "Error": "ERROR",
+            "Finished": "FINISHED",
+            "InProgress": "IN_PROGRESS",
+            "Published": "PUBLISHED"
+        },
+        "methods": {
+            "isFailed": {
+                "EXPIRED": true,
+                "ERROR": true,
+                "FINISHED": false,
+                "IN_PROGRESS": false,
+                "PUBLISHED": false
+            },
+            "isPending": {
+                "EXPIRED": false,
+                "ERROR": false,
+                "FINISHED": false,
+                "IN_PROGRESS": true,
+                "PUBLISHED": false
+            },
+            "isReady": {
+                "EXPIRED": false,
+                "ERROR": false,
+                "FINISHED": true,
+                "IN_PROGRESS": false,
+                "PUBLISHED": false
+            }
+        },
+        "static": {}
+    },
+    "DecisionChannel": {
+        "cases": {
+            "Portal": "portal",
+            "MagicLink": "magic_link",
+            "Email": "email"
+        },
+        "methods": {
+            "label": {
+                "portal": "Portal",
+                "magic_link": "Link mágico",
+                "email": "E-mail"
+            }
+        },
+        "static": {}
+    },
+    "MediaContainerType": {
+        "cases": {
+            "Image": "IMAGE",
+            "Video": "VIDEO",
+            "Reels": "REELS",
+            "Stories": "STORIES",
+            "Carousel": "CAROUSEL"
+        },
+        "methods": {
+            "isSentToApi": {
+                "IMAGE": false,
+                "VIDEO": true,
+                "REELS": true,
+                "STORIES": true,
+                "CAROUSEL": true
+            }
+        },
+        "static": {}
+    },
+    "MediaSource": {
+        "cases": {
+            "Upload": "upload",
+            "GoogleDrive": "google_drive",
+            "OneDrive": "onedrive",
+            "Url": "url"
+        },
+        "methods": {
+            "isExternal": {
+                "upload": false,
+                "google_drive": true,
+                "onedrive": true,
+                "url": true
+            },
+            "label": {
+                "upload": "Upload",
+                "google_drive": "Google Drive",
+                "onedrive": "OneDrive",
+                "url": "URL externa"
+            }
+        },
+        "static": {}
+    },
+    "Permission": {
+        "cases": {
+            "ClientsView": "clients.view",
+            "ClientsCreate": "clients.create",
+            "ClientsUpdate": "clients.update",
+            "ClientsDelete": "clients.delete",
+            "ClientsManageTeam": "clients.manage_team",
+            "PostsView": "posts.view",
+            "PostsCreate": "posts.create",
+            "PostsUpdate": "posts.update",
+            "PostsDelete": "posts.delete",
+            "PostsSchedule": "posts.schedule",
+            "PostsPublish": "posts.publish",
+            "PostsReviewInternal": "posts.review_internal",
+            "ApprovalsDecide": "approvals.decide",
+            "ApprovalsRequest": "approvals.request",
+            "MediaView": "media.view",
+            "MediaUpload": "media.upload",
+            "MediaDelete": "media.delete",
+            "CampaignsManage": "campaigns.manage",
+            "TasksView": "tasks.view",
+            "TasksManage": "tasks.manage",
+            "CalendarManage": "calendar.manage",
+            "BriefsView": "briefs.view",
+            "BriefsCreate": "briefs.create",
+            "BriefsManage": "briefs.manage",
+            "CommentsCreate": "comments.create",
+            "CommentsInternal": "comments.internal",
+            "ReportsView": "reports.view",
+            "IntegrationsManage": "integrations.manage",
+            "SettingsManage": "settings.manage",
+            "BillingManage": "billing.manage",
+            "UsersInvite": "users.invite",
+            "UsersManage": "users.manage"
+        },
+        "methods": {},
+        "static": {
+            "values": [
+                "clients.view",
+                "clients.create",
+                "clients.update",
+                "clients.delete",
+                "clients.manage_team",
+                "posts.view",
+                "posts.create",
+                "posts.update",
+                "posts.delete",
+                "posts.schedule",
+                "posts.publish",
+                "posts.review_internal",
+                "approvals.decide",
+                "approvals.request",
+                "media.view",
+                "media.upload",
+                "media.delete",
+                "campaigns.manage",
+                "tasks.view",
+                "tasks.manage",
+                "calendar.manage",
+                "briefs.view",
+                "briefs.create",
+                "briefs.manage",
+                "comments.create",
+                "comments.internal",
+                "reports.view",
+                "integrations.manage",
+                "settings.manage",
+                "billing.manage",
+                "users.invite",
+                "users.manage"
+            ]
+        },
+        "forRole": {
+            "owner": [
+                "clients.view",
+                "clients.create",
+                "clients.update",
+                "clients.delete",
+                "clients.manage_team",
+                "posts.view",
+                "posts.create",
+                "posts.update",
+                "posts.delete",
+                "posts.schedule",
+                "posts.publish",
+                "posts.review_internal",
+                "approvals.decide",
+                "approvals.request",
+                "media.view",
+                "media.upload",
+                "media.delete",
+                "campaigns.manage",
+                "tasks.view",
+                "tasks.manage",
+                "calendar.manage",
+                "briefs.view",
+                "briefs.create",
+                "briefs.manage",
+                "comments.create",
+                "comments.internal",
+                "reports.view",
+                "integrations.manage",
+                "settings.manage",
+                "billing.manage",
+                "users.invite",
+                "users.manage"
+            ],
+            "admin": [
+                "clients.view",
+                "clients.create",
+                "clients.update",
+                "clients.manage_team",
+                "posts.view",
+                "posts.create",
+                "posts.update",
+                "posts.delete",
+                "posts.schedule",
+                "posts.publish",
+                "posts.review_internal",
+                "approvals.decide",
+                "approvals.request",
+                "media.view",
+                "media.upload",
+                "media.delete",
+                "campaigns.manage",
+                "tasks.view",
+                "tasks.manage",
+                "calendar.manage",
+                "briefs.view",
+                "briefs.create",
+                "briefs.manage",
+                "comments.create",
+                "comments.internal",
+                "reports.view",
+                "integrations.manage",
+                "settings.manage",
+                "users.invite",
+                "users.manage"
+            ],
+            "gestor": [
+                "clients.view",
+                "clients.update",
+                "clients.manage_team",
+                "posts.view",
+                "posts.create",
+                "posts.update",
+                "posts.delete",
+                "posts.schedule",
+                "posts.publish",
+                "posts.review_internal",
+                "approvals.request",
+                "media.view",
+                "media.upload",
+                "media.delete",
+                "campaigns.manage",
+                "tasks.view",
+                "tasks.manage",
+                "calendar.manage",
+                "briefs.view",
+                "briefs.create",
+                "briefs.manage",
+                "comments.create",
+                "comments.internal",
+                "reports.view",
+                "integrations.manage",
+                "users.invite"
+            ],
+            "criador": [
+                "clients.view",
+                "posts.view",
+                "posts.create",
+                "posts.update",
+                "media.view",
+                "media.upload",
+                "tasks.view",
+                "tasks.manage",
+                "briefs.view",
+                "comments.create",
+                "comments.internal",
+                "reports.view"
+            ],
+            "client_admin": [
+                "clients.view",
+                "posts.view",
+                "approvals.decide",
+                "media.view",
+                "media.upload",
+                "briefs.view",
+                "briefs.create",
+                "comments.create",
+                "reports.view",
+                "users.invite",
+                "users.manage"
+            ],
+            "client_viewer": [
+                "clients.view",
+                "posts.view",
+                "media.view",
+                "briefs.view",
+                "comments.create",
+                "reports.view"
+            ]
+        }
+    },
+    "PostStatus": {
+        "cases": {
+            "Draft": "draft",
+            "InReview": "in_review",
+            "AwaitingClient": "awaiting_client",
+            "ChangesRequested": "changes_requested",
+            "Rejected": "rejected",
+            "Approved": "approved",
+            "Scheduled": "scheduled",
+            "Publishing": "publishing",
+            "Published": "published",
+            "Failed": "failed",
+            "Canceled": "canceled"
+        },
+        "methods": {
+            "allowedTransitions": {
+                "draft": [
+                    "in_review",
+                    "awaiting_client",
+                    "approved",
+                    "canceled"
+                ],
+                "in_review": [
+                    "awaiting_client",
+                    "changes_requested",
+                    "approved",
+                    "rejected",
+                    "draft",
+                    "canceled"
+                ],
+                "awaiting_client": [
+                    "approved",
+                    "rejected",
+                    "changes_requested",
+                    "draft",
+                    "canceled"
+                ],
+                "changes_requested": [
+                    "draft",
+                    "in_review",
+                    "awaiting_client",
+                    "canceled"
+                ],
+                "rejected": [
+                    "draft",
+                    "canceled"
+                ],
+                "approved": [
+                    "scheduled",
+                    "publishing",
+                    "awaiting_client",
+                    "draft",
+                    "canceled"
+                ],
+                "scheduled": [
+                    "publishing",
+                    "awaiting_client",
+                    "approved",
+                    "draft",
+                    "canceled"
+                ],
+                "publishing": [
+                    "published",
+                    "failed"
+                ],
+                "published": [],
+                "failed": [
+                    "publishing",
+                    "scheduled",
+                    "approved",
+                    "draft",
+                    "canceled"
+                ],
+                "canceled": [
+                    "draft"
+                ]
+            },
+            "badgeClasses": {
+                "draft": "bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300 dark:ring-slate-400/30",
+                "in_review": "bg-violet-50 text-violet-700 ring-violet-600/20 dark:bg-violet-500/10 dark:text-violet-300 dark:ring-violet-400/30",
+                "awaiting_client": "bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/30",
+                "changes_requested": "bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-400/30",
+                "rejected": "bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-400/30",
+                "approved": "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/30",
+                "scheduled": "bg-indigo-50 text-indigo-700 ring-indigo-600/20 dark:bg-indigo-500/10 dark:text-indigo-300 dark:ring-indigo-400/30",
+                "publishing": "bg-blue-50 text-blue-700 ring-blue-600/20 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-400/30",
+                "published": "bg-teal-50 text-teal-700 ring-teal-600/20 dark:bg-teal-500/10 dark:text-teal-300 dark:ring-teal-400/30",
+                "failed": "bg-red-100 text-red-800 ring-red-600/30 dark:bg-red-500/15 dark:text-red-300 dark:ring-red-400/30",
+                "canceled": "bg-slate-100 text-slate-500 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-400 dark:ring-slate-400/30"
+            },
+            "isBlocking": {
+                "draft": false,
+                "in_review": true,
+                "awaiting_client": true,
+                "changes_requested": true,
+                "rejected": true,
+                "approved": false,
+                "scheduled": false,
+                "publishing": false,
+                "published": false,
+                "failed": true,
+                "canceled": false
+            },
+            "isEditable": {
+                "draft": true,
+                "in_review": true,
+                "awaiting_client": true,
+                "changes_requested": true,
+                "rejected": true,
+                "approved": true,
+                "scheduled": true,
+                "publishing": false,
+                "published": false,
+                "failed": true,
+                "canceled": false
+            },
+            "isMovableInCalendar": {
+                "draft": true,
+                "in_review": true,
+                "awaiting_client": true,
+                "changes_requested": true,
+                "rejected": true,
+                "approved": true,
+                "scheduled": true,
+                "publishing": false,
+                "published": false,
+                "failed": true,
+                "canceled": true
+            },
+            "isPublishable": {
+                "draft": false,
+                "in_review": false,
+                "awaiting_client": false,
+                "changes_requested": false,
+                "rejected": false,
+                "approved": true,
+                "scheduled": true,
+                "publishing": false,
+                "published": false,
+                "failed": false,
+                "canceled": false
+            },
+            "isTerminal": {
+                "draft": false,
+                "in_review": false,
+                "awaiting_client": false,
+                "changes_requested": false,
+                "rejected": false,
+                "approved": false,
+                "scheduled": false,
+                "publishing": false,
+                "published": true,
+                "failed": false,
+                "canceled": false
+            },
+            "label": {
+                "draft": "Rascunho",
+                "in_review": "Em revisão interna",
+                "awaiting_client": "Aguardando cliente",
+                "changes_requested": "Ajustes solicitados",
+                "rejected": "Reprovado",
+                "approved": "Aprovado",
+                "scheduled": "Agendado",
+                "publishing": "Publicando",
+                "published": "Publicado",
+                "failed": "Falhou",
+                "canceled": "Cancelado"
+            }
+        },
+        "static": {}
+    },
+    "PostType": {
+        "cases": {
+            "FeedImage": "feed_image",
+            "FeedVideo": "feed_video",
+            "Carousel": "carousel",
+            "Reel": "reel",
+            "Story": "story"
+        },
+        "methods": {
+            "acceptsCaption": {
+                "feed_image": true,
+                "feed_video": true,
+                "carousel": true,
+                "reel": true,
+                "story": false
+            },
+            "label": {
+                "feed_image": "Imagem no feed",
+                "feed_video": "Vídeo no feed",
+                "carousel": "Carrossel",
+                "reel": "Reel",
+                "story": "Story"
+            },
+            "maxMediaItems": {
+                "feed_image": 1,
+                "feed_video": 1,
+                "carousel": 10,
+                "reel": 1,
+                "story": 1
+            },
+            "minMediaItems": {
+                "feed_image": 1,
+                "feed_video": 1,
+                "carousel": 2,
+                "reel": 1,
+                "story": 1
+            },
+            "requiresBusinessAccount": {
+                "feed_image": false,
+                "feed_video": false,
+                "carousel": false,
+                "reel": false,
+                "story": true
+            }
+        },
+        "static": {}
+    },
+    "PublishStage": {
+        "cases": {
+            "Quota": "quota",
+            "Container": "container",
+            "Status": "status",
+            "Publish": "publish",
+            "Comment": "comment"
+        },
+        "methods": {
+            "label": {
+                "quota": "Consulta de cota",
+                "container": "Criação do container",
+                "status": "Processamento da mídia",
+                "publish": "Publicação",
+                "comment": "Primeiro comentário"
+            }
+        },
+        "static": {}
+    },
+    "RoleName": {
+        "cases": {
+            "Owner": "owner",
+            "Admin": "admin",
+            "Gestor": "gestor",
+            "Criador": "criador",
+            "ClientAdmin": "client_admin",
+            "ClientViewer": "client_viewer"
+        },
+        "methods": {
+            "label": {
+                "owner": "Proprietário",
+                "admin": "Administrador",
+                "gestor": "Gestor de contas",
+                "criador": "Criador de conteúdo",
+                "client_admin": "Aprovador do cliente",
+                "client_viewer": "Visualizador do cliente"
+            },
+            "seesEveryClient": {
+                "owner": true,
+                "admin": true,
+                "gestor": false,
+                "criador": false,
+                "client_admin": false,
+                "client_viewer": false
+            },
+            "userType": {
+                "owner": "agency",
+                "admin": "agency",
+                "gestor": "agency",
+                "criador": "agency",
+                "client_admin": "client",
+                "client_viewer": "client"
+            }
+        },
+        "static": {
+            "agencyRoles": [
+                "owner",
+                "admin",
+                "gestor",
+                "criador"
+            ],
+            "clientRoles": [
+                "client_admin",
+                "client_viewer"
+            ]
+        }
+    },
+    "SocialPlatform": {
+        "cases": {
+            "Instagram": "instagram",
+            "Facebook": "facebook",
+            "TikTok": "tiktok",
+            "LinkedIn": "linkedin"
+        },
+        "methods": {
+            "isPublishable": {
+                "instagram": true,
+                "facebook": false,
+                "tiktok": false,
+                "linkedin": false
+            },
+            "label": {
+                "instagram": "Instagram",
+                "facebook": "Facebook",
+                "tiktok": "TikTok",
+                "linkedin": "LinkedIn"
+            }
+        },
+        "static": {}
+    },
+    "TaskPriority": {
+        "cases": {
+            "Low": "low",
+            "Normal": "normal",
+            "High": "high",
+            "Urgent": "urgent"
+        },
+        "methods": {
+            "label": {
+                "low": "Baixa",
+                "normal": "Normal",
+                "high": "Alta",
+                "urgent": "Urgente"
+            }
+        },
+        "static": {}
+    },
+    "TaskStatus": {
+        "cases": {
+            "Todo": "todo",
+            "Doing": "doing",
+            "Review": "review",
+            "Done": "done"
+        },
+        "methods": {
+            "label": {
+                "todo": "A fazer",
+                "doing": "Em andamento",
+                "review": "Em revisão",
+                "done": "Concluída"
+            }
+        },
+        "static": {}
+    },
+    "TokenRefreshOutcome": {
+        "cases": {
+            "Refreshed": "refreshed",
+            "Expired": "expired",
+            "Deferred": "deferred"
+        },
+        "methods": {
+            "label": {
+                "refreshed": "renovado",
+                "expired": "expirado",
+                "deferred": "adiado"
+            }
+        },
+        "static": {}
+    },
+    "UserType": {
+        "cases": {
+            "Agency": "agency",
+            "Client": "client"
+        },
+        "methods": {
+            "label": {
+                "agency": "Equipe da agência",
+                "client": "Cliente"
+            }
+        },
+        "static": {}
+    }
+}

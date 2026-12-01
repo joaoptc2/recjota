@@ -11,7 +11,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "worker": "tsx --import ./scripts/server-only-hook.mjs src/worker/main.ts",
+    "worker": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs src/worker/main.ts",
     "worker:build": "node scripts/build-worker.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
@@ -20,11 +20,11 @@
     "test:watch": "vitest",
     "e2e": "playwright test --pass-with-no-tests",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx --import ./scripts/server-only-hook.mjs scripts/migrate.ts",
-    "db:seed": "tsx --import ./scripts/server-only-hook.mjs scripts/seed.ts",
+    "db:migrate": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/migrate.ts",
+    "db:seed": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/seed.ts",
     "services:up": "bash scripts/services.sh up",
     "services:down": "bash scripts/services.sh down",
-    "create-owner": "tsx --import ./scripts/server-only-hook.mjs scripts/create-owner.ts"
+    "create-owner": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/create-owner.ts"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",

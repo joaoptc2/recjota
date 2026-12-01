@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AGENCY_NAV,
+  activeNavLabel,
+  agencyBottomNav,
+  isNavItemActive,
+  PORTAL_NAV,
+  portalBottomNav,
+} from '@/shared/navigation';
+
+describe('navegação do painel e do portal', () => {
+  it('menu do painel na ordem do Laravel, sem itens "em breve" (TELAS-032)', () => {
+    expect(AGENCY_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
+      ['Painel', '/painel', 'dashboard'],
+      ['Clientes', '/painel/clientes', 'clients'],
+      ['Calendário', '/painel/calendario', 'calendar'],
+      ['Aprovações', '/painel/aprovacoes', 'approvals'],
+      ['Biblioteca', '/painel/biblioteca', 'media'],
+      ['Tarefas', '/painel/tarefas', 'tasks'],
+      ['Relatórios', '/painel/relatorios', 'reports'],
+      ['Integrações', '/painel/integracoes', 'integrations'],
+      ['Configurações', '/painel/configuracoes', 'settings'],
+    ]);
+  });
+
+  it('menu do portal com Calendário, Arquivos e Solicitações "em breve" (TELAS-035)', () => {
+    expect(PORTAL_NAV.map((item) => [item.label, item.href])).toEqual([
+      ['Calendário', null],
+      ['Aprovações', '/portal/aprovacoes'],
+      ['Arquivos', null],
+      ['Relatórios', '/portal/relatorios'],
+      ['Solicitações', null],
+    ]);
+  });
+
+  it('marca o item ativo pelo caminho, inclusive em subpáginas; o Painel só no exato', () => {
+    const [dashboard, clients] = AGENCY_NAV;
+    expect(isNavItemActive(dashboard, '/painel')).toBe(true);
+    expect(isNavItemActive(dashboard, '/painel/')).toBe(true);
+    expect(isNavItemActive(dashboard, '/painel/clientes')).toBe(false);
+    expect(isNavItemActive(clients, '/painel/clientes')).toBe(true);
+    expect(isNavItemActive(clients, '/painel/clientes/01JABC')).toBe(true);
+    expect(isNavItemActive(clients, '/painel/clientes-antigos')).toBe(false);
+    expect(isNavItemActive({ href: null }, '/portal')).toBe(false);
+  });
+
+  it('barra inferior do painel: os 4 primeiros itens que o usuário pode abrir (TELAS-023)', () => {
+    expect(agencyBottomNav(AGENCY_NAV).map((item) => item.label)).toEqual([
+      'Painel',
+      'Clientes',
+      'Calendário',
+      'Aprovações',
+    ]);
+    const withoutClients = AGENCY_NAV.filter((item) => item.key !== 'clients');
+    expect(agencyBottomNav(withoutClients).map((item) => item.label)).toEqual([
+      'Painel',
+      'Calendário',
+      'Aprovações',
+      'Biblioteca',
+    ]);
+  });
+
+  it('barra inferior do portal: disponíveis primeiro, na ordem original (TELAS-037)', () => {
+    expect(portalBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
+      'Aprovações',
+      'Relatórios',
+      'Calendário',
+      'Arquivos',
+    ]);
+  });
+
+  it('título do cabeçalho do celular = item ativo ou o texto padrão', () => {
+    expect(activeNavLabel(AGENCY_NAV, '/painel/tarefas', 'Painel da agência')).toBe('Tarefas');
+    expect(activeNavLabel(AGENCY_NAV, '/painel/posts/novo', 'Painel da agência')).toBe(
+      'Painel da agência',
+    );
+  });
+});

@@ -1,0 +1,135 @@
+import {
+  type AnyPgColumn,
+  bigint,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+} from 'drizzle-orm/pg-core';
+import { CloudProvider } from '../../../shared/enums/cloud-provider';
+import { ConnectionStatus } from '../../../shared/enums/connection-status';
+import { MediaSource } from '../../../shared/enums/media-source';
+import {
+  bigintRef,
+  enumCheck,
+  primaryId,
+  softDeletes,
+  timestamps,
+  timestamptz,
+  ulidColumn,
+} from './_helpers';
+import { clients } from './clients';
+import { users } from './users';
+
+/**
+ * Biblioteca de mídia e conexões com Google Drive/OneDrive.
+ * Fonte: 2026_09_14_190300_create_media_tables.php,
+ * 2026_09_22_100000_add_identity_and_consent_to_cloud_connections_table.php e
+ * 2026_09_22_120000_add_phase7_indexes.php.
+ */
+export const cloudConnections = pgTable(
+  'cloud_connections',
+  {
+    id: primaryId(),
+    ulid: ulidColumn(),
+    /** Nulo = conexão da agência; preenchido = conexão de um cliente. */
+    clientId: bigintRef('client_id').references(() => clients.id, { onDelete: 'cascade' }),
+    userId: bigintRef('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider', { enum: CloudProvider.values }).notNull(),
+    accountId: text('account_id'),
+    accountEmail: text('account_email'),
+    accountName: text('account_name'),
+    /** Cifrado (encryptSecret). */
+    accessToken: text('access_token'),
+    /** Cifrado (encryptSecret). */
+    refreshToken: text('refresh_token'),
+    tokenExpiresAt: timestamptz('token_expires_at'),
+    tokenRefreshedAt: timestamptz('token_refreshed_at'),
+    rootFolderId: text('root_folder_id'),
+    scopes: jsonb('scopes').$type<string[]>(),
+    status: text('status', { enum: ConnectionStatus.values })
+      .notNull()
+      .default(ConnectionStatus.Connected),
+    lastError: text('last_error'),
+    consentGivenAt: timestamptz('consent_given_at'),
+    consentGivenBy: bigintRef('consent_given_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    ...timestamps(),
+  },
+  (t) => [
+    index('cloud_connections_client_id_provider_index').on(t.clientId, t.provider),
+    index('cloud_connections_provider_account_id_index').on(t.provider, t.accountId),
+    index('cloud_connections_status_idx').on(t.status, t.provider),
+    enumCheck('cloud_connections', t.provider, CloudProvider.values),
+    enumCheck('cloud_connections', t.status, ConnectionStatus.values),
+  ],
+);
+
+export const mediaFolders = pgTable(
+  'media_folders',
+  {
+    id: primaryId(),
+    ulid: ulidColumn(),
+    clientId: bigintRef('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    parentId: bigintRef('parent_id').references((): AnyPgColumn => mediaFolders.id, {
+      onDelete: 'cascade',
+    }),
+    name: text('name').notNull(),
+    path: text('path').notNull(),
+    ...timestamps(),
+  },
+  (t) => [index('media_folders_client_id_parent_id_index').on(t.clientId, t.parentId)],
+);
+
+export const mediaAssets = pgTable(
+  'media_assets',
+  {
+    id: primaryId(),
+    ulid: ulidColumn(),
+    clientId: bigintRef('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    uploadedBy: bigintRef('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+    folderId: bigintRef('folder_id').references(() => mediaFolders.id, { onDelete: 'set null' }),
+    source: text('source', { enum: MediaSource.values }).notNull().default(MediaSource.Upload),
+    /** Arquivo que continua no Drive/OneDrive do cliente (R8). */
+    externalFileId: text('external_file_id'),
+    externalAccountId: bigintRef('external_account_id').references(() => cloudConnections.id, {
+      onDelete: 'set null',
+    }),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    width: integer('width'),
+    height: integer('height'),
+    durationMs: integer('duration_ms'),
+    /** SHA-256 em hex, para achar duplicatas. */
+    checksum: text('checksum'),
+    /** Caminhos relativos a STORAGE_PATH. */
+    localPath: text('local_path'),
+    localThumbPath: text('local_thumb_path'),
+    localPreviewPath: text('local_preview_path'),
+    /**
+     * Ponte de mídia por cópia do Laravel. Sem uso no webapp (a Meta baixa por
+     * URL assinada `/m/<token>`); mantido para a importação ser coluna a coluna.
+     */
+    publicTempPath: text('public_temp_path'),
+    publicTempExpiresAt: timestamptz('public_temp_expires_at'),
+    tags: jsonb('tags').$type<string[]>(),
+    ...timestamps(),
+    ...softDeletes(),
+  },
+  (t) => [
+    index('media_assets_public_temp_expires_at_index').on(t.publicTempExpiresAt),
+    index('media_assets_client_id_created_at_index').on(t.clientId, t.createdAt),
+    index('media_assets_client_id_checksum_index').on(t.clientId, t.checksum),
+    index('media_assets_external_idx').on(t.externalAccountId, t.externalFileId),
+    enumCheck('media_assets', t.source, MediaSource.values),
+  ],
+);

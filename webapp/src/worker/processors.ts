@@ -1,7 +1,8 @@
 import 'server-only';
 import type { Job } from 'bullmq';
-import type { JobData, JobName } from '@/server/jobs/queues';
+import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
+import { processSendMail } from '@/server/mail/processor';
 
 /**
  * Registro de processadores do worker: nome do job → função que o executa.
@@ -22,5 +23,7 @@ export type JobProcessor<N extends JobName> = (
 
 export type ProcessorRegistry = { [N in JobName]?: JobProcessor<N> };
 
-/** Ainda vazio: cada módulo registra aqui os seus processadores. */
-export const processors: ProcessorRegistry = {};
+/** Cada módulo registra aqui os seus processadores. */
+export const processors: ProcessorRegistry = {
+  [JobName.SendMail]: processSendMail,
+};

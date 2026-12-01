@@ -1,0 +1,444 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { verifyPassword } from '@/server/auth/password';
+import { validateSessionToken } from '@/server/auth/session';
+import { hashToken, isInvitationUsable } from '@/server/auth/tokens';
+import { getDb } from '@/server/db/client';
+import { activityLog, clientUser, invitations, users } from '@/server/db/schema';
+import { getQueue, QueueName } from '@/server/jobs/queues';
+import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
+import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
+import { inviteUser } from '@/server/modules/users/actions/invite-user';
+import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
+import { getInvitationForAcceptance } from '@/server/modules/users/queries';
+import { RoleName, UserType } from '@/shared/enums';
+import { contextFor, TEST_META } from '../../helpers/auth';
+import { resetDb, resetRedis } from '../../helpers/db';
+import { createClient, createInvitation, createUser } from '../../helpers/factories';
+import { linkIn, mailsTo, useInlineMail } from '../../helpers/mail';
+
+const PASSWORD = 'senha-do-convite-1';
+
+async function fieldErrors(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ValidationError);
+  return (error as ValidationError).fieldErrors;
+}
+
+function tokenFromMail(email: string): string {
+  const [mail] = mailsTo(email);
+  if (!mail) throw new Error(`Nenhum convite para ${email}`);
+  return linkIn(mail, '/convite/').pathname.replace('/convite/', '');
+}
+
+describe('convites', () => {
+  useInlineMail();
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  describe('convidar', () => {
+    it('owner convida gestor: e-mail normalizado, hash do token, 7 dias, e-mail com o link', async () => {
+      const owner = await createUser({ role: RoleName.Owner, name: 'Dona Ana' });
+      const ctx = await contextFor(owner);
+
+      const result = await inviteUser(ctx, {
+        name: '  Nova Pessoa ',
+        email: ' Nova@Agencia.test ',
+        role: RoleName.Gestor,
+      });
+      expect(result.message).toBe(
+        'Convite enviado para nova@agencia.test. O link vale por 7 dias.',
+      );
+      expect(result.invitation).not.toHaveProperty('token');
+
+      const [row] = await getDb().select().from(invitations);
+      expect(row).toMatchObject({
+        email: 'nova@agencia.test',
+        name: 'Nova Pessoa',
+        role: RoleName.Gestor,
+        type: UserType.Agency,
+        clientId: null,
+        invitedBy: owner.id,
+        acceptedAt: null,
+        revokedAt: null,
+      });
+      const days = ((row?.expiresAt.getTime() ?? 0) - Date.now()) / 86_400_000;
+      expect(days).toBeGreaterThan(6);
+      expect(days).toBeLessThan(8);
+
+      const mails = mailsTo('nova@agencia.test');
+      expect(mails).toHaveLength(1);
+      expect(mails[0]?.subject).toBe('Convite para o Recjota');
+      expect(mails[0]?.html).toContain('Aceitar o convite');
+      expect(mails[0]?.text).toContain('Dona Ana convidou você para entrar como Gestor de contas.');
+      const token = tokenFromMail('nova@agencia.test');
+      expect(token).toMatch(/^[A-Za-z0-9]{64}$/);
+      expect(row?.token).toBe(hashToken(token));
+      expect(row?.token).not.toBe(token);
+      // O token em claro não está em lugar nenhum da tabela.
+      const plain = await getDb().select().from(invitations).where(eq(invitations.token, token));
+      expect(plain).toHaveLength(0);
+      // Convite não é auditado (AUTH-313).
+      expect(await getDb().select().from(activityLog)).toHaveLength(0);
+    });
+
+    it('sem entrega imediata, o e-mail vai para a fila mail e o job é apagado ao terminar', async () => {
+      const { setMailDispatcher } = await import('@/server/mail/send');
+      setMailDispatcher(null);
+      const owner = await createUser({ role: RoleName.Owner });
+      await inviteUser(await contextFor(owner), {
+        email: 'fila@agencia.test',
+        role: RoleName.Criador,
+      });
+      const jobs = await getQueue(QueueName.Mail).getJobs(['waiting', 'delayed']);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]?.name).toBe('send-mail');
+      expect(jobs[0]?.data).toMatchObject({ template: 'user-invited', to: ['fila@agencia.test'] });
+      expect(jobs[0]?.opts.removeOnComplete).toBe(true);
+      expect(jobs[0]?.opts.removeOnFail).toBe(true);
+    });
+
+    it('recusa e-mail de usuário existente, inclusive excluído, sem gravar nem enviar', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      await createUser({ role: RoleName.Gestor, email: 'existe@agencia.test' });
+      await createUser({
+        role: RoleName.Gestor,
+        email: 'apagado@agencia.test',
+        deletedAt: new Date(),
+      });
+      const ctx = await contextFor(owner);
+      const message =
+        'Já existe um usuário com este e-mail. Se ele foi desativado, reative-o na lista de usuários.';
+      for (const email of ['EXISTE@agencia.test', 'apagado@agencia.test']) {
+        expect(await fieldErrors(inviteUser(ctx, { email, role: RoleName.Gestor }))).toEqual({
+          email: [message],
+        });
+      }
+      expect(await getDb().select().from(invitations)).toHaveLength(0);
+      expect(mailsTo('existe@agencia.test')).toHaveLength(0);
+    });
+
+    it('papel de cliente exige cliente; o tipo segue o papel', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const client = await createClient({ name: 'Acme', timezone: 'America/Manaus' });
+      const ctx = await contextFor(owner);
+      expect(
+        await fieldErrors(inviteUser(ctx, { email: 'c@cliente.test', role: RoleName.ClientAdmin })),
+      ).toEqual({ email: ['Convite para papel de cliente precisa indicar o cliente.'] });
+
+      await inviteUser(ctx, {
+        email: 'c@cliente.test',
+        role: RoleName.ClientAdmin,
+        clientUlid: client.ulid,
+      });
+      const [row] = await getDb().select().from(invitations);
+      expect(row).toMatchObject({ type: UserType.Client, clientId: client.id });
+      const [mail] = mailsTo('c@cliente.test');
+      expect(mail?.text).toContain('no cliente Acme');
+
+      expect(
+        await fieldErrors(
+          inviteUser(ctx, {
+            email: 'x@cliente.test',
+            role: RoleName.ClientViewer,
+            clientUlid: '01JZZZZZZZZZZZZZZZZZZZZZZZ',
+          }),
+        ),
+      ).toEqual({
+        clientUlid: [
+          'Não encontramos este cliente. Atualize a página e escolha o cliente de novo.',
+        ],
+      });
+    });
+
+    it('só owner convida owner; admin convida os demais papéis da agência', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const admin = await createUser({ role: RoleName.Admin });
+      expect(
+        await fieldErrors(
+          inviteUser(await contextFor(admin), { email: 'o@agencia.test', role: RoleName.Owner }),
+        ),
+      ).toEqual({ role: ['Escolha um papel válido.'] });
+      await inviteUser(await contextFor(admin), { email: 'a@agencia.test', role: RoleName.Admin });
+      await inviteUser(await contextFor(owner), { email: 'o@agencia.test', role: RoleName.Owner });
+      expect(await getDb().select().from(invitations)).toHaveLength(2);
+    });
+
+    it('autorização: criador não convida; gestor só convida para os próprios clientes', async () => {
+      const mine = await createClient();
+      const other = await createClient();
+      const criador = await createUser({ role: RoleName.Criador, clients: [mine] });
+      const gestor = await createUser({ role: RoleName.Gestor, clients: [mine] });
+
+      await expect(
+        inviteUser(await contextFor(criador), { email: 'x@a.test', role: RoleName.Criador }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+
+      const gestorCtx = await contextFor(gestor);
+      // Convite da agência (sem cliente) é assunto de owner/admin.
+      await expect(
+        inviteUser(gestorCtx, { email: 'x@a.test', role: RoleName.Criador }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(
+        inviteUser(gestorCtx, {
+          email: 'x@a.test',
+          role: RoleName.ClientAdmin,
+          clientUlid: other.ulid,
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      await inviteUser(gestorCtx, {
+        email: 'x@a.test',
+        role: RoleName.ClientAdmin,
+        clientUlid: mine.ulid,
+      });
+      expect(await getDb().select().from(invitations)).toHaveLength(1);
+    });
+
+    it('aprovador do cliente só convida papéis de cliente do próprio cliente', async () => {
+      const client = await createClient();
+      const clientAdmin = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
+      const ctx = await contextFor(clientAdmin);
+      expect(
+        await fieldErrors(
+          inviteUser(ctx, { email: 'g@a.test', role: RoleName.Gestor, clientUlid: client.ulid }),
+        ),
+      ).toEqual({ role: ['Escolha um papel válido.'] });
+      await inviteUser(ctx, {
+        email: 'v@a.test',
+        role: RoleName.ClientViewer,
+        clientUlid: client.ulid,
+      });
+      expect(await getDb().select().from(invitations)).toHaveLength(1);
+    });
+
+    it('novo convite revoga o pendente anterior do mesmo e-mail', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const ctx = await contextFor(owner);
+      await inviteUser(ctx, { email: 'repete@agencia.test', role: RoleName.Gestor });
+      const firstToken = tokenFromMail('repete@agencia.test');
+      await inviteUser(ctx, { email: 'repete@agencia.test', role: RoleName.Criador });
+
+      const rows = await getDb()
+        .select()
+        .from(invitations)
+        .where(eq(invitations.email, 'repete@agencia.test'));
+      expect(rows).toHaveLength(2);
+      expect(rows.filter((row) => row.revokedAt === null)).toHaveLength(1);
+      await expect(getInvitationForAcceptance(firstToken)).rejects.toBeInstanceOf(NotFoundError);
+    });
+  });
+
+  describe('aceitar', () => {
+    it('convite da agência: cria usuário de agência com o papel, sem vínculo, e já entra', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      await inviteUser(await contextFor(owner), {
+        name: 'Gil',
+        email: 'gil@agencia.test',
+        role: RoleName.Gestor,
+      });
+      const token = tokenFromMail('gil@agencia.test');
+
+      const view = await getInvitationForAcceptance(token);
+      expect(view).toMatchObject({
+        email: 'gil@agencia.test',
+        name: 'Gil',
+        role: RoleName.Gestor,
+        roleLabel: 'Gestor de contas',
+        clientName: null,
+      });
+
+      const result = await acceptInvitation(
+        token,
+        {
+          name: '  Gil Souza ',
+          password: PASSWORD,
+          passwordConfirmation: PASSWORD,
+          email: 'outro@hacker.test',
+        },
+        TEST_META,
+      );
+      expect(result.redirectTo).toBe('/painel');
+      expect((await validateSessionToken(result.token)).status).toBe('active');
+
+      const [user] = await getDb().select().from(users).where(eq(users.id, result.user.id));
+      expect(user).toMatchObject({
+        name: 'Gil Souza',
+        email: 'gil@agencia.test',
+        type: UserType.Agency,
+        role: RoleName.Gestor,
+        timezone: 'America/Sao_Paulo',
+        locale: 'pt_BR',
+        isActive: true,
+        emailVerifiedAt: null,
+        lastLoginAt: null,
+      });
+      expect(await verifyPassword(user?.password ?? '', PASSWORD)).toBe(true);
+      expect(
+        await getDb().select().from(clientUser).where(eq(clientUser.userId, result.user.id)),
+      ).toHaveLength(0);
+
+      const [invitation] = await getDb().select().from(invitations);
+      expect(invitation?.acceptedAt).toBeInstanceOf(Date);
+      expect(invitation?.acceptedUserId).toBe(result.user.id);
+
+      const [audit] = await getDb()
+        .select()
+        .from(activityLog)
+        .where(and(eq(activityLog.subjectId, result.user.id), eq(activityLog.event, 'created')));
+      expect(audit).toMatchObject({ logName: 'User', subjectType: 'user', causerId: null });
+      expect(audit?.properties).toEqual({
+        attributes: {
+          name: 'Gil Souza',
+          email: 'gil@agencia.test',
+          type: 'agency',
+          is_active: true,
+          timezone: 'America/Sao_Paulo',
+          locale: 'pt_BR',
+        },
+      });
+
+      // Uso único.
+      await expect(
+        acceptInvitation(token, { name: 'X', password: PASSWORD, passwordConfirmation: PASSWORD }),
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+
+    it('convite de cliente: usuário do tipo cliente, vínculo com o papel e fuso do cliente', async () => {
+      const client = await createClient({ name: 'Acme', timezone: 'America/Manaus' });
+      const { token } = await createInvitation({
+        email: 'aprovador@acme.test',
+        role: RoleName.ClientAdmin,
+        type: UserType.Client,
+        clientId: client.id,
+      });
+      expect((await getInvitationForAcceptance(token)).clientName).toBe('Acme');
+
+      const result = await acceptInvitation(token, {
+        name: 'Aprovador',
+        password: PASSWORD,
+        passwordConfirmation: PASSWORD,
+      });
+      expect(result.redirectTo).toBe('/portal');
+      expect(result.user).toMatchObject({
+        type: UserType.Client,
+        role: RoleName.ClientAdmin,
+        timezone: 'America/Manaus',
+      });
+      const links = await getDb()
+        .select()
+        .from(clientUser)
+        .where(eq(clientUser.userId, result.user.id));
+      expect(links).toEqual([
+        expect.objectContaining({
+          clientId: client.id,
+          role: RoleName.ClientAdmin,
+          isPrimaryContact: false,
+        }),
+      ]);
+    });
+
+    it('convite vencido, revogado, aceito ou inexistente responde 404', async () => {
+      const expired = await createInvitation({ state: 'expired' });
+      const accepted = await createInvitation({ state: 'accepted' });
+      const revoked = await createInvitation({ revokedAt: new Date() });
+      const input = { name: 'X', password: PASSWORD, passwordConfirmation: PASSWORD };
+      for (const token of [expired.token, accepted.token, revoked.token, 'a'.repeat(64), 'curto']) {
+        await expect(getInvitationForAcceptance(token)).rejects.toBeInstanceOf(NotFoundError);
+        const error = await acceptInvitation(token, input).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(NotFoundError);
+        expect((error as NotFoundError).status).toBe(404);
+      }
+      expect(await getDb().select().from(users)).toHaveLength(0);
+    });
+
+    it('valida nome e senha com as mensagens do Laravel', async () => {
+      const { token } = await createInvitation();
+      expect(
+        await fieldErrors(
+          acceptInvitation(token, { name: ' ', password: '', passwordConfirmation: '' }),
+        ),
+      ).toEqual({ name: ['Informe seu nome.'], password: ['Escolha uma senha.'] });
+      expect(
+        await fieldErrors(
+          acceptInvitation(token, {
+            name: 'Ok',
+            password: PASSWORD,
+            passwordConfirmation: 'outra-coisa-1',
+          }),
+        ),
+      ).toEqual({ password: ['A confirmação da senha não confere.'] });
+      const [invitation] = await getDb().select().from(invitations);
+      expect(invitation && isInvitationUsable(invitation)).toBe(true);
+    });
+
+    it('e-mail que ganhou conta depois do convite: mensagem acionável, nada é gravado', async () => {
+      const { token } = await createInvitation({ email: 'dupla@agencia.test' });
+      await createUser({ role: RoleName.Gestor, email: 'Dupla@Agencia.test' });
+      expect(
+        await fieldErrors(
+          acceptInvitation(token, {
+            name: 'X',
+            password: PASSWORD,
+            passwordConfirmation: PASSWORD,
+          }),
+        ),
+      ).toEqual({
+        _form: [
+          'Já existe uma conta com este e-mail. Entre pela tela de login ou use "Esqueci a senha" se não lembrar a senha.',
+        ],
+      });
+      const pending = await getDb()
+        .select()
+        .from(invitations)
+        .where(isNull(invitations.acceptedAt));
+      expect(pending).toHaveLength(1);
+    });
+  });
+
+  describe('cancelar', () => {
+    it('owner cancela convite pendente; o link deixa de funcionar; cancelar de novo é recusado', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const ctx = await contextFor(owner);
+      const { invitation, token } = await createInvitation({ email: 'cancela@agencia.test' });
+      expect(await revokeInvitation(ctx, invitation.ulid)).toEqual({
+        message: 'Convite de cancela@agencia.test cancelado. O link deixou de funcionar.',
+      });
+      await expect(getInvitationForAcceptance(token)).rejects.toBeInstanceOf(NotFoundError);
+      const again = await revokeInvitation(ctx, invitation.ulid).catch((e: unknown) => e);
+      expect(again).toBeInstanceOf(DomainError);
+      expect((again as DomainError).code).toBe('invitation_not_pending');
+      await expect(revokeInvitation(ctx, 'nao-e-ulid')).rejects.toBeInstanceOf(NotFoundError);
+    });
+
+    it('gestor não cancela convite da agência nem de cliente alheio', async () => {
+      const mine = await createClient();
+      const other = await createClient();
+      const gestor = await createUser({ role: RoleName.Gestor, clients: [mine] });
+      const ctx = await contextFor(gestor);
+      const agency = await createInvitation();
+      const foreign = await createInvitation({
+        role: RoleName.ClientViewer,
+        type: UserType.Client,
+        clientId: other.id,
+      });
+      const own = await createInvitation({
+        role: RoleName.ClientViewer,
+        type: UserType.Client,
+        clientId: mine.id,
+      });
+      await expect(revokeInvitation(ctx, agency.invitation.ulid)).rejects.toBeInstanceOf(
+        ForbiddenError,
+      );
+      await expect(revokeInvitation(ctx, foreign.invitation.ulid)).rejects.toBeInstanceOf(
+        ForbiddenError,
+      );
+      await revokeInvitation(ctx, own.invitation.ulid);
+    });
+  });
+});

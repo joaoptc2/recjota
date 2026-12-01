@@ -100,6 +100,81 @@ máquina de estados), `calendar`, `tasks`, `campaigns`, `briefs`, `approvals`
 - Migrations geradas pelo drizzle-kit e versionadas em `drizzle/`. Em produção
   o entrypoint do container roda as migrations antes de subir a aplicação.
 
+### 3.1 Decisões do schema (Fase A, passo 2)
+
+O schema está em `src/server/db/schema/<dominio>.ts` (um arquivo por domínio,
+relações do Drizzle em `relations.ts`) e a migration inicial em
+`drizzle/0000_init.sql`. Colunas, chaves estrangeiras (cascade / set null) e
+índices foram conferidos um a um contra `../database/migrations`. O que difere
+do Laravel, e por quê:
+
+- **Enums** em `src/shared/enums` (código puro, usado também pelo drizzle-kit):
+  cada enum é um objeto com os casos (`PostStatus.Draft === 'draft'`), `values`
+  (tupla para `z.enum()` e para os checks), `is`/`from`/`tryFrom`, `label()` em
+  pt-BR e a lógica do PHP como funções que recebem o valor
+  (`PostStatus.canTransitionTo(de, para)`, `Permission.forRole(papel)`,
+  `RoleName.seesEveryClient(papel)`). O tipo de mesmo nome é a união dos
+  valores. Limites de `config/agency.php` em `src/shared/rules/limits.ts`.
+  `src/server/authz/permissions.ts` e `roles.ts` (seção 5) re-exportam
+  `Permission` e `RoleName` daqui, sem redefinir a matriz.
+  `DomainError` e `InvalidStateTransition` moram em `src/shared/errors.ts`
+  (re-exportados por `src/server/lib/errors.ts`) porque a máquina de estados
+  os lança. A paridade é testada contra `tests/fixtures/laravel/enums.json`,
+  gerado do PHP por `php scripts/parity/dump-laravel-enums.php >
+  tests/fixtures/laravel/enums.json`; com PHP e o Laravel ao lado, o teste
+  também confere se a fixture está em dia.
+- **Colunas de enum** são `text` com check `<tabela>_<coluna>_check` gerado de
+  `values` (`enumCheck` em `_helpers.ts`). Mudou um enum? Rode
+  `npm run db:generate` para gerar a migration que troca o check.
+- **Tipos:** `string(n)` → `text` (limites ficam na validação zod);
+  `unsignedTinyInteger` → `smallint`, `unsignedSmallInteger`/`unsignedInteger`
+  → `integer`, `unsignedBigInteger` → `bigint` lido como `number`; o "unsigned"
+  não vira check (a validação de entrada garante). `json` → `jsonb`, inclusive
+  `notifications.data` (texto com JSON no Laravel). `date` é lido como string
+  `AAAA-MM-DD`. `decimal(8,4)` → `numeric(8,4)` lido como `number`.
+- **Timestamps:** `created_at`/`updated_at` são `NOT NULL DEFAULT now()` (no
+  Laravel, anuláveis); o `updated_at` é renovado pelo Drizzle em todo UPDATE.
+  O importador preenche `now()` onde o MySQL tiver nulo.
+- **Ids:** `generated always as identity`. O importador insere com
+  `OVERRIDING SYSTEM VALUE` e depois ajusta as sequências (`setval`).
+- **`users.role`** (novo, papel global) é anulável e com check: usuário sem papel
+  não tem permissão nenhuma, como no Laravel sem papel no spatie.
+  **E-mail único sem diferenciar maiúsculas:** índice único `users_email_unique`
+  sobre `lower(email)` (a collation do MySQL fazia isso); consultas por e-mail
+  usam `lower(email) = lower($1)`. `remember_token` e `two_factor_*` ficam (sem
+  uso) para a importação ser coluna a coluna.
+- **`client_user.role`** ganhou check com os papéis.
+- **Polimórficas** (`comments.commentable_type`, `activity_log.subject_type`/
+  `causer_type`, `notifications.notifiable_type`) gravam um apelido estável
+  (`MorphType` em `schema/morph.ts`: `post`, `brief`, `user`, `client`...) em
+  vez da classe PHP; `LARAVEL_MORPH_CLASSES` converte na importação.
+  `comments.commentable_type` só aceita `post` e `brief` (check).
+- **Índices:** os dois índices que o Laravel cria em dobro em `posts`
+  (`status, next_attempt_at` e `status, container_next_check_at`, na migration
+  de 2026-09-21 e de novo na Fase 7) existem uma vez só, com o nome da Fase 7.
+  Novo: `activity_log(created_at)`, para a retenção de 365 dias.
+- **`settings`:** único em `(key, client_id)` com `NULLS NOT DISTINCT` — só uma
+  linha por chave da agência (no Laravel isso dependia do `updateOrCreate`) e
+  upsert com `ON CONFLICT` funciona.
+- **`media_assets.public_temp_path`/`public_temp_expires_at`** ficam sem uso
+  (a Meta baixa por `/m/<token>`), mantidas para a importação.
+- **Tabelas novas:** `sessions` (`token_hash` único, `user_id` cascade, `ip`,
+  `user_agent`, `last_seen_at`, `expires_at`); `password_reset_tokens` na forma
+  do Laravel (`email` PK, `token` = SHA-256, `created_at`); `push_subscriptions`
+  (`endpoint` único, `p256dh`, `auth`, `user_agent`, `expires_at`,
+  `last_used_at`); `activity_log` e `notifications` na forma do spatie/Laravel
+  (sem chave estrangeira, como lá). **`system_alerts` não foi criada:** o
+  Laravel não guarda alertas — o intervalo de 12 h entre alertas iguais fica no
+  cache (no webapp, Redis) e o alerta é entregue por e-mail e como linha em
+  `notifications`.
+- **Seed:** `npm run db:seed` (`src/server/db/seed.ts`) cria a agência demo do
+  `DemoSeeder` (Acme Café, Bonsai Studio, 5 usuários com senha
+  `senha-demo-2026` em argon2id, vínculos e o conteúdo de exemplo). Idempotente;
+  em produção só roda com `--force`.
+- **Factories de teste:** `tests/helpers/factories.ts` (`createUser`,
+  `createClient`, `createSocialAccount`, `createPost`, `createMediaAsset`,
+  `createApproval`, `createApprovalLink`...), equivalentes às do Laravel.
+
 ## 4. Autenticação
 
 Implementação própria, pequena e testável (sem biblioteca de auth):
@@ -116,6 +191,67 @@ Implementação própria, pequena e testável (sem biblioteca de auth):
   limite de usos, revogável, preso à versão do post, rate limit de 10/h por IP.
 - Server Actions já verificam Origin; route handlers que mudam estado também.
 
+### 4.1 Como ficou e decisões (Fase A, passo 3)
+
+Código em `src/server/auth` (sessão, senha, limites, tokens), casos de uso em
+`src/server/modules/users/actions` e funções prontas para Server Actions em
+`src/server/modules/users/form-actions.ts` (`loginAction(formData)` →
+`{ ok, redirectTo }` ou `{ ok: false, errors, message, status }`). Schemas
+zod dos formulários (mensagens do Laravel) em `src/shared/schemas/auth.ts`;
+caminhos (`/entrar`, `/painel`, `/portal`...) em `src/shared/routes.ts`.
+Diferenças em relação ao Laravel, e por quê:
+
+- **Sessão:** um cookie `rj_session` persistente que vence em 30 dias sem uso
+  (renovado no banco no máximo a cada 15 min e no cookie quando a requisição
+  permite gravar — Server Action ou Route Handler). O "Manter conectado" do
+  Laravel some: toda sessão já dura 30 dias de inatividade. Sair apaga só a
+  sessão atual (outros dispositivos continuam), como no Laravel.
+- **Conta desativada** não perde as sessões na hora: a validação seguinte
+  apaga a sessão e manda para `/entrar?conta=desativada`, que mostra "Sua
+  conta foi desativada..." (EnsureUserIsActive). Resultado igual ao do
+  Laravel e com a mesma segurança, porque toda requisição revalida no banco.
+- **Redefinir a senha encerra todas as sessões abertas** do usuário (o
+  Laravel só trocava o `remember_token`, AUTH-207).
+- **Limites (Redis, janela deslizante):** a tarefa pediu janela deslizante; o
+  `RateLimiter` do Laravel usa janela fixa (AUTH-004). Aqui cada tentativa sai
+  da conta 1 minuto depois dela mesma (sorted set + Lua). Login: 5 falhas por
+  minuto por e-mail+IP (a 6ª é barrada mesmo com a senha certa, validação roda
+  antes e não conta, conta inativa não conta nem zera). Tetos por IP com
+  **chave por rota** (no Laravel o `throttle` somava todas as rotas no mesmo
+  contador, AUTH-095): login 20/min, esqueci a senha, redefinir, aceitar
+  convite e primeiro acesso 5/min, link mágico 10/h (`RATE_LIMITS.magicLink`,
+  para o passo de aprovação). Estourar o teto devolve 429 com a mensagem da
+  página "Muitas tentativas em pouco tempo".
+- **IP:** último item do `X-Forwarded-For` (o que o Caddy acrescenta; o
+  Caddy descarta o valor vindo do navegador), senão `X-Real-IP`, senão
+  "local" (AUTH-307).
+- **Hash bcrypt importado do Laravel:** reconhecido (`isLegacyHash`) mas não
+  verificado — não há verificador bcrypt nas dependências. O usuário recebe
+  "E-mail ou senha incorretos." e usa "Esqueci a senha". Se a Fase D
+  (importador) preferir manter as senhas, o ponto único é `verifyPassword`
+  em `src/server/auth/password.ts` (ex.: `@node-rs/bcrypt`, registrando a
+  dependência). Hash argon2id com parâmetros antigos é regravado no login.
+- **Senha vazada** (`uncompromised`) só em produção, pelo Have I Been Pwned
+  com k-anonimato, falhando aberto (como o framework).
+- **E-mail sem diferenciar maiúsculas:** login, redefinição, convite e aceite
+  buscam por `lower(email)`; convite e redefinição gravam o e-mail em
+  minúsculas. O primeiro proprietário grava como digitado (AUTH-100), sem
+  risco de duplicata por causa do índice único em `lower(email)`.
+- **Aceite com e-mail que ganhou conta** depois do convite: mensagem no
+  formulário ("Já existe uma conta com este e-mail..."), não página de erro
+  de banco (AUTH-210).
+- **Cancelar convite que não está pendente** é recusado com aviso (409); no
+  Laravel era sobrescrito sem checar (AUTH-315).
+- **Último owner:** a mensagem passou a apontar um caminho que existe
+  ("Convide outro proprietário em Configurações e, depois que ele aceitar o
+  convite, desative este"), porque não há tela de troca de papel (AUTH-312).
+  Desativar/reativar e criar o primeiro proprietário usam trava de transação
+  (`pg_advisory_xact_lock`) para dois pedidos simultâneos não furarem a regra.
+- **Primeiro proprietário:** `createFirstOwner` (tela `/primeiro-acesso` e
+  `npm run create-owner -- --name ... --email ...`, senha por
+  `OWNER_PASSWORD` ou digitada sem eco) só com `users` vazia, contando
+  excluídos; `isFirstAccessAvailable()` falha fechada se o banco não responde.
+
 ## 5. Autorização e multi-tenancy
 
 - `permissions.ts`: enum de permissões e matriz `forRole()` **idênticos** ao
@@ -131,6 +267,50 @@ Implementação própria, pequena e testável (sem biblioteca de auth):
   `assertCan(...)` lança `ForbiddenError` (vira 403 com página em pt-BR).
 - Teste obrigatório de isolamento: usuário do cliente A recebe 403 ao pedir
   recurso do cliente B por ULID direto, em toda rota de detalhe.
+
+### 5.1 Como ficou e decisões (Fase A, passo 3)
+
+- `src/server/authz/context.ts`: `RequestContext`, `buildRequestContext(user)`,
+  `getRequestContext()` (memoizado por requisição; sem sessão redireciona
+  para o login), `systemContext()` (jobs e CLI: alcança tudo e passa nas
+  checagens de cliente/permissão; ações "sempre falso" continuam falsas),
+  `clientRestrictedContext(clientId)` (link mágico: sem usuário, as policies
+  negam), `withActiveClient(ctx, id)`.
+- `tenancy.ts`: `tenantScope(ctx, coluna)` (`true`, `coluna in (...)`, ou
+  `false` com lista vazia, mais o filtro de cliente ativo), `clientIdsFor`,
+  `linkedClientIds` (clientes arquivados ficam de fora), `canAccessClient`.
+- `policy.ts`: `reachesClient`, `allows`, `allowsGlobally` (o trait
+  `TenantAware`), `definePolicy` (exige as cinco ações básicas), `can` e
+  `assertCan` (lança `ForbiddenError` 403 com mensagem pt-BR).
+  `policies/<recurso>.ts`: as 26 policies do Laravel com as ações extras
+  (`decide`, `revoke`, `manageTeam`, `reconnect`, `createInternal`,
+  `resolve`, `schedule`...). Policies são síncronas: quem chama carrega o
+  registro (por ULID, sem escopo) e o passa; filhos recebem o pai
+  (`{ post }`, `{ socialAccount }`) e pai ausente ou excluído nega (AUTH-317).
+  A UserPolicy recebe os clientes do alvo (`clientIds`).
+- `POLICIES_BY_TABLE` liga cada tabela de negócio à sua policy;
+  `TABLES_WITHOUT_POLICY` lista as 6 de infraestrutura com o motivo. O teste
+  `tests/unit/authz/policy-coverage.test.ts` é o PolicyCoverageTest.
+- **Os casos de uso autorizam** (no Laravel, `InviteUser` e
+  `ToggleUserActive` deixavam isso para a tela, AUTH-222). No convite:
+  `create` + `view` do novo convite (agência sem cliente só owner/admin;
+  convite de cliente para quem alcança o cliente), owner só por owner, e
+  **usuário do cliente só convida papéis de cliente** (o Laravel não tinha
+  essa tela; sem a regra, um client_admin poderia criar um gestor).
+- Server Actions que recebem ULID carregam sem escopo e respondem 403 pela
+  policy (regra deste projeto); no Laravel várias ações Livewire respondiam
+  404 por carregar com escopo (AUTH-316).
+
+### 5.2 Auditoria (Fase A, passo 3)
+
+`src/server/audit`: `auditModelChange({ model, event, subjectId, before,
+after, causer })` grava em `activity_log` só as colunas auditáveis
+(`AUDITABLE_ATTRIBUTES`, o `$auditable` de cada model) que mudaram, na forma
+do spatie (`attributes`/`old`), sem gravar nada quando nenhuma mudou; chaves
+sensíveis são descartadas mesmo se alguém as incluir. `recordActivity` grava
+uma linha livre. Usuário: criado no aceite e no primeiro acesso ("created"
+sem causador) e ativado/desativado ("updated" com causador). Convites e
+`last_login_at` não são auditados, como no Laravel (AUTH-313).
 
 ## 6. Jobs e agendamento (worker)
 
@@ -187,6 +367,25 @@ Implementação própria, pequena e testável (sem biblioteca de auth):
   recebe push de "post aguardando aprovação"; equipe recebe falhas.
 - Mensagem pronta de WhatsApp: link `wa.me` com texto pré-preenchido.
 
+### 8.1 Como ficou (Fase A, passo 3)
+
+- `src/server/mail/send.ts`: `sendMail(template, to, data)` valida os dados
+  (zod do catálogo em `templates/definitions.ts`) e enfileira `send-mail` na
+  fila `mail`. Template com segredo (link com token) usa
+  `removeOnComplete/removeOnFail: true`: o job some do Redis ao terminar
+  (AUTH-024). Testes trocam a fila por entrega imediata
+  (`setMailDispatcher(deliverMail)`, `tests/helpers/mail.ts`).
+- `processor.ts` (registrado em `src/worker/processors.ts`): lê o branding
+  salvo em Configurações (`settings` da agência: `agency.name`,
+  `agency.primary_color`, `agency.support_email`; senão o `.env`), monta o
+  HTML com `react-dom/server` e entrega pelo `transport.ts` (`MAIL_DRIVER`
+  smtp | log | memory; o `log` nunca registra o corpo). `render.tsx` só roda
+  no worker e nos testes: `react-dom/server` não funciona na camada de
+  Server Components — página e Server Action só chamam `sendMail`.
+- Templates JSX com layout da agência (nome e cor): `password-reset` (no
+  Laravel era o e-mail padrão em inglês) e `user-invited` (validade no fuso
+  do cliente do convite ou da agência).
+
 ## 9. Relatórios
 
 - PDF white-label renderizado a partir de uma página HTML interna com
@@ -215,8 +414,10 @@ Implementação própria, pequena e testável (sem biblioteca de auth):
 - Playwright e2e (projeto mobile 390 px e desktop) para os fluxos críticos:
   login, compor post, aprovar por link mágico no celular, publicar (com API
   falsa), relatório.
-- GitHub Actions (`.github/workflows/webapp.yml`): typecheck, lint, test com
-  serviços postgres e redis, build, e2e.
+- GitHub Actions (`.github/workflows/webapp.yml`): typecheck, lint,
+  migrations e seed (duas vezes), test com serviços postgres e redis, build,
+  e2e (Chromium instalado pelo `playwright install`, relatório anexado quando
+  falha) e build do worker — os mesmos comandos do README.
 
 ## 12. Deploy na VPS
 
@@ -299,6 +500,14 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
   @node-rs/argon2, pg, bullmq, ioredis, playwright-core, pino) e
   `EXTERNAL_PACKAGES` em `scripts/build-worker.mjs` (os mesmos + mysql2).
   Na imagem, o worker os resolve de `/app/worker/node_modules` (produção).
+- **`.env` fora do Docker:** o `next dev` lê o `.env` sozinho; os comandos via
+  tsx (`worker`, `db:migrate`, `db:seed`, `create-owner`) o leem pelo preload
+  `scripts/load-dotenv.mjs` (`process.loadEnvFile`, sem sobrescrever o que já
+  está no ambiente), para web e worker usarem a mesma `APP_KEY` e o mesmo
+  banco. Sem `.env` valem os padrões de desenvolvimento. Testes, e2e e a
+  imagem Docker não leem `.env` (o compose passa as variáveis). Valor com `#`
+  vai entre aspas (`AGENCY_PRIMARY_COLOR="#4F46E5"`): sem elas o Node e o
+  dotenv do Next leem um comentário; o teste do `.env.example` confere isso.
 - Testes de integração: o `globalSetup` cria o banco-modelo
   `rjt_<host>_<pid>_tpl` com as migrations; cada arquivo de teste roda num
   processo próprio (pool `forks`) com o banco `rjt_<host>_<pid>_w<worker>_<pid
@@ -306,3 +515,86 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
   apagado no fim. Execuções mortas deixam sobras que o próximo `npm test`
   remove. Os testes rodam com `TZ=America/Manaus` para pegar dependência do
   fuso da máquina.
+
+## 15. Interface: cascas, telas de acesso, erros, PWA e CSP (Fase A, passo 4)
+
+Componentes em `src/components/ui` (Button/LinkButton/SubmitButton, campos,
+Card, Badge, Alert, EmptyState, Stat, Dialog, ConfirmButton, Toast, Table,
+Pagination, Skeleton), cascas em `src/components/layout`, itens de menu em
+`src/shared/navigation.ts`, tema em `src/shared/theme.ts`. Cores `brand`,
+`.card`, `.btn-*`, `.input`, `.label`, `.badge` iguais ao
+`../resources/css/app.css`; ícones do `Icons.php` trocados pelos
+equivalentes do lucide-react (mesmos nomes: `dashboard`, `clients`...).
+Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
+
+- **Tema:** mesma chave `recjota:theme`. Um script inline com o nonce do CSP
+  no `<head>` aplica a classe `dark` antes da pintura (no Laravel a página
+  piscava clara, TELAS-212) e acompanha a troca de tema do sistema enquanto
+  não há preferência gravada. O botão alterna o que está na tela (no Laravel,
+  com o sistema escuro, o 1º clique não mudava nada, TELAS-211).
+- **Menu do painel filtrado por permissão:** cada item aparece só para quem
+  pode abrir a área — a mesma checagem da página
+  (`src/server/modules/shell/navigation.ts`). No Laravel "Integrações" e
+  "Configurações" apareciam para todos e davam 403 (TELAS-033). As páginas
+  continuam checando: criador em `/painel/configuracoes` recebe 403.
+- **Celular (< 1024 px):** barra inferior com os 4 primeiros itens que o
+  usuário abre, como no Laravel, mais o ícone `menu` no cabeçalho, que abre a
+  lista completa (no Laravel não havia como chegar às outras áreas,
+  TELAS-207). O título da tela vai no cabeçalho e o subtítulo aparece também
+  no celular (TELAS-208). "Clientes" fica ativo em `/painel/clientes/<ulid>`
+  (TELAS-209).
+- **Usuário do cliente em `/painel/integracoes` ou `/painel/configuracoes`**
+  vai para `/portal` (o `requireAgency()` do layout do painel), em vez de 403
+  (TELAS-007, AUTH-090): ambos negam, sem tela técnica para o cliente.
+- **Portal:** o item ativo é marcado e o nome/inicial do cliente leva a
+  `/portal` (TELAS-210). O logo do cliente ainda não aparece (sempre a
+  inicial na cor do cliente): a rota autenticada do logo chega com o módulo
+  de mídia (no Laravel o logo do portal também não carregava, TELAS-217).
+- **Telas de acesso:** Server Actions finas em `src/app/_actions/auth.ts` que
+  chamam `src/server/modules/users/form-actions.ts`; funcionam sem
+  JavaScript. "Manter conectado" saiu (seção 4.1). Aviso depois de
+  redirecionar (o `session('status')`) vai na URL só como chave conhecida
+  (`/entrar?aviso=senha-redefinida`, `STATUS_NOTICES`), nunca como texto.
+  **O primeiro acesso já entra:** `createFirstOwnerAction` cria a sessão e
+  vai para `/painel` (o caso de uso `createFirstOwner` continua sem sessão,
+  para o CLI). `/primeiro-acesso` responde 404 quando há usuário.
+- **Redirecionamento global para `/primeiro-acesso`** (AUTH-105) no
+  `src/proxy.ts`, com a tabela `users` vazia; o resultado "já existe
+  usuário" fica guardado no processo (nenhuma consulta depois disso). `/api/*`
+  (health, webhooks, OAuth) e arquivos estáticos não são redirecionados.
+- **Páginas de erro** (`not-found.tsx`, `forbidden.tsx`, `error.tsx`,
+  `global-error.tsx`) com os textos do Laravel e o título "{erro} —
+  {agência}" (no Laravel, "— Recjota" fixo, TELAS-214). **403:** `forbidden()`
+  do Next 16 (`experimental.authInterrupts`), chamado direto pela página ou
+  por `withPageErrors()` (`src/server/lib/page-guards.ts`), que converte
+  `ForbiddenError` em 403 e `NotFoundError` em 404. O 403 não mostra o
+  "Detalhe" (o `forbidden()` não carrega mensagem; as das policies são
+  genéricas). 419/429/503 ficam no catálogo `src/components/errors/error-content.ts`
+  para as telas que precisarem; Server Actions mostram o 429 no formulário.
+  O 500 mostra o `digest`, que liga ao log. **Sem `loading.tsx` nas áreas
+  logadas:** com ele a resposta começa a ser enviada antes da checagem e um
+  `forbidden()`/`notFound()` sai com status 200 (o Next só manda 403/404 antes
+  do streaming). O `Skeleton` fica para trechos em `<Suspense>` que não
+  decidem acesso.
+- **CSP** (seção 10) no `src/proxy.ts`: nonce novo por requisição (o Next o
+  aplica nos próprios scripts; o layout raiz no script de tema),
+  `'strict-dynamic'`, `worker-src`/`manifest-src 'self'`,
+  `upgrade-insecure-requests` e HSTS só quando o `X-Forwarded-Proto` do Caddy
+  é https. `style-src` mantém `'unsafe-inline'` (React grava `style="…"` no
+  HTML e o Radix injeta `<style>`; atributo de estilo não aceita nonce).
+  O proxy também grava o caminho pedido em `x-request-path`, para o login
+  voltar à URL pretendida (os layouts não recebem o caminho do Next).
+  Prefetch do `<Link>` não passa pelo proxy (recomendação do Next).
+- **`lang="pt-BR"` fixo** em todas as telas (no Laravel dependia de
+  `APP_LOCALE`, TELAS-215).
+- **PWA:** `src/app/manifest.ts` (dinâmico: nome e cor da agência), ícones
+  em `public/icons` gerados por `node scripts/generate-icons.mjs`,
+  `public/sw.js` com cache só do que é estático e versionado (páginas e dados
+  nunca vêm do cache), página "Sem conexão" e Web Push (`{title, body, url,
+  tag}`; o clique abre a URL do próprio site). O SW é registrado só no build
+  de produção.
+- **E2E:** `npm run build && npm run e2e`. O webServer recria o banco
+  `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
+  **standalone** como a imagem Docker (`scripts/e2e-server.mjs`). Se a
+  revisão do Chromium do Playwright não estiver baixada, usa
+  `E2E_CHROMIUM_PATH` ou o Chromium de `PLAYWRIGHT_BROWSERS_PATH`.

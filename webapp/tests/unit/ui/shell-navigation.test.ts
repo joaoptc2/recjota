@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import type { AuthUser } from '@/server/auth/auth-user';
+import type { RequestContext } from '@/server/authz/context';
+import { agencyNavigationFor, canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { clientInitial, resolvePrimaryColor } from '@/server/modules/shell/queries';
+import { RoleName, UserType } from '@/shared/enums';
+
+function contextFor(role: RoleName | null, type: UserType = UserType.Agency): RequestContext {
+  const user: AuthUser = {
+    id: 1,
+    ulid: '01JTESTE0000000000000000AA',
+    name: 'Pessoa',
+    email: 'p@x.test',
+    type,
+    role,
+    isActive: true,
+    timezone: 'America/Sao_Paulo',
+    locale: 'pt_BR',
+    avatarPath: null,
+    lastLoginAt: null,
+  };
+  const all = role === RoleName.Owner || role === RoleName.Admin;
+  return {
+    user,
+    roles: role === null ? [] : [role],
+    accessibleClientIds: all && type === UserType.Agency ? 'all' : [10],
+    activeClientId: null,
+    system: false,
+  };
+}
+
+const EVERYTHING = [
+  'dashboard',
+  'clients',
+  'calendar',
+  'approvals',
+  'media',
+  'tasks',
+  'reports',
+  'integrations',
+  'settings',
+];
+
+describe('menu do painel por papel (o que a página abre, o menu mostra)', () => {
+  it('owner e admin veem as nove áreas', () => {
+    expect(agencyNavigationFor(contextFor(RoleName.Owner))).toEqual(EVERYTHING);
+    expect(agencyNavigationFor(contextFor(RoleName.Admin))).toEqual(EVERYTHING);
+  });
+
+  it('gestor não vê Configurações (settings.manage é de owner/admin, TELAS-095)', () => {
+    expect(agencyNavigationFor(contextFor(RoleName.Gestor))).toEqual(
+      EVERYTHING.filter((key) => key !== 'settings'),
+    );
+  });
+
+  it('criador não vê Integrações nem Configurações (TELAS-094/095)', () => {
+    const keys = agencyNavigationFor(contextFor(RoleName.Criador));
+    expect(keys).not.toContain('integrations');
+    expect(keys).not.toContain('settings');
+    expect(keys.slice(0, 4)).toEqual(['dashboard', 'clients', 'calendar', 'approvals']);
+  });
+
+  it('usuário sem papel só vê o Painel', () => {
+    expect(agencyNavigationFor(contextFor(null))).toEqual(['dashboard']);
+  });
+
+  it('usuário do cliente nunca abre Integrações nem Configurações, mesmo com papel alto', () => {
+    const ctx = contextFor(RoleName.ClientAdmin, UserType.Client);
+    expect(canOpenAgencyArea(ctx, 'integrations')).toBe(false);
+    expect(canOpenAgencyArea(ctx, 'settings')).toBe(false);
+  });
+});
+
+describe('white-label do portal', () => {
+  it('cor do cliente quando válida; senão a da agência (Client::primaryColor)', () => {
+    expect(resolvePrimaryColor('#B45309', '#4F46E5')).toBe('#B45309');
+    expect(resolvePrimaryColor(' #0f766e ', '#4F46E5')).toBe('#0f766e');
+    expect(resolvePrimaryColor('red; background:url(x)', '#4F46E5')).toBe('#4F46E5');
+    expect(resolvePrimaryColor(undefined, '#4F46E5')).toBe('#4F46E5');
+    expect(resolvePrimaryColor(undefined, 'roxo')).toBe('#4F46E5');
+  });
+
+  it('inicial do nome do cliente, "?" sem nome (TELAS-026)', () => {
+    expect(clientInitial('Acme Café')).toBe('A');
+    expect(clientInitial('élan')).toBe('É');
+    expect(clientInitial('  bonsai')).toBe('B');
+    expect(clientInitial('')).toBe('?');
+    expect(clientInitial(null)).toBe('?');
+  });
+});

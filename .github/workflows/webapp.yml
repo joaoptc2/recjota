@@ -76,11 +76,35 @@ jobs:
       - name: Lint e formatação (Biome)
         run: npm run lint
 
+      - name: Migrations e seed (o seed roda duas vezes para provar que é idempotente)
+        run: |
+          npm run db:migrate
+          npm run db:seed
+          npm run db:seed
+
       - name: Testes (unitários e integração com Postgres e Redis)
         run: npm test
 
       - name: Build do Next (standalone)
         run: npm run build
+
+      - name: Navegador do Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E (Playwright, celular e desktop, sobre o build standalone)
+        env:
+          # O webServer do playwright.config.ts recria este banco a cada execução.
+          E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_REDIS_URL: redis://localhost:6379
+        run: npm run e2e
+
+      - name: Relatório do Playwright
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: webapp/playwright-report
+          retention-days: 7
 
       - name: Build do worker
         run: npm run worker:build

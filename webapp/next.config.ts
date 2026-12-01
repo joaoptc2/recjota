@@ -25,6 +25,11 @@ const nextConfig: NextConfig = {
   ],
   poweredByHeader: false,
   reactStrictMode: true,
+  experimental: {
+    // forbidden() → página 403 em pt-BR (src/app/forbidden.tsx). Ver
+    // src/server/lib/page-guards.ts e docs/ARQUITETURA.md, seção 15.
+    authInterrupts: true,
+  },
 };
 
 export default nextConfig;

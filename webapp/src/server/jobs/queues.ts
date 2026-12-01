@@ -217,6 +217,9 @@ export interface EnqueueOptions {
   /** Id determinístico (ver `jobIdFor`): reenfileirar o mesmo id não duplica. */
   jobId?: string;
   priority?: number;
+  /** Sobrescreve a limpeza do histórico (ex.: `true` apaga o job assim que termina). */
+  removeOnComplete?: JobsOptions['removeOnComplete'];
+  removeOnFail?: JobsOptions['removeOnFail'];
 }
 
 /** Enfileira um job com payload validado. Lança `JobPayloadError` se o payload for inválido. */
@@ -231,6 +234,9 @@ export async function enqueue<N extends JobName>(
   if (options.delay !== undefined) jobOptions.delay = options.delay;
   if (options.jobId !== undefined) jobOptions.jobId = options.jobId;
   if (options.priority !== undefined) jobOptions.priority = options.priority;
+  if (options.removeOnComplete !== undefined)
+    jobOptions.removeOnComplete = options.removeOnComplete;
+  if (options.removeOnFail !== undefined) jobOptions.removeOnFail = options.removeOnFail;
   return queue.add(name, data, jobOptions);
 }
 

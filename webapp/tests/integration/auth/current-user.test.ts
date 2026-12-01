@@ -1,0 +1,118 @@
+import { eq } from 'drizzle-orm';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCurrentUser,
+  redirectIfAuthenticated,
+  requireAgency,
+  requireClientUser,
+  requireUser,
+} from '@/server/auth/current-user';
+import {
+  createSession,
+  SESSION_COOKIE,
+  SESSION_TOUCH_INTERVAL_MS,
+  sessionCookieOptions,
+} from '@/server/auth/session';
+import { getRequestContext } from '@/server/authz/context';
+import { getDb } from '@/server/db/client';
+import { sessions, users } from '@/server/db/schema';
+import { resetEnvCache } from '@/server/lib/env';
+import { RoleName } from '@/shared/enums';
+import { resetDb } from '../../helpers/db';
+import { createClient, createUser } from '../../helpers/factories';
+import { expectRedirect, fakeRequest, resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+
+async function signIn(userId: number, now?: Date) {
+  const { token } = await createSession(userId, {}, { now });
+  fakeRequest.cookies.set(SESSION_COOKIE, { name: SESSION_COOKIE, value: token, options: {} });
+  return token;
+}
+
+describe('usuário atual e guardas de área', () => {
+  beforeEach(async () => {
+    await resetDb();
+    resetFakeRequest();
+  });
+
+  it('visitante: getCurrentUser é null e requireUser manda para o login guardando o destino', async () => {
+    expect(await getCurrentUser()).toBeNull();
+    await expectRedirect(requireUser(), '/entrar');
+    await expectRedirect(
+      requireUser({ returnTo: '/painel/posts' }),
+      '/entrar?voltar=%2Fpainel%2Fposts',
+    );
+    await expectRedirect(requireAgency(), '/entrar');
+    await expectRedirect(requireClientUser(), '/entrar');
+    await expectRedirect(getRequestContext(), '/entrar');
+  });
+
+  it('cookie com token inválido é apagado', async () => {
+    fakeRequest.cookies.set(SESSION_COOKIE, { name: SESSION_COOKIE, value: 'lixo', options: {} });
+    expect(await getCurrentUser()).toBeNull();
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(false);
+  });
+
+  it('agência passa no painel e é mandada do portal para o painel', async () => {
+    const gestor = await createUser({ role: RoleName.Gestor });
+    await signIn(gestor.id);
+    expect((await requireUser()).id).toBe(gestor.id);
+    expect((await requireAgency()).id).toBe(gestor.id);
+    await expectRedirect(requireClientUser(), '/painel');
+    await expectRedirect(redirectIfAuthenticated(), '/painel');
+  });
+
+  it('cliente passa no portal e é mandado do painel para o portal', async () => {
+    const client = await createClient();
+    const viewer = await createUser({ role: RoleName.ClientViewer, clients: [client] });
+    await signIn(viewer.id);
+    expect((await requireClientUser()).id).toBe(viewer.id);
+    await expectRedirect(requireAgency(), '/portal');
+    await expectRedirect(redirectIfAuthenticated(), '/portal');
+    const ctx = await getRequestContext();
+    expect(ctx.accessibleClientIds).toEqual([client.id]);
+    expect(ctx.activeClientId).toBe(client.id);
+  });
+
+  it('conta desativada com sessão aberta vai para o login com o aviso e perde o cookie', async () => {
+    const gestor = await createUser({ role: RoleName.Gestor });
+    await signIn(gestor.id);
+    await getDb().update(users).set({ isActive: false }).where(eq(users.id, gestor.id));
+    await expectRedirect(requireUser(), '/entrar?conta=desativada');
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(false);
+    expect(await getDb().select().from(sessions)).toHaveLength(0);
+  });
+
+  it('renova o cookie junto com a sessão; em Server Component (cookie só leitura) não quebra', async () => {
+    const gestor = await createUser({ role: RoleName.Gestor });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const token = await signIn(gestor.id, old);
+    expect(await getCurrentUser()).not.toBeNull();
+    const cookie = fakeRequest.cookies.get(SESSION_COOKIE);
+    expect(cookie?.value).toBe(token);
+    expect(cookie?.options).toMatchObject({
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      secure: false,
+    });
+
+    const other = await createUser({ role: RoleName.Gestor });
+    resetFakeRequest({ cookiesReadOnly: true });
+    const otherToken = (await createSession(other.id, {}, { now: old })).token;
+    fakeRequest.cookies.set(SESSION_COOKIE, {
+      name: SESSION_COOKIE,
+      value: otherToken,
+      options: {},
+    });
+    expect((await getCurrentUser())?.id).toBe(other.id);
+  });
+
+  it('cookie é secure em produção', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('APP_KEY', 'cHJvZC1rZXktcmVjam90YS10ZXN0LTMyLWJ5dGVzLTE=');
+    resetEnvCache();
+    expect(sessionCookieOptions(new Date()).secure).toBe(true);
+  });
+});

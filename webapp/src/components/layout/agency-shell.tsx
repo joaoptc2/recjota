@@ -1,0 +1,88 @@
+import type { ReactNode } from 'react';
+import { ThemeToggle } from '@/components/theme/theme-toggle';
+import type { AgencyNavKey } from '@/shared/navigation';
+import {
+  AgencyBottomNav,
+  AgencyMenuDrawer,
+  AgencyMobileTitle,
+  AgencySidebarNav,
+} from './agency-nav';
+import { LogoutButton } from './logout-button';
+import { SkipLink } from './skip-link';
+
+/**
+ * Casca do painel da agência (layout `app` do Laravel, TELAS-017 a TELAS-023):
+ * barra lateral fixa a partir de 1024 px; abaixo, cabeçalho fixo com menu,
+ * tema e sair, e barra inferior de 4 ícones.
+ */
+export interface AgencyShellProps {
+  agencyName: string;
+  userName: string;
+  roleLabel: string;
+  navKeys: readonly AgencyNavKey[];
+  children: ReactNode;
+}
+
+export function AgencyShell({
+  agencyName,
+  userName,
+  roleLabel,
+  navKeys,
+  children,
+}: AgencyShellProps) {
+  return (
+    <div className="min-h-dvh pb-bottomnav lg:pb-0">
+      <SkipLink />
+      <div className="lg:flex">
+        <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:block lg:h-dvh dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex h-full flex-col p-4">
+            <div className="px-2 py-3">
+              <p className="text-lg font-semibold tracking-tight">{agencyName}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Painel da agência</p>
+            </div>
+
+            <AgencySidebarNav keys={navKeys} />
+
+            <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+              <p className="px-3 text-sm font-medium" data-testid="user-name">
+                {userName}
+              </p>
+              <p className="px-3 text-xs text-slate-500 dark:text-slate-400">{roleLabel}</p>
+              <div className="mt-2 flex items-center gap-1">
+                <ThemeToggle />
+                <LogoutButton />
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <div className="min-w-0 flex-1">
+          <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-2 py-2 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-900/90">
+            <div className="flex min-w-0 items-center gap-1">
+              <AgencyMenuDrawer
+                keys={navKeys}
+                agencyName={agencyName}
+                userName={userName}
+                roleLabel={roleLabel}
+              />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold">{agencyName}</p>
+                <AgencyMobileTitle keys={navKeys} />
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <ThemeToggle />
+              <LogoutButton variant="icon" />
+            </div>
+          </header>
+
+          <main id="conteudo" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+            {children}
+          </main>
+        </div>
+      </div>
+
+      <AgencyBottomNav keys={navKeys} />
+    </div>
+  );
+}

@@ -1,0 +1,51 @@
+import {
+  Calendar,
+  ChartLine,
+  File,
+  Image,
+  LayoutDashboard,
+  Link,
+  ListChecks,
+  LogOut,
+  type LucideIcon,
+  type LucideProps,
+  Menu,
+  PenLine,
+  Settings,
+  SquareCheck,
+  Sun,
+  Users,
+} from 'lucide-react';
+
+/**
+ * Ícones do Laravel (`../app/Support/Icons.php`, TELAS-038/039) com os
+ * equivalentes do lucide-react: traço 1.7, 20 px (`size-5`), `aria-hidden`.
+ * Os nomes são os mesmos do PHP, para as telas portadas citarem o mesmo ícone.
+ */
+export const ICONS = {
+  dashboard: LayoutDashboard,
+  clients: Users,
+  calendar: Calendar,
+  approvals: SquareCheck,
+  media: Image,
+  tasks: ListChecks,
+  reports: ChartLine,
+  settings: Settings,
+  integrations: Link,
+  files: File,
+  briefs: PenLine,
+  menu: Menu,
+  theme: Sun,
+  logout: LogOut,
+} as const satisfies Record<string, LucideIcon>;
+
+export type IconName = keyof typeof ICONS;
+
+export interface IconProps extends Omit<LucideProps, 'ref'> {
+  name: IconName;
+}
+
+export function Icon({ name, size = 20, strokeWidth = 1.7, ...props }: IconProps) {
+  const Component = ICONS[name];
+  return <Component aria-hidden="true" size={size} strokeWidth={strokeWidth} {...props} />;
+}

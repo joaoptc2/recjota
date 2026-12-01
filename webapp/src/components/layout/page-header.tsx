@@ -1,0 +1,48 @@
+import type { ReactNode } from 'react';
+import { cn } from '@/components/ui/cn';
+
+/**
+ * Título e subtítulo da tela. No painel o título fica no cabeçalho do
+ * celular e o `h1` só aparece a partir de 1024 px (TELAS-021) — continua no
+ * HTML para o leitor de tela; o subtítulo aparece sempre (no Laravel sumia no
+ * celular, TELAS-208). No portal o título aparece sempre (TELAS-028).
+ */
+export function PageHeader({
+  title,
+  subtitle,
+  variant = 'agency',
+  actions,
+  className,
+}: {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  variant?: 'agency' | 'portal';
+  actions?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn('flex flex-wrap items-start justify-between gap-3', className)}>
+      <div className="min-w-0">
+        <h1
+          className={cn(
+            'font-semibold tracking-tight',
+            variant === 'agency' ? 'sr-only text-2xl lg:not-sr-only' : 'text-xl',
+          )}
+        >
+          {title}
+        </h1>
+        {subtitle !== undefined && (
+          <p
+            className={cn(
+              'text-sm text-slate-500 dark:text-slate-400',
+              variant === 'agency' ? 'lg:mt-1' : 'mt-1',
+            )}
+          >
+            {subtitle}
+          </p>
+        )}
+      </div>
+      {actions !== undefined && <div className="flex items-center gap-2">{actions}</div>}
+    </div>
+  );
+}

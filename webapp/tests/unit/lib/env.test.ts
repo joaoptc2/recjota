@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { parseEnv as parseDotEnv } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEV_APP_KEY,
@@ -10,16 +11,20 @@ import {
   resetEnvCache,
 } from '@/server/lib/env';
 
-/** Leitor mínimo de .env (KEY=valor, aspas duplas opcionais, # comentário). */
+/**
+ * Lê o .env com o leitor do próprio Node (o mesmo de `--env-file`; o Next usa
+ * o dotenv, que trata `#` e aspas do mesmo jeito).
+ */
 function readDotEnv(file: string): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-    if (match?.[1] !== undefined) {
-      values[match[1]] = (match[2] ?? '').replace(/^"(.*)"$/, '$1');
-    }
-  }
-  return values;
+  return parseDotEnv(readFileSync(file, 'utf8')) as Record<string, string>;
+}
+
+/** Atribuições `VAR=valor` com valor escrito (não vazio) no arquivo. */
+function writtenAssignments(file: string): string[] {
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .map((line) => /^([A-Z0-9_]+)=(.+)$/.exec(line.trim())?.[1])
+    .filter((name): name is string => name !== undefined);
 }
 
 const VALID_KEY = Buffer.alloc(32, 1).toString('base64');
@@ -150,11 +155,17 @@ describe('env (leitura preguiçosa de process.env)', () => {
 });
 
 describe('.env.example', () => {
-  const example = readDotEnv(new URL('../../../.env.example', import.meta.url).pathname);
+  const file = new URL('../../../.env.example', import.meta.url).pathname;
+  const example = readDotEnv(file);
 
   it('documenta todas as variáveis reconhecidas', () => {
     const missing = ENV_VARIABLES.filter((variable) => !(variable in example));
     expect(missing).toEqual([]);
+  });
+
+  it('nenhum valor escrito se perde na leitura (ex.: # sem aspas vira comentário)', () => {
+    const lost = writtenAssignments(file).filter((variable) => !example[variable]);
+    expect(lost).toEqual([]);
   });
 
   it('é válido como está (desenvolvimento) e com uma APP_KEY em produção', () => {

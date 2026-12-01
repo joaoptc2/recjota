@@ -1,0 +1,112 @@
+import 'server-only';
+
+/**
+ * Cabeçalhos de segurança (docs/ARQUITETURA.md, seção 10; AUTH-097/098,
+ * TELAS-206). Iguais aos do `SecurityHeaders` do Laravel, com uma troca: em
+ * `script-src` sai `'unsafe-inline' 'unsafe-eval'` (exigência do Livewire) e
+ * entra nonce por requisição + `'strict-dynamic'`. Os hosts do Google Picker
+ * continuam listados para navegadores sem CSP 3.
+ *
+ * `style-src` mantém `'unsafe-inline'`: React grava `style="…"` no HTML do
+ * servidor (cor do cliente no portal) e o Radix injeta `<style>` para travar a
+ * rolagem do diálogo; atributo de estilo não aceita nonce. Injeção de CSS é
+ * risco bem menor que de script, que segue bloqueada.
+ */
+
+export const CSP_DIRECTIVES = Object.freeze({
+  'default-src': ["'self'"],
+  'base-uri': ["'self'"],
+  'object-src': ["'none'"],
+  'frame-ancestors': ["'self'"],
+  'script-src': ["'self'", 'https://apis.google.com', 'https://accounts.google.com'],
+  'style-src': ["'self'", "'unsafe-inline'"],
+  'img-src': ["'self'", 'data:', 'blob:', 'https:'],
+  'font-src': ["'self'", 'data:'],
+  'connect-src': [
+    "'self'",
+    'https://apis.google.com',
+    'https://www.googleapis.com',
+    'https://accounts.google.com',
+    'https://docs.google.com',
+  ],
+  'frame-src': [
+    "'self'",
+    'https://docs.google.com',
+    'https://accounts.google.com',
+    'https://content.googleapis.com',
+    'https://apis.google.com',
+  ],
+  // Service worker do PWA e manifesto: só do próprio site.
+  'worker-src': ["'self'"],
+  'manifest-src': ["'self'"],
+  'form-action': [
+    "'self'",
+    'https://accounts.google.com',
+    'https://login.microsoftonline.com',
+    'https://www.instagram.com',
+    'https://api.instagram.com',
+  ],
+} satisfies Record<string, string[]>);
+
+export interface CspOptions {
+  nonce: string;
+  /** HTTPS: acrescenta `upgrade-insecure-requests` (em HTTP quebraria o site local). */
+  https: boolean;
+  /** Desenvolvimento: o React usa `eval` para reconstruir pilhas de erro. */
+  development?: boolean;
+}
+
+export function buildContentSecurityPolicy({
+  nonce,
+  https,
+  development = false,
+}: CspOptions): string {
+  const directives: string[] = [];
+  for (const [name, sources] of Object.entries(CSP_DIRECTIVES)) {
+    const values =
+      name === 'script-src'
+        ? [
+            sources[0],
+            `'nonce-${nonce}'`,
+            "'strict-dynamic'",
+            ...(development ? ["'unsafe-eval'"] : []),
+            ...sources.slice(1),
+          ]
+        : sources;
+    directives.push(`${name} ${values.join(' ')}`);
+  }
+  if (https) {
+    directives.push('upgrade-insecure-requests');
+  }
+  return directives.join('; ');
+}
+
+/** Cabeçalhos fixos de toda resposta (aplicados também pelo next.config.ts). */
+export const STATIC_SECURITY_HEADERS = Object.freeze({
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'X-Permitted-Cross-Domain-Policies': 'none',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+});
+
+export const HSTS_HEADER = 'max-age=31536000; includeSubDomains';
+
+/** Nonce de 128 bits em base64 (novo a cada requisição). */
+export function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Buffer.from(bytes).toString('base64');
+}
+
+/**
+ * A requisição chegou por HTTPS? Atrás do Caddy o Next recebe HTTP; vale o
+ * `X-Forwarded-Proto` que o Caddy grava.
+ */
+export function isHttpsRequest(protocol: string, forwardedProto: string | null): boolean {
+  const proto = forwardedProto?.split(',')[0]?.trim().toLowerCase();
+  if (proto !== undefined && proto !== '') {
+    return proto === 'https';
+  }
+  return protocol === 'https:';
+}
