@@ -5,7 +5,7 @@ import { UnrecoverableError, Worker } from 'bullmq';
 import { closeDb } from '@/server/db/client';
 import {
   closeQueues,
-  getRedis,
+  createRedisConnection,
   isJobName,
   parseJobPayload,
   QUEUE_NAMES,
@@ -13,6 +13,7 @@ import {
   queuePrefix,
 } from '@/server/jobs/queues';
 import { type SchedulerDefinition, schedulers, syncSchedulers } from '@/server/jobs/schedulers';
+import { getEnv, productionWarnings } from '@/server/lib/env';
 import { createLogger } from '@/server/lib/logger';
 import { type JobProcessor, type ProcessorRegistry, processors } from './processors';
 
@@ -48,7 +49,10 @@ export interface WorkerHandle {
 export async function startWorker(options: StartWorkerOptions = {}): Promise<WorkerHandle> {
   const registry = options.processors ?? processors;
   const queueNames = options.queues ?? QUEUE_NAMES;
-  const connection = getRedis();
+  // Conexão própria, bloqueante (maxRetriesPerRequest: null, sem timeout de
+  // comando), como o Worker do BullMQ exige. Os produtores do worker
+  // (agendadores, enqueue nos processadores) usam a compartilhada (getRedis).
+  const connection = createRedisConnection({ blocking: true });
   const prefix = queuePrefix();
 
   const workers = queueNames.map((queueName) => {
@@ -92,6 +96,7 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
       stopping ??= (async () => {
         log.info('Encerrando o worker: aguardando os jobs em andamento');
         await Promise.all(workers.map((worker) => worker.close()));
+        await connection.quit().catch(() => connection.disconnect());
         await closeQueues();
         await closeDb();
         log.info('Worker encerrado');
@@ -104,6 +109,9 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
 const SHUTDOWN_TIMEOUT_MS = 60_000;
 
 async function main(): Promise<void> {
+  for (const warning of productionWarnings(getEnv())) {
+    log.warn(warning);
+  }
   const handle = await startWorker();
   let signals = 0;
   const shutdown = (signal: NodeJS.Signals) => {

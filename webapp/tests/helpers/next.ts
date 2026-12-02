@@ -64,9 +64,11 @@ const cookieStore = {
     }
     return cookieStore;
   },
-  delete(name: string) {
+  delete(nameOrOptions: string | { name: string }) {
     assertWritable();
-    fakeRequest.cookies.delete(name);
+    fakeRequest.cookies.delete(
+      typeof nameOrOptions === 'string' ? nameOrOptions : nameOrOptions.name,
+    );
     return cookieStore;
   },
 };

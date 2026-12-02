@@ -9,10 +9,9 @@ import {
 } from '@/server/auth/password';
 import {
   clearRateLimit,
-  hitRateLimit,
-  inspectRateLimit,
   loginThrottleKey,
   RATE_LIMITS,
+  reserveRateLimit,
 } from '@/server/auth/rate-limit';
 import { createSession, type SessionMeta, type SessionRow } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
@@ -27,12 +26,15 @@ import { MESSAGES } from '../rules';
  * Login por e-mail e senha (LoginController + LoginRequest do Laravel,
  * AUTH-002 a AUTH-007). Ordem:
  * 1. valida a entrada — campo vazio ou e-mail inválido não conta tentativa;
- * 2. bloqueio: com 5 falhas no último minuto para este e-mail+IP, recusa
- *    (mesmo com a senha certa) dizendo quantos segundos faltam;
- * 3. credencial errada (ou usuário inexistente/excluído) conta uma falha e
- *    responde sempre "E-mail ou senha incorretos.";
- * 4. conta desativada é recusada sem contar nem zerar falhas;
+ * 2. bloqueio: reserva atomicamente uma das 5 vagas do último minuto para
+ *    este e-mail+IP (/64 no IPv6) antes de conferir a senha; sem vaga,
+ *    recusa (mesmo com a senha certa) dizendo quantos segundos faltam.
+ *    Tentativas simultâneas não passam todas antes de a falha ser registrada;
+ * 3. credencial errada (ou usuário inexistente/excluído) mantém a vaga como
+ *    falha e responde sempre "E-mail ou senha incorretos.";
+ * 4. conta desativada é recusada devolvendo a vaga (não conta nem zera);
  * 5. sucesso zera as falhas, grava `last_login_at` e abre a sessão.
+ *    Erro inesperado no meio devolve a vaga.
  *
  * Não grava o cookie: quem chama (`loginAction`) faz isso com o token.
  */
@@ -55,35 +57,50 @@ export async function login(input: unknown, meta: LoginMeta): Promise<LoginSucce
   const email = normalizeEmail(data.email);
   const throttleKey = loginThrottleKey(email, meta.ip);
 
-  const limit = await inspectRateLimit(RATE_LIMITS.loginFailures, throttleKey);
-  if (limit.limited) {
-    throw ValidationError.field('email', MESSAGES.tooManyLoginAttempts(limit.retryAfterSeconds));
+  const reservation = await reserveRateLimit(RATE_LIMITS.loginFailures, throttleKey);
+  if (reservation.limited) {
+    throw ValidationError.field(
+      'email',
+      MESSAGES.tooManyLoginAttempts(reservation.retryAfterSeconds),
+    );
   }
 
   const db = getDb();
-  const [row] = await db
-    .select()
-    .from(users)
-    .where(and(sql`lower(${users.email}) = ${email}`, isNull(users.deletedAt)))
-    .limit(1);
+  let row: typeof users.$inferSelect | undefined;
+  let settled = false;
+  try {
+    [row] = await db
+      .select()
+      .from(users)
+      .where(and(sql`lower(${users.email}) = ${email}`, isNull(users.deletedAt)))
+      .limit(1);
 
-  let valid = false;
-  if (row === undefined) {
-    // Mesmo tempo de resposta exista ou não o e-mail.
-    await burnPasswordCheck(data.password);
-  } else {
-    valid = await verifyPassword(row.password, data.password);
-  }
-  if (row === undefined || !valid) {
-    await hitRateLimit(RATE_LIMITS.loginFailures, throttleKey);
-    throw ValidationError.field('email', MESSAGES.invalidCredentials);
-  }
+    let valid = false;
+    if (row === undefined) {
+      // Mesmo tempo de resposta exista ou não o e-mail.
+      await burnPasswordCheck(data.password);
+    } else {
+      valid = await verifyPassword(row.password, data.password);
+    }
+    if (row === undefined || !valid) {
+      // A vaga reservada fica como a falha desta tentativa.
+      settled = true;
+      throw ValidationError.field('email', MESSAGES.invalidCredentials);
+    }
 
-  if (!row.isActive) {
-    throw ValidationError.field('email', MESSAGES.inactiveAccount);
-  }
+    if (!row.isActive) {
+      throw ValidationError.field('email', MESSAGES.inactiveAccount);
+    }
 
-  await clearRateLimit(RATE_LIMITS.loginFailures, throttleKey);
+    await clearRateLimit(RATE_LIMITS.loginFailures, throttleKey);
+    settled = true;
+  } catch (error) {
+    if (!settled) {
+      // Conta desativada ou erro inesperado: a tentativa não conta.
+      await reservation.release().catch(() => undefined);
+    }
+    throw error;
+  }
 
   const now = new Date();
   const changes: Partial<typeof users.$inferInsert> = { lastLoginAt: now };

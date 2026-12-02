@@ -40,5 +40,7 @@ export const calendarEvents = pgTable(
   (t) => [
     index('calendar_events_client_id_starts_at_index').on(t.clientId, t.startsAt),
     enumCheck('calendar_events', t.type, CalendarEventType.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('calendar_events_created_by_index').on(t.createdBy),
   ],
 );

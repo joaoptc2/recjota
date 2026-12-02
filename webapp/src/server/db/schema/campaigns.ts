@@ -21,5 +21,9 @@ export const campaigns = pgTable(
     ...timestamps(),
     ...softDeletes(),
   },
-  (t) => [index('campaigns_client_id_starts_at_index').on(t.clientId, t.startsAt)],
+  (t) => [
+    index('campaigns_client_id_starts_at_index').on(t.clientId, t.startsAt),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('campaigns_created_by_index').on(t.createdBy),
+  ],
 );

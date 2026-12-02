@@ -5,10 +5,18 @@ on:
     paths:
       - 'webapp/**'
       - '.github/workflows/webapp.yml'
+      # A paridade dos enums (tests/unit/enums/parity.test.ts) lê estes
+      # arquivos do Laravel: mudança neles precisa rodar a checagem.
+      - 'app/Support/Enums/**'
+      - 'app/Support/Exceptions/InvalidStateTransition.php'
+      - 'config/agency.php'
   pull_request:
     paths:
       - 'webapp/**'
       - '.github/workflows/webapp.yml'
+      - 'app/Support/Enums/**'
+      - 'app/Support/Exceptions/InvalidStateTransition.php'
+      - 'config/agency.php'
 
 permissions:
   contents: read
@@ -70,6 +78,15 @@ jobs:
       - name: Instalar dependências
         run: npm ci --no-audit --no-fund
 
+      - name: Migrations em dia com o schema (drizzle/ x src/server/db/schema)
+        run: |
+          timeout 120 npx drizzle-kit generate --name ci-drift-check
+          if ! git diff --quiet -- drizzle/ || [ -n "$(git status --porcelain --untracked-files=all -- drizzle/)" ]; then
+            git status --short -- drizzle/
+            echo "::error::O schema mudou sem migration. Rode npm run db:generate e versione o que mudou em webapp/drizzle/."
+            exit 1
+          fi
+
       - name: Tipos (tsc)
         run: npm run typecheck
 
@@ -108,3 +125,129 @@ jobs:
 
       - name: Build do worker
         run: npm run worker:build
+
+  docker:
+    # A imagem de produção (Dockerfile + entrypoint + compose) construída e
+    # executada de verdade: sem isto, pacotes apt, externals do worker e o
+    # entrypoint só seriam testados na VPS, no primeiro docker compose up.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: recjota
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      CI_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota
+      CI_REDIS_URL: redis://localhost:6379
+      CI_APP_URL: http://localhost:3000
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sintaxe dos scripts de shell
+        run: for f in docker/*.sh; do sh -n "$f"; done
+
+      - name: docker compose config (com o .env.example)
+        run: |
+          cp .env.example .env
+          # Sem POSTGRES_PASSWORD o compose precisa recusar subir.
+          if docker compose -f docker-compose.yml config -q 2>/dev/null; then
+            echo "::error::docker compose aceitou POSTGRES_PASSWORD vazia."
+            exit 1
+          fi
+          POSTGRES_PASSWORD=ci docker compose -f docker-compose.yml config -q
+          rm .env
+
+      - name: Caddyfile válido (caddy validate)
+        run: |
+          docker run --rm -e APP_DOMAIN=app.exemplo.com.br -e ACME_EMAIL=ti@exemplo.com.br \
+            -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Build da imagem
+        run: docker build -t recjota-webapp:ci .
+
+      - name: Ferramentas da imagem (Chromium, ffmpeg, fontes)
+        run: |
+          docker run --rm --entrypoint sh recjota-webapp:ci -c \
+            'chromium --version && ffmpeg -version | head -1 && ffprobe -version | head -1 && fc-list | grep -qi noto'
+          docker run --rm --entrypoint node -w /app/worker recjota-webapp:ci -e "
+            import('playwright-core').then(async ({ chromium }) => {
+              const browser = await chromium.launch({
+                executablePath: '/usr/bin/chromium',
+                args: ['--no-sandbox', '--disable-dev-shm-usage'],
+              });
+              console.log('Chromium do playwright-core:', browser.version());
+              await browser.close();
+            });"
+
+      - name: Web (migrations no start e /api/health)
+        run: |
+          KEY=$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))")
+          echo "::add-mask::$KEY"
+          echo "CI_APP_KEY=$KEY" >> "$GITHUB_ENV"
+          docker run -d --name web --init --network host \
+            -e RUN_MIGRATIONS=1 -e APP_KEY="$KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci
+          for i in $(seq 1 45); do
+            if curl -fsS http://localhost:3000/api/health; then
+              echo
+              break
+            fi
+            if [ "$i" = 45 ]; then
+              echo "::error::O web não respondeu em /api/health em 90 s."
+              docker logs web
+              exit 1
+            fi
+            sleep 2
+          done
+          test "$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc 'select count(*) > 0 from drizzle.__drizzle_migrations')" = t
+          # Banco vazio: o start imprime o link de primeiro acesso com a chave.
+          docker logs web 2>&1 | grep -q "Primeiro acesso: $CI_APP_URL/primeiro-acesso?chave="
+
+      - name: Worker (sobe e encerra limpo com SIGTERM)
+        run: |
+          docker run -d --name worker --init --network host \
+            -e RUN_MIGRATIONS=0 -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci node /app/worker/dist/worker.js
+          for i in $(seq 1 30); do
+            if docker logs worker 2>&1 | grep -q 'Worker no ar'; then break; fi
+            if [ "$i" = 30 ]; then
+              echo "::error::O worker não subiu em 30 s."
+              exit 1
+            fi
+            sleep 1
+          done
+          sleep 3
+          test "$(docker inspect -f '{{.State.Running}}' worker)" = true
+          docker stop -t 30 worker
+          test "$(docker inspect -f '{{.State.ExitCode}}' worker)" = 0
+
+      - name: Logs dos containers
+        if: always()
+        run: |
+          docker logs web 2>&1 || true
+          docker logs worker 2>&1 || true

@@ -53,6 +53,8 @@ describe('senha vazada (Have I Been Pwned, k-anonimato)', () => {
 
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('APP_KEY', 'cHJvZC1rZXktcmVjam90YS10ZXN0LTMyLWJ5dGVzLTE=');
+    // memory (padrão dos testes) é recusado em produção.
+    vi.stubEnv('MAIL_DRIVER', 'log');
     resetEnvCache();
     const error = await assertPasswordNotCompromised('qualquer').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ValidationError);

@@ -204,15 +204,36 @@ describe('convites', () => {
       const client = await createClient();
       const clientAdmin = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
       const ctx = await contextFor(clientAdmin);
-      expect(
-        await fieldErrors(
-          inviteUser(ctx, { email: 'g@a.test', role: RoleName.Gestor, clientUlid: client.ulid }),
-        ),
-      ).toEqual({ role: ['Escolha um papel válido.'] });
+      // Papel de agência é decisão de owner/admin da agência (403).
+      await expect(
+        inviteUser(ctx, { email: 'g@a.test', role: RoleName.Gestor, clientUlid: client.ulid }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
       await inviteUser(ctx, {
         email: 'v@a.test',
         role: RoleName.ClientViewer,
         clientUlid: client.ulid,
+      });
+      expect(await getDb().select().from(invitations)).toHaveLength(1);
+    });
+
+    it('gestor não convida papel de agência nem passando o próprio cliente (sem escalada)', async () => {
+      const mine = await createClient();
+      const gestor = await createUser({ role: RoleName.Gestor, clients: [mine] });
+      const gestorCtx = await contextFor(gestor);
+      for (const role of [RoleName.Admin, RoleName.Gestor, RoleName.Criador, RoleName.Owner]) {
+        await expect(
+          inviteUser(gestorCtx, { email: `${role}@a.test`, role, clientUlid: mine.ulid }),
+          role,
+        ).rejects.toBeInstanceOf(ForbiddenError);
+      }
+      expect(await getDb().select().from(invitations)).toHaveLength(0);
+
+      // Admin da agência continua convidando papel de agência, com ou sem cliente.
+      const admin = await createUser({ role: RoleName.Admin });
+      await inviteUser(await contextFor(admin), {
+        email: 'gestor-novo@a.test',
+        role: RoleName.Gestor,
+        clientUlid: mine.ulid,
       });
       expect(await getDb().select().from(invitations)).toHaveLength(1);
     });
@@ -231,6 +252,133 @@ describe('convites', () => {
       expect(rows).toHaveLength(2);
       expect(rows.filter((row) => row.revokedAt === null)).toHaveLength(1);
       await expect(getInvitationForAcceptance(firstToken)).rejects.toBeInstanceOf(NotFoundError);
+    });
+  });
+
+  describe('convite novo sobre convite pendente de outro escopo', () => {
+    const EMAIL = 'disputado@exemplo.test';
+    const BLOCKED = {
+      email: [
+        'Este e-mail já tem um convite pendente que você não pode cancelar. Peça a um administrador da agência para cancelá-lo e convide de novo.',
+      ],
+    };
+
+    async function scenario() {
+      const clientA = await createClient({ name: 'Cliente A' });
+      const clientB = await createClient({ name: 'Cliente B' });
+      const owner = await createUser({ role: RoleName.Owner });
+      const clientAdminA = await createUser({ role: RoleName.ClientAdmin, clients: [clientA] });
+      const gestorA = await createUser({ role: RoleName.Gestor, clients: [clientA] });
+      return { clientA, clientB, owner, clientAdminA, gestorA };
+    }
+
+    it('client_admin e gestor de A não derrubam o convite da agência nem o do cliente B', async () => {
+      const { clientA, clientB, owner, clientAdminA, gestorA } = await scenario();
+      const agency = await createInvitation({
+        email: EMAIL,
+        role: RoleName.Gestor,
+        invitedBy: owner.id,
+      });
+      const otherEmail = 'outro-cliente@exemplo.test';
+      const fromB = await createInvitation({
+        email: otherEmail,
+        role: RoleName.ClientViewer,
+        type: UserType.Client,
+        clientId: clientB.id,
+      });
+
+      for (const actor of [clientAdminA, gestorA]) {
+        const ctx = await contextFor(actor);
+        for (const email of [EMAIL, otherEmail]) {
+          expect(
+            await fieldErrors(
+              inviteUser(ctx, { email, role: RoleName.ClientViewer, clientUlid: clientA.ulid }),
+            ),
+          ).toEqual(BLOCKED);
+        }
+      }
+
+      const rows = await getDb().select().from(invitations);
+      expect(rows).toHaveLength(2);
+      expect(rows.every((row) => row.revokedAt === null)).toBe(true);
+      expect(mailsTo(EMAIL)).toHaveLength(0);
+
+      // Os links originais continuam valendo, com o papel dado por quem convidou.
+      expect((await getInvitationForAcceptance(fromB.token)).clientName).toBe('Cliente B');
+      const accepted = await acceptInvitation(agency.token, {
+        name: 'Convidada',
+        password: PASSWORD,
+        passwordConfirmation: PASSWORD,
+      });
+      expect(accepted.user).toMatchObject({ type: UserType.Agency, role: RoleName.Gestor });
+    });
+
+    it('client_admin de A reconvida sobre convite pendente do próprio A: revoga e cria o novo', async () => {
+      const { clientA, clientAdminA } = await scenario();
+      const previous = await createInvitation({
+        email: EMAIL,
+        role: RoleName.ClientViewer,
+        type: UserType.Client,
+        clientId: clientA.id,
+      });
+      await inviteUser(await contextFor(clientAdminA), {
+        email: EMAIL,
+        role: RoleName.ClientAdmin,
+        clientUlid: clientA.ulid,
+      });
+      const rows = await getDb().select().from(invitations).where(eq(invitations.email, EMAIL));
+      expect(rows).toHaveLength(2);
+      const old = rows.find((row) => row.id === previous.invitation.id);
+      expect(old?.revokedAt).toBeInstanceOf(Date);
+      expect(rows.filter((row) => row.revokedAt === null)).toEqual([
+        expect.objectContaining({ role: RoleName.ClientAdmin, clientId: clientA.id }),
+      ]);
+      await expect(getInvitationForAcceptance(previous.token)).rejects.toBeInstanceOf(
+        NotFoundError,
+      );
+    });
+
+    it('convite vencido da agência não bloqueia o client_admin e fica intocado', async () => {
+      const { clientA, clientAdminA } = await scenario();
+      const expired = await createInvitation({ email: EMAIL, state: 'expired' });
+      await inviteUser(await contextFor(clientAdminA), {
+        email: EMAIL,
+        role: RoleName.ClientViewer,
+        clientUlid: clientA.ulid,
+      });
+      const rows = await getDb().select().from(invitations).where(eq(invitations.email, EMAIL));
+      expect(rows).toHaveLength(2);
+      const untouched = rows.find((row) => row.id === expired.invitation.id);
+      expect(untouched?.revokedAt).toBeNull();
+      expect(mailsTo(EMAIL)).toHaveLength(1);
+    });
+
+    it('owner revoga qualquer pendente do e-mail, inclusive vencido (AUTH-025)', async () => {
+      const { clientB, owner } = await scenario();
+      const expired = await createInvitation({ email: EMAIL, state: 'expired' });
+      const fromB = await createInvitation({
+        email: EMAIL,
+        role: RoleName.ClientViewer,
+        type: UserType.Client,
+        clientId: clientB.id,
+      });
+      await inviteUser(await contextFor(owner), { email: EMAIL, role: RoleName.Criador });
+      const rows = await getDb().select().from(invitations).where(eq(invitations.email, EMAIL));
+      const revokedIds = rows.filter((row) => row.revokedAt !== null).map((row) => row.id);
+      expect(revokedIds.sort()).toEqual([expired.invitation.id, fromB.invitation.id].sort());
+      expect(rows.filter((row) => row.revokedAt === null)).toHaveLength(1);
+    });
+
+    it('dois convites simultâneos para o mesmo e-mail deixam um só pendente', async () => {
+      const { owner } = await scenario();
+      const ctx = await contextFor(owner);
+      await Promise.all([
+        inviteUser(ctx, { email: EMAIL, role: RoleName.Gestor }),
+        inviteUser(ctx, { email: EMAIL, role: RoleName.Criador }),
+      ]);
+      const rows = await getDb().select().from(invitations).where(eq(invitations.email, EMAIL));
+      expect(rows).toHaveLength(2);
+      expect(rows.filter((row) => row.revokedAt === null)).toHaveLength(1);
     });
   });
 

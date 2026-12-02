@@ -8,6 +8,7 @@ import {
   env,
   getEnv,
   parseEnv,
+  productionWarnings,
   resetEnvCache,
 } from '@/server/lib/env';
 
@@ -128,6 +129,48 @@ describe('parseEnv', () => {
     expectInvalid({ APP_URL: 'app.agencia.com.br' }, 'APP_URL');
     expectInvalid({ APP_URL: 'ftp://app.agencia.com.br' }, 'APP_URL');
   });
+
+  it('MAIL_DRIVER: vazio ou ausente vale smtp em produção e log fora dela', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expect(parseEnv(production).MAIL_DRIVER).toBe('smtp');
+    expect(parseEnv({ ...production, MAIL_DRIVER: '' }).MAIL_DRIVER).toBe('smtp');
+    expect(parseEnv({ ...production, MAIL_DRIVER: 'log' }).MAIL_DRIVER).toBe('log');
+    expect(parseEnv({}).MAIL_DRIVER).toBe('log');
+    expect(parseEnv({ NODE_ENV: 'test' }).MAIL_DRIVER).toBe('log');
+    const memory = expectInvalid({ ...production, MAIL_DRIVER: 'memory' }, 'MAIL_DRIVER');
+    expect(memory.message).toMatch(/MAIL_DRIVER: memory .*não pode ser usado em produção/);
+    expect(parseEnv({ MAIL_DRIVER: 'memory' }).MAIL_DRIVER).toBe('memory');
+  });
+
+  it('em produção, APP_URL com http só para loopback (e2e); domínio exige https', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expectInvalid({ ...production, APP_URL: 'http://app.agencia.com.br' }, 'APP_URL');
+    expectInvalid({ ...production, APP_URL: 'http://203.0.113.5:3000' }, 'APP_URL');
+    for (const url of ['http://localhost:3100', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
+      expect(parseEnv({ ...production, APP_URL: url }).APP_URL).toBe(url);
+    }
+    expect(parseEnv({ ...production, APP_URL: 'https://app.agencia.com.br' }).APP_URL).toBe(
+      'https://app.agencia.com.br',
+    );
+    // Fora de produção, http em qualquer host continua aceito.
+    expect(parseEnv({ APP_URL: 'http://app.agencia.test' }).APP_URL).toBe(
+      'http://app.agencia.test',
+    );
+  });
+
+  it('avisa no start de produção sobre APP_URL de loopback e MAIL_DRIVER=log', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expect(
+      productionWarnings(parseEnv({ ...production, APP_URL: 'https://app.agencia.com.br' })),
+    ).toEqual([]);
+    const warnings = productionWarnings(
+      parseEnv({ ...production, APP_URL: 'http://localhost:3000', MAIL_DRIVER: 'log' }),
+    );
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/^APP_URL aponta para http:\/\/localhost:3000/);
+    expect(warnings[1]).toMatch(/^MAIL_DRIVER=log/);
+    expect(productionWarnings(parseEnv({ MAIL_DRIVER: 'log' }))).toEqual([]);
+  });
 });
 
 describe('env (leitura preguiçosa de process.env)', () => {
@@ -173,5 +216,13 @@ describe('.env.example', () => {
     expect(() =>
       parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }),
     ).not.toThrow();
+  });
+
+  it('não traz senha do Postgres nem MAIL_DRIVER preenchidos (o compose exige a senha; vazio = smtp)', () => {
+    expect(example.POSTGRES_PASSWORD).toBe('');
+    expect(example.MAIL_DRIVER).toBe('');
+    expect(parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }).MAIL_DRIVER).toBe(
+      'smtp',
+    );
   });
 });

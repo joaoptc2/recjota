@@ -3,6 +3,8 @@ import { type Job, type JobsOptions, Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { getEnv } from '../lib/env';
+import { ServiceUnavailableError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 /**
  * Filas BullMQ (Redis). Toda tarefa assíncrona é um job declarado aqui, com
@@ -176,19 +178,87 @@ function queueState(): QueueState {
   return holder[GLOBAL_KEY];
 }
 
-/** Nova conexão ioredis com as opções que o BullMQ exige. */
-export function createRedisConnection(): Redis {
-  return new Redis(getEnv().REDIS_URL, {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: true,
-  });
+/**
+ * Tempo máximo, em ms, de um comando no Redis compartilhado (rate limit,
+ * produtores de fila) e da espera pela conexão ao enfileirar. Sem limite, com
+ * o Redis fora do ar o ioredis guardaria o comando para sempre e a Server
+ * Action nunca responderia.
+ */
+export const REDIS_COMMAND_TIMEOUT_MS = 2_000;
+const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
+
+/**
+ * Ouvinte de `error` com log limitado (no máximo 1 a cada 30 s por origem):
+ * sem ouvinte o ioredis escreve "Unhandled error event" no stderr, fora do
+ * JSON do pino, a cada tentativa de reconexão.
+ */
+export function throttledRedisErrorLogger(source: string): (error: unknown) => void {
+  let lastLoggedAt = 0;
+  let suppressed = 0;
+  return (error: unknown) => {
+    const now = Date.now();
+    if (now - lastLoggedAt < REDIS_ERROR_LOG_INTERVAL_MS) {
+      suppressed += 1;
+      return;
+    }
+    lastLoggedAt = now;
+    logger.error(
+      { err: error, source, suppressed },
+      'Redis indisponível: confira se o serviço redis está no ar (docker compose ps redis) e o REDIS_URL.',
+    );
+    suppressed = 0;
+  };
 }
 
-/** Conexão ioredis compartilhada (filas, rate limit, cache). */
+export interface RedisConnectionOptions {
+  /**
+   * Conexão de Worker do BullMQ (comandos bloqueantes): `maxRetriesPerRequest:
+   * null` (exigência do BullMQ) e sem `commandTimeout`. As demais conexões
+   * falham rápido quando o Redis não responde.
+   */
+  blocking?: boolean;
+}
+
+/** Nova conexão ioredis, sempre com ouvinte de `error`. */
+export function createRedisConnection(options: RedisConnectionOptions = {}): Redis {
+  const redis = options.blocking
+    ? new Redis(getEnv().REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: true })
+    : new Redis(getEnv().REDIS_URL, {
+        // A fila offline continua ligada (comandos esperam a reconexão), mas
+        // cada um desiste depois de 1 nova tentativa ou de 2 s sem resposta.
+        maxRetriesPerRequest: 1,
+        commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
+        connectTimeout: REDIS_COMMAND_TIMEOUT_MS,
+        enableReadyCheck: true,
+      });
+  redis.on('error', throttledRedisErrorLogger(options.blocking ? 'redis-worker' : 'redis'));
+  return redis;
+}
+
+/**
+ * Conexão ioredis compartilhada do processo: rate limit e filas produtoras
+ * (web e worker). O Worker do BullMQ usa uma conexão própria bloqueante.
+ */
 export function getRedis(): Redis {
   const current = queueState();
   current.redis ??= createRedisConnection();
   return current.redis;
+}
+
+/** Espera `promise` por até `ms`; depois rejeita com `ServiceUnavailableError`. */
+export async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ServiceUnavailableError(undefined, { details: { timeoutMs: ms } })),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Prefixo das chaves do BullMQ no Redis (isola ambientes e execuções de teste). */
@@ -206,6 +276,7 @@ export function getQueue(name: QueueName): Queue {
       prefix: queuePrefix(),
       defaultJobOptions: DEFAULT_JOB_OPTIONS,
     });
+    queue.on('error', throttledRedisErrorLogger(`queue:${name}`));
     current.queues.set(name, queue);
   }
   return queue;
@@ -222,14 +293,35 @@ export interface EnqueueOptions {
   removeOnFail?: JobsOptions['removeOnFail'];
 }
 
-/** Enfileira um job com payload validado. Lança `JobPayloadError` se o payload for inválido. */
+/**
+ * Enfileira um job com payload validado. Lança `JobPayloadError` se o payload
+ * for inválido e `ServiceUnavailableError` (503) se o Redis não responder em
+ * até 2 s. Espera a fila ficar pronta antes do `add` (e não o `add` em si),
+ * para não deixar um `add` pendente que rodaria quando o Redis voltasse; o
+ * `add` já é limitado pelo `commandTimeout` da conexão.
+ */
 export async function enqueue<N extends JobName>(
   name: N,
   payload: JobPayload<N>,
   options: EnqueueOptions = {},
 ): Promise<Job> {
   const data = parseJobPayload(name, payload);
-  const queue = getQueue(jobDefinitions[name].queue);
+  const queueName = jobDefinitions[name].queue;
+  const queue = getQueue(queueName);
+  try {
+    await withTimeout(queue.waitUntilReady(), REDIS_COMMAND_TIMEOUT_MS);
+  } catch (error) {
+    if (!(error instanceof ServiceUnavailableError)) {
+      // A inicialização da fila falhou de vez: a próxima chamada cria outra.
+      const current = queueState();
+      if (current.queues.get(queueName) === queue) {
+        current.queues.delete(queueName);
+        void queue.close().catch(() => undefined);
+      }
+      throw new ServiceUnavailableError(undefined, { cause: error });
+    }
+    throw error;
+  }
   const jobOptions: JobsOptions = {};
   if (options.delay !== undefined) jobOptions.delay = options.delay;
   if (options.jobId !== undefined) jobOptions.jobId = options.jobId;
@@ -237,7 +329,12 @@ export async function enqueue<N extends JobName>(
   if (options.removeOnComplete !== undefined)
     jobOptions.removeOnComplete = options.removeOnComplete;
   if (options.removeOnFail !== undefined) jobOptions.removeOnFail = options.removeOnFail;
-  return queue.add(name, data, jobOptions);
+  try {
+    return await queue.add(name, data, jobOptions);
+  } catch (error) {
+    logger.error({ err: error, job: name }, 'Não foi possível enfileirar o job');
+    throw new ServiceUnavailableError(undefined, { cause: error });
+  }
 }
 
 /** Fecha as filas e a conexão compartilhada (encerramento gracioso, fim dos testes). */

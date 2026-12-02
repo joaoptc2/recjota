@@ -100,6 +100,11 @@ export const posts = pgTable(
     enumCheck('posts', t.type, PostType.values),
     enumCheck('posts', t.status, PostStatus.values),
     enumCheck('posts', t.approvalStatus, ApprovalStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('posts_campaign_id_index').on(t.campaignId),
+    index('posts_created_by_index').on(t.createdBy),
+    index('posts_locked_by_index').on(t.lockedBy),
+    index('posts_sibling_group_id_index').on(t.siblingGroupId),
   ],
 );
 
@@ -119,7 +124,11 @@ export const postMedia = pgTable(
     coverPath: text('cover_path'),
     ...timestamps(),
   },
-  (t) => [unique('post_media_post_id_position_unique').on(t.postId, t.position)],
+  (t) => [
+    unique('post_media_post_id_position_unique').on(t.postId, t.position),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('post_media_media_asset_id_index').on(t.mediaAssetId),
+  ],
 );
 
 /**
@@ -139,7 +148,11 @@ export const postVersions = pgTable(
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
     ...createdAtOnly(),
   },
-  (t) => [unique('post_versions_post_id_version_unique').on(t.postId, t.version)],
+  (t) => [
+    unique('post_versions_post_id_version_unique').on(t.postId, t.version),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('post_versions_created_by_index').on(t.createdBy),
+  ],
 );
 
 /** Banco de hashtags reutilizáveis por cliente (Seção 6.5). */
@@ -156,5 +169,9 @@ export const hashtagSets = pgTable(
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
     ...timestamps(),
   },
-  (t) => [index('hashtag_sets_client_id_name_index').on(t.clientId, t.name)],
+  (t) => [
+    index('hashtag_sets_client_id_name_index').on(t.clientId, t.name),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('hashtag_sets_created_by_index').on(t.createdBy),
+  ],
 );

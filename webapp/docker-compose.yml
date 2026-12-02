@@ -6,14 +6,28 @@ name: recjota
 
 x-app-environment: &app-environment
   NODE_ENV: production
+  # URL pública derivada do domínio do Caddy (o APP_URL do .env só vale fora do Docker).
+  APP_URL: "https://${APP_DOMAIN:?defina APP_DOMAIN no .env, por exemplo app.suaagencia.com.br}"
+  # Vazio no .env = smtp (envio real). MAIL_DRIVER=log no .env só de propósito.
+  MAIL_DRIVER: "${MAIL_DRIVER:-smtp}"
   DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
   REDIS_URL: redis://redis:6379
   STORAGE_PATH: /data/storage
   BACKUP_PATH: /data/backups
   PLAYWRIGHT_CHROMIUM_PATH: /usr/bin/chromium
 
+# Logs com rotação: sem isto o Docker usa json-file sem limite e o disco da VPS
+# enche (o Caddy grava uma linha JSON por requisição). O driver local comprime;
+# docker compose logs continua funcionando. Teto de cerca de 100 MB por container.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 x-app: &app
   image: recjota-webapp:latest
+  logging: *logging
   build:
     context: .
     dockerfile: Dockerfile
@@ -26,6 +40,7 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"
@@ -86,6 +101,7 @@ services:
   postgres:
     image: postgres:16
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-recjota}
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}"
@@ -104,6 +120,7 @@ services:
   redis:
     image: redis:7
     restart: unless-stopped
+    logging: *logging
     # BullMQ exige noeviction; AOF para não perder a fila num reinício.
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
@@ -117,6 +134,7 @@ services:
   backup:
     image: postgres:16
     restart: unless-stopped
+    logging: *logging
     entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
     command: ["loop"]
     environment:

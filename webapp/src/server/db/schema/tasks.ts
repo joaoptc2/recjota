@@ -50,5 +50,9 @@ export const tasks = pgTable(
     index('tasks_assignee_id_due_at_index').on(t.assigneeId, t.dueAt),
     enumCheck('tasks', t.priority, TaskPriority.values),
     enumCheck('tasks', t.status, TaskStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('tasks_created_by_index').on(t.createdBy),
+    index('tasks_related_campaign_id_index').on(t.relatedCampaignId),
+    index('tasks_related_post_id_index').on(t.relatedPostId),
   ],
 );

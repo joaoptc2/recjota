@@ -1,13 +1,17 @@
 import pg from 'pg';
 import { hasMigrations, MIGRATIONS_FOLDER, runMigrations } from '@/server/db/migrate';
-import { getEnv } from '@/server/lib/env';
+import { getEnv, productionWarnings } from '@/server/lib/env';
 import { logger } from '@/server/lib/logger';
+import { firstAccessUrl } from '@/server/modules/users/first-access-key';
 
 /**
  * Aplica as migrations pendentes em DATABASE_URL.
  *   npm run db:migrate                 (desenvolvimento)
  *   node dist/migrate.js --wait        (container: espera o banco e aplica)
  *   node dist/migrate.js --wait-only   (container do worker: só espera o banco)
+ *
+ * Depois de aplicar, com a tabela `users` vazia, imprime no stdout o link do
+ * primeiro acesso com a chave de instalação (`docker compose logs web`).
  */
 
 const WAIT_TIMEOUT_MS = Number(process.env.DATABASE_WAIT_TIMEOUT_MS ?? 120_000);
@@ -51,10 +55,43 @@ async function waitForDatabase(databaseUrl: string): Promise<void> {
   }
 }
 
+/**
+ * Com a tabela `users` vazia, imprime o link de primeiro acesso. Vai como
+ * texto simples no stdout (não pelo logger, cujo `redact` cortaria a chave).
+ */
+async function printFirstAccessLink(databaseUrl: string): Promise<void> {
+  const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000 });
+  try {
+    await client.connect();
+    const result = await client.query<{ exists: boolean }>(
+      'select exists(select 1 from users) as "exists"',
+    );
+    if (result.rows[0]?.exists === false) {
+      console.log(`Primeiro acesso: ${firstAccessUrl()}`);
+      console.log(
+        'Abra o link acima para criar o proprietário da agência (só funciona enquanto não existe nenhum usuário).',
+      );
+    }
+  } catch (error) {
+    log.warn(
+      { err: error },
+      'Não foi possível conferir a tabela de usuários para o primeiro acesso',
+    );
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function main(): Promise<void> {
   const waitOnly = process.argv.includes('--wait-only');
   const wait = waitOnly || process.argv.includes('--wait');
-  const { DATABASE_URL } = getEnv();
+  const env = getEnv();
+  const { DATABASE_URL } = env;
+  if (!waitOnly) {
+    for (const warning of productionWarnings(env)) {
+      log.warn(warning);
+    }
+  }
 
   if (wait) {
     await waitForDatabase(DATABASE_URL);
@@ -69,6 +106,7 @@ async function main(): Promise<void> {
   }
   await runMigrations(DATABASE_URL);
   log.info({ folder: MIGRATIONS_FOLDER }, 'Migrations aplicadas');
+  await printFirstAccessLink(DATABASE_URL);
 }
 
 main().catch((error: unknown) => {

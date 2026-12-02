@@ -64,6 +64,8 @@ export const socialAccounts = pgTable(
     enumCheck('social_accounts', t.platform, SocialPlatform.values),
     enumCheck('social_accounts', t.accountType, AccountType.values),
     enumCheck('social_accounts', t.connectionStatus, ConnectionStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('social_accounts_consent_given_by_index').on(t.consentGivenBy),
   ],
 );
 

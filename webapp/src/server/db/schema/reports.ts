@@ -24,5 +24,9 @@ export const reports = pgTable(
     sentAt: timestamptz('sent_at'),
     ...timestamps(),
   },
-  (t) => [index('reports_client_id_period_start_index').on(t.clientId, t.periodStart)],
+  (t) => [
+    index('reports_client_id_period_start_index').on(t.clientId, t.periodStart),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('reports_generated_by_index').on(t.generatedBy),
+  ],
 );

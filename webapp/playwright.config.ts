@@ -13,13 +13,22 @@ import { chromium, defineConfig, devices } from '@playwright/test';
  * cookies `secure`, service worker). Cada
  * projeto manda um IP próprio em X-Forwarded-For, para os limites de
  * tentativas de um não atrapalharem o outro.
+ *
+ * Execuções simultâneas (outra worktree ou agente nos mesmos serviços): com
+ * outra porta (`E2E_PORT=3200 npm run e2e`) o banco e o prefixo do Redis
+ * também mudam (`recjota_3200_e2e`); na mesma porta, a segunda execução
+ * falha logo dizendo que a porta está ocupada, em vez de rodar contra o
+ * servidor (e o banco) da outra. Reaproveitar um servidor já no ar só com
+ * `E2E_REUSE_SERVER=1`.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
+/** Banco e prefixo do Redis próprios de cada porta (a 3100 mantém os nomes de sempre). */
+const RUN_NAME = PORT === 3100 ? 'recjota_e2e' : `recjota_${PORT}_e2e`;
 // "localhost" (e não 127.0.0.1): o Chromium aceita cookie `secure` em
 // http://localhost, como o servidor de produção grava o da sessão.
 const baseURL = `http://localhost:${PORT}`;
 const DATABASE_URL =
-  process.env.E2E_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:54329/recjota_e2e';
+  process.env.E2E_DATABASE_URL ?? `postgres://postgres@127.0.0.1:54329/${RUN_NAME}`;
 const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
 
 /**
@@ -92,7 +101,7 @@ export default defineConfig({
     command:
       'npx tsx --import ./scripts/server-only-hook.mjs scripts/e2e-db.ts && node scripts/e2e-server.mjs',
     url: `${baseURL}/api/health`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
     timeout: 180_000,
     env: {
       PORT: String(PORT),
@@ -100,7 +109,7 @@ export default defineConfig({
       APP_KEY: E2E_APP_KEY,
       DATABASE_URL,
       REDIS_URL,
-      REDIS_PREFIX: 'recjota_e2e',
+      REDIS_PREFIX: RUN_NAME,
       MAIL_DRIVER: 'log',
       LOG_LEVEL: 'warn',
       AGENCY_NAME: 'Agência Demo',

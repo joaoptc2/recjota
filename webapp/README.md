@@ -35,7 +35,9 @@ e os comandos `db:*` e `create-owner` leem o mesmo arquivo. Para parar os
 serviços: `npm run services:down`.
 
 Se o banco estiver vazio (sem seed), a aplicação abre em `/primeiro-acesso`
-para criar o proprietário. Também dá para criá-lo pela linha de comando:
+para criar o proprietário. O formulário pede o link com a chave de
+instalação, que o `npm run db:migrate` imprime (ou `npm run create-owner --
+--link`). Também dá para criá-lo pela linha de comando:
 `npm run create-owner -- --name "Seu nome" --email voce@agencia.com.br`.
 
 ### Usuários de demonstração
@@ -64,19 +66,38 @@ npm run worker:build             # empacota worker, migrate e create-owner em di
 Os testes de integração rodam contra Postgres e Redis de verdade. Cada
 arquivo de teste usa um banco clonado e um prefixo próprio no Redis, e tudo é
 apagado no fim. O e2e recria o banco `recjota_e2e` a cada execução. O CI
-(`.github/workflows/webapp.yml`) roda esses mesmos comandos.
+(`.github/workflows/webapp.yml`) roda esses mesmos comandos e, num job à
+parte, constrói a imagem Docker e sobe o `web` e o `worker` dela contra
+Postgres e Redis de verdade (migrations, `/api/health`, encerramento limpo do
+worker).
 
 ## Produção (VPS)
 
 ```bash
-cp .env.example .env   # revise APP_URL, APP_KEY, APP_DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD e SMTP_*
+cp .env.example .env   # revise APP_KEY, APP_DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, MAIL_DRIVER e SMTP_*
 docker compose up -d --build
 ```
 
+No Docker, o `APP_URL` vem de `APP_DOMAIN` (`https://APP_DOMAIN`); o valor do
+`.env` só vale fora dele. `MAIL_DRIVER` vazio vale `smtp` (envio real); com
+`log` os e-mails só vão para o log. O compose não sobe sem
+`POSTGRES_PASSWORD` (gere com `openssl rand -hex 24`).
+
+Os logs dos containers têm rotação no próprio compose (driver `local`, 5
+arquivos de 20 MB por container); mudar o bloco `logging` recria os containers
+no próximo `docker compose up -d`. Alternativa global, só para containers
+criados depois: `/etc/docker/daemon.json` com
+`{"log-driver":"local","log-opts":{"max-size":"20m","max-file":"5"}}` e
+`systemctl restart docker`. O compose continua sendo a fonte de verdade.
+
 O compose sobe os serviços `caddy` (HTTPS), `web`, `worker`, `postgres`,
-`redis` e `backup`. O `web` aplica as migrations no start. O proprietário é
-criado em `/primeiro-acesso` ou com
-`docker compose exec web node /app/worker/dist/create-owner.js --name "..." --email ...`.
+`redis` e `backup`. O `web` aplica as migrations no start. Enquanto não existe
+nenhum usuário, o start imprime o link de primeiro acesso com a chave de
+instalação: rode `docker compose logs web | grep "Primeiro acesso"` e abra o
+endereço para criar o proprietário (sem a chave, `/primeiro-acesso` não mostra
+o formulário). Também dá para criá-lo com
+`docker compose exec web node /app/worker/dist/create-owner.js --name "..." --email ...`
+ou rever o link com `... create-owner.js --link`.
 O guia completo de deploy e da importação dos dados do Laravel chega na Fase D.
 
 ## Documentação

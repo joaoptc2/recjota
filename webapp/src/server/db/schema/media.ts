@@ -66,6 +66,9 @@ export const cloudConnections = pgTable(
     index('cloud_connections_status_idx').on(t.status, t.provider),
     enumCheck('cloud_connections', t.provider, CloudProvider.values),
     enumCheck('cloud_connections', t.status, ConnectionStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('cloud_connections_consent_given_by_index').on(t.consentGivenBy),
+    index('cloud_connections_user_id_index').on(t.userId),
   ],
 );
 
@@ -84,7 +87,11 @@ export const mediaFolders = pgTable(
     path: text('path').notNull(),
     ...timestamps(),
   },
-  (t) => [index('media_folders_client_id_parent_id_index').on(t.clientId, t.parentId)],
+  (t) => [
+    index('media_folders_client_id_parent_id_index').on(t.clientId, t.parentId),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('media_folders_parent_id_index').on(t.parentId),
+  ],
 );
 
 export const mediaAssets = pgTable(
@@ -131,5 +138,8 @@ export const mediaAssets = pgTable(
     index('media_assets_client_id_checksum_index').on(t.clientId, t.checksum),
     index('media_assets_external_idx').on(t.externalAccountId, t.externalFileId),
     enumCheck('media_assets', t.source, MediaSource.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('media_assets_folder_id_index').on(t.folderId),
+    index('media_assets_uploaded_by_index').on(t.uploadedBy),
   ],
 );

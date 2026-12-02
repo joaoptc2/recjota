@@ -47,5 +47,9 @@ export const comments = pgTable(
     index('comments_is_internal_index').on(t.isInternal),
     index('comments_client_id_created_at_index').on(t.clientId, t.createdAt),
     enumCheck('comments', t.commentableType, COMMENTABLE_TYPES),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('comments_parent_id_index').on(t.parentId),
+    index('comments_resolved_by_index').on(t.resolvedBy),
+    index('comments_user_id_index').on(t.userId),
   ],
 );

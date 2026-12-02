@@ -37,6 +37,8 @@ export const clients = pgTable(
   (t) => [
     index('clients_status_index').on(t.status),
     enumCheck('clients', t.status, ClientStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('clients_created_by_index').on(t.createdBy),
   ],
 );
 

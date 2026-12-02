@@ -3,6 +3,8 @@ import { parseArgs } from 'node:util';
 import { closeDb } from '@/server/db/client';
 import { DomainError, ValidationError } from '@/server/lib/errors';
 import { createFirstOwner } from '@/server/modules/users/actions/create-first-owner';
+import { firstAccessUrl } from '@/server/modules/users/first-access-key';
+import { isFirstAccessAvailable } from '@/server/modules/users/queries';
 
 /**
  * Cria o primeiro proprietário pela linha de comando — a alternativa à tela
@@ -13,6 +15,12 @@ import { createFirstOwner } from '@/server/modules/users/actions/create-first-ow
  *
  * A senha vem de OWNER_PASSWORD ou é pedida no terminal (sem eco), para não
  * ficar no histórico do shell.
+ *
+ *   npm run create-owner -- --link
+ *   node /app/worker/dist/create-owner.js --link
+ *
+ * imprime o link do /primeiro-acesso com a chave de instalação (o mesmo que
+ * sai no log do start), para criar o proprietário pelo navegador.
  */
 
 function askHidden(question: string): Promise<string> {
@@ -39,11 +47,23 @@ async function main(): Promise<void> {
     options: {
       name: { type: 'string' },
       email: { type: 'string' },
+      link: { type: 'boolean' },
     },
   });
+  if (values.link) {
+    if (!(await isFirstAccessAvailable())) {
+      console.error(
+        'O primeiro acesso não está disponível: já existe usuário ou o banco não respondeu. Entre pela tela de login.',
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Primeiro acesso: ${firstAccessUrl()}`);
+    return;
+  }
   if (!values.name || !values.email) {
     console.error(
-      'Informe nome e e-mail: npm run create-owner -- --name "Seu nome" --email voce@agencia.com.br',
+      'Informe nome e e-mail: npm run create-owner -- --name "Seu nome" --email voce@agencia.com.br (ou --link para ver o link do primeiro acesso)',
     );
     process.exitCode = 1;
     return;

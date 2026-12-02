@@ -30,6 +30,20 @@ export class NotFoundError extends DomainError {
   }
 }
 
+/**
+ * Serviço interno (Redis, fila) fora do ar ou sem responder a tempo (503).
+ * A falha é fechada: sem o Redis não há limite de tentativas, então o login
+ * e as demais telas que dependem dele recusam em vez de seguir sem proteção.
+ */
+export class ServiceUnavailableError extends DomainError {
+  constructor(
+    message = 'Não foi possível concluir agora porque um serviço interno está fora do ar. Tente de novo em instantes.',
+    options: Omit<DomainErrorOptions, 'status'> = {},
+  ) {
+    super(message, { code: 'service_unavailable', ...options, status: 503 });
+  }
+}
+
 /** Erros por campo: `{ campo: ['mensagem', ...] }`. Erros gerais ficam em `_form`. */
 export type FieldErrors = Record<string, string[]>;
 

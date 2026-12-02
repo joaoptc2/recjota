@@ -205,7 +205,8 @@ export function InvitationForm({
   );
 }
 
-export function FirstOwnerForm({ action }: { action: FormAction }) {
+/** `accessKey`: chave de instalação do link (`?chave=`), reenviada à Server Action. */
+export function FirstOwnerForm({ action, accessKey }: { action: FormAction; accessKey: string }) {
   const [state, formAction] = useActionState(action, null);
   const nameErrors = fieldErrors(state, 'name');
   const emailErrors = fieldErrors(state, 'email');
@@ -216,6 +217,7 @@ export function FirstOwnerForm({ action }: { action: FormAction }) {
     <>
       <FormAlerts state={state} fields={['name', 'email', 'password', 'passwordConfirmation']} />
       <form action={formAction} className="space-y-4" noValidate>
+        <input type="hidden" name="chave" value={accessKey} />
         <Field id="name" label="Seu nome" errors={nameErrors}>
           <Input
             {...fieldA11y('name', nameErrors)}

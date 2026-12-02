@@ -8,10 +8,14 @@ import {
   requireUser,
 } from '@/server/auth/current-user';
 import {
+  clearSessionCookie,
   createSession,
+  readSessionToken,
   SESSION_COOKIE,
   SESSION_TOUCH_INTERVAL_MS,
+  sessionCookieName,
   sessionCookieOptions,
+  setSessionCookie,
 } from '@/server/auth/session';
 import { getRequestContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
@@ -109,10 +113,24 @@ describe('usuário atual e guardas de área', () => {
     expect((await getCurrentUser())?.id).toBe(other.id);
   });
 
-  it('cookie é secure em produção', () => {
+  it('cookie é secure em produção e usa o prefixo __Host-', async () => {
+    expect(sessionCookieName()).toBe('rj_session');
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('APP_KEY', 'cHJvZC1rZXktcmVjam90YS10ZXN0LTMyLWJ5dGVzLTE=');
+    vi.stubEnv('MAIL_DRIVER', 'log');
     resetEnvCache();
     expect(sessionCookieOptions(new Date()).secure).toBe(true);
+    expect(sessionCookieName()).toBe('__Host-rj_session');
+
+    // Grava e apaga pelo nome com prefixo (o cookie sem prefixo é ignorado).
+    await setSessionCookie('token-de-producao', new Date(Date.now() + 60_000));
+    const written = fakeRequest.cookies.get('__Host-rj_session');
+    expect(written?.options).toMatchObject({ secure: true, path: '/', httpOnly: true });
+    expect(written?.options).not.toHaveProperty('domain');
+    expect(await readSessionToken()).toBe('token-de-producao');
+    fakeRequest.cookies.set('rj_session', { name: 'rj_session', value: 'outro', options: {} });
+    expect(await readSessionToken()).toBe('token-de-producao');
+    await clearSessionCookie();
+    expect(fakeRequest.cookies.has('__Host-rj_session')).toBe(false);
   });
 });

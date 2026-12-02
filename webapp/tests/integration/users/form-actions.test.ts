@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashSessionToken, SESSION_COOKIE, validateSessionToken } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { invitations, sessions } from '@/server/db/schema';
+import { invitations, sessions, users } from '@/server/db/schema';
+import { firstAccessKey } from '@/server/modules/users/first-access-key';
 import {
   acceptInvitationAction,
   createFirstOwnerAction,
@@ -143,12 +144,30 @@ describe('funções para Server Actions (usuários)', () => {
     });
   });
 
+  it('primeiro acesso sem a chave de instalação ou com chave errada: 404 sem criar nada', async () => {
+    const fields = {
+      name: 'Intruso',
+      email: 'intruso@exemplo.test',
+      password: 'senha-longa-1',
+      passwordConfirmation: 'senha-longa-1',
+    };
+    for (const chave of [undefined, '', 'chave-errada', `${firstAccessKey()}x`]) {
+      const data = form(chave === undefined ? fields : { ...fields, chave });
+      const result = await createFirstOwnerAction(data);
+      expect(result, String(chave)).toMatchObject({ ok: false, status: 404 });
+    }
+    expect(await getDb().select().from(users)).toHaveLength(0);
+    expect(await getDb().select().from(sessions)).toHaveLength(0);
+    expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(false);
+  });
+
   it('primeiro acesso pela ação: cria o owner, já entra e vai ao painel; depois responde 404', async () => {
     const fields = {
       name: 'Ana',
       email: 'ana@agencia.test',
       password: 'senha-longa-1',
       passwordConfirmation: 'senha-longa-1',
+      chave: firstAccessKey(),
     };
     expect(await createFirstOwnerAction(form(fields))).toMatchObject({
       ok: true,

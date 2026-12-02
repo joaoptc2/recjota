@@ -1,5 +1,5 @@
 import 'server-only';
-import { RATE_LIMITS, throttle } from '@/server/auth/rate-limit';
+import { RATE_LIMITS, rateLimitIp, throttle } from '@/server/auth/rate-limit';
 import { getRequestMeta } from '@/server/auth/request-meta';
 import {
   clearSessionCookie,
@@ -9,6 +9,7 @@ import {
 } from '@/server/auth/session';
 import { getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formFields, formText } from '@/server/lib/action-result';
+import { NotFoundError } from '@/server/lib/errors';
 import { RETURN_TO_PARAM, ROUTES } from '@/shared/routes';
 import { acceptInvitation } from './actions/accept-invitation';
 import { createFirstOwner } from './actions/create-first-owner';
@@ -19,6 +20,8 @@ import { requestPasswordReset } from './actions/request-password-reset';
 import { resetPassword } from './actions/reset-password';
 import { revokeInvitation } from './actions/revoke-invitation';
 import { toggleUserActive } from './actions/toggle-user-active';
+import { isValidFirstAccessKey } from './first-access-key';
+import { MESSAGES } from './rules';
 
 /**
  * Funções prontas para as Server Actions da interface: recebem o FormData
@@ -45,7 +48,7 @@ function emailValue(formData: FormData): Record<string, string> {
 export async function loginAction(formData: FormData): Promise<ActionResult> {
   try {
     const meta = await getRequestMeta();
-    await throttle(RATE_LIMITS.loginRequests, meta.ip);
+    await throttle(RATE_LIMITS.loginRequests, rateLimitIp(meta.ip));
     const result = await login(
       {
         ...formFields(formData, ['email', 'password']),
@@ -75,7 +78,7 @@ export async function logoutAction(): Promise<ActionResult> {
 export async function requestPasswordResetAction(formData: FormData): Promise<ActionResult> {
   try {
     const meta = await getRequestMeta();
-    await throttle(RATE_LIMITS.forgotPassword, meta.ip);
+    await throttle(RATE_LIMITS.forgotPassword, rateLimitIp(meta.ip));
     const result = await requestPasswordReset(formFields(formData, ['email']));
     return { ok: true, message: result.message };
   } catch (error) {
@@ -87,7 +90,7 @@ export async function requestPasswordResetAction(formData: FormData): Promise<Ac
 export async function resetPasswordAction(formData: FormData): Promise<ActionResult> {
   try {
     const meta = await getRequestMeta();
-    await throttle(RATE_LIMITS.resetPassword, meta.ip);
+    await throttle(RATE_LIMITS.resetPassword, rateLimitIp(meta.ip));
     const result = await resetPassword(
       formFields(formData, ['token', 'email', 'password', 'passwordConfirmation']),
     );
@@ -105,7 +108,7 @@ export async function acceptInvitationAction(
   const name = formText(formData, 'name');
   try {
     const meta = await getRequestMeta();
-    await throttle(RATE_LIMITS.acceptInvitation, meta.ip);
+    await throttle(RATE_LIMITS.acceptInvitation, rateLimitIp(meta.ip));
     const result = await acceptInvitation(
       token,
       formFields(formData, ['name', 'password', 'passwordConfirmation']),
@@ -119,14 +122,20 @@ export async function acceptInvitationAction(
 }
 
 /**
- * Primeiro proprietário (`/primeiro-acesso`): cria o owner e já entra
- * (sessão + cookie), indo para o painel. O `npm run create-owner` não loga.
+ * Primeiro proprietário (`/primeiro-acesso`): exige a chave de instalação
+ * (`chave`, derivada da APP_KEY e impressa no log do start) e cria o owner
+ * já entrando (sessão + cookie), indo para o painel. Chave ausente ou errada
+ * → 404, igual a "indisponível", sem criar nada. O `npm run create-owner`
+ * (operador com acesso ao servidor) não pede chave nem loga.
  */
 export async function createFirstOwnerAction(formData: FormData): Promise<ActionResult> {
   const fields = formFields(formData, ['name', 'email', 'password', 'passwordConfirmation']);
   try {
     const meta = await getRequestMeta();
-    await throttle(RATE_LIMITS.firstAccess, meta.ip);
+    await throttle(RATE_LIMITS.firstAccess, rateLimitIp(meta.ip));
+    if (!isValidFirstAccessKey(formText(formData, 'chave'))) {
+      throw new NotFoundError(MESSAGES.firstAccessKeyInvalid);
+    }
     const result = await createFirstOwner(fields);
     const { token, session } = await createSession(result.user.id, meta);
     await setSessionCookie(token, session.expiresAt);

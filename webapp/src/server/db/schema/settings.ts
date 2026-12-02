@@ -1,4 +1,4 @@
-import { integer, jsonb, pgTable, text, unique } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, text, unique } from 'drizzle-orm/pg-core';
 import { bigintRef, primaryId, timestamps, timestamptz } from './_helpers';
 import { clients } from './clients';
 
@@ -19,6 +19,8 @@ export const settings = pgTable(
     // NULLS NOT DISTINCT: só uma linha por chave da agência (client_id nulo),
     // o que no Laravel dependia do updateOrCreate. Permite upsert com ON CONFLICT.
     unique('settings_key_client_id_unique').on(t.key, t.clientId).nullsNotDistinct(),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('settings_client_id_index').on(t.clientId),
   ],
 );
 

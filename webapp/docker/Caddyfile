@@ -18,8 +18,16 @@
 		header_up X-Forwarded-Proto {scheme}
 	}
 
+	# Log de acesso sem os tokens de uso único que vão no caminho (redefinição
+	# de senha com o e-mail na query, convite, link mágico, mídia assinada):
+	# o caminho vira /<rota>/[REDACTED] e a query some.
 	log {
 		output stdout
-		format json
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "^/(redefinir-senha|convite|aprovar/lote|aprovar|m)/[^?]*([?].*)?$" "/$1/[REDACTED]"
+			}
+		}
 	}
 }

@@ -12,16 +12,42 @@ export type { Logger };
 
 export const REDACTED = '[REDACTED]';
 
-/** Chaves cujo valor nunca vai para o log (comparação sem caixa, sem "_"/"-"). */
+/**
+ * Chaves cujo valor nunca vai para o log (comparação sem caixa, sem "_"/"-"):
+ * o nome exato ou terminado nele. Sem `key` puro, que pegaria `settings.key`.
+ */
 export const SENSITIVE_KEYS = [
   'access_token',
   'refresh_token',
   'password',
+  'pass', // auth do nodemailer, SMTP_PASS
+  'passwd',
   'token',
   'authorization',
   'cookie',
   'secret',
+  'api_key',
+  'private_key', // VAPID_PRIVATE_KEY
+  'app_key', // APP_KEY
+  'secret_key',
+  'credential',
+  'signature',
+  'p256dh', // assinatura de push
+  'auth_code',
+  'authorization_code',
+  'oauth_code',
 ] as const;
+
+/**
+ * Chaves sensíveis só quando o valor é texto: `auth` (assinatura de push;
+ * `auth: { user, pass }` do nodemailer é objeto e só o `pass` sai) e `code`
+ * longo (código OAuth; códigos de erro como `23505`, `ECONNREFUSED` ou
+ * `invalid_state_transition` são curtos e continuam no log).
+ */
+const SENSITIVE_WHEN_STRING: Record<string, (value: string) => boolean> = {
+  auth: () => true,
+  code: (value) => value.length >= 32,
+};
 
 const NORMALIZED_SENSITIVE = SENSITIVE_KEYS.map((key) => normalizeKey(key));
 const MAX_DEPTH = 10;
@@ -32,8 +58,9 @@ function normalizeKey(key: string): string {
 
 /**
  * `true` para chaves sensíveis: o nome exato ou terminado nele
- * (`client_secret`, `igAccessToken`, `set-cookie`, `tokens`), além de
- * qualquer chave que comece com "password".
+ * (`client_secret`, `igAccessToken`, `set-cookie`, `tokens`, `SMTP_PASS`,
+ * `VAPID_PRIVATE_KEY`, `credentials`), além de qualquer chave que comece com
+ * "password".
  */
 export function isSensitiveKey(key: string): boolean {
   const normalized = normalizeKey(key);
@@ -50,17 +77,30 @@ export function isSensitiveKey(key: string): boolean {
   );
 }
 
+/** Chave sensível para este valor (inclui `auth` e `code` longo quando texto). */
+export function isSensitiveEntry(key: string, value: unknown): boolean {
+  if (isSensitiveKey(key)) {
+    return true;
+  }
+  const check = SENSITIVE_WHEN_STRING[normalizeKey(key)];
+  return check !== undefined && typeof value === 'string' && check(value);
+}
+
 const STRING_PATTERNS: Array<[RegExp, string]> = [
-  // ?access_token=...&  (URLs da Graph API, corpo form-urlencoded)
+  // ?access_token=...&  (URLs da Graph API, corpo form-urlencoded), inclusive
+  // com prefixo: fb_exchange_token=, id_token=, appsecret_proof=.
   [
-    /(^|[?&;\s"'])((?:access_token|refresh_token|client_secret|password|token|code)=)[^&#\s"';]+/gi,
+    /(^|[?&;\s"'])((?:[a-z_]*_)?(?:token|secret)=|(?:appsecret_proof|password|code)=)[^&#\s"';]+/gi,
     `$1$2${REDACTED}`,
   ],
   // "access_token": "..." dentro de JSON cru
   [
-    /("(?:access_token|refresh_token|client_secret|password|token)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
+    /("(?:access_token|refresh_token|id_token|client_secret|password|token|code)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
     `$1${REDACTED}"`,
   ],
+  // Tokens no caminho dos links do próprio sistema: redefinição de senha,
+  // convite, link mágico de aprovação (e lote) e mídia assinada para a Meta.
+  [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
   // Authorization: Bearer xxx / Basic xxx
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`],
 ];
@@ -138,7 +178,7 @@ function redactEntries(
   const output: Record<string, unknown> = {};
   for (const [rawKey, item] of entries) {
     const key = String(rawKey);
-    output[key] = isSensitiveKey(key) ? REDACTED : redactValue(item, depth + 1, seen);
+    output[key] = isSensitiveEntry(key, item) ? REDACTED : redactValue(item, depth + 1, seen);
   }
   return output;
 }
@@ -152,7 +192,7 @@ function redactError(error: Error, depth: number, seen: WeakSet<object>): Record
     output.stack = sanitizeString(error.stack);
   }
   for (const [key, item] of Object.entries(error)) {
-    output[key] = isSensitiveKey(key) ? REDACTED : redactValue(item, depth + 1, seen);
+    output[key] = isSensitiveEntry(key, item) ? REDACTED : redactValue(item, depth + 1, seen);
   }
   if (error.cause !== undefined) {
     output.cause = redactValue(error.cause, depth + 1, seen);

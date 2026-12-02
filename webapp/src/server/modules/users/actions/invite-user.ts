@@ -4,12 +4,12 @@ import {
   generateToken,
   hashToken,
   invitationExpiry,
-  revokePendingInvitations,
+  revokeInvitationsById,
 } from '@/server/auth/tokens';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
 import { invitationPolicy } from '@/server/authz/policies';
-import { assertCan } from '@/server/authz/policy';
-import { invitableRoles, RoleName } from '@/server/authz/roles';
+import { assertCan, can } from '@/server/authz/policy';
+import { invitableRoles, RoleName, UserType } from '@/server/authz/roles';
 import { getDb, withTransaction } from '@/server/db/client';
 import { clients, invitations, users } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
@@ -26,11 +26,22 @@ import { MESSAGES } from '../rules';
  * - e-mail normalizado (trim + minúsculas);
  * - recusa se já existe usuário com o e-mail, inclusive excluído;
  * - papel de cliente exige cliente; o tipo segue o papel;
- * - só owner convida owner; usuário do cliente só convida papéis de cliente;
+ * - **papel de agência só por owner/admin**, haja ou não cliente no pedido
+ *   (403): no Laravel só owner/admin chegavam à tela de convite (AUTH-038,
+ *   AUTH-147); aqui gestor e client_admin também convidam, e sem esta regra
+ *   um gestor criaria um admin passando o próprio cliente;
+ * - só owner convida owner; usuário do cliente só convida papéis de cliente
+ *   (`invitableRoles`);
  * - convite da agência (sem cliente) só por owner/admin, convite de cliente
  *   só por quem alcança o cliente (InvitationPolicy);
- * - revoga os convites pendentes do mesmo e-mail e cria o novo (7 dias),
- *   numa transação; o token em claro só vai no e-mail (fila `mail`).
+ * - numa transação travada pelo e-mail, revoga só os convites pendentes do
+ *   mesmo e-mail que o autor poderia cancelar (`revoke` da policy) e cria o
+ *   novo (7 dias). Se houver convite ainda utilizável que o autor não pode
+ *   cancelar (da agência ou de outro cliente), recusa sem criar nada: um
+ *   client_admin não derruba nem sequestra o convite de outro escopo
+ *   (divergência de AUTH-025, docs/ARQUITETURA.md seção 5.1). Para owner/admin,
+ *   que cancelam qualquer convite, o resultado é o do Laravel;
+ * - o token em claro só vai no e-mail (fila `mail`).
  */
 
 export type InvitationSummary = Omit<typeof invitations.$inferSelect, 'token'>;
@@ -42,10 +53,6 @@ export async function inviteUser(
   assertCan(ctx, invitationPolicy, 'create');
   const actor = requireContextUser(ctx);
   const data = parseInput(inviteUserSchema, input);
-
-  if (!invitableRoles(actor).includes(data.role)) {
-    throw ValidationError.field('role', MESSAGES.invalidRole);
-  }
 
   const db = getDb();
   let client: { id: number; name: string; timezone: string } | null = null;
@@ -61,11 +68,21 @@ export async function inviteUser(
     client = found;
   }
 
-  if (RoleName.userType(data.role) === 'client' && client === null) {
+  if (RoleName.userType(data.role) === UserType.Client && client === null) {
     throw ValidationError.field('email', MESSAGES.inviteClientRequired);
   }
 
+  // Papel de agência é decisão da agência (owner/admin), haja ou não cliente:
+  // sem isso um gestor convidaria um admin passando o próprio cliente (AUTH-038, AUTH-147).
+  if (RoleName.userType(data.role) === UserType.Agency) {
+    assertCan(ctx, invitationPolicy, 'view', { clientId: null });
+  }
   assertCan(ctx, invitationPolicy, 'view', { clientId: client?.id ?? null });
+
+  // Depois das checagens de permissão (403): owner só por owner (erro no campo).
+  if (!invitableRoles(actor).includes(data.role)) {
+    throw ValidationError.field('role', MESSAGES.invalidRole);
+  }
 
   const [existing] = await db
     .select({ id: users.id })
@@ -78,7 +95,38 @@ export async function inviteUser(
 
   const plainToken = generateToken();
   const invitation = await withTransaction(async (tx) => {
-    await revokePendingInvitations(data.email, { db: tx });
+    // Dois convites simultâneos para o mesmo e-mail não deixam dois pendentes.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`invitation:${data.email}`}, 0))`,
+    );
+    const now = new Date();
+    const pending = await tx
+      .select({
+        id: invitations.id,
+        clientId: invitations.clientId,
+        expiresAt: invitations.expiresAt,
+      })
+      .from(invitations)
+      .where(
+        and(
+          eq(invitations.email, data.email),
+          isNull(invitations.acceptedAt),
+          isNull(invitations.revokedAt),
+        ),
+      );
+    const revocable = pending.filter((row) => can(ctx, invitationPolicy, 'revoke', row));
+    const blocking = pending.filter(
+      (row) => !revocable.includes(row) && row.expiresAt.getTime() > now.getTime(),
+    );
+    if (blocking.length > 0) {
+      throw ValidationError.field('email', MESSAGES.invitePendingByOther);
+    }
+    // Vencidos que o autor não pode cancelar ficam como estão: não bloqueiam e
+    // não se grava em linha de outro escopo.
+    await revokeInvitationsById(
+      revocable.map((row) => row.id),
+      { db: tx, now },
+    );
     const [created] = await tx
       .insert(invitations)
       .values({

@@ -55,13 +55,15 @@ export function invitableAgencyRoles(actor: Pick<RoleSubject, 'role'>): readonly
 }
 
 /**
- * Todos os papéis que o usuário pode dar num convite: a agência convida
- * papéis de agência (owner só por owner) e de cliente; usuário do cliente
- * (client_admin) só convida papéis de cliente — decisão do webapp,
- * registrada em docs/ARQUITETURA.md (seção 5.1).
+ * Todos os papéis que o usuário pode dar num convite (o que a tela oferece):
+ * owner/admin da agência convidam papéis de agência (owner só por owner) e
+ * de cliente; os demais (gestor, client_admin) só convidam papéis de cliente
+ * — papel de agência é decisão de owner/admin, mesmo com cliente no convite
+ * (decisão do webapp, docs/ARQUITETURA.md seção 5.1). O caso de uso
+ * `inviteUser` confere de novo pela policy (403).
  */
 export function invitableRoles(actor: RoleSubject): readonly RoleName[] {
-  if (isClientUser(actor)) {
+  if (!seesEveryClient(actor)) {
     return RoleName.clientRoles();
   }
   return [...invitableAgencyRoles(actor), ...RoleName.clientRoles()];

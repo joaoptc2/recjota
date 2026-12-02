@@ -1,10 +1,11 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
+import { isIPv4, isIPv6 } from 'node:net';
 import type { Redis } from 'ioredis';
 import { getRedis } from '@/server/jobs/queues';
 import { sha256Hex } from '@/server/lib/crypto';
 import { getEnv } from '@/server/lib/env';
-import { RateLimitedError } from '@/server/lib/errors';
+import { RateLimitedError, ServiceUnavailableError } from '@/server/lib/errors';
 
 /**
  * Limite de tentativas no Redis com **janela deslizante**: cada tentativa é
@@ -16,6 +17,11 @@ import { RateLimitedError } from '@/server/lib/errors';
  *
  * Chave no Redis: `<REDIS_PREFIX>:rl:<limite>:<sha256 da chave>` (o e-mail e
  * o IP não ficam em claro no Redis).
+ *
+ * Redis fora do ar ou lento (mais de 2 s, `commandTimeout` da conexão):
+ * `ServiceUnavailableError` (503). A falha é fechada — sem Redis não há login
+ * nem as demais ações limitadas, em vez de seguir sem proteção contra força
+ * bruta (docs/ARQUITETURA.md, seção 4.1).
  */
 
 export interface RateLimit {
@@ -65,10 +71,65 @@ export function rateLimitKey(limit: RateLimit, key: string): string {
   return `${getEnv().REDIS_PREFIX}:rl:${limit.name}:${sha256Hex(key)}`;
 }
 
-/** Chave do limite de login: e-mail em minúsculas, sem acentos, + IP (AUTH-203). */
+/** Expande um IPv6 (com `::`) nos 8 grupos de 16 bits, ou `null` se inválido. */
+function expandIpv6(address: string): number[] | null {
+  let text = address;
+  // IPv4 embutido no fim (`::ffff:1.2.3.4`) vira dois grupos hexadecimais.
+  const lastColon = text.lastIndexOf(':');
+  const embedded = text.slice(lastColon + 1);
+  if (isIPv4(embedded)) {
+    const [a = 0, b = 0, c = 0, d = 0] = embedded.split('.').map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+  const parse = (part: string | undefined) =>
+    part === undefined || part === '' ? [] : part.split(':').map((g) => Number.parseInt(g, 16));
+  const left = parse(halves[0]);
+  const right = parse(halves[1]);
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) {
+    return null;
+  }
+  const groups = [
+    ...left,
+    ...new Array<number>(halves.length === 1 ? 0 : missing).fill(0),
+    ...right,
+  ];
+  return groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
+}
+
+/**
+ * IP como entra nas chaves de limite: IPv4 como está; IPv6 cortado no
+ * prefixo /64 (quem tem um /64 troca de endereço à vontade e fugiria dos
+ * limites por IP); IPv4 mapeado em IPv6 (`::ffff:1.2.3.4`) vira o IPv4.
+ */
+export function rateLimitIp(ip: string): string {
+  const address = ip.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (!isIPv6(address)) {
+    return ip;
+  }
+  const groups = expandIpv6(address);
+  if (groups === null) {
+    return ip;
+  }
+  const isMappedV4 = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+  if (isMappedV4) {
+    const [hi = 0, lo = 0] = groups.slice(6);
+    return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.');
+  }
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.toString(16))
+    .join(':')}::/64`;
+}
+
+/** Chave do limite de login: e-mail em minúsculas, sem acentos, + IP (/64 no IPv6; AUTH-203). */
 export function loginThrottleKey(email: string, ip: string): string {
   const normalized = email.trim().toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
-  return `${normalized}|${ip}`;
+  return `${normalized}|${rateLimitIp(ip)}`;
 }
 
 // Descarta o que saiu da janela e devolve [quantidade, pontuação do item que
@@ -107,6 +168,15 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return {1, count + 1, '-1'}
 `;
 
+/** Executa um comando no Redis convertendo a falha em 503 (falha fechada). */
+async function redisCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    throw new ServiceUnavailableError(undefined, { cause: error });
+  }
+}
+
 function member(now: number): string {
   return `${now}-${randomBytes(6).toString('hex')}`;
 }
@@ -137,13 +207,8 @@ export async function inspectRateLimit(
 ): Promise<RateLimitState> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const [count, score] = (await redis.eval(
-    INSPECT,
-    1,
-    rateLimitKey(limit, key),
-    now,
-    limit.windowMs,
-    limit.max,
+  const [count, score] = (await redisCall(() =>
+    redis.eval(INSPECT, 1, rateLimitKey(limit, key), now, limit.windowMs, limit.max),
   )) as [number, string];
   return state(limit, Number(count), String(score), now);
 }
@@ -156,13 +221,8 @@ export async function hitRateLimit(
 ): Promise<number> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const count = await redis.eval(
-    HIT,
-    1,
-    rateLimitKey(limit, key),
-    now,
-    limit.windowMs,
-    member(now),
+  const count = await redisCall(() =>
+    redis.eval(HIT, 1, rateLimitKey(limit, key), now, limit.windowMs, member(now)),
   );
   return Number(count);
 }
@@ -173,7 +233,8 @@ export async function clearRateLimit(
   key: string,
   options: Options = {},
 ): Promise<void> {
-  await (options.redis ?? getRedis()).del(rateLimitKey(limit, key));
+  const redis = options.redis ?? getRedis();
+  await redisCall(() => redis.del(rateLimitKey(limit, key)));
 }
 
 /** Confere e, se couber, registra a tentativa numa operação só. */
@@ -184,14 +245,8 @@ export async function consumeRateLimit(
 ): Promise<RateLimitState> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const [allowed, count, score] = (await redis.eval(
-    CONSUME,
-    1,
-    rateLimitKey(limit, key),
-    now,
-    limit.windowMs,
-    limit.max,
-    member(now),
+  const [allowed, count, score] = (await redisCall(() =>
+    redis.eval(CONSUME, 1, rateLimitKey(limit, key), now, limit.windowMs, limit.max, member(now)),
   )) as [number, number, string];
   if (Number(allowed) === 1) {
     return {
@@ -204,9 +259,50 @@ export async function consumeRateLimit(
   return state(limit, Number(count), String(score), now);
 }
 
+export interface RateLimitReservation extends RateLimitState {
+  /**
+   * Devolve a vaga reservada (a tentativa deixa de contar). Sem efeito se a
+   * reserva foi recusada ou o limite já foi zerado.
+   */
+  release(): Promise<void>;
+}
+
+/**
+ * Reserva uma vaga antes de fazer o trabalho limitado (ex.: conferir a
+ * senha), numa operação atômica: N tentativas simultâneas não passam todas
+ * pela consulta antes de alguém registrar a falha. Recusada → `limited`.
+ * Quem chama devolve a vaga (`release`) quando a tentativa não deve contar.
+ */
+export async function reserveRateLimit(
+  limit: RateLimit,
+  key: string,
+  options: Options = {},
+): Promise<RateLimitReservation> {
+  const now = options.now ?? Date.now();
+  const redis = options.redis ?? getRedis();
+  const redisKey = rateLimitKey(limit, key);
+  const reserved = member(now);
+  const [allowed, count, score] = (await redisCall(() =>
+    redis.eval(CONSUME, 1, redisKey, now, limit.windowMs, limit.max, reserved),
+  )) as [number, number, string];
+  if (Number(allowed) !== 1) {
+    return { ...state(limit, Number(count), String(score), now), release: async () => undefined };
+  }
+  return {
+    attempts: Number(count),
+    remaining: Math.max(0, limit.max - Number(count)),
+    limited: false,
+    retryAfterSeconds: 0,
+    release: async () => {
+      await redisCall(() => redis.zrem(redisKey, reserved));
+    },
+  };
+}
+
 /**
  * Teto por requisição: registra a tentativa ou lança `RateLimitedError` (a
- * interface mostra a mensagem da página 429, AUTH-130).
+ * interface mostra a mensagem da página 429, AUTH-130). Para teto por IP,
+ * passe `rateLimitIp(ip)` como chave.
  */
 export async function throttle(
   limit: RateLimit,

@@ -9,11 +9,18 @@
 #
 #   docker build -t recjota-webapp .
 
+# Debian fixado de propósito: a tag flutuante node:22-slim troca de Debian sem
+# aviso quando a imagem oficial muda de versão padrão, e isso muda a lista de
+# pacotes (chromium, fonts-noto-*, fonts-liberation) e a versão do Chromium
+# usada pelo playwright-core. trixie é a stable atual; bookworm virou
+# oldstable, e o chromium deixa de receber correções de segurança na
+# oldstable. Troque de versão de propósito (docs/ARQUITETURA.md, seção 12).
 ARG NODE_VERSION=22
+ARG DEBIAN_RELEASE=trixie
 
 # ---------------------------------------------------------------------------
 # 1. Dependências completas (build)
-FROM node:${NODE_VERSION}-slim AS deps
+FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS deps
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -21,7 +28,7 @@ RUN --mount=type=cache,target=/root/.npm \
 
 # ---------------------------------------------------------------------------
 # 2. Build do Next (standalone) e do worker (esbuild)
-FROM node:${NODE_VERSION}-slim AS build
+FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS build
 WORKDIR /src
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /src/node_modules ./node_modules
@@ -32,7 +39,7 @@ RUN npm run build && npm run worker:build \
 # ---------------------------------------------------------------------------
 # 3. Dependências de produção (externals do worker: sharp, argon2, pg,
 #    bullmq, ioredis, pino, playwright-core, mysql2...)
-FROM node:${NODE_VERSION}-slim AS prod-deps
+FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS prod-deps
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -40,7 +47,7 @@ RUN --mount=type=cache,target=/root/.npm \
 
 # ---------------------------------------------------------------------------
 # 4. Imagem final
-FROM node:${NODE_VERSION}-slim AS runner
+FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS runner
 
 # ffmpeg/ffprobe: miniatura e duração de vídeo.
 # chromium + fontes: PDF dos relatórios via playwright-core (Chromium do sistema).
@@ -61,21 +68,29 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
+# O código fica com dono root e só leitura para o usuário node: uma execução
+# de código no web ou no worker não consegue reescrever server.js ou
+# dist/worker.js (a camada gravável do container sobrevive a reinícios).
+
 # Servidor web (standalone já traz o node_modules mínimo que o Next rastreou).
-COPY --from=build --chown=node:node /src/.next/standalone ./web
-COPY --from=build --chown=node:node /src/.next/static ./web/.next/static
-COPY --from=build --chown=node:node /src/public ./web/public
+COPY --from=build /src/.next/standalone ./web
+COPY --from=build /src/.next/static ./web/.next/static
+COPY --from=build /src/public ./web/public
 
 # Worker, migrate e create-owner.
-COPY --from=prod-deps --chown=node:node /src/node_modules ./worker/node_modules
-COPY --from=build --chown=node:node /src/dist ./worker/dist
-COPY --from=build --chown=node:node /src/drizzle ./worker/drizzle
-COPY --from=build --chown=node:node /src/package.json ./worker/package.json
+COPY --from=prod-deps /src/node_modules ./worker/node_modules
+COPY --from=build /src/dist ./worker/dist
+COPY --from=build /src/drizzle ./worker/drizzle
+COPY --from=build /src/package.json ./worker/package.json
 
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
-# Volumes de mídia e backups pertencem ao usuário sem privilégios.
-RUN mkdir -p /data/storage /data/backups && chown -R node:node /data
+# Gravável pelo node só o necessário: o cache do Next e os volumes de mídia e
+# backups. (Sem ISR no projeto; se alguma página passar a usar revalidate,
+# reveja: o Next grava as páginas revalidadas em .next/server.)
+RUN mkdir -p /app/web/.next/cache /data/storage /data/backups \
+    && chown node:node /app/web/.next/cache \
+    && chown -R node:node /data
 
 USER node
 WORKDIR /app/web

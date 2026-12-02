@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomInt } from 'node:crypto';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { invitations, passwordResetTokens } from '@/server/db/schema';
 import { safeEqual, sha256Hex } from '@/server/lib/crypto';
@@ -187,15 +187,26 @@ export async function findUsableInvitation(
   return row;
 }
 
-/** Revoga os convites pendentes (não aceitos, não revogados) do e-mail (AUTH-025). */
-export async function revokePendingInvitations(email: string, options: Options = {}) {
+/**
+ * Revoga os convites indicados que ainda estão pendentes (não aceitos, não
+ * revogados). Quem chama escolhe os ids depois de conferir a policy de cada
+ * um (`inviteUser`): não existe revogação "de todos do e-mail" sem
+ * autorização (AUTH-025, divergência registrada em ARQUITETURA §5.1).
+ */
+export async function revokeInvitationsById(
+  ids: readonly number[],
+  options: Options = {},
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
   const now = options.now ?? new Date();
   await (options.db ?? getDb())
     .update(invitations)
     .set({ revokedAt: now })
     .where(
       and(
-        eq(invitations.email, email),
+        inArray(invitations.id, [...ids]),
         isNull(invitations.acceptedAt),
         isNull(invitations.revokedAt),
       ),

@@ -30,7 +30,13 @@ describe('proxy.ts: primeiro acesso, CSP e cabeçalhos', () => {
   });
 
   it('o próprio fluxo, a API e os arquivos estáticos passam mesmo sem usuários', async () => {
-    for (const path of ['/primeiro-acesso', '/api/health', '/manifest.webmanifest', '/sw.js']) {
+    for (const path of [
+      '/primeiro-acesso',
+      '/primeiro-acesso?chave=abc',
+      '/api/health',
+      '/manifest.webmanifest',
+      '/sw.js',
+    ]) {
       const response = await proxy(request(path));
       expect(response.status, path).toBe(200);
       expect(response.headers.get('location'), path).toBeNull();

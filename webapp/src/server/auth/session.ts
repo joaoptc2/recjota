@@ -11,7 +11,8 @@ import { type AuthUser, authUserColumns } from './auth-user';
  * Sessão de login própria (docs/ARQUITETURA.md, seção 4).
  *
  * - Token aleatório de 32 bytes (base64url) no cookie `rj_session`
- *   (httpOnly, `secure` em produção, sameSite=lax). No banco fica só o
+ *   (`__Host-rj_session` em produção; httpOnly, `secure` em produção,
+ *   sameSite=lax). No banco fica só o
  *   SHA-256 (`sessions.token_hash`): quem lê o banco não consegue entrar.
  * - Expira após 30 dias **sem uso**: cada uso renova `expires_at` (no máximo
  *   uma escrita a cada 15 minutos por sessão).
@@ -19,7 +20,20 @@ import { type AuthUser, authUserColumns } from './auth-user';
  *   validação seguinte (EnsureUserIsActive do Laravel, AUTH-012).
  */
 
+/** Nome do cookie fora de produção (http em desenvolvimento e nos testes). */
 export const SESSION_COOKIE = 'rj_session';
+/**
+ * Nome em produção: o prefixo `__Host-` obriga Secure, Path=/ e nenhum
+ * Domain, então um subdomínio irmão (ex.: o site institucional em
+ * www.suaagencia.com.br) não consegue gravar por cima um cookie de sessão do
+ * atacante (login CSRF / troca de sessão).
+ */
+export const SECURE_SESSION_COOKIE = '__Host-rj_session';
+
+/** Nome do cookie de sessão no ambiente atual. */
+export function sessionCookieName(): string {
+  return getEnv().NODE_ENV === 'production' ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
+}
 export const SESSION_IDLE_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000;
 /** Intervalo mínimo entre duas renovações da mesma sessão no banco. */
 export const SESSION_TOUCH_INTERVAL_MS = 15 * 60 * 1000;
@@ -195,7 +209,7 @@ export function sessionCookieOptions(expiresAt: Date): SessionCookieOptions {
 
 export async function readSessionToken(): Promise<string | null> {
   const store = await cookies();
-  return store.get(SESSION_COOKIE)?.value ?? null;
+  return store.get(sessionCookieName())?.value ?? null;
 }
 
 /**
@@ -211,7 +225,7 @@ export async function setSessionCookie(
 ): Promise<void> {
   const store = await cookies();
   try {
-    store.set({ name: SESSION_COOKIE, value: token, ...sessionCookieOptions(expiresAt) });
+    store.set({ name: sessionCookieName(), value: token, ...sessionCookieOptions(expiresAt) });
   } catch (error) {
     if (throwIfReadOnly) {
       throw error;
@@ -222,7 +236,10 @@ export async function setSessionCookie(
 export async function clearSessionCookie(): Promise<void> {
   const store = await cookies();
   try {
-    store.delete(SESSION_COOKIE);
+    // Com os mesmos atributos: o navegador ignora a remoção de um cookie
+    // `__Host-` que venha sem Secure.
+    const { expires: _expires, ...attributes } = sessionCookieOptions(new Date(0));
+    store.delete({ name: sessionCookieName(), ...attributes });
   } catch {
     // Server Component: cookie somente leitura; a sessão já foi apagada no banco.
   }

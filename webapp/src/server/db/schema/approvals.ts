@@ -43,6 +43,10 @@ export const approvals = pgTable(
     index('approvals_post_id_post_version_index').on(t.postId, t.postVersion),
     enumCheck('approvals', t.status, ApprovalStatus.values),
     enumCheck('approvals', t.decidedVia, DecisionChannel.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('approvals_client_id_index').on(t.clientId),
+    index('approvals_decided_by_index').on(t.decidedBy),
+    index('approvals_requested_by_index').on(t.requestedBy),
   ],
 );
 
@@ -80,5 +84,9 @@ export const approvalLinks = pgTable(
   (t) => [
     index('approval_links_expires_at_index').on(t.expiresAt),
     enumCheck('approval_links', t.scope, ApprovalLinkScope.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('approval_links_client_id_index').on(t.clientId),
+    index('approval_links_created_by_index').on(t.createdBy),
+    index('approval_links_post_id_index').on(t.postId),
   ],
 );

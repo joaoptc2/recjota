@@ -297,6 +297,30 @@ describe('unicidades e chaves estrangeiras', () => {
     await resetDb();
   });
 
+  it('toda chave estrangeira tem índice que começa por ela (o InnoDB os criava sozinho)', async () => {
+    // Sem índice, todo ON DELETE CASCADE/SET NULL varre a tabela filha e as
+    // consultas por FK viram varredura completa (ARQUITETURA §3.1). Índice
+    // parcial não conta; FK de várias colunas compara o prefixo inteiro.
+    const { rows } = await getPool().query<{ tabela: string; colunas: string }>(
+      `select c.conrelid::regclass::text as tabela,
+              (select string_agg(a.attname, ', ' order by k.ord)
+                 from unnest(c.conkey) with ordinality as k(attnum, ord)
+                 join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum) as colunas
+         from pg_constraint c
+        where c.contype = 'f'
+          and c.connamespace = 'public'::regnamespace
+          and not exists (
+            select 1 from pg_index i
+             where i.indrelid = c.conrelid
+               and i.indpred is null
+               and i.indisvalid
+               and (string_to_array(i.indkey::text, ' ')::int2[])[1:array_length(c.conkey, 1)] = c.conkey
+          )
+        order by 1, 2`,
+    );
+    expect(rows).toEqual([]);
+  });
+
   it('e-mail é único sem diferenciar maiúsculas', async () => {
     await createUser({ email: 'ana@agencia.test' });
     await expectPgError(createUser({ email: 'Ana@Agencia.TEST' }), '23505');

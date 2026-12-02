@@ -21,7 +21,8 @@ const APP_KEY_HELP =
 /** Dicas de correção mostradas quando a variável é inválida. */
 const HINTS: Record<string, string> = {
   NODE_ENV: 'use development, test ou production',
-  APP_URL: 'informe a URL pública com protocolo, ex.: https://app.suaagencia.com.br',
+  APP_URL:
+    'informe a URL pública com protocolo, ex.: https://app.suaagencia.com.br (no Docker ela vem de APP_DOMAIN)',
   APP_KEY: APP_KEY_HELP,
   DATABASE_URL: 'use o formato postgres://usuario:senha@host:5432/banco',
   DATABASE_POOL_MAX: 'informe um número inteiro de conexões, ex.: 10',
@@ -30,7 +31,8 @@ const HINTS: Record<string, string> = {
   STORAGE_PATH: 'informe a pasta onde a mídia é gravada, ex.: /data/storage',
   BACKUP_PATH: 'informe a pasta onde o serviço de backup grava os arquivos, ex.: /data/backups',
   LOG_LEVEL: 'use fatal, error, warn, info, debug, trace ou silent',
-  MAIL_DRIVER: 'use smtp (envio real), log (só registra) ou memory (testes)',
+  MAIL_DRIVER:
+    'use smtp (envio real) ou log (só registra); memory é só para os testes automatizados. Vazio = smtp em produção',
   SMTP_PORT: 'informe um número de porta, ex.: 465 ou 587',
   SMTP_SECURE: 'use true (porta 465, TLS direto) ou false (587, STARTTLS)',
   MAIL_FROM: 'use o formato "Nome <email@dominio>" ou só o e-mail',
@@ -98,7 +100,8 @@ const envShape = {
     z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
   ),
 
-  MAIL_DRIVER: fromEnv(z.enum(['smtp', 'log', 'memory']).default('log')),
+  // Sem valor: smtp em produção, log fora dela (ver o transform).
+  MAIL_DRIVER: fromEnv(z.enum(['smtp', 'log', 'memory']).optional()),
   SMTP_HOST: fromEnv(z.string().default('localhost')),
   SMTP_PORT: fromEnv(z.coerce.number().int().min(1).max(65535).default(587)),
   SMTP_USER: optionalText(),
@@ -153,9 +156,38 @@ const envShape = {
 /** Nomes de todas as variáveis reconhecidas (documentadas no .env.example). */
 export const ENV_VARIABLES = Object.keys(envShape) as ReadonlyArray<keyof typeof envShape>;
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** `true` para URL de loopback (localhost, 127.0.0.1, ::1). */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 const envSchema = z
   .object(envShape)
   .superRefine((value, ctx) => {
+    if (value.NODE_ENV === 'production') {
+      if (value.MAIL_DRIVER === 'memory') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MAIL_DRIVER'],
+          message: 'memory guarda os e-mails só na memória e não pode ser usado em produção',
+        });
+      }
+      // http só para loopback (e2e e testes locais do build de produção):
+      // com http num domínio, o cookie de sessão (Secure) nem seria gravado.
+      if (value.APP_URL.startsWith('http://') && !isLoopbackUrl(value.APP_URL)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APP_URL'],
+          message: 'precisa usar https em produção',
+        });
+      }
+    }
     if (value.APP_KEY === undefined) {
       if (value.NODE_ENV === 'production') {
         ctx.addIssue({ code: 'custom', path: ['APP_KEY'], message: 'é obrigatória em produção' });
@@ -185,6 +217,7 @@ const envSchema = z
       STORAGE_PATH: path.resolve(value.STORAGE_PATH),
       BACKUP_PATH: path.resolve(value.BACKUP_PATH),
       LOG_LEVEL: value.LOG_LEVEL ?? (value.NODE_ENV === 'test' ? 'silent' : 'info'),
+      MAIL_DRIVER: value.MAIL_DRIVER ?? (value.NODE_ENV === 'production' ? 'smtp' : 'log'),
       IG_REDIRECT_URI: value.IG_REDIRECT_URI ?? `${appUrl}/api/oauth/instagram/callback`,
       GOOGLE_REDIRECT_URI: value.GOOGLE_REDIRECT_URI ?? `${appUrl}/api/oauth/google/callback`,
       MS_REDIRECT_URI: value.MS_REDIRECT_URI ?? `${appUrl}/api/oauth/microsoft/callback`,
@@ -192,6 +225,29 @@ const envSchema = z
   });
 
 export type Env = z.output<typeof envSchema>;
+
+/**
+ * Avisos de configuração que não impedem a subida, mas quase sempre são
+ * engano em produção (APP_URL de loopback, e-mail só no log). Registrados no
+ * start do worker e do migrate (web).
+ */
+export function productionWarnings(value: Env): string[] {
+  if (value.NODE_ENV !== 'production') {
+    return [];
+  }
+  const warnings: string[] = [];
+  if (isLoopbackUrl(value.APP_URL)) {
+    warnings.push(
+      `APP_URL aponta para ${value.APP_URL}: os links dos e-mails e os retornos OAuth vão para esta máquina. No Docker, defina APP_DOMAIN no .env.`,
+    );
+  }
+  if (value.MAIL_DRIVER === 'log') {
+    warnings.push(
+      'MAIL_DRIVER=log: os e-mails (redefinição de senha, convites) só vão para o log e não são enviados. Deixe MAIL_DRIVER vazio (smtp) e configure SMTP_* no .env.',
+    );
+  }
+  return warnings;
+}
 
 export interface EnvIssue {
   variable: string;

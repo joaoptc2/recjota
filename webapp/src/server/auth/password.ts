@@ -39,15 +39,20 @@ export function isLegacyHash(hashed: string): boolean {
 
 /**
  * Confere a senha. Nunca lança por hash malformado ou legado: devolve
- * `false` (o login responde com a mensagem genérica).
+ * `false` (o login responde com a mensagem genérica). Hash legado (bcrypt
+ * do Laravel) ou malformado gasta o mesmo tempo de uma verificação real
+ * (`burnPasswordCheck`): sem isso, depois da importação, o e-mail de cada
+ * usuário com hash bcrypt responderia mais rápido que um e-mail inexistente.
  */
 export async function verifyPassword(hashed: string, plain: string): Promise<boolean> {
   if (!hashed.startsWith('$argon2')) {
+    await burnPasswordCheck(plain);
     return false;
   }
   try {
     return await verify(hashed, plain);
   } catch {
+    await burnPasswordCheck(plain);
     return false;
   }
 }
@@ -73,10 +78,17 @@ export function needsRehash(hashed: string): boolean {
 let dummyHash: Promise<string> | undefined;
 
 /**
- * Gasta o mesmo tempo de uma verificação real quando o e-mail não existe,
- * para o tempo de resposta não revelar quais e-mails têm conta.
+ * Gasta o mesmo tempo de uma verificação real (argon2id com os parâmetros
+ * atuais) quando não há hash verificável: e-mail inexistente (login), hash
+ * legado ou malformado (`verifyPassword`). Assim o tempo de resposta não
+ * revela quais e-mails têm conta. Chama o `verify` do argon2 direto, sem
+ * passar por `verifyPassword`.
  */
 export async function burnPasswordCheck(plain: string): Promise<void> {
   dummyHash ??= hashPassword('recjota-senha-que-nao-existe');
-  await verifyPassword(await dummyHash, plain);
+  try {
+    await verify(await dummyHash, plain);
+  } catch {
+    // O hash de referência é sempre válido; nada a fazer.
+  }
 }

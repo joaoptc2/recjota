@@ -123,5 +123,9 @@ export const invitations = pgTable(
     index('invitations_email_accepted_at_index').on(t.email, t.acceptedAt),
     enumCheck('invitations', t.type, UserType.values),
     enumCheck('invitations', t.role, RoleName.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('invitations_accepted_user_id_index').on(t.acceptedUserId),
+    index('invitations_client_id_index').on(t.clientId),
+    index('invitations_invited_by_index').on(t.invitedBy),
   ],
 );

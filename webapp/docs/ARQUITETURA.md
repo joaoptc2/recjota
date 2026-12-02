@@ -15,7 +15,7 @@ especificação: cada módulo tem uma lista de paridade em `docs/paridade/`.
 | Requisição limitada a ~10 s | Sem esse limite; ainda assim, trabalho lento vai para job |
 | Ponte de mídia copia o arquivo para `public_html/media-tmp` | URL assinada `/m/<token>` (HMAC + expiração) servindo o original |
 | Sem ffmpeg | ffmpeg/ffprobe disponíveis: miniatura e duração de vídeo |
-| Instalador web, console `/manutencao`, `diagnostico.php`, `cron.php`, pacotes zip | Fora: `.env` + `docker compose`; migrations rodam no start; CLI no container. Fica só a tela de primeiro acesso para criar o proprietário quando o banco está vazio |
+| Instalador web, console `/manutencao`, `diagnostico.php`, `cron.php`, pacotes zip | Fora: `.env` + `docker compose`; migrations rodam no start; CLI no container. Fica só a tela de primeiro acesso para criar o proprietário quando o banco está vazio, protegida por uma chave de instalação (o link sai no log do start; seção 4.1) |
 | Backup em PHP puro gravando `.sql.gz` em `storage` | Serviço `backup` no compose com `pg_dump` diário, retenção de 14 dias, download na tela de Configurações |
 | MySQL | PostgreSQL 16 |
 | Livewire + Alpine | React Server Components + Server Actions + componentes cliente pontuais |
@@ -103,8 +103,8 @@ máquina de estados), `calendar`, `tasks`, `campaigns`, `briefs`, `approvals`
 ### 3.1 Decisões do schema (Fase A, passo 2)
 
 O schema está em `src/server/db/schema/<dominio>.ts` (um arquivo por domínio,
-relações do Drizzle em `relations.ts`) e a migration inicial em
-`drizzle/0000_init.sql`. Colunas, chaves estrangeiras (cascade / set null) e
+relações do Drizzle em `relations.ts`), a migration inicial em
+`drizzle/0000_init.sql` e os índices das FKs em `drizzle/0001_fk_indexes.sql`. Colunas, chaves estrangeiras (cascade / set null) e
 índices foram conferidos um a um contra `../database/migrations`. O que difere
 do Laravel, e por quê:
 
@@ -153,6 +153,17 @@ do Laravel, e por quê:
   (`status, next_attempt_at` e `status, container_next_check_at`, na migration
   de 2026-09-21 e de novo na Fase 7) existem uma vez só, com o nome da Fase 7.
   Novo: `activity_log(created_at)`, para a retenção de 365 dias.
+  **Índice de toda chave estrangeira:** em produção (MySQL/InnoDB), cada FK
+  sem índice que comece pela coluna ganhou um índice implícito, por isso as
+  migrations do Laravel não o declaram. O Postgres não cria esse índice: ele
+  tem de estar no schema, para o cascade/set null não varrer a tabela filha
+  (ex.: exclusão LGPD do cliente) e para as consultas por FK
+  (`post_media.media_asset_id`, `media_assets.folder_id`,
+  `approval_links.post_id`...). Os 34 índices implícitos
+  (`<tabela>_<coluna>_index`) entraram na migration `0001_fk_indexes`, e
+  `tests/integration/db/schema.test.ts` falha se alguma FK ficar sem índice.
+  Migration já aplicada nunca é editada nem regerada: mudança no schema vira
+  uma migration nova (`npm run db:generate`).
 - **`settings`:** único em `(key, client_id)` com `NULLS NOT DISTINCT` — só uma
   linha por chave da agência (no Laravel isso dependia do `updateOrCreate`) e
   upsert com `ON CONFLICT` funciona.
@@ -216,21 +227,43 @@ Diferenças em relação ao Laravel, e por quê:
   `RateLimiter` do Laravel usa janela fixa (AUTH-004). Aqui cada tentativa sai
   da conta 1 minuto depois dela mesma (sorted set + Lua). Login: 5 falhas por
   minuto por e-mail+IP (a 6ª é barrada mesmo com a senha certa, validação roda
-  antes e não conta, conta inativa não conta nem zera). Tetos por IP com
+  antes e não conta, conta inativa não conta nem zera). A vaga é **reservada
+  atomicamente antes de conferir a senha** (`reserveRateLimit`) e devolvida
+  quando a tentativa não deve contar (conta inativa, erro inesperado): N
+  tentativas simultâneas não passam todas pela consulta antes de a falha ser
+  registrada. Nas chaves por IP, IPv6 vale pelo prefixo /64 (`rateLimitIp`;
+  quem tem um /64 trocaria de endereço à vontade) e IPv4 mapeado vira o IPv4. Tetos por IP com
   **chave por rota** (no Laravel o `throttle` somava todas as rotas no mesmo
   contador, AUTH-095): login 20/min, esqueci a senha, redefinir, aceitar
   convite e primeiro acesso 5/min, link mágico 10/h (`RATE_LIMITS.magicLink`,
   para o passo de aprovação). Estourar o teto devolve 429 com a mensagem da
-  página "Muitas tentativas em pouco tempo".
+  página "Muitas tentativas em pouco tempo". **Redis fora do ar ou lento
+  (mais de 2 s):** `ServiceUnavailableError` (503, "Não foi possível concluir
+  agora porque um serviço interno está fora do ar..."). A falha é fechada:
+  sem Redis não há login, redefinição nem aceite de convite, em vez de seguir
+  sem proteção contra força bruta.
 - **IP:** último item do `X-Forwarded-For` (o que o Caddy acrescenta; o
   Caddy descarta o valor vindo do navegador), senão `X-Real-IP`, senão
   "local" (AUTH-307).
+- **CSRF dos Route Handlers:** as Server Actions têm a checagem de Origin do
+  Next; todo route handler POST/PUT/PATCH/DELETE que use o cookie de sessão
+  chama `assertSameOrigin(request)` (`src/server/lib/request-guards.ts`):
+  `Origin` (ou, sem ele, `Sec-Fetch-Site: same-origin`) igual à origem de
+  `APP_URL`, senão 403. O SameSite=Lax não basta contra subdomínio irmão.
+  Webhooks com HMAC e callbacks OAuth (GET) ficam de fora.
+- **Cookie de sessão em produção:** `__Host-rj_session` (`sessionCookieName()`):
+  o prefixo obriga Secure, Path=/ e nenhum Domain, então um subdomínio irmão
+  não grava por cima um cookie de sessão do atacante. Em desenvolvimento e
+  nos testes (http), `rj_session`.
 - **Hash bcrypt importado do Laravel:** reconhecido (`isLegacyHash`) mas não
   verificado — não há verificador bcrypt nas dependências. O usuário recebe
   "E-mail ou senha incorretos." e usa "Esqueci a senha". Se a Fase D
   (importador) preferir manter as senhas, o ponto único é `verifyPassword`
   em `src/server/auth/password.ts` (ex.: `@node-rs/bcrypt`, registrando a
   dependência). Hash argon2id com parâmetros antigos é regravado no login.
+  Hash legado ou malformado gasta o mesmo tempo de uma verificação real
+  (`burnPasswordCheck` dentro do `verifyPassword`), como o e-mail
+  inexistente: o tempo de resposta não revela quem tem conta.
 - **Senha vazada** (`uncompromised`) só em produção, pelo Have I Been Pwned
   com k-anonimato, falhando aberto (como o framework).
 - **E-mail sem diferenciar maiúsculas:** login, redefinição, convite e aceite
@@ -251,6 +284,24 @@ Diferenças em relação ao Laravel, e por quê:
   `npm run create-owner -- --name ... --email ...`, senha por
   `OWNER_PASSWORD` ou digitada sem eco) só com `users` vazia, contando
   excluídos; `isFirstAccessAvailable()` falha fechada se o banco não responde.
+- **Chave de instalação do `/primeiro-acesso`** (diferença do Laravel): no
+  Laravel o instalador também era aberto, mas o operador o executava logo
+  após o upload, configurando ambiente e banco pela própria web. Aqui o
+  entrypoint aplica as migrations e o banco já nasce pronto e exposto; o
+  Caddy emite o certificado na hora e o domínio aparece nos logs de
+  Certificate Transparency, que robôs acompanham justamente para tomar
+  instaladores recém-publicados. Por isso a tela e a Server Action exigem
+  `?chave=` = `firstAccessKey()` (`src/server/modules/users/first-access-key.ts`:
+  HMAC fixo com chave derivada da APP_KEY para o propósito `first-access`;
+  estável entre reinícios e processos, nada no banco, inútil assim que existe
+  usuário). Sem chave, a página não mostra o formulário e diz onde achar o
+  link; chave errada na Server Action → 404 sem criar nada. O link completo
+  sai no stdout do `migrate` (`docker compose logs web`, e no
+  `npm run db:migrate` em desenvolvimento) enquanto `users` estiver vazia, e
+  no `create-owner --link`. Um só caminho em todos os ambientes. O CLI
+  `create-owner` não pede chave (quem o roda já está no servidor). Para a
+  Fase D: o importador deve recusar rodar com `users` não vazia, salvo flag
+  explícita, para um proprietário criado por engano não ganhar os dados.
 
 ## 5. Autorização e multi-tenancy
 
@@ -295,8 +346,24 @@ Diferenças em relação ao Laravel, e por quê:
   `ToggleUserActive` deixavam isso para a tela, AUTH-222). No convite:
   `create` + `view` do novo convite (agência sem cliente só owner/admin;
   convite de cliente para quem alcança o cliente), owner só por owner, e
-  **usuário do cliente só convida papéis de cliente** (o Laravel não tinha
-  essa tela; sem a regra, um client_admin poderia criar um gestor).
+  **papel de agência só por owner/admin da agência, mesmo com cliente no
+  convite** (403): no Laravel só owner/admin chegavam à tela de convite
+  (AUTH-038, AUTH-147); aqui gestor e client_admin também convidam, então
+  `invitableRoles` só lhes oferece papéis de cliente e o caso de uso confere
+  pela policy (sem isso, um gestor criaria um admin passando o próprio
+  cliente, e um client_admin, um gestor).
+- **Convite novo sobre convite pendente (divergência de AUTH-025):** no
+  Laravel o convite novo revogava todo pendente do e-mail, o que era seguro
+  porque só owner/admin, que alcançam tudo, convidavam. Aqui, numa
+  transação travada pelo e-mail (`pg_advisory_xact_lock`), o convite novo
+  revoga só os pendentes que o autor poderia cancelar (`revoke` da policy,
+  vencidos inclusive) e **recusa** ("Este e-mail já tem um convite pendente
+  que você não pode cancelar...") quando há convite de outro escopo (da
+  agência ou de outro cliente) ainda utilizável; vencido de outro escopo não
+  bloqueia e fica intocado. Para owner/admin o resultado é o do Laravel.
+  Sem isso, um client_admin de A cancelaria o convite da agência ou do
+  cliente B e, se o convidado aceitasse o link novo, ele entraria como
+  usuário de A (sequestro do convite).
 - Server Actions que recebem ULID carregam sem escopo e respondem 403 pela
   policy (regra deste projeto); no Laravel várias ações Livewire respondiam
   404 por carregar com escopo (AUTH-316).
@@ -332,6 +399,22 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | limpar-logs | diário 02:50 | log de publicação > 90 dias, auditoria > 365 dias |
 | batimento | a cada 5 min | grava batimento do worker e dispara alertas de saúde |
 
+- **Conexões Redis** (`src/server/jobs/queues.ts`): a compartilhada
+  (`getRedis()`: rate limit e filas produtoras, no web e no worker) usa
+  `maxRetriesPerRequest: 1`, `commandTimeout`/`connectTimeout` de 2 s e fila
+  offline ligada: com o Redis fora do ar, cada comando desiste em até ~2 s e
+  a Server Action responde 503 em vez de ficar em "Enviando…" para sempre. O
+  `enqueue` espera a fila ficar pronta por até 2 s (e não o `add`, para não
+  sobrar um `add` que rodaria quando o Redis voltasse) e converte a falha em
+  `ServiceUnavailableError`. O Worker do BullMQ tem conexão própria
+  bloqueante (`createRedisConnection({ blocking: true })`,
+  `maxRetriesPerRequest: null`, sem timeout de comando), fechada no
+  encerramento. Toda conexão e fila tem ouvinte de `error` com log limitado
+  (1 a cada 30 s por origem), em vez do "Unhandled error event" no stderr.
+- **`/api/health`** (healthcheck do compose, timeout de 5 s): `select 1` e
+  `PING` em paralelo, cada um com até 1,5 s; 200 `{status:'ok'}` ou 503
+  `{status:'degraded', checks:{database, redis}}` com `'ok'`/`'indisponível'`,
+  sem detalhe de erro e com `Cache-Control: no-store`.
 - Motor de publicação: exatamente o desenho do Laravel (ver
   `../app/Jobs/Publishing`, `../app/Services/Publishing`, revisões da Fase 4):
   lock pessimista por UPDATE condicional, cota 50/24 h com reserva, container
@@ -414,10 +497,20 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - Playwright e2e (projeto mobile 390 px e desktop) para os fluxos críticos:
   login, compor post, aprovar por link mágico no celular, publicar (com API
   falsa), relatório.
-- GitHub Actions (`.github/workflows/webapp.yml`): typecheck, lint,
-  migrations e seed (duas vezes), test com serviços postgres e redis, build,
-  e2e (Chromium instalado pelo `playwright install`, relatório anexado quando
-  falha) e build do worker — os mesmos comandos do README.
+- GitHub Actions (`.github/workflows/webapp.yml`), job `checks`: migrations
+  em dia com o schema (`drizzle-kit generate` não pode gerar nada novo),
+  typecheck, lint, migrations e seed (duas vezes), test com serviços postgres
+  e redis, build, e2e (Chromium instalado pelo `playwright install`,
+  relatório anexado quando falha) e build do worker — os mesmos comandos do
+  README. Job `docker`, em paralelo: sintaxe de `docker/*.sh`, `docker compose
+  config` com o `.env.example` (e a recusa sem `POSTGRES_PASSWORD`), build da
+  imagem, Chromium (lançado pelo playwright-core como o usuário node),
+  ffmpeg/ffprobe e fontes Noto na imagem, `web` subindo com as migrations e
+  respondendo `/api/health` (e imprimindo o link de primeiro acesso) e
+  `worker` subindo e saindo com código 0 no SIGTERM. O workflow também roda
+  quando mudam os enums do Laravel (`app/Support/Enums`,
+  `InvalidStateTransition.php`, `config/agency.php`), lidos pelo teste de
+  paridade.
 
 ## 12. Deploy na VPS
 
@@ -425,6 +518,37 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   `worker`, `postgres`, `redis`, `backup` (pg_dump diário, 14 dias).
 - Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`.
 - `docker/entrypoint.sh` roda as migrations no start do `web`.
+- **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
+  com o Debian fixado de propósito (`ARG DEBIAN_RELEASE=trixie`): a tag
+  flutuante `node:22-slim` troca de Debian sem aviso, mudando os pacotes apt
+  (`chromium`, `fonts-noto-*`, `fonts-liberation`) e o Chromium do
+  playwright-core. trixie é a stable; bookworm virou oldstable, e o chromium
+  deixa de receber correções de segurança na oldstable. O código (standalone,
+  `worker/dist`, `worker/node_modules`, migrations) fica com dono root e só
+  leitura para o usuário `node`; graváveis só `/app/web/.next/cache` e
+  `/data/*` (sem ISR no projeto: se uma página passar a usar `revalidate`,
+  reveja, porque o Next grava as páginas revalidadas em `.next/server`).
+- **Compose:** `APP_URL` = `https://${APP_DOMAIN}` e `MAIL_DRIVER` padrão
+  `smtp` no bloco comum de web e worker (o `.env` só vale fora do Docker);
+  `POSTGRES_PASSWORD` vazio no `.env.example`, para o `:?` do compose barrar
+  a subida até a senha ser definida. Em produção, `env.ts` recusa
+  `MAIL_DRIVER=memory` e `APP_URL` com http fora de loopback, e o start do
+  worker e do migrate avisa no log sobre `APP_URL` de loopback e
+  `MAIL_DRIVER=log`.
+- **Logs com rotação** em todos os serviços (âncora `x-logging`: driver
+  `local`, 5 arquivos de 20 MB por container): sem isso o json-file padrão
+  cresce sem limite (o Caddy grava uma linha por requisição) e o disco da
+  VPS, onde também fica o volume do Postgres, enche. Alternativa global para
+  o DEPLOY.md da Fase D: `/etc/docker/daemon.json` com
+  `{"log-driver":"local","log-opts":{"max-size":"20m","max-file":"5"}}` e
+  `systemctl restart docker` (só vale para containers criados depois); o
+  compose continua sendo a fonte de verdade, e mudar `logging` recria os
+  containers no próximo `docker compose up -d`. O log de acesso do Caddy
+  mascara o caminho das rotas com token de uso único (`/redefinir-senha/`,
+  `/convite/`, `/aprovar/`, `/aprovar/lote/`, `/m/`) e descarta a query
+  (`format filter` com `regexp` em `request>uri`); o CI roda
+  `caddy validate` no Caddyfile. O logger da aplicação faz o mesmo nas
+  strings (`sanitizeString`).
 - `docs/DEPLOY.md`: Ubuntu, Docker, DNS, `.env`, `docker compose up -d`,
   atualização com `git pull && docker compose up -d --build`, restauração de
   backup, importação dos dados do Laravel (`scripts/import-laravel.ts`, que lê
@@ -557,11 +681,16 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   (`/entrar?aviso=senha-redefinida`, `STATUS_NOTICES`), nunca como texto.
   **O primeiro acesso já entra:** `createFirstOwnerAction` cria a sessão e
   vai para `/painel` (o caso de uso `createFirstOwner` continua sem sessão,
-  para o CLI). `/primeiro-acesso` responde 404 quando há usuário.
+  para o CLI). `/primeiro-acesso` responde 404 quando há usuário. O
+  formulário só aparece com a chave de instalação (`?chave=`, seção 4.1),
+  reenviada num campo oculto e conferida de novo pela Server Action; sem
+  ela, a página explica onde achar o link (`docker compose logs web`) ou
+  como usar o `create-owner`.
 - **Redirecionamento global para `/primeiro-acesso`** (AUTH-105) no
   `src/proxy.ts`, com a tabela `users` vazia; o resultado "já existe
   usuário" fica guardado no processo (nenhuma consulta depois disso). `/api/*`
-  (health, webhooks, OAuth) e arquivos estáticos não são redirecionados.
+  (health, webhooks, OAuth) e arquivos estáticos não são redirecionados, nem
+  o próprio `/primeiro-acesso` (o link com `?chave=` chega intacto).
 - **Páginas de erro** (`not-found.tsx`, `forbidden.tsx`, `error.tsx`,
   `global-error.tsx`) com os textos do Laravel e o título "{erro} —
   {agência}" (no Laravel, "— Recjota" fixo, TELAS-214). **403:** `forbidden()`
@@ -597,4 +726,9 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
   **standalone** como a imagem Docker (`scripts/e2e-server.mjs`). Se a
   revisão do Chromium do Playwright não estiver baixada, usa
-  `E2E_CHROMIUM_PATH` ou o Chromium de `PLAYWRIGHT_BROWSERS_PATH`.
+  `E2E_CHROMIUM_PATH` ou o Chromium de `PLAYWRIGHT_BROWSERS_PATH`. Nunca
+  reaproveita um servidor já no ar (só com `E2E_REUSE_SERVER=1`): na mesma
+  porta, a segunda execução falha dizendo que a porta está ocupada; com
+  `E2E_PORT` diferente, banco e prefixo do Redis também mudam
+  (`recjota_<porta>_e2e`), e execuções simultâneas não apagam o banco uma da
+  outra.

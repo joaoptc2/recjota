@@ -111,9 +111,22 @@ describe('papéis e permissões', () => {
       'client_admin',
       'client_viewer',
     ]);
-    expect(invitableRoles({ type: UserType.Agency, role: RoleName.Gestor })).toContain(
+    // Papel de agência só por owner/admin da agência, mesmo com cliente.
+    expect(invitableRoles({ type: UserType.Agency, role: RoleName.Gestor })).toEqual([
       'client_admin',
-    );
+      'client_viewer',
+    ]);
+    expect(invitableRoles({ type: UserType.Client, role: RoleName.Admin })).toEqual([
+      'client_admin',
+      'client_viewer',
+    ]);
+    expect(invitableRoles({ type: UserType.Agency, role: RoleName.Admin })).toEqual([
+      'admin',
+      'gestor',
+      'criador',
+      'client_admin',
+      'client_viewer',
+    ]);
   });
 
   it('rótulo do papel principal e permissões do papel', () => {

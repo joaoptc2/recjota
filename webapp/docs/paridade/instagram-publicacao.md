@@ -10,12 +10,20 @@
 > ser marcado quando houver código **e** teste no webapp que o demonstrem.
 > Textos entre aspas são copiados do código; `{x}` indica valor interpolado.
 > Onde outra lista de paridade já descreve o mesmo comportamento, o item aponta
-> para ela (POSTS-, MIDIA-, CLIENTES-, AUTH-) em vez de repetir o detalhe.
-> Itens marcados "(lacuna do Laravel)" descrevem o que o código faz hoje e que
-> provavelmente não é intencional: a reescrita deve reproduzir ou corrigir de
-> forma consciente, registrando a decisão. Itens que só existem por causa da
-> hospedagem compartilhada estão listados de novo, com o destino no webapp, em
-> "Adaptações para a VPS".
+> para ela (POSTS-, MIDIA-, CLIENTES-, AUTH-, METRICAS-, TELAS-) em vez de
+> repetir o detalhe. Itens marcados "(lacuna do Laravel)" descrevem o que o
+> código faz hoje e que provavelmente não é intencional: a reescrita deve
+> reproduzir ou corrigir de forma consciente, registrando a decisão. Itens que
+> só existem por causa da hospedagem compartilhada estão listados de novo, com
+> o destino no webapp, em "Adaptações para a VPS".
+>
+> Os números INSTAGRAM-NNN são estáveis: outras listas (`midia-nuvem.md`)
+> citam esses números. Itens acrescentados em revisões ganham o próximo número
+> livre e entram na seção a que pertencem, por isso a numeração não é
+> sequencial dentro das seções. A revisão crítica de 2026-12 pôs os seus itens
+> (INSTAGRAM-372 a INSTAGRAM-394) em "Itens acrescentados pela revisão", no fim
+> do documento, e marcou os itens corrigidos com "(corrigido)". Total:
+> **394 itens**.
 
 ## Visão geral
 
@@ -60,7 +68,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-002 — Colunas de ciclo de vida e consentimento em `social_accounts`: `token_refreshed_at` (nulo; é a idade do token usada pela renovação, porque `updated_at` muda com qualquer edição), `consent_given_at` (nulo), `consent_given_by` (FK `users`, null on delete). — fonte: database/migrations/2026_09_21_100000_add_token_lifecycle_to_social_accounts_table.php:7-24
 - [ ] INSTAGRAM-003 — Tabela `publishing_quotas` (espelho local da cota): `id`, `social_account_id` (FK cascade), `window_start` (timestamp), `used_count` (smallint sem sinal, padrão 0), `quota_total` (smallint sem sinal, padrão 50), `checked_at` (nulo), timestamps; único `(social_account_id, window_start)`. — fonte: database/migrations/2026_09_14_190200_create_social_accounts_table.php:37-49
 - [ ] INSTAGRAM-004 — Tabela `publish_logs`: `id`, `post_id` (FK cascade), `attempt` (tinyint sem sinal, padrão 1), `stage` (string 16), `request` e `response` (json nulos), `succeeded` (bool, padrão falso), `error` (text nulo), só `created_at` (nulo, UTC; sem `updated_at`). Índices `(post_id, created_at)` e `publish_logs_created_idx (created_at)`. — fonte: database/migrations/2026_09_21_130000_create_publish_logs_and_container_tracking.php:31-45; database/migrations/2026_09_22_120000_add_phase7_indexes.php:37-39
-- [ ] INSTAGRAM-005 (corrigido) — Colunas de `posts` usadas pelo motor (definidas em POSTS-001, POSTS-002, POSTS-003): `social_account_id`, `scheduled_at`, `published_at`, `status`, `approval_status`, `external_post_id`, `external_permalink`, `external_container_id`, `container_created_at`, `container_next_check_at`, `publish_meta` (json com `children` do carrossel e `comment_id`; zerado só pelo tratador de falhas, junto com o container, quando ele não é mantido — INSTAGRAM-104; nada o limpa no início de uma tentativa, apesar do comentário "Limpo a cada nova tentativa" na migration), `publish_attempts`, `next_attempt_at`, `last_error`, `last_error_is_permanent`, `locked_at`, `locked_by`, `current_version`, `approved_version`. — fonte: database/migrations/2026_09_14_190400_create_posts_table.php:11-43; database/migrations/2026_09_21_130000_create_publish_logs_and_container_tracking.php:17-29
+- [ ] INSTAGRAM-005 — Colunas de `posts` usadas pelo motor (definidas em POSTS-001, POSTS-002, POSTS-003): `social_account_id`, `scheduled_at`, `published_at`, `status`, `approval_status`, `external_post_id`, `external_permalink`, `external_container_id`, `container_created_at`, `container_next_check_at`, `publish_meta` (json com `children` do carrossel e `comment_id`; zerado só pelo tratador de falhas, junto com o container, quando ele não é mantido — INSTAGRAM-104; nada o limpa no início de uma tentativa, apesar do comentário "Limpo a cada nova tentativa" na migration), `publish_attempts`, `next_attempt_at`, `last_error`, `last_error_is_permanent`, `locked_at`, `locked_by`, `current_version`, `approved_version`. — fonte: database/migrations/2026_09_14_190400_create_posts_table.php:11-43; database/migrations/2026_09_21_130000_create_publish_logs_and_container_tracking.php:17-29
 - [ ] INSTAGRAM-006 — `$fillable` de `SocialAccount`: `client_id`, `platform`, `external_id`, `username`, `display_name`, `avatar_url`, `account_type`, `access_token`, `refresh_token`, `token_expires_at`, `scopes`, `connection_status`, `last_error`, `last_synced_at`. Ficam **fora** (gravados com `forceFill`): `ulid`, `token_refreshed_at`, `consent_given_at`, `consent_given_by`. — fonte: app/Models/SocialAccount.php:42-57; app/Actions/Integrations/ConnectInstagramAccount.php:109-113; app/Actions/Integrations/RefreshSocialAccountToken.php:47
 - [ ] INSTAGRAM-007 — Casts de `SocialAccount`: `platform` → `SocialPlatform`, `account_type` → `AccountType`, `connection_status` → `ConnectionStatus`, `access_token`/`refresh_token` → cifrados (`encrypted`), `scopes` → array, `token_expires_at`/`token_refreshed_at`/`last_synced_at`/`consent_given_at` → datetime. `access_token` e `refresh_token` ficam em `$hidden`: nunca são serializados para o navegador. — fonte: app/Models/SocialAccount.php:59-79
 - [ ] INSTAGRAM-008 — `SocialAccount` é auditada nas colunas `username`, `display_name`, `account_type`, `connection_status`, `token_expires_at`, `scopes` (tokens jamais) — mesma regra de CLIENTES-069. — fonte: app/Models/SocialAccount.php:32-40
@@ -79,15 +87,17 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-021 — Constantes do motor: `Post::MAX_PUBLISH_ATTEMPTS = 5` (novas tentativas depois da primeira falha; a de número 6 é a última), `LOCK_TTL_MINUTES = 15`, `CONTAINER_TTL_HOURS = 24` (POSTS-028); limites `publish_per_24h` 50, `carousel_min_items` 2, `carousel_max_items` 10. — fonte: app/Models/Post.php:28-38; config/agency.php:82-84
 - [ ] INSTAGRAM-022 — Configuração `services.instagram`: `app_id` ← `IG_APP_ID`, `app_secret` ← `IG_APP_SECRET`, `redirect_uri` ← `IG_REDIRECT_URI`, `api_version` ← `IG_API_VERSION` (padrão `v23.0`), `webhook_verify_token` ← `IG_WEBHOOK_VERIFY_TOKEN`, `graph_host` `https://graph.instagram.com`, `oauth_host` `https://api.instagram.com`, `authorize_url` `https://www.instagram.com/oauth/authorize`, `scopes` [`instagram_business_basic`, `instagram_business_content_publish`, `instagram_business_manage_comments`], `token_ttl_days` 60, `timeout` 8 s. — fonte: config/services.php:31-56
 - [ ] INSTAGRAM-023 — Integração atrás de interface: `SocialPublisherInterface` → `InstagramPublisher` e `SocialInsightsInterface` → `InstagramInsights`; o motor conversa só com a interface. — fonte: app/Providers/AppServiceProvider.php:58-59; app/Services/Integrations/SocialPublisherInterface.php:12-31
-- [ ] INSTAGRAM-024 — Contrato `SocialPublisherInterface`: `createContainer(conta, dados)` → id do container; `containerStatus(conta, id)` → status (polling com intervalo, nunca em loop apertado); `publish(conta, id)` → id da mídia; `permalink(conta, mídia)` → link ou nulo (a UI mostra "indisponível"); `createComment(conta, mídia, texto)` → id do comentário; `publishingLimit(conta)` consultado **antes** do container. Toda falha é exceção de domínio com `isPermanent()`. — fonte: app/Services/Integrations/SocialPublisherInterface.php:12-70
+- [ ] INSTAGRAM-024 — (corrigido) Contrato `SocialPublisherInterface`: `createContainer(conta, dados)` → id do container; `containerStatus(conta, id)` → status (polling com intervalo, nunca em loop apertado); `publish(conta, id)` → id da mídia; `permalink(conta, mídia)` → link ou nulo; `createComment(conta, mídia, texto)` → id do comentário; `publishingLimit(conta)` consultado **antes** do container. Toda falha é exceção de domínio com `isPermanent()`. Dois comentários da interface não valem para o código: "a UI mostra 'indisponível'" para permalink nulo — nenhuma tela mostra permalink ausente (o painel de métricas só põe "ver no Instagram" quando ele existe, a página do post não o exibe — POSTS-186 — e o e-mail de publicado tem texto próprio, INSTAGRAM-192); e "espere cada filho ficar FINISHED e então crie o pai" — o motor não consulta o status dos filhos (INSTAGRAM-372). — fonte: app/Services/Integrations/SocialPublisherInterface.php:12-70; resources/views/livewire/reports/metrics-dashboard.blade.php:121-123; app/Jobs/Publishing/CreateContainerJob.php:256-283
+- [ ] INSTAGRAM-365 — Além do evento `consent`, toda gravação de `SocialAccount` gera linha automática em `activity_log` (log `SocialAccount`, só as colunas auditáveis de INSTAGRAM-008 que mudaram, nenhuma linha quando nada auditável mudou — CLIENTES-068): conta nova (`created`), reconexão (`updated`), **cada renovação diária** (`updated` de `token_expires_at`) e conta marcada como expirada pela renovação ou pelo motor (`updated` de `connection_status`); conta restaurada segue CLIENTES-068. `last_error`, tokens, `token_refreshed_at` e `consent_*` nunca entram. O causador é o usuário logado no callback OAuth; no comando e nos jobs fica sem causador (comportamento do pacote spatie/activitylog). — fonte: app/Models/Concerns/Auditable.php:19-28; app/Models/SocialAccount.php:32-40; app/Actions/Integrations/ConnectInstagramAccount.php:93-115; app/Actions/Integrations/RefreshSocialAccountToken.php:42-48, 72-76; app/Services/Publishing/PublishFailureHandler.php:175-178
+- [ ] INSTAGRAM-366 — `social_accounts.refresh_token` nunca é gravado pelo fluxo do Instagram (a API with Instagram Login não tem refresh token: a renovação usa o próprio token longo, INSTAGRAM-204); a coluna existe, é cifrada e só aparece como segredo a mascarar nos `publish_logs`. `last_synced_at` é gravado apenas pela coleta de métricas da conta (METRICAS), nunca por este subsistema. — fonte: app/Actions/Integrations/ConnectInstagramAccount.php:97-113; app/Actions/Integrations/RefreshSocialAccountToken.php:42-48; app/Services/Publishing/PublishLogger.php:110-118; app/Jobs/Metrics/SyncAccountMetricsJob.php:73
 
 ### Conexão da conta (OAuth)
 
 - [ ] INSTAGRAM-025 — Rotas: `GET /painel/integracoes/instagram/conectar/{client}` (`painel.integrations.instagram.connect`, middleware `auth` + `agency`) e `GET /oauth/instagram/callback` (`oauth.instagram.callback`, `auth` + `agency`; caminho fixo porque está cadastrado no app da Meta). — fonte: routes/web.php:141, 165-168, 202-208
 - [ ] INSTAGRAM-026 — Início do fluxo: autoriza `view` no cliente **primeiro** (o binding de `{client}` resolve fora do escopo de tenant, então a negativa é 403 da policy) e só depois `reconnect` na conta (com `?conta=`) ou `create` em `SocialAccount`. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:37-48; app/Providers/AppServiceProvider.php:140
-- [ ] INSTAGRAM-027 — Reconexão por `?conta={ulid}`: a conta é buscada sem escopo de tenant filtrando `client_id` do cliente da URL, `platform = instagram` e o `ulid`; não encontrada (inclusive conta de outro cliente) → 404. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:125-140
+- [ ] INSTAGRAM-027 — Reconexão por `?conta={ulid}`: a conta é buscada sem escopo de tenant filtrando `client_id` do cliente da URL, `platform = instagram` e o `ulid`; não encontrada (inclusive conta de outro cliente ou de outra plataforma) → 404. `?conta=` ausente, vazio ou que não é texto → fluxo de conta nova (autoriza `create` em SocialAccount). — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:42-48, 125-140
 - [ ] INSTAGRAM-028 — Integração não configurada (`isConfigured()` exige `app_id`, `app_secret` e `redirect_uri` não vazios) → volta para a página do cliente com erro no campo `instagram` (texto em INSTAGRAM-131), sem redirecionar para a Meta. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:50-54; app/Services/Integrations/Instagram/InstagramClient.php:411-414
-- [ ] INSTAGRAM-029 — `state` = 40 caracteres aleatórios; a sessão `instagram_oauth` guarda `{state, client_id, social_account_id (ou nulo), expires_at = agora + 15 min (timestamp)}`; resposta = redirecionamento externo para a URL de autorização (INSTAGRAM-202). — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:30-33, 56-65
+- [ ] INSTAGRAM-029 — `state` = 40 caracteres alfanuméricos aleatórios (`Str::random(40)`); a sessão `instagram_oauth` guarda `{state, client_id, social_account_id (ou nulo), expires_at = agora + 15 min (timestamp Unix)}`; resposta = redirecionamento externo para a URL de autorização (INSTAGRAM-202). — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:30-33, 56-65
 - [ ] INSTAGRAM-030 — Callback: o pedido é **retirado** da sessão logo no início (vale uma única tentativa, mesmo que falhe adiante); 403 com mensagem (INSTAGRAM-132) quando não há pedido, `state` ausente ou não é texto, `state` diferente (comparação em tempo constante) ou `expires_at` < agora. Nenhuma chamada à API nesses casos. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:70-82
 - [ ] INSTAGRAM-031 — Callback: carrega o cliente do pedido sem escopo de tenant (`findOrFail`: cliente excluído → 404), autoriza `view` no cliente e `create` em `SocialAccount` (inclusive na reconexão) e usa a página do cliente como destino de todas as respostas. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:84-91
 - [ ] INSTAGRAM-032 — Callback com `error` (usuário cancelou no Instagram) → mensagem com `error_description` (ou, sem ela, `error`) e nada é chamado. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:93-99
@@ -133,14 +143,14 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-063 — Cota esgotada → reagendamento (INSTAGRAM-108 a INSTAGRAM-110), sem criar container. — fonte: app/Jobs/Publishing/CreateContainerJob.php:109-113
 - [ ] INSTAGRAM-064 — Cota livre → log de sucesso na etapa `quota` com response `{quota_usage, quota_total}`. — fonte: app/Jobs/Publishing/CreateContainerJob.php:115-118
 - [ ] INSTAGRAM-065 — Entrar em publishing: zera `next_attempt_at` e `container_next_check_at`; vindo de `approved`/`scheduled` (rodada nova) também zera `publish_attempts`, `last_error` e `last_error_is_permanent`; transita para `publishing` se ainda não estiver; post retomado (já em publishing) ou em retry (failed) mantém o contador. — fonte: app/Jobs/Publishing/CreateContainerJob.php:162-181
-- [ ] INSTAGRAM-066 (corrigido) — Cria container único (todos os tipos menos carrossel) ou carrossel; qualquer exceção (API, ponte de mídia, validação) → tratador de falhas na etapa `container` com o `request` da última chamada **montada** (variável preenchida por referência antes de cada `POST /media`): exceção da API → o request da chamada que falhou; exceção na montagem (ponte de mídia, mídia ausente, carrossel fora do limite) → o request do filho anterior, que já foi criado com sucesso (carrossel), ou `[]` (container único, primeiro filho, checagem de limite). — fonte: app/Jobs/Publishing/CreateContainerJob.php:122-132, 226-231, 247-254, 275, 287-292
+- [ ] INSTAGRAM-066 — (corrigido) Cria container único (todos os tipos menos carrossel) ou carrossel; qualquer exceção (API, ponte de mídia, validação) → tratador de falhas na etapa `container` com o `request` da última chamada **montada** (variável preenchida por referência antes de cada `POST /media` e recomeçada em `[]` a cada execução do job): exceção da API → o request da chamada que falhou; exceção na montagem (ponte de mídia, mídia ausente, carrossel fora do limite) → o request do filho anterior **criado na mesma execução** (carrossel), ou `[]` (container único, checagem de limite e primeiro filho da execução — inclusive no lote seguinte de um carrossel grande, quando os filhos dos lotes anteriores já existem). — fonte: app/Jobs/Publishing/CreateContainerJob.php:122-132, 226-231, 247-254, 275, 287-292
 - [ ] INSTAGRAM-067 — Cada container criado (único, filho ou pai) gera log de sucesso na etapa `container` com request = parâmetros enviados + `access_token` (mascarado) e response `{id}`. — fonte: app/Jobs/Publishing/CreateContainerJob.php:286-297
 - [ ] INSTAGRAM-068 — Container pronto: grava `external_container_id` e `container_created_at = agora`, `container_next_check_at = agora + 60 s` e enfileira `CheckContainerStatusJob(post, versão)` com atraso de **60 s**. — fonte: app/Jobs/Publishing/CreateContainerJob.php:43, 142-160
 
 ### Carrossel em lotes
 
 - [ ] INSTAGRAM-069 — Carrossel com menos de 2 ou mais de 10 mídias → falha permanente (INSTAGRAM-147); a checagem acontece depois da consulta de cota e de entrar em publishing, antes de qualquer `POST /media`. — fonte: app/Jobs/Publishing/CreateContainerJob.php:241-254; app/Support/Enums/PostType.php:26-35
-- [ ] INSTAGRAM-070 (corrigido) — Filhos indexados pela ordem das mídias (`position`) e gravados em `publish_meta.children` **após cada filho criado** (preservando as outras chaves de `publish_meta`); numa reexecução **sem falha tratada no meio** (lote seguinte, job morto e retomado) os filhos já criados são pulados e nenhum é duplicado. Depois de uma falha que passou pelo tratador, os filhos já criados se perdem e são recriados (INSTAGRAM-344). — fonte: app/Jobs/Publishing/CreateContainerJob.php:256-279; app/Services/Publishing/PublishFailureHandler.php:83-89
+- [ ] INSTAGRAM-070 — Filhos indexados pela ordem das mídias (`position`) e gravados em `publish_meta.children` **após cada filho criado** (preservando as outras chaves de `publish_meta`); numa reexecução **sem falha tratada no meio** (lote seguinte, job morto e retomado) os filhos já criados são pulados e nenhum é duplicado. Depois de uma falha que passou pelo tratador, os filhos já criados se perdem e são recriados (INSTAGRAM-344). — fonte: app/Jobs/Publishing/CreateContainerJob.php:256-279; app/Services/Publishing/PublishFailureHandler.php:83-89
 - [ ] INSTAGRAM-071 — No máximo **4 filhos por execução** (`CAROUSEL_CHILDREN_PER_RUN`); faltando filhos, registra "Publicação: carrossel continua na próxima execução" (filhos_criados, total), **libera o lock** e reenfileira `CreateContainerJob` com a mesma versão, sem atraso; o post fica em publishing sem container. — fonte: app/Jobs/Publishing/CreateContainerJob.php:45-51, 265-273, 134-140
 - [ ] INSTAGRAM-072 — Com todos os filhos criados, cria o pai `CAROUSEL` com os ids na ordem dos índices e a legenda do post. — fonte: app/Jobs/Publishing/CreateContainerJob.php:281-283; app/Services/Publishing/MediaContainerBuilder.php:62-66
 
@@ -177,7 +187,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-095 — `media_publish` só quando `external_post_id` está vazio; falha → tratador na etapa `publish` com request `{creation_id, access_token}`; sucesso → grava `external_post_id` **imediatamente** (antes de qualquer outra chamada, para uma reexecução retomar dali sem publicar duas vezes) e depois o log de sucesso `{id}`. — fonte: app/Jobs/Publishing/PublishContainerJob.php:58-73
 - [ ] INSTAGRAM-096 — Permalink: sucesso → log de sucesso na etapa `publish` com request `{media_id, fields: "permalink", access_token}` e response `{permalink}`; falha → log de falha na mesma etapa + aviso "Permalink indisponível após publicar", permalink nulo, e a publicação segue (não é falha). — fonte: app/Jobs/Publishing/PublishContainerJob.php:75, 108-126
 - [ ] INSTAGRAM-097 — Transita para `published` e grava `external_permalink`, `published_at = agora`, `last_error = null`, `last_error_is_permanent = false`, `next_attempt_at = null`, `container_next_check_at = null`. — fonte: app/Jobs/Publishing/PublishContainerJob.php:77-85
-- [ ] INSTAGRAM-098 — Primeiro comentário só quando `first_comment` (sem espaços nas pontas) não é vazio, o tipo aceita legenda (não Story) e `publish_meta` ainda não tem `comment_id`; sucesso → log etapa `comment` `{id}` e `publish_meta.comment_id`; falha → log de falha + aviso "Primeiro comentário não publicado", sem desfazer a publicação. — fonte: app/Jobs/Publishing/PublishContainerJob.php:87, 128-151
+- [ ] INSTAGRAM-098 — Primeiro comentário (depois de transitar para `published`) só quando `first_comment` sem espaços nas pontas não é vazio, o tipo aceita legenda (não Story) e `publish_meta` ainda não tem `comment_id`; envia o texto aparado, com request do log `{media_id, message, access_token}`; sucesso → log etapa `comment` com response `{id}` e `publish_meta.comment_id` gravado preservando as outras chaves (ex.: `children` do carrossel); falha → log de falha na etapa `comment` + aviso "Primeiro comentário não publicado", sem desfazer a publicação e sem nova tentativa. — fonte: app/Jobs/Publishing/PublishContainerJob.php:77-87, 128-151
 - [ ] INSTAGRAM-099 — Depois de publicar: libera a ponte (`releaseAll`), consome a cota (INSTAGRAM-115), libera o lock, registra "Publicação concluída" (post_id, client_id, media_id, permalink) e envia `PostPublished` para gestores + autor. — fonte: app/Jobs/Publishing/PublishContainerJob.php:89-104
 - [ ] INSTAGRAM-100 — `publish_attempts` não é zerado ao publicar: o post publicado guarda quantas falhas teve antes. — fonte: app/Jobs/Publishing/PublishContainerJob.php:77-85
 
@@ -190,6 +200,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-105 — Erro 190 marca a conta inteira: `connection_status = expired` e `last_error` = `actionableMessage()` (se ainda não estava expirada), para os próximos posts não falharem em silêncio. — fonte: app/Services/Publishing/PublishFailureHandler.php:97, 162-179
 - [ ] INSTAGRAM-106 — Log "Publicação falhou" em nível error (definitivo) ou warning (transitório) com `post_id`, `client_id`, `etapa`, `tentativa`, `permanente`, `proxima` (ISO-8601) e `erro`; aviso `PostPublishFailed(post, mensagem, etapa)` para gestores + autor **só quando definitivo**; falha transitória não avisa ninguém. — fonte: app/Services/Publishing/PublishFailureHandler.php:99-115
 - [ ] INSTAGRAM-107 — Backoff: espera de **1, 5, 15, 60 e 240 minutos** depois da tentativa 1, 2, 3, 4 e 5; fora da tabela repete 240 e tentativa ≤ 0 usa 1; `next_attempt_at` = agora + espera (sem mutar o instante de origem). Sequência real: falhas 1–5 agendam +1m, +5m, +15m, +1h, +4h; a 6ª falha é definitiva. — fonte: app/Support/Publishing/PublishBackoff.php:9-33; app/Services/Publishing/PublishFailureHandler.php:51-55
+- [ ] INSTAGRAM-351 — Erro 190 detectado pelo motor marca a conta como `expired` (INSTAGRAM-105), mas **não** envia `SocialAccountExpired`: o único aviso é o `PostPublishFailed` daquele post (gestores + autor). `SocialAccountExpired` só sai da renovação diária de tokens. — fonte: app/Services/Publishing/PublishFailureHandler.php:97-115, 162-179; app/Actions/Integrations/RefreshSocialAccountToken.php:85, 94-117
 
 ### Cota de publicação (`PublishingQuotaGuard`)
 
@@ -206,8 +217,9 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 ### Lock e idempotência
 
 - [ ] INSTAGRAM-117 — Lock de publicação conforme POSTS-030: `isLocked()` = `locked_at` mais recente que agora − 15 min; lock mais velho é de job morto e pode ser tomado; `touchPublishLock()` renova; `releasePublishLock()` zera `locked_at`/`locked_by`. — fonte: app/Models/Post.php:280-320
-- [ ] INSTAGRAM-118 — Idempotência por post + versão: o payload de todo job é `{post_id, versão}`; versão diferente → nada; container já criado → `CreateContainerJob` não chama a API; `external_post_id` gravado → `media_publish` não é repetido; `comment_id` gravado → comentário não é repetido; filhos do carrossel em `publish_meta` não são recriados. `Post::idempotencyKey()` ("post:{id}:v{versão}") existe mas nenhum código o usa. — fonte: app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:21-41; app/Jobs/Publishing/CreateContainerJob.php:193-201; app/Jobs/Publishing/PublishContainerJob.php:58, 128-133; app/Models/Post.php:336-340
+- [ ] INSTAGRAM-118 — (corrigido) Idempotência por post + versão: o payload de todo job é `{post_id, versão}`; versão diferente → nada; container já criado → `CreateContainerJob` não chama a API; `external_post_id` gravado → `media_publish` não é repetido; `comment_id` gravado → comentário não é repetido — guarda que na prática nunca dispara: o `comment_id` só é gravado depois de o post virar `published`, e um `PublishContainerJob` reexecutado já sai antes, no teste de status (INSTAGRAM-093; é isso que o teste INSTAGRAM-292 exercita); se o processo morre entre transitar para `published` e comentar, o comentário se perde sem retomada; filhos do carrossel em `publish_meta` não são recriados. `Post::idempotencyKey()` ("post:{id}:v{versão}") existe mas nenhum código o usa. — fonte: app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:21-41; app/Jobs/Publishing/CreateContainerJob.php:193-201; app/Jobs/Publishing/PublishContainerJob.php:58, 128-133; app/Models/Post.php:336-340
 - [ ] INSTAGRAM-119 — Todos os jobs (`CreateContainerJob`, `CheckContainerStatusJob`, `PublishContainerJob`, `ProcessInstagramWebhookJob`) têm **uma única tentativa** na fila: o retry de publicação é regra de negócio no post, não da fila. — fonte: app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:19; app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:29; routes/console.php:31-42
+- [ ] INSTAGRAM-363 — O mesmo par `{post_id, versão}` é enfileirado várias vezes de propósito e a fila não deduplica: cada retry do despachante (a versão não muda com a falha), cada lote do carrossel, cada reconsulta de status a cada 60 s e cada passada da rede de segurança enfileiram um job novo com o mesmo payload. A proteção contra trabalho duplicado está nas checagens de estado dentro dos jobs (INSTAGRAM-058, INSTAGRAM-083, INSTAGRAM-093) e no lock, não em chave única na fila. — fonte: app/Console/Commands/DispatchDuePosts.php:56; app/Jobs/Publishing/CreateContainerJob.php:137, 155; app/Jobs/Publishing/CheckContainerStatusJob.php:88, 123; app/Console/Commands/CheckInstagramContainers.php:45
 
 ### Registro de chamadas (`PublishLogger`) e mascaramento
 
@@ -236,6 +248,8 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-134 — Sem code: "O Instagram não devolveu o código de autorização. Tente conectar novamente." — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:104-106
 - [ ] INSTAGRAM-135 — Conta de outro cliente (sem revelar o nome do outro cliente): "A conta {@handle} já está conectada a outro cliente da agência. Peça a um administrador para desconectá-la lá antes de conectar aqui." — fonte: app/Support/Exceptions/SocialAccountAlreadyLinked.php:12-25
 - [ ] INSTAGRAM-136 — Sucesso (mensagem de status): "Conta {@handle} conectada ao cliente {nome}. O acesso é renovado automaticamente; validade atual até {dd/mm/aaaa}." — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:117-122
+- [ ] INSTAGRAM-355 — "A conta {@handle} já está conectada a outro cliente..." usa o handle **gravado** na conta existente (o `username` antigo dela, senão `display_name`, senão "conta"), não o do perfil que acabou de autorizar. — fonte: app/Actions/Integrations/ConnectInstagramAccount.php:70-84; app/Support/Exceptions/SocialAccountAlreadyLinked.php:12-25; app/Models/SocialAccount.php:149-152
+- [ ] INSTAGRAM-371 — Ordem de validação do callback: (1) retira o pedido da sessão; (2) confere `state` e validade → 403; (3) carrega o cliente do pedido (404 se sumiu) e autoriza `view` + `create` → 403; (4) só então trata `error` (cancelamento) e (5) `code` ausente; (6) chama a API. Cancelar no Instagram com o pedido expirado ou de outra sessão dá 403, não a mensagem de cancelamento. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:68-115
 
 ### Mensagens acionáveis da API (`InstagramApiException::actionableMessage`, avaliadas nesta ordem)
 
@@ -247,10 +261,11 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-142 — Código 100: "O Instagram recusou os dados enviados ({error_user_msg ou 'parâmetro inválido'}). Revise a mídia e a legenda." — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:168
 - [ ] INSTAGRAM-143 — HTTP ≥ 500: "O Instagram está instável no momento. Tente de novo em alguns minutos." — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:169
 - [ ] INSTAGRAM-144 — Demais: "O Instagram devolveu um erro inesperado" + (": {error_user_msg}" quando houver) + ". Tente de novo; se persistir, reconecte a conta." — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:170
+- [ ] INSTAGRAM-356 — Mensagem acionável do código 100 usa `error_user_msg ?? 'parâmetro inválido'`: com `error_user_msg` vazio ("") sai "O Instagram recusou os dados enviados (). Revise a mídia e a legenda."; o caso padrão (INSTAGRAM-144) testa por valor verdadeiro, então vazio não ganha sufixo. O `error_user_msg` entra como a API devolveu (em geral em inglês, sem tradução) e vai para `posts.last_error` e para o e-mail de falha. — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:168-170; app/Services/Publishing/PublishFailureHandler.php:143
 
 ### Mensagens técnicas das exceções (vão para log e `publish_logs.error`, nunca com segredo)
 
-- [ ] INSTAGRAM-145 (corrigido) — Erro HTTP da API: "Instagram API: {error.message}"; sem `error.message` reconhecível: "Instagram API: HTTP {status} sem corpo de erro reconhecível". Falha de rede: "Falha de rede ao falar com o Instagram ({classe da exceção}): {mensagem}". Resposta malformada: "Resposta inesperada do Instagram: {detalhe}", com detalhes "/me sem id", "campo access_token ausente", "corpo não é JSON ({120 primeiros caracteres})", "status_code desconhecido para o container {id}", "resposta sem id de container|mídia publicada|comentário". Orçamento esgotado: o texto interno "O Instagram demorou demais para responder às chamadas anteriores." não sai sozinho — vira falha de rede com a classe interna na mensagem: "Falha de rede ao falar com o Instagram (App\Services\Integrations\Instagram\BudgetExhausted): O Instagram demorou demais para responder às chamadas anteriores." (no webapp, trocar a classe PHP por um nome estável). — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:58-104; app/Services/Integrations/Instagram/InstagramClient.php:175, 267-269, 285, 388; app/Services/Integrations/Instagram/InstagramPublisher.php:44, 61-64, 93, 127, 184
+- [ ] INSTAGRAM-145 — Erro HTTP da API: "Instagram API: {error.message}"; sem `error.message` reconhecível: "Instagram API: HTTP {status} sem corpo de erro reconhecível". Falha de rede: "Falha de rede ao falar com o Instagram ({classe da exceção}): {mensagem}". Resposta malformada: "Resposta inesperada do Instagram: {detalhe}", com detalhes "/me sem id", "campo access_token ausente", "corpo não é JSON ({120 primeiros caracteres})", "status_code desconhecido para o container {id}", "resposta sem id de container|mídia publicada|comentário". Orçamento esgotado: o texto interno "O Instagram demorou demais para responder às chamadas anteriores." não sai sozinho — vira falha de rede com a classe interna na mensagem: "Falha de rede ao falar com o Instagram (App\Services\Integrations\Instagram\BudgetExhausted): O Instagram demorou demais para responder às chamadas anteriores." (no webapp, trocar a classe PHP por um nome estável). — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:58-104; app/Services/Integrations/Instagram/InstagramClient.php:175, 267-269, 285, 388; app/Services/Integrations/Instagram/InstagramPublisher.php:44, 61-64, 93, 127, 184
 - [ ] INSTAGRAM-146 — Conta sem token (falha antes de qualquer HTTP, código 190): "A conta {@handle} não tem token de acesso: reconecte-a." — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:164-176; app/Services/Integrations/Instagram/InstagramInsights.php:182-195
 
 ### Mensagens do motor (gravadas em `posts.last_error` e enviadas no aviso de falha)
@@ -285,13 +300,15 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-165 — Reconectar com `?conta=` de outro cliente responde 404 (a busca é restrita ao cliente da URL). — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:134-139
 - [ ] INSTAGRAM-166 — O callback refaz a autorização (`view` no cliente do pedido e `create`), então um pedido de outro usuário/cliente não conecta conta; o state amarrado à sessão impede link forjado. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:70-89
 - [ ] INSTAGRAM-167 — Uma conta do Instagram pertence a no máximo um cliente da agência (único `platform + external_id` no banco e checagem sem escopo no código); a mensagem de recusa não revela o nome do outro cliente. — fonte: database/migrations/2026_09_14_190200_create_social_accounts_table.php:34; app/Actions/Integrations/ConnectInstagramAccount.php:70-85; app/Support/Exceptions/SocialAccountAlreadyLinked.php:9-25
-- [ ] INSTAGRAM-168 — `/painel/integracoes`: a policy (`can:viewAny` em SocialAccount) responde antes do middleware de agência — usuário do portal e criador recebem **403** (não redirecionamento); o controller autoriza de novo. — fonte: routes/web.php:180-190; app/Http/Controllers/Agency/IntegrationController.php:14-19
+- [ ] INSTAGRAM-168 — `/painel/integracoes` fica num grupo só com `auth` (sem o middleware `agency`) e com `can:viewAny` em SocialAccount na própria rota: usuário do portal e criador recebem **403** (não o redirecionamento ao portal); o controller autoriza de novo. — fonte: routes/web.php:180-190; app/Http/Controllers/Agency/IntegrationController.php:14-19
 - [ ] INSTAGRAM-169 — A lista da Saúde das integrações só mostra contas dos clientes que o usuário alcança (escopo de tenant); gestor não vê conta de cliente alheio; owner/admin veem todas. — fonte: app/Livewire/Integrations/IntegrationHealth.php:33-55
 - [ ] INSTAGRAM-170 — Abrir o histórico de uma conta carrega a conta **sem** escopo e autoriza `view` nela e `viewAny` em PublishLog: conta de outro cliente → 403; id inexistente → 404. — fonte: app/Livewire/Integrations/IntegrationHealth.php:57-71
 - [ ] INSTAGRAM-171 — Jobs, comandos e o processamento do webhook suspendem o escopo de tenant **explicitamente** (contexto de sistema); o motor recusa usar conta de outro cliente mesmo assim (INSTAGRAM-060). — fonte: app/Jobs/Publishing/CreateContainerJob.php:62, 76-87; app/Jobs/Publishing/CheckContainerStatusJob.php:42; app/Jobs/Publishing/PublishContainerJob.php:48; app/Console/Commands/DispatchDuePosts.php:34; app/Console/Commands/CheckInstagramContainers.php:31; app/Console/Commands/RefreshSocialTokens.php:35-36; app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:36
 - [ ] INSTAGRAM-172 — Tokens cifrados em repouso e nunca serializados (`toArray()` sem `access_token`); a auditoria, os logs e o `publish_logs` só guardam token mascarado; o e-mail de conta expirada e o de falha não contêm o token. — fonte: app/Models/SocialAccount.php:59-72; app/Actions/Integrations/ConnectInstagramAccount.php:125, 133; app/Services/Publishing/PublishLogger.php:62-118; tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:209
 - [ ] INSTAGRAM-173 — Portal do cliente não tem tela de integração, token, fila ou log: todas as rotas deste subsistema estão sob `agency` ou sob policies que exigem usuário da agência. — fonte: routes/web.php:141, 165-168, 180-190, 206-208; app/Policies/SocialAccountPolicy.php:12-29
 - [ ] INSTAGRAM-174 — Na página do cliente, "Conectar Instagram" só aparece com `create` em SocialAccount e "Reconectar" só com `reconnect` na conta (CLIENTES-128). — fonte: resources/views/agency/clients/show.blade.php:40-45, 68-75
+- [ ] INSTAGRAM-358 — Histórico de publicação: a subconsulta de posts aplica o escopo de tenant e exclui posts excluídos (soft delete), então logs de post excluído não aparecem. Como `logsDe` é propriedade pública do Livewire sem `#[Locked]` (o navegador pode alterá-la sem passar por `toggleLogs`), é esse escopo que impede ver logs de clientes fora do alcance. A lista de contas também ignora contas excluídas. No webapp, a ação que carrega o histórico autoriza a cada chamada (conta por ULID + policy, INSTAGRAM-170) e não confia em estado vindo do cliente. — fonte: app/Livewire/Integrations/IntegrationHealth.php:31, 36-40, 57-88
+- [ ] INSTAGRAM-370 — Webhook público: as duas rotas não têm autenticação nem rate limit; o GET só confirma com o token de verificação e o POST só enfileira com assinatura válida; as respostas são textos fixos (nenhum dado de cliente ou conta sai na resposta). — fonte: routes/web.php:44-54; app/Http/Controllers/Webhooks/InstagramWebhookController.php:24-60
 
 ## Telas e estados
 
@@ -303,14 +320,21 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-178 — "Token vence em": "indisponível" (sem validade), "vencido há {n} dia(s)" (negativo, vermelho), "{n} dia(s)" (âmbar abaixo de 7). — fonte: resources/views/livewire/integrations/integration-health.blade.php:46-55
 - [ ] INSTAGRAM-179 — "Cota (24h)": janela mais recente da conta se `window_start` está nas últimas 24 h → "{used_count}/{quota_total}" + "desde {HH:MM no fuso do cliente}" (vermelho se esgotada); senão "indisponível" (nunca zero inventado). — fonte: app/Livewire/Integrations/IntegrationHealth.php:42-52; resources/views/livewire/integrations/integration-health.blade.php:19-20, 56-64
 - [ ] INSTAGRAM-180 — Ações por conta: botão "Histórico de publicação"/"Fechar histórico" (com `aria-expanded`) para quem pode `viewAny` em PublishLog; link "Reconectar" (→ conectar com `?conta={ulid}`) para conta do Instagram com cliente existente e permissão `reconnect` — aqui aparece **sempre**, em vermelho quando a conta precisa reconectar e neutro quando não (na página do cliente só aparece quando precisa, CLIENTES-140). — fonte: resources/views/livewire/integrations/integration-health.blade.php:67-81
-- [ ] INSTAGRAM-181 — Histórico: um painel por vez (abrir outra conta fecha a anterior; clicar de novo fecha); título "Últimas 20 chamadas do motor de publicação"; até **20** logs dos posts da conta, do mais recente (`created_at`, depois `id`), cada um com selo "ok"/"falha", rótulo da etapa, "tentativa {n}", data/hora no fuso do cliente, link "ver post" (→ `/painel/posts/{ulid}`) e o erro em vermelho; vazio: "Nenhuma chamada registrada para esta conta ainda. O histórico começa no primeiro post agendado." — fonte: app/Livewire/Integrations/IntegrationHealth.php:28-31, 57-88; resources/views/livewire/integrations/integration-health.blade.php:84-114
+- [ ] INSTAGRAM-181 — Histórico: um painel por vez (abrir outra conta fecha a anterior; clicar de novo fecha); título "Últimas 20 chamadas do motor de publicação"; até **20** logs dos posts da conta, do mais recente (`created_at`, depois `id`), cada um com selo "ok"/"falha", rótulo da etapa (INSTAGRAM-015), "tentativa {n}", data/hora no fuso do cliente, link "ver post" (→ `/painel/posts/{ulid}`, só quando o post do log ainda carrega) e o erro em vermelho; vazio: "Nenhuma chamada registrada para esta conta ainda. O histórico começa no primeiro post agendado." — fonte: app/Livewire/Integrations/IntegrationHealth.php:28-31, 57-88; resources/views/livewire/integrations/integration-health.blade.php:84-114
 - [ ] INSTAGRAM-182 — Estado vazio da lista: "Nenhuma conta conectada" com ação "Ver clientes" (→ `/painel/clientes`) e texto "Abra a página de um cliente e clique em "Conectar Instagram". Autorize com um perfil que administre a conta profissional do cliente; a conta aparece aqui com o semáforo, a validade do token e a cota de publicação." — fonte: resources/views/livewire/integrations/integration-health.blade.php:116-122
+- [ ] INSTAGRAM-369 — Ordem da lista de contas: `sortBy([nome do cliente, username])` com a comparação padrão do PHP — binária (maiúsculas antes de minúsculas, letras acentuadas depois de "z") — e conta de cliente removido (nome nulo) primeiro. O webapp reproduz essa ordem ou troca por ordenação em pt-BR (`localeCompare`/`COLLATE`) registrando a decisão. — fonte: app/Livewire/Integrations/IntegrationHealth.php:36-40
+- [ ] INSTAGRAM-360 — `daysUntilTokenExpires()` arredonda a diferença fracionária em dias (`round`, meio para longe do zero): token que venceu há menos de 12 h aparece "0 dia(s)" em âmbar (não "vencido há…") e conta em "Token vence em < 7 dias"; token que venceu há 12 h ou mais aparece "vencido há 1 dia(s)"; token que vence em 6,5 dias ou mais aparece "7 dia(s)" sem destaque e fica fora do indicador. — fonte: app/Models/SocialAccount.php:135-142; resources/views/livewire/integrations/integration-health.blade.php:2-12, 46-55
 
 ### Página do cliente e retornos do OAuth
 
 - [ ] INSTAGRAM-183 — Bloco "Contas conectadas" da página do cliente (botão "Conectar Instagram", linha por conta com validade, último erro, selo e "Reconectar", estado vazio por permissão) conforme CLIENTES-140 e CLIENTES-141. — fonte: resources/views/agency/clients/show.blade.php:37-89
 - [ ] INSTAGRAM-184 — Retorno do OAuth: sucesso aparece como alerta de sucesso com a mensagem de status; erro aparece como alerta de erro com a primeira mensagem (campo `instagram`), ambos no topo do painel. — fonte: resources/views/layouts/app.blade.php:91-97
-- [ ] INSTAGRAM-185 — State inválido mostra a página 403 em pt-BR ("Você não tem acesso a isto", o que aconteceu, o que fazer, "Voltar ao início") com "Detalhe: {mensagem do state}". — fonte: resources/views/errors/403.blade.php:1-9; resources/views/errors/layout.blade.php:12-13
+- [ ] INSTAGRAM-185 — State inválido mostra a página 403 em pt-BR: "Erro 403", título "Você não tem acesso a isto", "A sua conta não tem permissão para esta página ou este registro pertence a outro cliente.", "O que fazer" com "Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel. Nada foi alterado.", botão "Voltar ao início" (→ `/`) e "Detalhe: {mensagem do state}" (o detalhe só aparece quando a mensagem não é uma das padrão do framework: "This action is unauthorized.", "Forbidden", "Not Found"). — fonte: resources/views/errors/403.blade.php:1-9; resources/views/errors/layout.blade.php:1-15
+
+### Outros lugares que mostram contas e resultado do motor
+
+- [ ] INSTAGRAM-367 — Outros lugares que leem `social_accounts` (regras nas outras listas, sem chamar a Graph API — CLIENTES-176): bloco "Contas conectadas" da página do cliente (CLIENTES-140, CLIENTES-141), "Tokens expirando" do painel (CLIENTES-086, CLIENTES-153), alerta de tokens vencendo em 3 dias da saúde do sistema (CLIENTES-053), escolha da conta no composer (POSTS) e coleta de métricas (METRICAS). — fonte: resources/views/agency/clients/show.blade.php:37-89; app/Http/Controllers/Agency/DashboardController.php:49-54; app/Console/Commands/SystemHealthcheck.php:106-118; app/Livewire/Posts/PostComposer.php:173, 231; app/Console/Commands/SyncAccountMetrics.php:33
+- [ ] INSTAGRAM-368 — Fora da tela de saúde, o resultado do motor aparece no painel, seção "Publicações com falha" (posts `failed`, até 8, último erro cortado em 90 caracteres — CLIENTES-161, TELAS-114), e nos avisos por e-mail/notificação (INSTAGRAM-192 a INSTAGRAM-199); a página do post não mostra último erro, permalink nem log de publicação (POSTS-186). — fonte: app/Http/Controllers/Agency/DashboardController.php:42-47; resources/views/agency/dashboard.blade.php:9, 37-52; resources/views/agency/posts/show.blade.php:1-69
 
 ## Jobs, agendamentos e e-mails
 
@@ -319,7 +343,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-186 — `despachar-publicacoes`: `posts:dispatch-due` a cada minuto, sem sobreposição (trava expira em 2 min). — fonte: routes/console.php:122-127
 - [ ] INSTAGRAM-187 — `checar-containers`: `instagram:check-containers` a cada minuto, sem sobreposição (2 min). — fonte: routes/console.php:129-134
 - [ ] INSTAGRAM-188 — `renovar-tokens`: `tokens:refresh` diário às **03:00 UTC** (madrugada em todo o Brasil), sem sobreposição (30 min). Outros agendamentos que tocam este subsistema: poda do `publish_logs` às 02:50 (CLIENTES-170) e expurgo da ponte de mídia de hora em hora + órfãos às 05:00 (MIDIA). — fonte: routes/console.php:56-62, 86-89, 109-120
-- [ ] INSTAGRAM-189 — Rede de segurança do polling: `instagram:check-containers --limite=20` seleciona posts em `publishing` com container e sem mídia publicada cuja `container_next_check_at` é nula ou venceu há **mais de 1 minuto** (folga para não duplicar o job que só espera a vez), ordenados por `container_next_check_at`, no máximo 20; para cada um avança `container_next_check_at` para agora + 60 s e enfileira `CheckContainerStatusJob(post, current_version)`. Não olha o lock. — fonte: app/Console/Commands/CheckInstagramContainers.php:12-48; app/Models/Post.php:249-256
+- [ ] INSTAGRAM-189 — (corrigido) Rede de segurança do polling: `instagram:check-containers --limite=20` seleciona posts em `publishing` com container e sem mídia publicada cuja `container_next_check_at` é nula ou venceu há **1 minuto ou mais** (`container_next_check_at ≤ agora − 1 min`, limite incluído; o comentário do comando diz "mais de um minuto") — folga para não duplicar o job que só espera a vez —, ordenados por `container_next_check_at`, no máximo 20; para cada um avança `container_next_check_at` para agora + 60 s e enfileira `CheckContainerStatusJob(post, current_version)`. Não olha o lock. — fonte: app/Console/Commands/CheckInstagramContainers.php:12-48; app/Models/Post.php:249-256
 
 ### Encadeamento dos jobs
 
@@ -343,7 +367,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 
 - [ ] INSTAGRAM-200 — Toda chamada: `Accept: application/json`, timeout de 8 s (configurável), timeout de conexão = min(3, timeout), `User-Agent: Recjota/1.0 (+{APP_URL})`; Graph API em `https://graph.instagram.com/{versão}/{caminho}`. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:277-296, 444-449
 - [ ] INSTAGRAM-201 — Orçamento de tempo (`withTimeBudget(s)`): devolve uma **cópia** (o original continua sem orçamento); cada chamada recebe no máximo o tempo restante (arredondado para cima); restando menos de 0,5 s, a chamada nem sai e vira falha de **rede** (transitória, mensagem acionável de rede). — fonte: app/Services/Integrations/Instagram/InstagramClient.php:47-60, 230-237, 277-290
-- [ ] INSTAGRAM-202 — URL de autorização: `https://www.instagram.com/oauth/authorize?client_id={IG_APP_ID}&redirect_uri={IG_REDIRECT_URI}&scope=instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments&response_type=code&state={state}`. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:64-79
+- [ ] INSTAGRAM-202 — URL de autorização: `https://www.instagram.com/oauth/authorize?client_id={IG_APP_ID}&redirect_uri={IG_REDIRECT_URI}&scope=instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments&response_type=code&state={state}`, nessa ordem de parâmetros e com os valores codificados por `http_build_query` (as vírgulas do `scope` saem como `%2C` e a `redirect_uri` vai codificada; decodificados, os escopos seguem a ordem da configuração). — fonte: app/Services/Integrations/Instagram/InstagramClient.php:64-79; tests/Feature/Integrations/InstagramOAuthTest.php:59-83
 - [ ] INSTAGRAM-203 — Troca do code: `POST https://api.instagram.com/oauth/access_token` (form) com `client_id`, `client_secret`, `grant_type=authorization_code`, `redirect_uri`, `code`; aceita `{"data":[{...}]}` ou o objeto direto; exige `access_token`; validade = agora + 1 h (a API não informa); `user_id` e `permissions` (texto separado por vírgula ou lista) opcionais. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:81-116, 394-407
 - [ ] INSTAGRAM-204 — Token longo: `GET /{versão}/access_token?grant_type=ig_exchange_token&client_secret=…&access_token={curto}`; renovação: `GET /{versão}/refresh_access_token?grant_type=ig_refresh_token&access_token={longo}`; ambos exigem `access_token` e usam `expires_in` (> 0) como validade, senão 60 dias. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:118-158, 357-377
 - [ ] INSTAGRAM-205 — Perfil: `GET /{versão}/me?fields=id,user_id,username,name,account_type,profile_picture_url&access_token=…`; sem `id` → resposta malformada. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:160-179
@@ -351,6 +375,9 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-207 — Cabeçalhos de uso `X-App-Usage` e `X-Business-Use-Case-Usage`: registrados em log info sempre que presentes (JSON decodificado, ou `{raw}`); qualquer `call_count`, `total_time` ou `total_cputime` **acima de 80** (em qualquer profundidade) gera um aviso por cabeçalho com os caminhos e valores estourados. — fonte: app/Services/Integrations/Instagram/InstagramClient.php:33, 298-355
 - [ ] INSTAGRAM-208 — Erro HTTP (status ≥ 400): lê `error.message`, `error.code`, `error.error_subcode`, `error.type`, `error.fbtrace_id`, `error.error_user_msg` e o status HTTP; corpo 2xx que não é JSON → resposta malformada; falha de conexão → erro de rede. Toda mensagem tem segredos (token, `app_secret`, code) mascarados, e o erro de rede **não** carrega a exceção original (a URL dela tem token e `client_secret`). — fonte: app/Services/Integrations/Instagram/InstagramClient.php:222-274; app/Services/Integrations/Instagram/InstagramApiException.php:35-104
 - [ ] INSTAGRAM-209 — Classificação (`isPermanent`): rede → transitório; HTTP ≥ 500 → transitório (vence o código); códigos **190, 10, 100, 24, 36** → permanente; **1, 2, 4, 17, 32, 613** → transitório; sem código conhecido → transitório. Rate limit = 4, 17, 32, 613; token inválido = 190; permissão negada = 10. — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:12-154
+- [ ] INSTAGRAM-361 — Aviso de uso da API: só contam as chaves `call_count`, `total_time` e `total_cputime` com valor numérico **estritamente maior** que 80 (80 não avisa); outras chaves (ex.: `type`, `estimated_time_to_regain_access`, presentes no `X-Business-Use-Case-Usage` do teste) são ignoradas; cabeçalho que não é JSON vai ao log como `{raw: …}` e nunca gera aviso; o caminho do bucket estourado é a sequência de chaves separadas por ponto (ex.: `17841405793187218.0.call_count`). — fonte: app/Services/Integrations/Instagram/InstagramClient.php:302-355; tests/Feature/Integrations/InstagramClientTest.php:36-41, 56-61
+- [ ] INSTAGRAM-362 — Do corpo de erro da Graph API só são lidos `message`, `code`, `error_subcode`, `type`, `fbtrace_id` e `error_user_msg`; `is_transient` e `error_user_title` (presentes na fixture `error_100_media.json`) são ignorados: a classificação permanente/transitória vem só da tabela de códigos e do status HTTP (INSTAGRAM-209), nunca do `is_transient` da Meta. — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:58-79, 110-133; tests/Fixtures/instagram/error_100_media.json
+- [ ] INSTAGRAM-359 — A Meta devolve alguns IDs como **número** JSON acima de 2^53: a fixture `oauth_access_token.json` traz `"user_id": 9010384112255891`, maior que `Number.MAX_SAFE_INTEGER`; o PHP lê como inteiro de 64 bits e converte com `(string)`, mas `JSON.parse` devolve 9010384112255892 (conferido com Node). Todo ID da Meta (`user_id`, `id` de `/me`, `external_id`, ids de container, mídia e comentário, `entry.id` do webhook) é tratado como **texto** no webapp. O `user_id` numérico da troca do code nunca deve virar identidade (hoje não é usado; a identidade vem do `user_id` em texto do `/me`, INSTAGRAM-045), e o parser deve preservar inteiros grandes onde um id possa chegar como número. — fonte: tests/Fixtures/instagram/oauth_access_token.json:5; app/Services/Integrations/Instagram/InstagramClient.php:113; app/Services/Integrations/Instagram/InstagramPublisher.php:181-187; app/Support/DataObjects/InstagramProfile.php:33-34
 
 ### Endpoints de publicação (`InstagramPublisher`)
 
@@ -361,7 +388,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-214 — Comentário: `POST /{versão}/{mídia}/comments` com `message` → `id` (código 10 quando falta `instagram_business_manage_comments`). — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:112-128
 - [ ] INSTAGRAM-215 — Cota: `GET /{versão}/{external_id}/content_publishing_limit?fields=quota_usage,config` → `{"data":[{"quota_usage":N,"config":{"quota_total":50,"quota_duration":86400}}]}`. — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:130-155
 - [ ] INSTAGRAM-216 — O publisher não guarda estado: token e `external_id` vêm da conta em cada chamada; token vazio falha antes do HTTP com código 190; resposta sem `id` → malformada. — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:14-23, 157-188
-- [ ] INSTAGRAM-217 (corrigido) — Parte de cliente dos insights (usada pelas métricas): `GET /{versão}/{external_id}?fields=followers_count,follows_count,media_count`; `GET /{versão}/{external_id}/insights` com `metric=…`, `period=day`, `since`/`until` (início e fim do dia em UTC, em segundos) e, na segunda chamada (totais), `metric_type=total_value`; `GET /{versão}/{mídia}?fields=like_count,comments_count,media_type,media_product_type` seguido de `GET /{versão}/{mídia}/insights` com `metric=…`; cada consulta tenta conjuntos de métricas do maior para o menor e só o código **100** passa para o próximo (outros erros sobem); nenhum aceito → log "Instagram: nenhuma métrica aceita para a consulta" e dados vazios ("indisponível"). — fonte: app/Services/Integrations/Instagram/InstagramInsights.php:30-145
+- [ ] INSTAGRAM-217 — Parte de cliente dos insights (usada pelas métricas; regras completas em METRICAS-012 a METRICAS-022 e METRICAS-173 a METRICAS-178): mesmo `InstagramClient` e mesmo token da conta (sem token → código 190 antes do HTTP, INSTAGRAM-146); `GET /{versão}/{external_id}?fields=followers_count,follows_count,media_count`; `GET /{versão}/{external_id}/insights` com `metric`, `period=day`, `since`/`until` (00:00:00 e 23:59:59 UTC do dia, em segundos Unix) e, na consulta de totais, `metric_type=total_value`; `GET /{versão}/{mídia}?fields=like_count,comments_count,media_type,media_product_type` seguido de `GET /{versão}/{mídia}/insights?metric=…`; cada consulta tenta conjuntos de métricas do maior para o menor e só o código **100** passa ao próximo (outros erros sobem); nenhum aceito → log "Instagram: nenhuma métrica aceita para a consulta" e dados vazios ("indisponível"). — fonte: app/Services/Integrations/Instagram/InstagramInsights.php:30-145, 183-195
 
 ## Casos de borda
 
@@ -385,6 +412,18 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 - [ ] INSTAGRAM-235 — (lacuna do Laravel) Cliente arquivado: a renovação cai no fallback owner/admin, mas `SocialAccountExpired` monta e-mail e notificação com `account->client->name` sem checar nulo (o teste usa notificação falsa e não renderiza). — fonte: app/Actions/Integrations/RefreshSocialAccountToken.php:96-102; app/Notifications/SocialAccountExpired.php:34-37, 54-56
 - [ ] INSTAGRAM-236 — Webhook: evento com `entry.id` vazio não procura conta; a busca por `external_id` ignora a plataforma; evento sem `changes` vira campo "desconhecido"; payload JSON sem `entry` é aceito (200) e não registra nada. — fonte: app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:37-50
 - [ ] INSTAGRAM-237 — A rede de segurança de containers não respeita o lock e pode enfileirar uma checagem enquanto outra roda; o efeito é contido porque FINISHED zera `container_next_check_at` e a checagem e a publicação reavaliam o estado. — fonte: app/Console/Commands/CheckInstagramContainers.php:31-48; app/Jobs/Publishing/CheckContainerStatusJob.php:43-51, 84-91; app/Jobs/Publishing/PublishContainerJob.php:49-53
+- [ ] INSTAGRAM-344 — (lacuna do Laravel) Falha **transitória** no meio da criação dos filhos de um carrossel (ex.: 5xx no 3º filho, ou erro de rede no 2º lote): o tratador não mantém container fora da etapa `publish`, então zera `publish_meta` (os `children` já criados), `external_container_id` e `container_created_at` e libera a ponte; o retry recria **todos** os filhos e os containers criados antes ficam órfãos no Instagram (vencem em 24 h sem publicar). O "filho nunca é duplicado" de INSTAGRAM-070/118 vale só para reexecução sem falha tratada. — fonte: app/Services/Publishing/PublishFailureHandler.php:69-95; app/Jobs/Publishing/CreateContainerJob.php:256-279
+- [ ] INSTAGRAM-345 — No retry que reaproveita o container (INSTAGRAM-061), `container_created_at` **não** é renovado: o prazo de 5 min da checagem continua contando da criação original. Quando a retomada acontece 5 min ou mais depois da criação (sempre a partir da 2ª falha no `media_publish`, cujo backoff já é de 5 min), a checagem imediata já nasce fora do prazo: qualquer erro transitório na consulta de status vai direto ao tratador (gasta tentativa e, por ser etapa `status`, descarta o container e a ponte), e um `IN_PROGRESS` vira, na primeira consulta, a falha transitória "não terminou de processar a mídia em 5 minutos". Só `FINISHED` publica. — fonte: app/Jobs/Publishing/CreateContainerJob.php:89-97, 151-160; app/Jobs/Publishing/CheckContainerStatusJob.php:59-77, 109-113; app/Services/Publishing/PublishFailureHandler.php:69-71; app/Support/Publishing/PublishBackoff.php:17
+- [ ] INSTAGRAM-346 — O caso realista de `PUBLISHED` (INSTAGRAM-090) é o próprio motor: se o processo morre depois de o `media_publish` dar certo e antes de gravar `external_post_id`, o post fica em `publishing` com container e `container_next_check_at` nulo; a rede de segurança reenfileira a checagem, que recebe `PUBLISHED` e marca o post `failed` **permanente** com "...já foi publicada por outro caminho...", descarta o container e avisa gestores + autor — embora o post esteja no ar. O id da mídia nunca é recuperado (sem permalink, sem métricas). — fonte: app/Jobs/Publishing/PublishContainerJob.php:58-73; app/Jobs/Publishing/CheckContainerStatusJob.php:84-107; app/Console/Commands/CheckInstagramContainers.php:31-48
+- [ ] INSTAGRAM-347 — (lacuna do Laravel) Se o processo morre **depois** de gravar `external_post_id` e antes de transitar para `published`, o post fica em `publishing` para sempre: a checagem sai cedo (`external_post_id` preenchido), `instagram:check-containers` (`awaitingContainer`) e o despachante (`stuckPublishing`) exigem `external_post_id` nulo, e nada reenfileira o `PublishContainerJob`; a "retomada" de INSTAGRAM-095 só acontece se o mesmo job for reexecutado. No webapp, o BullMQ instalado (6.7.10) devolve uma vez à fila o job que travou com o worker morto (`maxStalledCount` padrão 1), o que reexecuta esse job mesmo com `attempts: 1` — os processadores precisam continuar idempotentes, e o estado preso deve ter saída explícita. — fonte: app/Jobs/Publishing/CheckContainerStatusJob.php:45-51; app/Models/Post.php:232-256; app/Jobs/Publishing/PublishContainerJob.php:71-85; webapp/node_modules/bullmq/dist/esm/interfaces/worker-options.d.ts:55-62
+- [ ] INSTAGRAM-348 — (lacuna do Laravel) `CheckContainerStatusJob` e `PublishContainerJob` não revalidam a conta. Se ela some (soft delete) depois do container, `token(null)` lança `TypeError` fora do `try`: o job falha na fila sem passar pelo tratador e sem linha em `publish_logs`, o post fica em `publishing` com container, e a rede de segurança o reenfileira a cada ~2 min indefinidamente. Conta que passou a precisar de reconexão continua sendo usada nessas etapas (a API decide). Hoje só alcançável com dado alterado fora das telas (não há tela que exclua conta social). — fonte: app/Jobs/Publishing/CheckContainerStatusJob.php:53-57; app/Jobs/Publishing/PublishContainerJob.php:55-61; app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:43-46; app/Console/Commands/CheckInstagramContainers.php:31-48
+- [ ] INSTAGRAM-349 — (lacuna do Laravel) Filho de carrossel cujo `media_asset` sumiu (excluído): `carouselItem()` passa `null` à ponte → `TypeError` → falha **transitória** genérica "Erro inesperado ao publicar. O sistema vai tentar de novo; se persistir, fale com o suporte." com backoff até a 6ª tentativa; no container único o mesmo caso é falha permanente "O post não tem mídia anexada. Adicione a mídia e reagende." (INSTAGRAM-148). Só alcançável com dado inconsistente (excluir mídia usada em post é bloqueado). — fonte: app/Services/Publishing/MediaContainerBuilder.php:52-60, 102-111; app/Services/Publishing/PublishFailureHandler.php:118-127, 150; app/Actions/Media/DeleteMediaAsset.php:15-22
+- [ ] INSTAGRAM-350 — (lacuna do Laravel) Em `PublishContainerJob`, depois de salvar o post como `published`, `releaseAll` roda **sem** proteção (no tratador de falhas ele é protegido, INSTAGRAM-104): uma exceção ali deixa o post publicado com o lock preso, sem `consume` da cota local, sem o log "Publicação concluída" e sem `PostPublished`. `published_at` é o instante da execução que transita (numa retomada com `external_post_id` já gravado, não o do `media_publish`). — fonte: app/Jobs/Publishing/PublishContainerJob.php:71-104
+- [ ] INSTAGRAM-352 — Conta `connected` sem token (`access_token` nulo ou vazio): a consulta de cota (ou, com a cota em cache, o `POST /media`) falha **antes** do HTTP com `InstagramApiException` código 190 → falha permanente com "O acesso da conta {@handle} foi revogado ou expirou. Reconecte a conta em Integrações e reagende o post." e a conta passa a `expired` com a mensagem acionável do 190 (INSTAGRAM-105). — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:36-44, 164-176; app/Jobs/Publishing/CreateContainerJob.php:99-107; app/Services/Publishing/PublishFailureHandler.php:134-137, 163-178
+- [ ] INSTAGRAM-353 — O motor não confere plataforma nem tipo de conta: `SocialPlatform::isPublishable()` não é usado por nenhum código, então um post ligado a conta `connected` do mesmo cliente com `platform` ≠ `instagram` vai para a Graph API do Instagram com o token dela; Story em conta Creator também não é barrado no motor (só no composer e no validador de mídia, POSTS/MIDIA) e o resultado depende do erro da API. — fonte: app/Support/Enums/SocialPlatform.php:25-28; app/Jobs/Publishing/CreateContainerJob.php:76-87; app/Livewire/Posts/PostComposer.php:234; app/Services/Media/PlatformMediaValidator.php:73
+- [ ] INSTAGRAM-354 — Espelho da cota com durações diferentes: `consume` procura a janela corrente com 86400 s fixos, enquanto `check` e `nextFreeWindowStart` usam o `quota_duration` da API, e a tela de saúde usa 24 h fixas (INSTAGRAM-179). `PublishingQuotaGuard::forget()` existe e nenhum código o chama. — fonte: app/Services/Publishing/PublishingQuotaGuard.php:38-75, 96-98; resources/views/livewire/integrations/integration-health.blade.php:20
+- [ ] INSTAGRAM-357 — Webhook: a busca da conta por `external_id` ignora contas excluídas (soft delete), e o evento é registrado sem alvo; GET de verificação válido sem `hub.challenge` responde 200 com corpo vazio. — fonte: app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:40-44, 69-71; app/Http/Controllers/Webhooks/InstagramWebhookController.php:39-40
+- [ ] INSTAGRAM-364 — (lacuna do Laravel) Cliente arquivado (soft delete; nenhuma tela arquiva, só alcançável com dado alterado fora das telas): o despachante e os jobs não olham o cliente, então os posts dele continuam sendo publicados; `PublishingRecipients` cai no fallback owner/admin, mas `PostPublished`, `PostPublishFailed` e `PostRescheduledByQuota` montam o assunto e o `toArray()` com `post->client->name` sem checar nulo e falham na fila (aviso perdido). Mesma lacuna de INSTAGRAM-235. — fonte: app/Console/Commands/DispatchDuePosts.php:35-42; app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:29-33; app/Services/Publishing/PublishingRecipients.php:25-57; app/Notifications/PostPublished.php:31, 48; app/Notifications/PostPublishFailed.php:40, 58; app/Notifications/PostRescheduledByQuota.php:40, 59
 
 ## Comportamentos cobertos por testes
 
@@ -433,7 +472,7 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 
 ### tests/Feature/Integrations/IntegrationHealthPageTest.php
 
-- [ ] INSTAGRAM-272 (corrigido) — `test_owner_abre_a_pagina_e_ve_as_contas_com_semaforo_cota_e_validade`: "Integrações", "@loja_da_maria", nome do cliente, "7/50", "40 dia(s)", "@conta_expirada", "Reconectar" com o link `?conta={ulid}`, o último erro, pontos verde e âmbar; o menu tem o link real (`href`) de Configurações, que deixou de ser "em breve" (não se trata de item "ativo"/selecionado). — fonte: tests/Feature/Integrations/IntegrationHealthPageTest.php:33
+- [ ] INSTAGRAM-272 — `test_owner_abre_a_pagina_e_ve_as_contas_com_semaforo_cota_e_validade`: "Integrações", "@loja_da_maria", nome do cliente, "7/50", "40 dia(s)", "@conta_expirada", "Reconectar" com o link `?conta={ulid}`, o último erro, pontos verde e âmbar; o menu tem o link real (`href`) de Configurações, que deixou de ser "em breve" (não se trata de item "ativo"/selecionado). — fonte: tests/Feature/Integrations/IntegrationHealthPageTest.php:33
 - [ ] INSTAGRAM-273 — `test_token_com_menos_de_7_dias_ganha_destaque`: "3 dia(s)" em âmbar. — fonte: tests/Feature/Integrations/IntegrationHealthPageTest.php:68
 - [ ] INSTAGRAM-274 — `test_criador_e_cliente_recebem_403`: criador e client_admin → 403. — fonte: tests/Feature/Integrations/IntegrationHealthPageTest.php:80
 - [ ] INSTAGRAM-275 — `test_gestor_so_ve_contas_dos_proprios_clientes`. — fonte: tests/Feature/Integrations/IntegrationHealthPageTest.php:91
@@ -536,173 +575,233 @@ exclusivo da agência com `integrations.manage` (owner, admin, gestor).
 
 - [ ] INSTAGRAM-343 — Poda de `publish_logs` com mais de 90 dias (`Phase7HardeningTest::test_agendamentos_de_backup_e_retencao_estao_registrados_e_log_de_publicacao_e_podado`, CLIENTES-074) e alerta de token vencendo em menos de 3 dias (`SystemHealthcheckAlertsTest::test_token_vencendo_em_menos_de_3_dias_gera_alerta_com_a_conta`, CLIENTES-053). — fonte: tests/Feature/System/Phase7HardeningTest.php:131; tests/Feature/System/SystemHealthcheckAlertsTest.php:113
 
-## Itens acrescentados pela revisão
-
-### Motor: retomada, carrossel e container reaproveitado
-
-- [ ] INSTAGRAM-344 — (lacuna do Laravel) Falha **transitória** no meio da criação dos filhos de um carrossel (ex.: 5xx no 3º filho, ou erro de rede no 2º lote): o tratador não mantém container fora da etapa `publish`, então zera `publish_meta` (os `children` já criados), `external_container_id` e `container_created_at` e libera a ponte; o retry recria **todos** os filhos e os containers criados antes ficam órfãos no Instagram (vencem em 24 h sem publicar). O "filho nunca é duplicado" de INSTAGRAM-070/118 vale só para reexecução sem falha tratada. — fonte: app/Services/Publishing/PublishFailureHandler.php:69-95; app/Jobs/Publishing/CreateContainerJob.php:256-279
-- [ ] INSTAGRAM-345 — No retry que reaproveita o container (INSTAGRAM-061), `container_created_at` **não** é renovado: a checagem imediata já está "fora do prazo" de 5 min. Assim, qualquer erro transitório na consulta de status vai direto ao tratador (gasta tentativa e, por ser etapa `status`, descarta o container e a ponte), e um `IN_PROGRESS` vira na primeira consulta a falha transitória "não terminou de processar a mídia em 5 minutos". Só `FINISHED` publica. — fonte: app/Jobs/Publishing/CreateContainerJob.php:89-97, 151-160; app/Jobs/Publishing/CheckContainerStatusJob.php:59-77, 109-113; app/Services/Publishing/PublishFailureHandler.php:69-71
-- [ ] INSTAGRAM-346 — O caso realista de `PUBLISHED` (INSTAGRAM-090) é o próprio motor: se o processo morre depois de o `media_publish` dar certo e antes de gravar `external_post_id`, o post fica em `publishing` com container e `container_next_check_at` nulo; a rede de segurança reenfileira a checagem, que recebe `PUBLISHED` e marca o post `failed` **permanente** com "...já foi publicada por outro caminho...", descarta o container e avisa gestores + autor — embora o post esteja no ar. O id da mídia nunca é recuperado (sem permalink, sem métricas). — fonte: app/Jobs/Publishing/PublishContainerJob.php:58-73; app/Jobs/Publishing/CheckContainerStatusJob.php:84-107; app/Console/Commands/CheckInstagramContainers.php:31-48
-- [ ] INSTAGRAM-347 — (lacuna do Laravel) Se o processo morre **depois** de gravar `external_post_id` e antes de transitar para `published`, o post fica em `publishing` para sempre: a checagem sai cedo (`external_post_id` preenchido), `instagram:check-containers` (`awaitingContainer`) e o despachante (`stuckPublishing`) exigem `external_post_id` nulo, e nada reenfileira o `PublishContainerJob`; a "retomada" de INSTAGRAM-095 só acontece se o mesmo job for reexecutado. No webapp, o BullMQ instalado (6.7.10) devolve uma vez à fila o job que travou com o worker morto (`maxStalledCount` padrão 1), o que reexecuta esse job mesmo com `attempts: 1` — os processadores precisam continuar idempotentes, e o estado preso deve ter saída explícita. — fonte: app/Jobs/Publishing/CheckContainerStatusJob.php:45-51; app/Models/Post.php:232-256; app/Jobs/Publishing/PublishContainerJob.php:71-85; webapp/node_modules/bullmq/dist/esm/interfaces/worker-options.d.ts:55-62
-- [ ] INSTAGRAM-348 — (lacuna do Laravel) `CheckContainerStatusJob` e `PublishContainerJob` não revalidam a conta. Se ela some (soft delete) depois do container, `token(null)` lança `TypeError` fora do `try`: o job falha na fila sem passar pelo tratador e sem linha em `publish_logs`, o post fica em `publishing` com container, e a rede de segurança o reenfileira a cada ~2 min indefinidamente. Conta que passou a precisar de reconexão continua sendo usada nessas etapas (a API decide). Hoje só alcançável com dado alterado fora das telas (não há tela que exclua conta social). — fonte: app/Jobs/Publishing/CheckContainerStatusJob.php:53-57; app/Jobs/Publishing/PublishContainerJob.php:55-61; app/Jobs/Publishing/Concerns/LoadsPublishingPost.php:43-46; app/Console/Commands/CheckInstagramContainers.php:31-48
-- [ ] INSTAGRAM-349 — (lacuna do Laravel) Filho de carrossel cujo `media_asset` sumiu (excluído): `carouselItem()` passa `null` à ponte → `TypeError` → falha **transitória** genérica "Erro inesperado ao publicar. O sistema vai tentar de novo; se persistir, fale com o suporte." com backoff até a 6ª tentativa; no container único o mesmo caso é falha permanente "O post não tem mídia anexada. Adicione a mídia e reagende." (INSTAGRAM-148). Só alcançável com dado inconsistente (excluir mídia usada em post é bloqueado). — fonte: app/Services/Publishing/MediaContainerBuilder.php:52-60, 102-111; app/Services/Publishing/PublishFailureHandler.php:118-127, 150; app/Actions/Media/DeleteMediaAsset.php:15-22
-- [ ] INSTAGRAM-350 — (lacuna do Laravel) Em `PublishContainerJob`, depois de salvar o post como `published`, `releaseAll` roda **sem** proteção (no tratador de falhas ele é protegido, INSTAGRAM-104): uma exceção ali deixa o post publicado com o lock preso, sem `consume` da cota local, sem o log "Publicação concluída" e sem `PostPublished`. `published_at` é o instante da execução que transita (numa retomada com `external_post_id` já gravado, não o do `media_publish`). — fonte: app/Jobs/Publishing/PublishContainerJob.php:71-104
-
-### Motor: conta e token
-
-- [ ] INSTAGRAM-351 — Erro 190 detectado pelo motor marca a conta como `expired` (INSTAGRAM-105), mas **não** envia `SocialAccountExpired`: o único aviso é o `PostPublishFailed` daquele post (gestores + autor). `SocialAccountExpired` só sai da renovação diária de tokens. — fonte: app/Services/Publishing/PublishFailureHandler.php:97-115, 162-179; app/Actions/Integrations/RefreshSocialAccountToken.php:85, 94-117
-- [ ] INSTAGRAM-352 — Conta `connected` sem token (`access_token` nulo ou vazio): a consulta de cota (ou, com a cota em cache, o `POST /media`) falha **antes** do HTTP com `InstagramApiException` código 190 → falha permanente com "O acesso da conta {@handle} foi revogado ou expirou. Reconecte a conta em Integrações e reagende o post." e a conta passa a `expired` com a mensagem acionável do 190 (INSTAGRAM-105). — fonte: app/Services/Integrations/Instagram/InstagramPublisher.php:36-44, 164-176; app/Jobs/Publishing/CreateContainerJob.php:99-107; app/Services/Publishing/PublishFailureHandler.php:134-137, 163-178
-- [ ] INSTAGRAM-353 — O motor não confere plataforma nem tipo de conta: `SocialPlatform::isPublishable()` não é usado por nenhum código, então um post ligado a conta `connected` do mesmo cliente com `platform` ≠ `instagram` vai para a Graph API do Instagram com o token dela; Story em conta Creator também não é barrado no motor (só no composer e no validador de mídia, POSTS/MIDIA) e o resultado depende do erro da API. — fonte: app/Support/Enums/SocialPlatform.php:25-28; app/Jobs/Publishing/CreateContainerJob.php:76-87; app/Livewire/Posts/PostComposer.php:234; app/Services/Media/PlatformMediaValidator.php:73
-- [ ] INSTAGRAM-354 — Espelho da cota com durações diferentes: `consume` procura a janela corrente com 86400 s fixos, enquanto `check` e `nextFreeWindowStart` usam o `quota_duration` da API, e a tela de saúde usa 24 h fixas (INSTAGRAM-179). `PublishingQuotaGuard::forget()` existe e nenhum código o chama. — fonte: app/Services/Publishing/PublishingQuotaGuard.php:38-75, 96-98; resources/views/livewire/integrations/integration-health.blade.php:20
-
-### Conexão, mensagens e webhook
-
-- [ ] INSTAGRAM-355 — "A conta {@handle} já está conectada a outro cliente..." usa o handle **gravado** na conta existente (o `username` antigo dela, senão `display_name`, senão "conta"), não o do perfil que acabou de autorizar. — fonte: app/Actions/Integrations/ConnectInstagramAccount.php:70-84; app/Support/Exceptions/SocialAccountAlreadyLinked.php:12-25; app/Models/SocialAccount.php:149-152
-- [ ] INSTAGRAM-356 — Mensagem acionável do código 100 usa `error_user_msg ?? 'parâmetro inválido'`: com `error_user_msg` vazio ("") sai "O Instagram recusou os dados enviados (). Revise a mídia e a legenda."; o caso padrão (INSTAGRAM-144) testa por valor verdadeiro, então vazio não ganha sufixo. O `error_user_msg` entra como a API devolveu (em geral em inglês, sem tradução) e vai para `posts.last_error` e para o e-mail de falha. — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:168-170; app/Services/Publishing/PublishFailureHandler.php:143
-- [ ] INSTAGRAM-357 — Webhook: a busca da conta por `external_id` ignora contas excluídas (soft delete), e o evento é registrado sem alvo; GET de verificação válido sem `hub.challenge` responde 200 com corpo vazio. — fonte: app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:40-44, 69-71; app/Http/Controllers/Webhooks/InstagramWebhookController.php:39-40
-
-### Saúde das integrações
-
-- [ ] INSTAGRAM-358 — Histórico de publicação: a subconsulta de posts aplica o escopo de tenant e exclui posts excluídos (soft delete), então logs de post excluído não aparecem. Como `logsDe` é propriedade pública do Livewire sem `#[Locked]` (o navegador pode alterá-la sem passar por `toggleLogs`), é esse escopo que impede ver logs de clientes fora do alcance. A lista de contas também ignora contas excluídas. No webapp, a ação que carrega o histórico autoriza a cada chamada (conta por ULID + policy, INSTAGRAM-170) e não confia em estado vindo do cliente. — fonte: app/Livewire/Integrations/IntegrationHealth.php:31, 36-40, 57-88
-
-### Portabilidade para TypeScript
-
-- [ ] INSTAGRAM-359 — A Meta devolve alguns IDs como **número** JSON acima de 2^53: a fixture `oauth_access_token.json` traz `"user_id": 9010384112255891`, maior que `Number.MAX_SAFE_INTEGER`; o PHP lê como inteiro de 64 bits e converte com `(string)`, mas `JSON.parse` devolve 9010384112255892 (conferido com Node). Todo ID da Meta (`user_id`, `id` de `/me`, `external_id`, ids de container, mídia e comentário, `entry.id` do webhook) é tratado como **texto** no webapp. O `user_id` numérico da troca do code nunca deve virar identidade (hoje não é usado; a identidade vem do `user_id` em texto do `/me`, INSTAGRAM-045), e o parser deve preservar inteiros grandes onde um id possa chegar como número. — fonte: tests/Fixtures/instagram/oauth_access_token.json:5; app/Services/Integrations/Instagram/InstagramClient.php:113; app/Services/Integrations/Instagram/InstagramPublisher.php:181-187; app/Support/DataObjects/InstagramProfile.php:33-34
-
 ## Adaptações para a VPS
 
 O que no Laravel existe só por causa da hospedagem compartilhada (sem worker,
-sem Redis, requisição limitada a ~10 s, sem symlink) e como deve ficar no
-webapp segundo `docs/ARQUITETURA.md`. O comportamento de negócio (estados,
-mensagens, números, ordem das chamadas) continua o da lista acima.
+sem Redis, requisição limitada a ~10 s, sem symlink, sem `proc_open`) e como
+deve ficar no webapp segundo `docs/ARQUITETURA.md`. O comportamento de negócio
+(estados, mensagens, números, ordem das chamadas) continua o da lista acima.
 
 1. **Fila drenada pelo cron em janelas de 45 s (`queue:work --max-time=45
-   --tries=1`)** → worker BullMQ permanente (`src/worker/main.ts`), fila
-   `publishing` para `dispatch-due-posts`, `check-containers`,
-   `create-container`, `check-container-status` e `publish-container`
-   (nomes já declarados em `src/server/jobs/queues.ts`), payload
-   `{postId, version}` validado por zod e `attempts: 1`. O webhook vai para
-   `process-instagram-webhook`. O retry continua sendo regra de negócio no
-   banco (`next_attempt_at`, `publish_attempts`, backoff 1m/5m/15m/1h/4h).
-2. **`Schedule::call(fn () => Artisan::call(...))` com `withoutOverlapping(N)`
-   no cron do hPanel** → agendadores `upsertJobScheduler` em UTC registrados
-   no start do worker: `despachar-publicacoes` e `checar-containers` a cada
-   minuto, `renovar-tokens` diário 03:00. A garantia de "uma passada por vez"
-   (trava de 2 min / 30 min) deve ser mantida (ex.: concorrência 1 para os
-   jobs de rotina ou trava no Redis); os jobs continuam idempotentes.
-3. **Comandos Artisan (`posts:dispatch-due --limite`,
+   --tries=1`, agendamento `fila-drenar`)** → worker BullMQ permanente
+   (`src/worker/main.ts`), fila `publishing` para `dispatch-due-posts`,
+   `check-containers`, `create-container`, `check-container-status` e
+   `publish-container` (nomes já declarados em `src/server/jobs/queues.ts`),
+   payload `{postId, version}` validado por zod e `attempts: 1`
+   (ARQUITETURA §6). O webhook vai para `process-instagram-webhook`. O retry
+   continua sendo regra de negócio no banco (`next_attempt_at`,
+   `publish_attempts`, backoff 1m/5m/15m/1h/4h).
+2. **Sem deduplicação na fila do Laravel** → o mesmo `{postId, version}` é
+   enfileirado várias vezes de propósito (INSTAGRAM-363), mas o BullMQ 6.7
+   descarta em silêncio um job cujo `jobId` já existe, inclusive concluído ou
+   falho guardado pelo `removeOnComplete` (24 h) / `removeOnFail` (14 dias) de
+   `DEFAULT_JOB_OPTIONS`. Os jobs do motor não podem usar `jobIdFor(nome,
+   postId, versão)` sozinho: ou ficam sem `jobId` próprio, ou o id leva um
+   discriminador (tentativa, lote do carrossel, instante da reconsulta). Sem
+   isso, retry, lotes e reconsultas deixam de rodar. A idempotência continua
+   nas checagens de estado e no lock.
+3. **`Schedule::call(fn () => Artisan::call(...))` com `withoutOverlapping(N)`
+   no cron do hPanel** → agendadores declarados em
+   `src/server/jobs/schedulers.ts` (`upsertJobScheduler`, padrão cron com
+   `tz: 'UTC'`, sincronizados no start do worker): `despachar-publicacoes` e
+   `checar-containers` a cada minuto, `renovar-tokens` diário 03:00. A poda do
+   `publish_logs` (`limpar-logs-publicacao` 02:50) passa a ser o
+   `limpar-logs` 02:50, junto com a auditoria > 365 dias; o expurgo da ponte
+   (`limpar-ponte` de hora em hora e `varrer-ponte-orfaos` 05:00) vira
+   `limpar-temporarios` de hora em hora, só para os downloads temporários da
+   nuvem (ARQUITETURA §6). A garantia de "uma passada por vez" (trava de 2 min
+   / 30 min) continua (ex.: concorrência 1 para os jobs de rotina ou trava no
+   Redis); os jobs continuam idempotentes.
+4. **Comandos Artisan (`posts:dispatch-due --limite`,
    `instagram:check-containers --limite`, `tokens:refresh --dias
    --idade-minima`) e suas saídas de console** → casos de uso chamados pelos
-   jobs de rotina (com os mesmos padrões: 20, 20, 10 dias, 24 h), devolvendo
-   as contagens (despachados/pulados, reenfileirados,
+   jobs de rotina (mesmos padrões: 20, 20, 10 dias, 24 h), devolvendo as
+   contagens (despachados/pulados, reenfileirados,
    renovados/expirados/adiados) para log estruturado e para os testes; um
    script de CLI no container é opcional.
-4. **Atraso de job por `dispatch()->delay(60 s)` numa fila de banco** → opção
-   `delay` do BullMQ (60 000 ms) para a checagem de status; o reenfileiramento
-   do carrossel e o `PublishContainerJob` continuam sem atraso.
-5. **`instagram:check-containers` como rede de segurança "porque o job com
+5. **Atraso de job por `dispatch()->delay(60 s)` numa fila de banco** → opção
+   `delay` do BullMQ (60 000 ms) para a checagem de status; o
+   reenfileiramento do carrossel e o `PublishContainerJob` continuam sem
+   atraso.
+6. **`instagram:check-containers` como rede de segurança "porque o job com
    delay pode se perder na fila drenada por cron"** → continua existindo
-   (ARQUITETURA §6, `checar-containers`), porque cobre worker reiniciado no
-   meio do polling; mesma regra de folga de 1 min e mesmo limite de 20.
-6. **Limites dimensionados para a janela de 45 s (20 posts por passada, 4
-   filhos de carrossel por execução)** → mantidos por paridade (são
-   verificados pelos testes e citados em ARQUITETURA §6 "carrossel 2–10
-   itens em lotes"); podem virar constantes configuráveis, sem mudar o
-   padrão.
-7. **Timeout de 8 s por chamada e orçamento de 8 s no callback OAuth ("a
-   hospedagem derruba requisições > ~10 s", R5)** → na VPS não há esse
-   limite (ARQUITETURA §1), mas o cliente HTTP mantém timeout por chamada
-   (padrão 8 s, conexão 3 s) e o `withTimeBudget` (testado em
-   INSTAGRAM-242) para o callback não prender o usuário; o callback continua
-   síncrono no route handler.
-8. **Ponte de mídia por cópia em `public_html/media-tmp`
+   (`checar-containers`, ARQUITETURA §6), porque cobre worker reiniciado no
+   meio do polling; mesma folga de 1 min e mesmo limite de 20. No BullMQ, um
+   job que travou com o worker morto volta uma vez à fila (`maxStalledCount`
+   padrão 1) mesmo com `attempts: 1`: os processadores precisam seguir
+   idempotentes e o estado preso de INSTAGRAM-347 precisa de saída explícita.
+7. **Limites dimensionados para a janela de 45 s (20 posts por passada, 4
+   filhos de carrossel por execução)** → mantidos por paridade (verificados
+   pelos testes e citados em ARQUITETURA §6 "carrossel 2–10 itens em lotes");
+   podem virar constantes configuráveis, sem mudar o padrão.
+8. **Timeout de 8 s por chamada e orçamento de 8 s no callback OAuth ("a
+   hospedagem derruba requisições > ~10 s", R5)** → na VPS não há esse limite
+   (ARQUITETURA §1), mas o cliente HTTP mantém timeout por chamada (padrão
+   8 s, conexão 3 s) e o `withTimeBudget` (testado em INSTAGRAM-242) para o
+   callback não prender o usuário; o callback continua síncrono no route
+   handler.
+9. **Ponte de mídia por cópia em `public_html/media-tmp`
    (`MEDIA_BRIDGE_PATH`/`MEDIA_BRIDGE_URL`, TTL 6 h, `.htaccess`, expurgo de
-   hora em hora e varredura de órfãos às 05:00, `public_temp_path`)** → URL
-   assinada `/m/<token>` (HMAC com o `ulid` e expiração de 6 h) servindo o
-   original com `Content-Type` exato, sem cópia (ARQUITETURA §7). A
-   allowlist de MIME da Meta (JPEG, PNG, MP4, MOV) e todas as mensagens de
-   erro da ponte (MIDIA-170 a MIDIA-175) continuam; a de "não foi possível
-   gravar a cópia pública" (MIDIA-176) some. `releaseAll` deixa de apagar
-   arquivo de upload (a URL expira sozinha) e só descarta o temporário
-   baixado da nuvem; a regra "não liberar mídia usada por outro post em
-   publishing" passa a valer para esse temporário. Os testes que olham
-   `public_temp_path` passam a verificar a URL assinada (prefixo `/m/`,
-   expiração) e a limpeza do temporário.
-9. **Cache em banco (`CACHE_STORE=database`) para a leitura da cota** →
-   Redis, chave `publishing-limit:{social_account_id}` (com o
-   `REDIS_PREFIX`) e TTL de 300 s; `consume` apaga a chave.
-10. **Estado do OAuth na sessão do Laravel (`instagram_oauth`, `pull()` de uso
-    único)** → Redis ou cookie httpOnly assinado, amarrado ao usuário
-    logado, com os mesmos campos (`state` de 40 caracteres, `client_id`,
-    validade de 15 min, uso único mesmo em falha). O callback muda de
-    `/oauth/instagram/callback` para `/api/oauth/instagram/callback`
-    (padrão de `IG_REDIRECT_URI` em `src/server/lib/env.ts`): cadastrar a
-    nova URL no app da Meta na troca. CSP `form-action`/navegação para
-    `www.instagram.com` e `api.instagram.com` (ARQUITETURA §10).
-11. **Webhook em `/webhooks/instagram` com exceção de CSRF em
+   hora em hora, varredura de órfãos às 05:00, `public_temp_path`)** → URL
+   assinada `/m/<token>` (HMAC com o `ulid` e expiração de 6 h, propósito
+   próprio em `src/server/lib/signed-url.ts`) servindo o original com
+   `Content-Type` exato e `X-Robots-Tag: noindex`, sem cópia e sem listagem
+   (ARQUITETURA §7). Origem nuvem baixa para `STORAGE_PATH/tmp` na hora de
+   publicar e serve dali. A allowlist de MIME da Meta (JPEG, PNG, MP4, MOV) e
+   as mensagens de erro da ponte (MIDIA-170 a MIDIA-175) continuam; a de "não
+   foi possível gravar a cópia pública" (MIDIA-176) some. `releaseAll` deixa
+   de apagar arquivo de upload (a URL expira sozinha) e só descarta o
+   temporário baixado da nuvem; a regra "não liberar mídia usada por outro
+   post em publishing" passa a valer para esse temporário.
+   `public_temp_path`/`public_temp_expires_at` ficam sem uso, mantidas para a
+   importação (ARQUITETURA §3.1). Os testes que olham `public_temp_path`
+   (INSTAGRAM-288, INSTAGRAM-296, INSTAGRAM-317, INSTAGRAM-325) passam a
+   verificar a URL assinada (prefixo `/m/`, expiração) e a limpeza do
+   temporário.
+10. **Cache em banco (`CACHE_STORE=database`) para a leitura da cota** →
+    Redis, chave `publishing-limit:{social_account_id}` (com o
+    `REDIS_PREFIX`) e TTL de 300 s; `consume` apaga a chave.
+11. **Estado do OAuth na sessão do Laravel (`instagram_oauth`, `pull()` de uso
+    único)** → Redis ou cookie httpOnly assinado, amarrado ao usuário logado,
+    com os mesmos campos (`state` de 40 caracteres, `client_id`, validade de
+    15 min, uso único mesmo em falha). O callback muda de
+    `/oauth/instagram/callback` para `/api/oauth/instagram/callback` (padrão de
+    `IG_REDIRECT_URI` em `src/server/lib/env.ts`): cadastrar a nova URL no app
+    da Meta na troca. O route handler exige sessão de usuário da agência (o
+    grupo `auth` + `agency` do Laravel). CSP com `form-action`/navegação
+    restritos aos provedores OAuth, incluindo `www.instagram.com`
+    (ARQUITETURA §10).
+12. **Webhook em `/webhooks/instagram` com exceção de CSRF em
     `bootstrap/app.php`** → route handler `src/app/api/webhooks/instagram`
     (`/api/webhooks/instagram`; recadastrar na Meta). O PHP converte
     `hub.mode`, `hub.verify_token` e `hub.challenge` em `hub_mode` etc.; no
     Next os parâmetros chegam **com ponto**. A assinatura precisa do corpo
-    bruto (`await request.text()` antes do `JSON.parse`) e comparação em
-    tempo constante (`crypto.timingSafeEqual` sobre buffers de mesmo
-    tamanho). Acrescentar o rate limit de webhooks previsto em ARQUITETURA
-    §10. Respostas `text/plain` iguais.
-12. **Cast `encrypted` com a `APP_KEY` do Laravel e `$hidden`** →
-    `encryptSecret`/`decryptSecret` (AES-256-GCM, chave `APP_KEY` do
-    webapp) nas colunas `access_token`/`refresh_token`; o importador decifra
-    com a chave do Laravel e recifra (ARQUITETURA §12). Nenhum token sai do
-    servidor (nunca em props de componente cliente).
-13. **`SecretMask` + `Log` do Laravel** → mesma função de máscara (4 + "…" +
+    bruto (`await request.text()` antes do `JSON.parse`) e comparação em tempo
+    constante (`crypto.timingSafeEqual` sobre buffers de mesmo tamanho).
+    Acrescentar o rate limit de webhooks previsto em ARQUITETURA §10 (no
+    Laravel não há, INSTAGRAM-370) sem barrar entregas legítimas da Meta.
+    Respostas `text/plain` iguais. O payload do job vai como
+    `{payload: {...}}` (schema já declarado em `queues.ts`).
+13. **Cast `encrypted` com a `APP_KEY` do Laravel e `$hidden`** →
+    `encryptSecret`/`decryptSecret` (AES-256-GCM, chave `APP_KEY` do webapp)
+    nas colunas `access_token`/`refresh_token`; o importador decifra com a
+    chave do Laravel e recifra (ARQUITETURA §12). Nenhum token sai do servidor
+    (nunca em props de componente cliente).
+14. **`SecretMask` + `Log` do Laravel** → mesma função de máscara (4 + "…" +
     4, ≤ 8 → `*`) e remoção por valor (inclusive URL-encoded) para
     `publish_logs`, mensagens de exceção e logs; `redact` do pino para as
-    chaves de segredo. O erro de rede continua sem carregar a exceção
-    original (a URL tem token e `client_secret`).
-14. **Livewire `IntegrationHealth` com `toggleLogs(int $accountId)` e
-    `wire:click`** → página em Server Component lendo
-    `src/server/modules/instagram/queries` e um componente cliente para
+    chaves de segredo. O erro de rede continua sem carregar a exceção original
+    (a URL tem token e `client_secret`), e o nome da classe PHP na mensagem
+    (INSTAGRAM-145) vira um nome estável.
+15. **Livewire `IntegrationHealth` com `toggleLogs(int $accountId)`,
+    `wire:click` e propriedade pública `logsDe`** → página em Server Component
+    lendo `src/server/modules/instagram/queries` e um componente cliente para
     abrir/fechar o histórico, que carrega os 20 logs por Server Action ou
-    route handler com a mesma autorização (conta sem escopo + policy → 403).
-    O id inteiro da conta vira **ULID** (id inteiro nunca sai do servidor).
-15. **`ClientScope` implícito (lista de contas, posts do histórico) e
+    route handler com a mesma autorização (conta por ULID sem escopo + policy
+    → 403) a cada chamada, sem confiar em estado vindo do navegador
+    (INSTAGRAM-358). O id inteiro da conta vira **ULID** (id inteiro nunca sai
+    do servidor).
+16. **Menu sem filtro e 403 para quem não é da agência** → no webapp o item
+    "Integrações" só aparece para quem tem `integrations.manage` (TELAS-033) e
+    usuário do portal em `/painel/integracoes` vai para `/portal` (o
+    `requireAgency()` do layout do painel, ARQUITETURA §15) em vez do 403 de
+    INSTAGRAM-168/INSTAGRAM-274; criador continua recebendo 403. Ambos negam,
+    sem tela técnica para o cliente.
+17. **`ClientScope` implícito (lista de contas, posts do histórico) e
     `withoutRestriction` nos jobs/comandos** → `tenantScope(ctx,
     socialAccounts.clientId)` explícito nas consultas da tela e
     `systemContext()` no worker; busca por ULID sem escopo seguida de
     `assertCan` (403, não 404).
-16. **Route model binding sem escopo para `{client}`** → carregar o cliente
+18. **Route model binding sem escopo para `{client}`** → carregar o cliente
     por ULID sem escopo e autorizar com a policy (403), como no Laravel.
-17. **Notificações `ShouldQueue` com canais `mail` + `database` e e-mails em
-    Markdown (`mail::message`, `mail::panel`, `mail::button`, `->error()`)**
-    → envio pela fila `mail` (nodemailer) com templates JSX e branding da
+19. **Notificações `ShouldQueue` com canais `mail` + `database` e e-mails em
+    Markdown (`mail::message`, `mail::panel`, `mail::button`, `->error()`)** →
+    envio pela fila `mail` (nodemailer) com templates JSX e branding da
     agência, mais a linha em `notifications` com o mesmo `data`
     (ARQUITETURA §8); Web Push para a equipe em falha de publicação é canal
-    novo do webapp. Corrigir conscientemente a lacuna INSTAGRAM-235 (cliente
-    arquivado) ao portar `SocialAccountExpired`.
-18. **`abort(403, mensagem)` + `resources/views/errors/403.blade.php` e
-    redirect com `withErrors`/`with('status')`** → `ForbiddenError` com a
-    página 403 em pt-BR mostrando o detalhe, e retorno à página do cliente
-    com mensagem flash (cookie) exibida como alerta.
-19. **Auditoria via spatie/activitylog (`activity('SocialAccount')`,
-    `activity('webhook')`)** → `src/server/audit` gravando `activity_log`
-    na mesma forma (log_name, event `consent`/`instagram.{campo}`,
-    subject/causer com o apelido de `MorphType`, properties).
-20. **MySQL/SQLite** → PostgreSQL: `publish_meta`, `scopes`,
-    `request`/`response` em `jsonb`; `attempt`/`used_count`/`quota_total` em
-    `smallint`; `timestamptz`. A ordenação de `instagram:check-containers`
-    por `container_next_check_at` crescente põe `NULL` primeiro no
+    novo do webapp. Corrigir conscientemente as lacunas de cliente arquivado
+    (INSTAGRAM-235, INSTAGRAM-364) ao portar os avisos.
+20. **`abort(403, mensagem)` com "Detalhe" na página de erro e redirect com
+    `withErrors`/`with('status')`** → a página 403 do webapp (`forbidden()` do
+    Next 16) não mostra o "Detalhe" (ARQUITETURA §15). Como o callback é route
+    handler, o state inválido responde 403 mostrando a orientação de
+    INSTAGRAM-132 (página própria do handler) ou a omissão fica registrada
+    como decisão. Os retornos de erro e sucesso voltam à página do cliente com
+    mensagem flash (ex.: cookie httpOnly de leitura única), porque o aviso por
+    chave fixa na URL (`STATUS_NOTICES`, ARQUITETURA §15) não comporta texto
+    variável (handle, cliente, data, `error_description`).
+21. **Auditoria via spatie/activitylog (`activity('SocialAccount')`,
+    `activity('webhook')`, eventos automáticos do trait `Auditable`)** →
+    `src/server/audit` (`auditModelChange`/`recordActivity`, ARQUITETURA §5.2)
+    gravando `activity_log` na mesma forma (log_name, event
+    `consent`/`instagram.{campo}`/`created`/`updated`, subject/causer com o
+    apelido de `MorphType`, properties), inclusive as linhas automáticas de
+    INSTAGRAM-365.
+22. **MySQL/SQLite** → PostgreSQL: `publish_meta`, `scopes`,
+    `request`/`response` em `jsonb`; `attempt` em `smallint`,
+    `used_count`/`quota_total` em `integer` (ARQUITETURA §3.1); `timestamptz`.
+    A ordenação de `instagram:check-containers` por `container_next_check_at`
+    crescente e a de `posts:dispatch-due` por `scheduled_at` crescente (retry
+    e presos podem ter `scheduled_at` nulo) põem `NULL` primeiro no
     MySQL/SQLite e por último no Postgres: usar `NULLS FIRST` para manter a
-    ordem. O lock continua sendo UPDATE condicional (`... WHERE id = $1 AND
-    (locked_at IS NULL OR locked_at <= now() - interval '15 minutes')`,
-    conferindo `rowCount = 1`).
-21. **Guzzle `asForm()` (booleanos viram "1" pelo `http_build_query`)** →
+    ordem (e, com ela, quem entra no limite de 20). O lock continua sendo UPDATE
+    condicional (`... WHERE id = $1 AND (locked_at IS NULL OR locked_at <=
+    now() - interval '15 minutes')`, conferindo `rowCount = 1`).
+23. **Guzzle `asForm()` (booleanos viram "1" pelo `http_build_query`)** →
     `URLSearchParams` com `is_carousel_item`/`share_to_feed` enviados como
-    texto aceito pela Graph API (manter "1" ou "true", de forma consistente)
-    e `access_token` no corpo do POST e na query do GET, como hoje.
-22. **`Http::fake()` com `tests/Fixtures/instagram`** → undici `MockAgent`
-    com as mesmas fixtures copiadas em `tests/fixtures/instagram`; os testes
-    de "uma passada do despachante publica de ponta a ponta" (fila síncrona
-    do Laravel) viram teste de integração que executa os processadores em
+    texto aceito pela Graph API (manter "1" ou "true", de forma consistente) e
+    `access_token` no corpo do POST e na query do GET, como hoje. IDs da Meta
+    sempre como texto (INSTAGRAM-359).
+24. **`Http::fake()` com `tests/Fixtures/instagram`** → undici `MockAgent` com
+    as mesmas fixtures, já copiadas em `tests/fixtures/instagram`; os testes de
+    "uma passada do despachante publica de ponta a ponta" (fila síncrona do
+    Laravel) viram teste de integração que executa os processadores em
     sequência contra Postgres e Redis reais.
-23. **`display_datetime`/`display_date`/`display_time` (d/m/Y H:i, d/m/Y,
-    H:i no fuso do cliente)** → `src/server/lib/dates` com os mesmos
-    formatos nas mensagens do motor, nos e-mails e na tela de saúde.
+25. **`display_datetime`/`display_date`/`display_time` (d/m/Y H:i, d/m/Y,
+    H:i no fuso do cliente)** → `src/server/lib/dates` com os mesmos formatos
+    nas mensagens do motor, nos e-mails e na tela de saúde.
+
+## Itens acrescentados pela revisão
+
+Revisão crítica feita a partir dos testes PHP e das views do subsistema, depois
+das classes. Os itens descrevem o comportamento **atual** do Laravel; "(lacuna
+do Laravel)" marca o que provavelmente não é intencional e pede decisão
+registrada no webapp.
+
+### Motor de publicação
+
+- [ ] INSTAGRAM-372 — Filhos de carrossel não têm o status consultado: o motor cria o pai `CAROUSEL` logo depois do último filho, sem consultar `status_code` de nenhum filho — nem de vídeo, que o Instagram processa de forma assíncrona; só o container do pai passa pela checagem de status (INSTAGRAM-083 a INSTAGRAM-092). O comentário de `SocialPublisherInterface::createContainer` diz o contrário ("espere cada um ficar FINISHED e então crie o pai"). Com filho de vídeo ainda em processamento, o resultado do `POST /media` do pai é o que a API devolver, classificado pela tabela de códigos (INSTAGRAM-209). No webapp, reproduzir ou passar a esperar `FINISHED` dos filhos de vídeo, registrando a decisão. — fonte: app/Services/Integrations/SocialPublisherInterface.php:32-40; app/Jobs/Publishing/CreateContainerJob.php:256-283; app/Jobs/Publishing/CheckContainerStatusJob.php:45-63
+- [ ] INSTAGRAM-373 — (lacuna do Laravel) Cota esgotada no meio de um carrossel em lotes: o lote seguinte (ou a retomada de um carrossel preso em `publishing`) reconsulta a cota; o cache de 5 min costuma servir, mas some quando outro post da mesma conta publica no intervalo (`consume` apaga a chave, INSTAGRAM-115) ou quando a continuação demora mais de 5 min. Esgotada, `rescheduleForQuota` leva o post de `publishing` a `failed` com `next_attempt_at` = próxima janela (≥ 24 h + 1 min, INSTAGRAM-109) e **não** limpa `publish_meta`: no retry, os filhos gravados — containers com mais de 24 h, que o Instagram já descartou (`CONTAINER_TTL_HOURS`) — são pulados (INSTAGRAM-070) e o pai é criado com ids vencidos; só a falha que vier daí, ao passar pelo tratador, zera `publish_meta`. No webapp, descartar filhos com mais de 24 h ou limpar `publish_meta` no adiamento. — fonte: app/Jobs/Publishing/CreateContainerJob.php:99-113, 256-283, 321-337; app/Services/Publishing/PublishingQuotaGuard.php:60-70; app/Models/Post.php:38
+- [ ] INSTAGRAM-374 — O motor **não reserva** cota: a checagem só lê `quota_usage` (com cache de 5 min) e o espelho local só sobe depois do `media_publish` (INSTAGRAM-111, INSTAGRAM-115). Vários posts da mesma conta processados no mesmo intervalo passam todos pela checagem com o mesmo número, mesmo que juntos passem do limite; quem barra o excedente é a própria API. Caso típico: todos os posts adiados pela mesma janela esgotada recebem o **mesmo** `scheduled_at` (`window_start` + duração + 1 min, INSTAGRAM-114) e voltam juntos ao motor naquele minuto. ARQUITETURA §6 fala em "cota 50/24 h com reserva", o que o Laravel não faz: implementar a reserva (ex.: contador no Redis por conta) é mudança de comportamento a registrar. — fonte: app/Services/Publishing/PublishingQuotaGuard.php:30-70, 120-123; app/Jobs/Publishing/CreateContainerJob.php:99-120, 303-337; app/Jobs/Publishing/PublishContainerJob.php:89-91; webapp/docs/ARQUITETURA.md (seção 6)
+- [ ] INSTAGRAM-375 — Auditoria do post pelo motor: todo `save()` do motor que muda coluna auditável de `Post` (POSTS-009) grava uma linha `updated` no log `Post`, **sem causador** (job sem usuário): entrar em `publishing` (`status`), falhar (`status`), publicar (`status`) e o adiamento por cota (`status` e `scheduled_at`). Não geram linha: o lock (`acquirePublishLock` é UPDATE direto, sem eventos de model), `touchPublishLock`/`releasePublishLock`, ids de container e de mídia, `publish_meta`, tentativas, erros e `next_attempt_at` (não são auditáveis). Cada tentativa de um retry deixa 2 linhas (`failed → publishing → failed`); uma publicação sem falha, 2 (`→ publishing`, `→ published`). No webapp, os processadores chamam `auditModelChange` nos mesmos pontos, sem causador. — fonte: app/Models/Post.php:49-61, 286-320; app/Models/Concerns/Auditable.php:21-28; app/Jobs/Publishing/CreateContainerJob.php:168-181, 321-337; app/Jobs/Publishing/PublishContainerJob.php:71-85; app/Services/Publishing/PublishFailureHandler.php:65-91
+- [ ] INSTAGRAM-376 — Containers órfãos sem falha tratada: processo que morre entre um `POST /media` bem-sucedido e a gravação do id (container único em `external_container_id`, filho em `publish_meta.children`) deixa o container no Instagram sem registro; a retomada (lock vencido, 15 min, `stuckPublishing`) cria outro. Não duplica publicação (o órfão vence em 24 h sem ser publicado), mas gasta chamada. — fonte: app/Jobs/Publishing/CreateContainerJob.php:142-145, 275-278; app/Models/Post.php:232-247
+- [ ] INSTAGRAM-377 — Quem marca a conta social como `expired`, e com quais códigos: o motor só com **190** (mesmo em HTTP 5xx, INSTAGRAM-105, INSTAGRAM-218); a renovação diária com qualquer erro permanente (190, 10, 100, 24, 36 fora de 5xx, INSTAGRAM-050); a coleta de métricas (METRICAS) com 190 **ou 10**. Consequência no motor: com código 10 o post falha permanente ("não concedeu as permissões necessárias", INSTAGRAM-152) mas a conta continua `connected`, então cada post seguinte dela chama a API, falha igual e gera o seu próprio `PostPublishFailed`. Nenhum código grava `revoked` nem `error` em `social_accounts` (só `connected`, na conexão, e `expired`): o vermelho do semáforo (INSTAGRAM-013, INSTAGRAM-177) só aparece com dado importado. — fonte: app/Services/Publishing/PublishFailureHandler.php:162-179; app/Actions/Integrations/RefreshSocialAccountToken.php:60-76; app/Jobs/Metrics/SyncAccountMetricsJob.php:77-83; app/Jobs/Metrics/SyncPostMetricsJob.php:48-51; app/Actions/Integrations/ConnectInstagramAccount.php:97-107
+- [ ] INSTAGRAM-378 — Token vencido pela data com a conta ainda `connected` (ex.: renovação adiada por erro transitório vários dias seguidos, ou servidor parado): o motor olha só `connection_status`, nunca `token_expires_at`, e chama a API; o 190 que vier falha o post de vez e marca a conta (INSTAGRAM-105, INSTAGRAM-152). Até lá a tela de saúde mostra a conta com ponto verde e "Conectada" ao lado de "vencido há {n} dia(s)" em vermelho. — fonte: app/Jobs/Publishing/CreateContainerJob.php:76-87; app/Models/SocialAccount.php:128-142; resources/views/livewire/integrations/integration-health.blade.php:26-35, 46-55
+- [ ] INSTAGRAM-379 — Reconectar a conta não devolve nada à fila: posts que falharam de vez por conta desconectada ou token revogado (INSTAGRAM-060, INSTAGRAM-152) continuam `failed` permanente, e nenhuma tela os recoloca no motor (POSTS-340), embora as mensagens e o e-mail mandem "reconecte e reagende". Os agendados para depois da reconexão saem normalmente. — fonte: app/Actions/Integrations/ConnectInstagramAccount.php:64-138; app/Models/Post.php:216-225
+
+### Conexão, escopos e tokens
+
+- [ ] INSTAGRAM-380 — Uma autorização pendente por sessão: "Conectar Instagram" grava `instagram_oauth` por cima de qualquer pedido anterior. Começar a conexão de dois clientes (ou em duas abas) e concluir a primeira autorização faz as **duas** falharem: o callback do primeiro retira da sessão o pedido do segundo (o `pull` acontece antes da comparação) e dá 403 por state diferente; o do segundo dá 403 por falta de pedido (INSTAGRAM-030, INSTAGRAM-132). No webapp, guardar o pedido por `state` (ex.: chave no Redis) resolve, mas é mudança a registrar. — fonte: app/Http/Controllers/Integrations/InstagramOAuthController.php:56-82
+- [ ] INSTAGRAM-381 — O callback exige sessão de usuário da agência (`auth` + `agency`). A volta do `instagram.com` é navegação de topo GET entre sites, que só leva o cookie de sessão com `SameSite=Lax` (padrão do Laravel; o `rj_session` do webapp também é `lax` — não trocar para `Strict`, e o cookie do pedido OAuth, se for cookie, também precisa ser `Lax`). Sem sessão válida na volta (expirou durante a autorização), o usuário vai para o login e, ao voltar ao callback, o pedido já não existe: 403 de INSTAGRAM-132. — fonte: routes/web.php:206-208; config/session.php:202; app/Http/Controllers/Integrations/InstagramOAuthController.php:70-82; webapp/src/server/auth/session.ts
+- [ ] INSTAGRAM-382 — `social_accounts.scopes` nunca é lido: nenhum código confere os escopos concedidos antes de publicar ou comentar e nenhuma tela os mostra (só a auditoria e o consentimento). Se a troca do code devolver `permissions` sem `instagram_business_content_publish`, a conta fica `connected` e o primeiro post falha permanente com código 10; sem `instagram_business_manage_comments`, só o primeiro comentário falha — em silêncio para as pessoas: aviso no log e linha `comment` em `publish_logs`; o e-mail "Post publicado" não diz que o comentário faltou (INSTAGRAM-098). `permissions` em texto é separado por vírgula **sem aparar espaços** (", " gera escopo com espaço na frente). — fonte: app/Actions/Integrations/ConnectInstagramAccount.php:52; app/Services/Integrations/Instagram/InstagramClient.php:398-407; app/Jobs/Publishing/PublishContainerJob.php:128-151; resources/views/mail/post-published.blade.php:1-21
+- [ ] INSTAGRAM-383 — (lacuna do Laravel) Não há como desconectar ou remover uma conta do Instagram: nenhuma rota, ação ou tela exclui ou desvincula `social_accounts` (só a nuvem tem "Desconectar"). A mensagem de conta já vinculada (INSTAGRAM-135) manda "Peça a um administrador para desconectá-la lá", o que só é possível no banco ou excluindo o cliente de vez (LGPD, cascade). O bloqueio vale também quando o outro cliente está arquivado: a conta continua ligada a ele. No webapp, decidir (ex.: ação "Desconectar" para quem tem `delete` na conta) e registrar. — fonte: routes/web.php:135-209; app/Actions/Integrations/DisconnectCloudAccount.php; app/Support/Exceptions/SocialAccountAlreadyLinked.php:19-25; app/Actions/Integrations/ConnectInstagramAccount.php:66-85
+- [ ] INSTAGRAM-384 — Renovação com token vazio: ao contrário do publisher (INSTAGRAM-146), `refreshLongLived` não barra token vazio antes do HTTP; conta `connected` sem `access_token` vai à API com `access_token=` e o resultado depende do erro devolvido (190 ou 100 são permanentes → conta `expired` + `SocialAccountExpired`; outro código → adiada todo dia). — fonte: app/Actions/Integrations/RefreshSocialAccountToken.php:34-40; app/Services/Integrations/Instagram/InstagramClient.php:145-158
+- [ ] INSTAGRAM-385 — (lacuna do Laravel) `avatar_url` é gravado na conexão e **nenhuma tela o mostra**; no Laravel é `string` (255) e o MySQL roda em modo `strict`, então uma `profile_picture_url` do CDN com mais de 255 caracteres (o CDN usa query strings longas e costuma expirar a URL) faz o `save()` lançar erro de banco, que o callback não trata (só `InstagramApiException` e `SocialAccountAlreadyLinked`) → 500, contra "o callback nunca responde 500" (INSTAGRAM-034). No webapp a coluna já é `text` (ARQUITETURA §3.1). — fonte: database/migrations/2026_09_14_190200_create_social_accounts_table.php:19; app/Actions/Integrations/ConnectInstagramAccount.php:97-102; app/Http/Controllers/Integrations/InstagramOAuthController.php:109-115; config/database.php:60, 80; webapp/src/server/db/schema/social.ts:35
+
+### Erros da API e mascaramento
+
+- [ ] INSTAGRAM-386 — `InstagramApiException::fromResponse` só entende o corpo `{"error": {...}}` da Graph API. Erro em outro formato — por exemplo `{"error_type": "OAuthException", "code": 400, "error_message": "..."}`, o formato antigo dos endpoints de OAuth do Instagram (a confirmar com resposta real: não há fixture de erro da troca do code em `tests/Fixtures/instagram`) — vira "Instagram API: HTTP {status} sem corpo de erro reconhecível", sem código: transitório e, no callback, a mensagem genérica "O Instagram devolveu um erro inesperado. Tente de novo; se persistir, reconecte a conta." (code expirado ou já usado não ganha mensagem própria). — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:58-79, 160-171; app/Http/Controllers/Integrations/InstagramOAuthController.php:109-112
+- [ ] INSTAGRAM-387 — `error_user_msg` não passa pelo mascaramento: só a `message` da exceção é limpa de segredos (INSTAGRAM-208); `userMessage` entra cru em `actionableMessage()` (código 100 e caso padrão) e daí em `posts.last_error`, no e-mail de falha e no alerta do callback OAuth. Em `publish_logs.response` ele é limpo pelo `PublishLogger` (INSTAGRAM-121). No webapp, aplicar a remoção de segredos também a esse campo. — fonte: app/Services/Integrations/Instagram/InstagramApiException.php:50, 76, 168-170; app/Services/Publishing/PublishFailureHandler.php:143; app/Services/Publishing/PublishLogger.php:72-73
+- [ ] INSTAGRAM-388 — A remoção da forma URL-encoded do segredo (INSTAGRAM-125) usa `urlencode` do PHP: espaço vira "+" e todo caractere fora de `[A-Za-z0-9_.-]` vira `%XX` com hexa maiúsculo (inclusive `~`, `*`, `!`, `'`, `(` e `)`). `encodeURIComponent` não codifica `!'()*~` e usa `%20`. Para um `app_secret` com esses caracteres o webapp precisa da mesma codificação — e convém mascarar também a forma de `encodeURIComponent`/`URLSearchParams`, que é a que aparece nas URLs do `fetch`. — fonte: app/Support/SecretMask.php:35-52
+
+### Telas
+
+- [ ] INSTAGRAM-389 — Tentativas e próxima tentativa não aparecem em tela nenhuma: `publish_attempts`, `next_attempt_at` e `last_error_is_permanent` não são mostrados (o comentário de `PublishBackoff` diz "visível ao usuário em next_attempt_at"); só o `tentativas` do `data` da notificação de falha definitiva (INSTAGRAM-195) os carrega. "Publicações com falha" do painel (CLIENTES-161) lista juntos os posts em retry automático e as falhas definitivas, só com o `last_error` — o transitório diz "O sistema vai tentar de novo automaticamente" sem dizer quando. O histórico da tela de saúde mostra "tentativa {n}" por chamada. No webapp, mostrar a próxima tentativa ou registrar a omissão. — fonte: app/Support/Publishing/PublishBackoff.php:9-12; app/Http/Controllers/Agency/DashboardController.php:42-47; resources/views/agency/dashboard.blade.php:37-52; app/Notifications/PostPublishFailed.php:62
+- [ ] INSTAGRAM-390 — O histórico da tela de saúde mostra o texto técnico de `publish_logs.error` (INSTAGRAM-145), não a mensagem acionável de `posts.last_error`: mensagem crua da Meta em inglês ("Instagram API: Invalid OAuth access token…"), "Falha de rede ao falar com o Instagram (Illuminate\Http\Client\ConnectionException): cURL error 28…", nomes de classe PHP; no adiamento por cota é a mensagem pt-BR de INSTAGRAM-155. A tela é técnica e só da agência: o webapp pode manter o texto técnico, trocando nomes de classe PHP por nomes estáveis (adaptação 14). — fonte: app/Services/Publishing/PublishLogger.php:37-55, 75; resources/views/livewire/integrations/integration-health.blade.php:104-106
+- [ ] INSTAGRAM-391 — O histórico por conta segue a conta **atual** de cada post (`posts.social_account_id`), não a usada na chamada: post que trocou de conta leva os logs antigos para a conta nova e eles somem do histórico da antiga. — fonte: app/Livewire/Integrations/IntegrationHealth.php:81-87
+- [ ] INSTAGRAM-392 — Arredondamento no webapp: `Math.round` do JavaScript difere do `round` do PHP em meios negativos (`Math.round(-0.5)` = −0 e `Math.round(-1.5)` = −1; no PHP, −1 e −2 — conferido com Node 22 e PHP), o que muda "0 dia(s)" × "vencido há 1 dia(s)" de INSTAGRAM-360. Usar arredondamento simétrico (`Math.sign(x) * Math.round(Math.abs(x))`) e nunca mostrar "−0". — fonte: app/Models/SocialAccount.php:135-142; resources/views/livewire/integrations/integration-health.blade.php:46-55
+
+### Avisos e webhook
+
+- [ ] INSTAGRAM-393 — Conteúdo dos avisos montado na entrega (mesma regra de APROVACAO-292): `PostPublished`, `PostPublishFailed`, `PostRescheduledByQuota` e `SocialAccountExpired` vão para a fila com o model (`Post` ou `SocialAccount`) por id e são recarregados no worker; `scheduled_at` (inclusive o "reagendado para" do adiamento), `publish_attempts` (`tentativas`), permalink, `published_at` e handle saem como estão **no momento da entrega**; só o motivo, a etapa, o horário anterior e o limite da cota são fixados no disparo. As relações carregadas no disparo (`client`, `socialAccount`, `author`) voltam com os escopos (soft delete), daí as quebras de cliente arquivado (INSTAGRAM-235, INSTAGRAM-364). No webapp, o payload do job de e-mail leva os valores do momento do evento. — fonte: app/Notifications/PostPublished.php:18-53; app/Notifications/PostPublishFailed.php:22-64; app/Notifications/PostRescheduledByQuota.php:23-65; app/Notifications/SocialAccountExpired.php:21-58
+- [ ] INSTAGRAM-394 — O processamento do webhook ignora o campo `object` (evento com `object` diferente de "instagram" é registrado igual) e `entry.time`; o `valor` inteiro — texto do comentário, `from.username` e id de terceiros — vai para o log e para `activity_log.properties`, e fica pela retenção da auditoria (365 dias). — fonte: app/Jobs/Webhooks/ProcessInstagramWebhookJob.php:37-73; config/activitylog.php:16; tests/Fixtures/instagram/webhook_comments.json

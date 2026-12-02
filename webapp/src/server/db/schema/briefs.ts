@@ -34,5 +34,7 @@ export const briefs = pgTable(
     index('briefs_status_index').on(t.status),
     index('briefs_client_id_status_index').on(t.clientId, t.status),
     enumCheck('briefs', t.status, BriefStatus.values),
+    // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
+    index('briefs_submitted_by_index').on(t.submittedBy),
   ],
 );
