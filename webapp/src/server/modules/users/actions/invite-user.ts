@@ -26,19 +26,19 @@ import { MESSAGES } from '../rules';
  * - e-mail normalizado (trim + minúsculas);
  * - recusa se já existe usuário com o e-mail, inclusive excluído;
  * - papel de cliente exige cliente; o tipo segue o papel;
- * - **papel de agência só por owner/admin**, haja ou não cliente no pedido
- *   (403): no Laravel só owner/admin chegavam à tela de convite (AUTH-038,
- *   AUTH-147); aqui gestor e client_admin também convidam, e sem esta regra
- *   um gestor criaria um admin passando o próprio cliente;
+ * - InvitationPolicy sobre o convite que vai nascer (403): **papel de agência
+ *   só por owner/admin**, haja ou não cliente no pedido (no Laravel só
+ *   owner/admin chegavam à tela de convite, AUTH-038, AUTH-147; aqui gestor e
+ *   client_admin também convidam, e sem esta regra um gestor criaria um admin
+ *   passando o próprio cliente); papel de cliente, por quem alcança o cliente;
  * - só owner convida owner; usuário do cliente só convida papéis de cliente
  *   (`invitableRoles`);
- * - convite da agência (sem cliente) só por owner/admin, convite de cliente
- *   só por quem alcança o cliente (InvitationPolicy);
  * - numa transação travada pelo e-mail, revoga só os convites pendentes do
- *   mesmo e-mail que o autor poderia cancelar (`revoke` da policy) e cria o
- *   novo (7 dias). Se houver convite ainda utilizável que o autor não pode
- *   cancelar (da agência ou de outro cliente), recusa sem criar nada: um
- *   client_admin não derruba nem sequestra o convite de outro escopo
+ *   mesmo e-mail que o autor poderia cancelar (`revoke` da policy, que olha o
+ *   cliente **e o papel** do convite) e cria o novo (7 dias). Se houver
+ *   convite ainda utilizável que o autor não pode cancelar (da agência, de
+ *   papel de agência com cliente ou de outro cliente), recusa sem criar nada:
+ *   um client_admin não derruba nem sequestra o convite de outro escopo
  *   (divergência de AUTH-025, docs/ARQUITETURA.md seção 5.1). Para owner/admin,
  *   que cancelam qualquer convite, o resultado é o do Laravel;
  * - o token em claro só vai no e-mail (fila `mail`).
@@ -72,12 +72,10 @@ export async function inviteUser(
     throw ValidationError.field('email', MESSAGES.inviteClientRequired);
   }
 
-  // Papel de agência é decisão da agência (owner/admin), haja ou não cliente:
-  // sem isso um gestor convidaria um admin passando o próprio cliente (AUTH-038, AUTH-147).
-  if (RoleName.userType(data.role) === UserType.Agency) {
-    assertCan(ctx, invitationPolicy, 'view', { clientId: null });
-  }
-  assertCan(ctx, invitationPolicy, 'view', { clientId: client?.id ?? null });
+  // A policy do convite que vai nascer: papel de agência (haja ou não cliente)
+  // só owner/admin, senão um gestor convidaria um admin passando o próprio
+  // cliente (AUTH-038, AUTH-147); papel de cliente, quem alcança o cliente.
+  assertCan(ctx, invitationPolicy, 'view', { clientId: client?.id ?? null, role: data.role });
 
   // Depois das checagens de permissão (403): owner só por owner (erro no campo).
   if (!invitableRoles(actor).includes(data.role)) {
@@ -104,6 +102,7 @@ export async function inviteUser(
       .select({
         id: invitations.id,
         clientId: invitations.clientId,
+        role: invitations.role,
         expiresAt: invitations.expiresAt,
       })
       .from(invitations)

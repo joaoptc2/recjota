@@ -1,6 +1,6 @@
 import 'server-only';
 import { getPool } from '@/server/db/client';
-import { getRedis, withTimeout } from '@/server/jobs/queues';
+import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { logger } from './logger';
 
 /**
@@ -31,7 +31,12 @@ async function probe(name: string, check: () => Promise<unknown>): Promise<Check
 export async function checkHealth(): Promise<HealthReport> {
   const [database, redis] = await Promise.all([
     probe('database', () => getPool().query('select 1')),
-    probe('redis', () => getRedis().ping()),
+    probe('redis', async () => {
+      // A conexão não guarda comando: espera ficar pronta (ex.: logo depois do start).
+      const redis = getRedis();
+      await whenRedisReady(redis, HEALTH_CHECK_TIMEOUT_MS);
+      return redis.ping();
+    }),
   ]);
   return {
     status: database === 'ok' && redis === 'ok' ? 'ok' : 'degraded',

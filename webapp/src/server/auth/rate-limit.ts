@@ -2,7 +2,7 @@ import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
 import type { Redis } from 'ioredis';
-import { getRedis } from '@/server/jobs/queues';
+import { getRedis, whenRedisReady } from '@/server/jobs/queues';
 import { sha256Hex } from '@/server/lib/crypto';
 import { getEnv } from '@/server/lib/env';
 import { RateLimitedError, ServiceUnavailableError } from '@/server/lib/errors';
@@ -18,10 +18,12 @@ import { RateLimitedError, ServiceUnavailableError } from '@/server/lib/errors';
  * Chave no Redis: `<REDIS_PREFIX>:rl:<limite>:<sha256 da chave>` (o e-mail e
  * o IP não ficam em claro no Redis).
  *
- * Redis fora do ar ou lento (mais de 2 s, `commandTimeout` da conexão):
- * `ServiceUnavailableError` (503). A falha é fechada — sem Redis não há login
- * nem as demais ações limitadas, em vez de seguir sem proteção contra força
- * bruta (docs/ARQUITETURA.md, seção 4.1).
+ * Redis fora do ar ou lento (conexão não pronta em 2 s, ou comando sem
+ * resposta em 2 s, `commandTimeout` da conexão): `ServiceUnavailableError`
+ * (503), e a tentativa recusada não é registrada depois, quando o Redis
+ * volta. A falha é fechada — sem Redis não há login nem as demais ações
+ * limitadas, em vez de seguir sem proteção contra força bruta
+ * (docs/ARQUITETURA.md, seção 4.1).
  */
 
 export interface RateLimit {
@@ -168,11 +170,20 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return {1, count + 1, '-1'}
 `;
 
-/** Executa um comando no Redis convertendo a falha em 503 (falha fechada). */
-async function redisCall<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * Executa um comando no Redis convertendo a falha em 503 (falha fechada).
+ * Espera a conexão ficar pronta (até 2 s) antes de mandar o comando: a
+ * conexão não guarda comando para depois, então uma tentativa que recebeu
+ * 503 não conta quando o Redis volta.
+ */
+async function redisCall<T>(redis: Redis, fn: () => Promise<T>): Promise<T> {
   try {
+    await whenRedisReady(redis);
     return await fn();
   } catch (error) {
+    if (error instanceof ServiceUnavailableError) {
+      throw error;
+    }
     throw new ServiceUnavailableError(undefined, { cause: error });
   }
 }
@@ -207,7 +218,7 @@ export async function inspectRateLimit(
 ): Promise<RateLimitState> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const [count, score] = (await redisCall(() =>
+  const [count, score] = (await redisCall(redis, () =>
     redis.eval(INSPECT, 1, rateLimitKey(limit, key), now, limit.windowMs, limit.max),
   )) as [number, string];
   return state(limit, Number(count), String(score), now);
@@ -221,7 +232,7 @@ export async function hitRateLimit(
 ): Promise<number> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const count = await redisCall(() =>
+  const count = await redisCall(redis, () =>
     redis.eval(HIT, 1, rateLimitKey(limit, key), now, limit.windowMs, member(now)),
   );
   return Number(count);
@@ -234,7 +245,7 @@ export async function clearRateLimit(
   options: Options = {},
 ): Promise<void> {
   const redis = options.redis ?? getRedis();
-  await redisCall(() => redis.del(rateLimitKey(limit, key)));
+  await redisCall(redis, () => redis.del(rateLimitKey(limit, key)));
 }
 
 /** Confere e, se couber, registra a tentativa numa operação só. */
@@ -245,7 +256,7 @@ export async function consumeRateLimit(
 ): Promise<RateLimitState> {
   const now = options.now ?? Date.now();
   const redis = options.redis ?? getRedis();
-  const [allowed, count, score] = (await redisCall(() =>
+  const [allowed, count, score] = (await redisCall(redis, () =>
     redis.eval(CONSUME, 1, rateLimitKey(limit, key), now, limit.windowMs, limit.max, member(now)),
   )) as [number, number, string];
   if (Number(allowed) === 1) {
@@ -282,7 +293,7 @@ export async function reserveRateLimit(
   const redis = options.redis ?? getRedis();
   const redisKey = rateLimitKey(limit, key);
   const reserved = member(now);
-  const [allowed, count, score] = (await redisCall(() =>
+  const [allowed, count, score] = (await redisCall(redis, () =>
     redis.eval(CONSUME, 1, redisKey, now, limit.windowMs, limit.max, reserved),
   )) as [number, number, string];
   if (Number(allowed) !== 1) {
@@ -294,7 +305,7 @@ export async function reserveRateLimit(
     limited: false,
     retryAfterSeconds: 0,
     release: async () => {
-      await redisCall(() => redis.zrem(redisKey, reserved));
+      await redisCall(redis, () => redis.zrem(redisKey, reserved));
     },
   };
 }

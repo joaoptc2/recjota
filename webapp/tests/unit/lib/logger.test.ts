@@ -155,6 +155,9 @@ describe('redactDeep', () => {
     ).toBe(
       `grant_type=fb_exchange_token&fb_exchange_token=${REDACTED}&appsecret_proof=${REDACTED}`,
     );
+    expect(sanitizeString('https://app.x/primeiro-acesso?chave=CHAVE-DE-INSTALACAO')).toBe(
+      `https://app.x/primeiro-acesso?chave=${REDACTED}`,
+    );
     expect(sanitizeString('{"id_token":"eyJ.x","code":"AQB-codigo"}')).toBe(
       `{"id_token":"${REDACTED}","code":"${REDACTED}"}`,
     );

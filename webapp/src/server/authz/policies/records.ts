@@ -1,5 +1,5 @@
 import 'server-only';
-import type { PostStatus, UserType } from '@/shared/enums';
+import type { PostStatus, RoleName, UserType } from '@/shared/enums';
 
 /**
  * Formas mínimas dos registros que as policies recebem. Quem chama carrega o
@@ -15,6 +15,11 @@ export interface ClientOwned {
 /** Registro com `client_id` anulável (convite e configuração: nulo = da agência). */
 export interface MaybeClientOwned {
   clientId: number | null;
+}
+
+/** Convite: o papel decide quem o alcança (papel de agência só owner/admin). */
+export interface InvitationRecord extends MaybeClientOwned {
+  role: RoleName;
 }
 
 export interface ClientRecord {

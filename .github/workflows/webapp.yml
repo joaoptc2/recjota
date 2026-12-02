@@ -80,6 +80,9 @@ jobs:
 
       - name: Migrations em dia com o schema (drizzle/ x src/server/db/schema)
         run: |
+          # check: snapshots e journal coerentes (sem migrations em conflito).
+          timeout 120 npx drizzle-kit check
+          # generate não pode criar nada: o schema TS e drizzle/ estão em dia.
           timeout 120 npx drizzle-kit generate --name ci-drift-check
           if ! git diff --quiet -- drizzle/ || [ -n "$(git status --porcelain --untracked-files=all -- drizzle/)" ]; then
             git status --short -- drizzle/
@@ -177,13 +180,37 @@ jobs:
             exit 1
           fi
           POSTGRES_PASSWORD=ci docker compose -f docker-compose.yml config -q
+          # Todo serviço com rotação de log; web e worker com APP_URL derivado
+          # de APP_DOMAIN e MAIL_DRIVER vazio no .env valendo smtp.
+          POSTGRES_PASSWORD=ci docker compose -f docker-compose.yml config --format json | node -e '
+            const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const problems = [];
+            for (const [name, service] of Object.entries(config.services)) {
+              const logging = service.logging ?? {};
+              if (logging.driver !== "local" || !logging.options?.["max-size"]) {
+                problems.push(`${name}: sem rotação de log (logging.driver local com max-size)`);
+              }
+            }
+            for (const name of ["web", "worker"]) {
+              const env = config.services[name].environment;
+              if (env.APP_URL !== "https://app.suaagencia.com.br") problems.push(`${name}: APP_URL=${env.APP_URL}`);
+              if (env.MAIL_DRIVER !== "smtp") problems.push(`${name}: MAIL_DRIVER=${env.MAIL_DRIVER}`);
+            }
+            if (problems.length > 0) {
+              console.error(problems.join("\n"));
+              process.exit(1);
+            }'
           rm .env
 
-      - name: Caddyfile válido (caddy validate)
+      - name: Caddyfile válido e logs do Caddy sem segredos
         run: |
           docker run --rm -e APP_DOMAIN=app.exemplo.com.br -e ACME_EMAIL=ti@exemplo.com.br \
             -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          # Tokens na URL, query de /api/* e do /primeiro-acesso e cabeçalhos
+          # (Referer, Next-Router-State-Tree, Next-Url, Location...) não podem
+          # aparecer no log de acesso nem no de erro.
+          sh scripts/check-caddy-logs.sh
 
       - name: Build da imagem
         run: docker build -t recjota-webapp:ci .
@@ -192,6 +219,14 @@ jobs:
         run: |
           docker run --rm --entrypoint sh recjota-webapp:ci -c \
             'chromium --version && ffmpeg -version | head -1 && ffprobe -version | head -1 && fc-list | grep -qi noto'
+          # Código com dono root e só leitura para o usuário node; graváveis só
+          # o cache do Next e os volumes de dados.
+          docker run --rm --entrypoint sh recjota-webapp:ci -c '
+            test "$(id -un)" = node &&
+            ! touch /app/web/server.js 2>/dev/null &&
+            ! touch /app/worker/dist/worker.js 2>/dev/null &&
+            ! touch /app/worker/node_modules/pg/package.json 2>/dev/null &&
+            touch /app/web/.next/cache/ci /data/storage/ci /data/backups/ci'
           docker run --rm --entrypoint node -w /app/worker recjota-webapp:ci -e "
             import('playwright-core').then(async ({ chromium }) => {
               const browser = await chromium.launch({

@@ -180,12 +180,35 @@ function queueState(): QueueState {
 
 /**
  * Tempo máximo, em ms, de um comando no Redis compartilhado (rate limit,
- * produtores de fila) e da espera pela conexão ao enfileirar. Sem limite, com
- * o Redis fora do ar o ioredis guardaria o comando para sempre e a Server
- * Action nunca responderia.
+ * produtores de fila) e da espera pela conexão pronta. Sem limite, com o
+ * Redis fora do ar a Server Action nunca responderia.
  */
 export const REDIS_COMMAND_TIMEOUT_MS = 2_000;
-const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
+const ERROR_LOG_INTERVAL_MS = 30_000;
+
+/**
+ * Limita um log de erro repetitivo: `report` roda no máximo 1 vez a cada
+ * `intervalMs` (30 s); as chamadas suprimidas no meio são contadas e vão no
+ * próximo log. Com o Redis fora, ioredis, filas e workers emitem `error` a
+ * cada tentativa de reconexão.
+ */
+export function throttledErrorReporter(
+  report: (error: unknown, suppressed: number) => void,
+  intervalMs = ERROR_LOG_INTERVAL_MS,
+): (error: unknown) => void {
+  let lastReportedAt = Number.NEGATIVE_INFINITY;
+  let suppressed = 0;
+  return (error: unknown) => {
+    const now = Date.now();
+    if (now - lastReportedAt < intervalMs) {
+      suppressed += 1;
+      return;
+    }
+    lastReportedAt = now;
+    report(error, suppressed);
+    suppressed = 0;
+  };
+}
 
 /**
  * Ouvinte de `error` com log limitado (no máximo 1 a cada 30 s por origem):
@@ -193,21 +216,12 @@ const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
  * JSON do pino, a cada tentativa de reconexão.
  */
 export function throttledRedisErrorLogger(source: string): (error: unknown) => void {
-  let lastLoggedAt = 0;
-  let suppressed = 0;
-  return (error: unknown) => {
-    const now = Date.now();
-    if (now - lastLoggedAt < REDIS_ERROR_LOG_INTERVAL_MS) {
-      suppressed += 1;
-      return;
-    }
-    lastLoggedAt = now;
+  return throttledErrorReporter((error, suppressed) => {
     logger.error(
       { err: error, source, suppressed },
       'Redis indisponível: confira se o serviço redis está no ar (docker compose ps redis) e o REDIS_URL.',
     );
-    suppressed = 0;
-  };
+  });
 }
 
 export interface RedisConnectionOptions {
@@ -219,25 +233,40 @@ export interface RedisConnectionOptions {
   blocking?: boolean;
 }
 
-/** Nova conexão ioredis, sempre com ouvinte de `error`. */
+/**
+ * Nova conexão ioredis, sempre com ouvinte de `error`.
+ *
+ * A conexão comum (rate limit, produtores de fila, health) não guarda nem
+ * reenvia comando: **o que recebeu 503 não roda depois**, quando o Redis
+ * voltar. No ioredis o `commandTimeout` rejeita a promessa mas deixa o
+ * comando na fila offline (reenviada na reconexão) ou na lista dos já
+ * escritos sem resposta (reenviada com `autoResendUnfulfilledCommands`);
+ * sem as duas, o usuário veria "serviço fora do ar" e o e-mail sairia ou a
+ * tentativa contaria assim mesmo. Por isso quem usa espera a conexão ficar
+ * pronta antes de mandar o comando (`whenRedisReady`), com o mesmo limite.
+ * Resta um caso que não dá para evitar: Redis travado (não caído) que
+ * executa, ao destravar, o comando que já estava no socket.
+ */
 export function createRedisConnection(options: RedisConnectionOptions = {}): Redis {
   const redis = options.blocking
     ? new Redis(getEnv().REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: true })
     : new Redis(getEnv().REDIS_URL, {
-        // A fila offline continua ligada (comandos esperam a reconexão), mas
-        // cada um desiste depois de 1 nova tentativa ou de 2 s sem resposta.
         maxRetriesPerRequest: 1,
         commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
         connectTimeout: REDIS_COMMAND_TIMEOUT_MS,
         enableReadyCheck: true,
+        enableOfflineQueue: false,
+        autoResendUnfulfilledCommands: false,
       });
   redis.on('error', throttledRedisErrorLogger(options.blocking ? 'redis-worker' : 'redis'));
   return redis;
 }
 
 /**
- * Conexão ioredis compartilhada do processo: rate limit e filas produtoras
- * (web e worker). O Worker do BullMQ usa uma conexão própria bloqueante.
+ * Conexão ioredis compartilhada do processo: rate limit, filas produtoras e
+ * health (web e worker). O Worker do BullMQ usa uma conexão própria
+ * bloqueante. Sem fila offline: comando direto nela espera `whenRedisReady`
+ * antes, senão é recusado enquanto a conexão não está pronta.
  */
 export function getRedis(): Redis {
   const current = queueState();
@@ -259,6 +288,82 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Uma espera por conexão (2 ouvintes), por mais requisições que aguardem.
+const readyWaiters = new WeakMap<Redis, Promise<void>>();
+
+function nextReady(redis: Redis): Promise<void> {
+  let waiter = readyWaiters.get(redis);
+  if (waiter === undefined) {
+    waiter = new Promise<void>((resolve, reject) => {
+      const done = () => {
+        redis.off('ready', onReady);
+        redis.off('end', onEnd);
+        readyWaiters.delete(redis);
+      };
+      const onReady = () => {
+        done();
+        resolve();
+      };
+      const onEnd = () => {
+        done();
+        reject(new Error('A conexão com o Redis foi encerrada.'));
+      };
+      redis.on('ready', onReady);
+      redis.on('end', onEnd);
+    });
+    waiter.catch(() => undefined);
+    readyWaiters.set(redis, waiter);
+  }
+  return waiter;
+}
+
+/**
+ * Espera a conexão ficar pronta por até `ms` (2 s), sem mandar comando
+ * nenhum; depois, ou com a conexão encerrada, lança `ServiceUnavailableError`
+ * (503). Na conexão comum (sem fila offline) é o que deixa o primeiro comando
+ * do processo esperar a conexão inicial e um comando durante a queda falhar
+ * em vez de ficar guardado.
+ */
+export async function whenRedisReady(
+  redis: Redis,
+  ms: number = REDIS_COMMAND_TIMEOUT_MS,
+): Promise<void> {
+  if (redis.status === 'ready') {
+    return;
+  }
+  if (redis.status === 'end' || ms <= 0) {
+    throw new ServiceUnavailableError(undefined, { details: { redis: redis.status } });
+  }
+  if (redis.status === 'wait') {
+    void redis.connect().catch(() => undefined);
+  }
+  try {
+    await withTimeout(nextReady(redis), ms);
+  } catch (error) {
+    if (error instanceof ServiceUnavailableError) {
+      throw error;
+    }
+    throw new ServiceUnavailableError(undefined, { cause: error });
+  }
+}
+
+/**
+ * Fecha uma conexão sem travar: `QUIT` (limitado a 2 s) se está pronta; se
+ * não está (Redis fora), `disconnect()`, que descarta na hora o que estiver
+ * esperando — um `QUIT` entraria na fila da conexão do Worker e esperaria a
+ * volta do Redis para sempre.
+ */
+export async function closeRedisConnection(redis: Redis): Promise<void> {
+  if (redis.status === 'end') {
+    return;
+  }
+  if (redis.status !== 'ready') {
+    redis.disconnect();
+    return;
+  }
+  await withTimeout(redis.quit(), REDIS_COMMAND_TIMEOUT_MS).catch(() => redis.disconnect());
 }
 
 /** Prefixo das chaves do BullMQ no Redis (isola ambientes e execuções de teste). */
@@ -295,10 +400,11 @@ export interface EnqueueOptions {
 
 /**
  * Enfileira um job com payload validado. Lança `JobPayloadError` se o payload
- * for inválido e `ServiceUnavailableError` (503) se o Redis não responder em
- * até 2 s. Espera a fila ficar pronta antes do `add` (e não o `add` em si),
- * para não deixar um `add` pendente que rodaria quando o Redis voltasse; o
- * `add` já é limitado pelo `commandTimeout` da conexão.
+ * for inválido e `ServiceUnavailableError` (503) se o Redis não ficar pronto
+ * em até 2 s ou não responder ao `add` em até 2 s (`commandTimeout`). Espera
+ * a fila e a conexão ficarem prontas antes do `add`, e a conexão não guarda
+ * nem reenvia comando (`createRedisConnection`): um enqueue que respondeu 503
+ * não entra na fila quando o Redis volta.
  */
 export async function enqueue<N extends JobName>(
   name: N,
@@ -307,9 +413,13 @@ export async function enqueue<N extends JobName>(
 ): Promise<Job> {
   const data = parseJobPayload(name, payload);
   const queueName = jobDefinitions[name].queue;
+  const redis = getRedis();
   const queue = getQueue(queueName);
+  const deadline = Date.now() + REDIS_COMMAND_TIMEOUT_MS;
   try {
     await withTimeout(queue.waitUntilReady(), REDIS_COMMAND_TIMEOUT_MS);
+    // Inicializada uma vez, a fila não espera mais: a conexão pode ter caído depois.
+    await whenRedisReady(redis, deadline - Date.now());
   } catch (error) {
     if (!(error instanceof ServiceUnavailableError)) {
       // A inicialização da fila falhou de vez: a próxima chamada cria outra.
@@ -345,7 +455,7 @@ export async function closeQueues(): Promise<void> {
   await Promise.all(queues.map((queue) => queue.close()));
   const redis = current.redis;
   current.redis = undefined;
-  if (redis !== undefined && redis.status !== 'end') {
-    await redis.quit().catch(() => redis.disconnect());
+  if (redis !== undefined) {
+    await closeRedisConnection(redis);
   }
 }

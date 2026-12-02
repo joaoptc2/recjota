@@ -352,6 +352,15 @@ Diferenças em relação ao Laravel, e por quê:
   `invitableRoles` só lhes oferece papéis de cliente e o caso de uso confere
   pela policy (sem isso, um gestor criaria um admin passando o próprio
   cliente, e um client_admin, um gestor).
+- **InvitationPolicy olha o papel do convite (divergência de AUTH-147):**
+  `view`/`update`/`delete`/`revoke` de convite de papel de agência exigem
+  `seesEveryClient` também quando o convite tem cliente; só convite de papel
+  de cliente fica com quem alcança o cliente. O webapp mantém o convite de
+  papel de agência com cliente (owner/admin convidam um gestor já vinculado
+  ao cliente: o aceite cria o vínculo em `client_user`, único caminho para
+  esse vínculo, AUTH-312); no Laravel ele nunca existia pela tela (AUTH-038).
+  Sem a regra, o client_admin ou o gestor daquele cliente cancelaria o
+  convite ou o trocaria pelo reconvite, desfazendo uma decisão de owner/admin.
 - **Convite novo sobre convite pendente (divergência de AUTH-025):** no
   Laravel o convite novo revogava todo pendente do e-mail, o que era seguro
   porque só owner/admin, que alcançam tudo, convidavam. Aqui, numa
@@ -359,7 +368,8 @@ Diferenças em relação ao Laravel, e por quê:
   revoga só os pendentes que o autor poderia cancelar (`revoke` da policy,
   vencidos inclusive) e **recusa** ("Este e-mail já tem um convite pendente
   que você não pode cancelar...") quando há convite de outro escopo (da
-  agência ou de outro cliente) ainda utilizável; vencido de outro escopo não
+  agência, de papel de agência com cliente ou de outro cliente) ainda
+  utilizável; vencido de outro escopo não
   bloqueia e fica intocado. Para owner/admin o resultado é o do Laravel.
   Sem isso, um client_admin de A cancelaria o convite da agência ou do
   cliente B e, se o convidado aceitasse o link novo, ele entraria como
@@ -400,17 +410,54 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | batimento | a cada 5 min | grava batimento do worker e dispara alertas de saúde |
 
 - **Conexões Redis** (`src/server/jobs/queues.ts`): a compartilhada
-  (`getRedis()`: rate limit e filas produtoras, no web e no worker) usa
-  `maxRetriesPerRequest: 1`, `commandTimeout`/`connectTimeout` de 2 s e fila
-  offline ligada: com o Redis fora do ar, cada comando desiste em até ~2 s e
-  a Server Action responde 503 em vez de ficar em "Enviando…" para sempre. O
-  `enqueue` espera a fila ficar pronta por até 2 s (e não o `add`, para não
-  sobrar um `add` que rodaria quando o Redis voltasse) e converte a falha em
-  `ServiceUnavailableError`. O Worker do BullMQ tem conexão própria
-  bloqueante (`createRedisConnection({ blocking: true })`,
-  `maxRetriesPerRequest: null`, sem timeout de comando), fechada no
-  encerramento. Toda conexão e fila tem ouvinte de `error` com log limitado
-  (1 a cada 30 s por origem), em vez do "Unhandled error event" no stderr.
+  (`getRedis()`: rate limit, filas produtoras e health, no web e no worker)
+  usa `maxRetriesPerRequest: 1`, `commandTimeout`/`connectTimeout` de 2 s,
+  **sem fila offline e sem reenvio** (`enableOfflineQueue: false`,
+  `autoResendUnfulfilledCommands: false`). Quem a usa espera a conexão
+  ficar pronta por até 2 s sem mandar comando (`whenRedisReady`; o `enqueue`
+  também espera a fila inicializar) e só então manda o comando. Com o Redis
+  fora do ar, a Server Action responde 503 (`ServiceUnavailableError`) em
+  até ~2 s em vez de ficar em "Enviando…", e **o que recebeu 503 não roda
+  depois**: no ioredis o `commandTimeout` rejeita a promessa mas deixa o
+  comando na fila offline ou na lista dos já escritos sem resposta, e os
+  dois são reenviados na reconexão (o e-mail do convite sairia e a
+  tentativa de login contaria mesmo com o 503). Exceção que não dá para
+  evitar: Redis travado (não caído) que executa, ao destravar, o comando que
+  já estava no socket. Comando direto na conexão compartilhada tem de
+  esperar `whenRedisReady` antes (sem fila offline, é recusado na hora se
+  ela não está pronta). O Worker do BullMQ tem conexão própria bloqueante
+  (`createRedisConnection({ blocking: true })`, `maxRetriesPerRequest: null`,
+  sem timeout de comando). Toda conexão, fila e Worker tem ouvinte de
+  `error` com log limitado (`throttledErrorReporter`: 1 a cada 30 s por
+  origem ou fila, com a contagem dos suprimidos), em vez do "Unhandled error
+  event" no stderr ou de dezenas de linhas por minuto durante a queda.
+- **Encerramento do worker** (SIGTERM/SIGINT, `closeWorkers` em
+  `src/worker/main.ts`): fecha os Workers esperando os jobs em andamento
+  terminarem **e gravarem o resultado no Redis**. O processador não usa a
+  conexão do Worker (chama API, grava no banco), então nunca é abandonado no
+  meio por causa do Redis: morto entre o efeito externo e a gravação, o job
+  rodaria de novo sem o estado gravado (e-mail duplicado, `media_publish`
+  repetido). A gravação do resultado vai pela conexão do Worker, sem limite
+  de tentativas: numa queda curta ela fica guardada e sai na reconexão, e o
+  job termina `completed`. A espera só acaba antes do `close()` em três
+  casos, e em todos a conexão é derrubada (`disconnect()` rejeita o que
+  estava guardado) e os Workers têm mais 2 s:
+  - Redis fora e nenhum job pego da fila (o `Worker` conta cada job do
+    `processJob` até o resultado gravado): nada a gravar, sai na hora (o
+    `close()` esperaria a volta do Redis por uma busca de job guardada);
+  - processadores já parados e Redis fora há 10 s (`reconnectGraceMs`; o
+    ioredis tenta reconectar com espera de até 5 s): os jobs sem resultado
+    gravado ficam ativos e voltam como travados (stalled) quando o Redis
+    voltar, rodando de novo (idempotentes); com o `maxStalledCount` padrão
+    (1), um job que já tinha travado antes falha de vez;
+  - 50 s no total (`jobsTimeoutMs`, abaixo do tempo limite de 60 s, com 10 s
+    para o resto do encerramento): o que ainda roda é abandonado e volta da
+    mesma forma. Cobre também o Redis travado (conexão "pronta" que não
+    responde).
+  As conexões são fechadas com `QUIT` limitado a 2 s quando prontas e
+  `disconnect()` quando não (`closeRedisConnection`). O tempo limite de 60 s
+  (saída com 1) fica só como rede de segurança; o compose dá 90 s
+  (`stop_grace_period`).
 - **`/api/health`** (healthcheck do compose, timeout de 5 s): `select 1` e
   `PING` em paralelo, cada um com até 1,5 s; 200 `{status:'ok'}` ou 503
   `{status:'degraded', checks:{database, redis}}` com `'ok'`/`'indisponível'`,
@@ -498,14 +545,19 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   login, compor post, aprovar por link mágico no celular, publicar (com API
   falsa), relatório.
 - GitHub Actions (`.github/workflows/webapp.yml`), job `checks`: migrations
-  em dia com o schema (`drizzle-kit generate` não pode gerar nada novo),
+  em dia com o schema (`drizzle-kit check` passa e `drizzle-kit generate`
+  não pode gerar nada novo),
   typecheck, lint, migrations e seed (duas vezes), test com serviços postgres
   e redis, build, e2e (Chromium instalado pelo `playwright install`,
   relatório anexado quando falha) e build do worker — os mesmos comandos do
   README. Job `docker`, em paralelo: sintaxe de `docker/*.sh`, `docker compose
-  config` com o `.env.example` (e a recusa sem `POSTGRES_PASSWORD`), build da
-  imagem, Chromium (lançado pelo playwright-core como o usuário node),
-  ffmpeg/ffprobe e fontes Noto na imagem, `web` subindo com as migrations e
+  config` com o `.env.example` (a recusa sem `POSTGRES_PASSWORD`, rotação de
+  log em todos os serviços, `APP_URL` https de `APP_DOMAIN` e `MAIL_DRIVER`
+  smtp em web e worker), Caddyfile válido e logs do Caddy sem segredos
+  (`scripts/check-caddy-logs.sh`), build da imagem, Chromium (lançado pelo
+  playwright-core como o usuário node), ffmpeg/ffprobe e fontes Noto na
+  imagem, código só leitura para o usuário node (graváveis só o cache do
+  Next e `/data/*`), `web` subindo com as migrations e
   respondendo `/api/health` (e imprimindo o link de primeiro acesso) e
   `worker` subindo e saindo com código 0 no SIGTERM. O workflow também roda
   quando mudam os enums do Laravel (`app/Support/Enums`,
@@ -543,12 +595,30 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   `{"log-driver":"local","log-opts":{"max-size":"20m","max-file":"5"}}` e
   `systemctl restart docker` (só vale para containers criados depois); o
   compose continua sendo a fonte de verdade, e mudar `logging` recria os
-  containers no próximo `docker compose up -d`. O log de acesso do Caddy
-  mascara o caminho das rotas com token de uso único (`/redefinir-senha/`,
-  `/convite/`, `/aprovar/`, `/aprovar/lote/`, `/m/`) e descarta a query
-  (`format filter` com `regexp` em `request>uri`); o CI roda
-  `caddy validate` no Caddyfile. O logger da aplicação faz o mesmo nas
-  strings (`sanitizeString`).
+  containers no próximo `docker compose up -d`. **Logs do Caddy sem
+  segredos** (snippet `log_sem_segredos`, aplicado ao log de acesso e ao
+  `log default`, por onde saem os logs de erro das requisições, ex.: 502
+  com o `web` reiniciando, que também levam a requisição inteira): o
+  caminho das rotas com token de uso único (`/redefinir-senha/`,
+  `/convite/`, `/aprovar/`, `/aprovar/lote/`, `/m/`) vira
+  `/<rota>/[REDACTED]` sem a query; a query de `/api/*` (`code`/`state` do
+  OAuth, `hub.verify_token` do webhook) e do `/primeiro-acesso` (chave de
+  instalação) vira `?[REDACTED]`; e **nenhum cabeçalho** vai para o log,
+  nem da requisição nem da resposta (`request>headers delete`,
+  `resp_headers delete`): é lista de permissão, não de bloqueio, porque
+  vários cabeçalhos levam a URL da página com o token — o `Referer` (com
+  `Referrer-Policy: strict-origin-when-cross-origin` o navegador manda a
+  URL inteira nas requisições ao próprio site), o `Next-Router-State-Tree`
+  (árvore do roteador com o valor de `[token]`) e o `Next-Url` que o Next
+  manda no envio dos formulários por Server Action e na navegação RSC — e o
+  `Location` da resposta leva o `state` do OAuth. Só o User-Agent entra, à
+  parte, no campo `user_agent` (`log_append`). O CI roda `caddy validate`
+  e `scripts/check-caddy-logs.sh`, que sobe o Caddy de verdade (sem web,
+  para os 502 do log de erro, e depois com um web falso que responde com
+  cabeçalhos sensíveis), faz as requisições, inclusive um POST de Server
+  Action e um GET `?_rsc=1` com esses cabeçalhos, e falha se algum segredo
+  ou cabeçalho aparecer no log. O logger da
+  aplicação faz o mesmo nas strings (`sanitizeString`, inclusive `chave=`).
 - `docs/DEPLOY.md`: Ubuntu, Docker, DNS, `.env`, `docker compose up -d`,
   atualização com `git pull && docker compose up -d --build`, restauração de
   backup, importação dos dados do Laravel (`scripts/import-laravel.ts`, que lê

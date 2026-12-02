@@ -2,8 +2,38 @@
 # APP_DOMAIN e ACME_EMAIL vêm do .env (ver docker-compose.yml).
 # Os cabeçalhos de segurança (CSP com nonce, HSTS etc.) são aplicados pela
 # aplicação (src/proxy.ts), não aqui.
+
+# Logs sem segredos (o log de acesso e o de erro, ex.: 502 com o web
+# reiniciando, levam a requisição inteira):
+# - caminhos com token de uso único (redefinição de senha, com o e-mail na
+#   query; convite; link mágico e lote; mídia assinada) viram
+#   /<rota>/[REDACTED], sem a query;
+# - a query de /api/* (code e state do OAuth, hub.verify_token do webhook) e
+#   do /primeiro-acesso (chave de instalação) vira ?[REDACTED];
+# - nenhum cabeçalho vai para o log, nem da requisição nem da resposta (lista
+#   de permissão, não de bloqueio): vários levam a URL da página com o token,
+#   como o Referer, e o Next-Router-State-Tree e o Next-Url que o Next manda
+#   no envio dos formulários (Server Actions) e na navegação RSC; o Location
+#   da resposta leva o state do OAuth. O User-Agent entra à parte, no campo
+#   user_agent (log_append, no bloco do site).
+(log_sem_segredos) {
+	format filter {
+		wrap json
+		fields {
+			request>uri regexp "^(?:(/(?:redefinir-senha|convite|aprovar/lote|aprovar|m)/)[^?]*|(/(?:api/[^?]*|primeiro-acesso)[?])).*$" "$1$2[REDACTED]"
+			request>headers delete
+			resp_headers delete
+		}
+	}
+}
+
 {
 	email {$ACME_EMAIL}
+	# Logs do próprio Caddy, inclusive os de erro das requisições.
+	log default {
+		output stderr
+		import log_sem_segredos
+	}
 }
 
 {$APP_DOMAIN} {
@@ -18,16 +48,11 @@
 		header_up X-Forwarded-Proto {scheme}
 	}
 
-	# Log de acesso sem os tokens de uso único que vão no caminho (redefinição
-	# de senha com o e-mail na query, convite, link mágico, mídia assinada):
-	# o caminho vira /<rota>/[REDACTED] e a query some.
+	# Log de acesso (uma linha JSON por requisição), sem cabeçalhos: só o
+	# User-Agent, em campo próprio.
+	log_append user_agent {http.request.header.User-Agent}
 	log {
 		output stdout
-		format filter {
-			wrap json
-			fields {
-				request>uri regexp "^/(redefinir-senha|convite|aprovar/lote|aprovar|m)/[^?]*([?].*)?$" "/$1/[REDACTED]"
-			}
-		}
+		import log_sem_segredos
 	}
 }

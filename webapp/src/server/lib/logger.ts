@@ -88,9 +88,10 @@ export function isSensitiveEntry(key: string, value: unknown): boolean {
 
 const STRING_PATTERNS: Array<[RegExp, string]> = [
   // ?access_token=...&  (URLs da Graph API, corpo form-urlencoded), inclusive
-  // com prefixo: fb_exchange_token=, id_token=, appsecret_proof=.
+  // com prefixo: fb_exchange_token=, id_token=, appsecret_proof=; e a chave de
+  // instalação do /primeiro-acesso (?chave=).
   [
-    /(^|[?&;\s"'])((?:[a-z_]*_)?(?:token|secret)=|(?:appsecret_proof|password|code)=)[^&#\s"';]+/gi,
+    /(^|[?&;\s"'])((?:[a-z_]*_)?(?:token|secret)=|(?:appsecret_proof|password|code|chave)=)[^&#\s"';]+/gi,
     `$1$2${REDACTED}`,
   ],
   // "access_token": "..." dentro de JSON cru

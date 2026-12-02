@@ -234,12 +234,36 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(gestor, settingPolicy, 'viewAny')).toBe(false);
     expect(can(aprovador, settingPolicy, 'viewAny')).toBe(false);
 
+    const agencyInvite = { clientId: null, role: RoleName.Gestor };
+    const clientInvite = (clientId: number) => ({ clientId, role: RoleName.ClientViewer });
     expect(can(gestor, invitationPolicy, 'create')).toBe(true);
-    expect(can(gestor, invitationPolicy, 'view', { clientId: null })).toBe(false);
-    expect(can(gestor, invitationPolicy, 'revoke', { clientId: a.id })).toBe(true);
-    expect(can(gestor, invitationPolicy, 'revoke', { clientId: b.id })).toBe(false);
-    expect(can(aprovador, invitationPolicy, 'view', { clientId: a.id })).toBe(true);
-    expect(can(admin, invitationPolicy, 'view', { clientId: null })).toBe(true);
+    expect(can(gestor, invitationPolicy, 'view', agencyInvite)).toBe(false);
+    expect(can(gestor, invitationPolicy, 'revoke', clientInvite(a.id))).toBe(true);
+    expect(can(gestor, invitationPolicy, 'revoke', clientInvite(b.id))).toBe(false);
+    expect(can(aprovador, invitationPolicy, 'view', clientInvite(a.id))).toBe(true);
+    expect(can(admin, invitationPolicy, 'view', agencyInvite)).toBe(true);
+  });
+
+  it('convite de papel de agência com cliente: só owner/admin, nem quem alcança o cliente (divergência, ARQUITETURA 5.1)', async () => {
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    const admin = await contextFor(await createUser({ role: RoleName.Admin }));
+    const gestor = await contextFor(await createUser({ role: RoleName.Gestor, clients: [a] }));
+    const aprovador = await contextFor(
+      await createUser({ role: RoleName.ClientAdmin, clients: [a] }),
+    );
+    for (const role of RoleName.agencyRoles()) {
+      const invitation = { clientId: a.id, role };
+      for (const action of ['view', 'update', 'delete', 'revoke'] as const) {
+        expect(can(owner, invitationPolicy, action, invitation)).toBe(true);
+        expect(can(admin, invitationPolicy, action, invitation)).toBe(true);
+        expect(can(gestor, invitationPolicy, action, invitation)).toBe(false);
+        expect(can(aprovador, invitationPolicy, action, invitation)).toBe(false);
+      }
+    }
+    for (const role of RoleName.clientRoles()) {
+      expect(can(gestor, invitationPolicy, 'revoke', { clientId: a.id, role })).toBe(true);
+      expect(can(aprovador, invitationPolicy, 'revoke', { clientId: a.id, role })).toBe(true);
+    }
   });
 
   it('UserPolicy: cliente não vê agência; demais só quem compartilha cliente', async () => {

@@ -8,6 +8,7 @@ import {
   jobIdFor,
   QueueName,
   queuePrefix,
+  whenRedisReady,
 } from '@/server/jobs/queues';
 import { defineScheduler, syncSchedulers } from '@/server/jobs/schedulers';
 import { startWorker, type WorkerHandle } from '@/worker/main';
@@ -25,6 +26,8 @@ afterEach(async () => {
 describe('filas (Redis real)', () => {
   it('usa o prefixo exclusivo deste processo de teste', async () => {
     expect(queuePrefix()).toBe(`${testDatabaseName()}:bull`);
+    // A conexão não tem fila offline: comando direto espera ela ficar pronta.
+    await whenRedisReady(getRedis());
     expect(await getRedis().ping()).toBe('PONG');
   });
 
