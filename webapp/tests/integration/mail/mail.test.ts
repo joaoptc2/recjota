@@ -6,6 +6,7 @@ import { AGENCY_SETTING_KEYS, getAgencyBranding } from '@/server/mail/branding';
 import { deliverMail } from '@/server/mail/processor';
 import { sendMail } from '@/server/mail/send';
 import { clearSentMail, sentMail } from '@/server/mail/transport';
+import { invalidateAgencySettingsCache } from '@/server/modules/settings/agency';
 import { startWorker, type WorkerHandle } from '@/worker/main';
 import { processors } from '@/worker/processors';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -86,6 +87,8 @@ describe('e-mail (fila mail + worker)', () => {
         { key: AGENCY_SETTING_KEYS.primaryColor, value: '#FF6600', clientId: null },
         { key: AGENCY_SETTING_KEYS.supportEmail, value: 'ajuda@sol.test', clientId: null },
       ]);
+    // Gravação direta no banco: apaga o cache como o caso de uso faz ao salvar.
+    await invalidateAgencySettingsCache();
     await deliverMail({ template: 'user-invited', to: ['a@b.test'], data: INVITE });
     const [mail] = sentMail();
     expect(mail?.subject).toBe('Convite para o Agência Sol');
@@ -93,6 +96,7 @@ describe('e-mail (fila mail + worker)', () => {
     expect(mail?.html).toContain('mailto:ajuda@sol.test');
 
     await getDb().update(settings).set({ value: 'vermelho' });
+    await invalidateAgencySettingsCache();
     expect((await getAgencyBranding()).primaryColor).toBe('#4F46E5');
   });
 

@@ -3,7 +3,7 @@ import type { Logger } from '../lib/logger';
 import {
   DEFAULT_JOB_OPTIONS,
   getQueue,
-  type JobName,
+  JobName,
   type JobPayload,
   jobDefinitions,
   parseJobPayload,
@@ -33,7 +33,16 @@ export function defineScheduler<N extends JobName>(
 }
 
 /** Agendamentos ativos. Preenchidos pelos módulos à medida que forem implementados. */
-export const schedulers: SchedulerDefinition[] = [];
+export const schedulers: SchedulerDefinition[] = [
+  defineScheduler({
+    id: 'limpar-temporarios',
+    job: JobName.CleanupTempMedia,
+    payload: {},
+    pattern: '0 * * * *',
+    description:
+      'De hora em hora: apaga de STORAGE_PATH/tmp os temporários sem mudança há 6 h e reenfileira as mídias que ficaram sem miniatura.',
+  }),
+];
 
 export interface SyncResult {
   upserted: string[];

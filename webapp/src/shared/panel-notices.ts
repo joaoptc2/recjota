@@ -1,0 +1,73 @@
+import { LOGO_MESSAGES } from './schemas/clients';
+
+/**
+ * Avisos de sucesso do painel depois de um redirecionamento (o
+ * `session('status')` do Laravel, mostrado no alerta verde do topo,
+ * CLIENTES-148): `/painel/clientes/<ulid>?aviso=cliente-criado`. Só chaves
+ * conhecidas — a URL nunca carrega o texto, para ninguém montar um link com
+ * mensagem falsa (mesma regra de `STATUS_NOTICES` da tela de login).
+ */
+export const PANEL_NOTICE_PARAM = 'aviso';
+
+export const PANEL_NOTICES = Object.freeze({
+  'cliente-criado':
+    'Cliente cadastrado. Agora configure a aprovação, envie a logo e convide quem aprova.',
+  // Envio da logo sem JavaScript (o route handler redireciona de volta).
+  'logo-salva': LOGO_MESSAGES.saved,
+});
+export type PanelNotice = keyof typeof PANEL_NOTICES;
+
+/** Texto do aviso `?aviso=` (ou `null` para chave ausente/desconhecida). */
+export function panelNoticeText(value: unknown): string | null {
+  return typeof value === 'string' && Object.hasOwn(PANEL_NOTICES, value)
+    ? PANEL_NOTICES[value as PanelNotice]
+    : null;
+}
+
+/**
+ * Avisos de erro depois de um redirecionamento (alerta vermelho do topo),
+ * pelo mesmo princípio: `?erro=<chave conhecida>`: o envio da logo sem
+ * JavaScript, que não tem como devolver o erro ao formulário, e a
+ * biblioteca aberta sem nenhum cliente atribuído.
+ */
+export const PANEL_ERROR_PARAM = 'erro';
+
+export const PANEL_ERRORS = Object.freeze({
+  'logo-recusada':
+    'A logo não foi salva: envie uma imagem PNG, JPEG ou WebP de até 2 MB e tente de novo.',
+  'logo-falhou':
+    'Não foi possível salvar a logo agora. Tente de novo em alguns minutos; se continuar, avise o responsável pelo sistema.',
+  // Biblioteca sem nenhum cliente acessível (MIDIA-128, TELAS-054): volta para Clientes.
+  'sem-cliente-biblioteca': 'Você precisa de ao menos um cliente atribuído para usar a biblioteca.',
+});
+export type PanelError = keyof typeof PANEL_ERRORS;
+
+/** Texto do erro `?erro=` (ou `null` para chave ausente/desconhecida). */
+export function panelErrorText(value: unknown): string | null {
+  return typeof value === 'string' && Object.hasOwn(PANEL_ERRORS, value)
+    ? PANEL_ERRORS[value as PanelError]
+    : null;
+}
+
+/** `caminho?erro=<chave>`. */
+export function withPanelError(path: string, error: PanelError): string {
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}${PANEL_ERROR_PARAM}=${encodeURIComponent(error)}`;
+}
+
+/** `caminho?aviso=<chave>`. */
+export function withPanelNotice(path: string, notice: PanelNotice): string {
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}${PANEL_NOTICE_PARAM}=${encodeURIComponent(notice)}`;
+}
+
+/** Endereços do módulo de clientes. */
+export const CLIENT_ROUTES = Object.freeze({
+  list: '/painel/clientes',
+  create: '/painel/clientes/novo',
+  show: (ulid: string) => `/painel/clientes/${encodeURIComponent(ulid)}`,
+  edit: (ulid: string) => `/painel/clientes/${encodeURIComponent(ulid)}/editar`,
+  /** Logo: GET entrega a imagem; POST recebe o envio (multipart, campo `logo`). */
+  logo: (ulid: string) => `/api/clientes/${encodeURIComponent(ulid)}/logo`,
+  settings: '/painel/configuracoes',
+});

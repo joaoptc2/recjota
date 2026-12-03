@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   EMPTY_DATE,
+  formatCalendarDate,
   formatDate,
   formatDateTime,
   formatLocalWithUtc,
@@ -117,5 +118,13 @@ describe('toUtc (data digitada no fuso do cliente)', () => {
     } catch (error) {
       expect((error as ValidationError).message).toMatch(/Escolha a data e a hora de novo/);
     }
+  });
+});
+
+describe('formatCalendarDate (coluna date, sem fuso)', () => {
+  it('AAAA-MM-DD vira dd/mm/aaaa sem passar por fuso; vazio ou inválido vira traço', () => {
+    expect(formatCalendarDate('2026-03-01')).toBe('01/03/2026');
+    expect(formatCalendarDate(null)).toBe('—');
+    expect(formatCalendarDate('01/03/2026')).toBe('—');
   });
 });

@@ -25,6 +25,7 @@ export default async function PortalLayout({ children }: { children: ReactNode }
     <PortalShell
       clientName={client?.name ?? null}
       clientInitial={client?.initial ?? '?'}
+      clientLogoUrl={client?.logoUrl ?? null}
       primaryColor={client?.primaryColor ?? branding.primaryColor}
       userName={user?.name ?? ''}
     >

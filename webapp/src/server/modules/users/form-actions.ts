@@ -12,11 +12,14 @@ import { type ActionResult, actionFailure, formFields, formText } from '@/server
 import { NotFoundError } from '@/server/lib/errors';
 import { RETURN_TO_PARAM, ROUTES } from '@/shared/routes';
 import { acceptInvitation } from './actions/accept-invitation';
+import { changeUserRole } from './actions/change-user-role';
+import { linkUserToClient, unlinkUserFromClient } from './actions/client-membership';
 import { createFirstOwner } from './actions/create-first-owner';
-import { inviteUser } from './actions/invite-user';
+import { type InviteUserOptions, inviteUser } from './actions/invite-user';
 import { login } from './actions/login';
 import { logout } from './actions/logout';
 import { requestPasswordReset } from './actions/request-password-reset';
+import { resendInvitation } from './actions/resend-invitation';
 import { resetPassword } from './actions/reset-password';
 import { revokeInvitation } from './actions/revoke-invitation';
 import { toggleUserActive } from './actions/toggle-user-active';
@@ -147,13 +150,21 @@ export async function createFirstOwnerAction(formData: FormData): Promise<Action
   }
 }
 
-/** Convite (Configurações): nome, e-mail, papel e, para papel de cliente, o cliente. */
-export async function inviteUserAction(formData: FormData): Promise<ActionResult> {
+/**
+ * Convite: nome, e-mail, papel e, para papel de cliente, o cliente. Em
+ * Configurações vai com `scope: 'agency'` (só papéis da equipe, AUTH-117);
+ * na página do cliente, sem escopo (o cliente vem no formulário).
+ */
+export async function inviteUserAction(
+  formData: FormData,
+  options: InviteUserOptions = {},
+): Promise<ActionResult<{ role: string }>> {
   const fields = formFields(formData, ['name', 'email', 'role', 'clientUlid']);
   try {
     const ctx = await getRequestContext();
-    const result = await inviteUser(ctx, fields);
-    return { ok: true, message: result.message };
+    const result = await inviteUser(ctx, fields, options);
+    // O papel escolhido continua selecionado para o próximo convite (AUTH-041).
+    return { ok: true, message: result.message, data: { role: result.invitation.role } };
   } catch (error) {
     return actionFailure(error, {
       values: {
@@ -181,6 +192,59 @@ export async function toggleUserActiveAction(userUlid: string): Promise<ActionRe
   try {
     const ctx = await getRequestContext();
     const result = await toggleUserActive(ctx, userUlid);
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** Reenviar convite pendente (novo link, mais 7 dias; o anterior deixa de valer). */
+export async function resendInvitationAction(invitationUlid: string): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await resendInvitation(ctx, invitationUlid);
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** Mudar o papel de um usuário (campo `role`). */
+export async function changeUserRoleAction(
+  userUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await changeUserRole(ctx, userUlid, formFields(formData, ['role']));
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** Dar acesso a um cliente para alguém da equipe (campo `userUlid`). */
+export async function linkUserToClientAction(
+  clientUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await linkUserToClient(ctx, clientUlid, formFields(formData, ['userUlid']));
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** Remover o acesso de alguém a um cliente. */
+export async function unlinkUserFromClientAction(
+  clientUlid: string,
+  userUlid: string,
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await unlinkUserFromClient(ctx, clientUlid, userUlid);
     return { ok: true, message: result.message };
   } catch (error) {
     return actionFailure(error);

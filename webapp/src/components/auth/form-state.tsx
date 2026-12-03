@@ -8,7 +8,7 @@ import type { ActionResult } from '@/server/lib/action-result';
  * tentativas, erro inesperado) ou quando há erro do formulário (`_form`).
  */
 
-type State = ActionResult | null;
+type State = ActionResult<unknown> | null;
 
 export function fieldErrors(state: State, field: string): readonly string[] | undefined {
   return state !== null && !state.ok ? state.errors[field] : undefined;

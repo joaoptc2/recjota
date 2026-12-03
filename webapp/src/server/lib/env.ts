@@ -37,6 +37,7 @@ const HINTS: Record<string, string> = {
   SMTP_SECURE: 'use true (porta 465, TLS direto) ou false (587, STARTTLS)',
   MAIL_FROM: 'use o formato "Nome <email@dominio>" ou só o e-mail',
   AGENCY_PRIMARY_COLOR: 'use uma cor hexadecimal, ex.: #4F46E5',
+  AGENCY_SUPPORT_EMAIL: 'informe um e-mail, ex.: contato@suaagencia.com.br, ou deixe vazio',
   AGENCY_DEFAULT_TIMEZONE: 'use um fuso IANA, ex.: America/Sao_Paulo',
   IG_REDIRECT_URI:
     'informe a URL completa do callback, ex.: https://app.suaagencia.com.br/api/oauth/instagram/callback',
@@ -110,6 +111,12 @@ const envShape = {
   MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
 
   AGENCY_NAME: fromEnv(z.string().default('Recjota')),
+  // E-mail de suporte de reserva (rodapé das telas públicas e dos e-mails);
+  // vale até alguém salvar outro em Configurações. Vazio = sem rodapé.
+  // Mesma regra do campo de Configurações (`z.email()`, CLIENTES-309).
+  AGENCY_SUPPORT_EMAIL: fromEnv(
+    z.string().trim().pipe(z.email('precisa ser um e-mail válido')).default(''),
+  ),
   AGENCY_PRIMARY_COLOR: fromEnv(
     z
       .string()

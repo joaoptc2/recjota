@@ -100,8 +100,35 @@ describe('ativar/desativar usuário', () => {
 
     // Outro owner (inativo) tentando derrubar o único ativo recebe a mesma recusa.
     const last = await domainError(toggleUserActive(await contextFor(secondOwner), owner.ulid));
-    expect(last.message).toContain('único proprietário ativo');
+    expect(last.message).toBe(
+      'Este é o único proprietário ativo. Promova outro usuário a proprietário antes de desativá-lo.',
+    );
     expect(await isActive(owner)).toBe(true);
+  });
+
+  it('dois owners que se desativam ao mesmo tempo: sobra exatamente um ativo (trava de transação, AUTH-329)', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      await resetDb();
+      const ownerA = await createUser({ role: RoleName.Owner, name: 'Ana' });
+      const ownerB = await createUser({ role: RoleName.Owner, name: 'Bia' });
+      const [ctxA, ctxB] = await Promise.all([contextFor(ownerA), contextFor(ownerB)]);
+      // Os dois contextos foram montados com os dois ativos: só a trava no
+      // banco impede que cada um conte o outro como "outro owner ativo".
+      const results = await Promise.allSettled([
+        toggleUserActive(ctxA, ownerB.ulid),
+        toggleUserActive(ctxB, ownerA.ulid),
+      ]);
+      const active = await getDb()
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.role, RoleName.Owner), eq(users.isActive, true)));
+      expect(active).toHaveLength(1);
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const failed = results.find((result) => result.status === 'rejected');
+      expect(failed?.status === 'rejected' && (failed.reason as DomainError).code).toBe(
+        'last_active_owner',
+      );
+    }
   });
 
   it('owner excluído não conta como "outro owner ativo"', async () => {

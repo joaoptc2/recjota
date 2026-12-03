@@ -125,6 +125,20 @@ describe('parseEnv', () => {
     expect(failure.message).toMatch(/AGENCY_DEFAULT_TIMEZONE: fuso horário desconhecido/);
   });
 
+  it('AGENCY_SUPPORT_EMAIL: vazio = sem rodapé; texto que não é e-mail é recusado com a dica', () => {
+    expect(parseEnv({}).AGENCY_SUPPORT_EMAIL).toBe('');
+    expect(parseEnv({ AGENCY_SUPPORT_EMAIL: '  ' }).AGENCY_SUPPORT_EMAIL).toBe('');
+    expect(
+      parseEnv({ AGENCY_SUPPORT_EMAIL: ' contato@agencia.com.br ' }).AGENCY_SUPPORT_EMAIL,
+    ).toBe('contato@agencia.com.br');
+    for (const value of ['suporte', 'Fale conosco pelo WhatsApp', 'suporte@localhost']) {
+      const failure = expectInvalid({ AGENCY_SUPPORT_EMAIL: value }, 'AGENCY_SUPPORT_EMAIL');
+      expect(failure.message).toContain(
+        'AGENCY_SUPPORT_EMAIL: precisa ser um e-mail válido. Como corrigir: informe um e-mail',
+      );
+    }
+  });
+
   it('recusa APP_URL sem protocolo http(s)', () => {
     expectInvalid({ APP_URL: 'app.agencia.com.br' }, 'APP_URL');
     expectInvalid({ APP_URL: 'ftp://app.agencia.com.br' }, 'APP_URL');

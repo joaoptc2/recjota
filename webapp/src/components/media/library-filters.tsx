@@ -1,0 +1,101 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState, useTransition } from 'react';
+import { buttonClasses } from '@/components/ui/button';
+import { Input, Label, Select } from '@/components/ui/form';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
+import { MEDIA_TYPE_FILTERS, type MediaTypeFilter } from '@/shared/rules/media';
+
+/**
+ * Barra da biblioteca (MIDIA-190): "Buscar" (nome do arquivo, espera 300 ms
+ * depois de parar de digitar) e "Tipo" (Todos/Imagens/Vídeos). Diferente do
+ * Laravel (TELAS-056), busca e tipo vão para a URL: o link pode ser copiado,
+ * "Voltar" funciona e a tela abre igual depois de recarregar; mudar
+ * qualquer um volta para a página 1 (no Laravel o tipo não voltava,
+ * MIDIA-031, e podia cair numa página vazia, MIDIA-250). Sem JavaScript, o
+ * botão "Filtrar" envia o formulário.
+ */
+export function LibraryFilters({
+  clientUlid,
+  folderUlid,
+  search,
+  type,
+}: {
+  clientUlid: string;
+  folderUlid: string | null;
+  search: string;
+  type: MediaTypeFilter;
+}) {
+  const router = useRouter();
+  const [text, setText] = useState(search);
+  const [, startTransition] = useTransition();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  function go(next: { busca: string; tipo: string }) {
+    clearTimeout(timer.current);
+    const url = MEDIA_ROUTES.library({
+      cliente: clientUlid,
+      pasta: folderUlid,
+      busca: next.busca.trim(),
+      tipo: next.tipo,
+    });
+    startTransition(() => router.replace(url, { scroll: false }));
+  }
+
+  return (
+    <form
+      method="get"
+      action="/painel/biblioteca"
+      role="search"
+      className="flex flex-wrap items-end gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        go({ busca: text, tipo: type });
+      }}
+    >
+      <input type="hidden" name="cliente" value={clientUlid} />
+      {folderUlid !== null && <input type="hidden" name="pasta" value={folderUlid} />}
+      <div className="min-w-48 flex-1">
+        <Label htmlFor="busca-midia">Buscar</Label>
+        <Input
+          id="busca-midia"
+          type="search"
+          name="busca"
+          placeholder="nome do arquivo"
+          autoComplete="off"
+          maxLength={100}
+          value={text}
+          onChange={(event) => {
+            const value = event.target.value;
+            setText(value);
+            clearTimeout(timer.current);
+            timer.current = setTimeout(() => go({ busca: value, tipo: type }), 300);
+          }}
+        />
+      </div>
+      <div>
+        <Label htmlFor="tipo-midia">Tipo</Label>
+        <Select
+          id="tipo-midia"
+          name="tipo"
+          defaultValue={type}
+          onChange={(event) => go({ busca: text, tipo: event.target.value })}
+        >
+          {MEDIA_TYPE_FILTERS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <noscript>
+        <button type="submit" className={buttonClasses('secondary')}>
+          Filtrar
+        </button>
+      </noscript>
+    </form>
+  );
+}

@@ -14,6 +14,19 @@ export const DEMO = {
   acmeAdmin: { name: 'Marcos da Acme', email: 'aprovador@acme.test' },
 } as const;
 
+/**
+ * Usuários só do e2e (scripts/e2e-db.ts, fora do seed): um admin (o seed não
+ * tem) e um alvo de desativar/reativar por projeto, para os dois projetos
+ * não disputarem o mesmo registro.
+ */
+export const E2E_USERS = {
+  admin: { name: 'Alice Admin', email: 'admin@agencia.test' },
+  toggleTarget: (project: string) => {
+    const label = project === 'mobile' ? 'Mobile' : 'Desktop';
+    return { name: `Alvo ${label}`, email: `alvo-${label.toLowerCase()}@agencia.test` };
+  },
+} as const;
+
 export const test = base.extend<{ browserProblems: string[] }>({
   browserProblems: [
     async ({ page }, use) => {

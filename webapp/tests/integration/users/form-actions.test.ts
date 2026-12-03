@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashSessionToken, SESSION_COOKIE, validateSessionToken } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
@@ -122,6 +123,8 @@ describe('funções para Server Actions (usuários)', () => {
     expect(await inviteUserAction(form({ email: 'Convidado@A.test', role: 'criador' }))).toEqual({
       ok: true,
       message: 'Convite enviado para convidado@a.test. O link vale por 7 dias.',
+      // O papel escolhido volta para continuar selecionado (AUTH-041).
+      data: { role: 'criador' },
     });
     const invalid = await inviteUserAction(form({ email: '', role: 'nada' }));
     expect(invalid).toMatchObject({
@@ -142,6 +145,57 @@ describe('funções para Server Actions (usuários)', () => {
       ok: false,
       status: 404,
     });
+  });
+
+  it('desativar/reativar pela ação: retornos e recusas com os textos do Laravel para o alerta do topo (AUTH-121, AUTH-122, TELAS-083)', async () => {
+    await createUser({ role: RoleName.Owner, email: 'dona@agencia.test', name: 'Dona' });
+    const otherOwner = await createUser({ role: RoleName.Owner, name: 'Outra Dona' });
+    await createUser({ role: RoleName.Admin, email: 'admin@agencia.test' });
+    const criador = await createUser({ role: RoleName.Criador, name: 'Carla Criadora' });
+
+    await loginAction(form({ email: 'dona@agencia.test', password: FACTORY_PASSWORD }));
+    expect(await toggleUserActiveAction(criador.ulid)).toEqual({
+      ok: true,
+      message: 'Carla Criadora desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.',
+    });
+    expect(await toggleUserActiveAction(criador.ulid)).toEqual({
+      ok: true,
+      message: 'Carla Criadora reativado(a).',
+    });
+    const [me] = await getDb().select().from(users).where(eq(users.email, 'dona@agencia.test'));
+    expect(await toggleUserActiveAction(me?.ulid ?? '')).toEqual({
+      ok: false,
+      message: 'Você não pode desativar a própria conta. Peça a outro administrador.',
+      errors: {},
+      status: 422,
+    });
+
+    resetFakeRequest();
+    await loginAction(form({ email: 'admin@agencia.test', password: FACTORY_PASSWORD }));
+    expect(await toggleUserActiveAction(otherOwner.ulid)).toEqual({
+      ok: false,
+      message: 'Só o proprietário da agência pode desativar outro proprietário.',
+      errors: {},
+      status: 403,
+    });
+  });
+
+  it('convite com nome acima de 255 caracteres: erro no campo do nome, valores de volta, nada gravado (AUTH-327)', async () => {
+    await createUser({ role: RoleName.Owner, email: 'dona@agencia.test' });
+    await loginAction(form({ email: 'dona@agencia.test', password: FACTORY_PASSWORD }));
+    const name = 'x'.repeat(256);
+    expect(
+      await inviteUserAction(form({ name, email: 'nova@agencia.test', role: 'criador' }), {
+        scope: 'agency',
+      }),
+    ).toEqual({
+      ok: false,
+      message: 'Alguns campos precisam de correção. Revise os campos destacados e tente de novo.',
+      errors: { name: ['O nome pode ter no máximo 255 caracteres. Abrevie e tente de novo.'] },
+      values: { name, email: 'nova@agencia.test', role: 'criador' },
+      status: 422,
+    });
+    expect(await getDb().select().from(invitations)).toEqual([]);
   });
 
   it('primeiro acesso sem a chave de instalação ou com chave errada: 404 sem criar nada', async () => {

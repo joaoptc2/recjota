@@ -55,8 +55,13 @@ test('owner demo entra, cai no painel e vê toda a navegação', async ({ page }
       'page',
     );
     await expect(page.getByRole('heading', { level: 1, name: 'Clientes' })).toBeVisible();
+    // A lista real (Fase B) com os clientes do seed.
+    await expect(page.getByRole('link', { name: 'Acme Café' }).first()).toBeVisible();
   }
-  await expect(page.getByText(/chega na Fase [BCD] da nova versão/)).toBeVisible();
+  if (isMobile(page)) {
+    // Configurações: a saúde do sistema ainda é da Fase D.
+    await expect(page.getByText(/chega na Fase [BCD] da nova versão/)).toBeVisible();
+  }
 });
 
 test('login com senha errada mostra a mensagem do Laravel e continua em /entrar', async ({

@@ -11,7 +11,7 @@ import { withTransaction } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { DomainError, NotFoundError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
-import { MESSAGES } from '../rules';
+import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
 
 /**
  * Desativa/reativa um usuário da agência (ToggleUserActive do Laravel,
@@ -24,9 +24,6 @@ import { MESSAGES } from '../rules';
  * A sessão aberta do desativado cai na requisição seguinte, com o aviso
  * "Sua conta foi desativada" (AUTH-012, AUTH-208).
  */
-
-/** Trava de transação que serializa as mudanças de ativação (regra do último owner). */
-const OWNER_GUARD_LOCK = 7_401_001;
 
 export async function toggleUserActive(
   ctx: RequestContext,

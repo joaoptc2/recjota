@@ -1,16 +1,30 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import type { AuthUser } from '@/server/auth/auth-user';
 import { findUsableInvitation } from '@/server/auth/tokens';
-import { RoleName } from '@/server/authz/roles';
+import { type RequestContext, requireContextUser } from '@/server/authz/context';
+import { clientPolicy, invitationPolicy, userPolicy } from '@/server/authz/policies';
+import { assertCan, can } from '@/server/authz/policy';
+import {
+  invitableAgencyRoles,
+  invitableRoles,
+  primaryRoleLabel,
+  RoleName,
+  UserType,
+} from '@/server/authz/roles';
 import { getDb } from '@/server/db/client';
-import { clients, users } from '@/server/db/schema';
+import { clients, clientUser, invitations, users } from '@/server/db/schema';
+import { formatDate } from '@/server/lib/dates';
 import { NotFoundError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
+import { findClientByUlid } from '@/server/modules/clients/queries';
+import { canChangeRoleOf } from './role-change';
 import { MESSAGES } from './rules';
 
 /**
- * Leituras do módulo de usuários para as telas públicas (convite, primeiro
- * acesso). As listas de Configurações chegam com a tela.
+ * Leituras do módulo de usuários: telas públicas (convite, primeiro acesso),
+ * listas de Configurações (usuários da agência, convites pendentes) e
+ * "Pessoas com acesso" da página do cliente.
  */
 
 export interface InvitationForAcceptance {
@@ -82,4 +96,329 @@ export async function usersTableState(): Promise<'empty' | 'populated' | 'unavai
     );
     return 'unavailable';
   }
+}
+
+// ---------------------------------------------------------------------------
+// Listas de Configurações e da página do cliente
+
+export interface RoleOption {
+  value: RoleName;
+  label: string;
+}
+
+function roleOptions(roles: readonly RoleName[]): RoleOption[] {
+  return roles.map((role) => ({ value: role, label: RoleName.label(role) }));
+}
+
+/** Papéis que o autor pode dar ao mudar o papel de alguém do tipo `type`. */
+function assignableRoles(actor: AuthUser, type: UserType): readonly RoleName[] {
+  const roles = type === UserType.Agency ? RoleName.agencyRoles() : RoleName.clientRoles();
+  return roles.filter((role) => role !== RoleName.Owner || actor.role === RoleName.Owner);
+}
+
+/** Clientes (não arquivados) vinculados a cada usuário, numa consulta. */
+async function linkedClientsByUser(userIds: readonly number[]): Promise<Map<number, number[]>> {
+  const map = new Map<number, number[]>();
+  if (userIds.length === 0) {
+    return map;
+  }
+  const rows = await getDb()
+    .select({ userId: clientUser.userId, clientId: clientUser.clientId })
+    .from(clientUser)
+    .innerJoin(clients, eq(clients.id, clientUser.clientId))
+    .where(and(inArray(clientUser.userId, [...userIds]), isNull(clients.deletedAt)));
+  for (const row of rows) {
+    const list = map.get(row.userId) ?? [];
+    list.push(row.clientId);
+    map.set(row.userId, list);
+  }
+  return map;
+}
+
+export interface AgencyUserItem {
+  ulid: string;
+  name: string;
+  email: string;
+  role: RoleName | null;
+  /** "Sem papel" quando não há papel (AUTH-059). */
+  roleLabel: string;
+  isActive: boolean;
+  isSelf: boolean;
+  /** Botão "Desativar"/"Ativar": `update` no alvo e nunca na própria linha (AUTH-186). */
+  canToggle: boolean;
+  /** Papéis oferecidos em "Mudar papel" (vazio = sem o controle). */
+  roleOptions: RoleOption[];
+}
+
+/**
+ * "Usuários da agência" (AUTH-055, AUTH-185): só `type = agency`, por nome
+ * (sem diferenciar maiúsculas e acentos), inativos incluídos, excluídos não.
+ * Cada linha passa pelo `view` da UserPolicy (como `listPendingInvitations`):
+ * o `viewAny` também deixa passar o gestor (`users.invite`), que só enxerga
+ * quem divide cliente com ele. Hoje só Configurações (owner/admin) usa.
+ */
+export async function listAgencyUsers(ctx: RequestContext): Promise<AgencyUserItem[]> {
+  assertCan(ctx, userPolicy, 'viewAny');
+  const actor = requireContextUser(ctx);
+  const rows = await getDb()
+    .select({
+      id: users.id,
+      ulid: users.ulid,
+      name: users.name,
+      email: users.email,
+      type: users.type,
+      role: users.role,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(and(eq(users.type, UserType.Agency), isNull(users.deletedAt)))
+    .orderBy(sql`${users.name} collate "und-x-icu"`, asc(users.id));
+  const links = await linkedClientsByUser(rows.map((row) => row.id));
+  const visible = rows
+    .map((row) => ({
+      row,
+      target: { id: row.id, type: row.type, clientIds: links.get(row.id) ?? [] },
+    }))
+    .filter(({ target }) => can(ctx, userPolicy, 'view', target));
+  return visible.map(({ row, target }) => {
+    const isSelf = row.id === actor.id;
+    const manageable = can(ctx, userPolicy, 'update', target) && !isSelf;
+    const ownerLocked = row.role === RoleName.Owner && actor.role !== RoleName.Owner;
+    return {
+      ulid: row.ulid,
+      name: row.name,
+      email: row.email,
+      role: row.role,
+      roleLabel: primaryRoleLabel(row),
+      isActive: row.isActive,
+      isSelf,
+      canToggle: manageable,
+      roleOptions:
+        manageable && !ownerLocked && canChangeRoleOf(ctx, target)
+          ? roleOptions(assignableRoles(actor, UserType.Agency))
+          : [],
+    };
+  });
+}
+
+export interface PendingInvitationItem {
+  ulid: string;
+  name: string | null;
+  email: string;
+  roleLabel: string;
+  clientName: string | null;
+  /** Validade em `dd/mm/aaaa` no fuso de quem vê (AUTH-188). */
+  expiresOn: string;
+  canRevoke: boolean;
+}
+
+/**
+ * Convites pendentes (AUTH-188, AUTH-219): não aceitos, não cancelados e não
+ * vencidos, do mais novo para o mais antigo. Sem `clientId`, todos os que a
+ * policy deixa ver (owner/admin: agência e clientes); com `clientId`, só os
+ * daquele cliente.
+ */
+export async function listPendingInvitations(
+  ctx: RequestContext,
+  options: { clientId?: number } = {},
+): Promise<PendingInvitationItem[]> {
+  assertCan(ctx, invitationPolicy, 'viewAny');
+  const viewerTimezone = ctx.user?.timezone ?? null;
+  const conditions = [
+    isNull(invitations.acceptedAt),
+    isNull(invitations.revokedAt),
+    gt(invitations.expiresAt, new Date()),
+  ];
+  if (options.clientId !== undefined) {
+    conditions.push(eq(invitations.clientId, options.clientId));
+  }
+  const rows = await getDb()
+    .select({
+      ulid: invitations.ulid,
+      name: invitations.name,
+      email: invitations.email,
+      role: invitations.role,
+      clientId: invitations.clientId,
+      expiresAt: invitations.expiresAt,
+      clientName: clients.name,
+    })
+    .from(invitations)
+    // Cliente excluído (soft delete) some do texto, como a relação nula do Laravel.
+    .leftJoin(clients, and(eq(clients.id, invitations.clientId), isNull(clients.deletedAt)))
+    .where(and(...conditions))
+    .orderBy(desc(invitations.createdAt), desc(invitations.id));
+  return rows
+    .filter((row) => can(ctx, invitationPolicy, 'view', row))
+    .map((row) => ({
+      ulid: row.ulid,
+      name: row.name,
+      email: row.email,
+      roleLabel: RoleName.label(row.role),
+      clientName: row.clientName,
+      expiresOn: formatDate(row.expiresAt, viewerTimezone),
+      canRevoke: can(ctx, invitationPolicy, 'revoke', row),
+    }));
+}
+
+export interface InviteFormOptions {
+  canInvite: boolean;
+  roles: RoleOption[];
+  /** Papel pré-selecionado (gestor na agência, AUTH-039; aprovador no cliente). */
+  defaultRole: RoleName | null;
+}
+
+/**
+ * Papéis do formulário de convite (AUTH-038): em Configurações, só os de
+ * agência (owner só para quem é owner); na página do cliente, os que o autor
+ * pode dar naquele cliente (papel de agência só owner/admin, ARQUITETURA §5.1).
+ */
+export function inviteFormOptions(
+  ctx: RequestContext,
+  scope: { clientId: number } | 'agency',
+): InviteFormOptions {
+  if (!can(ctx, invitationPolicy, 'create') || ctx.user === null) {
+    return { canInvite: false, roles: [], defaultRole: null };
+  }
+  const actor = ctx.user;
+  if (scope === 'agency') {
+    const roles = invitableAgencyRoles(actor).filter((role) =>
+      can(ctx, invitationPolicy, 'view', { clientId: null, role }),
+    );
+    return {
+      canInvite: roles.length > 0,
+      roles: roleOptions(roles),
+      defaultRole: roles.includes(RoleName.Gestor) ? RoleName.Gestor : (roles[0] ?? null),
+    };
+  }
+  const roles = invitableRoles(actor).filter((role) =>
+    can(ctx, invitationPolicy, 'view', { clientId: scope.clientId, role }),
+  );
+  return {
+    canInvite: roles.length > 0,
+    roles: roleOptions(roles),
+    defaultRole: roles.includes(RoleName.ClientAdmin) ? RoleName.ClientAdmin : (roles[0] ?? null),
+  };
+}
+
+export interface ClientMemberItem {
+  ulid: string;
+  name: string;
+  email: string;
+  /** Rótulo do papel do vínculo (`client_user.role`; valor cru se desconhecido, AUTH-191). */
+  roleLabel: string;
+  isAgency: boolean;
+  isActive: boolean;
+  isPrimaryContact: boolean;
+  isSelf: boolean;
+  canUnlink: boolean;
+  /** Mudar papel de usuário do cliente (aprovador ↔ visualizador); vazio = sem o controle. */
+  roleOptions: RoleOption[];
+  role: RoleName | null;
+}
+
+export interface ClientPeople {
+  members: ClientMemberItem[];
+  invitations: PendingInvitationItem[];
+  invite: InviteFormOptions;
+  canManageTeam: boolean;
+  /** Equipe que pode ganhar acesso (gestor/criador ainda sem vínculo, que o autor enxerga). */
+  linkable: Array<{ ulid: string; label: string }>;
+}
+
+/**
+ * "Pessoas com acesso" da página do cliente (AUTH-191, AUTH-330): quem tem
+ * vínculo em `client_user` (sem os excluídos), por nome, com selo de
+ * desativado; convites pendentes do cliente; e o que o autor pode fazer.
+ * O cliente é carregado por ULID e precisa de `view` (403 senão).
+ */
+export async function getClientPeople(
+  ctx: RequestContext,
+  clientUlid: string,
+): Promise<ClientPeople> {
+  const db = getDb();
+  const client = await findClientByUlid(clientUlid, db);
+  assertCan(ctx, clientPolicy, 'view', client);
+  const actor = requireContextUser(ctx);
+  const canManageTeam = can(ctx, clientPolicy, 'manageTeam', client);
+
+  const rows = await db
+    .select({
+      id: users.id,
+      ulid: users.ulid,
+      name: users.name,
+      email: users.email,
+      type: users.type,
+      role: users.role,
+      isActive: users.isActive,
+      linkRole: clientUser.role,
+      isPrimaryContact: clientUser.isPrimaryContact,
+    })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(and(eq(clientUser.clientId, client.id), isNull(users.deletedAt)))
+    .orderBy(sql`${users.name} collate "und-x-icu"`, asc(users.id));
+  const links = await linkedClientsByUser(rows.map((row) => row.id));
+
+  const members = rows.map((row) => {
+    const target = { id: row.id, type: row.type, clientIds: links.get(row.id) ?? [] };
+    const isSelf = row.id === actor.id;
+    const canChangeRole = row.type === UserType.Client && !isSelf && canChangeRoleOf(ctx, target);
+    return {
+      ulid: row.ulid,
+      name: row.name,
+      email: row.email,
+      roleLabel: RoleName.is(row.linkRole) ? RoleName.label(row.linkRole) : String(row.linkRole),
+      isAgency: row.type === UserType.Agency,
+      isActive: row.isActive,
+      isPrimaryContact: row.isPrimaryContact,
+      isSelf,
+      canUnlink: canManageTeam && !isSelf && can(ctx, userPolicy, 'view', target),
+      roleOptions: canChangeRole ? roleOptions(assignableRoles(actor, UserType.Client)) : [],
+      role: row.role,
+    };
+  });
+
+  let linkable: ClientPeople['linkable'] = [];
+  if (canManageTeam) {
+    const linkedIds = new Set(rows.map((row) => row.id));
+    const candidates = await db
+      .select({
+        id: users.id,
+        ulid: users.ulid,
+        name: users.name,
+        email: users.email,
+        type: users.type,
+        role: users.role,
+      })
+      .from(users)
+      .where(
+        and(
+          eq(users.type, UserType.Agency),
+          inArray(users.role, [RoleName.Gestor, RoleName.Criador]),
+          isNull(users.deletedAt),
+        ),
+      )
+      .orderBy(sql`${users.name} collate "und-x-icu"`, asc(users.id));
+    const candidateLinks = await linkedClientsByUser(candidates.map((row) => row.id));
+    linkable = candidates
+      .filter((row) => !linkedIds.has(row.id))
+      .filter((row) =>
+        can(ctx, userPolicy, 'view', {
+          id: row.id,
+          type: row.type,
+          clientIds: candidateLinks.get(row.id) ?? [],
+        }),
+      )
+      .map((row) => ({
+        ulid: row.ulid,
+        label: `${row.name} · ${primaryRoleLabel(row)} · ${row.email}`,
+      }));
+  }
+
+  const invite = inviteFormOptions(ctx, { clientId: client.id });
+  const invitationsList = can(ctx, invitationPolicy, 'viewAny')
+    ? await listPendingInvitations(ctx, { clientId: client.id })
+    : [];
+
+  return { members, invitations: invitationsList, invite, canManageTeam, linkable };
 }

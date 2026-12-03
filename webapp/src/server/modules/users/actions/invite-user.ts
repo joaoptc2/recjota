@@ -46,13 +46,30 @@ import { MESSAGES } from '../rules';
 
 export type InvitationSummary = Omit<typeof invitations.$inferSelect, 'token'>;
 
+export interface InviteUserOptions {
+  /**
+   * `agency`: convite da tela de Configurações, só da equipe (como o `in:`
+   * com os papéis de agência do AgencySettings, AUTH-117, AUTH-038): papel de
+   * cliente recebe "Escolha um papel válido." no campo do papel e um
+   * `clientUlid` montado à mão é ignorado (o convite nasce sem cliente).
+   * `any` (padrão): página do cliente, que manda o cliente no formulário.
+   */
+  scope?: 'agency' | 'any';
+}
+
 export async function inviteUser(
   ctx: RequestContext,
   input: unknown,
+  options: InviteUserOptions = {},
 ): Promise<{ invitation: InvitationSummary; message: string }> {
   assertCan(ctx, invitationPolicy, 'create');
   const actor = requireContextUser(ctx);
-  const data = parseInput(inviteUserSchema, input);
+  const parsed = parseInput(inviteUserSchema, input);
+  const agencyScope = options.scope === 'agency';
+  if (agencyScope && RoleName.userType(parsed.role) !== UserType.Agency) {
+    throw ValidationError.field('role', MESSAGES.invalidRole);
+  }
+  const data = agencyScope ? { ...parsed, clientUlid: null } : parsed;
 
   const db = getDb();
   let client: { id: number; name: string; timezone: string } | null = null;

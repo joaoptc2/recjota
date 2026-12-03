@@ -15,6 +15,8 @@ export { ContainerStatusCode } from './container-status-code';
 export { DecisionChannel } from './decision-channel';
 export { type DefinedEnum, defineEnum, type EnumHelpers, type EnumValues } from './define';
 export { MediaContainerType } from './media-container-type';
+// Só do webapp (não é um dos 22 do Laravel): situação dos derivados da mídia.
+export { MediaProcessingStatus } from './media-processing-status';
 export { MediaSource } from './media-source';
 export { Permission } from './permission';
 export { PostStatus } from './post-status';

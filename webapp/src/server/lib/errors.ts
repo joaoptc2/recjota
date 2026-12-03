@@ -44,6 +44,22 @@ export class ServiceUnavailableError extends DomainError {
   }
 }
 
+/**
+ * Corpo da requisição acima do teto (413). Quem lê o corpo para de ler ao
+ * passar do teto (`readBodyWithLimit`), sem guardar o resto na memória.
+ */
+export class PayloadTooLargeError extends DomainError {
+  readonly maxBytes: number;
+
+  constructor(
+    maxBytes: number,
+    message = 'O envio passou do tamanho máximo aceito. Reduza o arquivo e tente de novo.',
+  ) {
+    super(message, { code: 'payload_too_large', status: 413, details: { maxBytes } });
+    this.maxBytes = maxBytes;
+  }
+}
+
 /** Erros por campo: `{ campo: ['mensagem', ...] }`. Erros gerais ficam em `_form`. */
 export type FieldErrors = Record<string, string[]>;
 

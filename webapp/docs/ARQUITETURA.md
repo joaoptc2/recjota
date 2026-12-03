@@ -42,7 +42,7 @@ webapp/
       portal/               área do cliente (layout enxuto, white-label)
       aprovar/[token]       link mágico (sem login), aprovar/lote/[token]
       m/[token]/route.ts    mídia pública assinada para a Meta
-      api/                  health, webhooks/instagram, oauth/*/callback, midia/[ulid]/*
+      api/                  health, webhooks/instagram, oauth/*/callback, midia/[ulid]/*, clientes/[ulid]/logo
       manifest.ts           PWA
     components/
       ui/                   primitivos (Button, Input, Select, Card, Badge, Dialog, Toast, EmptyState, Stat, Table)
@@ -275,9 +275,9 @@ Diferenças em relação ao Laravel, e por quê:
   de banco (AUTH-210).
 - **Cancelar convite que não está pendente** é recusado com aviso (409); no
   Laravel era sobrescrito sem checar (AUTH-315).
-- **Último owner:** a mensagem passou a apontar um caminho que existe
-  ("Convide outro proprietário em Configurações e, depois que ele aceitar o
-  convite, desative este"), porque não há tela de troca de papel (AUTH-312).
+- **Último owner:** a mensagem voltou a ser a do Laravel ("Promova outro
+  usuário a proprietário antes de desativá-lo.", AUTH-121), porque a Fase B
+  criou a troca de papel (seção 16); na Fase A ela apontava para um convite.
   Desativar/reativar e criar o primeiro proprietário usam trava de transação
   (`pg_advisory_xact_lock`) para dois pedidos simultâneos não furarem a regra.
 - **Primeiro proprietário:** `createFirstOwner` (tela `/primeiro-acesso` e
@@ -780,9 +780,10 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   vai para `/portal` (o `requireAgency()` do layout do painel), em vez de 403
   (TELAS-007, AUTH-090): ambos negam, sem tela técnica para o cliente.
 - **Portal:** o item ativo é marcado e o nome/inicial do cliente leva a
-  `/portal` (TELAS-210). O logo do cliente ainda não aparece (sempre a
-  inicial na cor do cliente): a rota autenticada do logo chega com o módulo
-  de mídia (no Laravel o logo do portal também não carregava, TELAS-217).
+  `/portal` (TELAS-210). Desde a Fase B o cabeçalho mostra a logo do
+  cliente quando há (rota autenticada `/api/clientes/<ulid>/logo`, seção 16);
+  sem logo, a inicial na cor do cliente (no Laravel o logo do portal não
+  carregava, TELAS-217).
 - **Telas de acesso:** Server Actions finas em `src/app/_actions/auth.ts` que
   chamam `src/server/modules/users/form-actions.ts`; funcionam sem
   JavaScript. "Manter conectado" saiu (seção 4.1). Aviso depois de
@@ -840,4 +841,233 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   porta, a segunda execução falha dizendo que a porta está ocupada; com
   `E2E_PORT` diferente, banco e prefixo do Redis também mudam
   (`recjota_<porta>_e2e`), e execuções simultâneas não apagam o banco uma da
-  outra.
+  outra. Os arquivos enviados (logos) vão para `.tmp/e2e-storage-<porta>`
+  (`STORAGE_PATH` absoluto: o standalone muda o diretório atual), esvaziada
+  pelo `scripts/e2e-db.ts` a cada execução. O mesmo script cria, além do seed,
+  usuários só do e2e (`E2E_USERS` em `tests/e2e/fixtures.ts`): um admin e um
+  alvo de desativar/reativar por projeto, para os dois projetos não
+  disputarem o mesmo registro.
+
+## 16. Fase B — clientes e usuários: como ficou e decisões
+
+Passo B1: clientes, configurações do cliente, branding da agência, usuários
+e convites. Onde mora cada coisa:
+
+- `src/server/modules/clients`: `queries.ts` (`listClients`,
+  `getClientDetail`, `getClientForEdit`, `findClientByUlid` sem escopo,
+  `getClientLogo`, `listClientOptions`/`resolveClientSelection` para o
+  seletor das próximas telas), `actions/` (`create-client`, `update-client`,
+  `save-client-settings`, `client-logo`), `rules.ts` (textos e regras puras),
+  `logo-storage.ts` (disco) e `logo-image.ts` (file-type + sharp, só no
+  envio), `form-actions.ts` (inclui `uploadClientLogoRequest`, chamado pelo
+  route handler do envio da logo).
+- `src/server/modules/settings`: `agency.ts` (as três chaves, leitura com
+  cache, reserva no `.env`), `actions/save-agency-branding.ts`, `queries.ts`,
+  `form-actions.ts`. `src/server/mail/branding.ts` só re-exporta (o worker
+  lê o mesmo cache).
+- `src/server/modules/users`: novos `actions/change-user-role.ts`,
+  `actions/resend-invitation.ts`, `actions/client-membership.ts`,
+  `role-change.ts` (`canChangeRoleOf`, usado pelo caso de uso e pelas telas) e as
+  consultas `listAgencyUsers`, `listPendingInvitations`, `inviteFormOptions`,
+  `getClientPeople`. Os casos de uso de convite, cancelamento e ativação da
+  Fase A foram reaproveitados sem mudança de regra.
+- Schemas zod puros em `src/shared/schemas/{clients,settings,users}.ts`;
+  fusos do cadastro em `src/shared/rules/timezones.ts`; avisos depois de
+  redirecionar em `src/shared/panel-notices.ts`.
+- Telas: `/painel/clientes`, `/painel/clientes/novo`,
+  `/painel/clientes/<ulid>`, `/painel/clientes/<ulid>/editar`,
+  `/painel/configuracoes`; route handler `/api/clientes/<ulid>/logo` (GET
+  entrega, POST recebe o envio). Server
+  Actions finas em `src/app/_actions/{clients,users,settings}.ts`, que
+  chamam `refresh()` no sucesso (a tela relê os dados na mesma resposta).
+  Componentes em `src/components/{clients,users,settings,feedback}`, mais
+  `layout/back-link`, `layout/future-section` e `ui/color-field`.
+
+Decisões e diferenças em relação ao Laravel:
+
+- **Cadastro e edição de cliente existem** (no Laravel não havia tela, rota
+  nem caso de uso, CLIENTES-186; o `docs/MANUAL.md` do Laravel mandava
+  "cadastrar o cliente"). Cadastrar: ClientPolicy `create`
+  (`clients.create`: owner e admin). Editar dados, logo e configuração:
+  `update` no cliente (`clients.update`: owner, admin e o gestor vinculado);
+  cliente alheio responde 403 por ULID, cliente excluído 404. Campos: nome,
+  razão social, documento (até 32), fuso IANA (Brasil primeiro, depois os
+  demais do runtime), início do contrato, situação (Ativo/Pausado/Encerrado),
+  observações e a cor (`brand_colors.primary`, `#RRGGBB` em maiúsculas; as
+  outras chaves de `brand_colors` ficam). `created_by` = quem cadastrou.
+  Auditoria `created`/`updated` com as colunas do Client (CLIENTES-010). Não
+  há arquivar nem excluir pela tela: a exclusão definitiva é a da LGPD
+  (Fase D).
+- **`client_settings` continua opcional** (CLIENTES-015): cadastrar o
+  cliente não cria a linha. "Editar configuração" a cria na primeira
+  gravação (ClientSettingPolicy `update` no cliente e, sem linha, `create`) e
+  audita `created`; depois, `updated`. O formulário parte dos padrões da
+  migration (aprovação obrigatória, 48 h), que é o que a criação de post
+  assume na ausência da linha (CLIENTES-016). A página continua mostrando
+  "Não" para os Sim/Não sem linha, como o Laravel (CLIENTES-139/185), mas
+  avisa "Ainda sem configuração salva: os posts novos deste cliente pedem
+  aprovação com prazo de 48 h", para a tela não contradizer o fluxo.
+  `min_approvals` e `notify_channels` não estão no formulário (nenhum fluxo
+  os consulta, CLIENTES-020; ficam como gravados). `brand_guidelines` passou
+  a ser editável e aparece na página ("Diretrizes da marca"); prazo de
+  decisão de 1 a 720 horas.
+- **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
+  cliente" (situação, documento, início do contrato, cor, logo, observações;
+  no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
+  (contas do Instagram e nuvem: Fase C; últimos posts: próxima etapa da
+  Fase B; LGPD: Fase D, só para quem tem `update`, CLIENTES-128) aparecem
+  como `FutureSection`, dizendo o que virá e quando, **sem mostrar dado**
+  mesmo que o banco já tenha (o seed tem contas e posts): os links e ações
+  desses blocos ainda não existem. "Pessoas com acesso" ordena por nome
+  (CLIENTES-307), marca "Desativado" e tem estado vazio (AUTH-330). Telas de
+  registro têm o link de volta (TELAS-421) e o título visível também no
+  celular (`PageHeader titleOnMobile`; o cabeçalho do celular mostra a área).
+- **Lista de clientes:** como no Laravel, sem paginação nem busca
+  (CLIENTES-282, TELAS-413): tabela a partir de 640 px e cartões abaixo,
+  contagens de contas e posts de qualquer status sem os excluídos
+  (CLIENTES-307). Ordem por nome com a collation ICU `und-x-icu` do Postgres
+  (sem diferenciar maiúsculas nem acentos, como a `utf8mb4_unicode_ci`,
+  CLIENTES-189); vale para usuários e pessoas também. A imagem `postgres:16`
+  oficial e o Postgres do CI têm ICU. Estado vazio de quem enxerga todos os
+  clientes: "Nenhum cliente cadastrado" com o botão "Novo cliente"
+  (CLIENTES-281); dos demais, o texto do Laravel.
+- **Logo do cliente:** o Laravel guardava `logo_path` e servia como WebP,
+  mas não tinha envio. Aqui: PNG, JPEG ou WebP de até 2 MB, tipo conferido
+  pela assinatura (file-type; SVG e GIF recusados), regravado com o sharp em
+  WebP de até 512 px (tira metadados e qualquer conteúdo que não seja a
+  imagem), em `STORAGE_PATH/clients/<id>/logo-<ulid>.webp` (ULID novo a cada
+  envio; o antigo é apagado depois do commit, o novo é apagado se o banco
+  falhar). Entrega em `/api/clientes/<ulid>/logo` (não em
+  `/api/midia/logo/...`, para não cruzar com o módulo de mídia):
+  `image/webp`, `private, max-age=3600`, `nosniff`; a URL leva `?v=<arquivo>`
+  para o navegador não mostrar a antiga. Sem sessão → 401 (o Laravel
+  redirecionava para o login; é uma imagem), cliente alheio → 403, sem logo
+  ou arquivo ausente → 404. O cabeçalho do portal usa a logo
+  (CLIENTES-211, TELAS-026). A página de aprovação por link (sem login)
+  ainda não existe: a logo dela (URL assinada?) fica para o passo da
+  aprovação. **Envio por route handler, não por Server Action**
+  (`POST /api/clientes/<ulid>/logo`): uma Server Action acima do limite de
+  corpo faz o Next lançar o 413 antes do caso de uso, e a pessoa via a página
+  genérica "Erro 500" (o `fetch` da Server Action rejeita); e aumentar o
+  `serverActions.bodySizeLimit` valeria para todas as Server Actions,
+  inclusive as públicas sem login. Assim as Server Actions ficam no padrão de
+  1 MB e o route handler (`uploadClientLogoRequest`) confere mesma origem,
+  sessão (sem ela, 401 com mensagem, não o HTML do login), lê o corpo com
+  teto próprio (`LOGO_REQUEST_MAX_BYTES` = 2 MB + 64 KB,
+  `src/server/lib/request-body.ts`: `Content-Length` acima → 413 sem ler;
+  envio em partes → para de ler ao passar) e chama o caso de uso. Acima do
+  teto: 413 com "A logo pode ter no máximo 2 MB..." no campo. O formulário
+  confere tamanho e tipo no navegador antes de enviar (`checkLogoFile`; a
+  foto de 9 MB nem sai do aparelho), manda por `fetch` pedindo JSON e
+  atualiza a tela (`router.refresh()`); sem JavaScript, o envio nativo do
+  formulário recebe um 303 de volta à edição com `?aviso=logo-salva` ou
+  `?erro=logo-recusada`/`logo-falhou` (chaves conhecidas, `PANEL_ERRORS`; o
+  401 vai para o login). **Proxy e corpo:** o `src/proxy.ts` faz o Next
+  guardar em memória o corpo de toda requisição antes de qualquer handler (e
+  da autenticação), até `experimental.proxyClientMaxBodySize` (padrão 10 MB),
+  e acima disso entrega o corpo **cortado, sem erro**. Ficou em 3 MB: menos
+  memória por requisição antes do login, e acima do teto da logo (o teste de
+  `next.config.ts` confere), para um corpo cortado nunca parecer completo.
+  Upload maior (módulo de mídia) precisa sair do matcher do proxy ou rever
+  esse valor. **Logo da agência não
+  existe:** o Laravel só tem três configurações (nome, e-mail de suporte e
+  cor, CLIENTES-040).
+- **Branding da agência:** mesmas três chaves (outra chave lança
+  "Configuração desconhecida", CLIENTES-040), gravadas como string JSON no
+  `jsonb` (CLIENTES-279), sem auditoria. Cache no Redis
+  `<REDIS_PREFIX>:settings:agency` por 3600 s (CLIENTES-042), lido pelo web e
+  pelo worker: o nome salvo vale também nos e-mails da fila (no Laravel só
+  em requisições web, CLIENTES-202). As três gravações vão numa transação
+  (no Laravel eram soltas, CLIENTES-204). **Corrida leitura × gravação:** um
+  leitor que lesse o banco antes do commit e gravasse o cache depois
+  deixaria o valor antigo por 1 h. O cache só é preenchido por script Lua
+  com tíquete: a versão (`:version`) lida antes do banco; o script recusa se
+  a versão mudou ou se há gravação em andamento (`:writing`). Antes do
+  commit, a gravação sobe a versão, marca `:writing` (vence sozinha em 60 s)
+  e apaga o cache (Redis fora → desfaz e responde 503); depois do commit (ou
+  da falha dele), sobe a versão, desmarca e apaga de novo. Se essa segunda
+  etapa falhar (log em nível de erro), a marca impede preencher o cache até
+  vencer, e quem lê o banco depois disso já vê o commit. Leitura com o Redis fora (ou lento,
+  250 ms) vai direto ao banco: a tela não espera o Redis por causa do nome
+  da agência. Salvar chama `refresh()`: o cabeçalho já mostra o nome novo na
+  resposta (CLIENTES-043). **E-mail de suporte de reserva:** variável nova
+  `AGENCY_SUPPORT_EMAIL` (vazia por padrão = sem rodapé; texto que não é
+  e-mail recusa o start com a dica de correção, pela mesma regra `z.email()`
+  do campo); o padrão do
+  Laravel (`contato@example.com`) é um endereço de exemplo que apareceria nas
+  telas públicas. **Validação do e-mail** (CLIENTES-309, também no convite):
+  `z.email()` do Zod, mais estrito que a regra `email` do Laravel (exige
+  domínio com TLD e recusa `!#$%&*/=?^{|}~` na parte local); para endereço
+  de suporte e de convite, o mais estrito evita erro de digitação e não
+  recusa endereço real. Limites (nome até 80, e-mail até 255) com mensagem
+  pt-BR (no Laravel, chave crua, CLIENTES-090). A cor primária continua
+  valendo só como reserva da cor do cliente (CLIENTES-203).
+- **Configurações:** seções na ordem do Laravel; "Saúde do sistema" é um
+  `FutureSection` (Fase D). Retorno das ações de lista (desativar/ativar,
+  mudar papel, cancelar e reenviar convite, remover acesso, remover logo) no
+  alerta do topo da página (`PageFeedbackProvider`: verde no sucesso,
+  vermelho no erro, AUTH-190); os formulários (branding, convite, cliente)
+  mostram o próprio retorno acima dos campos, com o erro de cada campo
+  abaixo dele, inclusive o do nome do convite (AUTH-327). Confirmações num
+  diálogo (Radix) em vez de `confirm()`, que quebrava com apóstrofo
+  (CLIENTES-197). Depois de convidar, nome e e-mail limpam e o papel
+  continua (AUTH-041).
+- **Mudar papel** (não existia, AUTH-312): só owner/admin da agência
+  (`seesEveryClient`) e com a UserPolicy `update` no alvo
+  (`canChangeRoleOf`, em `src/server/modules/users/role-change.ts`, usado
+  pelo caso de uso e pelas telas). A UserPolicy sozinha não basta: o
+  aprovador do cliente (`client_admin`) tem `users.manage` e enxerga os
+  colegas, e passaria no `update` — promoveria um visualizador, rebaixaria
+  outro aprovador e, como o papel de todos os vínculos acompanha o global,
+  mudaria o vínculo do alvo com um cliente que ele não alcança. Ninguém muda o próprio papel; o papel fica no mesmo
+  tipo do usuário (agência ↔ agência, cliente ↔ cliente: o tipo decide
+  painel × portal; trocar de tipo é convite novo); dar ou tirar "Proprietário"
+  só por owner; o último owner ativo não perde o papel (mesma trava de
+  transação da desativação). O papel dos vínculos em `client_user`
+  acompanha o papel global (ele escolhe os destinatários, AUTH-069).
+  Auditoria explícita `role_changed` (log `User`, `attributes`/`old` com o
+  papel): no Laravel a atribuição de papel não era auditada (AUTH-313), mas
+  aqui é uma decisão de segurança feita pela tela.
+- **Ativar/desativar** continua só para a equipe da agência (AUTH-056).
+  Usuário do cliente perde o acesso por "Remover acesso" na página do
+  cliente.
+- **Reenviar convite** (no Laravel, convidar de novo o mesmo e-mail): exige
+  poder cancelar o convite (`revoke`, mesmo escopo), recusa aceito ou
+  cancelado (409; vencido pode) e faz um convite novo pelo `inviteUser`, que
+  confere tudo de novo, revoga o antigo e manda o e-mail com mais 7 dias.
+- **Acesso a clientes (`client_user`)** (no Laravel só pelo aceite do
+  convite, AUTH-221): "Dar acesso" e "Remover acesso" na página do cliente,
+  com a `ClientPolicy::manageTeam` que o Laravel tinha sem tela
+  (`clients.manage_team` ou `users.manage` no cliente) e a UserPolicy `view`
+  sobre a pessoa (um gestor só vê, e portanto só vincula, quem divide
+  cliente com ele). Só gestor e criador da agência entram assim (owner/admin
+  já enxergam tudo; usuário do cliente entra por convite); o papel do
+  vínculo é o papel global, como no aceite (AUTH-033). Ninguém remove o
+  próprio acesso. Os dois gravam na auditoria do cliente
+  (`member_added`/`member_removed`, com `user_id` e papel): o pivot não era
+  auditado no Laravel, mas é decisão de acesso.
+- **Convite pela página do cliente:** papéis de `invitableRoles` filtrados
+  pela InvitationPolicy para aquele cliente (gestor: só papéis de cliente;
+  owner/admin: também papéis de agência com cliente, seção 5.1), aprovador
+  pré-selecionado; lista os convites pendentes do cliente que a policy deixa
+  ver. Em Configurações, só papéis de agência, gestor pré-selecionado
+  (AUTH-038, AUTH-039), e a lista mostra todos os pendentes (AUTH-219). A
+  Server Action de Configurações (`convidarEquipe`) chama o caso de uso com
+  `scope: 'agency'`: papel de cliente num pedido montado à mão recebe
+  "Escolha um papel válido." no campo do papel (o `in:` do Laravel,
+  AUTH-117) e um `clientUlid` é ignorado. Convite pendente de cliente
+  excluído (soft delete) aparece sem o nome do cliente, como a relação nula
+  do Laravel (AUTH-188). `listAgencyUsers` filtra cada linha pelo `view` da
+  UserPolicy (o `viewAny` também deixa passar o gestor, por `users.invite`).
+  Sem limite de convites por minuto, como no Laravel (AUTH-328).
+- **Avisos depois de redirecionar** ("Cliente cadastrado...") vão na URL só
+  como chave conhecida (`?aviso=cliente-criado`, `PANEL_NOTICES`), nunca como
+  texto.
+- **Seletor de cliente pronto para as próximas telas:**
+  `resolveClientSelection(ctx, ?cliente, 'optional' | 'required')` e
+  `<ClientSelector>`. Diferenças do Laravel (TELAS-053, TELAS-054, AUTH-332):
+  ULID de cliente que existe e o usuário não alcança → 403 pela policy (no
+  Laravel, visão agregada ou 404); inexistente → 404; o seletor mantém os
+  outros filtros da URL (no Laravel eram descartados, TELAS-384) e, sem
+  JavaScript, tem o botão "Ver".
+- Nenhuma dependência nova; nenhuma mudança de schema (sem migration).

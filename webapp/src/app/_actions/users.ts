@@ -1,0 +1,75 @@
+'use server';
+
+import { refresh } from 'next/cache';
+import type { ActionResult } from '@/server/lib/action-result';
+import {
+  changeUserRoleAction,
+  inviteUserAction,
+  linkUserToClientAction,
+  resendInvitationAction,
+  revokeInvitationAction,
+  toggleUserActiveAction,
+  unlinkUserFromClientAction,
+} from '@/server/modules/users/form-actions';
+
+/**
+ * Server Actions de usuários e convites (Configurações e página do
+ * cliente): repassam para `src/server/modules/users/form-actions.ts` e, no
+ * sucesso, atualizam a tela (`refresh()`).
+ */
+
+async function withRefresh<T extends ActionResult<unknown>>(work: Promise<T>): Promise<T> {
+  const result = await work;
+  if (result.ok) {
+    refresh();
+  }
+  return result;
+}
+
+/** Convite da página do cliente (o cliente vem no formulário). */
+export async function convidar(
+  _previous: ActionResult<{ role: string }> | null,
+  formData: FormData,
+) {
+  return withRefresh(inviteUserAction(formData));
+}
+
+/** Convite de Configurações: só papéis da equipe da agência (AUTH-117). */
+export async function convidarEquipe(
+  _previous: ActionResult<{ role: string }> | null,
+  formData: FormData,
+) {
+  return withRefresh(inviteUserAction(formData, { scope: 'agency' }));
+}
+
+export async function cancelarConvite(invitationUlid: string) {
+  return withRefresh(revokeInvitationAction(invitationUlid));
+}
+
+export async function reenviarConvite(invitationUlid: string) {
+  return withRefresh(resendInvitationAction(invitationUlid));
+}
+
+export async function alternarUsuario(userUlid: string) {
+  return withRefresh(toggleUserActiveAction(userUlid));
+}
+
+export async function mudarPapel(
+  userUlid: string,
+  _previous: ActionResult | null,
+  formData: FormData,
+) {
+  return withRefresh(changeUserRoleAction(userUlid, formData));
+}
+
+export async function darAcesso(
+  clientUlid: string,
+  _previous: ActionResult | null,
+  formData: FormData,
+) {
+  return withRefresh(linkUserToClientAction(clientUlid, formData));
+}
+
+export async function removerAcesso(clientUlid: string, userUlid: string) {
+  return withRefresh(unlinkUserFromClientAction(clientUlid, userUlid));
+}

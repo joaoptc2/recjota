@@ -149,3 +149,9 @@ export function toUtc(localValue: string, timeZone?: string | null): Date {
   const zoned = new TZDate(year, month - 1, day, hour, minute, second, resolveTimeZone(timeZone));
   return new Date(zoned.getTime());
 }
+
+/** Data sem hora gravada como `AAAA-MM-DD` (coluna `date`) em `dd/mm/aaaa`; vazia → "—". */
+export function formatCalendarDate(value: string | null | undefined): string {
+  const match = value ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
+  return match === null ? EMPTY_DATE : `${match[3]}/${match[2]}/${match[1]}`;
+}

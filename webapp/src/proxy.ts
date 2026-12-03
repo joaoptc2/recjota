@@ -75,8 +75,14 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      // Tudo menos os arquivos versionados do build (servidos com cache longo).
-      source: '/((?!_next/static|_next/image).*)',
+      // Tudo menos os arquivos versionados do build (servidos com cache longo)
+      // e o envio de mídia: o proxy guarda em memória o corpo de toda
+      // requisição que passa por ele (até `proxyClientMaxBodySize`, 3 MB) e
+      // corta o resto em silêncio; o envio (até 100 MB) vai em stream direto
+      // para o disco (src/app/api/midia/enviar/route.ts). Sem o proxy, essa
+      // resposta (JSON) fica sem os cabeçalhos de segurança das páginas.
+      // Valor literal: o Next lê o matcher por análise estática no build.
+      source: '/((?!_next/static|_next/image|api/midia/enviar).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },

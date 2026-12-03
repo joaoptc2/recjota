@@ -2,14 +2,16 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { clients, settings } from '@/server/db/schema';
+import { invalidateAgencySettingsCache } from '@/server/modules/settings/agency';
 import { getPortalClient, getShellBranding } from '@/server/modules/shell/queries';
 import { RoleName } from '@/shared/enums';
-import { resetDb } from '../../helpers/db';
+import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
 
 describe('leituras das cascas (layouts)', () => {
   beforeEach(async () => {
     await resetDb();
+    await resetRedis();
   });
 
   it('branding: o salvo em Configurações vale sobre o .env', async () => {
@@ -20,6 +22,8 @@ describe('leituras das cascas (layouts)', () => {
         { key: 'agency.name', value: 'Agência Nova', clientId: null },
         { key: 'agency.support_email', value: 'ajuda@agencia.test', clientId: null },
       ]);
+    // Gravação direta no banco: apaga o cache como o caso de uso faz ao salvar.
+    await invalidateAgencySettingsCache();
     expect(await getShellBranding()).toMatchObject({
       name: 'Agência Nova',
       supportEmail: 'ajuda@agencia.test',
@@ -38,6 +42,7 @@ describe('leituras das cascas (layouts)', () => {
       name: 'Acme Café',
       primaryColor: '#B45309',
       initial: 'A',
+      logoUrl: null,
     });
 
     // Cliente arquivado sai da conta; o seguinte não tem cor → a da agência.

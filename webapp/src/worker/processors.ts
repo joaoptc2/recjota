@@ -3,6 +3,7 @@ import type { Job } from 'bullmq';
 import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
+import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
 
 /**
  * Registro de processadores do worker: nome do job → função que o executa.
@@ -26,4 +27,7 @@ export type ProcessorRegistry = { [N in JobName]?: JobProcessor<N> };
 /** Cada módulo registra aqui os seus processadores. */
 export const processors: ProcessorRegistry = {
   [JobName.SendMail]: processSendMail,
+  [JobName.GenerateMediaDerivatives]: (data, { logger }) =>
+    generateMediaDerivatives(data.assetId, logger),
+  [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),
 };

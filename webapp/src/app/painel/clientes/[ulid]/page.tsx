@@ -1,0 +1,385 @@
+import type { Metadata } from 'next';
+import {
+  cancelarConvite,
+  convidar,
+  darAcesso,
+  mudarPapel,
+  reenviarConvite,
+  removerAcesso,
+} from '@/app/_actions/users';
+import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { BackLink } from '@/components/layout/back-link';
+import { FutureSection } from '@/components/layout/future-section';
+import { PageHeader } from '@/components/layout/page-header';
+import { LinkButton } from '@/components/ui/button';
+import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
+import { InviteForm } from '@/components/users/invite-form';
+import { LinkMemberForm } from '@/components/users/link-member-form';
+import { RoleForm } from '@/components/users/role-form';
+import { formatCalendarDate } from '@/server/lib/dates';
+import { withPageErrors } from '@/server/lib/page-guards';
+import { getClientDetail } from '@/server/modules/clients/queries';
+import { requireAgencyContext } from '@/server/modules/shell/guards';
+import { clientInitial } from '@/server/modules/shell/queries';
+import { getClientPeople } from '@/server/modules/users/queries';
+import { ClientStatus } from '@/shared/enums/client-status';
+import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
+
+type Params = { params: Promise<{ ulid: string }> };
+
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  const detail = await withPageErrors(() => getClientDetail(ctx, ulid));
+  return { title: detail.name };
+}
+
+const INACTIVE_BADGE = NEUTRAL_BADGE;
+
+function YesNo({ value }: { value: boolean }) {
+  return <>{value ? 'Sim' : 'Não'}</>;
+}
+
+/**
+ * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-138 a CLIENTES-149,
+ * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio). Os
+ * blocos de módulos futuros (Instagram, nuvem, posts, LGPD) dizem o que vem
+ * e quando, sem inventar dado.
+ */
+export default async function ClientPage({
+  params,
+  searchParams,
+}: Params & { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  const detail = await withPageErrors(() => getClientDetail(ctx, ulid));
+  const people = await withPageErrors(() => getClientPeople(ctx, ulid));
+  const notice = panelNoticeText((await searchParams).aviso);
+  const { approval } = detail;
+
+  return (
+    <>
+      <BackLink href={CLIENT_ROUTES.list}>Clientes</BackLink>
+      <PageHeader
+        titleOnMobile
+        title={detail.name}
+        subtitle={detail.legalName || 'Perfil do cliente'}
+        actions={
+          detail.permissions.update ? (
+            <LinkButton href={CLIENT_ROUTES.edit(detail.ulid)} variant="secondary">
+              Editar cliente
+            </LinkButton>
+          ) : undefined
+        }
+      />
+      <div className="mt-4 lg:mt-6">
+        <PageFeedbackProvider initial={notice}>
+          <div className="grid gap-4 lg:grid-cols-3">
+            <section className="card p-4 lg:col-span-1" aria-labelledby="aprovacao">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="aprovacao" className="text-sm font-semibold">
+                  Configuração de aprovação
+                </h2>
+                {detail.permissions.editSettings && (
+                  <LinkButton
+                    href={`${CLIENT_ROUTES.edit(detail.ulid)}#aprovacao`}
+                    variant="secondary"
+                    className="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs"
+                  >
+                    Editar configuração
+                  </LinkButton>
+                )}
+              </div>
+              <dl className="mt-3 space-y-2 text-sm">
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Aprovação obrigatória</dt>
+                  <dd>
+                    <YesNo value={approval.approvalRequired} />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Revisão interna antes</dt>
+                  <dd>
+                    <YesNo value={approval.internalReviewRequired} />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Prazo de decisão</dt>
+                  <dd>{approval.approvalDeadlineHours} h</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Aprovadores mínimos</dt>
+                  <dd>{approval.minApprovals}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Publicar ao aprovar</dt>
+                  <dd>
+                    <YesNo value={approval.autoPublishOnApproval} />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Fuso de exibição</dt>
+                  <dd>{detail.timezone}</dd>
+                </div>
+              </dl>
+              {!approval.configured && (
+                <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                  Ainda sem configuração salva: os posts novos deste cliente pedem aprovação com
+                  prazo de 48 h.
+                  {detail.permissions.editSettings
+                    ? ' Use "Editar configuração" para ajustar.'
+                    : ' Peça a um gestor de contas para ajustar.'}
+                </p>
+              )}
+              {approval.brandGuidelines !== null && (
+                <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Diretrizes da marca
+                  </h3>
+                  <p className="mt-1 whitespace-pre-line text-sm">{approval.brandGuidelines}</p>
+                </div>
+              )}
+            </section>
+
+            <section className="card p-4 lg:col-span-2" aria-labelledby="dados">
+              <h2 id="dados" className="text-sm font-semibold">
+                Dados do cliente
+              </h2>
+              <div className="mt-3 flex items-start gap-4">
+                {detail.logoUrl === null ? (
+                  <span
+                    aria-hidden="true"
+                    className="flex size-14 shrink-0 items-center justify-center rounded-lg text-lg font-semibold text-white"
+                    style={{ backgroundColor: detail.primaryColor ?? 'var(--color-brand-600)' }}
+                  >
+                    {clientInitial(detail.name)}
+                  </span>
+                ) : (
+                  // biome-ignore lint/performance/noImgElement: imagem privada servida pela rota com a policy
+                  <img
+                    src={detail.logoUrl}
+                    alt={`Logo de ${detail.name}`}
+                    className="size-14 shrink-0 rounded-lg border border-slate-200 bg-white object-contain dark:border-slate-700"
+                  />
+                )}
+                <dl className="grid min-w-0 flex-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Situação</dt>
+                    <dd className="mt-0.5">
+                      <Badge classes={ClientStatus.badgeClasses(detail.status)}>
+                        {ClientStatus.label(detail.status)}
+                      </Badge>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">CNPJ ou CPF</dt>
+                    <dd className="mt-0.5">{detail.document ?? '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Início do contrato</dt>
+                    <dd className="mt-0.5">{formatCalendarDate(detail.contractStart)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Cor</dt>
+                    <dd className="mt-0.5 flex items-center gap-2">
+                      {detail.primaryColor === null ? (
+                        'a da agência'
+                      ) : (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="size-4 rounded border border-slate-300 dark:border-slate-600"
+                            style={{ backgroundColor: detail.primaryColor }}
+                          />
+                          <span className="font-mono">{detail.primaryColor}</span>
+                        </>
+                      )}
+                    </dd>
+                  </div>
+                  {detail.notes !== null && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-slate-500 dark:text-slate-400">Observações</dt>
+                      <dd className="mt-0.5 whitespace-pre-line">{detail.notes}</dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+            </section>
+
+            <FutureSection
+              title="Contas conectadas"
+              module="A conexão com o Instagram"
+              phase="Fase C"
+              className="lg:col-span-2"
+            >
+              As contas do Instagram deste cliente aparecem aqui, com a validade do acesso e os
+              botões para conectar e reconectar.
+            </FutureSection>
+
+            <FutureSection
+              title="Arquivos na nuvem"
+              module="A conexão com Google Drive e OneDrive"
+              phase="Fase C"
+            >
+              As conexões com o Google Drive e o OneDrive do cliente aparecem aqui, com os arquivos
+              importados de cada uma.
+            </FutureSection>
+
+            <FutureSection
+              title="Últimos posts"
+              module="O módulo de posts"
+              phase="próxima etapa da Fase B"
+              className="lg:col-span-3"
+            >
+              Os 10 últimos posts do cliente, com o tipo, a data e a situação de cada um, aparecem
+              aqui.
+            </FutureSection>
+
+            {detail.permissions.update && (
+              <FutureSection
+                title="Dados do cliente (LGPD)"
+                module="A exportação e a exclusão de dados"
+                phase="Fase D"
+                className="lg:col-span-3"
+              >
+                Exportar tudo o que o sistema guarda sobre este cliente, ou apagar de vez.
+              </FutureSection>
+            )}
+
+            <section className="card lg:col-span-3" aria-labelledby="pessoas">
+              <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 id="pessoas" className="text-sm font-semibold">
+                  Pessoas com acesso
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Quem enxerga este cliente. Proprietários e administradores da agência enxergam
+                  todos os clientes sem aparecer aqui.
+                </p>
+              </header>
+              {people.members.length === 0 ? (
+                <EmptyState title="Ninguém vinculado a este cliente">
+                  {people.invite.canInvite
+                    ? 'Convide quem aprova os posts pelo formulário abaixo, ou dê acesso a alguém da equipe.'
+                    : 'Peça a um administrador para dar acesso à equipe e convidar quem aprova os posts.'}
+                </EmptyState>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {people.members.map((member) => (
+                    <li
+                      key={member.ulid}
+                      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">
+                          {member.name}
+                          {member.isSelf && (
+                            <span className="ml-1 text-xs font-normal text-slate-500 dark:text-slate-400">
+                              (você)
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {member.email} · {member.roleLabel}
+                          {member.isPrimaryContact ? ' · contato principal' : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!member.isActive && <Badge classes={INACTIVE_BADGE}>Desativado</Badge>}
+                        {member.roleOptions.length > 0 && (
+                          <RoleForm
+                            action={mudarPapel.bind(null, member.ulid)}
+                            roles={member.roleOptions}
+                            current={member.role}
+                            personName={member.name}
+                          />
+                        )}
+                        {member.canUnlink && (
+                          <ActionButton
+                            action={removerAcesso.bind(null, detail.ulid, member.ulid)}
+                            confirm={`Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir.`}
+                            confirmLabel="Remover acesso"
+                          >
+                            Remover acesso
+                          </ActionButton>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {people.canManageTeam && people.linkable.length > 0 && (
+                <div className="border-t border-slate-100 p-4 dark:border-slate-800">
+                  <h3 className="mb-2 text-sm font-medium">Dar acesso a alguém da equipe</h3>
+                  <LinkMemberForm
+                    action={darAcesso.bind(null, detail.ulid)}
+                    candidates={people.linkable}
+                  />
+                </div>
+              )}
+
+              {people.invite.canInvite && (
+                <div className="border-t border-slate-100 p-4 dark:border-slate-800">
+                  <h3 className="mb-2 text-sm font-medium">Convidar pessoa</h3>
+                  <InviteForm
+                    action={convidar}
+                    roles={people.invite.roles}
+                    defaultRole={people.invite.defaultRole}
+                    clientUlid={detail.ulid}
+                  />
+                </div>
+              )}
+
+              <div className="border-t border-slate-100 dark:border-slate-800">
+                <h3 className="px-4 pt-3 text-sm font-medium">Convites pendentes deste cliente</h3>
+                {people.invitations.length === 0 ? (
+                  <EmptyState title="Nenhum convite pendente">
+                    {people.invite.canInvite
+                      ? 'Convide pelo formulário acima: o link chega por e-mail e vale por 7 dias.'
+                      : 'Quando alguém da agência convidar uma pessoa para este cliente, o convite aparece aqui até ser aceito.'}
+                  </EmptyState>
+                ) : (
+                  <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {people.invitations.map((invitation) => (
+                      <li
+                        key={invitation.ulid}
+                        className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">
+                            {invitation.name ?? invitation.email}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {invitation.email} · {invitation.roleLabel} · expira{' '}
+                            {invitation.expiresOn}
+                          </p>
+                        </div>
+                        {invitation.canRevoke && (
+                          <div className="flex gap-2">
+                            <ActionButton
+                              action={reenviarConvite.bind(null, invitation.ulid)}
+                              pendingLabel="Reenviando…"
+                            >
+                              Reenviar
+                            </ActionButton>
+                            <ActionButton
+                              action={cancelarConvite.bind(null, invitation.ulid)}
+                              confirm={`Cancelar o convite de ${invitation.email}?`}
+                              confirmLabel="Cancelar convite"
+                            >
+                              Cancelar
+                            </ActionButton>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          </div>
+        </PageFeedbackProvider>
+      </div>
+    </>
+  );
+}

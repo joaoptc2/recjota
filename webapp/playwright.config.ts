@@ -30,6 +30,12 @@ const baseURL = `http://localhost:${PORT}`;
 const DATABASE_URL =
   process.env.E2E_DATABASE_URL ?? `postgres://postgres@127.0.0.1:54329/${RUN_NAME}`;
 const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
+/**
+ * Pasta de arquivos (logos enviadas) própria de cada porta, fora do build:
+ * caminho absoluto, porque o servidor standalone muda o diretório atual para
+ * .next/standalone. O scripts/e2e-db.ts a esvazia no início de cada execução.
+ */
+const STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${PORT}`);
 
 /**
  * Navegador: o do Playwright instalado. Se a revisão esperada não estiver
@@ -110,6 +116,7 @@ export default defineConfig({
       DATABASE_URL,
       REDIS_URL,
       REDIS_PREFIX: RUN_NAME,
+      STORAGE_PATH,
       MAIL_DRIVER: 'log',
       LOG_LEVEL: 'warn',
       AGENCY_NAME: 'Agência Demo',

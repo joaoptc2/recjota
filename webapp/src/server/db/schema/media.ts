@@ -9,6 +9,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { CloudProvider } from '../../../shared/enums/cloud-provider';
 import { ConnectionStatus } from '../../../shared/enums/connection-status';
+import { MediaProcessingStatus } from '../../../shared/enums/media-processing-status';
 import { MediaSource } from '../../../shared/enums/media-source';
 import {
   bigintRef,
@@ -129,6 +130,14 @@ export const mediaAssets = pgTable(
     publicTempPath: text('public_temp_path'),
     publicTempExpiresAt: timestamptz('public_temp_expires_at'),
     tags: jsonb('tags').$type<string[]>(),
+    /**
+     * Só no webapp: situação dos derivados (miniatura, preview e, em vídeo,
+     * o quadro de capa), gerados pelo worker. O envio grava `pending`; as
+     * linhas importadas do Laravel ficam com o padrão `ready`.
+     */
+    processingStatus: text('processing_status', { enum: MediaProcessingStatus.values })
+      .notNull()
+      .default(MediaProcessingStatus.Ready),
     ...timestamps(),
     ...softDeletes(),
   },
@@ -138,6 +147,9 @@ export const mediaAssets = pgTable(
     index('media_assets_client_id_checksum_index').on(t.clientId, t.checksum),
     index('media_assets_external_idx').on(t.externalAccountId, t.externalFileId),
     enumCheck('media_assets', t.source, MediaSource.values),
+    enumCheck('media_assets', t.processingStatus, MediaProcessingStatus.values),
+    // Mídias à espera do worker (a limpeza horária reenfileira as esquecidas).
+    index('media_assets_processing_status_idx').on(t.processingStatus, t.createdAt),
     // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
     index('media_assets_folder_id_index').on(t.folderId),
     index('media_assets_uploaded_by_index').on(t.uploadedBy),

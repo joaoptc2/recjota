@@ -1,24 +1,151 @@
 import type { Metadata } from 'next';
-import { forbidden } from 'next/navigation';
-import { ComingSoon } from '@/components/layout/coming-soon';
+import NextLink from 'next/link';
 import { PageHeader } from '@/components/layout/page-header';
+import { LinkButton } from '@/components/ui/button';
+import { Alert, Badge, Card, EmptyState } from '@/components/ui/display';
+import { withPageErrors } from '@/server/lib/page-guards';
+import { listClients } from '@/server/modules/clients/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { ClientStatus } from '@/shared/enums/client-status';
+import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 
 export const metadata: Metadata = { title: 'Clientes' };
 
-/** Provisória: a tela real substitui esta na Fase B (docs/ARQUITETURA.md, seção 13). */
-export default async function ClientsPage() {
+/**
+ * `/painel/clientes` (CLIENTES-021, CLIENTES-134 a CLIENTES-137, TELAS-118):
+ * clientes do contexto por nome, sem paginação nem busca (como no Laravel);
+ * tabela a partir de 640 px, cartões abaixo.
+ */
+export default async function ClientsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const ctx = await requireAgencyContext();
-  if (!canOpenAgencyArea(ctx, 'clients')) {
-    forbidden();
-  }
+  const page = await withPageErrors(() => listClients(ctx));
+  const query = await searchParams;
+  const notice = panelNoticeText(query.aviso);
+  // Vindo de uma tela por cliente sem cliente atribuído (ex.: Biblioteca, MIDIA-128).
+  const error = panelErrorText(query.erro);
+
   return (
     <>
-      <PageHeader title="Clientes" subtitle="Perfis atendidos pela agência" />
-      <ComingSoon module="A lista de clientes" phase="B">
-        Cada cliente com as contas conectadas, a equipe com acesso e os dados de LGPD.
-      </ComingSoon>
+      <PageHeader
+        title="Clientes"
+        subtitle="Perfis atendidos pela agência"
+        actions={
+          page.canCreate ? (
+            <LinkButton href={CLIENT_ROUTES.create}>Novo cliente</LinkButton>
+          ) : undefined
+        }
+      />
+      <div className="mt-4 lg:mt-6">
+        {error !== null && (
+          <Alert type="error" className="mb-4" data-testid="page-error">
+            {error}
+          </Alert>
+        )}
+        {notice !== null && (
+          <Alert type="success" className="mb-4">
+            {notice}
+          </Alert>
+        )}
+        {page.items.length === 0 ? (
+          <Card>
+            {page.seesEveryClient ? (
+              <EmptyState
+                title="Nenhum cliente cadastrado"
+                action={
+                  page.canCreate ? { label: 'Novo cliente', href: CLIENT_ROUTES.create } : undefined
+                }
+              >
+                Cadastre o primeiro cliente com nome, fuso e cor. Depois configure a aprovação e
+                convide quem aprova os posts.
+              </EmptyState>
+            ) : (
+              <EmptyState title="Nenhum cliente atribuído a você">
+                Peça a um administrador para vincular você a um cliente. O vínculo é o que define
+                tudo o que você enxerga no sistema.
+              </EmptyState>
+            )}
+          </Card>
+        ) : (
+          <>
+            <div className="card hidden overflow-hidden sm:block">
+              <table className="w-full text-sm">
+                <caption className="sr-only">Clientes</caption>
+                <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5 font-medium">
+                      Cliente
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">
+                      Status
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">
+                      Fuso
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                      Contas
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                      Posts
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {page.items.map((client) => (
+                    <tr key={client.ulid} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3">
+                        <NextLink
+                          href={CLIENT_ROUTES.show(client.ulid)}
+                          className="font-medium hover:underline"
+                        >
+                          {client.name}
+                        </NextLink>
+                        {client.approvalRequired && (
+                          <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
+                            aprovação obrigatória
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge classes={ClientStatus.badgeClasses(client.status)}>
+                          {ClientStatus.label(client.status)}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                        {client.timezone}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{client.accountsCount}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{client.postsCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <ul className="space-y-3 sm:hidden" aria-label="Clientes">
+              {page.items.map((client) => (
+                <li key={client.ulid}>
+                  <NextLink href={CLIENT_ROUTES.show(client.ulid)} className="card block p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-medium">{client.name}</p>
+                      <Badge classes={ClientStatus.badgeClasses(client.status)}>
+                        {ClientStatus.label(client.status)}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {client.accountsCount} conta(s) · {client.postsCount} post(s) ·{' '}
+                      {client.timezone}
+                    </p>
+                  </NextLink>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     </>
   );
 }

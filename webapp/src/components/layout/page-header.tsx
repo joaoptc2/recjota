@@ -13,12 +13,19 @@ export function PageHeader({
   variant = 'agency',
   actions,
   className,
+  titleOnMobile = false,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
   variant?: 'agency' | 'portal';
   actions?: ReactNode;
   className?: string;
+  /**
+   * Telas de um registro (cliente, post): o cabeçalho do celular mostra a
+   * área ("Clientes"), então o título (o nome do registro) aparece também
+   * abaixo de 1024 px.
+   */
+  titleOnMobile?: boolean;
 }) {
   return (
     <div className={cn('flex flex-wrap items-start justify-between gap-3', className)}>
@@ -26,7 +33,11 @@ export function PageHeader({
         <h1
           className={cn(
             'font-semibold tracking-tight',
-            variant === 'agency' ? 'sr-only text-2xl lg:not-sr-only' : 'text-xl',
+            variant === 'portal'
+              ? 'text-xl'
+              : titleOnMobile
+                ? 'text-xl lg:text-2xl'
+                : 'sr-only text-2xl lg:not-sr-only',
           )}
         >
           {title}
@@ -35,7 +46,7 @@ export function PageHeader({
           <p
             className={cn(
               'text-sm text-slate-500 dark:text-slate-400',
-              variant === 'agency' ? 'lg:mt-1' : 'mt-1',
+              variant === 'agency' && !titleOnMobile ? 'lg:mt-1' : 'mt-1',
             )}
           >
             {subtitle}

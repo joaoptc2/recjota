@@ -157,6 +157,38 @@ describe('convites', () => {
       });
     });
 
+    it('convite de Configurações (escopo da agência): papel de cliente é "Escolha um papel válido." no papel e o cliente é ignorado (AUTH-117, AUTH-038)', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const client = await createClient();
+      const ctx = await contextFor(owner);
+      for (const role of [RoleName.ClientAdmin, RoleName.ClientViewer, 'chefe']) {
+        expect(
+          await fieldErrors(
+            inviteUser(ctx, { email: 'c@cliente.test', role }, { scope: 'agency' }),
+          ),
+        ).toEqual({ role: ['Escolha um papel válido.'] });
+        expect(
+          await fieldErrors(
+            inviteUser(
+              ctx,
+              { email: 'c@cliente.test', role, clientUlid: client.ulid },
+              { scope: 'agency' },
+            ),
+          ),
+        ).toEqual({ role: ['Escolha um papel válido.'] });
+      }
+      expect(await getDb().select().from(invitations)).toHaveLength(0);
+
+      // Papel de agência com um cliente montado à mão: vira convite da agência sem cliente.
+      await inviteUser(
+        ctx,
+        { email: 'g@agencia.test', role: RoleName.Gestor, clientUlid: client.ulid },
+        { scope: 'agency' },
+      );
+      const [row] = await getDb().select().from(invitations);
+      expect(row).toMatchObject({ type: UserType.Agency, role: RoleName.Gestor, clientId: null });
+    });
+
     it('só owner convida owner; admin convida os demais papéis da agência', async () => {
       const owner = await createUser({ role: RoleName.Owner });
       const admin = await createUser({ role: RoleName.Admin });

@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import {
+  escapeLike,
+  foldForSearch,
+  originalRelativePath,
+  safeStoredFilename,
+  slugify,
+} from '@/server/modules/media/rules';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
+import {
+  aspectRatio,
+  checkMediaFileBeforeUpload,
+  cleanUploadedFilename,
+  dimensionsLabel,
+  durationLabel,
+  humanSize,
+  MEDIA_ACCEPT_ATTRIBUTE,
+  parseMediaSearch,
+  parseMediaTypeFilter,
+} from '@/shared/rules/media';
+
+describe('regras puras da mídia', () => {
+  it('humanSize: "—", KB sem casas com ponto de milhar, MB com uma casa (MIDIA-014)', () => {
+    expect(humanSize(null)).toBe('—');
+    expect(humanSize(48_213)).toBe('47 KB');
+    expect(humanSize(1_023_488)).toBe('1.000 KB');
+    expect(humanSize(1_048_575)).toBe('1.024 KB');
+    expect(humanSize(1_048_576)).toBe('1,0 MB');
+    expect(humanSize(1_153_434)).toBe('1,1 MB');
+    expect(humanSize(1_200_000_000)).toBe('1.144,4 MB');
+  });
+
+  it('dimensionsLabel e aspectRatio (MIDIA-013, MIDIA-014); duração do vídeo', () => {
+    expect(dimensionsLabel(1080, 1350)).toBe('1080×1350');
+    expect(dimensionsLabel(null, 1350)).toBe('—');
+    expect(dimensionsLabel(0, 10)).toBe('—');
+    expect(aspectRatio(1080, 1350)).toBe(0.8);
+    expect(aspectRatio(1080, 1366)).toBe(0.7906);
+    expect(aspectRatio(1080, null)).toBeNull();
+    expect(durationLabel(42_400)).toBe('0:42');
+    expect(durationLabel(3_723_000)).toBe('1:02:03');
+    expect(durationLabel(null)).toBeNull();
+  });
+
+  it('nome seguro no disco: ASCII, slug, 60 caracteres, 8 aleatórios e extensão pelo MIME (MIDIA-022, MIDIA-345)', () => {
+    expect(safeStoredFilename('Promoção de Verão.JPG', 'image/jpeg')).toMatch(/^promocao-de-verao-[A-Za-z0-9]{8}\.jpg$/);
+    expect(safeStoredFilename('foto.php', 'image/png')).toMatch(/^foto-[A-Za-z0-9]{8}\.png$/);
+    expect(safeStoredFilename('.htaccess', 'image/gif')).toMatch(/^htaccess-[A-Za-z0-9]{8}\.gif$/);
+    expect(safeStoredFilename('日本語.mov', 'video/quicktime')).toMatch(/^arquivo-[A-Za-z0-9]{8}\.mov$/);
+    expect(safeStoredFilename(`${'b'.repeat(70)}.mp4`, 'video/mp4')).toMatch(/^b{60}-[A-Za-z0-9]{8}\.mp4$/);
+    expect(slugify('Ação & Reação — Ünïcode')).toBe('acao-reacao-unicode');
+    expect(originalRelativePath(7, '01J0000000000000000000000A', 'x-ab.jpg')).toBe(
+      'clients/7/midia/01J0000000000000000000000A-x-ab.jpg',
+    );
+  });
+
+  it('busca: % _ e \\ escapados; acentos e maiúsculas dobrados como no translate do SQL (MIDIA-251)', () => {
+    expect(escapeLike('50%_off\\x')).toBe('50\\%\\_off\\\\x');
+    expect(foldForSearch('PROMOÇÃO Verão Ñandú')).toBe('promocao verao nandu');
+    expect(parseMediaSearch(`  ${'x'.repeat(150)} `)).toHaveLength(100);
+    expect(parseMediaTypeFilter('video')).toBe('video');
+    expect(parseMediaTypeFilter('outro')).toBe('todos');
+  });
+
+  it('nome enviado: sem pasta e sem caracteres de controle; vazio vira nulo', () => {
+    expect(cleanUploadedFilename('C:\\fotos\\praia.jpg')).toBe('praia.jpg');
+    expect(cleanUploadedFilename('a/b/c.png')).toBe('c.png');
+    expect(cleanUploadedFilename('ok\u0000\u0007.png')).toBe('ok.png');
+    expect(cleanUploadedFilename('   ')).toBeNull();
+    expect(cleanUploadedFilename(null)).toBeNull();
+  });
+
+  it('conferência no navegador antes de enviar: 100 MB e tipo informado (MIDIA-190, Adaptações item 7)', () => {
+    expect(MEDIA_ACCEPT_ATTRIBUTE).toBe(
+      'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime',
+    );
+    expect(checkMediaFileBeforeUpload({ name: 'a.jpg', size: 10, type: 'image/jpeg' })).toBeNull();
+    expect(checkMediaFileBeforeUpload({ name: 'a', size: 10, type: '' })).toBeNull();
+    expect(checkMediaFileBeforeUpload({ name: 'v.mp4', size: 101 * 1024 * 1024, type: 'video/mp4' })).toBe(
+      'O arquivo passa de 100 MB, o máximo aceito. Reduza o arquivo (ou exporte o vídeo com menos qualidade) e envie de novo.',
+    );
+    expect(checkMediaFileBeforeUpload({ name: 'a.pdf', size: 10, type: 'application/pdf' })).toBe(
+      'Tipo de arquivo não aceito (application/pdf). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
+    );
+  });
+
+  it('endereços da biblioteca e da entrega (MIDIA-015)', () => {
+    expect(MEDIA_ROUTES.file('01J0000000000000000000000A', 'miniatura')).toBe(
+      '/api/midia/01J0000000000000000000000A/miniatura',
+    );
+    expect(MEDIA_ROUTES.library({ cliente: 'C', pasta: 'P', busca: 'x y', tipo: 'video', pagina: 2 })).toBe(
+      '/painel/biblioteca?cliente=C&pasta=P&busca=x+y&tipo=video&pagina=2',
+    );
+    expect(MEDIA_ROUTES.library({ tipo: 'todos', pagina: 1 })).toBe('/painel/biblioteca');
+    expect(MEDIA_ROUTES.upload('C', null)).toBe('/api/midia/enviar?cliente=C');
+  });
+});

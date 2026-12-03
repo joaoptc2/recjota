@@ -1,0 +1,91 @@
+'use client';
+
+import { useActionState } from 'react';
+import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
+import { SubmitButton } from '@/components/ui/submit-button';
+import type { ActionResult } from '@/server/lib/action-result';
+
+type State = ActionResult<{ role: string }> | null;
+
+/**
+ * Formulário de convite (AUTH-187): "Nome (opcional)", "E-mail", "Papel" e
+ * "Enviar convite"; erros abaixo de cada campo, inclusive o do nome
+ * (AUTH-327). Depois de enviar, nome e e-mail ficam limpos e o papel
+ * escolhido continua (AUTH-041). Na página do cliente, o cliente vai num
+ * campo oculto.
+ */
+export function InviteForm({
+  action,
+  roles,
+  defaultRole,
+  clientUlid,
+}: {
+  action: (state: State, formData: FormData) => Promise<State>;
+  roles: ReadonlyArray<{ value: string; label: string }>;
+  defaultRole: string | null;
+  clientUlid?: string;
+}) {
+  const [state, formAction] = useActionState(action, null);
+  const failed = state !== null && !state.ok;
+  const role =
+    (failed ? fieldValue(state, 'role') : state?.ok ? state.data?.role : undefined) ??
+    defaultRole ??
+    '';
+  const name = failed ? (fieldValue(state, 'name') ?? '') : '';
+  const email = failed ? (fieldValue(state, 'email') ?? '') : '';
+  const formKey = `${state === null ? 'novo' : state.ok ? `ok-${state.message}` : 'erro'}-${role}-${name}-${email}`;
+  const idPrefix = clientUlid === undefined ? 'invite' : 'client-invite';
+  return (
+    <>
+      <FormAlerts state={state} fields={['name', 'email', 'role', 'clientUlid']} />
+      <form
+        key={formKey}
+        action={formAction}
+        className="grid gap-3 sm:grid-cols-4"
+        noValidate
+        data-testid={`${idPrefix}-form`}
+      >
+        {clientUlid !== undefined && <input type="hidden" name="clientUlid" value={clientUlid} />}
+        <Field id={`${idPrefix}-name`} label="Nome (opcional)" errors={fieldErrors(state, 'name')}>
+          <Input
+            {...fieldA11y(`${idPrefix}-name`, fieldErrors(state, 'name'))}
+            name="name"
+            maxLength={255}
+            autoComplete="off"
+            defaultValue={name}
+          />
+        </Field>
+        <Field id={`${idPrefix}-email`} label="E-mail" errors={fieldErrors(state, 'email')}>
+          <Input
+            {...fieldA11y(`${idPrefix}-email`, fieldErrors(state, 'email'))}
+            name="email"
+            type="email"
+            inputMode="email"
+            autoComplete="off"
+            required
+            defaultValue={email}
+          />
+        </Field>
+        <Field id={`${idPrefix}-role`} label="Papel" errors={fieldErrors(state, 'role')}>
+          <Select
+            {...fieldA11y(`${idPrefix}-role`, fieldErrors(state, 'role'))}
+            name="role"
+            defaultValue={role}
+          >
+            {roles.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="flex items-end">
+          <SubmitButton block pendingLabel="Enviando…">
+            Enviar convite
+          </SubmitButton>
+        </div>
+      </form>
+    </>
+  );
+}

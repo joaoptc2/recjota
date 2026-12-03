@@ -5,7 +5,12 @@ import { linkedClientIds } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { clients } from '@/server/db/schema';
 import { logger } from '@/server/lib/logger';
-import { type AgencyBranding, defaultBranding, getAgencyBranding } from '@/server/mail/branding';
+import { clientLogoUrl } from '@/server/modules/clients/rules';
+import {
+  type AgencyBranding,
+  defaultBranding,
+  getAgencyBranding,
+} from '@/server/modules/settings/agency';
 
 /**
  * Leituras das cascas (layouts) do painel, do portal e das telas públicas.
@@ -41,6 +46,8 @@ export interface PortalClient {
   primaryColor: string;
   /** Inicial mostrada no quadrado do cabeçalho (TELAS-026). */
   initial: string;
+  /** Logo do cliente (rota com a policy), ou `null` para mostrar a inicial. */
+  logoUrl: string | null;
 }
 
 /** Cor primária do cliente ou, sem cor válida, a da agência (`Client::primaryColor()`). */
@@ -68,7 +75,12 @@ export const getPortalClient = cache(async (userId: number): Promise<PortalClien
     return null;
   }
   const [row] = await getDb()
-    .select({ ulid: clients.ulid, name: clients.name, brandColors: clients.brandColors })
+    .select({
+      ulid: clients.ulid,
+      name: clients.name,
+      brandColors: clients.brandColors,
+      logoPath: clients.logoPath,
+    })
     .from(clients)
     .where(and(eq(clients.id, firstId), isNull(clients.deletedAt)))
     .limit(1);
@@ -81,5 +93,6 @@ export const getPortalClient = cache(async (userId: number): Promise<PortalClien
     name: row.name,
     primaryColor: resolvePrimaryColor(row.brandColors?.primary, branding.primaryColor),
     initial: clientInitial(row.name),
+    logoUrl: clientLogoUrl(row),
   };
 });
