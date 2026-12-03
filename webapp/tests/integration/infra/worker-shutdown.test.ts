@@ -1,101 +1,101 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeQueues, enqueue, getQueue, getRedis, JobName, QueueName } from '@/server/jobs/queues';
-import { getEnv, resetEnvCache } from '@/server/lib/env';
-import { type StartWorkerOptions, startWorker } from '@/worker/main';
-import { resetRedis } from '../../helpers/db';
-import { startTcpProxy, type TcpProxy } from '../../helpers/tcp-proxy';
+import type { Redis } from 'ioredis';
+import { beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { getPool } from '@/server/db/client';
+import { QueueName, WORKER_RECONNECT_MAX_DELAY_MS } from '@/server/jobs/queues';
+import { startWorker } from '@/worker/main';
+import {
+  jobState,
+  sleep,
+  startMailWorker,
+  timed,
+  useRedisProxy,
+} from '../../helpers/worker-shutdown';
 
 /**
  * Encerramento do worker (SIGTERM) com o Redis caindo, voltando ou travando
  * (proxy TCP entre o worker e o Redis de teste). O processador de um job não
  * usa a conexão do Worker (chama API, grava no banco): ele nunca pode ser
- * abandonado no meio por causa do Redis, só pelo prazo do encerramento.
+ * abandonado no meio por causa do Redis, só pelo prazo do encerramento. As
+ * quedas longas, que dependem do lock do job, ficam em worker-job-lock.test.ts.
  */
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Avisos do log do worker (`component: 'worker'`), para conferir o que ele diz. */
+const workerLog = vi.hoisted(() => ({ warn: undefined as MockInstance | undefined }));
 
-async function timed<T>(promise: Promise<T>): Promise<{ elapsed: number; error: unknown }> {
-  const start = Date.now();
-  const error = await promise.then(
-    () => null,
-    (e: unknown) => e,
-  );
-  return { elapsed: Date.now() - start, error };
+vi.mock('@/server/lib/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/lib/logger')>();
+  return {
+    ...actual,
+    createLogger(bindings: Record<string, unknown>) {
+      const child = actual.createLogger(bindings);
+      if (bindings.component === 'worker') {
+        workerLog.warn = vi.spyOn(child, 'warn');
+      }
+      return child;
+    },
+  };
+});
+
+/** Avisos do worker sobre o fechamento do banco: `[campos, mensagem]`. */
+function dbCloseWarnings(): [Record<string, unknown>, string][] {
+  const calls = (workerLog.warn?.mock.calls ?? []) as [Record<string, unknown>, string][];
+  return calls.filter(([fields]) => typeof fields === 'object' && 'dbCloseTimeoutMs' in fields);
 }
 
-/** Espera a conexão compartilhada voltar (reconexão com espera de até ~5 s). */
-async function waitUntilRedisBack(): Promise<void> {
-  await vi.waitFor(() => expect(getRedis().status).toBe('ready'), {
-    timeout: 12_000,
-    interval: 50,
+/**
+ * Resolve no próximo aviso de reconexão da conexão do Worker com a espera no
+ * máximo (`WORKER_RECONNECT_MAX_DELAY_MS`): a tentativa seguinte só sai daqui
+ * a pelo menos 1 s.
+ */
+function nextSlowReconnect(connection: Redis): Promise<void> {
+  return new Promise((resolve) => {
+    const onReconnecting = (delay: number) => {
+      if (delay >= WORKER_RECONNECT_MAX_DELAY_MS) {
+        connection.off('reconnecting', onReconnecting);
+        resolve();
+      }
+    };
+    connection.on('reconnecting', onReconnecting);
   });
 }
 
 describe('encerramento do worker com o Redis instável', () => {
-  let proxy: TcpProxy;
+  const proxy = useRedisProxy();
 
-  beforeEach(async () => {
-    await resetRedis();
-    proxy = await startTcpProxy(getEnv().REDIS_URL);
-    vi.stubEnv('REDIS_URL', proxy.url);
-    resetEnvCache();
+  beforeEach(() => {
+    workerLog.warn?.mockClear();
   });
 
-  afterEach(async () => {
-    await proxy.restore();
-    await closeQueues();
-    await proxy.close();
-    vi.unstubAllEnvs();
-    resetEnvCache();
-    await resetRedis();
+  it('encerramento normal com o Redis no ar: espera o job em andamento, grava a conclusão e não deixa nada aberto', async () => {
+    const { handle, jobId, state } = await startMailWorker(1_500);
+    const { elapsed, error } = await timed(handle.stop());
+    expect(error).toBeNull();
+    expect(state.finished).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(elapsed).toBeLessThan(3_500);
+    // Nenhum timer nem socket do worker (Redis, Postgres) segurando o processo.
+    const leftovers = async () => {
+      for (let i = 0; i < 10; i++) {
+        await sleep(100);
+        const open = process
+          .getActiveResourcesInfo()
+          .filter((type) => type === 'Timeout' || type === 'TCPSocketWrap');
+        if (open.length === 0) return open;
+      }
+      return process.getActiveResourcesInfo();
+    };
+    expect(await leftovers()).toEqual([]);
+    expect(await jobState(jobId)).toBe('completed');
   });
-
-  /**
-   * Worker só da fila de e-mail com um processador SendMail controlado: dura
-   * `ms` ou até `release()`. `finished` diz se ele já terminou.
-   */
-  async function startMailWorker(ms: number, shutdown: StartWorkerOptions['shutdown'] = {}) {
-    let markStarted: () => void = () => undefined;
-    const started = new Promise<void>((resolve) => {
-      markStarted = resolve;
-    });
-    let release: () => void = () => undefined;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const state = { finished: false };
-    const handle = await startWorker({
-      processors: {
-        [JobName.SendMail]: async () => {
-          markStarted();
-          await Promise.race([sleep(ms), released]);
-          state.finished = true;
-          return {};
-        },
-      },
-      schedulers: [],
-      queues: [QueueName.Mail],
-      shutdown,
-    });
-    const job = await enqueue(JobName.SendMail, { template: 'convite', to: ['ana@agencia.test'] });
-    await started;
-    return { handle, jobId: job.id as string, state, release };
-  }
-
-  /** Estado do job no Redis (com o proxy restaurado). */
-  async function jobState(jobId: string): Promise<string> {
-    await waitUntilRedisBack();
-    return getQueue(QueueName.Mail).getJobState(jobId);
-  }
 
   it('queda curta durante o encerramento: espera o job terminar e grava a conclusão na volta do Redis', async () => {
     const { handle, jobId, state } = await startMailWorker(3_000);
     const start = Date.now();
     const stopping = handle.stop();
     await sleep(200);
-    await proxy.cut();
+    await proxy().cut();
     await sleep(300);
-    await proxy.restore();
+    await proxy().restore();
     await stopping;
     // O processador não depende da conexão do Worker: não pode ser abandonado
     // no meio (efeito externo feito e estado não gravado).
@@ -110,12 +110,70 @@ describe('encerramento do worker com o Redis instável', () => {
     const start = Date.now();
     const stopping = handle.stop();
     await sleep(200);
-    await proxy.cut();
+    await proxy().cut();
     await sleep(1_800);
     expect(state.finished).toBe(true);
-    await proxy.restore();
+    await proxy().restore();
     await stopping;
     expect(Date.now() - start).toBeGreaterThanOrEqual(2_000);
+    expect(await jobState(jobId)).toBe('completed');
+  });
+
+  it('Redis fora por mais de 6 s que volta perto do fim da espera pela reconexão: a conclusão é gravada', async () => {
+    // Backoff real da conexão do Worker. Com o padrão do ioredis (até 5 s +
+    // 0–200 ms), depois de ~6,4 s de queda a tentativa seguinte só sairia
+    // ~5 s depois, com a espera já encerrada: o job ficaria `active`.
+    const { handle, jobId, state } = await startMailWorker(1_000, { reconnectGraceMs: 9_500 });
+    const stopping = handle.stop();
+    await sleep(200);
+    await proxy().cut();
+    await sleep(8_000);
+    expect(state.finished).toBe(true);
+    // A espera pela reconexão termina em finishedAt + 9,5 s (~2,3 s depois daqui).
+    await proxy().restore();
+    await stopping;
+    const stoppedAt = Date.now();
+    expect(await jobState(jobId)).toBe('completed');
+    // Gravou na volta do Redis, não desistiu no fim da espera.
+    expect(stoppedAt).toBeLessThan(state.finishedAt + 9_500);
+  });
+
+  it('Redis que volta no fim da espera pela reconexão, antes da tentativa seguinte: a conclusão é gravada', async () => {
+    // A espera (300 ms) começa quando o processador termina e acaba antes da
+    // próxima tentativa de reconexão (≥ 1 s); o Redis volta no meio dela.
+    // Sem esperar o resultado dessa tentativa, o worker desistiria com o
+    // Redis já no ar e o job ficaria `active`.
+    const { handle, jobId, state, release } = await startMailWorker(60_000, {
+      reconnectGraceMs: 300,
+    });
+    await proxy().cut();
+    await nextSlowReconnect(handle.connection);
+    const stopping = handle.stop();
+    release();
+    await sleep(150);
+    await proxy().restore();
+    const { elapsed, error } = await timed(stopping);
+    expect(error).toBeNull();
+    expect(state.finished).toBe(true);
+    expect(elapsed).toBeLessThan(3_000);
+    expect(await jobState(jobId)).toBe('completed');
+  });
+
+  it('Redis que volta no fim do prazo do encerramento, antes da tentativa seguinte: a conclusão é gravada', async () => {
+    // Mesmo caso no prazo (300 ms), com a espera pela reconexão longa.
+    const { handle, jobId, state, release } = await startMailWorker(60_000, {
+      jobsTimeoutMs: 300,
+    });
+    await proxy().cut();
+    await nextSlowReconnect(handle.connection);
+    const stopping = handle.stop();
+    release();
+    await sleep(150);
+    await proxy().restore();
+    const { elapsed, error } = await timed(stopping);
+    expect(error).toBeNull();
+    expect(state.finished).toBe(true);
+    expect(elapsed).toBeLessThan(3_000);
     expect(await jobState(jobId)).toBe('completed');
   });
 
@@ -124,7 +182,7 @@ describe('encerramento do worker com o Redis instável', () => {
     const start = Date.now();
     const stopping = handle.stop();
     await sleep(200);
-    await proxy.cut();
+    await proxy().cut();
     await stopping;
     const elapsed = Date.now() - start;
     expect(state.finished).toBe(true);
@@ -133,13 +191,13 @@ describe('encerramento do worker com o Redis instável', () => {
     expect(elapsed).toBeGreaterThanOrEqual(3_500);
     expect(elapsed).toBeLessThan(7_000);
     // A conclusão não foi gravada: o job segue ativo e volta como travado.
-    await proxy.restore();
+    await proxy().restore();
     expect(await jobState(jobId)).toBe('active');
   });
 
   it('o worker encerra na hora se o Redis já está fora no SIGTERM e não há job em andamento', async () => {
     const handle = await startWorker({ processors: {}, schedulers: [], queues: [QueueName.Mail] });
-    await proxy.cut();
+    await proxy().cut();
     // Mais que o bloqueio da busca de job (5 s + 1 s de folga do BullMQ):
     // depois dele o Worker fica com uma busca guardada na conexão, e o
     // `close()` esperaria a volta do Redis por ela, sem nada a gravar.
@@ -151,7 +209,7 @@ describe('encerramento do worker com o Redis instável', () => {
 
   it('Redis já fora no SIGTERM com job em andamento: espera o job terminar antes de sair', async () => {
     const { handle, state } = await startMailWorker(3_000, { reconnectGraceMs: 1_000 });
-    await proxy.cut();
+    await proxy().cut();
     await sleep(500);
     const { elapsed, error } = await timed(handle.stop());
     expect(error).toBeNull();
@@ -175,9 +233,50 @@ describe('encerramento do worker com o Redis instável', () => {
     expect(await jobState(jobId)).toBe('active');
   });
 
+  it('job abandonado no prazo que segura uma conexão do banco não prende o encerramento', async () => {
+    // Sem limite, o pool.end() esperaria o processador devolver a conexão.
+    const { handle, state, release } = await startMailWorker(
+      6_000,
+      { jobsTimeoutMs: 1_000, dbCloseTimeoutMs: 500 },
+      { holdDbConnection: true },
+    );
+    const { elapsed, error } = await timed(handle.stop());
+    expect(error).toBeNull();
+    expect(state.finished).toBe(false);
+    // 1 s de prazo + até 2 s para os Workers soltarem + 0,5 s para o banco.
+    expect(elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(elapsed).toBeLessThan(4_500);
+    const warnings = dbCloseWarnings();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.[0]).toMatchObject({ running: 1 });
+    expect(warnings[0]?.[1]).toContain('job abandonado');
+    release();
+    await vi.waitFor(() => expect(state.finished).toBe(true));
+  });
+
+  it('Postgres que não fecha no prazo sem job em andamento: sai no prazo e o aviso não culpa um job', async () => {
+    const { handle, state } = await startMailWorker(200, { dbCloseTimeoutMs: 500 });
+    // Conexão emprestada fora de qualquer job (como um Postgres lento): o
+    // pool.end() espera ela voltar.
+    const client = await getPool().connect();
+    try {
+      const { elapsed, error } = await timed(handle.stop());
+      expect(error).toBeNull();
+      expect(state.finished).toBe(true);
+      expect(elapsed).toBeGreaterThanOrEqual(500);
+      expect(elapsed).toBeLessThan(2_500);
+    } finally {
+      client.release();
+    }
+    const warnings = dbCloseWarnings();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.[0]).toMatchObject({ running: 0 });
+    expect(warnings[0]?.[1]).not.toContain('job abandonado');
+  });
+
   it('Redis travado (conexão pronta que não responde) no encerramento: sai no prazo', async () => {
     const { handle, state } = await startMailWorker(300, { jobsTimeoutMs: 1_500 });
-    proxy.stall();
+    proxy().stall();
     const { elapsed, error } = await timed(handle.stop());
     expect(error).toBeNull();
     expect(state.finished).toBe(true);

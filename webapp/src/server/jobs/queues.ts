@@ -226,11 +226,55 @@ export function throttledRedisErrorLogger(source: string): (error: unknown) => v
 
 export interface RedisConnectionOptions {
   /**
-   * Conexão de Worker do BullMQ (comandos bloqueantes): `maxRetriesPerRequest:
-   * null` (exigência do BullMQ) e sem `commandTimeout`. As demais conexões
-   * falham rápido quando o Redis não responde.
+   * Conexão passada aos Workers do BullMQ (a principal de cada Worker; a
+   * bloqueante, de busca de jobs, é uma cópia dela): `maxRetriesPerRequest:
+   * null` (exigência do BullMQ), sem `commandTimeout` e com reconexão rápida
+   * (`workerReconnectDelay`). As demais conexões falham rápido quando o Redis
+   * não responde.
    */
   blocking?: boolean;
+}
+
+/** Espera máxima, em ms, entre duas tentativas de reconexão da conexão do Worker. */
+export const WORKER_RECONNECT_MAX_DELAY_MS = 1_000;
+
+/**
+ * Tempo máximo de uma tentativa de conexão da conexão do Worker (o padrão do
+ * ioredis é 10 s). Com o Redis num host que não responde (rede partida, IP de
+ * um contêiner parado), uma tentativa só falharia depois disso, e um Redis que
+ * voltasse nesse meio só seria visto na tentativa seguinte.
+ */
+export const WORKER_CONNECT_TIMEOUT_MS = 1_000;
+
+/**
+ * Quanto basta esperar, a partir de qualquer momento, para ver o resultado de
+ * uma tentativa de reconexão da conexão do Worker que comece depois dele: a
+ * espera até a próxima tentativa (até 1 s + 99 ms) mais a própria tentativa
+ * (até 1 s), com folga para a checagem de prontidão.
+ */
+export const WORKER_RECONNECT_ATTEMPT_MAX_MS =
+  WORKER_RECONNECT_MAX_DELAY_MS + 100 + WORKER_CONNECT_TIMEOUT_MS + 400;
+
+/**
+ * Espera antes da tentativa `times` (a partir de 1) de reconectar a conexão do
+ * Worker: 50 ms dobrando até 1 s, mais 0–99 ms de folga aleatória.
+ *
+ * O padrão do ioredis vai até 5 s (+0–200 ms): depois de ~6 s de queda, um
+ * Redis que voltasse só seria visto até 5,2 s depois, e no encerramento a
+ * espera pela reconexão (`reconnectGraceMs`, 10 s em `src/worker/main.ts`)
+ * desistiria com o Redis já no ar, abandonando a gravação dos jobs que
+ * terminaram. Com 1 s (e cada tentativa limitada a `WORKER_CONNECT_TIMEOUT_MS`),
+ * a volta é vista em até `WORKER_RECONNECT_ATTEMPT_MAX_MS`; o encerramento
+ * espera esse resultado quando a janela acaba com o Redis fora. O que importa é a
+ * própria conexão passada aos Workers: o BullMQ a usa como conexão principal
+ * de cada Worker (compartilhada, sem cópia), e é por ela que vão a renovação
+ * do lock e a gravação do resultado (`moveToCompleted`/`moveToFailed`). A
+ * cópia bloqueante que ele abre por Worker para buscar jobs (`duplicate()`)
+ * herda a opção, mas é derrubada logo no início do `close()`.
+ */
+export function workerReconnectDelay(times: number): number {
+  const exponential = Math.min(50 * 2 ** (times - 1), WORKER_RECONNECT_MAX_DELAY_MS);
+  return exponential + Math.floor(Math.random() * 100);
 }
 
 /**
@@ -249,7 +293,12 @@ export interface RedisConnectionOptions {
  */
 export function createRedisConnection(options: RedisConnectionOptions = {}): Redis {
   const redis = options.blocking
-    ? new Redis(getEnv().REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: true })
+    ? new Redis(getEnv().REDIS_URL, {
+        maxRetriesPerRequest: null,
+        enableReadyCheck: true,
+        retryStrategy: workerReconnectDelay,
+        connectTimeout: WORKER_CONNECT_TIMEOUT_MS,
+      })
     : new Redis(getEnv().REDIS_URL, {
         maxRetriesPerRequest: 1,
         commandTimeout: REDIS_COMMAND_TIMEOUT_MS,

@@ -14,16 +14,19 @@ import {
   type QueueName,
   queuePrefix,
   throttledErrorReporter,
+  WORKER_RECONNECT_ATTEMPT_MAX_MS,
+  withTimeout,
 } from '@/server/jobs/queues';
 import { type SchedulerDefinition, schedulers, syncSchedulers } from '@/server/jobs/schedulers';
 import { getEnv, productionWarnings } from '@/server/lib/env';
+import { ServiceUnavailableError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
 import { type JobProcessor, type ProcessorRegistry, processors } from './processors';
 
 /**
  * Processo do worker: um Worker BullMQ por fila, agendadores sincronizados no
  * start, encerramento gracioso em SIGTERM/SIGINT (termina os jobs em curso,
- * em até 50 s; ver `closeWorkers`).
+ * em até 48 s; ver `closeWorkers`).
  *
  *   npm run worker            (desenvolvimento, via tsx)
  *   node dist/worker.js       (produção, após npm run worker:build)
@@ -47,24 +50,78 @@ export interface ShutdownTimings {
   /**
    * Quanto esperar os jobs em andamento terminarem e gravarem a conclusão no
    * Redis. Passado o prazo, a conexão do Worker é derrubada e o que ainda
-   * roda é abandonado (volta como travado).
+   * roda é abandonado (volta como travado). O lock dos jobs é dimensionado a
+   * partir dele (`jobLockOptions`).
    */
   jobsTimeoutMs: number;
   /**
    * Com os processadores já parados e o Redis fora do ar, quanto esperar a
-   * volta dele para gravar as conclusões pendentes antes de desistir. O
-   * ioredis tenta reconectar com espera crescente até 5 s entre tentativas.
+   * volta dele para gravar as conclusões pendentes antes de desistir. A
+   * conexão do Worker tenta reconectar a cada ~1 s no máximo
+   * (`workerReconnectDelay`): se a janela acaba com o Redis ainda fora, o
+   * worker espera o resultado da tentativa seguinte (até
+   * `WORKER_RECONNECT_ATTEMPT_MAX_MS`), para não desistir de um Redis que
+   * voltou no fim da janela e ainda não foi visto.
    */
   reconnectGraceMs: number;
+  /**
+   * Quanto esperar o pool do Postgres fechar. O `pool.end()` só resolve
+   * quando toda conexão emprestada volta: um processador abandonado no prazo
+   * que segura uma conexão prenderia o encerramento até ele terminar.
+   */
+  dbCloseTimeoutMs: number;
 }
 
 export const DEFAULT_SHUTDOWN_TIMINGS: ShutdownTimings = {
-  // 10 s de margem até o tempo limite para o que vem depois dos Workers:
-  // derrubar a conexão (até 2 s), QUIT da conexão compartilhada (até 2 s) e
-  // fechar o banco.
-  jobsTimeoutMs: SHUTDOWN_TIMEOUT_MS - 10_000,
+  // 12 s de margem até o tempo limite para o que vem depois do prazo dos
+  // jobs, no pior caso: a tentativa de reconexão seguinte (até 2,5 s), os
+  // Workers gravarem o que estava guardado (até 2 s), soltá-los depois de
+  // derrubar a conexão (até 2 s) e fechar o banco (até 2 s): ~56,5 s.
+  jobsTimeoutMs: SHUTDOWN_TIMEOUT_MS - 12_000,
   reconnectGraceMs: 10_000,
+  dbCloseTimeoutMs: 2_000,
 };
+
+/** Intervalo de renovação do lock dos jobs (`lockRenewTime` do BullMQ). */
+export const JOB_LOCK_RENEW_MS = 10_000;
+
+/**
+ * Folga do lock além do prazo dos jobs: cobre a espera pela tentativa de
+ * reconexão depois do prazo (até 2,5 s) e uma queda do Redis que já tinha
+ * começado até ~9 s antes do SIGTERM (e o atraso de alguns ms da renovação).
+ */
+export const JOB_LOCK_MARGIN_MS = 12_000;
+
+/**
+ * Lock de cada job no Redis enquanto o worker o processa (`lockDuration` e
+ * `lockRenewTime` do BullMQ, que por padrão são 30 s e 15 s).
+ *
+ * O lock continua correndo no Redis durante uma queda: a renovação fica
+ * guardada na conexão do Worker, como a gravação do resultado. Se ele expira
+ * antes da volta, a gravação é recusada (`moveToFinished` devolve -2, "Missing
+ * lock") e o job volta como travado (stalled), rodando de novo. O BullMQ
+ * renova um job quando a última renovação passou de metade do intervalo,
+ * conferindo a cada metade (`LockManager`): renova a cada metade a um
+ * intervalo inteiro, então quando o Redis cai o lock ainda vale pelo menos
+ * `lockDuration - lockRenewTime`. Esse resto cobre `jobsTimeoutMs` (a queda
+ * mais longa que começa no SIGTERM e termina dentro do prazo) mais
+ * `JOB_LOCK_MARGIN_MS`: com os prazos padrão (48 s + 10 s + 12 s), lock de 70 s renovado a cada
+ * 5–10 s, que resiste a 60 s de queda. Com o padrão do BullMQ (renovação a
+ * cada 7,5–15 s) o resto ficava entre 15 e 30 s, e uma queda mais longa que
+ * terminava dentro do prazo perdia a gravação.
+ *
+ * Custo: o job de um worker que morreu sem encerrar (OOM, `kill -9`) só volta
+ * como travado quando o lock expira (até 70 s depois da última renovação) e a
+ * checagem seguinte o encontra (`stalledInterval`, 30 s), em vez de ~30–60 s.
+ */
+export function jobLockOptions(
+  timings: Pick<ShutdownTimings, 'jobsTimeoutMs'>,
+): Required<Pick<WorkerOptions, 'lockDuration' | 'lockRenewTime'>> {
+  return {
+    lockDuration: timings.jobsTimeoutMs + JOB_LOCK_RENEW_MS + JOB_LOCK_MARGIN_MS,
+    lockRenewTime: JOB_LOCK_RENEW_MS,
+  };
+}
 
 export interface StartWorkerOptions {
   processors?: ProcessorRegistry;
@@ -75,14 +132,16 @@ export interface StartWorkerOptions {
 
 export interface WorkerHandle {
   workers: Worker[];
+  /** Conexão principal dos Workers (renovação do lock e gravação do resultado). */
+  connection: Redis;
   stop(): Promise<void>;
 }
 
 /**
  * Jobs em andamento no worker, com aviso a cada mudança: `running` conta os
- * processadores rodando; `unsettled`, os jobs pegos da fila cujo resultado
- * (conclusão ou falha) ainda não foi gravado no Redis, inclusive os que
- * estão rodando.
+ * processadores rodando; `unsettled`, os jobs cujo resultado (conclusão ou
+ * falha) ainda não foi gravado no Redis, inclusive os que estão rodando,
+ * contados a partir do `processJob` do BullMQ (ver `TrackedWorker`).
  */
 class JobActivity {
   #running = 0;
@@ -132,9 +191,16 @@ class JobActivity {
 }
 
 /**
- * Worker que conta cada job do momento em que o pega da fila até gravar o
- * resultado no Redis: o `processJob` do BullMQ roda o processador e depois
- * grava a conclusão ou a falha (`moveToCompleted`/`moveToFailed`).
+ * Worker que conta cada job do início do `processJob` do BullMQ até gravar o
+ * resultado no Redis: o `processJob` roda o processador e depois grava a
+ * conclusão ou a falha (`moveToCompleted`/`moveToFailed`).
+ *
+ * A contagem não começa no `moveToActive` (quando o job já fica ativo no
+ * Redis): para job de agendador o BullMQ ainda agenda a próxima execução
+ * (`upsertJobScheduler`, mais uma ida ao Redis) antes do `processJob`. Se o
+ * Redis cair nesse intervalo durante o encerramento, o job não é contado e o
+ * worker sai sem esperar; nada se perde, porque o processador ainda não rodou:
+ * o job fica ativo e volta como travado (stalled), rodando depois.
  */
 class TrackedWorker extends Worker {
   readonly #activity: JobActivity;
@@ -152,12 +218,15 @@ class TrackedWorker extends Worker {
 export async function startWorker(options: StartWorkerOptions = {}): Promise<WorkerHandle> {
   const registry = options.processors ?? processors;
   const queueNames = options.queues ?? QUEUE_NAMES;
-  // Conexão própria, bloqueante (maxRetriesPerRequest: null, sem timeout de
-  // comando), como o Worker do BullMQ exige. Os produtores do worker
+  // Conexão própria dos Workers (maxRetriesPerRequest: null, sem timeout de
+  // comando), como o BullMQ exige: é a principal de cada Worker, por onde vão
+  // a renovação do lock e a gravação do resultado (a bloqueante, de busca de
+  // jobs, é uma cópia que o BullMQ abre). Os produtores do worker
   // (agendadores, enqueue nos processadores) usam a compartilhada (getRedis).
   const connection = createRedisConnection({ blocking: true });
   const prefix = queuePrefix();
   const timings: ShutdownTimings = { ...DEFAULT_SHUTDOWN_TIMINGS, ...options.shutdown };
+  const lock = jobLockOptions(timings);
   const activity = new JobActivity();
 
   const workers = queueNames.map((queueName) => {
@@ -180,7 +249,7 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
           jobLog.info({ durationMs: Date.now() - startedAt }, 'Job concluído');
           return result;
         }),
-      { connection, prefix, concurrency: QUEUE_CONCURRENCY[queueName] },
+      { connection, prefix, concurrency: QUEUE_CONCURRENCY[queueName], ...lock },
       activity,
     );
     worker.on('failed', (job, error) => {
@@ -204,13 +273,17 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
   let stopping: Promise<void> | undefined;
   return {
     workers,
+    connection,
     stop() {
       stopping ??= (async () => {
         log.info('Encerrando o worker: aguardando os jobs em andamento');
-        await closeWorkers(workers, connection, activity, timings);
-        await closeRedisConnection(connection);
+        const tornDown = await closeWorkers(workers, connection, activity, timings);
+        // Já derrubada, um QUIT só gastaria até 2 s com o Redis travado.
+        if (!tornDown) {
+          await closeRedisConnection(connection);
+        }
         await closeQueues();
-        await closeDb();
+        await closeDbWithin(timings.dbCloseTimeoutMs, activity);
         log.info('Worker encerrado');
       })();
       return stopping;
@@ -275,6 +348,87 @@ function whenWaitingOnlyForRedis(
 const FORCED_CLOSE_GRACE_MS = 2_000;
 
 /**
+ * Fecha o pool do Postgres esperando no máximo `ms`. Um processador
+ * abandonado no prazo que ainda segura uma conexão impede o `pool.end()` de
+ * resolver, e um Postgres que não responde também o atrasa; passado o limite
+ * o encerramento segue (o processo sai e o Postgres desfaz a transação
+ * aberta), em vez de esperar o processador ou o tempo limite de 60 s. Outra
+ * falha ao fechar continua sendo lançada.
+ */
+async function closeDbWithin(ms: number, activity: JobActivity): Promise<void> {
+  try {
+    await withTimeout(closeDb(), ms);
+  } catch (error) {
+    if (!(error instanceof ServiceUnavailableError)) {
+      throw error;
+    }
+    const running = activity.running;
+    log.warn(
+      { dbCloseTimeoutMs: ms, running },
+      running > 0
+        ? 'O banco não fechou no prazo: um job abandonado ainda segura uma conexão; o worker sai assim mesmo e o Postgres desfaz o que ele não confirmou'
+        : 'O banco não fechou no prazo (Postgres lento ou fora do ar); o worker sai assim mesmo e as conexões abertas são descartadas',
+    );
+  }
+}
+
+/**
+ * `true` quando a conexão fica pronta (ou já está); `false` quando falha uma
+ * tentativa de reconexão que começou depois da chamada, quando a conexão
+ * acaba ou passados `ms`. Com o Redis de volta antes da chamada, a primeira
+ * tentativa seguinte dá certo.
+ */
+function nextReconnectSucceeds(connection: Redis, ms: number): Promise<boolean> {
+  if (connection.status === 'ready') {
+    return Promise.resolve(true);
+  }
+  if (connection.status === 'end') {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    let attempting = false;
+    let timer: NodeJS.Timeout | undefined;
+    const onConnecting = () => {
+      attempting = true;
+    };
+    const onClose = () => {
+      if (attempting) {
+        finish(false);
+      }
+    };
+    const onReady = () => finish(true);
+    const onEnd = () => finish(false);
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      connection.off('connecting', onConnecting);
+      connection.off('close', onClose);
+      connection.off('ready', onReady);
+      connection.off('end', onEnd);
+      resolve(ready);
+    };
+    connection.on('connecting', onConnecting);
+    connection.on('close', onClose);
+    connection.on('ready', onReady);
+    connection.on('end', onEnd);
+    timer = setTimeout(() => finish(false), ms);
+  });
+}
+
+/** `true` se `promise` terminar (resolvida ou rejeitada) em até `ms`. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise.then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Fecha os Workers esperando os jobs em andamento terminarem e gravarem o
  * resultado, que vai pela conexão do Worker. Ela não tem limite de
  * tentativas: com o Redis fora, a gravação fica guardada e sai quando ele
@@ -282,25 +436,36 @@ const FORCED_CLOSE_GRACE_MS = 2_000;
  * processadores (que não dependem dessa conexão: chamam API, gravam no banco)
  * terminam, e o resultado é gravado na reconexão.
  *
- * A espera termina antes do `close()` em três casos; em todos a conexão é
- * derrubada (`disconnect()` rejeita na hora o que estava guardado) e os
- * Workers têm mais 2 s para fechar:
+ * A espera termina antes do `close()` em três casos:
  * - Redis fora e nenhum job pego da fila: nada a gravar. O `close()` ainda
  *   esperaria a volta do Redis por um comando de busca de job guardado;
- * - Redis fora há `reconnectGraceMs` (10 s) com os processadores já parados:
- *   os jobs sem resultado gravado ficam ativos no Redis e voltam como
- *   travados (stalled), rodando de novo quando ele voltar (todo job é
- *   idempotente);
- * - `jobsTimeoutMs` (50 s) no total, abaixo do tempo limite do processo: o
- *   que ainda roda é abandonado e volta da mesma forma. Cobre também o Redis
- *   travado (conexão "pronta" que não responde).
+ * - Redis fora há `reconnectGraceMs` (10 s) com os processadores já parados;
+ * - `jobsTimeoutMs` (48 s) no total, abaixo do tempo limite do processo: o
+ *   que ainda roda é abandonado. Cobre também o Redis travado (conexão
+ *   "pronta" que não responde).
+ *
+ * Nos dois últimos, se os processadores já pararam e só falta gravar com o
+ * Redis fora, o worker ainda espera o resultado da tentativa de reconexão
+ * seguinte (até `WORKER_RECONNECT_ATTEMPT_MAX_MS`): a conexão tenta a cada
+ * ~1 s no máximo (`workerReconnectDelay`), e um Redis que voltou no fim da
+ * janela, antes de ser visto, ainda recebe a gravação (mais até 2 s para ela
+ * sair). Senão a conexão é derrubada (`disconnect()` rejeita na hora o que
+ * estava guardado), os Workers têm mais 2 s para fechar e os jobs sem
+ * resultado gravado ficam ativos no Redis e voltam como travados (stalled),
+ * rodando de novo quando ele voltar (todo job é idempotente).
+ *
+ * A gravação na volta do Redis só é aceita se o lock do job ainda existe: ele
+ * é dimensionado (`jobLockOptions`) para sobreviver a qualquer queda que
+ * comece no SIGTERM e termine dentro do prazo.
+ *
+ * Devolve `true` quando derrubou a conexão.
  */
 async function closeWorkers(
   workers: Worker[],
   connection: Redis,
   activity: JobActivity,
   timings: ShutdownTimings,
-): Promise<void> {
+): Promise<boolean> {
   const closing = Promise.all(workers.map((worker) => worker.close())).then(
     () => 'closed' as const,
   );
@@ -315,7 +480,22 @@ async function closeWorkers(
     clearTimeout(deadlineTimer);
   });
   if (outcome === 'closed') {
-    return;
+    return false;
+  }
+  // Só falta gravar e o Redis está fora (no prazo, conexão "pronta" é Redis
+  // travado: esperar não adianta). No fim da espera, o status pode já ser
+  // 'ready' com o evento ainda por sair: aí basta esperar a gravação.
+  const onlyWritesPending = activity.running === 0 && activity.unsettled > 0;
+  const mayHaveReturned =
+    outcome === 'redis-missing' || (outcome === 'timeout' && connection.status !== 'ready');
+  if (
+    onlyWritesPending &&
+    mayHaveReturned &&
+    (await nextReconnectSucceeds(connection, WORKER_RECONNECT_ATTEMPT_MAX_MS)) &&
+    (await settlesWithin(closing, FORCED_CLOSE_GRACE_MS))
+  ) {
+    log.info({ outcome }, 'Redis voltou no fim da espera do encerramento: resultados gravados');
+    return false;
   }
   if (outcome === 'nothing-to-save') {
     log.warn('Redis fora do ar no encerramento, sem job em andamento: nada a gravar');
@@ -324,20 +504,20 @@ async function closeWorkers(
       { jobs: activity.unsettled, reconnectGraceMs: timings.reconnectGraceMs },
       'Redis fora do ar no encerramento: os jobs terminaram, mas o resultado não pôde ser gravado; eles voltam para a fila como travados e rodam de novo quando o Redis voltar',
     );
-  } else {
+  } else if (activity.running > 0) {
     log.error(
       { running: activity.running, jobsTimeoutMs: timings.jobsTimeoutMs },
       'Jobs em andamento passaram do prazo de encerramento e foram abandonados; voltam para a fila como travados e rodam de novo',
     );
+  } else {
+    log.warn(
+      { jobs: activity.unsettled, jobsTimeoutMs: timings.jobsTimeoutMs },
+      'Prazo do encerramento esgotado com o Redis fora do ar ou sem responder: os jobs terminaram, mas o resultado não pôde ser gravado; eles voltam para a fila como travados e rodam de novo',
+    );
   }
   connection.disconnect();
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([
-    closing,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, FORCED_CLOSE_GRACE_MS);
-    }),
-  ]).finally(() => clearTimeout(timer));
+  await settlesWithin(closing, FORCED_CLOSE_GRACE_MS);
+  return true;
 }
 
 async function main(): Promise<void> {

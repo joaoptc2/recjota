@@ -9,6 +9,8 @@ import {
   parseJobPayload,
   QUEUE_NAMES,
   throttledErrorReporter,
+  WORKER_RECONNECT_MAX_DELAY_MS,
+  workerReconnectDelay,
 } from '@/server/jobs/queues';
 
 describe('definições de job', () => {
@@ -80,5 +82,26 @@ describe('throttledErrorReporter (log de erro repetitivo, ex.: worker com o Redi
     vi.advanceTimersByTime(1);
     report('e4');
     expect(reports.slice(2)).toEqual([['e4', 1]]);
+  });
+});
+
+describe('workerReconnectDelay (reconexão da conexão do Worker)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('dobra a partir de 50 ms e para em 1 s, sem folga aleatória no mínimo', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 50].map(workerReconnectDelay)).toEqual([
+      50, 100, 200, 400, 800, 1_000, 1_000, 1_000, 1_000,
+    ]);
+    expect(WORKER_RECONNECT_MAX_DELAY_MS).toBe(1_000);
+  });
+
+  it('soma até 99 ms de folga: nunca passa de 1,1 s (o padrão do ioredis vai a 5,2 s)', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.9999);
+    expect(workerReconnectDelay(1)).toBe(149);
+    expect(workerReconnectDelay(10)).toBe(1_099);
+    expect(workerReconnectDelay(1_000)).toBe(1_099);
   });
 });

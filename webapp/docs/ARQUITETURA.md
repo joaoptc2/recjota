@@ -425,9 +425,14 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   evitar: Redis travado (não caído) que executa, ao destravar, o comando que
   já estava no socket. Comando direto na conexão compartilhada tem de
   esperar `whenRedisReady` antes (sem fila offline, é recusado na hora se
-  ela não está pronta). O Worker do BullMQ tem conexão própria bloqueante
+  ela não está pronta). Os Workers do BullMQ têm conexão própria
   (`createRedisConnection({ blocking: true })`, `maxRetriesPerRequest: null`,
-  sem timeout de comando). Toda conexão, fila e Worker tem ouvinte de
+  sem timeout de comando, reconexão com espera de 50 ms dobrando até 1 s mais
+  0–99 ms, `workerReconnectDelay`, em vez do padrão do ioredis de até
+  5 s + 0–200 ms). Ela é a conexão principal de cada Worker (o BullMQ a usa
+  sem copiar) e leva a renovação do lock e a gravação do resultado; a
+  bloqueante, de busca de jobs, é uma cópia (`duplicate()`) que o `close()`
+  derruba logo no início. Toda conexão, fila e Worker tem ouvinte de
   `error` com log limitado (`throttledErrorReporter`: 1 a cada 30 s por
   origem ou fila, com a contagem dos suprimidos), em vez do "Unhandled error
   event" no stderr ou de dezenas de linhas por minuto durante a queda.
@@ -438,26 +443,60 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   meio por causa do Redis: morto entre o efeito externo e a gravação, o job
   rodaria de novo sem o estado gravado (e-mail duplicado, `media_publish`
   repetido). A gravação do resultado vai pela conexão do Worker, sem limite
-  de tentativas: numa queda curta ela fica guardada e sai na reconexão, e o
-  job termina `completed`. A espera só acaba antes do `close()` em três
-  casos, e em todos a conexão é derrubada (`disconnect()` rejeita o que
-  estava guardado) e os Workers têm mais 2 s:
-  - Redis fora e nenhum job pego da fila (o `Worker` conta cada job do
-    `processJob` até o resultado gravado): nada a gravar, sai na hora (o
-    `close()` esperaria a volta do Redis por uma busca de job guardada);
-  - processadores já parados e Redis fora há 10 s (`reconnectGraceMs`; o
-    ioredis tenta reconectar com espera de até 5 s): os jobs sem resultado
-    gravado ficam ativos e voltam como travados (stalled) quando o Redis
-    voltar, rodando de novo (idempotentes); com o `maxStalledCount` padrão
-    (1), um job que já tinha travado antes falha de vez;
-  - 50 s no total (`jobsTimeoutMs`, abaixo do tempo limite de 60 s, com 10 s
-    para o resto do encerramento): o que ainda roda é abandonado e volta da
-    mesma forma. Cobre também o Redis travado (conexão "pronta" que não
-    responde).
-  As conexões são fechadas com `QUIT` limitado a 2 s quando prontas e
-  `disconnect()` quando não (`closeRedisConnection`). O tempo limite de 60 s
-  (saída com 1) fica só como rede de segurança; o compose dá 90 s
-  (`stop_grace_period`).
+  de tentativas: numa queda ela fica guardada e sai na reconexão, e o job
+  termina `completed`, desde que o Redis volte dentro da espera descrita
+  abaixo. Para isso o lock do job (que o Redis continua contando durante a
+  queda; sem ele a gravação é recusada, `moveToFinished` devolve -2, e o job
+  volta como travado) é dimensionado pelo prazo (`jobLockOptions`):
+  `lockDuration` = `jobsTimeoutMs` + renovação (10 s) + folga (12 s) = 70 s,
+  `lockRenewTime` = 10 s. O BullMQ renova a cada metade a um intervalo de
+  renovação inteiro, então na queda o lock ainda vale pelo menos 60 s: cobre
+  qualquer queda que comece no SIGTERM e termine dentro dos 48 s (mais a
+  tentativa de reconexão seguinte, até 2,5 s), e uma que já tivesse começado
+  até ~9 s antes (uma queda de mais de 60 s no total
+  derruba o lock com ou sem encerramento, e o job volta como travado). Com o
+  padrão do BullMQ (30 s renovado a cada 7,5–15 s) restavam só 15–30 s, e
+  uma queda de ~30 s que terminava dentro do prazo perdia a gravação. Custo:
+  o job de um worker morto sem encerrar (OOM, `kill -9`) volta como travado
+  em até ~70 s mais a checagem seguinte (`stalledInterval`, 30 s), em vez de
+  ~30–60 s. A espera só acaba antes do `close()` em três casos; nos dois
+  últimos, se os processadores já pararam e só falta gravar com o Redis fora,
+  o worker ainda espera o resultado da tentativa de reconexão seguinte (até
+  2,5 s: a espera até ela, até 1,1 s, mais a tentativa, limitada a 1 s por
+  `connectTimeout`), porque um Redis que voltou no fim da janela só é visto
+  na tentativa seguinte; se ela dá certo, a gravação sai (até 2 s). Senão a
+  conexão é derrubada (`disconnect()` rejeita o que estava guardado) e os
+  Workers têm mais 2 s:
+  - Redis fora e nenhum job em andamento (o `Worker` conta cada job do
+    início do `processJob` até o resultado gravado): nada a gravar, sai na
+    hora (o `close()` esperaria a volta do Redis por uma busca de job
+    guardada). A contagem começa no `processJob`, não no `moveToActive`: um
+    job de agendador ainda passa pelo `upsertJobScheduler` (mais uma ida ao
+    Redis) antes; se o Redis cair nesse intervalo, o worker sai sem esperar
+    e o job, cujo processador ainda não rodou, volta como travado e roda
+    depois;
+  - processadores já parados e Redis fora há 10 s (`reconnectGraceMs`): os
+    jobs sem resultado gravado ficam ativos e voltam como travados (stalled)
+    quando o Redis voltar, rodando de novo (idempotentes); com o
+    `maxStalledCount` padrão (1), um job que já tinha travado antes falha de
+    vez. A conexão do Worker tenta reconectar a cada ~1 s no máximo
+    (`workerReconnectDelay`); com o backoff padrão do ioredis (até 5,2 s), um
+    Redis que voltasse 3–4 s antes do fim da janela, depois de uns 6 s de
+    queda, era perdido;
+  - 48 s no total (`jobsTimeoutMs`, abaixo do tempo limite de 60 s): o que
+    ainda roda é abandonado e volta da mesma forma. Cobre também o Redis
+    travado (conexão "pronta" que não responde; aí não há tentativa de
+    reconexão a esperar).
+  Depois disso: até 2 s para os Workers soltarem, a conexão do Worker
+  fechada com `QUIT` limitado a 2 s (pulado se já foi derrubada), as demais
+  com `QUIT` limitado a 2 s quando prontas e `disconnect()` quando não
+  (`closeRedisConnection`), e o pool do Postgres fechado com limite de 2 s
+  (`dbCloseTimeoutMs`): o `pool.end()` só resolve quando toda conexão
+  emprestada volta, e um processador abandonado no prazo que segura uma
+  prenderia o encerramento até ele terminar (o processo sai e o Postgres
+  desfaz o que ele não confirmou; o mesmo limite vale para um Postgres que
+  não responde). Pior caso ~56,5 s (48 + 2,5 + 2 + 2 + 2). O tempo limite de 60 s (saída com 1) fica
+  só como rede de segurança; o compose dá 90 s (`stop_grace_period`).
 - **`/api/health`** (healthcheck do compose, timeout de 5 s): `select 1` e
   `PING` em paralelo, cada um com até 1,5 s; 200 `{status:'ok'}` ou 503
   `{status:'degraded', checks:{database, redis}}` com `'ok'`/`'indisponível'`,
