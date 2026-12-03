@@ -56,7 +56,7 @@ export function Alert({
       {...props}
     >
       <IconComponent aria-hidden="true" size={18} strokeWidth={1.7} className="mt-px shrink-0" />
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">{children}</div>
     </div>
   );
 }
@@ -75,7 +75,7 @@ export function EmptyState({ title, children, action, className }: EmptyStatePro
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center gap-2 px-6 py-10 text-center',
+        'flex flex-col items-center justify-center gap-2 px-6 py-10 text-center [overflow-wrap:anywhere]',
         className,
       )}
     >

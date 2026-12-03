@@ -1,24 +1,208 @@
+import { Cloud } from 'lucide-react';
 import type { Metadata } from 'next';
-import { forbidden } from 'next/navigation';
-import { ComingSoon } from '@/components/layout/coming-soon';
+import { forbidden, redirect } from 'next/navigation';
+import { ClientSelector } from '@/components/clients/client-selector';
+import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
+import { FolderBar } from '@/components/media/folder-bar';
+import { LibraryFilters } from '@/components/media/library-filters';
+import { MediaGrid, type MediaGridItem } from '@/components/media/media-grid';
+import { MediaUploader } from '@/components/media/media-uploader';
+import { Card, EmptyState } from '@/components/ui/display';
+import { Pagination } from '@/components/ui/pagination';
+import { withPageErrors } from '@/server/lib/page-guards';
+import { getMediaLibrary, type MediaLibraryPage } from '@/server/modules/media/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
+import { CLIENT_ROUTES, withPanelError } from '@/shared/panel-notices';
+import { emptySearchMessage } from '@/shared/rules/media';
 
 export const metadata: Metadata = { title: 'Biblioteca' };
 
-/** Provisória: a tela real substitui esta na Fase B (docs/ARQUITETURA.md, seção 13). */
-export default async function MediaPage() {
+/** Estado vazio da grade: biblioteca vazia, pasta vazia ou busca sem resultado (MIDIA-193, MIDIA-341). */
+function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
+  const { filters, client, folder } = library;
+  const filtered = filters.search !== '' || filters.type !== 'todos';
+  if (filtered) {
+    return (
+      <EmptyState
+        title="Nenhum arquivo encontrado"
+        action={{
+          label: 'Limpar a busca',
+          href: MEDIA_ROUTES.library({ cliente: client.ulid, pasta: filters.folderUlid }),
+        }}
+      >
+        {emptySearchMessage({
+          search: filters.search,
+          type: filters.type,
+          folderName: folder?.name ?? null,
+        })}
+      </EmptyState>
+    );
+  }
+  if (folder !== null) {
+    return (
+      <EmptyState title="Nenhum arquivo nesta pasta">
+        {library.permissions.canUpload
+          ? 'Envie arquivos com esta pasta aberta, ou abra "Todas as mídias", selecione as mídias e use "Mover para".'
+          : 'Quando a equipe guardar mídias nesta pasta, elas aparecem aqui.'}
+      </EmptyState>
+    );
+  }
+  return (
+    <EmptyState title="Nenhum arquivo aqui ainda">
+      Envie imagens e vídeos pelo botão "Enviar arquivos". O original fica fora da área pública; a
+      interface usa apenas miniaturas.
+    </EmptyState>
+  );
+}
+
+/**
+ * `/painel/biblioteca` (MIDIA-029, MIDIA-189 a MIDIA-195, TELAS-140 a
+ * TELAS-142): `media.view`; o cliente pelo `?cliente=` (padrão: o primeiro
+ * por nome; alheio → 403; sem nenhum cliente → volta para Clientes com o
+ * erro). Filtros, pasta e página na URL. Envio por route handler em stream
+ * (`MediaUploader`); mover, excluir e pastas por Server Action.
+ */
+export default async function MediaPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const ctx = await requireAgencyContext();
   if (!canOpenAgencyArea(ctx, 'media')) {
     forbidden();
   }
+  const query = await searchParams;
+  const result = await withPageErrors(() => getMediaLibrary(ctx, query));
+  if (result.kind === 'no-client') {
+    redirect(withPanelError(CLIENT_ROUTES.list, 'sem-cliente-biblioteca'));
+  }
+  const library = result;
+  const { client, filters, permissions } = library;
+  const folderLabels = new Map(library.folderOptions.map((folder) => [folder.ulid, folder.label]));
+  const items: MediaGridItem[] = library.items.map((item) => ({
+    ulid: item.ulid,
+    filename: item.filename,
+    isVideo: item.isVideo,
+    isImage: item.isImage,
+    sizeLabel: item.sizeLabel,
+    dimensionsLabel: item.dimensionsLabel,
+    durationLabel: item.durationLabel,
+    processingStatus: item.processingStatus,
+    thumbUrl: item.thumbUrl,
+    previewUrl: item.previewUrl,
+    originalUrl: item.originalUrl,
+    downloadUrl: item.downloadUrl,
+    createdAtLabel: item.createdAtLabel,
+    folderLabel: item.folderUlid === null ? null : (folderLabels.get(item.folderUlid) ?? null),
+  }));
+  const currentQuery = {
+    cliente: client.ulid,
+    pasta: filters.folderUlid,
+    busca: filters.search,
+    tipo: filters.type,
+  };
+  const pageParams: Record<string, string> = Object.fromEntries(
+    new URL(MEDIA_ROUTES.library(currentQuery), 'http://local').searchParams,
+  );
+
   return (
     <>
-      <PageHeader title="Biblioteca" subtitle="Mídia dos clientes" />
-      <ComingSoon module="A biblioteca de mídia" phase="B">
-        Envio de imagens e vídeos com miniatura, e importação do Google Drive e do OneDrive.
-      </ComingSoon>
+      <PageHeader
+        title="Biblioteca"
+        subtitle={client.name}
+        actions={
+          // Trocar de cliente mantém a busca e o tipo (TELAS-384); a pasta é do cliente e sai.
+          <ClientSelector
+            options={library.clientOptions}
+            selectedUlid={client.ulid}
+            keep={Object.fromEntries(
+              Object.entries({ busca: filters.search, tipo: filters.type }).filter(
+                ([key, value]) => value !== '' && !(key === 'tipo' && value === 'todos'),
+              ),
+            )}
+          />
+        }
+      />
+      <div className="mt-4 lg:mt-6">
+        <PageFeedbackProvider key={client.ulid}>
+          <Card className="space-y-4 p-4">
+            {/*
+              Sem busca e tipo na key: remontar tiraria o foco do campo no meio da digitação.
+              As keys dos irmãos têm prefixo próprio: key repetida entre irmãos faz o React
+              guardar cópias velhas do componente na tela.
+            */}
+            <LibraryFilters
+              key={`filtros:${client.ulid}:${filters.folderUlid ?? ''}`}
+              clientUlid={client.ulid}
+              folderUlid={filters.folderUlid}
+              search={filters.search}
+              type={filters.type}
+            />
+            {permissions.canUpload && (
+              <MediaUploader
+                key={`envio:${client.ulid}:${filters.folderUlid ?? ''}`}
+                clientUlid={client.ulid}
+                folderUlid={filters.folderUlid}
+                folderName={library.folder?.name ?? null}
+                firstPageHref={MEDIA_ROUTES.library(currentQuery)}
+                onFirstPage={library.page === 1}
+              />
+            )}
+            {permissions.canConnectCloud && (
+              <p
+                className="flex items-start gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-600 dark:border-slate-600 dark:text-slate-300"
+                data-testid="cloud-notice"
+              >
+                <Cloud aria-hidden="true" size={16} strokeWidth={1.7} className="mt-px shrink-0" />
+                <span>
+                  Google Drive e OneDrive: escolher arquivos da nuvem do cliente chega na próxima
+                  fase do sistema. Por enquanto, baixe o arquivo da nuvem e envie por "Enviar
+                  arquivos".
+                </span>
+              </p>
+            )}
+            <FolderBar
+              clientUlid={client.ulid}
+              filters={{ busca: filters.search, tipo: filters.type }}
+              breadcrumb={library.breadcrumb}
+              folders={library.folders}
+              current={library.folder}
+              canManage={permissions.canManageFolders}
+            />
+          </Card>
+
+          <section className="mt-4" aria-label="Arquivos">
+            {items.length === 0 ? (
+              <Card>
+                <EmptyLibrary library={library} />
+              </Card>
+            ) : (
+              <>
+                <MediaGrid
+                  clientUlid={client.ulid}
+                  items={items}
+                  folderOptions={library.folderOptions}
+                  currentFolderUlid={filters.folderUlid}
+                  canDelete={permissions.canDelete}
+                  canMove={permissions.canMove}
+                />
+                <Pagination
+                  className="mt-4"
+                  page={library.page}
+                  totalPages={library.totalPages}
+                  basePath="/painel/biblioteca"
+                  searchParams={pageParams}
+                  perPage={library.perPage}
+                  totalItems={library.totalItems}
+                />
+              </>
+            )}
+          </section>
+        </PageFeedbackProvider>
+      </div>
     </>
   );
 }

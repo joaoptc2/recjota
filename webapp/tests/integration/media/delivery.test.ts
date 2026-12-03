@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET as mediaRoute, HEAD as mediaHead } from '@/app/api/midia/[ulid]/[variante]/route';
-import { GET as publicRoute, HEAD as publicHead } from '@/app/m/[token]/route';
+import { HEAD as mediaHead, GET as mediaRoute } from '@/app/api/midia/[ulid]/[variante]/route';
+import { HEAD as publicHead, GET as publicRoute } from '@/app/m/[token]/route';
 import { getDb } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
 import { signPayload } from '@/server/lib/signed-url';
@@ -23,12 +23,19 @@ import {
   createMediaAsset,
   createUser,
 } from '../../helpers/factories';
-import { hasFfmpeg, jpeg, makeVideo, png, signIn, useTemporaryStorage } from '../../helpers/media';
+import {
+  hasFfmpeg,
+  jpeg,
+  makeVideo,
+  png,
+  setupTemporaryStorage,
+  signIn,
+} from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
-const storage = useTemporaryStorage('rj-entrega-');
+const storage = setupTemporaryStorage('rj-entrega-');
 const scratch = mkdtempSync(path.join(tmpdir(), 'rj-entrega-src-'));
 
 afterAll(() => {
@@ -90,7 +97,11 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     const original = await jpeg(400, 500);
     const thumb = Buffer.from('miniatura-webp');
     const preview = Buffer.from('preview-webp');
-    const asset = await storedAsset(original, { clientId: client.id, filename: 'Promoção.jpg' }, { thumb, preview });
+    const asset = await storedAsset(
+      original,
+      { clientId: client.id, filename: 'Promoção.jpg' },
+      { thumb, preview },
+    );
     await signIn(gestor.id);
 
     const t = await get(asset.ulid, 'miniatura');
@@ -107,7 +118,7 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     const o = await get(asset.ulid, 'original');
     expect(o.headers.get('content-type')).toBe('image/jpeg');
     expect(o.headers.get('content-disposition')).toBe(
-      "inline; filename=\"Promocao.jpg\"; filename*=UTF-8''Promo%C3%A7%C3%A3o.jpg",
+      'inline; filename="Promocao.jpg"; filename*=UTF-8\'\'Promo%C3%A7%C3%A3o.jpg',
     );
     expect(Buffer.from(await o.arrayBuffer()).equals(original)).toBe(true);
 
@@ -164,6 +175,8 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     expect((await get(video.ulid, 'original')).headers.get('content-type')).toBe('video/mp4');
   });
 
+  // Content-Length conferido aqui no Response do handler; o servidor standalone do Next 16
+  // o descarta (ARQUITETURA §17) e o e2e confere o que chega de verdade.
   it('Range: 206 com o pedaço, 416 fora do arquivo, HEAD só cabeçalhos (vídeo no navegador)', async () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
@@ -201,7 +214,11 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
   it('PNG chamado .jpg: extensão e Content-Type pelo MIME real; serve o original com noindex (MIDIA-113, MIDIA-293, Adaptações item 1)', async () => {
     const client = await createClient();
     const content = await png(64, 80);
-    const asset = await storedAsset(content, { clientId: client.id, filename: 'na-verdade-png.jpg', mimeType: 'image/jpeg' });
+    const asset = await storedAsset(content, {
+      clientId: client.id,
+      filename: 'na-verdade-png.jpg',
+      mimeType: 'image/jpeg',
+    });
     const now = new Date('2026-12-03T15:20:00Z');
 
     const issued = await issuePublicMediaUrl(asset, { now });
@@ -226,14 +243,21 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
 
   it('JPEG → .jpg; MP4 com nome .bin → .mp4, com Range (MIDIA-294)', async () => {
     const client = await createClient();
-    const photo = await storedAsset(await jpeg(64, 80), { clientId: client.id, filename: 'foto.jpeg' });
+    const photo = await storedAsset(await jpeg(64, 80), {
+      clientId: client.id,
+      filename: 'foto.jpeg',
+    });
     expect((await issuePublicMediaUrl(photo)).url).toMatch(/\.jpg$/);
 
     const mp4 = Buffer.concat([
       Buffer.from('\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41', 'latin1'),
       Buffer.alloc(64),
     ]);
-    const clip = await storedAsset(mp4, { clientId: client.id, filename: 'clipe.bin', kind: 'video' });
+    const clip = await storedAsset(mp4, {
+      clientId: client.id,
+      filename: 'clipe.bin',
+      kind: 'video',
+    });
     const issued = await issuePublicMediaUrl(clip);
     expect(issued.url).toMatch(/\.mp4$/);
     const part = await fetchPublic(issued.url, { headers: { range: 'bytes=0-7' } });
@@ -247,7 +271,11 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
   it.skipIf(!hasFfmpeg())('MOV de verdade → .mov e video/quicktime', async () => {
     const client = await createClient();
     const mov = await readFile(makeVideo(scratch, { format: 'mov', seconds: 1 }));
-    const asset = await storedAsset(mov, { clientId: client.id, kind: 'video', mimeType: 'video/quicktime' });
+    const asset = await storedAsset(mov, {
+      clientId: client.id,
+      kind: 'video',
+      mimeType: 'video/quicktime',
+    });
     const issued = await issuePublicMediaUrl(asset);
     expect(issued.url).toMatch(/\.mov$/);
     expect((await fetchPublic(issued.url)).headers.get('content-type')).toBe('video/quicktime');
@@ -268,7 +296,7 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     expect(publicMediaExpiry(at).getTime() - at.getTime()).toBeGreaterThanOrEqual(6 * 3600_000);
   });
 
-  it('token vencido → 410; adulterado, de outro propósito, sem extensão certa ou mídia excluída → 404', async () => {
+  it('token vencido → 410; adulterado, de outro propósito, sem extensão, com extensão errada ou mídia excluída → 404', async () => {
     const client = await createClient();
     const asset = await storedAsset(await png(), { clientId: client.id });
     const expired = signPayload(
@@ -278,11 +306,15 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     expect((await fetchPublic(`http://localhost:3000/m/${expired}.png`)).status).toBe(410);
 
     const valid = (await issuePublicMediaUrl(asset)).url;
-    const tampered = valid.replace(/\.png$/, '').slice(0, -2).concat('xx.png');
+    const tampered = valid
+      .replace(/\.png$/, '')
+      .slice(0, -2)
+      .concat('xx.png');
     expect((await fetchPublic(tampered)).status).toBe(404);
     expect((await fetchPublic(valid.replace(/\.png$/, '.jpg'))).status).toBe(404);
-    // Sem extensão também vale (a assinatura é o que importa).
-    expect((await fetchPublic(valid.replace(/\.png$/, ''))).status).toBe(200);
+    // A extensão é obrigatória (a URL emitida sempre a leva).
+    expect((await fetchPublic(valid.replace(/\.png$/, ''))).status).toBe(404);
+    expect((await fetchPublic(valid.replace(/\.png$/, '.png.png'))).status).toBe(404);
 
     const otherPurpose = signPayload(
       { u: asset.ulid, m: 'image/png' },
@@ -291,7 +323,10 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     expect((await fetchPublic(`http://localhost:3000/m/${otherPurpose}.png`)).status).toBe(404);
     expect((await fetchPublic('http://localhost:3000/m/qualquer-coisa')).status).toBe(404);
 
-    await getDb().update(mediaAssets).set({ deletedAt: new Date() }).where(eq(mediaAssets.id, asset.id));
+    await getDb()
+      .update(mediaAssets)
+      .set({ deletedAt: new Date() })
+      .where(eq(mediaAssets.id, asset.id));
     const gone = await fetchPublic(valid);
     expect(gone.status).toBe(404);
     expect(gone.headers.get('x-robots-tag')).toBe('noindex, nofollow, noarchive');
@@ -317,18 +352,28 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
       [await gif(), 'image/gif'],
     ] as const) {
       const asset = await storedAsset(content, { clientId: client.id, mimeType: mime });
-      await expect(issuePublicMediaUrl(asset)).rejects.toThrow(`é do tipo ${mime}, que o Instagram não aceita`);
+      await expect(issuePublicMediaUrl(asset)).rejects.toThrow(
+        `é do tipo ${mime}, que o Instagram não aceita`,
+      );
     }
   });
 
   it('original ausente; origem url; nuvem sem conexão ou com conexão quebrada: mensagens acionáveis (MIDIA-107, MIDIA-108, MIDIA-110, MIDIA-171 a MIDIA-174, MIDIA-299, MIDIA-300)', async () => {
     const client = await createClient();
-    const missing = await createMediaAsset({ clientId: client.id, localPath: 'clients/x/nao-existe.jpg', filename: 'sumiu.jpg' });
+    const missing = await createMediaAsset({
+      clientId: client.id,
+      localPath: 'clients/x/nao-existe.jpg',
+      filename: 'sumiu.jpg',
+    });
     await expect(issuePublicMediaUrl(missing)).rejects.toThrow(
       'O arquivo original de "sumiu.jpg" não foi encontrado no servidor. Envie a mídia novamente e substitua o arquivo no post.',
     );
 
-    const external = await createMediaAsset({ clientId: client.id, source: MediaSource.Url, filename: 'link.jpg' });
+    const external = await createMediaAsset({
+      clientId: client.id,
+      source: MediaSource.Url,
+      filename: 'link.jpg',
+    });
     await expect(issuePublicMediaUrl(external)).rejects.toThrow(
       'A mídia "link.jpg" vem de URL externa, origem que ainda não pode ser publicada automaticamente. Envie o arquivo por upload e substitua-o no post.',
     );
@@ -345,7 +390,11 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     );
 
     const owner = await createUser({ role: RoleName.Owner });
-    const broken = await createCloudConnection({ clientId: client.id, userId: owner.id, state: 'expired' });
+    const broken = await createCloudConnection({
+      clientId: client.id,
+      userId: owner.id,
+      state: 'expired',
+    });
     const fromBroken = await createMediaAsset({
       clientId: client.id,
       source: MediaSource.GoogleDrive,
@@ -354,8 +403,11 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
       externalFileId: 'abc',
       externalAccountId: broken.id,
     });
-    const message = ((await issuePublicMediaUrl(fromBroken).catch((e: unknown) => e)) as Error).message;
-    expect(message).toMatch(/^A mídia "vitrine\.jpg" está no Google Drive \(.+\), mas essa conexão precisa ser refeita: /);
+    const message = ((await issuePublicMediaUrl(fromBroken).catch((e: unknown) => e)) as Error)
+      .message;
+    expect(message).toMatch(
+      /^A mídia "vitrine\.jpg" está no Google Drive \(.+\), mas essa conexão precisa ser refeita: /,
+    );
     expect(message).toContain('Reconectar');
     expect(broken.status).toBe(ConnectionStatus.Expired);
   });

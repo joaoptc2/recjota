@@ -25,15 +25,15 @@ import {
   jpegWithOrientation,
   makeVideo,
   png,
+  setupTemporaryStorage,
   signIn,
-  useTemporaryStorage,
   webp,
 } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
-const storage = useTemporaryStorage('rj-upload-');
+const storage = setupTemporaryStorage('rj-upload-');
 const scratch = mkdtempSync(path.join(tmpdir(), 'rj-upload-src-'));
 
 afterAll(() => {
@@ -165,7 +165,8 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
     expect(again.response.status).toBe(200);
     expect(again.json).toMatchObject({
       ok: true,
-      message: 'Já estava na biblioteca como "original.png" (arquivo idêntico); nada foi enviado de novo.',
+      message:
+        'Já estava na biblioteca como "original.png" (arquivo idêntico); nada foi enviado de novo.',
       data: { ulid: first.json.data?.ulid, filename: 'original.png', duplicate: true },
     });
     expect(await assetCount()).toBe(1);
@@ -238,6 +239,10 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
       expect(json.errors?.arquivo).toEqual([
         'Tipo de arquivo não aceito (desconhecido). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
       ]);
+      // A tela do envio não tem campos: a mensagem é a do arquivo, não a genérica.
+      expect(json.message).toBe(
+        'Tipo de arquivo não aceito (desconhecido). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
+      );
     }
     expect(pdf.json.errors?.arquivo).toEqual([
       'Tipo de arquivo não aceito (application/pdf). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
@@ -272,7 +277,9 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
 
-    const accented = await upload(client.ulid, bytes(await png()), { filename: 'Café & Ação (final).png' });
+    const accented = await upload(client.ulid, bytes(await png()), {
+      filename: 'Café & Ação (final).png',
+    });
     const longName = `${'a'.repeat(80)}.png`;
     const long = await upload(client.ulid, bytes(await png()), { filename: longName });
     const symbols = await upload(client.ulid, bytes(await png()), { filename: '###.png' });
@@ -409,7 +416,9 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
 
     await signIn(outsider.id);
     expect((await upload(client.ulid, bytes(await png()))).response.status).toBe(403);
-    expect((await upload('01HZZZZZZZZZZZZZZZZZZZZZZZ', bytes(await png()))).response.status).toBe(404);
+    expect((await upload('01HZZZZZZZZZZZZZZZZZZZZZZZ', bytes(await png()))).response.status).toBe(
+      404,
+    );
 
     resetFakeRequest();
     await signIn(criador.id);
@@ -472,14 +481,27 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
         makeVideo(scratch, { seconds: 1, width: 320, height: 240, rotation: 90 }),
       );
 
-      const first = await assetRow((await upload(client.ulid, bytes(mp4), { filename: 'clipe.bin' })).json.data?.ulid ?? '');
-      expect(first).toMatchObject({ mimeType: 'video/mp4', width: 320, height: 240, durationMs: 1500 });
+      const first = await assetRow(
+        (await upload(client.ulid, bytes(mp4), { filename: 'clipe.bin' })).json.data?.ulid ?? '',
+      );
+      expect(first).toMatchObject({
+        mimeType: 'video/mp4',
+        width: 320,
+        height: 240,
+        durationMs: 1500,
+      });
       expect(first.localPath).toMatch(/\.mp4$/);
 
-      const second = await assetRow((await upload(client.ulid, bytes(mov), { filename: 'bastidores.mov' })).json.data?.ulid ?? '');
+      const second = await assetRow(
+        (await upload(client.ulid, bytes(mov), { filename: 'bastidores.mov' })).json.data?.ulid ??
+          '',
+      );
       expect(second).toMatchObject({ mimeType: 'video/quicktime', durationMs: 2000 });
 
-      const third = await assetRow((await upload(client.ulid, bytes(rotated), { filename: 'vertical.mp4' })).json.data?.ulid ?? '');
+      const third = await assetRow(
+        (await upload(client.ulid, bytes(rotated), { filename: 'vertical.mp4' })).json.data?.ulid ??
+          '',
+      );
       expect([third.width, third.height]).toEqual([240, 320]);
     });
 

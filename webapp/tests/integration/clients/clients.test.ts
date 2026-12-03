@@ -504,7 +504,12 @@ describe('seletor de cliente das telas por cliente', () => {
       { ulid: zeta.ulid, name: 'Zeta' },
     ]);
     expect((await resolveClientSelection(ctx, undefined, 'optional')).selected).toBeNull();
-    expect((await resolveClientSelection(ctx, 'lixo', 'required')).selected?.ulid).toBe(acme.ulid);
+    expect((await resolveClientSelection(ctx, '  ', 'required')).selected?.ulid).toBe(acme.ulid);
+    // Malformado: agregado com "Todos" (TELAS-053) e 404 na tela de um cliente só (MIDIA-029).
+    expect((await resolveClientSelection(ctx, 'lixo', 'optional')).selected).toBeNull();
+    expect(await rejection(resolveClientSelection(ctx, 'lixo', 'required'))).toBeInstanceOf(
+      NotFoundError,
+    );
     expect((await resolveClientSelection(ctx, zeta.ulid, 'optional')).selected?.ulid).toBe(
       zeta.ulid,
     );

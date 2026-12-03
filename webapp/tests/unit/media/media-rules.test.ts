@@ -13,7 +13,10 @@ import {
   cleanUploadedFilename,
   dimensionsLabel,
   durationLabel,
+  emptySearchMessage,
   humanSize,
+  isImageMime,
+  isVideoMime,
   MEDIA_ACCEPT_ATTRIBUTE,
   parseMediaSearch,
   parseMediaTypeFilter,
@@ -42,12 +45,36 @@ describe('regras puras da mídia', () => {
     expect(durationLabel(null)).toBeNull();
   });
 
+  it('vídeo e imagem pelo prefixo do MIME (MIDIA-013)', () => {
+    expect(isVideoMime('video/mp4')).toBe(true);
+    expect(isVideoMime('video/quicktime')).toBe(true);
+    expect(isVideoMime('image/png')).toBe(false);
+    expect(isVideoMime(null)).toBe(false);
+    expect(isImageMime('image/gif')).toBe(true);
+    expect(isImageMime('application/pdf')).toBe(false);
+    expect(isImageMime(undefined)).toBe(false);
+  });
+
   it('nome seguro no disco: ASCII, slug, 60 caracteres, 8 aleatórios e extensão pelo MIME (MIDIA-022, MIDIA-345)', () => {
-    expect(safeStoredFilename('Promoção de Verão.JPG', 'image/jpeg')).toMatch(/^promocao-de-verao-[A-Za-z0-9]{8}\.jpg$/);
+    expect(safeStoredFilename('Promoção de Verão.JPG', 'image/jpeg')).toMatch(
+      /^promocao-de-verao-[A-Za-z0-9]{8}\.jpg$/,
+    );
     expect(safeStoredFilename('foto.php', 'image/png')).toMatch(/^foto-[A-Za-z0-9]{8}\.png$/);
-    expect(safeStoredFilename('.htaccess', 'image/gif')).toMatch(/^htaccess-[A-Za-z0-9]{8}\.gif$/);
-    expect(safeStoredFilename('日本語.mov', 'video/quicktime')).toMatch(/^arquivo-[A-Za-z0-9]{8}\.mov$/);
-    expect(safeStoredFilename(`${'b'.repeat(70)}.mp4`, 'video/mp4')).toMatch(/^b{60}-[A-Za-z0-9]{8}\.mp4$/);
+    // `beforeLast('.')` do Laravel: nome que começa com ponto fica vazio → "arquivo".
+    expect(safeStoredFilename('.htaccess', 'image/gif')).toMatch(/^arquivo-[A-Za-z0-9]{8}\.gif$/);
+    expect(safeStoredFilename('sem-extensao', 'image/png')).toMatch(
+      /^sem-extensao-[A-Za-z0-9]{8}\.png$/,
+    );
+    // `limit(60, '')` não apara: o corte pode terminar em "-".
+    expect(safeStoredFilename(`${'a'.repeat(59)} b.jpg`, 'image/jpeg')).toMatch(
+      /^a{59}--[A-Za-z0-9]{8}\.jpg$/,
+    );
+    expect(safeStoredFilename('日本語.mov', 'video/quicktime')).toMatch(
+      /^arquivo-[A-Za-z0-9]{8}\.mov$/,
+    );
+    expect(safeStoredFilename(`${'b'.repeat(70)}.mp4`, 'video/mp4')).toMatch(
+      /^b{60}-[A-Za-z0-9]{8}\.mp4$/,
+    );
     expect(slugify('Ação & Reação — Ünïcode')).toBe('acao-reacao-unicode');
     expect(originalRelativePath(7, '01J0000000000000000000000A', 'x-ab.jpg')).toBe(
       'clients/7/midia/01J0000000000000000000000A-x-ab.jpg',
@@ -58,6 +85,8 @@ describe('regras puras da mídia', () => {
     expect(escapeLike('50%_off\\x')).toBe('50\\%\\_off\\\\x');
     expect(foldForSearch('PROMOÇÃO Verão Ñandú')).toBe('promocao verao nandu');
     expect(parseMediaSearch(`  ${'x'.repeat(150)} `)).toHaveLength(100);
+    expect(parseMediaSearch(' a\u0000b\u007f\u202e ')).toBe('ab');
+    expect(parseMediaSearch(['lista'])).toBe('');
     expect(parseMediaTypeFilter('video')).toBe('video');
     expect(parseMediaTypeFilter('outro')).toBe('todos');
   });
@@ -66,8 +95,26 @@ describe('regras puras da mídia', () => {
     expect(cleanUploadedFilename('C:\\fotos\\praia.jpg')).toBe('praia.jpg');
     expect(cleanUploadedFilename('a/b/c.png')).toBe('c.png');
     expect(cleanUploadedFilename('ok\u0000\u0007.png')).toBe('ok.png');
+    // Controles de direção (U+202E disfarçaria "foto\u202egnp.exe" como "fotoexe.png").
+    expect(cleanUploadedFilename('../../etc/foto\u202egnp.exe')).toBe('fotognp.exe');
+    expect(
+      cleanUploadedFilename('a\u202ab\u202bc\u202cd\u202de\u2066f\u2067g\u2068h\u2069i.png'),
+    ).toBe('abcdefghi.png');
+    expect(cleanUploadedFilename('\u200eRelatório\u200f\u061c.png')).toBe('Relatório.png');
     expect(cleanUploadedFilename('   ')).toBeNull();
     expect(cleanUploadedFilename(null)).toBeNull();
+  });
+
+  it('estado vazio da busca: o tipo vira substantivo, com o termo e o lugar (MIDIA-341)', () => {
+    expect(emptySearchMessage({ search: '', type: 'video', folderName: null })).toBe(
+      'Não há vídeos nesta biblioteca. Limpe a busca ou troque o tipo para ver tudo.',
+    );
+    expect(emptySearchMessage({ search: 'natal', type: 'imagem', folderName: 'Dezembro' })).toBe(
+      'Não há imagens com "natal" no nome na pasta "Dezembro". Limpe a busca ou troque o tipo para ver tudo.',
+    );
+    expect(emptySearchMessage({ search: 'natal', type: 'todos', folderName: null })).toBe(
+      'Não há arquivo com "natal" no nome nesta biblioteca. Limpe a busca ou troque o tipo para ver tudo.',
+    );
   });
 
   it('conferência no navegador antes de enviar: 100 MB e tipo informado (MIDIA-190, Adaptações item 7)', () => {
@@ -76,7 +123,9 @@ describe('regras puras da mídia', () => {
     );
     expect(checkMediaFileBeforeUpload({ name: 'a.jpg', size: 10, type: 'image/jpeg' })).toBeNull();
     expect(checkMediaFileBeforeUpload({ name: 'a', size: 10, type: '' })).toBeNull();
-    expect(checkMediaFileBeforeUpload({ name: 'v.mp4', size: 101 * 1024 * 1024, type: 'video/mp4' })).toBe(
+    expect(
+      checkMediaFileBeforeUpload({ name: 'v.mp4', size: 101 * 1024 * 1024, type: 'video/mp4' }),
+    ).toBe(
       'O arquivo passa de 100 MB, o máximo aceito. Reduza o arquivo (ou exporte o vídeo com menos qualidade) e envie de novo.',
     );
     expect(checkMediaFileBeforeUpload({ name: 'a.pdf', size: 10, type: 'application/pdf' })).toBe(
@@ -88,9 +137,9 @@ describe('regras puras da mídia', () => {
     expect(MEDIA_ROUTES.file('01J0000000000000000000000A', 'miniatura')).toBe(
       '/api/midia/01J0000000000000000000000A/miniatura',
     );
-    expect(MEDIA_ROUTES.library({ cliente: 'C', pasta: 'P', busca: 'x y', tipo: 'video', pagina: 2 })).toBe(
-      '/painel/biblioteca?cliente=C&pasta=P&busca=x+y&tipo=video&pagina=2',
-    );
+    expect(
+      MEDIA_ROUTES.library({ cliente: 'C', pasta: 'P', busca: 'x y', tipo: 'video', pagina: 2 }),
+    ).toBe('/painel/biblioteca?cliente=C&pasta=P&busca=x+y&tipo=video&pagina=2');
     expect(MEDIA_ROUTES.library({ tipo: 'todos', pagina: 1 })).toBe('/painel/biblioteca');
     expect(MEDIA_ROUTES.upload('C', null)).toBe('/api/midia/enviar?cliente=C');
   });

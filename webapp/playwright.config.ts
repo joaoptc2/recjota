@@ -11,8 +11,9 @@ import { chromium, defineConfig, devices } from '@playwright/test';
  * demonstração, scripts/e2e-db.ts) e sobe o build standalone na porta 3100
  * como a imagem Docker (scripts/e2e-server.mjs), em modo produção (CSP,
  * cookies `secure`, service worker). Cada
- * projeto manda um IP próprio em X-Forwarded-For, para os limites de
- * tentativas de um não atrapalharem o outro.
+ * teste manda um IP próprio em X-Forwarded-For (tests/e2e/fixtures.ts), para
+ * os limites de tentativas por IP (20 logins por minuto) valerem por teste:
+ * a suíte não quebra por ficar mais rápida nem por ganhar testes.
  *
  * Execuções simultâneas (outra worktree ou agente nos mesmos serviços): com
  * outra porta (`E2E_PORT=3200 npm run e2e`) o banco e o prefixo do Redis
@@ -91,7 +92,6 @@ export default defineConfig({
         deviceScaleFactor: 3,
         isMobile: true,
         hasTouch: true,
-        extraHTTPHeaders: { 'X-Forwarded-For': '198.51.100.10' },
       },
     },
     {
@@ -99,7 +99,6 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1366, height: 900 },
-        extraHTTPHeaders: { 'X-Forwarded-For': '198.51.100.20' },
       },
     },
   ],

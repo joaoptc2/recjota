@@ -26,10 +26,10 @@ describe('Range (requisição parcial)', () => {
 
   it('Content-Disposition com nome em ASCII e em UTF-8', () => {
     expect(contentDisposition('attachment', 'Promoção "verão".jpg')).toBe(
-      "attachment; filename=\"Promocao verao.jpg\"; filename*=UTF-8''Promo%C3%A7%C3%A3o%20%22ver%C3%A3o%22.jpg",
+      'attachment; filename="Promocao verao.jpg"; filename*=UTF-8\'\'Promo%C3%A7%C3%A3o%20%22ver%C3%A3o%22.jpg',
     );
     expect(contentDisposition('inline', '日本.png')).toBe(
-      "inline; filename=\".png\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC.png",
+      'inline; filename=".png"; filename*=UTF-8\'\'%E6%97%A5%E6%9C%AC.png',
     );
   });
 });

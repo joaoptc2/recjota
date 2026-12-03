@@ -5,13 +5,13 @@ import { clientPolicy, mediaAssetPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
 import { withTransaction } from '@/server/db/client';
 import { mediaAssets, postMedia, posts } from '@/server/db/schema';
-import { DomainError, NotFoundError } from '@/server/lib/errors';
+import { DomainError, ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { findClientByUlid } from '@/server/modules/clients/queries';
 import { getStorage } from '@/server/storage';
 import { mediaSelectionSchema } from '@/shared/schemas/media';
-import { findMediaAssetByUlid, type MediaAssetRow } from '../queries';
 import { assertAgencyLibrary } from '../access';
+import { findMediaAssetByUlid, type MediaAssetRow } from '../queries';
 import { MEDIA_MESSAGES } from '../rules';
 
 /**
@@ -95,8 +95,11 @@ export async function deleteMediaAssets(
   ctx: RequestContext,
   input: { clientUlid: string; assetUlids: unknown },
 ): Promise<BulkDeleteResult> {
+  assertAgencyLibrary(ctx);
   const client = await findClientByUlid(input.clientUlid);
   assertCan(ctx, clientPolicy, 'view', client);
+  // Sem `media.delete` no cliente, a ação inteira é recusada (403), não item a item.
+  assertCan(ctx, mediaAssetPolicy, 'delete', { clientId: client.id });
   const { assetUlids } = parseInput(mediaSelectionSchema, { assetUlids: input.assetUlids });
 
   const deleted: string[] = [];
@@ -108,7 +111,7 @@ export async function deleteMediaAssets(
       deleted.push(ulid);
       names.push(result.filename);
     } catch (error) {
-      if (!(error instanceof DomainError)) {
+      if (!(error instanceof DomainError) || error instanceof ForbiddenError) {
         throw error;
       }
       failures.push({ ulid, message: error.message });

@@ -7,21 +7,29 @@ import sharp from 'sharp';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
-import { syncSchedulers, schedulers } from '@/server/jobs/schedulers';
 import { getQueue, JobName, QueueName } from '@/server/jobs/queues';
+import { schedulers, syncSchedulers } from '@/server/jobs/schedulers';
 import {
   cleanupTemporaryMedia,
   generateMediaDerivatives,
   STALE_PENDING_MS,
   TEMP_FILES_TTL_MS,
 } from '@/server/modules/media/jobs';
-import { processors } from '@/worker/processors';
+import { extractVideoFrame, MediaReadError, probeVideo } from '@/server/modules/media/media-tools';
 import { MediaProcessingStatus } from '@/shared/enums';
+import { processors } from '@/worker/processors';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createMediaAsset } from '../../helpers/factories';
-import { hasFfmpeg, jpeg, jpegWithOrientation, makeVideo, png, useTemporaryStorage } from '../../helpers/media';
+import {
+  hasFfmpeg,
+  jpeg,
+  jpegWithOrientation,
+  makeVideo,
+  png,
+  setupTemporaryStorage,
+} from '../../helpers/media';
 
-const storage = useTemporaryStorage('rj-derivados-');
+const storage = setupTemporaryStorage('rj-derivados-');
 const scratch = mkdtempSync(path.join(tmpdir(), 'rj-derivados-src-'));
 
 afterAll(() => {
@@ -123,11 +131,16 @@ describe('job generate-media-derivatives (miniatura e preview no worker)', () =>
 
   it('mídia excluída antes de o job rodar: nada é gerado no disco', async () => {
     const asset = await pendingAsset(await png());
-    await getDb().update(mediaAssets).set({ deletedAt: new Date() }).where(eq(mediaAssets.id, asset.id));
+    await getDb()
+      .update(mediaAssets)
+      .set({ deletedAt: new Date() })
+      .where(eq(mediaAssets.id, asset.id));
 
     expect(await generateMediaDerivatives(asset.id)).toBe('skipped');
     expect(
-      existsSync(path.join(storage.root(), `clients/${asset.clientId}/derivados/${asset.ulid}-thumb.webp`)),
+      existsSync(
+        path.join(storage.root(), `clients/${asset.clientId}/derivados/${asset.ulid}-thumb.webp`),
+      ),
     ).toBe(false);
   });
 
@@ -151,7 +164,11 @@ describe('job generate-media-derivatives (miniatura e preview no worker)', () =>
 
       const row = await reload(asset.id);
       expect(row).toMatchObject({ width: 640, height: 360, durationMs: 1500 });
-      expect(await webpSize(row.localThumbPath)).toEqual({ format: 'webp', width: 320, height: 180 });
+      expect(await webpSize(row.localThumbPath)).toEqual({
+        format: 'webp',
+        width: 320,
+        height: 180,
+      });
       expect(await webpSize(row.localPreviewPath)).toEqual({
         format: 'webp',
         width: 640,
@@ -174,6 +191,19 @@ describe('job generate-media-derivatives (miniatura e preview no worker)', () =>
         width: 240,
         height: 320,
       });
+    });
+
+    it('ffprobe e ffmpeg não seguem referências: lista "ffconcat" com nome .mp4 é ilegível (protocol_whitelist e -f mov)', async () => {
+      const directory = mkdtempSync(path.join(scratch, 'concat-'));
+      const real = makeVideo(directory, { seconds: 1, width: 320, height: 240, name: 'real' });
+      // Sem as opções, o ffmpeg detecta o demuxer "concat" pelo conteúdo e lê o vídeo apontado.
+      const list = path.join(directory, 'lista.mp4');
+      writeFileSync(list, `ffconcat version 1.0\nfile '${path.basename(real)}'\n`);
+
+      await expect(probeVideo(real)).resolves.toMatchObject({ width: 320, height: 240 });
+      await expect(probeVideo(list)).rejects.toBeInstanceOf(MediaReadError);
+      await expect(extractVideoFrame(list, 1000)).rejects.toBeInstanceOf(MediaReadError);
+      expect((await extractVideoFrame(real, 1000)).length).toBeGreaterThan(0);
     });
 
     it('vídeo que o ffmpeg não abre marca failed', async () => {

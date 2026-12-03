@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MEDIA_FOLDER_NAME_MAX } from '../rules/media';
+import { stripUnsafeCharacters } from '../rules/text';
 
 /**
  * Formulários da biblioteca. Pastas não têm tela no Laravel (MIDIA-037): a
@@ -12,7 +13,8 @@ export const FOLDER_NAME_TOO_LONG = `O nome da pasta pode ter no máximo ${MEDIA
 export const mediaFolderNameSchema = z.object({
   name: z
     .string(FOLDER_NAME_REQUIRED)
-    .transform((value) => value.replace(/\s+/g, ' ').trim())
+    // Espaços repetidos viram um; controle (o NUL derrubava a gravação com 500) e direção saem.
+    .transform((value) => stripUnsafeCharacters(value.replace(/\s+/g, ' ')).trim())
     .pipe(z.string().min(1, FOLDER_NAME_REQUIRED).max(MEDIA_FOLDER_NAME_MAX, FOLDER_NAME_TOO_LONG)),
 });
 

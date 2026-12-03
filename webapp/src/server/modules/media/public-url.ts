@@ -155,7 +155,13 @@ export async function issuePublicMediaUrl(
         : await db
             .select()
             .from(cloudConnections)
-            .where(eq(cloudConnections.id, asset.externalAccountId))
+            // Sem usuário (job de publicação): contexto de sistema explícito.
+            .where(
+              and(
+                tenantScope(systemContext(), cloudConnections.clientId),
+                eq(cloudConnections.id, asset.externalAccountId),
+              ),
+            )
             .limit(1);
     if (connection === undefined) {
       throw MediaBridgeError.cloudConnectionMissing(asset);
@@ -200,14 +206,16 @@ export type PublicMediaResolution =
 /**
  * Valida o token de `/m/<token>.<ext>` e acha o arquivo: assinatura,
  * propósito e formato (senão 404), vencimento (vencido → 410), extensão
- * igual à do MIME assinado, mídia não excluída, de origem `upload`, com o
- * original no disco (senão 404). Roda sem usuário: contexto de sistema.
+ * **presente** e igual à do MIME assinado (a URL emitida sempre a leva, como
+ * a cópia da ponte do Laravel; sem ela → 404), mídia não excluída, de origem
+ * `upload`, com o original no disco (senão 404). Roda sem usuário: contexto
+ * de sistema.
  */
 export async function resolvePublicMedia(
   raw: string,
   now: Date = new Date(),
 ): Promise<PublicMediaResolution> {
-  const match = /^([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?:\.([a-z0-9]{2,4}))?$/.exec(raw);
+  const match = /^([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\.([a-z0-9]{2,4})$/.exec(raw);
   if (match === null) {
     return { ok: false, status: 404 };
   }
@@ -221,7 +229,7 @@ export async function resolvePublicMedia(
     return { ok: false, status: verified.reason === 'expired' ? 410 : 404 };
   }
   const { u: ulid, m: mime } = verified.payload;
-  if (extension !== undefined && extension !== META_MIME_EXTENSIONS[mime]) {
+  if (extension !== META_MIME_EXTENSIONS[mime]) {
     return { ok: false, status: 404 };
   }
   const [asset] = await getDb()

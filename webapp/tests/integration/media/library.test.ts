@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { mediaAssets, mediaFolders } from '@/server/db/schema';
-import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
+import { ForbiddenError, NotFoundError, type ValidationError } from '@/server/lib/errors';
 import { deleteMediaAsset, deleteMediaAssets } from '@/server/modules/media/actions/delete-media';
 import {
   createMediaFolder,
@@ -24,9 +24,9 @@ import {
   createPost,
   createUser,
 } from '../../helpers/factories';
-import { useTemporaryStorage } from '../../helpers/media';
+import { setupTemporaryStorage } from '../../helpers/media';
 
-const storage = useTemporaryStorage('rj-biblioteca-');
+const storage = setupTemporaryStorage('rj-biblioteca-');
 
 async function library(
   ctx: Awaited<ReturnType<typeof contextFor>>,
@@ -47,7 +47,9 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
 }
 
 /** Mídia com o original e os derivados gravados de verdade. */
-async function assetWithFiles(attrs: Parameters<typeof createMediaAsset>[0] & { clientId: number }) {
+async function assetWithFiles(
+  attrs: Parameters<typeof createMediaAsset>[0] & { clientId: number },
+) {
   const asset = await createMediaAsset(attrs);
   const paths = {
     localPath: `clients/${attrs.clientId}/midia/${asset.ulid}-x.jpg`,
@@ -73,7 +75,11 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     const base = Date.now() - 100_000;
     for (let i = 0; i < 3; i++) {
-      await createMediaAsset({ clientId: client.id, filename: `a-${i}.jpg`, createdAt: new Date(base + i * 1000) });
+      await createMediaAsset({
+        clientId: client.id,
+        filename: `a-${i}.jpg`,
+        createdAt: new Date(base + i * 1000),
+      });
     }
     await createMediaAsset({ clientId: client.id, deletedAt: new Date() });
     for (let i = 0; i < 4; i++) {
@@ -110,18 +116,36 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
   it('busca por trecho do nome sem diferenciar maiúsculas nem acentos; % e _ são literais (MIDIA-030, MIDIA-251)', async () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
-    for (const filename of ['Promoção de Verão.jpg', 'promocao-inverno.png', 'desconto_50%.jpg', 'outro.jpg', 'descontox50.jpg']) {
+    for (const filename of [
+      'Promoção de Verão.jpg',
+      'promocao-inverno.png',
+      'desconto_50%.jpg',
+      'outro.jpg',
+      'descontox50.jpg',
+    ]) {
       await createMediaAsset({ clientId: client.id, filename });
     }
     const ctx = await contextFor(owner);
 
     const names = async (busca: string) =>
-      (await library(ctx, { cliente: client.ulid, busca })).items.map((item) => item.filename).sort();
+      (await library(ctx, { cliente: client.ulid, busca })).items
+        .map((item) => item.filename)
+        .sort();
 
     expect(await names('PROMOÇÃO')).toEqual(['Promoção de Verão.jpg', 'promocao-inverno.png']);
     expect(await names('verao')).toEqual(['Promoção de Verão.jpg']);
     expect(await names('_50%')).toEqual(['desconto_50%.jpg']);
     expect(await names('%')).toEqual(['desconto_50%.jpg']);
+    // Byte NUL (o Postgres recusa 0x00 em text) e controles de direção saem da busca,
+    // em vez de derrubar a consulta com erro 500.
+    expect(await names('prom\u0000oção')).toEqual([
+      'Promoção de Verão.jpg',
+      'promocao-inverno.png',
+    ]);
+    expect(await names('ver\u202eao')).toEqual(['Promoção de Verão.jpg']);
+    expect((await library(ctx, { cliente: client.ulid, busca: 'ver\u0000' })).filters.search).toBe(
+      'ver',
+    );
   });
 
   it('filtro de tipo: imagens, vídeos ou todos (MIDIA-030)', async () => {
@@ -163,14 +187,20 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
     expect(page.clientOptions.map((option) => option.name)).toEqual(['Álfa', 'Zeta']);
     expect((await library(ctx, { cliente: zeta.ulid })).client.name).toBe('Zeta');
 
-    expect(await rejection(getMediaLibrary(ctx, { cliente: outsider.ulid }))).toBeInstanceOf(ForbiddenError);
-    expect(await rejection(getMediaLibrary(ctx, { cliente: '01HZZZZZZZZZZZZZZZZZZZZZZZ' }))).toBeInstanceOf(NotFoundError);
+    expect(await rejection(getMediaLibrary(ctx, { cliente: outsider.ulid }))).toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(
+      await rejection(getMediaLibrary(ctx, { cliente: '01HZZZZZZZZZZZZZZZZZZZZZZZ' })),
+    ).toBeInstanceOf(NotFoundError);
+    // Malformado: 404, como o `firstWhere` nulo do Laravel (não abre o primeiro cliente).
+    expect(await rejection(getMediaLibrary(ctx, { cliente: 'abc' }))).toBeInstanceOf(NotFoundError);
 
     const lonely = await createUser({ role: RoleName.Gestor });
     expect(await getMediaLibrary(await contextFor(lonely), {})).toEqual({ kind: 'no-client' });
   });
 
-  it('permissões da tela: criador envia e move mas não exclui; gestor faz tudo (MIDIA-177, MIDIA-254)', async () => {
+  it('permissões da tela: criador envia e move mas não exclui nem conecta nuvem; gestor faz tudo (MIDIA-177, MIDIA-254, TELAS-100)', async () => {
     const client = await createClient();
     const criador = await createUser({ role: RoleName.Criador, clients: [client] });
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
@@ -180,22 +210,42 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
       canDelete: false,
       canMove: true,
       canManageFolders: true,
+      // Conectar nuvem é `integrations.manage` (owner, admin, gestor): o aviso da Fase C.
+      canConnectCloud: false,
     });
     expect((await library(await contextFor(gestor))).permissions).toEqual({
       canUpload: true,
       canDelete: true,
       canMove: true,
       canManageFolders: true,
+      canConnectCloud: true,
     });
   });
 
-  it('URLs da grade: miniatura autenticada; "processando" sem URL; vídeo sem quadro sem URL (MIDIA-015, MIDIA-244)', async () => {
+  it('URLs da grade: miniatura autenticada; "processando" e "sem miniatura" sem URL; vídeo sem quadro sem URL (MIDIA-015, MIDIA-244)', async () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
-    const ready = await createMediaAsset({ clientId: client.id, localThumbPath: 'x-thumb.webp', localPreviewPath: 'x-preview.webp' });
-    const pending = await createMediaAsset({ clientId: client.id, processingStatus: MediaProcessingStatus.Pending });
-    const failedVideo = await createMediaAsset({ clientId: client.id, kind: 'video', processingStatus: MediaProcessingStatus.Failed });
+    const ready = await createMediaAsset({
+      clientId: client.id,
+      localThumbPath: 'x-thumb.webp',
+      localPreviewPath: 'x-preview.webp',
+    });
+    const pending = await createMediaAsset({
+      clientId: client.id,
+      processingStatus: MediaProcessingStatus.Pending,
+    });
+    const failedVideo = await createMediaAsset({
+      clientId: client.id,
+      kind: 'video',
+      processingStatus: MediaProcessingStatus.Failed,
+    });
     const legacyImage = await createMediaAsset({ clientId: client.id });
+    // O worker não leu a imagem: a grade mostra "Sem miniatura", não o original inteiro
+    // (que provavelmente nem abre) como miniatura.
+    const failedImage = await createMediaAsset({
+      clientId: client.id,
+      processingStatus: MediaProcessingStatus.Failed,
+    });
 
     const items = (await library(await contextFor(owner))).items;
     const byUlid = new Map(items.map((item) => [item.ulid, item]));
@@ -206,8 +256,19 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
       dimensionsLabel: '1080×1350',
     });
     expect(byUlid.get(pending.ulid)).toMatchObject({ thumbUrl: null, processingStatus: 'pending' });
-    expect(byUlid.get(failedVideo.ulid)).toMatchObject({ thumbUrl: null, isVideo: true, durationLabel: '0:30' });
+    expect(byUlid.get(failedVideo.ulid)).toMatchObject({
+      thumbUrl: null,
+      isVideo: true,
+      durationLabel: '0:30',
+    });
     expect(byUlid.get(legacyImage.ulid)?.thumbUrl).toBe(`/api/midia/${legacyImage.ulid}/miniatura`);
+    expect(byUlid.get(failedImage.ulid)).toMatchObject({
+      thumbUrl: null,
+      previewUrl: null,
+      processingStatus: 'failed',
+      isImage: true,
+      originalUrl: `/api/midia/${failedImage.ulid}/original`,
+    });
   });
 });
 
@@ -239,7 +300,10 @@ describe('biblioteca: exclusão (DeleteMediaAsset)', () => {
     const client = await createClient();
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     const asset = await assetWithFiles({ clientId: client.id, filename: 'banner.jpg' });
-    await attachMediaToPost(await createPost({ clientId: client.id, deletedAt: new Date() }), asset);
+    await attachMediaToPost(
+      await createPost({ clientId: client.id, deletedAt: new Date() }),
+      asset,
+    );
 
     const result = await deleteMediaAsset(await contextFor(gestor), asset.ulid);
 
@@ -260,8 +324,12 @@ describe('biblioteca: exclusão (DeleteMediaAsset)', () => {
     const mine = await createMediaAsset({ clientId: client.id });
     const foreign = await createMediaAsset({ clientId: other.id });
 
-    expect(await rejection(deleteMediaAsset(await contextFor(criador), mine.ulid))).toBeInstanceOf(ForbiddenError);
-    expect(await rejection(deleteMediaAsset(await contextFor(gestor), foreign.ulid))).toBeInstanceOf(ForbiddenError);
+    expect(await rejection(deleteMediaAsset(await contextFor(criador), mine.ulid))).toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(
+      await rejection(deleteMediaAsset(await contextFor(gestor), foreign.ulid)),
+    ).toBeInstanceOf(ForbiddenError);
 
     const result = await deleteMediaAssets(await contextFor(both), {
       clientUlid: client.ulid,
@@ -271,7 +339,9 @@ describe('biblioteca: exclusão (DeleteMediaAsset)', () => {
     expect(result.message).toBe(
       'Esta mídia não está na biblioteca deste cliente. Atualize a página e tente de novo.',
     );
-    expect(await rejection(deleteMediaAsset(await contextFor(gestor), '01HZZZZZZZZZZZZZZZZZZZZZZZ'))).toBeInstanceOf(NotFoundError);
+    expect(
+      await rejection(deleteMediaAsset(await contextFor(gestor), '01HZZZZZZZZZZZZZZZZZZZZZZZ')),
+    ).toBeInstanceOf(NotFoundError);
   });
 
   it('em lote: a recusa de uma não impede as outras e o resultado diz por quê', async () => {
@@ -294,9 +364,13 @@ describe('biblioteca: exclusão (DeleteMediaAsset)', () => {
     expect(result.message).toBe(
       '2 mídias foram excluídas. 1 não pôde ser excluída: Esta mídia está em 1 post. Remova-a deles antes de excluir.',
     );
-    expect(((await rejection(deleteMediaAssets(await contextFor(gestor), { clientUlid: client.ulid, assetUlids: [] }))) as ValidationError).fieldErrors.assetUlids).toEqual([
-      'Escolha ao menos uma mídia e tente de novo.',
-    ]);
+    expect(
+      (
+        (await rejection(
+          deleteMediaAssets(await contextFor(gestor), { clientUlid: client.ulid, assetUlids: [] }),
+        )) as ValidationError
+      ).fieldErrors.assetUlids,
+    ).toEqual(['Escolha ao menos uma mídia e tente de novo.']);
   });
 });
 
@@ -326,17 +400,29 @@ describe('biblioteca: pastas e mover', () => {
     expect(stories.parentId).toBe(maio.id);
 
     const duplicated = await rejection(
-      createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: 'CAMPANHA DE MAIO' }),
+      createMediaFolder(ctx, {
+        clientUlid: client.ulid,
+        parentUlid: null,
+        name: 'CAMPANHA DE MAIO',
+      }),
     );
     expect((duplicated as ValidationError).fieldErrors.name).toEqual([
       'Já existe uma pasta com esse nome aqui. Escolha outro nome.',
     ]);
     // Mesmo nome em outra pasta-mãe pode.
-    await createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: maio.ulid, name: 'Campanha de maio' });
+    await createMediaFolder(ctx, {
+      clientUlid: client.ulid,
+      parentUlid: maio.ulid,
+      name: 'Campanha de maio',
+    });
 
-    const empty = await rejection(createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: '   ' }));
+    const empty = await rejection(
+      createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: '   ' }),
+    );
     expect((empty as ValidationError).fieldErrors.name).toEqual(['Dê um nome à pasta.']);
-    const long = await rejection(createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: 'x'.repeat(81) }));
+    const long = await rejection(
+      createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: 'x'.repeat(81) }),
+    );
     expect((long as ValidationError).fieldErrors.name).toEqual([
       'O nome da pasta pode ter no máximo 80 caracteres.',
     ]);
@@ -345,7 +431,10 @@ describe('biblioteca: pastas e mover', () => {
     expect(renamed.message).toBe('Pasta renomeada para "Stories da semana".');
 
     const page = await library(ctx, { pasta: stories.ulid });
-    expect(page.breadcrumb.map((item) => item.name)).toEqual(['Campanha de maio', 'Stories da semana']);
+    expect(page.breadcrumb.map((item) => item.name)).toEqual([
+      'Campanha de maio',
+      'Stories da semana',
+    ]);
     const root = await library(ctx);
     expect(root.folders.map((item) => item.name)).toEqual(['Campanha de maio']);
     expect(root.folderOptions.map((item) => item.label)).toEqual([
@@ -359,7 +448,11 @@ describe('biblioteca: pastas e mover', () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
     const ctx = await contextFor(owner);
-    const { folder } = await createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: 'Reels' });
+    const { folder } = await createMediaFolder(ctx, {
+      clientUlid: client.ulid,
+      parentUlid: null,
+      name: 'Reels',
+    });
     const a = await createMediaAsset({ clientId: client.id });
     const b = await createMediaAsset({ clientId: client.id });
     await createMediaAsset({ clientId: client.id });
@@ -370,13 +463,17 @@ describe('biblioteca: pastas e mover', () => {
       folderUlid: folder.ulid,
     });
     expect(moved.message).toBe('2 mídias movidas para "Reels".');
-    expect((await library(ctx, { pasta: folder.ulid })).items.map((item) => item.ulid).sort()).toEqual(
-      [a.ulid, b.ulid].sort(),
-    );
+    expect(
+      (await library(ctx, { pasta: folder.ulid })).items.map((item) => item.ulid).sort(),
+    ).toEqual([a.ulid, b.ulid].sort());
     // A raiz ("Todas as mídias") continua mostrando tudo, como no Laravel (MIDIA-030).
     expect((await library(ctx)).totalItems).toBe(3);
 
-    const back = await moveMediaAssets(ctx, { clientUlid: client.ulid, assetUlids: [a.ulid], folderUlid: null });
+    const back = await moveMediaAssets(ctx, {
+      clientUlid: client.ulid,
+      assetUlids: [a.ulid],
+      folderUlid: null,
+    });
     expect(back.message).toBe('1 mídia movida para "Sem pasta".');
   });
 
@@ -387,16 +484,68 @@ describe('biblioteca: pastas e mover', () => {
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     const viewer = await createUser({ role: RoleName.ClientViewer, clients: [client] });
     const ownerCtx = await contextFor(owner);
-    const { folder: foreignFolder } = await createMediaFolder(ownerCtx, { clientUlid: other.ulid, parentUlid: null, name: 'Outra' });
+    const { folder: foreignFolder } = await createMediaFolder(ownerCtx, {
+      clientUlid: other.ulid,
+      parentUlid: null,
+      name: 'Outra',
+    });
     const mine = await createMediaAsset({ clientId: client.id });
     const foreignAsset = await createMediaAsset({ clientId: other.id });
 
-    expect(await rejection(moveMediaAssets(ownerCtx, { clientUlid: client.ulid, assetUlids: [mine.ulid], folderUlid: foreignFolder.ulid }))).toBeInstanceOf(NotFoundError);
-    expect(await rejection(moveMediaAssets(ownerCtx, { clientUlid: client.ulid, assetUlids: [foreignAsset.ulid], folderUlid: null }))).toBeInstanceOf(NotFoundError);
-    expect(await rejection(moveMediaAssets(await contextFor(gestor), { clientUlid: client.ulid, assetUlids: [mine.ulid], folderUlid: foreignFolder.ulid }))).toBeInstanceOf(ForbiddenError);
-    expect(await rejection(moveMediaAssets(await contextFor(gestor), { clientUlid: other.ulid, assetUlids: [foreignAsset.ulid], folderUlid: null }))).toBeInstanceOf(ForbiddenError);
-    expect(await rejection(moveMediaAssets(await contextFor(viewer), { clientUlid: client.ulid, assetUlids: [mine.ulid], folderUlid: null }))).toBeInstanceOf(ForbiddenError);
-    expect(await rejection(createMediaFolder(await contextFor(viewer), { clientUlid: client.ulid, parentUlid: null, name: 'X' }))).toBeInstanceOf(ForbiddenError);
+    expect(
+      await rejection(
+        moveMediaAssets(ownerCtx, {
+          clientUlid: client.ulid,
+          assetUlids: [mine.ulid],
+          folderUlid: foreignFolder.ulid,
+        }),
+      ),
+    ).toBeInstanceOf(NotFoundError);
+    expect(
+      await rejection(
+        moveMediaAssets(ownerCtx, {
+          clientUlid: client.ulid,
+          assetUlids: [foreignAsset.ulid],
+          folderUlid: null,
+        }),
+      ),
+    ).toBeInstanceOf(NotFoundError);
+    expect(
+      await rejection(
+        moveMediaAssets(await contextFor(gestor), {
+          clientUlid: client.ulid,
+          assetUlids: [mine.ulid],
+          folderUlid: foreignFolder.ulid,
+        }),
+      ),
+    ).toBeInstanceOf(ForbiddenError);
+    expect(
+      await rejection(
+        moveMediaAssets(await contextFor(gestor), {
+          clientUlid: other.ulid,
+          assetUlids: [foreignAsset.ulid],
+          folderUlid: null,
+        }),
+      ),
+    ).toBeInstanceOf(ForbiddenError);
+    expect(
+      await rejection(
+        moveMediaAssets(await contextFor(viewer), {
+          clientUlid: client.ulid,
+          assetUlids: [mine.ulid],
+          folderUlid: null,
+        }),
+      ),
+    ).toBeInstanceOf(ForbiddenError);
+    expect(
+      await rejection(
+        createMediaFolder(await contextFor(viewer), {
+          clientUlid: client.ulid,
+          parentUlid: null,
+          name: 'X',
+        }),
+      ),
+    ).toBeInstanceOf(ForbiddenError);
   });
 
   it('excluir pasta apaga as subpastas e deixa as mídias na biblioteca, fora de pastas', async () => {
@@ -404,15 +553,27 @@ describe('biblioteca: pastas e mover', () => {
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     const outsider = await createUser({ role: RoleName.Gestor, clients: [await createClient()] });
     const ctx = await contextFor(gestor);
-    const { folder: parent } = await createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: null, name: 'Maio' });
-    const { folder: child } = await createMediaFolder(ctx, { clientUlid: client.ulid, parentUlid: parent.ulid, name: 'Stories' });
+    const { folder: parent } = await createMediaFolder(ctx, {
+      clientUlid: client.ulid,
+      parentUlid: null,
+      name: 'Maio',
+    });
+    const { folder: child } = await createMediaFolder(ctx, {
+      clientUlid: client.ulid,
+      parentUlid: parent.ulid,
+      name: 'Stories',
+    });
     const a = await createMediaAsset({ clientId: client.id, folderId: parent.id });
     const b = await createMediaAsset({ clientId: client.id, folderId: child.id });
 
-    expect(await rejection(deleteMediaFolder(await contextFor(outsider), parent.ulid))).toBeInstanceOf(ForbiddenError);
+    expect(
+      await rejection(deleteMediaFolder(await contextFor(outsider), parent.ulid)),
+    ).toBeInstanceOf(ForbiddenError);
 
     const result = await deleteMediaFolder(ctx, parent.ulid);
-    expect(result.message).toBe('Pasta "Maio" excluída. 2 mídias continuam na biblioteca, fora de pastas.');
+    expect(result.message).toBe(
+      'Pasta "Maio" excluída. 2 mídias continuam na biblioteca, fora de pastas.',
+    );
     expect(result).toMatchObject({ clientUlid: client.ulid, parentUlid: null });
     expect(await getDb().select().from(mediaFolders)).toEqual([]);
     const rows = await getDb().select().from(mediaAssets);

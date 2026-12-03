@@ -15,7 +15,7 @@ import { fakeRequest } from './next';
  */
 
 /** STORAGE_PATH numa pasta temporária só deste arquivo de teste. */
-export function useTemporaryStorage(prefix = 'rj-media-'): { root: () => string } {
+export function setupTemporaryStorage(prefix = 'rj-media-'): { root: () => string } {
   let root = '';
   beforeAll(() => {
     root = mkdtempSync(path.join(tmpdir(), prefix));
@@ -109,7 +109,18 @@ export function makeVideo(
     return plain;
   }
   const rotated = `${base}.${format}`;
-  execFileSync('ffmpeg', ['-v', 'error', '-y', '-display_rotation', String(rotation), '-i', plain, '-c', 'copy', rotated]);
+  execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-y',
+    '-display_rotation',
+    String(rotation),
+    '-i',
+    plain,
+    '-c',
+    'copy',
+    rotated,
+  ]);
   return rotated;
 }
 

@@ -91,15 +91,16 @@ function randomSuffix(length = 8): string {
 }
 
 /**
- * Nome seguro no disco (MIDIA-022): nome original sem a extensão, em ASCII,
- * slug com "-", até 60 caracteres (vazio vira "arquivo"), "-" + 8
- * caracteres aleatórios + a extensão. A extensão vem do MIME real (MIDIA-345),
- * não do nome enviado.
+ * Nome seguro no disco (MIDIA-022), como o `safeFilename` do Laravel: o que
+ * vem antes do último "." (`beforeLast`: ".htaccess" dá vazio), em ASCII,
+ * slug com "-", cortado em 60 caracteres sem aparar (o `limit(60, '')` pode
+ * terminar em "-"), vazio vira "arquivo", "-" + 8 caracteres aleatórios + a
+ * extensão. A extensão vem do MIME real (MIDIA-345), não do nome enviado.
  */
 export function safeStoredFilename(original: string, mime: AcceptedMediaMime): string {
   const dot = original.lastIndexOf('.');
-  const withoutExtension = dot > 0 ? original.slice(0, dot) : original;
-  const base = slugify(withoutExtension).slice(0, 60).replace(/-+$/, '');
+  const withoutExtension = dot >= 0 ? original.slice(0, dot) : original;
+  const base = slugify(withoutExtension).slice(0, 60);
   return `${base === '' ? 'arquivo' : base}-${randomSuffix()}.${MEDIA_EXTENSION_BY_MIME[mime]}`;
 }
 

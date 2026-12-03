@@ -4,6 +4,8 @@
  * `../app/Services/Media/MediaProcessor.php` e `../app/Models/MediaAsset.php`.
  */
 
+import { stripUnsafeCharacters } from './text';
+
 /** Tipos aceitos no upload e no import (`MIMES_ACEITOS`, MIDIA-018), pelo MIME real. */
 export const MEDIA_ACCEPTED_MIME = [
   'image/jpeg',
@@ -139,22 +141,43 @@ export function parseMediaTypeFilter(value: unknown): MediaTypeFilter {
   return value === 'imagem' || value === 'video' ? value : 'todos';
 }
 
-/** Busca da biblioteca: texto aparado, até 100 caracteres. */
+/**
+ * Texto do estado vazio da busca (MIDIA-341): diz o que foi procurado e onde,
+ * com o tipo como substantivo ("Não há vídeos com "x" no nome nesta
+ * biblioteca."), e o próximo passo.
+ */
+export function emptySearchMessage(filters: {
+  search: string;
+  type: MediaTypeFilter;
+  folderName: string | null;
+}): string {
+  const what =
+    filters.type === 'imagem' ? 'imagens' : filters.type === 'video' ? 'vídeos' : 'arquivo';
+  const named = filters.search === '' ? '' : ` com "${filters.search}" no nome`;
+  const where =
+    filters.folderName === null ? ' nesta biblioteca' : ` na pasta "${filters.folderName}"`;
+  return `Não há ${what}${named}${where}. Limpe a busca ou troque o tipo para ver tudo.`;
+}
+
+/**
+ * Busca da biblioteca: sem caracteres de controle nem de direção (o NUL
+ * derrubava a consulta com erro 500), aparada, até 100 caracteres.
+ */
 export function parseMediaSearch(value: unknown): string {
-  return typeof value === 'string' ? value.trim().slice(0, 100) : '';
+  return typeof value === 'string' ? stripUnsafeCharacters(value).trim().slice(0, 100) : '';
 }
 
 /**
  * Nome exibido a partir do que o navegador mandou: só o nome (sem pasta),
- * sem caracteres de controle e aparado; vazio vira `null`.
+ * sem caracteres de controle nem de direção (o `U+202E` disfarçaria a
+ * extensão na tela) e aparado; vazio vira `null`.
  */
 export function cleanUploadedFilename(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') {
     return null;
   }
   const withoutPath = raw.split(/[\\/]/).pop() ?? '';
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: remove caracteres de controle do nome
-  const cleaned = withoutPath.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const cleaned = stripUnsafeCharacters(withoutPath).trim();
   return cleaned === '' ? null : cleaned;
 }
 

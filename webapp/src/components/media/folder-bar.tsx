@@ -104,6 +104,10 @@ function FolderNameDialog({
 }
 
 /**
+ * Nome de pasta sem espaço (até 80 caracteres) não alarga a página no
+ * celular: o chip encolhe e trunca (com o nome inteiro na dica) e a trilha
+ * quebra o nome em qualquer ponto.
+ *
  * Pastas da biblioteca (no Laravel só o modelo existia, sem tela, MIDIA-037):
  * caminho a partir de "Todas as mídias" (que mostra tudo, como a biblioteca
  * do Laravel), as subpastas da pasta aberta e, para quem tem `media.upload`
@@ -130,35 +134,42 @@ export function FolderBar({
   const href = (folder: string | null) =>
     MEDIA_ROUTES.library({ cliente: clientUlid, pasta: folder, ...filters });
   const parent = breadcrumb.length > 1 ? (breadcrumb[breadcrumb.length - 2] ?? null) : null;
+  // Abrir outra pasta limpa o retorno da ação anterior (o alerta é da página inteira).
+  const clearFeedback = () => show({ ok: true });
 
   return (
     <div className="space-y-3">
       <nav aria-label="Pastas">
         <ol className="flex flex-wrap items-center gap-1 text-sm">
-          <li>
+          <li className="min-w-0 max-w-full">
             {current === null ? (
               <span aria-current="page" className="font-medium">
                 Todas as mídias
               </span>
             ) : (
-              <NextLink href={href(null)} className="text-brand-700 hover:underline dark:text-brand-300">
+              <NextLink
+                href={href(null)}
+                onClick={clearFeedback}
+                className="text-brand-700 hover:underline dark:text-brand-300"
+              >
                 Todas as mídias
               </NextLink>
             )}
           </li>
           {breadcrumb.map((item, index) => (
-            <li key={item.ulid} className="flex items-center gap-1">
+            <li key={item.ulid} className="flex min-w-0 max-w-full items-center gap-1">
               <span aria-hidden="true" className="text-slate-400">
                 /
               </span>
               {index === breadcrumb.length - 1 ? (
-                <span aria-current="page" className="font-medium">
+                <span aria-current="page" className="min-w-0 font-medium [overflow-wrap:anywhere]">
                   {item.name}
                 </span>
               ) : (
                 <NextLink
                   href={href(item.ulid)}
-                  className="text-brand-700 hover:underline dark:text-brand-300"
+                  onClick={clearFeedback}
+                  className="min-w-0 text-brand-700 [overflow-wrap:anywhere] hover:underline dark:text-brand-300"
                 >
                   {item.name}
                 </NextLink>
@@ -173,10 +184,17 @@ export function FolderBar({
           <NextLink
             key={folder.ulid}
             href={href(folder.ulid)}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm hover:border-brand-300 hover:bg-brand-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+            onClick={clearFeedback}
+            title={folder.name}
+            className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm hover:border-brand-300 hover:bg-brand-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
           >
-            <Folder aria-hidden="true" size={16} strokeWidth={1.7} className="shrink-0 text-amber-500" />
-            <span className="truncate">{folder.name}</span>
+            <Folder
+              aria-hidden="true"
+              size={16}
+              strokeWidth={1.7}
+              className="shrink-0 text-amber-500"
+            />
+            <span className="min-w-0 truncate">{folder.name}</span>
           </NextLink>
         ))}
         {canManage && (
@@ -217,10 +235,11 @@ export function FolderBar({
               className="px-3 py-1.5 text-sm text-rose-700 dark:text-rose-300"
               onConfirm={async () => {
                 const result = await excluirPasta(current.ulid);
-                show(result);
                 if (result.ok) {
                   router.replace(href(parent?.ulid ?? null), { scroll: false });
                 }
+                // Depois de navegar: o alerta é da página e continua na pasta-mãe.
+                show(result);
               }}
             >
               Excluir pasta

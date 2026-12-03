@@ -160,7 +160,7 @@ export async function cleanupTemporaryMedia(
   log: Logger = rootLogger,
 ): Promise<CleanupOutcome> {
   const removedTemporary = await getStorage().purgeTemporary(TEMP_FILES_TTL_MS, now);
-  const stale = await listStalePendingAssets(STALE_PENDING_MS, now);
+  const stale = await listStalePendingAssets(systemContext(), STALE_PENDING_MS, now);
   // Id com a hora: o job antigo com o mesmo id (concluído, guardado por 24 h)
   // não impede o novo.
   const bucket = `r${Math.floor(now.getTime() / 3_600_000)}`;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test as base, expect, type Page } from '@playwright/test';
 
 /**
@@ -28,6 +29,19 @@ export const E2E_USERS = {
 } as const;
 
 export const test = base.extend<{ browserProblems: string[] }>({
+  /**
+   * IP próprio de cada teste no X-Forwarded-For (faixa de testes
+   * 198.18.0.0/15), que o servidor lê como leria o que o Caddy acrescenta: o
+   * limite de 20 logins por minuto por IP vale por teste. Com um IP por
+   * projeto, a suíte passava de 20 logins num minuto ao ficar mais rápida ou
+   * ganhar testes, e o último login caía em "Muitas tentativas".
+   */
+  extraHTTPHeaders: async ({ extraHTTPHeaders }, use, testInfo) => {
+    const digest = createHash('sha256')
+      .update(`${testInfo.project.name}\0${testInfo.testId}\0${testInfo.retry}`)
+      .digest();
+    await use({ ...extraHTTPHeaders, 'X-Forwarded-For': `198.18.${digest[0]}.${digest[1]}` });
+  },
   browserProblems: [
     async ({ page }, use) => {
       const problems: string[] = [];

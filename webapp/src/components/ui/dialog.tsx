@@ -9,6 +9,9 @@ import { cn } from './cn';
  * Diálogo acessível (Radix): foco preso, Esc fecha, título e descrição
  * ligados por ARIA. No celular abre como folha a partir de baixo; no
  * desktop, centralizado. `side="left"` vira gaveta (menu do painel).
+ * Título e descrição costumam levar dado do usuário (nome de arquivo, de
+ * pasta): palavra longa sem espaço quebra em qualquer ponto, em vez de
+ * empurrar o botão de fechar para fora da tela no celular.
  */
 
 export const DialogRoot = RadixDialog.Root;
@@ -47,12 +50,15 @@ export function DialogContent({
       >
         <div className="flex items-start justify-between gap-4">
           <RadixDialog.Title
-            className={cn('text-base font-semibold tracking-tight', hideTitle && 'sr-only')}
+            className={cn(
+              'min-w-0 flex-1 text-base font-semibold tracking-tight [overflow-wrap:anywhere]',
+              hideTitle && 'sr-only',
+            )}
           >
             {title}
           </RadixDialog.Title>
           <RadixDialog.Close
-            className="-m-1 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+            className="-m-1 shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
             aria-label="Fechar"
           >
             <X aria-hidden="true" size={18} strokeWidth={1.7} />
@@ -61,7 +67,7 @@ export function DialogContent({
         {description === undefined ? (
           <RadixDialog.Description className="sr-only">{title}</RadixDialog.Description>
         ) : (
-          <RadixDialog.Description className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+          <RadixDialog.Description className="mt-2 text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
             {description}
           </RadixDialog.Description>
         )}

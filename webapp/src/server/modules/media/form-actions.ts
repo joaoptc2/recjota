@@ -2,7 +2,7 @@ import 'server-only';
 import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext, getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formText } from '@/server/lib/action-result';
-import { PayloadTooLargeError } from '@/server/lib/errors';
+import { PayloadTooLargeError, ValidationError } from '@/server/lib/errors';
 import { assertSameOrigin } from '@/server/lib/request-guards';
 import { UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
@@ -99,7 +99,8 @@ export async function uploadMediaRequest(
     if (error instanceof UploadInterruptedError) {
       return failure(MEDIA_MESSAGES.unreadable, 400);
     }
-    return actionFailure(error);
+    // A tela mostra uma mensagem por arquivo, sem campos: a do campo vira a mensagem.
+    return listFailure(error);
   } finally {
     await discardReceived(received);
     if (!bodyRead) {
@@ -116,6 +117,20 @@ function selectedUlids(formData: FormData): string[] {
   return formData
     .getAll(SELECTION_FIELD)
     .filter((value): value is string => typeof value === 'string');
+}
+
+/**
+ * Falha de uma ação de lista (mover, excluir): o retorno vai no alerta do
+ * topo, que não tem campo; erro de validação da seleção vira a própria
+ * mensagem ("Escolha ao menos uma mídia...") em vez do texto genérico.
+ */
+function listFailure(error: unknown) {
+  const failure = actionFailure(error);
+  if (error instanceof ValidationError) {
+    const first = Object.values(error.fieldErrors).flat()[0];
+    return first === undefined ? failure : { ...failure, message: first };
+  }
+  return failure;
 }
 
 /** "Excluir" (uma ou várias mídias). */
@@ -139,7 +154,7 @@ export async function deleteMediaAction(
     }
     return { ok: true, message: result.message, data: { deleted: result.deleted } };
   } catch (error) {
-    return actionFailure(error);
+    return listFailure(error);
   }
 }
 
@@ -157,7 +172,7 @@ export async function moveMediaAction(
     });
     return { ok: true, message: result.message };
   } catch (error) {
-    return actionFailure(error);
+    return listFailure(error);
   }
 }
 

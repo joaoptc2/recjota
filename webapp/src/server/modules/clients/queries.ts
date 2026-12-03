@@ -288,8 +288,12 @@ export interface ClientSelection {
 }
 
 /**
- * Resolve o `?cliente=<ulid>` de uma tela por cliente. Valor ausente ou
- * malformado: agregado (`optional`) ou o primeiro por nome (`required`).
+ * Resolve o `?cliente=<ulid>` de uma tela por cliente. Valor ausente (ou só
+ * espaços, o `filled()` do Laravel): agregado (`optional`) ou o primeiro por
+ * nome (`required`). Valor malformado: agregado no `optional` (o Laravel
+ * mostra todos quando o ULID não está na lista, TELAS-053) e **404** no
+ * `required` (o `firstWhere` do Laravel dá nulo e `abort_if` 404, MIDIA-029,
+ * TELAS-054), como o ULID inexistente.
  * ULID de um cliente que existe mas o usuário não alcança → 403 pela
  * policy, como manda a regra do projeto (no Laravel: visão agregada nas
  * telas com "Todos" e 404 nas outras, TELAS-053, TELAS-054, AUTH-332);
@@ -303,9 +307,15 @@ export async function resolveClientSelection(
   mode: ClientSelectionMode,
 ): Promise<ClientSelection> {
   const options = await listClientOptions(ctx);
-  const ulid = typeof requested === 'string' && requested !== '' ? requested : null;
-  if (ulid === null || !isUlid(ulid)) {
+  const ulid = typeof requested === 'string' && requested.trim() !== '' ? requested : null;
+  if (ulid === null) {
     return { options, selected: mode === 'required' ? (options[0] ?? null) : null };
+  }
+  if (!isUlid(ulid)) {
+    if (mode === 'required') {
+      throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
+    }
+    return { options, selected: null };
   }
   const found = options.find((option) => option.ulid === ulid);
   if (found !== undefined) {

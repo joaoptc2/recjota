@@ -111,6 +111,22 @@ function run(
   });
 }
 
+/**
+ * Opções de entrada do ffprobe/ffmpeg sobre arquivo enviado pelo usuário
+ * (defesa em profundidade): só os protocolos `file` e `pipe`, e o demuxer
+ * `mov` forçado (o que lê MP4 e MOV, os únicos vídeos aceitos pela
+ * assinatura). Sem isso o ffmpeg adivinha o formato pelo conteúdo e
+ * demuxers como `concat` ou `hls` seguem referências a outros arquivos ou
+ * URLs: um texto "ffconcat version 1.0 / file 'outro.mp4'" seria lido como o
+ * vídeo que ele aponta.
+ */
+export const VIDEO_INPUT_HARDENING = Object.freeze([
+  '-protocol_whitelist',
+  'file,pipe',
+  '-f',
+  'mov',
+] as const);
+
 interface ProbeStream {
   codec_type?: string;
   width?: number;
@@ -143,6 +159,7 @@ export async function probeVideo(absolutePath: string): Promise<MediaDimensions>
     [
       '-v',
       'error',
+      ...VIDEO_INPUT_HARDENING,
       '-print_format',
       'json',
       '-show_entries',
@@ -190,6 +207,7 @@ export async function extractVideoFrame(
         'error',
         '-ss',
         seconds.toFixed(3),
+        ...VIDEO_INPUT_HARDENING,
         '-i',
         absolutePath,
         '-frames:v',

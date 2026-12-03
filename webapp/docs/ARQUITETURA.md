@@ -402,7 +402,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | lembrar-aprovacoes | de hora em hora | lembrete único 24 h antes do prazo |
 | renovar-tokens | diário 03:00 | renova tokens do Instagram que vencem em 10 dias |
 | renovar-tokens-nuvem | diário 03:20 | renova tokens Drive/OneDrive, avisa quando revogado |
-| limpar-temporarios | de hora em hora | apaga downloads temporários da nuvem vencidos |
+| limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido; na Fase C, downloads da nuvem) e reenfileira as miniaturas de mídia que ficaram `pending` |
 | coletar-metricas-contas | diário 04:10 | insights de conta (dia anterior) |
 | coletar-metricas-posts | diário 04:40 | insights dos posts dos últimos 30 dias |
 | relatorios-mensais | dia 1, 09:00 | gera PDF do mês anterior e envia |
@@ -512,17 +512,41 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 ## 7. Mídia
 
 - Disco local em `STORAGE_PATH` (volume Docker `/data/storage`), interface
-  `Storage` permitindo trocar por S3 depois. Layout:
-  `clients/<id>/midia/<ulid>-<nome>`, `clients/<id>/derivados/<ulid>-thumb.webp`.
-- Upload: MIME real por assinatura (`file-type`), allowlist, tamanho máximo,
-  nome sanitizado, checksum SHA-256 para duplicata, sharp para miniatura e
-  preview WebP, ffprobe/ffmpeg para duração e quadro de capa de vídeo.
+  `FileStorage` (`src/server/storage`) permitindo trocar por S3 depois. Todo
+  caminho é relativo a `STORAGE_PATH` e passa por `resolveStoragePath`, que
+  recusa `..`, absoluto de fora e pasta irmã com o mesmo prefixo (conferido
+  pelo caminho relativo). Layout: `clients/<id>/midia/<ulid>-<nome-seguro>.<ext>`
+  (original), `clients/<id>/derivados/<ulid>-thumb.webp` e `-preview.webp`,
+  `clients/<id>/logo-<ulid>.webp` (logo do cliente) e `tmp/` (envios em
+  andamento e temporários, limpos de hora em hora).
+- Upload por route handler (`POST /api/midia/enviar?cliente=&pasta=`, um
+  arquivo por requisição, corpo = o arquivo, nome em `X-Filename`), **fora do
+  `matcher` do `src/proxy.ts`** (o proxy guardaria o corpo em memória e
+  cortaria o que passasse de 3 MB). O corpo vai em stream para `tmp/` com
+  teto de 100 MB (`Content-Length` acima → 413 sem ler; envio em partes →
+  para de ler ao passar), calculando o SHA-256 no caminho. Destino,
+  sessão, mesma origem e permissão são conferidos **antes** de ler o corpo.
+  Depois: MIME real por assinatura (`file-type`) contra a allowlist
+  (indefinido = recusado, nunca o tipo do navegador), dimensões (sharp, só o
+  cabeçalho, já orientadas; vídeo pelo ffprobe, com a duração), imagem acima
+  de 120 MP recusada, e numa transação travada por cliente + SHA-256 a
+  duplicata (devolve a existente) ou o registro `pending` com o arquivo
+  movido de `tmp/` para o lugar definitivo.
+- Derivados no worker (job `generate-media-derivatives`, fila `default`):
+  sharp com `limitInputPixels` para miniatura (320 px, q72) e preview
+  (1080 px, q82) WebP; em vídeo, a partir de um quadro de capa tirado com o
+  ffmpeg. A grade mostra "Processando…" até a miniatura chegar.
 - Entrega autenticada por `/api/midia/[ulid]/{miniatura,preview,original}`
-  com a policy; `Cache-Control: private`.
-- Para a Meta: `/m/<token>` com token HMAC (`ulid`, expiração de 6 h),
-  `Content-Type` exato, sem listagem, `X-Robots-Tag: noindex`. Origem nuvem
-  (Drive/OneDrive): baixa para `STORAGE_PATH/tmp` na hora de publicar e serve
-  dali; o temporário expira.
+  com a policy (`view` na mídia; outro cliente → 403); `Cache-Control:
+  private, max-age=3600`, `nosniff`, `Range` (206/416) para o vídeo.
+- Para a Meta: `/m/<token>.<ext>` com token HMAC (propósito `media-public`,
+  `ulid` + MIME, vencimento no início da hora + 7 h: vale de 6 a 7 h e a
+  mesma URL sai na reexecução do job dentro da hora), `Content-Type` exato,
+  sem listagem, `X-Robots-Tag: noindex, nofollow, noarchive`, **sem cópia de
+  arquivo**. Token adulterado → 404; vencido → 410. Origem nuvem
+  (Drive/OneDrive, Fase C): baixa para `STORAGE_PATH/tmp` na hora de
+  publicar e serve dali; o temporário expira.
+- Detalhes, decisões e diferenças do Laravel: seção 17.
 
 ## 8. E-mail, notificações e push
 
@@ -846,7 +870,14 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   pelo `scripts/e2e-db.ts` a cada execução. O mesmo script cria, além do seed,
   usuários só do e2e (`E2E_USERS` em `tests/e2e/fixtures.ts`): um admin e um
   alvo de desativar/reativar por projeto, para os dois projetos não
-  disputarem o mesmo registro.
+  disputarem o mesmo registro. Desde o passo de mídia, o `e2e-server.mjs`
+  sobe também o **worker** (tsx, mesmo banco, Redis e `STORAGE_PATH`), para
+  as miniaturas das mídias enviadas no e2e (`E2E_WORKER=0` desliga). Cada
+  teste manda um IP próprio em `X-Forwarded-For` (`tests/e2e/fixtures.ts`,
+  faixa 198.18.0.0/15), lido como o que o Caddy acrescenta: o limite de 20
+  logins por minuto por IP vale por teste (com um IP por projeto, a suíte
+  passava de 20 logins num minuto ao ficar mais rápida e o último login caía
+  em "Muitas tentativas").
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 
@@ -968,8 +999,7 @@ Decisões e diferenças em relação ao Laravel:
   e acima disso entrega o corpo **cortado, sem erro**. Ficou em 3 MB: menos
   memória por requisição antes do login, e acima do teto da logo (o teste de
   `next.config.ts` confere), para um corpo cortado nunca parecer completo.
-  Upload maior (módulo de mídia) precisa sair do matcher do proxy ou rever
-  esse valor. **Logo da agência não
+  O envio de mídia (até 100 MB) saiu do matcher do proxy (seção 17). **Logo da agência não
   existe:** o Laravel só tem três configurações (nome, e-mail de suporte e
   cor, CLIENTES-040).
 - **Branding da agência:** mesmas três chaves (outra chave lança
@@ -1067,7 +1097,231 @@ Decisões e diferenças em relação ao Laravel:
   `resolveClientSelection(ctx, ?cliente, 'optional' | 'required')` e
   `<ClientSelector>`. Diferenças do Laravel (TELAS-053, TELAS-054, AUTH-332):
   ULID de cliente que existe e o usuário não alcança → 403 pela policy (no
-  Laravel, visão agregada ou 404); inexistente → 404; o seletor mantém os
+  Laravel, visão agregada ou 404); inexistente → 404; malformado (`?cliente=abc`)
+  → 404 no modo `required`, como o `firstWhere` nulo do Laravel (MIDIA-029), e
+  visão agregada no `optional` (TELAS-053); vazio ou só espaços = sem
+  cliente (`filled()`); o seletor mantém os
   outros filtros da URL (no Laravel eram descartados, TELAS-384) e, sem
   JavaScript, tem o botão "Ver".
 - Nenhuma dependência nova; nenhuma mudança de schema (sem migration).
+
+## 17. Fase B — mídia: como ficou e decisões
+
+Passo B2: biblioteca de mídia, pastas, envio, derivados, entrega autenticada,
+ponte pública para a Meta e o validador das regras da plataforma. A nuvem
+(Google Drive/OneDrive: OAuth, Picker, importação) é da Fase C. Onde mora
+cada coisa:
+
+- `src/server/storage` (disco, seção 7); `src/server/lib/file-response.ts`
+  (resposta em stream com `Range`, `Content-Disposition` em ASCII e UTF-8).
+- `src/server/modules/media`: `queries.ts` (`getMediaLibrary`,
+  `findMediaAssetByUlid`/`findMediaFolderByUlid` sem escopo,
+  `findFolderInClient`, `listClientFolders`, `toMediaAssetView`), `access.ts`
+  (permissões no cliente), `upload-stream.ts` (corpo em stream para `tmp/`),
+  `media-tools.ts` (file-type, sharp, ffprobe, ffmpeg), `jobs.ts`
+  (derivados e limpeza), `delivery.ts` (arquivo da entrega autenticada),
+  `public-url.ts` (ponte `/m/<token>`, `MediaBridgeError`), `rules.ts`
+  (textos e nomes no disco), `actions/` (`upload-media`, `delete-media`,
+  `move-media`, `folders`) e `form-actions.ts` (inclui `uploadMediaRequest`,
+  chamado pelo route handler do envio).
+- Código puro: `src/shared/rules/media.ts` (allowlist, tamanhos, rótulos,
+  conferência no navegador), `src/shared/rules/platform-media.ts`
+  (validador da plataforma), `src/shared/rules/text.ts` (limpeza de texto
+  livre), `src/shared/media-routes.ts`,
+  `src/shared/schemas/media.ts`, `src/shared/enums/media-processing-status.ts`.
+- Rotas: `/painel/biblioteca`; `POST /api/midia/enviar`;
+  `GET|HEAD /api/midia/[ulid]/[miniatura|preview|original]`;
+  `GET|HEAD /m/[token]`. Server Actions finas em `src/app/_actions/media.ts`
+  (excluir, mover, pastas, com `refresh()` no sucesso). Componentes em
+  `src/components/media` (`LibraryFilters`, `MediaUploader`, `FolderBar`,
+  `MediaGrid`).
+- Migration `0002_media_processing_status`: coluna nova
+  `media_assets.processing_status` (`pending`/`ready`/`failed`, padrão
+  `ready`, com check e índice `(processing_status, created_at)`). As linhas
+  importadas do Laravel ficam `ready`.
+
+Decisões e diferenças em relação ao Laravel:
+
+- **Envio por route handler em stream, um arquivo por requisição**
+  (Adaptações para a VPS, item 7): no Laravel o upload temporário do
+  Livewire cortava em 12 MB sem mensagem visível (MIDIA-271, MIDIA-360).
+  Aqui o teto é **100 MB** por arquivo (o limite de vídeo da Meta), com a
+  mensagem "O arquivo passa de 100 MB..." no navegador (antes de enviar) e
+  no 413 do servidor. O formulário manda até 2 arquivos ao mesmo tempo por
+  `XMLHttpRequest` (o `fetch` não informa o progresso), mostra a barra e o
+  resultado ao lado de cada nome (enviado, "já estava na biblioteca" ou o
+  erro com o que fazer) e cada envio substitui o resultado anterior (no
+  Laravel só a primeira mensagem aparecia e ficava até recarregar,
+  MIDIA-192, MIDIA-394). A rota fica fora do `matcher` do proxy, então a
+  resposta (JSON) não leva os cabeçalhos de segurança das páginas; leva
+  `no-store` e `nosniff`. Sem JavaScript o envio não funciona e a tela diz
+  isso. O `serverActions.bodySizeLimit` continua no padrão (1 MB).
+- **MIME real** (MIDIA-019, MIDIA-406): o `file-type` devolve indefinido
+  para texto; indefinido é "desconhecido" e recusado, nunca o tipo do
+  navegador nem a extensão ("Tipo de arquivo não aceito (desconhecido)...";
+  no Laravel o finfo dizia `text/plain`). A extensão no disco vem do MIME
+  (MIDIA-345) e o original é nomeado com o ULID do próprio asset (MIDIA-392;
+  `local_path` guardado, os caminhos antigos importados continuam valendo).
+  O nome exibido é o original, sem pasta e sem caracteres de controle, até
+  255 caracteres (acima, recusado antes de ler o corpo, MIDIA-401).
+- **Duplicata** (MIDIA-021): mesma regra (cliente + SHA-256, sem as
+  excluídas), mas o envio **avisa** "Já estava na biblioteca como
+  "{nome}" (arquivo idêntico); nada foi enviado de novo." (no Laravel era
+  silenciosa, MIDIA-242). Checagem e inserção numa transação com
+  `pg_advisory_xact_lock` por cliente + SHA-256: dois envios do mesmo
+  arquivo ao mesmo tempo criam uma mídia só (MIDIA-399). Não há índice
+  único em `(client_id, checksum)`: a produção pode ter duplicatas.
+- **Derivados no worker** (no Laravel, na própria requisição, MIDIA-020,
+  MIDIA-221): o envio grava `pending` e enfileira `generate-media-derivatives`
+  (id fixo por mídia). O job é idempotente (só age em `pending`, grava os
+  arquivos com nome fixo pelo ULID, marca `ready` com UPDATE condicional e
+  apaga os derivados se a mídia foi excluída no meio). Falha de leitura →
+  `failed`: a mídia fica, sem miniatura ("Sem miniatura" na grade e o que
+  fazer no detalhe). Redis fora no envio não desfaz o envio: a limpeza
+  horária (`limpar-temporarios`) reenfileira o que está `pending` há mais de
+  15 min e apaga de `tmp/` o que não muda há 6 h. Assim nenhuma falha
+  técnica deixa registro sem miniatura para sempre (no Laravel, MIDIA-340).
+- **Vídeo** (Adaptações, item 5): o ffprobe lê no envio largura, altura (já
+  com a rotação gravada pelo celular) e duração; o worker tira um quadro de
+  capa (em 1 s, ou na metade de vídeo curto) com o ffmpeg e gera a miniatura
+  e o preview dele. Com isso as regras de duração e de 9:16 do composer
+  passam a valer (MIDIA-248; posts de vídeo que passavam no Laravel podem
+  ser reprovados). Vídeo que o ffprobe não lê é recusado com mensagem; sem o
+  ffprobe instalado (fora do Docker), o envio segue sem dimensões e o
+  worker tenta de novo. A imagem Docker tem ffmpeg; os testes de vídeo são
+  pulados (`hasFfmpeg()`) numa máquina sem ele. **Arquivo do usuário no
+  ffmpeg:** ffprobe e ffmpeg rodam com `-protocol_whitelist file,pipe -f mov`
+  (`VIDEO_INPUT_HARDENING`): só MP4/MOV passam pela assinatura, e sem forçar o
+  demuxer o ffmpeg adivinharia o formato pelo conteúdo, e demuxers como
+  `concat`/`hls` seguem referências a outros arquivos ou URLs (uma lista
+  "ffconcat" chamada `.mp4` seria lida como o vídeo que aponta; o teste em
+  `derivatives.test.ts` prova).
+- **Orientação EXIF** (decisão de MIDIA-346): as dimensões gravadas são as
+  da foto **como ela aparece** (sharp `autoOrient`), as mesmas da miniatura
+  e da publicação. No Laravel o `getimagesize` ignorava a orientação e a
+  foto de celular em retrato passava pela regra de proporção deitada.
+- **Imagem gigante** (MIDIA-402): acima de 120 megapixels é recusada no
+  envio, com mensagem, antes de criar o registro; o sharp roda com
+  `limitInputPixels` no worker.
+- **Entrega autenticada** (MIDIA-103 a MIDIA-106): sem sessão → 401 (é uma
+  imagem, não uma página). Miniatura e preview caem no original **só em
+  imagem**; vídeo sem quadro de capa → 404 (no Laravel o vídeo saía como
+  `image/webp`, MIDIA-244). A grade só usa o original como miniatura na
+  imagem `ready` sem derivado (linha importada do Laravel): enquanto está
+  `pending` mostra "Processando…" (e se atualiza a cada 3 s, até 2 min) e,
+  `failed`, "Sem miniatura", em vez de baixar o original inteiro (que o
+  worker nem conseguiu ler) como miniatura quebrada. `Content-Disposition`
+  com o nome original (no Laravel, o nome no disco, MIDIA-370); `?baixar=1`
+  devolve como download ("Baixar original"). `Range` (206/416) para o player
+  de vídeo e para a Meta.
+- **`Content-Length` no servidor real (limitação conhecida, MIDIA-370):**
+  o Next 16 descarta `Content-Length`, `Content-Encoding` e
+  `Transfer-Encoding` de toda resposta de route handler
+  (`FORBIDDEN_HEADERS` em `next/dist/server/send-response.js`) e manda o
+  corpo em `Transfer-Encoding: chunked`, inclusive no HEAD. O
+  `fileResponse` grava o cabeçalho (os testes de integração, que chamam o
+  handler direto, o veem), mas no standalone ele não chega: nem em
+  `/api/midia/...` nem em `/m/<token>`. O tamanho chega pelo `Content-Range`
+  (`bytes 0-99/49837`) do 206, com `Accept-Ranges: bytes`; o e2e
+  (`biblioteca.spec.ts`) confere isso no servidor de verdade. O Apache do
+  Laravel mandava o tamanho. A documentação da Meta diz só que ela baixa a
+  URL ("cURL"), sem exigir `Content-Length`, mas isso **tem de ser
+  conferido na Fase C** com uma publicação real de vídeo e de imagem por
+  `/m/`. Se a Meta recusar, as saídas são: servir `/m/` por uma rota de API
+  do Pages Router (`pages/api`, com o `res` do Node, que mantém o
+  cabeçalho) atrás de um `rewrite` de `/m/:token`, ou pelo Caddy
+  (`file_server` sobre o volume de mídia montado só leitura, com
+  `forward_auth` no web para validar o token); nos dois casos, um e2e que
+  confira o cabeçalho no servidor real.
+- **Ponte `/m/<token>`** (Adaptações, itens 1 e 2): sem cópia, sem expurgo,
+  sem varredura de órfãs e sem `.htaccess`; `public_temp_path` e
+  `public_temp_expires_at` ficam sem uso. A URL leva o MIME assinado e a
+  extensão dele, e só é emitida depois de ler o MIME real do original
+  contra a allowlist da Meta (MIDIA-113, mensagens de `MediaBridgeFailed`
+  em `MediaBridgeError`, permanente). Vencimento no início da hora + 7 h: a
+  reexecução do job na mesma hora recebe a mesma URL (como a cópia válida
+  era reaproveitada, MIDIA-112) e a URL vale ao menos 6 h. Vencida → 410;
+  adulterada, de outro propósito, sem extensão ou com extensão trocada, ou
+  de mídia excluída → 404. Mídia de cliente excluído (soft delete) continua
+  sendo entregue (pela rota autenticada a quem alcança todos os clientes, e
+  pela `/m/`), como no Laravel; o que fazer com ela fica para a exclusão
+  LGPD da Fase D. Mídia da nuvem: a conexão é conferida (mensagens de MIDIA-173 e
+  MIDIA-174) e, até a Fase C, a resposta é "origem que ainda não pode ser
+  publicada automaticamente".
+- **Pastas ganharam tela** (no Laravel só o modelo e a policy, MIDIA-037,
+  MIDIA-393): criar (dentro da pasta aberta), renomear, excluir (as
+  subpastas vão junto pelo cascade; as mídias ficam na biblioteca, fora de
+  pastas), navegar pela trilha "Todas as mídias / ..." e mover mídias em
+  lote. "Todas as mídias" mostra tudo, como a biblioteca do Laravel; dentro
+  de uma pasta, só as dela (sem as das subpastas). `path` guarda a cadeia de
+  ULIDs desde a raiz (estável quando o nome muda). Nome de 1 a 80
+  caracteres, único entre as irmãs sem diferenciar maiúsculas (trava por
+  cliente + pasta-mãe). MediaFolderPolicy (`media.upload` no cliente). Pastas
+  não são auditadas, como as mídias (MIDIA-344). `tags`, `post_media.cover_path`
+  e `cloud_connections.root_folder_id` continuam sem uso.
+- **Autorização no cliente** (MIDIA-339): o cliente e a pasta chegam do
+  navegador por ULID, então o envio exige `create` + `media.upload` **no
+  cliente** e a pasta precisa ser dele. Mudanças na biblioteca são só da
+  equipe da agência: o aprovador do cliente tem `media.upload` na matriz,
+  mas o portal não tem biblioteca (MIDIA-184); ver a mídia vale para o
+  portal pela policy. ULID de mídia ou de cliente fora do alcance → 403 (no
+  Laravel, 404 por carregar com escopo, MIDIA-255, MIDIA-273); mídia de
+  outro cliente que a pessoa alcança é recusada na biblioteca aberta ("Esta
+  mídia não está na biblioteca deste cliente..."). Excluir em lote sem
+  `media.delete` no cliente → 403 da ação inteira; com permissão, a recusa
+  de uma mídia (em uso) não impede as outras e o alerta diz quantas saíram
+  e por quê. "Excluir" só aparece para quem tem `media.delete`, e o envio
+  para quem tem `media.upload` (no Laravel o botão aparecia para todos e dava
+  403 ao criador, MIDIA-254, TELAS-237).
+- **Tela:** busca e tipo vão para a URL (no Laravel não, TELAS-056) e mudar
+  qualquer um volta à página 1 (no Laravel o tipo não voltava, MIDIA-031).
+  O formulário de busca **não remonta** quando a URL muda (a `key` leva só
+  cliente e pasta): o campo mantém o foco e o texto durante a digitação,
+  como o `wire:model.live.debounce.300ms` (remontar trocava o `<input>`,
+  fechava o teclado do celular e perdia o que se digitava depois da pausa);
+  a URL que muda por fora ("Limpar a busca", "Voltar") atualiza o campo
+  quando ele não está em foco;
+  página além da última cai na última, inclusive depois de excluir
+  (MIDIA-250, MIDIA-397). Busca sem diferenciar maiúsculas nem acentos
+  (`translate(lower(... collate "und-x-icu"))`), com `%` e `_` literais
+  (MIDIA-251). Estados vazios: biblioteca vazia, pasta vazia e busca sem
+  resultado, que diz o que foi procurado, com o tipo como substantivo ("Não
+  há vídeos com "x" no nome nesta biblioteca."), e tem "Limpar a busca"
+  (MIDIA-341). **Texto livre sem controle nem direção**
+  (`stripUnsafeCharacters`, `src/shared/rules/text.ts`): a busca, o nome de
+  pasta e o nome do arquivo enviado perdem os caracteres de controle (o
+  Postgres recusa o NUL em `text`: era erro 500) e os de direção do Unicode
+  (`U+202E` disfarçaria a extensão na tela). **Nome longo sem espaço** (pasta
+  de até 80 caracteres, arquivo) não alarga a tela a 390 px: o chip da pasta
+  trunca (nome inteiro na dica), a trilha, a dica do envio, o detalhe e os
+  títulos de diálogo quebram em qualquer ponto (`overflow-wrap: anywhere`;
+  no `DialogContent`, `Alert` e `EmptyState` compartilhados, para todo dado
+  do usuário), e o botão de fechar do diálogo nunca sai da tela.
+  Seleção com caixas sempre visíveis (no toque os controles do Laravel só
+  apareciam com foco), "Selecionar todas desta página", "Mover para" e
+  "Excluir" com confirmação no diálogo ("Excluir {arquivo}? Isto não pode
+  ser desfeito.", MIDIA-129; em lote, "Excluir {n} mídias? ..."). Clicar na
+  miniatura abre o detalhe (no Laravel não fazia nada, MIDIA-342): preview
+  ou player, tipo, dimensões, tamanho, duração ("indisponível" sem dado),
+  pasta, data do envio no fuso do cliente, "Baixar original" e "Excluir".
+  Retorno das ações no alerta do topo (abrir outra pasta o limpa).
+  Paginação em pt-BR (TELAS-238). Trocar de cliente mantém busca e tipo
+  (TELAS-384) e sai da pasta.
+- **Nuvem até a Fase C:** quem conectaria o Drive/OneDrive no Laravel
+  (`create` em CloudConnection = `integrations.manage`) vê o aviso de que a
+  escolha de arquivos da nuvem chega na próxima fase, sem botão que não
+  funciona (no Laravel, "Conectar {provedor}" no seletor, TELAS-144). O
+  estado vazio não cita Drive/OneDrive até lá (MIDIA-193).
+- **Validador da plataforma** (`validateMediaForPlatform` = `forAsset`,
+  `validatePostMediaForPlatform` = `forPost`): lógica pura para o composer
+  do próximo passo, no servidor e no navegador. Diferenças de texto
+  (MIDIA-347): proporção reprovada perto do limite sai com duas casas
+  ("0,79:1", não "4:5"); duração fracionária com uma casa, arredondada para
+  fora do limite ("90,5s", não "90s"). Vídeo continua sem largura mínima e
+  sem a faixa do feed (MIDIA-390).
+- **Mensagem de gravação** (MIDIA-126) adaptada ao Docker: "Não foi
+  possível gravar o arquivo. Verifique se a pasta de STORAGE_PATH existe e
+  aceita gravação, e tente de novo."
+- **E2E com o worker** (seção 15): o fluxo enviar → miniatura → pasta →
+  mover → excluir roda no celular e no desktop com o worker de verdade.
+- Nenhuma dependência nova (sharp, file-type e ffmpeg já estavam previstos).

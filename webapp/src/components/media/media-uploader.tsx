@@ -191,7 +191,7 @@ export function MediaUploader({
           <Upload aria-hidden="true" size={16} strokeWidth={1.7} />
           Enviar arquivos
         </label>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
+        <p className="min-w-0 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
           JPEG, PNG, WebP, GIF, MP4 ou MOV, até {MEDIA_MAX_UPLOAD_BYTES / (1024 * 1024)} MB cada
           {folderName === null ? '.' : `, na pasta "${folderName}".`}
         </p>
@@ -208,9 +208,16 @@ export function MediaUploader({
           </p>
         )}
         {items.length > 0 && (
-          <ul className="mt-3 space-y-2" aria-label="Resultado do envio" data-testid="upload-results">
+          <ul
+            className="mt-3 space-y-2"
+            aria-label="Resultado do envio"
+            data-testid="upload-results"
+          >
             {items.map((item) => (
-              <li key={item.key} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+              <li
+                key={item.key}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0 truncate font-medium" title={item.name}>
                     {item.name}

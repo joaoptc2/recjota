@@ -2,14 +2,18 @@ import 'server-only';
 import { and, asc, count, desc, eq, inArray, isNull, like, type SQL, sql } from 'drizzle-orm';
 import { clampPage, totalPagesFor } from '@/components/ui/pagination-logic';
 import type { RequestContext } from '@/server/authz/context';
-import { mediaAssetPolicy, mediaFolderPolicy } from '@/server/authz/policies';
+import {
+  cloudConnectionPolicy,
+  mediaAssetPolicy,
+  mediaFolderPolicy,
+} from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { mediaAssets, mediaFolders } from '@/server/db/schema';
+import { formatDateTime } from '@/server/lib/dates';
 import { NotFoundError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
-import { formatDateTime } from '@/server/lib/dates';
 import {
   byName,
   type ClientOption,
@@ -130,11 +134,13 @@ export function toMediaAssetView(
   timeZone: string | null = null,
 ): MediaAssetView {
   const image = isImageMime(asset.mimeType);
-  // Imagem sem derivado (linha antiga do Laravel, ou derivado que falhou):
+  // Imagem pronta sem derivado (linha importada do Laravel, sempre `ready`):
   // a rota entrega o original. Enquanto o worker processa, nada (a grade
-  // mostra "Processando" em vez de baixar o original inteiro).
+  // mostra "Processando…" em vez de baixar o original inteiro); se o worker
+  // não leu o arquivo (`failed`), também nada: a grade mostra "Sem
+  // miniatura" e o detalhe diz o que fazer, em vez de uma imagem quebrada.
   const fallbackToOriginal =
-    image && asset.localPath !== null && asset.processingStatus !== MediaProcessingStatus.Pending;
+    image && asset.localPath !== null && asset.processingStatus === MediaProcessingStatus.Ready;
   const hasThumb = asset.localThumbPath !== null || fallbackToOriginal;
   const hasPreview = asset.localPreviewPath !== null || fallbackToOriginal;
   return {
@@ -253,6 +259,13 @@ export interface MediaLibraryPage {
     canDelete: boolean;
     canMove: boolean;
     canManageFolders: boolean;
+    /**
+     * Quem conectaria o Google Drive/OneDrive no Laravel (`create` em
+     * CloudConnection = `integrations.manage`, com `media.upload`) vê o
+     * aviso de que a nuvem chega na Fase C (o Laravel mostrava "Conectar
+     * {provedor}" no seletor de nuvem, TELAS-144).
+     */
+    canConnectCloud: boolean;
   };
 }
 
@@ -361,6 +374,8 @@ export async function getMediaLibrary(
       canDelete: canDeleteInClient(ctx, client.id),
       canMove: canMoveInClient(ctx, client.id),
       canManageFolders: canManageFoldersInClient(ctx, client.id),
+      canConnectCloud:
+        canUploadToClient(ctx, client.id) && can(ctx, cloudConnectionPolicy, 'create'),
     },
   };
 }
@@ -380,8 +395,12 @@ export async function findMediaAssetsByUlids(
     .where(and(inArray(mediaAssets.ulid, valid), isNull(mediaAssets.deletedAt)));
 }
 
-/** Mídias à espera do worker há mais de `olderThanMs` (a limpeza horária as reenfileira). */
+/**
+ * Mídias à espera do worker há mais de `olderThanMs` (a limpeza horária as
+ * reenfileira). Roda no worker com `systemContext()`: o escopo é explícito.
+ */
 export async function listStalePendingAssets(
+  ctx: RequestContext,
   olderThanMs: number,
   now: Date = new Date(),
   limit = 200,
@@ -391,6 +410,7 @@ export async function listStalePendingAssets(
     .from(mediaAssets)
     .where(
       and(
+        tenantScope(ctx, mediaAssets.clientId),
         eq(mediaAssets.processingStatus, MediaProcessingStatus.Pending),
         isNull(mediaAssets.deletedAt),
         sql`${mediaAssets.createdAt} <= ${new Date(now.getTime() - olderThanMs)}`,
