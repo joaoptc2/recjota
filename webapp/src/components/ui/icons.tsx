@@ -9,6 +9,7 @@ import {
   LogOut,
   type LucideIcon,
   type LucideProps,
+  Megaphone,
   Menu,
   PenLine,
   Settings,
@@ -34,6 +35,8 @@ export const ICONS = {
   integrations: Link,
   files: File,
   briefs: PenLine,
+  /** Novo no webapp (campanhas não tinham tela nem ícone no Laravel). */
+  campaigns: Megaphone,
   menu: Menu,
   theme: Sun,
   logout: LogOut,

@@ -1,11 +1,18 @@
 import 'server-only';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, type SQL } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
-import { postPolicy } from '@/server/authz/policies';
+import { calendarEventPolicy, postPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
-import { clients, mediaAssets, postMedia, posts, socialAccounts } from '@/server/db/schema';
+import {
+  calendarEvents,
+  clients,
+  mediaAssets,
+  postMedia,
+  posts,
+  socialAccounts,
+} from '@/server/db/schema';
 import {
   type ClientOption,
   type ClientRow,
@@ -17,13 +24,15 @@ import { toMediaAssetView } from '@/server/modules/media/queries';
 import { clientAccounts, clientCampaigns } from '@/server/modules/posts/queries';
 import {
   type CalendarDayCell,
+  type CalendarEventItem,
   type CalendarLinkState,
   type CalendarOption,
   type CalendarPostItem,
   type CalendarThumb,
   calendarHref,
 } from '@/shared/calendar-view';
-import { PostStatus, PostType } from '@/shared/enums';
+import { CalendarEventType, PostStatus, PostType } from '@/shared/enums';
+import { EVENT_ROUTES } from '@/shared/planning-view';
 import { POST_ROUTES } from '@/shared/posts-view';
 import {
   CALENDAR_FILTER_ALL,
@@ -45,8 +54,10 @@ import {
   shiftAnchor,
   todayIn,
 } from '@/shared/rules/calendar';
+import { EVENT_TYPE_CLASSES, eventTimeLabel } from '@/shared/rules/calendar-events';
 import { formatDateTimeIn, formatIn, timezoneLabel } from '@/shared/rules/datetime';
 import { accountHandle } from '@/shared/rules/posts';
+import { limitText } from '@/shared/rules/text';
 import { type CalendarQuery, parseCalendarQuery } from '@/shared/schemas/calendar';
 
 /**
@@ -97,6 +108,12 @@ export interface CalendarPage {
   /** Dias da grade (Mês e Semana) e cabeçalhos da Lista; vazia na Grade. */
   days: CalendarDayCell[];
   posts: CalendarPostItem[];
+  /**
+   * Eventos do período (reuniões, prazos, datas comemorativas) na camada de
+   * eventos — Mês, Semana e Lista; vazia na Grade. Não seguem os filtros de
+   * post (status, tipo, conta, campanha).
+   */
+  events: CalendarEventItem[];
   filters: CalendarFilters;
   hrefs: {
     previous: string | null;
@@ -105,6 +122,8 @@ export interface CalendarPage {
     views: Record<CalendarView, string>;
     clearFilters: string;
     newPost: string | null;
+    /** "Novo evento" (`calendar.manage`), no cliente escolhido e no dia de hoje. */
+    newEvent: string | null;
   };
   /** O que o seletor de cliente mantém ao trocar (visão, âncora, status e tipo). */
   clientSelectorKeep: Record<string, string>;
@@ -222,6 +241,67 @@ async function loadPosts(
     );
 }
 
+/**
+ * Eventos do período no fuso do cliente de cada um (como os posts): faixa UTC
+ * com um dia de folga de cada lado e, depois, o dia civil conferido. Mesmo
+ * escopo dos posts (`tenantScope`, sem clientes arquivados nem eventos
+ * excluídos); ordem por início (dia inteiro primeiro no mesmo instante) e id.
+ */
+async function loadEvents(
+  ctx: RequestContext,
+  period: CalendarPeriod,
+  clientId: number | null,
+  db: DbOrTx,
+): Promise<CalendarEventItem[]> {
+  const range = periodQueryRange(period);
+  const rows = await db
+    .select({
+      ulid: calendarEvents.ulid,
+      title: calendarEvents.title,
+      type: calendarEvents.type,
+      startsAt: calendarEvents.startsAt,
+      endsAt: calendarEvents.endsAt,
+      allDay: calendarEvents.allDay,
+      location: calendarEvents.location,
+      clientName: clients.name,
+      clientTimezone: clients.timezone,
+    })
+    .from(calendarEvents)
+    .innerJoin(clients, eq(clients.id, calendarEvents.clientId))
+    .where(
+      and(
+        tenantScope(ctx, calendarEvents.clientId),
+        isNull(calendarEvents.deletedAt),
+        isNull(clients.deletedAt),
+        clientId === null ? undefined : eq(calendarEvents.clientId, clientId),
+        gte(calendarEvents.startsAt, range.start),
+        lt(calendarEvents.startsAt, range.end),
+      ),
+    )
+    .orderBy(asc(calendarEvents.startsAt), desc(calendarEvents.allDay), asc(calendarEvents.id));
+  return rows.flatMap((row): CalendarEventItem[] => {
+    const timeZone = displayTimezone(row.clientTimezone);
+    const key = dayKeyIn(row.startsAt, timeZone);
+    if (!periodContainsKey(period, key)) {
+      return [];
+    }
+    return [
+      {
+        ulid: row.ulid,
+        href: EVENT_ROUTES.show(row.ulid),
+        dayKey: key,
+        timeLabel: eventTimeLabel(row, timeZone),
+        chipText: limitText(row.title, 22),
+        listText: limitText(row.title, 60),
+        typeLabel: CalendarEventType.label(row.type),
+        typeClasses: EVENT_TYPE_CLASSES[row.type],
+        clientName: row.clientName,
+        location: row.location,
+      },
+    ];
+  });
+}
+
 function toItem(
   ctx: RequestContext,
   row: CalendarRow,
@@ -325,6 +405,10 @@ export async function getCalendarPage(
       ? [{ row, date, timeZone: postTimeZone }]
       : [];
   });
+  const events =
+    hasClients && query.view !== 'grade'
+      ? await loadEvents(ctx, period, client?.id ?? null, db)
+      : [];
   const covers = await coverMedia(
     placed.map(({ row }) => row.id),
     db,
@@ -384,6 +468,7 @@ export async function getCalendarPage(
     periodLabel: periodLabel(query.view, anchor),
     days,
     posts: items,
+    events,
     filters: {
       status: optionsFromStatus(),
       types: optionsFromType(),
@@ -407,6 +492,10 @@ export async function getCalendarPage(
       }),
       newPost:
         can(ctx, postPolicy, 'create') && hasClients ? POST_ROUTES.create(client?.ulid) : null,
+      newEvent:
+        can(ctx, calendarEventPolicy, 'create') && hasClients
+          ? EVENT_ROUTES.create({ cliente: client?.ulid ?? null })
+          : null,
     },
     clientSelectorKeep,
     filterKeep,

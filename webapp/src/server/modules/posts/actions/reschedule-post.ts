@@ -1,5 +1,5 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { auditModelChange } from '@/server/audit';
 import type { RequestContext } from '@/server/authz/context';
 import { postPolicy } from '@/server/authz/policies';
@@ -26,6 +26,25 @@ export interface RescheduleResult {
   post: PostRow;
   /** A data mudou (nasceu a versão "Reagendado de … para …"). */
   changed: boolean;
+}
+
+/**
+ * Fuso do cliente do post, para quem vai reagendá-lo. Cliente arquivado (soft delete) →
+ * 404: o calendário e o seletor não mostram os posts dele e o composer não os grava
+ * (`clientById` do salvamento), então o reagendamento por ULID enviado à mão também não
+ * os move — nem para quem vê todos os clientes, que passaria na policy. No Laravel o
+ * `findOrFail` sob o escopo de tenant não olhava o cliente, e o post se movia.
+ */
+export async function rescheduleTimeZone(tx: Transaction, post: PostRow): Promise<string> {
+  const [client] = await tx
+    .select({ timezone: clients.timezone })
+    .from(clients)
+    .where(and(eq(clients.id, post.clientId), isNull(clients.deletedAt)))
+    .limit(1);
+  if (client === undefined) {
+    throw new NotFoundError(POST_MESSAGES.clientArchived);
+  }
+  return displayTimezone(client.timezone);
 }
 
 /**
@@ -69,19 +88,24 @@ export async function reschedulePost(
  * O reagendamento em si, para quem já carregou o post **travado** (`FOR
  * UPDATE`) na própria transação e já autorizou `reschedule`: o "mover para o
  * dia" do calendário (`movePostToDay`), que precisa ler a hora atual do post
- * na mesma transação em que grava a nova. Confere o status (publicando ou
- * publicado → 409 com a frase), compara no minuto, grava a versão
- * "Reagendado de … para …" e a auditoria.
+ * na mesma transação em que grava a nova. Confere o cliente (arquivado → 404,
+ * `rescheduleTimeZone`) e o status (publicando ou publicado → 409 com a
+ * frase), compara no minuto, grava a versão "Reagendado de … para …" e a
+ * auditoria. Quem já leu o fuso com `rescheduleTimeZone` na mesma transação
+ * (o cliente já foi conferido) o passa em `knownTimeZone`, e a consulta não
+ * se repete.
  */
 export async function applyReschedule(
   tx: Transaction,
   ctx: RequestContext,
   before: PostRow,
   scheduledAt: Date | null,
+  knownTimeZone?: string,
 ): Promise<RescheduleResult> {
   if (scheduledAt !== null && !isStorableInstant(scheduledAt)) {
     throw ValidationError.field('scheduledAt', POST_FORM_MESSAGES.scheduledAt);
   }
+  const timeZone = knownTimeZone ?? (await rescheduleTimeZone(tx, before));
   if (!PostStatus.isMovableInCalendar(before.status)) {
     throw new DomainError(cannotRescheduleMessage(before.status), {
       code: 'post_not_movable',
@@ -91,11 +115,6 @@ export async function applyReschedule(
   if (sameMinute(before.scheduledAt, scheduledAt)) {
     return { post: before, changed: false };
   }
-  const [client] = await tx
-    .select({ timezone: clients.timezone })
-    .from(clients)
-    .where(eq(clients.id, before.clientId))
-    .limit(1);
   const version = before.currentVersion + 1;
   const next = truncateToMinute(scheduledAt);
   const approvalStillValid = isApprovedVersionCurrent(before);
@@ -130,7 +149,7 @@ export async function applyReschedule(
   await recordPostVersion(
     tx,
     post,
-    rescheduleSummary(before.scheduledAt, post.scheduledAt, displayTimezone(client?.timezone)),
+    rescheduleSummary(before.scheduledAt, post.scheduledAt, timeZone),
     ctx.user?.id ?? null,
   );
   await auditModelChange(

@@ -1,3 +1,5 @@
+import { BRIEF_MESSAGES } from './rules/briefs';
+import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { LOGO_MESSAGES } from './schemas/clients';
 
 /**
@@ -18,6 +20,13 @@ export const PANEL_NOTICES = Object.freeze({
   'rascunho-salvo': 'Rascunho salvo.',
   'rascunho-salvo-irmaos':
     'Rascunho salvo. Cada conta marcada em "Publicar também em" ganhou um post próprio, em rascunho, com o mesmo conteúdo; eles aparecem nos últimos posts do cliente.',
+  // Planejamento (Fase B, passo C3): campanhas, briefings e eventos do calendário.
+  'campanha-criada': CAMPAIGN_MESSAGES.created,
+  'campanha-salva': CAMPAIGN_MESSAGES.saved,
+  'briefing-criado': BRIEF_MESSAGES.created,
+  'evento-criado': 'Evento criado. Ele aparece no calendário, no dia escolhido.',
+  'evento-salvo': 'Evento salvo.',
+  'evento-excluido': 'Evento excluído do calendário.',
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 

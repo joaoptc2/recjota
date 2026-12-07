@@ -10,6 +10,15 @@ import { Select } from '@/components/ui/form';
  * pelo botão "Ver", sempre visível, e não ao mudar a opção: no Chromium uma
  * seta ↓ no seletor fechado já muda o valor, e enviar no `change` trocava de
  * página com o foco no `<body>` (WCAG 3.2.2).
+ *
+ * A `key` do formulário remonta a lista só quando o cliente da tela muda: a
+ * lista usa `defaultValue`, e numa navegação sem recarregar (o "Calendário"
+ * do menu, que volta a "Todos os clientes") ela continuaria mostrando o
+ * cliente anterior, e o "Ver" levaria de volta a ele. Os filtros mantidos
+ * não entram na `key`: os campos ocultos se atualizam sozinhos (`value`), e
+ * a busca da Biblioteca reescreve o endereço enquanto se digita — remontar a
+ * cada busca jogava o foco no `<body>` e desfazia a escolha ainda não
+ * enviada de quem já tinha voltado ao seletor (WCAG 2.4.3).
  */
 export function ClientSelector({
   options,
@@ -28,7 +37,7 @@ export function ClientSelector({
     return null;
   }
   return (
-    <form method="get" className="flex items-center gap-2">
+    <form key={selectedUlid ?? ''} method="get" className="flex items-center gap-2">
       {Object.entries(keep).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}

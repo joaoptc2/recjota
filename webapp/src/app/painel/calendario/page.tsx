@@ -4,6 +4,7 @@ import { CalendarBoard } from '@/components/calendar/calendar-board';
 import { CalendarToolbar } from '@/components/calendar/calendar-toolbar';
 import { FeedGrid } from '@/components/calendar/feed-grid';
 import { ClientSelector } from '@/components/clients/client-selector';
+import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Card, EmptyState } from '@/components/ui/display';
@@ -12,7 +13,7 @@ import { getCalendarPage } from '@/server/modules/calendar/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { calendarHref } from '@/shared/calendar-view';
-import { CLIENT_ROUTES } from '@/shared/panel-notices';
+import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
 
 export const metadata: Metadata = { title: 'Calendário' };
 
@@ -23,7 +24,10 @@ export const metadata: Metadata = { title: 'Calendário' };
  * visão, âncora, status e tipo), a barra com as setas, "Hoje", o período, as
  * visões e os filtros, e a visão escolhida: Mês, Semana e Lista (com o
  * arrastar e o menu "Reagendar") ou a Grade de feed. Tudo no endereço
- * (`?cliente=&view=&anchor=&status=&type=&accountId=&campaignId=`).
+ * (`?cliente=&view=&anchor=&status=&type=&accountId=&campaignId=`). Desde o
+ * passo C3, a camada de eventos (Mês, Semana e Lista) e "Novo evento" para
+ * quem tem `calendar.manage`; o aviso de evento criado, salvo ou excluído
+ * chega pela URL (`?aviso=`) e sai dela depois de mostrado.
  */
 export default async function CalendarPage({
   searchParams,
@@ -36,6 +40,7 @@ export default async function CalendarPage({
   }
   const params = await searchParams;
   const calendar = await withPageErrors(() => getCalendarPage(ctx, params));
+  const notice = panelNoticeText(params.aviso);
   const { query, client } = calendar;
   const aggregated = client === null;
   const timeZoneNote = aggregated
@@ -71,10 +76,20 @@ export default async function CalendarPage({
                 Novo post
               </LinkButton>
             )}
+            {calendar.hrefs.newEvent !== null && (
+              <LinkButton href={calendar.hrefs.newEvent} variant="secondary" prefetch={false}>
+                Novo evento
+              </LinkButton>
+            )}
           </>
         }
       />
       <div className="mt-4 space-y-4 lg:mt-6">
+        {notice !== null && (
+          <PageFeedbackProvider initial={notice} consumeUrlNotice>
+            {null}
+          </PageFeedbackProvider>
+        )}
         {calendar.clientOptions.length === 0 ? (
           <Card data-testid="calendar-no-client">
             {calendar.seesEveryClient ? (
@@ -117,6 +132,7 @@ export default async function CalendarPage({
                   view={query.view}
                   days={calendar.days}
                   posts={calendar.posts}
+                  events={calendar.events}
                   aggregated={aggregated}
                   filtered={calendar.filters.active}
                   clearFiltersHref={calendar.hrefs.clearFilters}

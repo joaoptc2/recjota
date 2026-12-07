@@ -284,6 +284,81 @@ test('buscar mantém o foco e o texto no campo depois da pausa de 300 ms (MIDIA-
   await expect(page.getByRole('searchbox')).toHaveCount(1);
 });
 
+test('o seletor de cliente mantém o foco e a escolha quando a busca reescreve o endereço', async ({
+  page,
+}) => {
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page);
+  const selector = page.locator('#seletor-cliente');
+  await waitForHydration(selector);
+  const form = page.locator('form:has(#seletor-cliente)');
+  const term = `zz${randomBytes(3).toString('hex')}`;
+
+  // A tela nova da busca (pedida 300 ms depois de parar de digitar) fica segurada até a
+  // escolha no seletor: a ordem dos passos não depende da velocidade da máquina. A rota só
+  // sai depois de o handler terminar (`behavior: 'wait'`), sem requisição presa.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let arrived = () => {};
+  const requested = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === '/painel/biblioteca' && url.searchParams.get('busca') === term,
+    async (route) => {
+      const headers = route.request().headers();
+      if (
+        route.request().method() !== 'GET' ||
+        headers.rsc === undefined ||
+        headers['next-router-prefetch'] !== undefined
+      ) {
+        await route.fallback();
+        return;
+      }
+      arrived();
+      await held;
+      await route.continue();
+    },
+  );
+  let chosen = '';
+  try {
+    await page.getByLabel('Buscar').fill(term);
+    await requested;
+    // Pelo teclado, de volta ao seletor: a seta muda a opção (sem enviar).
+    await selector.focus();
+    const values = await selector
+      .locator('option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    const before = await selector.inputValue();
+    await page.keyboard.press(
+      values.indexOf(before) === values.length - 1 ? 'ArrowUp' : 'ArrowDown',
+    );
+    chosen = await selector.inputValue();
+    expect(chosen).not.toBe(before);
+    release();
+    await expect(page).toHaveURL((url) => url.searchParams.get('busca') === term);
+    // O formulário do seletor já foi redesenhado com a busca nova nos campos mantidos...
+    await expect(form.locator('input[type="hidden"][name="busca"]')).toHaveValue(term);
+    // ...e a lista continua com o foco e com a escolha ainda não enviada (remontá-la
+    // jogava o foco no <body> e voltava ao cliente atual, WCAG 2.4.3).
+    await expect(selector).toBeFocused();
+    await expect(selector).toHaveValue(chosen);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+
+  // "Ver" leva ao cliente escolhido, mantendo a busca.
+  await page.getByRole('button', { name: 'Ver', exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get('cliente') === chosen && url.searchParams.get('busca') === term,
+  );
+  await expect(selector).toHaveValue(chosen);
+});
+
 /** A página não rola de lado (regra mobile-first: nada passa dos 390 px). */
 async function expectNoHorizontalScroll(page: Page): Promise<void> {
   await expect

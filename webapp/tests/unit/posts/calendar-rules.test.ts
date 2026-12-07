@@ -176,6 +176,9 @@ describe('rótulos em pt-BR (POSTS-092, POSTS-193, TELAS-062)', () => {
       'Chegou a nova linha. D...',
     );
     expect(postCardText(null, 'Carrossel', 22)).toBe('Carrossel');
+    // Divergência intencional do `?:` do PHP (POSTS-317): a legenda "0" é uma legenda (no Laravel
+    // virava o tipo) e a de só espaços conta como vazia (no Laravel o chip saía em branco).
+    expect(postCardText('0', 'Story', 22)).toBe('0');
     expect(postCardText('   ', 'Story', 60)).toBe('Story');
     // Caractere largo conta 2.
     expect(postCardText('日本語のキャプションです。とても長い', 'Reel', 22)).toBe(
@@ -304,6 +307,8 @@ describe('nova data do post solto num dia (POSTS-097, POSTS-231)', () => {
     expect(moveSuccessMessage('  ', at, 'UTC', NOW)).toBe(
       '“Sem legenda” foi para 17/04/2026 21:00.',
     );
+    // A legenda "0" sai como está (no Laravel o `?:` a trocava por "Sem legenda").
+    expect(moveSuccessMessage('0', at, 'UTC', NOW)).toBe('“0” foi para 17/04/2026 21:00.');
   });
 
   it('data no passado é aceita, e o retorno diz o que acontece (POSTS-230)', () => {

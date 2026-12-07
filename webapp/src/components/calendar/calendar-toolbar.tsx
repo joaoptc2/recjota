@@ -13,6 +13,13 @@ import {
 import type { CalendarQuery } from '@/shared/schemas/calendar';
 
 /**
+ * Cada lista numa linha inteira no celular (abaixo de 640 px): em duas colunas, a 390 px e
+ * com o texto de 16 px (sem o zoom do Safari, TELAS-389), o rótulo da opção era cortado
+ * ("Todos os statu"). A partir de 640 px ficam lado a lado, com a largura do conteúdo.
+ */
+const FILTER_SELECT = 'col-span-2 min-w-0 py-1.5 pr-7 pl-2.5 sm:w-auto sm:max-w-full sm:text-sm';
+
+/**
  * Barra do calendário (POSTS-188, POSTS-190, TELAS-132, TELAS-134): "←"
  * ("Período anterior"), "Hoje", "→" ("Próximo período") e o rótulo do
  * período; as visões Mês, Semana, Lista e Grade; os filtros de status, tipo,
@@ -155,7 +162,7 @@ export function CalendarToolbar({
           id="filtro-status"
           name="status"
           defaultValue={query.status}
-          className="min-w-0 py-1.5 pr-7 pl-2.5 sm:w-auto sm:max-w-full sm:text-sm"
+          className={FILTER_SELECT}
         >
           <option value={CALENDAR_FILTER_ALL}>Todos os status</option>
           {filters.status.map((option) => (
@@ -167,12 +174,7 @@ export function CalendarToolbar({
         <label htmlFor="filtro-tipo" className="sr-only">
           Filtrar por tipo
         </label>
-        <Select
-          id="filtro-tipo"
-          name="type"
-          defaultValue={query.type}
-          className="min-w-0 py-1.5 pr-7 pl-2.5 sm:w-auto sm:max-w-full sm:text-sm"
-        >
+        <Select id="filtro-tipo" name="type" defaultValue={query.type} className={FILTER_SELECT}>
           <option value={CALENDAR_FILTER_ALL}>Todos os tipos</option>
           {filters.types.map((option) => (
             <option key={option.value} value={option.value}>
@@ -189,7 +191,7 @@ export function CalendarToolbar({
               id="filtro-conta"
               name="accountId"
               defaultValue={query.accountId ?? ''}
-              className="min-w-0 py-1.5 pr-7 pl-2.5 sm:w-auto sm:max-w-full sm:text-sm"
+              className={FILTER_SELECT}
             >
               <option value="">Todas as contas</option>
               {filters.accounts.map((option) => (
@@ -209,7 +211,7 @@ export function CalendarToolbar({
               id="filtro-campanha"
               name="campaignId"
               defaultValue={query.campaignId ?? ''}
-              className="min-w-0 py-1.5 pr-7 pl-2.5 sm:w-auto sm:max-w-full sm:text-sm"
+              className={FILTER_SELECT}
             >
               <option value="">Todas as campanhas</option>
               {filters.campaigns.map((option) => (

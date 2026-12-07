@@ -11,6 +11,9 @@ export const POST_MESSAGES = Object.freeze({
     'Este post não existe ou foi excluído. Volte para a página do cliente e abra o post de novo.',
   clientNotFound:
     'Este cliente não existe ou foi arquivado. Escolha outro cliente e tente de novo.',
+  /** Reagendar post de cliente arquivado (o calendário não o mostra; o ULID veio à mão). */
+  clientArchived:
+    'O cliente deste post foi arquivado, e os posts dele não mudam mais de data. Atualize a página para ver o calendário atual.',
   accountNotFound:
     'A conta escolhida não existe mais ou não é deste cliente. Escolha a conta de novo na lista.',
   campaignNotFound:

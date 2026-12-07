@@ -8,7 +8,7 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { clientSettings, clients, posts, socialAccounts } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
-import { NotFoundError } from '@/server/lib/errors';
+import { NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import type { ClientStatus } from '@/shared/enums';
 import { readLogoFile } from './logo-storage';
@@ -56,6 +56,28 @@ export async function findClientByUlid(ulid: string, db: DbOrTx = getDb()): Prom
     throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
   }
   return client;
+}
+
+/**
+ * Cliente escolhido num formulário (tarefa, campanha, briefing, evento), por
+ * ULID e sem escopo: malformado (até com NUL), inexistente ou arquivado vira
+ * erro **no campo** (`field`), não página de 404; o cliente que existe e a
+ * pessoa não alcança continua sendo 403, pela policy de quem chama.
+ */
+export async function findClientForForm(
+  ulid: string,
+  field: string,
+  message: string,
+  db: DbOrTx = getDb(),
+): Promise<ClientRow> {
+  try {
+    return await findClientByUlid(ulid, db);
+  } catch (error) {
+    if (error instanceof NotFoundError) {
+      throw ValidationError.field(field, message);
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------

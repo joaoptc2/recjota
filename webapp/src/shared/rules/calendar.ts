@@ -357,6 +357,12 @@ export const CALENDAR_MESSAGES = Object.freeze({
   invalidDay: 'Escolha um dia válido (de 1900 a 9998) e tente de novo.',
   pastDate:
     'Essa data já passou: se o post estiver aprovado ou agendado, ele entra na próxima rodada de publicação.',
+  /**
+   * A Server Action não respondeu (rede caiu, celular sem sinal): não dá para saber se o
+   * pedido chegou ao servidor, então o aviso não afirma que nada mudou.
+   */
+  offline:
+    'Sem conexão com o servidor: não deu para confirmar se o post mudou de dia. Confira a conexão e atualize a página antes de tentar de novo.',
 });
 
 /**

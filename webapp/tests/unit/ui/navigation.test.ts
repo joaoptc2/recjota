@@ -9,7 +9,7 @@ import {
 } from '@/shared/navigation';
 
 describe('navegação do painel e do portal', () => {
-  it('menu do painel na ordem do Laravel, sem itens "em breve" (TELAS-032)', () => {
+  it('menu do painel na ordem do Laravel, sem itens "em breve", mais Campanhas e Briefings depois de Tarefas (TELAS-032)', () => {
     expect(AGENCY_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
       ['Painel', '/painel', 'dashboard'],
       ['Clientes', '/painel/clientes', 'clients'],
@@ -17,6 +17,9 @@ describe('navegação do painel e do portal', () => {
       ['Aprovações', '/painel/aprovacoes', 'approvals'],
       ['Biblioteca', '/painel/biblioteca', 'media'],
       ['Tarefas', '/painel/tarefas', 'tasks'],
+      // Telas do webapp (no Laravel não havia tela de campanhas nem de briefings).
+      ['Campanhas', '/painel/campanhas', 'campaigns'],
+      ['Briefings', '/painel/briefings', 'briefs'],
       ['Relatórios', '/painel/relatorios', 'reports'],
       ['Integrações', '/painel/integracoes', 'integrations'],
       ['Configurações', '/painel/configuracoes', 'settings'],

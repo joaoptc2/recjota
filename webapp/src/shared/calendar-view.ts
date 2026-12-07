@@ -72,6 +72,28 @@ export interface CalendarPostItem {
   publishedLabel: string;
 }
 
+/**
+ * Um evento do calendário (reunião, prazo, data comemorativa...) como a
+ * camada de eventos o mostra (tela do webapp; no Laravel nenhuma tela lia
+ * eventos, POSTS-121). Não se arrasta: muda pela página do evento.
+ */
+export interface CalendarEventItem {
+  ulid: string;
+  href: string;
+  /** Dia em que o evento cai no fuso do **seu** cliente (`AAAA-MM-DD`). */
+  dayKey: string;
+  /** "Dia inteiro", "14:00" ou "14:00–15:30" no fuso do cliente do evento. */
+  timeLabel: string;
+  /** Título cortado em 22: o chip do mês e da semana. */
+  chipText: string;
+  /** Título cortado em 60: a linha da Lista. */
+  listText: string;
+  typeLabel: string;
+  typeClasses: string;
+  clientName: string;
+  location: string | null;
+}
+
 /** Um dia da grade do mês ou da semana. */
 export interface CalendarDayCell {
   key: string;

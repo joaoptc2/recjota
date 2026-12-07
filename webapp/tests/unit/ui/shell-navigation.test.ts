@@ -36,13 +36,15 @@ const EVERYTHING = [
   'approvals',
   'media',
   'tasks',
+  'campaigns',
+  'briefs',
   'reports',
   'integrations',
   'settings',
 ];
 
 describe('menu do painel por papel (o que a página abre, o menu mostra)', () => {
-  it('owner e admin veem as nove áreas', () => {
+  it('owner e admin veem as onze áreas', () => {
     expect(agencyNavigationFor(contextFor(RoleName.Owner))).toEqual(EVERYTHING);
     expect(agencyNavigationFor(contextFor(RoleName.Admin))).toEqual(EVERYTHING);
   });
@@ -58,6 +60,11 @@ describe('menu do painel por papel (o que a página abre, o menu mostra)', () =>
     expect(keys).not.toContain('integrations');
     expect(keys).not.toContain('settings');
     expect(keys.slice(0, 4)).toEqual(['dashboard', 'clients', 'calendar', 'approvals']);
+  });
+
+  it('criador vê Tarefas, Campanhas e Briefings (tasks.view, posts.view, briefs.view; POSTS-159)', () => {
+    const keys = agencyNavigationFor(contextFor(RoleName.Criador));
+    expect(keys).toEqual(expect.arrayContaining(['tasks', 'campaigns', 'briefs']));
   });
 
   it('usuário sem papel só vê o Painel', () => {

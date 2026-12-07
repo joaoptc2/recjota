@@ -15,7 +15,7 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { GripVertical, X } from 'lucide-react';
+import { CalendarDays, GripVertical, X } from 'lucide-react';
 import Link from 'next/link';
 import {
   createContext,
@@ -39,7 +39,12 @@ import { DialogContent, DialogRoot } from '@/components/ui/dialog';
 import { Alert, Badge, EmptyState } from '@/components/ui/display';
 import { errorId, FieldError, Input, Label } from '@/components/ui/form';
 import { isFocusUnclaimed } from '@/components/ui/form-keyboard';
-import type { CalendarDayCell, CalendarMoveData, CalendarPostItem } from '@/shared/calendar-view';
+import type {
+  CalendarDayCell,
+  CalendarEventItem,
+  CalendarMoveData,
+  CalendarPostItem,
+} from '@/shared/calendar-view';
 import { CALENDAR_MESSAGES, parseDayKey, WEEKDAY_HEADERS } from '@/shared/rules/calendar';
 import { CalendarThumb } from './calendar-thumb';
 
@@ -65,6 +70,10 @@ import { CalendarThumb } from './calendar-thumb';
  *   desfaz. O retorno fica num alerta logo acima do calendário — verde no
  *   sucesso, vermelho na recusa (no Laravel a recusa saía em verde,
  *   TELAS-221) —, com "Fechar aviso", e some ao navegar (TELAS-385).
+ * - A camada de eventos (reunião, prazo, data comemorativa...; tela do
+ *   webapp, POSTS-121): cada evento aparece no dia dele, antes dos posts, com
+ *   borda tracejada e o tipo; o link abre a página do evento. Eventos não se
+ *   arrastam (mudam pela página do evento).
  */
 
 type BoardPost = CalendarPostItem & { moving?: boolean };
@@ -72,6 +81,21 @@ type BoardView = 'mes' | 'semana' | 'lista';
 type MoveResult =
   | { ok: true; message?: string; data?: CalendarMoveData }
   | { ok: false; message: string; status: number; errors: Record<string, string[]> };
+
+/**
+ * Chama a Server Action sem deixar a falha de rede derrubar a tela: o `fetch` da Server
+ * Action rejeita quando a conexão cai (comum no celular), e o erro dentro do
+ * `startTransition` trocava o calendário pela página "Erro 500 — Algo deu errado do nosso
+ * lado… O ocorrido foi registrado", falsa nas duas afirmações. Vira uma recusa com o aviso
+ * de conexão (status 0: não se sabe se o servidor recebeu o pedido).
+ */
+async function requestMove(postUlid: string, dayKey: string): Promise<MoveResult> {
+  try {
+    return await moverPostParaDia(postUlid, dayKey);
+  } catch {
+    return { ok: false, message: CALENDAR_MESSAGES.offline, status: 0, errors: {} };
+  }
+}
 
 interface BoardApi {
   aggregated: boolean;
@@ -109,6 +133,16 @@ function groupByDay(posts: readonly BoardPost[]): Map<string, BoardPost[]> {
   return byDay;
 }
 
+function groupEventsByDay(events: readonly CalendarEventItem[]): Map<string, CalendarEventItem[]> {
+  const byDay = new Map<string, CalendarEventItem[]>();
+  for (const event of events) {
+    const list = byDay.get(event.dayKey) ?? [];
+    list.push(event);
+    byDay.set(event.dayKey, list);
+  }
+  return byDay;
+}
+
 function postName(post: CalendarPostItem): string {
   return `“${post.listText}” (${post.dateTimeLabel})`;
 }
@@ -117,6 +151,7 @@ export function CalendarBoard({
   view,
   days,
   posts,
+  events = [],
   aggregated,
   filtered,
   clearFiltersHref,
@@ -125,6 +160,8 @@ export function CalendarBoard({
   view: BoardView;
   days: readonly CalendarDayCell[];
   posts: readonly CalendarPostItem[];
+  /** Eventos do período (a camada de eventos; não se arrastam). */
+  events?: readonly CalendarEventItem[];
   aggregated: boolean;
   filtered: boolean;
   clearFiltersHref: string;
@@ -171,7 +208,7 @@ export function CalendarBoard({
     (post: BoardPost, dayKey: string) => {
       startTransition(async () => {
         applyMove({ ulid: post.ulid, dayKey });
-        const result = await moverPostParaDia(post.ulid, dayKey);
+        const result = await requestMove(post.ulid, dayKey);
         focusPending.current =
           result.ok || result.status === 404 || result.status === 409 ? 'after-refresh' : 'now';
         showResult(result);
@@ -220,6 +257,7 @@ export function CalendarBoard({
   }, [feedback, posts]);
 
   const byDay = groupByDay(items);
+  const eventsByDay = useMemo(() => groupEventsByDay(events), [events]);
 
   return (
     <BoardContext.Provider value={api}>
@@ -258,6 +296,7 @@ export function CalendarBoard({
           <DayList
             days={days}
             byDay={byDay}
+            eventsByDay={eventsByDay}
             filtered={filtered}
             clearFiltersHref={clearFiltersHref}
             newPostHref={newPostHref}
@@ -275,15 +314,16 @@ export function CalendarBoard({
               />
             )}
             <DndArea>
-              <WideGrid view={view} days={days} byDay={byDay} />
+              <WideGrid view={view} days={days} byDay={byDay} eventsByDay={eventsByDay} />
             </DndArea>
           </div>
           <div className="md:hidden" data-testid="calendar-narrow">
             <DndArea>
-              <CompactGrid view={view} days={days} byDay={byDay} />
+              <CompactGrid view={view} days={days} byDay={byDay} eventsByDay={eventsByDay} />
               <DayList
                 days={days}
                 byDay={byDay}
+                eventsByDay={eventsByDay}
                 filtered={filtered}
                 clearFiltersHref={clearFiltersHref}
                 newPostHref={newPostHref}
@@ -451,10 +491,12 @@ function WideGrid({
   view,
   days,
   byDay,
+  eventsByDay,
 }: {
   view: BoardView;
   days: readonly CalendarDayCell[];
   byDay: Map<string, BoardPost[]>;
+  eventsByDay: Map<string, CalendarEventItem[]>;
 }) {
   return (
     <div>
@@ -474,6 +516,7 @@ function WideGrid({
             key={day.key}
             day={day}
             posts={byDay.get(day.key) ?? []}
+            events={eventsByDay.get(day.key) ?? []}
             tall={view === 'semana'}
           />
         ))}
@@ -485,10 +528,12 @@ function WideGrid({
 function WideDay({
   day,
   posts,
+  events,
   tall,
 }: {
   day: CalendarDayCell;
   posts: readonly BoardPost[];
+  events: readonly CalendarEventItem[];
   tall: boolean;
 }) {
   const { setNodeRef, isOver } = useDropDay('wide', day.key);
@@ -506,11 +551,14 @@ function WideDay({
       <p
         className={cn(
           'mb-1 text-right text-[11px]',
+          // Dia de fora do mês: a diferença fica no fundo (`bg-slate-50`); o número continua com
+          // contraste de 4,5:1 (era `slate-400` sobre `slate-50`, 2,5:1, num dia que aceita
+          // soltar e mostra posts).
           day.isToday
             ? 'font-bold text-brand-600 dark:text-brand-400'
             : day.outsideMonth
-              ? 'text-slate-400 dark:text-slate-500'
-              : 'text-slate-500 dark:text-slate-400',
+              ? 'text-slate-600 dark:text-slate-400'
+              : 'text-slate-700 dark:text-slate-300',
         )}
       >
         <span aria-hidden="true">{day.dayNumber}</span>
@@ -519,8 +567,11 @@ function WideDay({
           {day.isToday ? ' (hoje)' : ''}
         </span>
       </p>
-      {posts.length > 0 && (
+      {(posts.length > 0 || events.length > 0) && (
         <ul className="space-y-1">
+          {events.map((event) => (
+            <EventChip key={event.ulid} event={event} />
+          ))}
           {posts.map((post) => (
             <PostChip key={post.ulid} post={post} />
           ))}
@@ -530,18 +581,60 @@ function WideDay({
   );
 }
 
+/**
+ * Evento no Mês e na Semana: borda tracejada (os posts têm borda contínua),
+ * o ícone de calendário, a hora (ou nada, no dia inteiro) e o título cortado;
+ * o tipo e, na visão agregada, o cliente também em texto para o leitor de
+ * tela. O link é `relative`, como o do post: o texto `sr-only` (absoluto)
+ * fica preso a ele e não alarga a página na coluna do domingo.
+ */
+function EventChip({ event }: { event: CalendarEventItem }) {
+  const board = useBoard();
+  const time = event.timeLabel === 'Dia inteiro' ? '' : `${event.timeLabel.slice(0, 5)} `;
+  return (
+    <li
+      data-event={event.ulid}
+      className={cn(
+        'flex min-w-0 rounded border border-dashed text-[11px] leading-4',
+        event.typeClasses,
+        'border-current/40 ring-0',
+      )}
+    >
+      <Link
+        href={event.href}
+        prefetch={false}
+        title={`${event.timeLabel} — ${event.typeLabel}${board.aggregated ? ` — ${event.clientName}` : ''}`}
+        className="relative flex min-w-0 flex-1 items-center gap-1 px-1.5 py-1"
+      >
+        <CalendarDays aria-hidden="true" size={12} className="shrink-0" />
+        <span className="min-w-0 truncate">
+          {time}
+          {event.chipText}
+        </span>
+        <span className="sr-only">
+          {`, evento: ${event.typeLabel}${event.timeLabel === 'Dia inteiro' ? ', dia inteiro' : ''}`}
+          {board.aggregated ? `, ${event.clientName}` : ''}
+        </span>
+      </Link>
+    </li>
+  );
+}
+
 function PostChip({ post }: { post: BoardPost }) {
   const board = useBoard();
   return (
     <li
       data-post={post.ulid}
+      // Linha de 16 px + `py-1` no link: o chip tem 24 px de altura, a do puxador.
       className={cn(
-        'flex min-w-0 items-stretch rounded text-[11px] leading-tight ring-1 ring-inset',
+        'flex min-w-0 items-stretch rounded text-[11px] leading-4 ring-1 ring-inset',
         post.statusClasses,
         post.moving && 'opacity-60',
       )}
     >
-      {post.movable && <MoveHandle post={post} prefix="wide" className="w-4" />}
+      {/* Alvo de 24 × 24 px (WCAG 2.5.8): com 16 px de largura e encostado no link do chip,
+          nem a exceção do espaçamento valia. */}
+      {post.movable && <MoveHandle post={post} prefix="wide" className="min-h-6 w-6" />}
       <Link
         href={post.href}
         prefetch={false}
@@ -572,10 +665,12 @@ function CompactGrid({
   view,
   days,
   byDay,
+  eventsByDay,
 }: {
   view: BoardView;
   days: readonly CalendarDayCell[];
   byDay: Map<string, BoardPost[]>;
+  eventsByDay: Map<string, CalendarEventItem[]>;
 }) {
   return (
     <div className="card mb-4 p-2" data-testid="calendar-compact">
@@ -595,6 +690,7 @@ function CompactGrid({
             key={day.key}
             day={day}
             posts={byDay.get(day.key) ?? []}
+            eventCount={eventsByDay.get(day.key)?.length ?? 0}
             tall={view === 'semana'}
           />
         ))}
@@ -606,17 +702,19 @@ function CompactGrid({
 function CompactDay({
   day,
   posts,
+  eventCount,
   tall,
 }: {
   day: CalendarDayCell;
   posts: readonly BoardPost[];
+  eventCount: number;
   tall: boolean;
 }) {
   const { setNodeRef, isOver } = useDropDay('compact', day.key);
   const count = posts.length;
   const label = `${day.accessibleLabel}${day.isToday ? ' (hoje)' : ''}: ${
     count === 0 ? 'nenhum post' : count === 1 ? '1 post' : `${count} posts`
-  }`;
+  }${eventCount === 0 ? '' : eventCount === 1 ? ', 1 evento' : `, ${eventCount} eventos`}`;
   const content = (
     <>
       <span
@@ -626,7 +724,7 @@ function CompactDay({
           day.isToday
             ? 'font-bold text-brand-600 dark:text-brand-400'
             : day.outsideMonth
-              ? 'text-slate-400 dark:text-slate-500'
+              ? 'text-slate-600 dark:text-slate-400'
               : 'text-slate-700 dark:text-slate-200',
         )}
       >
@@ -634,12 +732,28 @@ function CompactDay({
       </span>
       <span aria-hidden="true" className="flex flex-wrap justify-center gap-0.5">
         {posts.slice(0, 3).map((post) => (
+          // O ponto é sólido, na cor do texto do selo do status, nos dois temas: o
+          // `dark:bg-current` tira o `dark:bg-*-500/10` do selo (outra variante, que o
+          // `bg-current` sozinho não substitui), que no escuro deixava o ponto com 10% da cor
+          // e quase invisível sobre o fundo do dia (WCAG 1.4.11).
           <span
             key={post.ulid}
-            className={cn('size-1.5 rounded-full', post.statusClasses, 'bg-current ring-0')}
+            data-dot={post.ulid}
+            className={cn(
+              'size-1.5 rounded-full',
+              post.statusClasses,
+              'bg-current ring-0 dark:bg-current',
+            )}
           />
         ))}
         {count > 3 && <span className="text-[9px] leading-none">+{count - 3}</span>}
+        {/* Evento: um anel (sem preenchimento), para não se confundir com o ponto do post. */}
+        {eventCount > 0 && (
+          <span
+            data-event-dot={day.key}
+            className="size-1.5 rounded-full ring-1 ring-slate-700 dark:ring-slate-200"
+          />
+        )}
       </span>
     </>
   );
@@ -651,7 +765,7 @@ function CompactDay({
   );
   return (
     <li ref={setNodeRef} data-day={day.key} className="min-w-0">
-      {count > 0 ? (
+      {count + eventCount > 0 ? (
         <a
           href={`#dia-${day.key}`}
           className={cn(
@@ -705,6 +819,7 @@ function EmptyNote({
 function DayList({
   days,
   byDay,
+  eventsByDay,
   filtered,
   clearFiltersHref,
   newPostHref,
@@ -712,33 +827,47 @@ function DayList({
 }: {
   days: readonly CalendarDayCell[];
   byDay: Map<string, BoardPost[]>;
+  eventsByDay: Map<string, CalendarEventItem[]>;
   filtered: boolean;
   clearFiltersHref: string;
   newPostHref: string | null;
   testId: string;
 }) {
-  const withPosts = days.filter((day) => (byDay.get(day.key)?.length ?? 0) > 0);
-  if (withPosts.length === 0) {
-    return (
-      <div data-testid={testId}>
+  const hasPosts = days.some((day) => (byDay.get(day.key)?.length ?? 0) > 0);
+  // Dias com post ou evento; sem nenhum post no período, o aviso vem antes (os eventos seguem).
+  const withEntries = days.filter(
+    (day) => (byDay.get(day.key)?.length ?? 0) + (eventsByDay.get(day.key)?.length ?? 0) > 0,
+  );
+  return (
+    <div data-testid={testId} className="space-y-4">
+      {!hasPosts && (
         <EmptyNote
           filtered={filtered}
           clearFiltersHref={clearFiltersHref}
           newPostHref={newPostHref}
         />
-      </div>
-    );
-  }
-  return (
-    <div data-testid={testId} className="space-y-4">
-      {withPosts.map((day) => (
-        <ListDay key={day.key} day={day} posts={byDay.get(day.key) ?? []} />
+      )}
+      {withEntries.map((day) => (
+        <ListDay
+          key={day.key}
+          day={day}
+          posts={byDay.get(day.key) ?? []}
+          events={eventsByDay.get(day.key) ?? []}
+        />
       ))}
     </div>
   );
 }
 
-function ListDay({ day, posts }: { day: CalendarDayCell; posts: readonly BoardPost[] }) {
+function ListDay({
+  day,
+  posts,
+  events,
+}: {
+  day: CalendarDayCell;
+  posts: readonly BoardPost[];
+  events: readonly CalendarEventItem[];
+}) {
   const { setNodeRef, isOver } = useDropDay('list', day.key);
   const headingId = `dia-${day.key}-titulo`;
   return (
@@ -760,11 +889,48 @@ function ListDay({ day, posts }: { day: CalendarDayCell; posts: readonly BoardPo
         {day.isToday && <span className="sr-only"> (hoje)</span>}
       </h3>
       <ul className="card divide-y divide-slate-100 dark:divide-slate-800">
+        {events.map((event) => (
+          <ListEventRow key={event.ulid} event={event} />
+        ))}
         {posts.map((post) => (
           <ListRow key={post.ulid} post={post} />
         ))}
       </ul>
     </section>
+  );
+}
+
+function ListEventRow({ event }: { event: CalendarEventItem }) {
+  const board = useBoard();
+  return (
+    <li data-event={event.ulid} className="flex min-w-0 items-center gap-3 p-3">
+      <span
+        aria-hidden="true"
+        className={cn(
+          'flex size-12 shrink-0 items-center justify-center rounded border border-dashed border-current/40',
+          event.typeClasses,
+          'ring-0',
+        )}
+      >
+        <CalendarDays size={20} strokeWidth={1.7} />
+      </span>
+      {/* Título, local e cliente são dado do usuário: quebram em vez de alargar a tela. */}
+      <Link href={event.href} prefetch={false} className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        {board.aggregated && (
+          <span className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+            {event.clientName}
+          </span>
+        )}
+        <span className="block text-sm font-medium">{event.listText}</span>
+        <span className="block text-xs text-slate-500 dark:text-slate-400">
+          {event.timeLabel}
+          {event.location !== null ? ` · ${event.location}` : ''}
+        </span>
+      </Link>
+      <Badge classes={event.typeClasses} className="shrink-0">
+        {event.typeLabel}
+      </Badge>
+    </li>
   );
 }
 
@@ -814,10 +980,28 @@ function RescheduleDialog({
   focusTarget: RefObject<HTMLDivElement | null>;
   openerRef: RefObject<HTMLElement | null>;
 }) {
+  /** Erro do campo "Novo dia" (dia inválido): marca o campo como inválido. */
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Erro que não é do campo (sem conexão, post publicado, sem permissão): vai num alerta no
+   * diálogo, sem `aria-invalid` no campo — com uma data válida, o leitor de tela anunciava
+   * o campo como inválido.
+   */
+  const [generalError, setGeneralError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const movedRef = useRef(false);
   const fieldId = 'reagendar-dia';
+
+  /**
+   * Todo fechamento (Cancelar, Esc, fora, X e o sucesso) limpa os erros: o diálogo continua
+   * montado entre uma abertura e outra, e o erro antigo aparecia no menu de outro post, com
+   * o campo marcado como inválido e anunciado ao leitor de tela.
+   */
+  function close() {
+    setError(null);
+    setGeneralError(null);
+    onClose();
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -825,18 +1009,27 @@ function RescheduleDialog({
       return;
     }
     const value = String(new FormData(event.currentTarget).get('day') ?? '').trim();
+    setGeneralError(null);
     if (parseDayKey(value) === null) {
       setError(CALENDAR_MESSAGES.invalidDay);
       return;
     }
+    setError(null);
     startTransition(async () => {
-      const result = await moverPostParaDia(post.ulid, value);
+      const result = await requestMove(post.ulid, value);
       if (result.ok) {
         movedRef.current = true;
         onMoved(result);
-        onClose();
+        close();
+        return;
+      }
+      // Recusa ou falha de rede: o menu continua aberto. A recusa do dia fica no campo; o
+      // resto (conexão, 409, 403, 404), no alerta do diálogo.
+      const dayError = result.errors.day?.[0];
+      if (dayError !== undefined) {
+        setError(dayError);
       } else {
-        setError(result.errors.day?.[0] ?? result.message);
+        setGeneralError(result.message);
       }
     });
   }
@@ -846,8 +1039,7 @@ function RescheduleDialog({
       open={post !== null}
       onOpenChange={(open) => {
         if (!open && !pending) {
-          setError(null);
-          onClose();
+          close();
         }
       }}
     >
@@ -871,6 +1063,11 @@ function RescheduleDialog({
           }}
         >
           <form onSubmit={submit} className="mt-4 space-y-4" noValidate>
+            {generalError !== null && (
+              <Alert type="error" data-testid="reschedule-error">
+                {generalError}
+              </Alert>
+            )}
             <div>
               <Label htmlFor={fieldId}>Novo dia</Label>
               <Input
@@ -890,7 +1087,7 @@ function RescheduleDialog({
               <FieldError id={fieldId} messages={error === null ? undefined : [error]} />
             </div>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="secondary" onClick={onClose} disabled={pending}>
+              <Button variant="secondary" onClick={close} disabled={pending}>
                 Cancelar
               </Button>
               <Button type="submit" pending={pending} pendingLabel="Movendo…">

@@ -1,5 +1,5 @@
 import { asc, eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { moverPostParaDia } from '@/app/_actions/calendar';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import type { RequestContext } from '@/server/authz/context';
@@ -766,6 +766,31 @@ describe('mover para o dia (arrastar ou menu "Reagendar", POSTS-097, POSTS-098)'
     ).toBeInstanceOf(NotFoundError);
   });
 
+  it('post de cliente arquivado → 404 também para quem vê todos os clientes, sem mudar nada (o calendário não o mostra)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    const archived = await createClient({ name: 'Arquivado', deletedAt: new Date() });
+    const post = await createPost({
+      clientId: archived.id,
+      scheduledAt: at('2026-04-10T21:00:00Z'),
+    });
+    // A tela não o mostra (nem o seletor)...
+    const calendar = await page(ctx, { anchor: '2026-04-01' });
+    expect(calendar.posts.some((item) => item.ulid === post.ulid)).toBe(false);
+    // ...e o ULID enviado à mão também não o move.
+    const error = await rejection(
+      movePostToDay(ctx, { postUlid: post.ulid, day: '2026-04-17' }, NOW),
+    );
+    expect(error).toBeInstanceOf(NotFoundError);
+    expect((error as Error).message).toBe(
+      'O cliente deste post foi arquivado, e os posts dele não mudam mais de data. Atualize a página para ver o calendário atual.',
+    );
+    const saved = await reload(post);
+    expect(saved.scheduledAt?.toISOString()).toBe('2026-04-10T21:00:00.000Z');
+    expect(saved.currentVersion).toBe(1);
+    expect(await versions(post)).toHaveLength(0);
+  });
+
   it('dia inválido (31/02, texto, NUL, fora da faixa): mensagem no campo, nunca erro de banco', async () => {
     const { client, ctx } = await gestorOf();
     const post = await createPost({ clientId: client.id, scheduledAt: at('2026-04-10T21:00:00Z') });
@@ -795,6 +820,15 @@ describe('mover para o dia (arrastar ou menu "Reagendar", POSTS-097, POSTS-098)'
 });
 
 describe('Server Action do calendário (moverPostParaDia)', () => {
+  // A Server Action lê o relógio (`new Date()`): só o `Date` fica parado em NOW, para nada
+  // depender da data do dia (nem do horário de verão do fuso, se ele voltar).
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   async function signIn(userId: number) {
     resetFakeRequest();
     const { token } = await createSession(userId, {});
@@ -804,23 +838,20 @@ describe('Server Action do calendário (moverPostParaDia)', () => {
   it('sucesso com o texto do Laravel e a tela atualizada; recusa como erro (divergência de TELAS-221)', async () => {
     const { client, gestor } = await gestorOf();
     await signIn(gestor.id);
-    const future = new Date(Date.now() + 30 * 86_400_000);
-    future.setUTCHours(21, 0, 0, 0);
     const post = await createPost({
       clientId: client.id,
       caption: 'Chegou a nova linha. Deslize para ver tudo.',
-      scheduledAt: future,
+      scheduledAt: at('2026-05-01T21:00:00Z'),
     });
-    const target = new Date(future.getTime() + 2 * 86_400_000);
-    const targetKey = target.toISOString().slice(0, 10);
-    const [y, m, d] = targetKey.split('-');
+    const targetKey = '2026-05-03';
 
     const ok = await moverPostParaDia(post.ulid, targetKey);
     expect(ok).toMatchObject({
       ok: true,
-      message: `“Chegou a nova linha. Deslize p...” foi para ${d}/${m}/${y} 18:00.`,
-      data: { ulid: post.ulid, dayKey: targetKey, dateTimeLabel: `${d}/${m}/${y} 18:00` },
+      message: '“Chegou a nova linha. Deslize p...” foi para 03/05/2026 18:00.',
+      data: { ulid: post.ulid, dayKey: targetKey, dateTimeLabel: '03/05/2026 18:00' },
     });
+    expect((await reload(post)).scheduledAt?.toISOString()).toBe('2026-05-03T21:00:00.000Z');
     expect(refresh).toHaveBeenCalledTimes(1);
 
     const published = await createPost({ clientId: client.id, state: 'published' });
@@ -847,10 +878,11 @@ describe('Server Action do calendário (moverPostParaDia)', () => {
       scheduledAt: at('2026-04-10T21:00:00Z'),
     });
     const result = await moverPostParaDia(post.ulid, '2026-04-10');
-    expect(result).toMatchObject({ ok: true, data: { dayKey: '2026-04-10' } });
-    expect(result.ok && result.message?.startsWith('“Mesmo dia” foi para 10/04/2026 18:00.')).toBe(
-      true,
-    );
+    expect(result).toMatchObject({
+      ok: true,
+      message: '“Mesmo dia” foi para 10/04/2026 18:00.',
+      data: { dayKey: '2026-04-10' },
+    });
     expect((await reload(post)).currentVersion).toBe(1);
     expect(await versions(post)).toHaveLength(0);
   });

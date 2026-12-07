@@ -7,6 +7,7 @@ import {
   DomainError,
   ForbiddenError,
   InvalidStateTransition,
+  NotFoundError,
   ValidationError,
 } from '@/server/lib/errors';
 import { reschedulePost } from '@/server/modules/posts/actions/reschedule-post';
@@ -158,6 +159,19 @@ describe('reagendar (ReschedulePost, POSTS-053 a POSTS-056, POSTS-324)', () => {
     ).toBeInstanceOf(ForbiddenError);
     const { ctx } = await gestorOf();
     expect(await rejection(reschedulePost(ctx, own.ulid, NOW))).toBeInstanceOf(ForbiddenError);
+  });
+
+  it('post de cliente arquivado → 404 até para o owner, sem versão nova (como o composer, que não grava post de cliente arquivado)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const archived = await createClient({ deletedAt: new Date() });
+    const post = await createPost({
+      clientId: archived.id,
+      scheduledAt: new Date('2026-03-15T21:00:00Z'),
+    });
+    const error = await rejection(reschedulePost(await contextFor(owner), post.ulid, NOW));
+    expect(error).toBeInstanceOf(NotFoundError);
+    expect((await reload(post)).scheduledAt?.toISOString()).toBe('2026-03-15T21:00:00.000Z');
+    expect(await versions(post)).toHaveLength(0);
   });
 
   it('aprovado: a aprovação acompanha a versão nova (só a data mudou) e o status fica (POSTS-229)', async () => {

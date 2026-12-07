@@ -5,7 +5,9 @@ import type { Locator, Page } from '@playwright/test';
 import pg from 'pg';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
+import { PostStatus } from '../../src/shared/enums/post-status';
 import {
+  CALENDAR_MESSAGES,
   type CivilDate,
   isoWeekday,
   listDayHeading,
@@ -184,6 +186,131 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
     .toBe(0);
 }
 
+/**
+ * O rótulo da opção escolhida cabe inteiro na lista, sem o navegador cortá-lo
+ * ("Todos os statu"): uma cópia da lista só com essa opção, com a largura
+ * natural (texto + seta + espaçamento, o que o navegador precisa), não pode
+ * ser mais larga que a lista na tela.
+ */
+async function expectSelectedLabelFits(select: Locator): Promise<void> {
+  const { label, needed, actual } = await select.evaluate((element: HTMLSelectElement) => {
+    const text = element.selectedOptions[0]?.text ?? '';
+    const probe = element.cloneNode(false) as HTMLSelectElement;
+    probe.removeAttribute('id');
+    probe.removeAttribute('name');
+    probe.append(new Option(text));
+    Object.assign(probe.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      width: 'auto',
+      minWidth: '0',
+      maxWidth: 'none',
+    });
+    element.closest('form')?.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return { label: text, needed: width, actual: element.getBoundingClientRect().width };
+  });
+  expect(needed, `"${label}" precisa de ${needed}px e a lista tem ${actual}px`).toBeLessThanOrEqual(
+    actual + 0.5,
+  );
+}
+
+/**
+ * Contraste (WCAG) entre a cor do texto do elemento e o primeiro fundo opaco
+ * dele ou de um ancestral. As cores do Tailwind 4 chegam em `oklch()`: o
+ * canvas as converte para sRGB.
+ */
+async function contrastRatio(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (context === null) {
+      throw new Error('sem canvas');
+    }
+    const rgba = (color: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = '#000';
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r = 0, g = 0, b = 0, a = 0] = context.getImageData(0, 0, 1, 1).data;
+      return { r, g, b, a };
+    };
+    let background = { r: 255, g: 255, b: 255, a: 255 };
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color !== 'transparent' && rgba(color).a === 255) {
+        background = rgba(color);
+        break;
+      }
+    }
+    const luminance = ({ r, g, b }: { r: number; g: number; b: number }) => {
+      const channel = (value: number) => {
+        const s = value / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const text = luminance(rgba(getComputedStyle(element).color));
+    const back = luminance(background);
+    return (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05);
+  });
+}
+
+/**
+ * Elemento gráfico que carrega informação (o ponto de status da grade compacta, WCAG
+ * 1.4.11): a opacidade da cor de fundo dele e o contraste dessa cor com o primeiro fundo
+ * opaco de um ancestral (a célula do dia, o cartão ou a página).
+ */
+async function fillContrast(locator: Locator): Promise<{ alpha: number; ratio: number }> {
+  return locator.evaluate((element) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (context === null) {
+      throw new Error('sem canvas');
+    }
+    const rgba = (color: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = '#000';
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r = 0, g = 0, b = 0, a = 0] = context.getImageData(0, 0, 1, 1).data;
+      return { r, g, b, a };
+    };
+    let background = { r: 255, g: 255, b: 255, a: 255 };
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color !== 'transparent' && rgba(color).a === 255) {
+        background = rgba(color);
+        break;
+      }
+    }
+    const luminance = ({ r, g, b }: { r: number; g: number; b: number }) => {
+      const channel = (value: number) => {
+        const s = value / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const own = getComputedStyle(element).backgroundColor;
+    const alpha = rgba(own).a;
+    // O que se vê: a cor do elemento composta sobre o fundo (mesmo se semitransparente).
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = `rgb(${background.r}, ${background.g}, ${background.b})`;
+    context.fillRect(0, 0, 1, 1);
+    context.fillStyle = own;
+    context.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0] = context.getImageData(0, 0, 1, 1).data;
+    const fill = luminance({ r, g, b });
+    const back = luminance(background);
+    return { alpha, ratio: (Math.max(fill, back) + 0.05) / (Math.min(fill, back) + 0.05) };
+  });
+}
+
 async function center(locator: Locator): Promise<{ x: number; y: number }> {
   const box = await locator.boundingBox();
   if (box === null) {
@@ -351,6 +478,9 @@ test('filtrar por status e por tipo, e limpar os filtros', async ({ page }) => {
   for (const post of [draft, published, reel]) {
     await expect(list.locator(`[data-post="${post.ulid}"]`)).toBeVisible();
   }
+  // O rótulo padrão das listas cabe inteiro (a 390 px, em duas colunas, saía "Todos os statu").
+  await expectSelectedLabelFits(page.getByLabel('Filtrar por status'));
+  await expectSelectedLabelFits(page.getByLabel('Filtrar por tipo'));
 
   await page.getByLabel('Filtrar por status').selectOption('published');
   await page.getByRole('button', { name: 'Filtrar' }).click();
@@ -499,6 +629,244 @@ test('teclado: o puxador abre o menu "Reagendar", o dia inválido é explicado e
   expect((await savedPost(post.ulid)).version).toBe(2);
 });
 
+test('menu "Reagendar": o erro de uma abertura não volta na seguinte, depois de mover ou de cancelar', async ({
+  page,
+}) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  const first = await insertPost({
+    clientId: acme.id,
+    caption: `Menu A ${suffix()}`,
+    scheduledAt: `${year}-03-10T21:00:00Z`,
+  });
+  const second = await insertPost({
+    clientId: acme.id,
+    caption: `Menu B ${suffix()}`,
+    scheduledAt: `${year}-03-11T21:00:00Z`,
+  });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10`, view: 'lista' }));
+  const list = page.getByTestId('calendar-list');
+  const dialog = page.getByRole('dialog', { name: 'Reagendar post' });
+  const field = dialog.getByLabel('Novo dia');
+  const invalid = dialog.getByText(CALENDAR_MESSAGES.invalidDay);
+  async function openMenu(ulid: string): Promise<void> {
+    const handle = list.locator(`[data-move-handle="${ulid}"]`);
+    await waitForHydration(handle);
+    await handle.click();
+    await expect(dialog).toBeVisible();
+  }
+
+  // Sem recarregar a página entre os passos: erro, correção e o post movido (o menu fecha).
+  await openMenu(first.ulid);
+  await field.fill('');
+  await field.press('Enter');
+  await expect(invalid).toBeVisible();
+  await field.fill(`${year}-03-20`);
+  await field.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId('calendar-success')).toBeVisible();
+
+  // O menu de outro post abre limpo: sem a mensagem antiga e sem o campo marcado como inválido.
+  await openMenu(second.ulid);
+  await expect(field).toHaveValue(`${year}-03-11`);
+  await expect(invalid).toHaveCount(0);
+  await expect(field).not.toHaveAttribute('aria-invalid');
+
+  // Erro e "Cancelar": a abertura seguinte também vem limpa.
+  await field.fill('');
+  await field.press('Enter');
+  await expect(invalid).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(dialog).toHaveCount(0);
+  await openMenu(second.ulid);
+  await expect(invalid).toHaveCount(0);
+  await expect(field).not.toHaveAttribute('aria-invalid');
+  await page.keyboard.press('Escape');
+  expect((await savedPost(second.ulid)).version).toBe(1);
+});
+
+test('sem conexão ao mover (arrastar ou menu): o aviso diz o que houve e o que fazer, sem página de erro', async ({
+  page,
+}) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  const caption = `Sem rede ${suffix()}`;
+  const post = await insertPost({
+    clientId: acme.id,
+    caption,
+    scheduledAt: `${year}-03-10T21:00:00Z`,
+  });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
+
+  // A Server Action (POST na própria página) falha na rede, como no celular sem sinal.
+  await page.route(
+    (url) => url.pathname === '/painel/calendario',
+    async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.abort('internetdisconnected');
+      } else {
+        await route.fallback();
+      }
+    },
+  );
+
+  // Pelo menu: o aviso aparece no diálogo, que continua aberto. O dia digitado é válido: o
+  // campo não é marcado como inválido (o leitor de tela não o anuncia com erro).
+  const handle = board(page).locator(`[data-move-handle="${post.ulid}"]`);
+  await waitForHydration(handle);
+  await handle.click();
+  const dialog = page.getByRole('dialog', { name: 'Reagendar post' });
+  await expect(dialog).toBeVisible();
+  const field = dialog.getByLabel('Novo dia');
+  await field.fill(`${year}-03-18`);
+  await dialog.getByRole('button', { name: 'Mover para este dia' }).click();
+  await expect(dialog.getByText(CALENDAR_MESSAGES.offline)).toBeVisible();
+  await expect(field).not.toHaveAttribute('aria-invalid');
+  await expect(field).toHaveAttribute('aria-describedby', 'reagendar-dia-dica');
+  await expect(dialog.getByTestId('reschedule-error')).toHaveText(CALENDAR_MESSAGES.offline);
+  await expect(dialog).toBeVisible();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // Arrastando: o aviso no alerta vermelho, e o post volta para onde estava (a tela não
+  // recebeu nada do servidor).
+  await dragPostToDay(page, post.ulid, `${year}-03-17`);
+  await expect(page.getByTestId('calendar-error')).toHaveText(CALENDAR_MESSAGES.offline);
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(postInDay(page, post.ulid, `${year}-03-10`)).toBeVisible();
+  expect((await savedPost(post.ulid)).version).toBe(1);
+
+  // Com a conexão de volta, o mesmo gesto move o post.
+  await page.unrouteAll({ behavior: 'wait' });
+  await dragPostToDay(page, post.ulid, `${year}-03-17`);
+  await expect(page.getByTestId('calendar-success')).toHaveText(
+    `“${caption}” foi para ${dmy(year, 3, 17)} 18:00.`,
+  );
+  await expect(postInDay(page, post.ulid, `${year}-03-17`)).toBeVisible();
+  expect((await savedPost(post.ulid)).scheduledAt.toISOString()).toBe(
+    `${year}-03-17T21:00:00.000Z`,
+  );
+});
+
+test('o seletor de cliente acompanha a navegação sem recarregar: o menu "Calendário" volta a "Todos os clientes"', async ({
+  page,
+}) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
+  const selector = page.locator('#seletor-cliente');
+  const subtitle = page.locator('h1:has-text("Calendário") + p');
+  await expect(selector).toHaveValue(acme.ulid);
+  await expect(subtitle).toHaveText(acme.name);
+
+  // O link do menu é uma navegação do Next (sem recarregar): a tela volta à visão agregada.
+  const nav = page.getByRole('navigation', {
+    name: isMobile(page) ? 'Navegação inferior' : 'Navegação principal',
+  });
+  const link = nav.getByRole('link', { name: 'Calendário', exact: true });
+  await waitForHydration(link);
+  await link.click();
+  await expect(page).toHaveURL(/\/painel\/calendario$/);
+  await expect(subtitle).toHaveText('Todos os clientes');
+  await expect(selector).toHaveValue('');
+
+  // "Ver" sem mexer na lista fica na visão que a tela mostra: o envio de fato aconteceu (o
+  // endereço ganhou `cliente=` vazio) e não levou de volta ao cliente anterior.
+  await page.getByRole('button', { name: 'Ver', exact: true }).click();
+  await expect(page).toHaveURL(/\/painel\/calendario\?(.*&)?cliente=(&|$)/);
+  await expect(page).not.toHaveURL(new RegExp(acme.ulid));
+  await expect(subtitle).toHaveText('Todos os clientes');
+  await expect(selector).toHaveValue('');
+});
+
+test('dias de fora do mês legíveis (contraste de 4,5:1, claro e escuro) e puxador com alvo de 24 px', async ({
+  page,
+}) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  const post = await insertPost({
+    clientId: acme.id,
+    caption: `Contraste ${suffix()}`,
+    scheduledAt: `${year}-03-10T21:00:00Z`,
+  });
+  // Um post de cada status, um por dia a partir de 11/03: o ponto de cada cor na grade
+  // compacta do celular.
+  const dots: Array<{ status: string; ulid: string }> = [];
+  for (const [index, status] of PostStatus.values.entries()) {
+    const day = String(11 + index).padStart(2, '0');
+    const seeded = await insertPost({
+      clientId: acme.id,
+      caption: `Ponto ${status} ${suffix()}`,
+      scheduledAt: `${year}-03-${day}T21:00:00Z`,
+      status,
+      publishedAt: status === 'published' ? `${year}-03-${day}T21:00:00Z` : null,
+    });
+    dots.push({ status, ulid: seeded.ulid });
+  }
+  await signIn(page, DEMO.gestor.email);
+  const grid = isMobile(page)
+    ? page.getByTestId('calendar-compact')
+    : page.getByTestId('calendar-wide');
+  /** O número do dia: o `<p>` da grade larga, ou o primeiro `<span>` da compacta. */
+  const dayNumber = (key: string) =>
+    isMobile(page)
+      ? grid.locator(`li[data-day="${key}"] span[aria-hidden="true"]`).first()
+      : grid.locator(`li[data-day="${key}"] > p`);
+
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
+    if (scheme === 'dark') {
+      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+    } else {
+      await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+    }
+    // Todo mês tem dias de outro mês na grade (31 dias não fecham semanas inteiras).
+    const keys = await grid
+      .locator('li[data-day]')
+      .evaluateAll((items) => items.map((item) => item.getAttribute('data-day') ?? ''));
+    const outside = keys.find((key) => !key.startsWith(`${year}-03`));
+    expect(outside, 'a grade tem dias de outro mês').toBeDefined();
+    for (const key of [outside ?? '', `${year}-03-15`]) {
+      const ratio = await contrastRatio(dayNumber(key));
+      expect(
+        ratio,
+        `contraste do dia ${key} (${scheme}): ${ratio.toFixed(2)}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    // O ponto de cada status na grade compacta é sólido e se destaca do fundo do dia
+    // (3:1, WCAG 1.4.11): no escuro, a cor de fundo do selo (10% da cor) o apagava.
+    if (isMobile(page)) {
+      for (const { status, ulid } of dots) {
+        const dot = grid.locator(`[data-dot="${ulid}"]`);
+        await expect(dot).toBeVisible();
+        const { alpha, ratio } = await fillContrast(dot);
+        expect(alpha, `ponto "${status}" (${scheme}) opaco`).toBe(255);
+        expect(
+          ratio,
+          `contraste do ponto "${status}" (${scheme}): ${ratio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  }
+
+  // Alvo de toque/clique de pelo menos 24 × 24 px (WCAG 2.5.8) em todo puxador visível.
+  const handles = board(page).locator(`[data-move-handle="${post.ulid}"]`);
+  await expect(handles.first()).toBeVisible();
+  for (const box of await handles.evaluateAll((items) =>
+    items
+      .map((item) => item.getBoundingClientRect())
+      .map(({ width, height }) => ({ width, height })),
+  )) {
+    expect(box.width).toBeGreaterThanOrEqual(24);
+    expect(box.height).toBeGreaterThanOrEqual(24);
+  }
+});
+
 test('estados vazios dizem o próximo passo (Mês, Lista, Grade e com filtro)', async ({ page }) => {
   const year = randomInt(9000, 9998);
   const acme = await calendarClient();
@@ -584,6 +952,14 @@ test('miniatura da mídia nos cartões (rota autenticada) e nome longo sem espa�
   await signIn(page, DEMO.owner.email);
   await page.goto(calendarUrl({ anchor: `${year}-03-10` }));
   await expect(board(page).locator(`[data-post="${post.ulid}"]`)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+
+  // Semana do domingo do post (a coluna da borda direita), com o nome e a legenda longos.
+  await page.goto(calendarUrl({ anchor: sundayKey, view: 'semana' }));
+  await expect(board(page).locator(`[data-post="${post.ulid}"]`)).toBeVisible();
+  await expect(page.getByTestId('period-label')).toHaveText(
+    periodLabel('semana', { year, month: 3, day: Number(sundayKey.slice(8)) }),
+  );
   await expectNoHorizontalOverflow(page);
 
   await page.goto(calendarUrl({ anchor: `${year}-03-10`, view: 'lista' }));

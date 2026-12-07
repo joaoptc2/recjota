@@ -72,7 +72,8 @@ webapp/
 
 Domínios em `src/server/modules/` (cada um é dono dos seus arquivos):
 `clients`, `users` (convites, ativação), `media`, `posts` (composer, versões,
-máquina de estados), `calendar`, `tasks`, `campaigns`, `briefs`, `approvals`
+máquina de estados), `calendar`, `calendar-events` (eventos do calendário,
+seção 20), `tasks`, `campaigns`, `briefs`, `approvals`
 (pedido, decisão, links mágicos, lembretes), `comments`, `notifications`
 (in-app, e-mail, push, WhatsApp wa.me), `instagram` (conexão, tokens, saúde),
 `publishing` (motor, cota, backoff, logs), `cloud` (Drive/OneDrive), `metrics`,
@@ -1179,7 +1180,17 @@ Decisões e diferenças em relação ao Laravel:
   cliente (`filled()`); o seletor mantém os
   outros filtros da URL (no Laravel eram descartados, TELAS-384) e troca
   pelo botão "Ver", sempre visível (desde o passo C1 não envia mais ao mudar
-  a opção: a seta do teclado trocava de página, WCAG 3.2.2).
+  a opção: a seta do teclado trocava de página, WCAG 3.2.2). O formulário
+  remonta (`key` com o cliente escolhido, só ele) quando o cliente da tela
+  muda sem recarregar: a lista usa `defaultValue`, e o "Calendário" do menu,
+  que volta a "Todos os clientes", deixava a lista no cliente anterior, e o
+  "Ver" levava de volta a ele (passo C2, rodada 1; e2e em
+  `calendario.spec.ts`). Os filtros mantidos ficam fora da `key` (rodada 2):
+  os campos ocultos se atualizam sozinhos, e a busca da Biblioteca reescreve
+  a URL enquanto se digita — com eles na `key`, a lista remontava a cada
+  busca, e quem já tinha voltado ao seletor perdia o foco (para o `<body>`)
+  e a escolha ainda não enviada (WCAG 2.4.3; e2e em `biblioteca.spec.ts`,
+  com a tela da busca segurada por `page.route` até a escolha).
 - Nenhuma dependência nova; nenhuma mudança de schema (sem migration).
 
 ## 17. Fase B — mídia: como ficou e decisões
@@ -1769,8 +1780,8 @@ Decisões e diferenças em relação ao Laravel:
 Passo C2: o calendário editorial (`/painel/calendario`) com as quatro visões
 do Laravel — Mês, Semana, Lista e Grade de feed —, filtros, navegação de
 período, reagendar arrastando e pelo menu "Reagendar", e a miniatura da mídia
-nos cartões. Quadro de tarefas, campanhas, briefings e eventos ficam para os
-passos deles. Onde mora cada coisa:
+nos cartões. Quadro de tarefas, campanhas, briefings e eventos vieram no passo
+C3 (seção 20; a camada de eventos entrou neste calendário). Onde mora cada coisa:
 
 - Código puro (servidor e navegador): `src/shared/rules/calendar.ts` (datas
   civis, período de cada visão, navegação, rótulos em pt-BR, dia de cada post
@@ -1830,7 +1841,8 @@ Decisões e diferenças em relação ao Laravel:
   segue o seletor das telas com "Todos os clientes" (seção 16: alheio → 403,
   inexistente → 404, malformado → agregado, POSTS-164). **Com um cliente só,
   o calendário abre nele** (com os filtros de conta e campanha; no Laravel,
-  sem seletor, ficava na visão agregada sem eles, POSTS-240). Setas, "Hoje",
+  sem seletor, ficava na visão agregada sem eles; o POSTS-240 fica desmarcado
+  até o quadro de tarefas, que ele também cobre). Setas, "Hoje",
   visões e "Limpar filtros" são links (`prefetch={false}`): cada troca cria
   uma entrada no histórico e "Voltar" a desfaz (no Laravel o `#[Url]` usava
   `replaceState`, TELAS-422).
@@ -1853,9 +1865,14 @@ Decisões e diferenças em relação ao Laravel:
   (número do dia e um ponto por post na cor do status, "+n" depois de 3; o dia
   com post leva à lista e diz quantos posts tem ao leitor de tela) e, abaixo,
   a lista do período (no Laravel, só a lista). Dias de fora do mês ficam com
-  fundo e número mais claros, **sem** a opacidade de 40% do Laravel, que
-  tirava o contraste dos chips (POSTS-191). Chip: "{HH:MM} {legenda ou tipo,
-  22}", dica "{data} — {status}", e o status (que só a cor mostrava) e, na
+  o fundo mais claro e o número com contraste de pelo menos 4,5:1
+  (`slate-600` sobre `slate-50`; no escuro, `slate-400` sobre `slate-950`;
+  era `slate-400`, 2,5:1, num dia que aceita soltar e mostra posts), **sem**
+  a opacidade de 40% do Laravel, que tirava o contraste dos chips
+  (POSTS-191). Chip: "{HH:MM} {legenda ou tipo, 22}" (divergência
+  intencional do `?:` do PHP: a legenda "0" é legenda, e a só de espaços,
+  vinda da importação, conta como vazia; o mesmo vale para o "Sem legenda"
+  do retorno, POSTS-317), dica "{data} — {status}", e o status (que só a cor mostrava) e, na
   visão agregada, o cliente também em texto para o leitor de tela. Lista: na
   visão agregada, o nome do cliente na linha (no Laravel nenhum cartão dizia
   de que cliente era o post, POSTS-329); legenda, conta e cliente quebram em
@@ -1869,8 +1886,10 @@ Decisões e diferenças em relação ao Laravel:
   mostravam e reenviavam o filtro antigo (achado no e2e). Conta e campanha só
   com cliente escolhido e se houver (contas por usuário com ICU, sem usuário
   por último; campanhas por início decrescente, sem data por último; id como
-  desempate, POSTS-348). No celular os filtros ficam em duas colunas, com
-  texto de 16 px (sem o zoom do Safari, TELAS-389). Trocar de cliente mantém
+  desempate, POSTS-348). No celular (abaixo de 640 px) cada lista ocupa uma
+  linha inteira, com texto de 16 px (sem o zoom do Safari, TELAS-389): em
+  duas colunas, a 390 px, o rótulo da opção era cortado ("Todos os statu");
+  o e2e confere que o rótulo escolhido cabe na lista. Trocar de cliente mantém
   visão, âncora, status e tipo (conta e campanha são do cliente e saem,
   TELAS-384).
 - **Estados vazios** (POSTS-194, POSTS-195, TELAS-392): Lista e lista do
@@ -1887,7 +1906,8 @@ Decisões e diferenças em relação ao Laravel:
   POSTS-345; Adaptações, item 3): cada post que se move ganha, só para quem
   pode reagendar (`posts.schedule` no cliente do post), o puxador "⠿" (no
   Laravel o chip era arrastável para todos e o criador recebia 403 ao
-  soltar). Arrastar o puxador (mouse, caneta ou dedo) e soltar num dia muda
+  soltar), com alvo de pelo menos 24 × 24 px (WCAG 2.5.8; no chip do Mês e da
+  Semana tinha 16 px de largura, encostado no link). Arrastar o puxador (mouse, caneta ou dedo) e soltar num dia muda
   a data; clicar nele, ou Enter/Espaço, abre o menu "Reagendar" com o campo
   "Novo dia" (`type="date"`) e "O horário continua {HH:MM} ({fuso})" — a
   alternativa ao arrastar para teclado, leitor de tela e quem prefere tocar
@@ -1912,7 +1932,12 @@ Decisões e diferenças em relação ao Laravel:
   `findOrFail` com escopo dava 404 e a ação recebia id inteiro), inexistente,
   malformado ou excluído → 404, dia inválido → "Escolha um dia válido (de
   1900 a 9998) e tente de novo." (nunca erro de banco; a Server Action recebe
-  o que o navegador mandar). A hora atual é lida na mesma transação em que a
+  o que o navegador mandar). **Post de cliente arquivado → 404**, também para
+  quem vê todos os clientes e passaria na policy ("O cliente deste post foi
+  arquivado, e os posts dele não mudam mais de data..."): o calendário e o
+  seletor não mostram esses posts e o composer não os grava, então o ULID
+  enviado à mão também não os move (`rescheduleTimeZone`, chamado também pelo
+  `reschedulePost` do C1; no Laravel o post se movia). A hora atual é lida na mesma transação em que a
   nova é gravada (duas pessoas arrastando ao mesmo tempo não combinam a hora
   de uma com o dia da outra). Nova data: o dia escolhido com a hora e o
   minuto que o post tinha no fuso do cliente do post (sem data, a hora de
@@ -1937,12 +1962,25 @@ Decisões e diferenças em relação ao Laravel:
   até o próximo arrastar, TELAS-385, POSTS-316). A Server Action chama
   `refresh()` no sucesso e nas recusas que vêm de um estado que mudou por
   fora (404, 409: o post publicado aparece sem o puxador). **Foco:** no menu,
-  o erro fica no campo e o menu continua aberto; ao fechar sem mover, o foco
+  o dia inválido fica no campo (com `aria-invalid`) e o resto (sem conexão,
+  409, 403, 404) num alerta dentro do diálogo, sem marcar o campo, que tem
+  uma data válida (rodada 2: tudo ia para o campo, e o leitor de tela o
+  anunciava como inválido); o menu continua aberto; ao fechar sem mover, o foco
   volta ao puxador que o abriu (o menu não tem `DialogTrigger`; sem isso caía
   no `<body>`, achado no e2e); depois de mover, o post foi para outro dia e o
   foco vai para o alerta. No arrastar, o foco só vai para o alerta quando se
   perdeu (o post foi montado em outro dia), pela mesma regra do composer
-  (`isFocusUnclaimed`, seção 18).
+  (`isFocusUnclaimed`, seção 18). Todo fechamento do menu (Cancelar, Esc,
+  fora, X e o sucesso) limpa os erros: o diálogo fica montado entre uma
+  abertura e outra, e o erro antigo aparecia no menu de outro post, com o
+  campo marcado como inválido e anunciado ao leitor de tela. **Sem conexão**
+  (o `fetch` da Server Action rejeita, comum no celular): "Sem conexão com o
+  servidor: não deu para confirmar se o post mudou de dia. Confira a conexão
+  e atualize a página antes de tentar de novo." no alerta vermelho (arrastar)
+  ou no alerta do menu, que continua aberto; antes, o erro dentro do `startTransition`
+  trocava o calendário pela página "Erro 500 … O ocorrido foi registrado",
+  falsa nas duas afirmações. O aviso não diz que nada mudou: não dá para
+  saber se o pedido chegou ao servidor.
 - **Consulta** (POSTS-093, POSTS-161): `tenantScope` em tudo; posts de
   cliente arquivado não aparecem nem para quem vê todos os clientes (o
   seletor também os tira); conta excluída vira "conta a definir"; ordem por
@@ -1963,7 +2001,8 @@ Decisões e diferenças em relação ao Laravel:
   depois do texto cortado e, num post de domingo (a coluna da borda direita),
   alargava a página no desktop (achado na execução repetida do e2e; o teste
   agora põe o post num domingo). O e2e confere `scrollWidth == clientWidth`
-  no Mês, na Lista, na Grade e com o menu aberto, no celular e no desktop.
+  no Mês, na Semana, na Lista, na Grade e com o menu aberto, no celular e no
+  desktop.
 - **E2E** (`tests/e2e/calendario.spec.ts`): cada teste grava os próprios
   posts direto no banco do e2e, num **cliente próprio** vinculado ao gestor
   do seed e num **ano sorteado** bem no futuro (o mês só tem os posts dele;
@@ -1977,4 +2016,234 @@ Decisões e diferenças em relação ao Laravel:
   na pasta de arquivos do e2e (`E2E_STORAGE_PATH`, que passou para
   `tests/e2e/run-env.ts`) e servido pela rota autenticada (o teste confere a
   largura natural da imagem). "Hoje" é conferido contra a data calculada na
-  hora do teste, nunca contra uma data fixa.
+  hora do teste, nunca contra uma data fixa. Rodada 1 do passo: o menu aberto
+  de novo sem recarregar (depois de mover e de cancelar) vem sem o erro
+  anterior; a Server Action abortada com `page.route` (`internetdisconnected`,
+  sem requisição presa) mostra o aviso de conexão no menu e no arrastar, e o
+  mesmo gesto move o post com a rede de volta; o seletor de cliente depois do
+  "Calendário" do menu (navegação do Next, link hidratado antes do clique);
+  contraste do número dos dias de fora do mês (cores convertidas por canvas,
+  claro e escuro) e o tamanho dos puxadores; o rótulo dos filtros a 390 px.
+  Rodada 2: o ponto de cada um dos 11 status na grade compacta é opaco e tem
+  contraste de pelo menos 3:1 com o fundo do dia, no claro e no escuro (WCAG
+  1.4.11; no escuro o ponto herdava o `dark:bg-*-500/10` do selo, que o
+  `bg-current` não substituía por ser outra variante, e ficava com 10% da
+  cor, ~1,1:1 — agora `dark:bg-current` também); no menu sem conexão, o
+  campo não ganha `aria-invalid`; o "Ver" depois do "Calendário" do menu
+  espera o endereço com `cliente=` vazio (as asserções de antes já valiam
+  antes do clique).
+  No teste de integração da Server Action, que lê `new Date()`, só o `Date`
+  fica parado (`vi.useFakeTimers({ toFake: ['Date'] })`, depois de carregar
+  os módulos: congelado antes, o `TZDate` do `@date-fns/tz` herdaria do
+  `Date` falso e perderia o fuso); antes, a data vinha de `Date.now()` e o
+  "18:00" esperado dependia de São Paulo estar sem horário de verão.
+
+## 20. Fase B — tarefas e planejamento: como ficou e decisões
+
+Passo C3: o quadro de tarefas (`/painel/tarefas`), as campanhas
+(`/painel/campanhas`), os briefings (`/painel/briefings`) e os eventos do
+calendário (cadastro em `/painel/calendario/eventos/...` e a camada de eventos
+no calendário do passo C2). No Laravel só o quadro de tarefas tinha tela;
+campanhas, briefings e eventos eram tabela, model, enum e policy (campanhas
+apareciam só no seletor do composer e no filtro do calendário; briefings e
+eventos em lugar nenhum, POSTS-113, POSTS-117, POSTS-121). As telas novas são
+escopo deste passo (Adaptações para a VPS, item 15) e as decisões estão
+abaixo. Onde mora cada coisa:
+
+- Código puro (servidor e navegador): `src/shared/rules/tasks.ts` (colunas,
+  atraso, `completed_at`, ordem, linha e prazo do cartão, retornos),
+  `src/shared/rules/campaigns.ts` (situação, período, dias no fuso),
+  `src/shared/rules/briefs.ts` (situações da agência, filtros, selos),
+  `src/shared/rules/calendar-events.ts` (dia e horas → instantes, dia inteiro,
+  rótulos, selos por tipo); schemas zod em `src/shared/schemas/{tasks,
+  campaigns,briefs,calendar-events}.ts`; formas e endereços em
+  `src/shared/tasks-view.ts` e `src/shared/planning-view.ts`; o item de evento
+  do calendário (`CalendarEventItem`) em `src/shared/calendar-view.ts`.
+- `src/server/modules/tasks`: `records.ts` (tarefa por ULID sem escopo, cliente
+  arquivado → 404), `queries.ts` (`getTaskBoard`, `taskAssignees`),
+  `actions/create-task.ts`, `actions/move-task.ts`, `form-actions.ts`.
+  `src/server/modules/campaigns`, `briefs` e `calendar-events`: `records.ts`,
+  `queries.ts` (lista, telas de nova/edição/página), `actions/save-*.ts` e
+  `form-actions.ts`. `findClientForForm` (clients/queries) carrega o cliente
+  escolhido num formulário: malformado, inexistente ou arquivado vira erro no
+  campo; alheio continua 403 pela policy.
+- O calendário (`calendar/queries.ts`) lê os eventos do período
+  (`loadEvents`) e ganhou `hrefs.newEvent`; o `CalendarBoard` desenha a
+  camada de eventos.
+- Telas: `src/app/painel/tarefas/page.tsx`, `campanhas/page.tsx`,
+  `campanhas/nova/page.tsx`, `campanhas/[ulid]/editar/page.tsx`,
+  `briefings/page.tsx`, `briefings/novo/page.tsx`,
+  `calendario/eventos/novo/page.tsx`, `calendario/eventos/[ulid]/page.tsx`.
+  Server Actions finas em `src/app/_actions/{tasks,campaigns,briefs,
+  calendar-events}.ts`. Componentes em `src/components/tasks` (`TaskBoard`,
+  `TaskCreateForm`) e `src/components/planning` (`CampaignForm`, `BriefForm`,
+  `BriefStatusForm`, `EventForm`, `DeleteEventButton`, `ClientField`).
+- Menu: "Campanhas" (ícone `campaigns`, o megafone do lucide; o Laravel não
+  tinha esse ícone) e "Briefings" (ícone `briefs`) depois de "Tarefas"; a
+  barra inferior do celular (os 4 primeiros) não muda. Ver campanhas é
+  `posts.view` e ver briefings, `briefs.view` (a mesma checagem da página).
+- Nenhuma dependência nova (`@dnd-kit/core`, já instalado e importado de forma
+  estática, entra no rastreamento do standalone) e nenhuma mudança de schema:
+  as quatro tabelas existem desde a Fase A, com os índices da migration do
+  Laravel (sem migration nova).
+
+Decisões e diferenças em relação ao Laravel:
+
+- **Quadro** (POSTS-105 a POSTS-109, POSTS-196 a POSTS-200): 4 colunas lado a
+  lado a partir de 768 px e empilhadas abaixo, com o rótulo e a contagem;
+  "vazio" na coluna sem tarefas; cartão com título, "{cliente} · {responsável}"
+  (só com responsável) e o prazo `dd/mm/aaaa` no fuso do cliente da tarefa,
+  "atrasada · " em vermelho e negrito quando vencido e não concluído (o
+  instante exato, POSTS-251); sem prioridade nem descrição no cartão e sem
+  edição ou exclusão, como no Laravel (POSTS-200). Ordem: prazo crescente, sem
+  prazo por último, **id como desempate** (POSTS-253, POSTS-348). Toda consulta
+  passa pelo `tenantScope`, sem tarefas excluídas nem de cliente arquivado (o
+  quadro não as mostra, e o ULID enviado à mão também não as move: 404).
+  `?cliente=` segue o seletor com "Todos os clientes" (alheio → 403,
+  inexistente → 404, malformado → agregado; no Laravel, ignorado, POSTS-164);
+  **com um cliente só, o quadro abre nele** (e mostra "Nova tarefa"), como o
+  calendário do passo C2 (no Laravel, sem seletor, ficava na visão agregada e
+  sem "Nova tarefa", POSTS-240). Sem limite nem paginação: "Concluída"
+  acumula todas, como no Laravel (POSTS-319).
+- **"Só as minhas"** (`?mine=1`, TELAS-056): dois links ("Todas as tarefas" /
+  "Só as minhas", com `aria-current`) em vez da caixa que aplicava ao marcar:
+  funcionam sem JavaScript, cada troca entra no histórico e o filtro de
+  responsável é `assignee_id` = quem vê (POSTS-328). O seletor de cliente o
+  mantém (no Laravel o formulário GET o descartava, TELAS-384).
+- **Nova tarefa** (POSTS-109, POSTS-146, POSTS-198, TELAS-078, TELAS-148):
+  "Nova tarefa"/"Cancelar" (com `aria-expanded`) só com cliente escolhido e
+  `tasks.manage` nele; na visão agregada, o texto "Para criar uma tarefa,
+  escolha o cliente no seletor acima." Título (até 255, `maxLength` igual),
+  "Responsável" ("Ninguém" + equipe), "Prazo" (`datetime-local` no fuso do
+  cliente, dito na dica) e "Prioridade" (Normal por padrão; a escolhida fica
+  para a próxima). A tarefa nasce "A fazer" com quem a criou; o formulário
+  fecha, o retorno "Tarefa “…” criada em A fazer." aparece acima do quadro e o
+  foco volta a "Nova tarefa" (no Laravel nada aparecia, TELAS-428). Erros em
+  pt-BR abaixo de cada campo (no Laravel só o do título, em inglês,
+  POSTS-146, TELAS-393); o formulário usa `noValidate` como os demais, então
+  o título vazio ou só de espaços recebe a mensagem do servidor em pt-BR em
+  vez do balão do navegador (POSTS-320); guarda de 1 MB no envio.
+  **Responsável** (POSTS-107, POSTS-247, POSTS-328): só a equipe da agência
+  ligada ao cliente por `client_user`, por nome (ICU) e id; owner/admin sem
+  vínculo explícito continuam de fora, como no Laravel; **contas
+  desativadas ficam de fora** (no Laravel apareciam e podiam receber tarefa).
+  Responsável de fora (outro cliente, usuário do cliente, desativado, ULID
+  malformado) → erro no campo; prioridade fora da lista → mensagem (no
+  Laravel, erro de enum). **Cliente** por ULID e sem escopo: alheio → 403 pela
+  policy (no Laravel, 404 pelo escopo, POSTS-162); a autorização confere
+  `tasks.manage` **no cliente** (no Laravel, só o `create` global).
+- **Mover** (POSTS-105, POSTS-108, POSTS-318, POSTS-345, TELAS-149,
+  TELAS-228): de qualquer coluna para qualquer coluna; entrar em "Concluída"
+  mantém o `completed_at` que havia ou grava agora, sair o limpa. A tarefa
+  chega por ULID, é carregada sem escopo e travada (`FOR UPDATE`): alheia ou
+  papel sem `tasks.manage` → 403; inexistente, malformada ou excluída → 404;
+  coluna fora do enum → mensagem (no Laravel, `ValueError`). Mover para a
+  coluna em que já está não grava nada ("“…” já estava em …"; no Laravel
+  salvava sem mudar `completed_at`, POSTS-252). **Arrastar e menu**, como o
+  reagendar do calendário (seção 19): o puxador "⠿" (36 × 36 px) de cada
+  cartão que a pessoa pode mover arrasta com mouse, caneta ou dedo
+  (`PointerSensor` com 6 px antes de começar; `touch-action: none` só no
+  puxador) e solta numa coluna; clicar nele, ou Enter/Espaço, abre o menu
+  "Mover tarefa" com um botão por coluna ("Mover para Em revisão"; a atual
+  desabilitada, "(coluna atual)") — a alternativa de teclado, leitor de tela
+  e toque (no Laravel só HTML5, sem toque nem teclado). Anúncios e instruções
+  do @dnd-kit em pt-BR. O cartão vai para a coluna nova na hora
+  (`useOptimistic`, "movendo…") e a tela relida pela Server Action
+  (`refresh()`) confirma ou desfaz; o retorno "“…” foi para Em andamento."
+  aparece no alerta acima do quadro (vermelho na recusa), com "Fechar aviso".
+  Foco: ao fechar o menu sem mover, volta ao puxador; depois de mover, o
+  cartão foi para outra coluna e o foco vai para o alerta; no arrastar, só
+  quando se perdeu (`isFocusUnclaimed`). Sem conexão: o aviso de conexão, sem
+  afirmar que nada mudou. **O clique que fecha um arrastar** é ignorado só
+  até o próximo `setTimeout(0)` (esse clique sai na mesma tarefa do navegador
+  que o `pointerup`): com a janela de 400 ms do calendário, um clique de
+  verdade no puxador logo depois de soltar não abria o menu (achado no e2e,
+  que falhou nos dois projetos com "dialog não encontrado").
+- **Campanhas** (POSTS-110 a POSTS-113, POSTS-155): lista por início
+  decrescente, sem data por último, id como desempate (a ordem do composer),
+  com a cor, nome, objetivo, cliente (na visão agregada), período ("01/03/2026
+  a 31/03/2026", "A partir de…", "Até…", "Sem período definido"), situação
+  calculada agora (Em andamento, Programada, Encerrada, Sem período) e
+  quantos posts (não excluídos) a usam; "Ver no calendário" abre a Lista do
+  mês do início filtrada pela campanha; "Editar" e "Nova campanha" só com
+  `campaigns.manage` (owner, admin, gestor; o criador vê, porque ver é
+  `posts.view`). **Datas são dias** no fuso do cliente: o início vale da 00:00
+  e o fim até as 23:59, gravados em UTC (o `SaveCampaign` convertia o que
+  viesse; aqui, `type="date"`); o fim não pode vir antes do início (o
+  Laravel não conferia); cor `#RRGGBB` (vazia: `#6366F1`, em maiúsculas).
+  Editar segue o `SaveCampaign`: campo vazio limpa, o cliente não muda. O
+  caso de uso valida e autoriza (no Laravel "quem chamar valida e autoriza",
+  e ninguém chamava). Sem excluir campanha nesta etapa (o Laravel também não
+  tinha); sem auditoria, como no Laravel.
+- **Briefings** (POSTS-114 a POSTS-117, POSTS-156): "Novo briefing" (cliente,
+  título até 255, texto até 10.000 com as quebras de linha) para quem tem
+  `briefs.create`; o briefing nasce **"Enviado"**, com quem registrou e
+  quando (`submitted_by`/`submitted_at`): a agência registra o que o cliente
+  pediu por e-mail, mensagem ou reunião. Quem tem `briefs.manage` muda a
+  situação entre Enviado, Em produção, Atendido e Arquivado pela lista e o
+  botão "Mudar situação" (não ao mudar a lista, WCAG 3.2.2), com o retorno no
+  alerta do topo; a mesma situação não grava nada. **"Rascunho" é do cliente**
+  (o portal, "Solicitações", continua "em breve" até o bloco do portal): a
+  agência não vê rascunhos nem escolhe essa situação. Filtro por situação em
+  links (`?situacao=`: Abertos — Enviado e Em produção, como os `openBriefs`
+  do portal no Laravel —, Atendidos, Arquivados, Todos), ordem por envio
+  decrescente e id. O aprovador do cliente tem `briefs.create` e usará o mesmo
+  caso de uso no portal; comentários em briefings (a relação polimórfica)
+  ficam para o bloco dos comentários. Sem auditoria.
+- **Eventos** (POSTS-118 a POSTS-121, POSTS-157): um evento acontece num dia
+  do fuso do cliente, com hora de início (e, opcionalmente, de término no
+  mesmo dia) ou **o dia inteiro** (sem hora: grava a 00:00 do fuso, com
+  `all_day`; se a meia-noite não existe no fuso, como em Santiago na virada do
+  horário de verão, a primeira hora do dia). Horário que não existe avança
+  pelo salto (a regra do composer, `localInputToUtc`). Término sem início,
+  término antes do início, dia ou hora inválidos → erro no campo. Tipos do
+  enum (Reunião, Prazo, Campanha, Data comemorativa, Outro; padrão Outro),
+  local e descrição. Eventos de vários dias, convidados, agenda externa e
+  sugestões (`is_suggestion`) ficam sem tela. "Novo evento" no cabeçalho do
+  calendário para quem tem `calendar.manage` (owner, admin, gestor), com o
+  cliente escolhido (ou a escolher, na visão agregada) e o dia de hoje no fuso
+  dele; depois de criar, salvar ou excluir, o calendário abre no cliente e no
+  dia do evento com o aviso (`?aviso=`, que sai do endereço depois de
+  mostrado). A página do evento mostra os detalhes a quem vê o cliente
+  (`posts.view`) e, com `calendar.manage`, o formulário e "Excluir evento"
+  (confirmação num diálogo; soft delete). Alheio → 403; inexistente,
+  excluído ou de cliente arquivado → 404.
+- **Camada de eventos no calendário**: Mês, Semana e Lista (a Grade é só de
+  publicados) mostram os eventos do período, cada um no dia do fuso do **seu**
+  cliente (na visão agregada também, como os posts), antes dos posts do dia
+  (o dia inteiro primeiro): no Mês e na Semana um chip com borda tracejada, o
+  ícone de calendário, a hora e o título cortado (o tipo e, na visão
+  agregada, o cliente em texto para o leitor de tela); na Lista uma linha
+  com o tipo; na grade compacta do celular, um anel ao lado dos pontos dos
+  posts ("1 evento" no rótulo do dia). Eventos não se arrastam (mudam pela
+  página do evento) e **não seguem os filtros de post** (status, tipo,
+  conta, campanha): são outra camada. Sem nenhum post no período, o aviso
+  "Nenhum post neste período" continua, com os dias de eventos abaixo.
+- **Permissões e isolamento** (POSTS-149, POSTS-154 a POSTS-162): as policies
+  da Fase A (cópia das do Laravel) decidem tudo; os casos de uso conferem a
+  permissão **no cliente** do registro (o `create` global e o alcance do
+  cliente). Toda lista passa pelo `tenantScope` e todo registro por ULID é
+  carregado sem escopo: alheio → 403, nunca 404. Testes de unidade da matriz
+  por papel e de integração do 403 por ULID em cada caso de uso e tela.
+- **Sem job nem agendamento** (POSTS-203): nenhuma rotina de prazo de tarefa,
+  campanha, briefing ou evento, como no Laravel (teste em
+  `tests/unit/planning/no-jobs.test.ts`).
+- **Texto longo a 390 px:** título de tarefa, nome de campanha, título e texto
+  de briefing, título, local e descrição de evento e o nome do cliente (até
+  255 sem espaço) quebram em qualquer ponto (`min-w-0` +
+  `[overflow-wrap:anywhere]`); o chip do evento corta (`truncate`) e o link é
+  `relative`, como o do post (seção 19). Os e2e conferem `scrollWidth ==
+  clientWidth` no quadro (com o menu aberto e o formulário), nas listas de
+  campanhas e briefings, nos formulários novos, no Mês (evento no domingo),
+  na Semana, na Lista e na página do evento, no celular e no desktop.
+- **E2E** (`tests/e2e/tarefas.spec.ts`, `tests/e2e/planejamento.spec.ts`, apoio
+  em `tests/e2e/planning-helpers.ts`): cada teste usa um **cliente próprio**
+  (nome com sufixo aleatório, depois de "Acme" e "Bonsai") e anos sorteados
+  bem no futuro; arrastar com o mouse no desktop e com toques de verdade no
+  celular; o teclado no menu "Mover tarefa" (Enter, Espaço, Esc com o foco de
+  volta ao puxador); criar campanha (com o fim antes do início recusado),
+  editar e abrir o calendário filtrado; registrar briefing e mudar a
+  situação (a lista não envia ao mudar); criar evento (término antes do
+  início recusado), vê-lo no dia, editar para o dia inteiro e excluir;
+  permissões (o criador vê sem criar; quem não alcança o cliente recebe 403);
+  o menu com os links e sem "em breve". Tudo conferido também no banco.

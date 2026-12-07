@@ -7,6 +7,8 @@ const AGENCY_AREAS = [
   'Aprovações',
   'Biblioteca',
   'Tarefas',
+  'Campanhas',
+  'Briefings',
   'Relatórios',
   'Integrações',
   'Configurações',

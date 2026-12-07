@@ -1,7 +1,8 @@
 /**
  * Itens de navegação do painel e do portal, na ordem e com os ícones do
  * Laravel (`../resources/views/layouts/app.blade.php` e `portal.blade.php`,
- * TELAS-032 e TELAS-035). Código puro: o servidor decide quais itens o
+ * TELAS-032 e TELAS-035), mais Campanhas e Briefings, telas que o Laravel
+ * não tinha (docs/ARQUITETURA.md, seção 20). Código puro: o servidor decide quais itens o
  * usuário pode abrir (src/server/modules/shell/navigation.ts) e o cliente
  * marca o ativo pelo caminho atual.
  */
@@ -13,6 +14,10 @@ export const AGENCY_NAV = [
   { key: 'approvals', label: 'Aprovações', href: '/painel/aprovacoes', icon: 'approvals' },
   { key: 'media', label: 'Biblioteca', href: '/painel/biblioteca', icon: 'media' },
   { key: 'tasks', label: 'Tarefas', href: '/painel/tarefas', icon: 'tasks' },
+  // Telas do webapp (no Laravel campanhas e briefings não tinham tela, POSTS-113, POSTS-117):
+  // depois de Tarefas, para a barra inferior (os 4 primeiros) não mudar.
+  { key: 'campaigns', label: 'Campanhas', href: '/painel/campanhas', icon: 'campaigns' },
+  { key: 'briefs', label: 'Briefings', href: '/painel/briefings', icon: 'briefs' },
   { key: 'reports', label: 'Relatórios', href: '/painel/relatorios', icon: 'reports' },
   { key: 'integrations', label: 'Integrações', href: '/painel/integracoes', icon: 'integrations' },
   { key: 'settings', label: 'Configurações', href: '/painel/configuracoes', icon: 'settings' },

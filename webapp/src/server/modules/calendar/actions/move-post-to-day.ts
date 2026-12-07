@@ -1,15 +1,13 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { postPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
 import { withTransaction } from '@/server/db/client';
-import { clients } from '@/server/db/schema';
 import { ValidationError } from '@/server/lib/errors';
-import { displayTimezone } from '@/server/modules/clients/queries';
 import {
   applyReschedule,
   type RescheduleResult,
+  rescheduleTimeZone,
 } from '@/server/modules/posts/actions/reschedule-post';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { CALENDAR_MESSAGES, movedScheduledAt } from '@/shared/rules/calendar';
@@ -31,7 +29,9 @@ export interface MovePostToDayResult extends RescheduleResult {
  *
  * Diferenças do Laravel: o post chega por ULID e é carregado **sem** escopo
  * (cliente alheio → 403 pela policy, não o 404 do `findOrFail` com escopo,
- * POSTS-162); a hora atual é lida na mesma transação, com o post travado,
+ * POSTS-162); post de cliente arquivado → 404, também para quem vê todos os
+ * clientes (o calendário não o mostra; no Laravel se movia); a hora atual é
+ * lida na mesma transação, com o post travado,
  * em que a nova é gravada (duas pessoas arrastando ao mesmo tempo não
  * combinam a hora de uma com o dia da outra); soltar no mesmo dia mantém o
  * instante (a segunda ocorrência de um horário repetido não vira a primeira,
@@ -53,17 +53,13 @@ export async function movePostToDay(
   return withTransaction(async (tx) => {
     const before = await findPostByUlid(postUlid, tx, { forUpdate: true });
     assertCan(ctx, postPolicy, 'reschedule', before);
-    const [client] = await tx
-      .select({ timezone: clients.timezone })
-      .from(clients)
-      .where(eq(clients.id, before.clientId))
-      .limit(1);
-    const timeZone = displayTimezone(client?.timezone ?? null);
+    // Cliente arquivado → 404 (o calendário não mostra os posts dele).
+    const timeZone = await rescheduleTimeZone(tx, before);
     const scheduledAt = movedScheduledAt(before.scheduledAt, day, timeZone, now);
     if (scheduledAt === null) {
       throw ValidationError.field('day', CALENDAR_MESSAGES.invalidDay);
     }
-    const result = await applyReschedule(tx, ctx, before, scheduledAt);
+    const result = await applyReschedule(tx, ctx, before, scheduledAt, timeZone);
     return { ...result, timeZone };
   });
 }

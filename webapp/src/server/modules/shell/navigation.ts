@@ -1,6 +1,8 @@
 import 'server-only';
 import type { RequestContext } from '@/server/authz/context';
 import {
+  briefPolicy,
+  campaignPolicy,
   clientPolicy,
   mediaAssetPolicy,
   postPolicy,
@@ -25,6 +27,8 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
   approvals: (ctx) => can(ctx, postPolicy, 'viewAny'),
   media: (ctx) => can(ctx, mediaAssetPolicy, 'viewAny'),
   tasks: (ctx) => can(ctx, taskPolicy, 'viewAny'),
+  campaigns: (ctx) => can(ctx, campaignPolicy, 'viewAny'),
+  briefs: (ctx) => can(ctx, briefPolicy, 'viewAny'),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
   integrations: (ctx) => can(ctx, socialAccountPolicy, 'viewAny'),
   settings: (ctx) => can(ctx, settingPolicy, 'viewAny'),

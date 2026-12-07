@@ -10,9 +10,20 @@ import {
 import { FormAlerts } from '@/components/auth/form-state';
 import { ClientForm } from '@/components/clients/client-form';
 import { ClientSettingsForm } from '@/components/clients/client-settings-form';
+import { BriefForm } from '@/components/planning/brief-form';
+import { CampaignForm } from '@/components/planning/campaign-form';
+import { EventForm } from '@/components/planning/event-form';
 import { PostComposer } from '@/components/posts/post-composer';
 import { BrandingForm } from '@/components/settings/branding-form';
+import { TaskCreateForm } from '@/components/tasks/task-create-form';
 import { InviteForm } from '@/components/users/invite-form';
+import { BRIEF_BODY_MAX, BRIEF_TITLE_MAX } from '@/shared/rules/briefs';
+import {
+  EVENT_DESCRIPTION_MAX,
+  EVENT_LOCATION_MAX,
+  EVENT_TITLE_MAX,
+} from '@/shared/rules/calendar-events';
+import { CAMPAIGN_NAME_MAX, CAMPAIGN_OBJECTIVE_MAX } from '@/shared/rules/campaigns';
 import {
   estimateServerActionBodyBytes,
   exceedsServerActionBodyLimit,
@@ -20,6 +31,7 @@ import {
   SERVER_ACTION_BODY_LIMIT_BYTES,
 } from '@/shared/rules/form-size';
 import { MEDIA_FOLDER_NAME_MAX, MEDIA_SEARCH_MAX } from '@/shared/rules/media';
+import { TASK_TITLE_MAX } from '@/shared/rules/tasks';
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH } from '@/shared/schemas/auth';
 import { CLIENT_TEXT_MAX, DOCUMENT_MAX, GUIDELINES_MAX, NOTES_MAX } from '@/shared/schemas/clients';
 import { POST_CAPTION_MAX, POST_FIRST_COMMENT_MAX } from '@/shared/schemas/posts';
@@ -150,6 +162,74 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
     expect(exceedsServerActionBodyLimit(fields, { ok: false, message: 'x', errors: {} })).toBe(
       false,
     );
+  });
+
+  it('planejamento (C3): tarefa, campanha, briefing e evento', () => {
+    const clients = [{ ulid: '01JCLIENTE0000000000000000', name: 'Acme Café' }];
+    const task = renderToStaticMarkup(
+      <TaskCreateForm
+        id="nova-tarefa"
+        clientUlid={clients[0]?.ulid ?? ''}
+        clientName="Acme Café"
+        assignees={[]}
+        priorities={[{ value: 'normal', label: 'Normal' }]}
+        timeZoneLabel="horário de Brasília"
+        priority="normal"
+        onPriorityChange={() => undefined}
+        onCreated={() => undefined}
+      />,
+    );
+    expect(maxLengthOf(task, 'title')).toBe(TASK_TITLE_MAX);
+    expect(TASK_TITLE_MAX).toBe(255);
+
+    const campaign = renderToStaticMarkup(
+      <CampaignForm
+        action={noAction}
+        initial={{ name: '', objective: '', startsOn: '', endsOn: '', color: '#6366F1' }}
+        clients={clients}
+        submitLabel="Criar campanha"
+        cancelHref="/painel/campanhas"
+      />,
+    );
+    expect(maxLengthOf(campaign, 'name')).toBe(CAMPAIGN_NAME_MAX);
+    expect(maxLengthOf(campaign, 'objective')).toBe(CAMPAIGN_OBJECTIVE_MAX);
+    expect(maxLengthOf(campaign, 'color')).toBe(7);
+
+    const brief = renderToStaticMarkup(
+      <BriefForm clients={clients} selectedClient={null} cancelHref="/painel/briefings" />,
+    );
+    expect(maxLengthOf(brief, 'title')).toBe(BRIEF_TITLE_MAX);
+    expect(maxLengthOf(brief, 'body')).toBe(BRIEF_BODY_MAX);
+
+    const event = renderToStaticMarkup(
+      <EventForm
+        action={noAction}
+        initial={{
+          title: '',
+          type: 'custom',
+          date: '2026-03-15',
+          startTime: '',
+          endTime: '',
+          location: '',
+          description: '',
+        }}
+        clients={clients}
+        submitLabel="Criar evento"
+        cancelHref="/painel/calendario"
+      />,
+    );
+    expect(maxLengthOf(event, 'title')).toBe(EVENT_TITLE_MAX);
+    expect(maxLengthOf(event, 'location')).toBe(EVENT_LOCATION_MAX);
+    expect(maxLengthOf(event, 'description')).toBe(EVENT_DESCRIPTION_MAX);
+    // O maior texto permitido de cada formulário fica muito abaixo de 1 MB.
+    expect(
+      exceedsServerActionBodyLimit([
+        ['title', 'x'.repeat(EVENT_TITLE_MAX)],
+        ['location', 'x'.repeat(EVENT_LOCATION_MAX)],
+        ['description', '\u{1F600}'.repeat(EVENT_DESCRIPTION_MAX)],
+        ['body', '\u{1F600}'.repeat(BRIEF_BODY_MAX)],
+      ]),
+    ).toBe(false);
   });
 
   it('telas de acesso: e-mail, nome e senha', () => {
