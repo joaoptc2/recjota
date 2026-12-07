@@ -1269,8 +1269,11 @@ Decisões e diferenças em relação ao Laravel:
   sozinha quando o servidor volta ao normal. No envio, mover o arquivo e
   criar o registro vão numa transação (banco falhou → o arquivo movido é
   apagado) e a falha técnica vira mensagem pt-BR sem detalhe interno, com
-  log. Assim falha do servidor não deixa registro sem miniatura para sempre
-  nem mensagem crua na tela (no Laravel, MIDIA-340).
+  log. Assim as falhas do servidor listadas acima (ferramenta ausente, disco,
+  banco, Redis) não deixam registro sem miniatura para sempre, e nenhuma
+  falha mostra mensagem crua na tela (no Laravel, MIDIA-340); a exceção é o
+  caso raro de falta de memória ou tempo esgotado por carga, que fica
+  `failed` como defeito do arquivo.
 - **Vídeo** (Adaptações, item 5): o ffprobe lê no envio largura, altura (já
   com a rotação gravada pelo celular) e duração; o worker tira um quadro de
   capa (em 1 s, ou na metade de vídeo curto) com o ffmpeg e gera a miniatura

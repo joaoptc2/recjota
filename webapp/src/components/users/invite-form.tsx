@@ -39,12 +39,15 @@ export function InviteForm({
   const formKey = `${state === null ? 'novo' : state.ok ? `ok-${state.message}` : 'erro'}-${role}-${name}-${email}`;
   const idPrefix = clientUlid === undefined ? 'invite' : 'client-invite';
   const sizeGuard = useFormSizeGuard(state);
+  // O cliente vai num campo oculto, sem lugar para mostrar o erro dele (ex.:
+  // cliente excluído com a página aberta): a mensagem sobe para o alerta.
+  const clientError = fieldErrors(state, 'clientUlid')?.[0] ?? null;
   return (
     <>
       <FormAlerts
         state={state}
         fields={['name', 'email', 'role', 'clientUlid']}
-        localError={sizeGuard.error}
+        localError={sizeGuard.error ?? clientError}
       />
       <form
         key={formKey}

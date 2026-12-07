@@ -130,7 +130,9 @@ describe('gestão de usuários: listas', () => {
     const { invitation: older } = await createInvitation({
       email: 'velho@x.test',
       createdAt: hoursFromNow(-2),
-      expiresAt: new Date('2027-01-08T02:30:00Z'),
+      // Data fixa bem no futuro: a lista só traz convites ainda utilizáveis, e uma data
+      // próxima faria o teste quebrar sozinho quando ela passasse.
+      expiresAt: new Date('2099-01-08T02:30:00Z'),
     });
     const { invitation: newer } = await createInvitation({
       email: 'novo@x.test',
@@ -154,7 +156,7 @@ describe('gestão de usuários: listas', () => {
       canRevoke: true,
     });
     // 02:30 UTC do dia 8 = 23:30 do dia 7 em Brasília.
-    expect(list[1]).toMatchObject({ ulid: older.ulid, clientName: null, expiresOn: '07/01/2027' });
+    expect(list[1]).toMatchObject({ ulid: older.ulid, clientName: null, expiresOn: '07/01/2099' });
 
     // Só os do cliente, quando pedido.
     expect(

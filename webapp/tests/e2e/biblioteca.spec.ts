@@ -64,6 +64,7 @@ async function createFolder(page: Page, name: string): Promise<void> {
   await dialog.getByRole('button', { name: 'Criar pasta' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${name}" criada.`);
+  await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
 }
 
 async function openFolder(page: Page, name: string): Promise<void> {
@@ -225,6 +226,34 @@ test('busca sem resultado diz o próximo passo e limpa a busca', async ({ page }
   await expect(page.getByLabel('Tipo')).toHaveValue('todos');
   // Um formulário só, depois de várias trocas de URL (sem cópia velha na tela).
   await expect(page.getByRole('searchbox')).toHaveCount(1);
+});
+
+test('criar pastas em seguida: "Nova pasta" abre logo depois do aviso, mesmo com o navegador lento', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page);
+  // CPU do navegador 20x mais lenta: a tela redesenhada depois de criar a pasta
+  // demora a entrar na página. Antes, o clique em "Nova pasta" nesse intervalo
+  // era ignorado (o diálogo esperava o fim da transição anterior).
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 20 });
+  try {
+    for (let i = 1; i <= 3; i++) {
+      const name = unique(testInfo, `Seguida ${i}`);
+      await page.getByRole('button', { name: 'Nova pasta' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Nome da pasta').fill(name, { timeout: 5_000 });
+      await dialog.getByRole('button', { name: 'Criar pasta' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${name}" criada.`);
+      // Sem esperar a lista de pastas: o próximo clique vem logo depois do aviso.
+    }
+  } finally {
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  }
 });
 
 test('buscar mantém o foco e o texto no campo depois da pausa de 300 ms (MIDIA-190)', async ({

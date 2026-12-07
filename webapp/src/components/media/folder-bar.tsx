@@ -73,7 +73,10 @@ function FolderNameDialog({
     <DialogRoot
       open={open}
       onOpenChange={(next) => {
-        if (!pending) {
+        // Abrir nunca espera: o `pending` da criação anterior só termina quando
+        // a tela redesenhada pelo refresh entra na página, e um clique em
+        // "Nova pasta" nesse intervalo era ignorado. Fechar espera o envio.
+        if (next || !pending) {
           setOpen(next);
           setState(null);
         }

@@ -56,6 +56,27 @@ describe('formulário de convite com o erro do servidor', () => {
     expect(html).not.toContain('data-testid="form-error"');
   });
 
+  it('cliente do campo oculto não encontrado: a mensagem aparece no alerta do topo, não some', () => {
+    const message = 'Não encontramos este cliente. Atualize a página e escolha o cliente de novo.';
+    actionState.current = {
+      ok: false,
+      message: 'Alguns campos precisam de correção. Revise os campos destacados e tente de novo.',
+      errors: { clientUlid: [message] },
+      values: { email: 'nova@cliente.test', role: 'client_admin' },
+      status: 422,
+    };
+    const html = renderToStaticMarkup(
+      <InviteForm
+        action={async () => null}
+        roles={ROLES}
+        defaultRole="gestor"
+        clientUlid="01JCLIENTEULIDQUALQUER0000"
+      />,
+    );
+    expect(html).toContain('data-testid="form-error"');
+    expect(html).toContain(message);
+  });
+
   it('sem erro, nenhum campo marcado como inválido', () => {
     const html = renderToStaticMarkup(
       <InviteForm action={async () => null} roles={ROLES} defaultRole="gestor" />,

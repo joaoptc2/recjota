@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HEAD as mediaHead, GET as mediaRoute } from '@/app/api/midia/[ulid]/[variante]/route';
 import { HEAD as publicHead, GET as publicRoute } from '@/app/m/[token]/route';
 import { getDb } from '@/server/db/client';
@@ -225,6 +225,19 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     resetFakeRequest();
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Relógio (só o `Date`) parado num instante fixo: a entrega confere o
+   * vencimento do token com o relógio. Sem isto, o token emitido com uma data
+   * fixa passava a dar 410 no dia seguinte (o teste quebrava com o calendário).
+   */
+  function freezeClockAt(instant: Date): void {
+    vi.useFakeTimers({ now: instant, toFake: ['Date'] });
+  }
+
   it('PNG chamado .jpg: extensão e Content-Type pelo MIME real; serve o original com noindex (MIDIA-113, MIDIA-293, Adaptações item 1)', async () => {
     const client = await createClient();
     const content = await png(64, 80);
@@ -243,6 +256,7 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     expect(issued.url).not.toContain(asset.ulid);
     expect(issued.expiresAt.toISOString()).toBe('2026-12-03T22:00:00.000Z');
 
+    freezeClockAt(now);
     const response = await fetchPublic(issued.url);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/png');
@@ -307,7 +321,14 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
 
     expect(sameHour.url).toBe(first.url);
     expect(nextHour.url).not.toBe(first.url);
+    // Já na hora seguinte, a URL anterior continua valendo (vence 7 h depois da emissão).
+    freezeClockAt(new Date('2026-12-03T16:30:00Z'));
     expect((await fetchPublic(first.url)).status).toBe(200);
+    expect((await fetchPublic(nextHour.url)).status).toBe(200);
+    // Depois do vencimento (início da hora + 7 h), 410.
+    freezeClockAt(new Date('2026-12-03T22:00:01Z'));
+    expect((await fetchPublic(first.url)).status).toBe(410);
+    expect((await fetchPublic(nextHour.url)).status).toBe(200);
     expect(publicMediaExpiry(at).getTime() - at.getTime()).toBeGreaterThanOrEqual(6 * 3600_000);
   });
 

@@ -11,6 +11,11 @@ import { describe, expect, it } from 'vitest';
  * commit, e o CI e o build da imagem quebravam com "Cannot find module
  * '@/server/storage'". Arquivo gerado de propósito fica fora destas pastas
  * (.next/, dist/, .tmp/, storage/ na raiz do webapp...).
+ *
+ * Confere também os arquivos já versionados (`--cached`): depois que o
+ * arquivo escondido entra no commit, ele deixa de aparecer como "ignorado
+ * não rastreado", mas a regra continua lá e esconderia o próximo arquivo
+ * criado na mesma pasta.
  */
 const webappRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -32,6 +37,7 @@ describe.skipIf(!insideGitWorkTree())('.gitignore x pastas de código', () => {
   it('nenhum arquivo de src/, tests/, scripts/, docker/, drizzle/, public/ ou docs/ é ignorado pelo git', () => {
     const ignored = git([
       'ls-files',
+      '--cached',
       '--others',
       '--ignored',
       '--exclude-standard',
