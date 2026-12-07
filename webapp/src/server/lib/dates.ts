@@ -2,6 +2,11 @@ import 'server-only';
 import { TZDate } from '@date-fns/tz';
 import { format, formatDistance } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import {
+  formatLocalWithUtcIn,
+  localInputToUtc,
+  timezoneLabel as sharedTimezoneLabel,
+} from '../../shared/rules/datetime';
 import { getEnv } from './env';
 import { ValidationError } from './errors';
 import { BRASILIA_TIMEZONE, isValidTimeZone } from './timezone';
@@ -81,7 +86,7 @@ export function formatRelative(value: DateInput, now: Date = new Date()): string
 
 /** Rótulo amigável do fuso: "horário de Brasília" para America/Sao_Paulo. */
 export function timezoneLabel(timeZone: string): string {
-  return timeZone === BRASILIA_TIMEZONE ? 'horário de Brasília' : timeZone.replaceAll('_', ' ');
+  return sharedTimezoneLabel(timeZone);
 }
 
 /**
@@ -92,8 +97,7 @@ export function formatLocalWithUtc(value: DateInput, timeZone?: string | null): 
   if (date === null) {
     return EMPTY_DATE;
   }
-  const zone = resolveTimeZone(timeZone);
-  return `${formatDateTime(date, zone)} (${timezoneLabel(zone)}) — ${formatDateTime(date, 'UTC')} UTC`;
+  return formatLocalWithUtcIn(date, resolveTimeZone(timeZone));
 }
 
 /** Valor para preencher um `<input type="datetime-local">` no fuso informado. */
@@ -102,52 +106,20 @@ export function toLocalInputValue(value: DateInput, timeZone?: string | null): s
   return date === null ? '' : formatInTimeZone(date, LOCAL_INPUT_FORMAT, timeZone);
 }
 
-const LOCAL_INPUT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
-
 /**
  * Converte "AAAA-MM-DDTHH:mm" digitado no fuso do cliente para o instante UTC
- * que vai ao banco. Único caminho permitido para gravar datas digitadas.
- * Lança `ValidationError` se a data não existir no calendário.
+ * que vai ao banco. Único caminho permitido para gravar datas digitadas
+ * (regra de horário de verão em `localInputToUtc`, src/shared/rules/datetime.ts).
+ * Lança `ValidationError` se o texto não estiver no formato ou a data não
+ * existir no calendário.
  */
 export function toUtc(localValue: string, timeZone?: string | null): Date {
-  const match = LOCAL_INPUT_PATTERN.exec(localValue.trim());
-  const invalid = () =>
-    ValidationError.fromIssues(
-      [
-        {
-          path: [],
-          message: 'Data e hora inválidas. Escolha a data e a hora de novo no calendário.',
-        },
-      ],
-      'Data e hora inválidas. Escolha a data e a hora de novo no calendário.',
-    );
-  if (match === null) {
-    throw invalid();
+  const date = localInputToUtc(localValue, resolveTimeZone(timeZone));
+  if (date === null) {
+    const message = 'Data e hora inválidas. Escolha a data e a hora de novo no calendário.';
+    throw ValidationError.fromIssues([{ path: [], message }], message);
   }
-  const [year, month, day, hour, minute, second] = match.slice(1).map((part) => Number(part ?? 0));
-  if (
-    year === undefined ||
-    month === undefined ||
-    day === undefined ||
-    hour === undefined ||
-    minute === undefined ||
-    second === undefined
-  ) {
-    throw invalid();
-  }
-  const calendar = new Date(Date.UTC(year, month - 1, day));
-  if (
-    calendar.getUTCFullYear() !== year ||
-    calendar.getUTCMonth() !== month - 1 ||
-    calendar.getUTCDate() !== day ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59
-  ) {
-    throw invalid();
-  }
-  const zoned = new TZDate(year, month - 1, day, hour, minute, second, resolveTimeZone(timeZone));
-  return new Date(zoned.getTime());
+  return date;
 }
 
 /** Data sem hora gravada como `AAAA-MM-DD` (coluna `date`) em `dd/mm/aaaa`; vazia → "—". */

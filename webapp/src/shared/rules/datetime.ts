@@ -1,0 +1,124 @@
+import { TZDate } from '@date-fns/tz';
+import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+
+/**
+ * Datas no fuso do cliente — código puro (servidor e navegador), com o fuso
+ * sempre explícito. O banco guarda UTC; a conversão acontece só na
+ * apresentação e na entrada (`App\Support\Display` do Laravel). O
+ * `src/server/lib/dates.ts` usa estas funções e acrescenta o fuso padrão da
+ * agência (que vem do `.env`, só no servidor).
+ *
+ * Nada aqui depende do fuso da máquina: os testes rodam com
+ * `TZ=America/Manaus` justamente para pegar isso.
+ */
+
+export const DATETIME_PATTERN = 'dd/MM/yyyy HH:mm';
+/** Formato do `<input type="datetime-local">` (só minutos). */
+export const LOCAL_INPUT_PATTERN = "yyyy-MM-dd'T'HH:mm";
+/** Texto exibido quando a data não existe. */
+export const NO_DATE = '—';
+export const BRASILIA_TIMEZONE = 'America/Sao_Paulo';
+
+const LOCAL_INPUT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+/** Formata o instante no fuso informado com um padrão do date-fns, em pt-BR. */
+export function formatIn(date: Date, pattern: string, timeZone: string): string {
+  return format(new TZDate(date.getTime(), timeZone), pattern, { locale: ptBR });
+}
+
+/** "15/03/2026 18:00" no fuso informado; sem data, "—". */
+export function formatDateTimeIn(date: Date | null, timeZone: string): string {
+  return date === null ? NO_DATE : formatIn(date, DATETIME_PATTERN, timeZone);
+}
+
+/** Rótulo amigável do fuso: "horário de Brasília" para America/Sao_Paulo, senão o nome sem "_". */
+export function timezoneLabel(timeZone: string): string {
+  return timeZone === BRASILIA_TIMEZONE ? 'horário de Brasília' : timeZone.replaceAll('_', ' ');
+}
+
+/**
+ * Texto "local e UTC" (`Display::localWithUtc`, POSTS-064, TELAS-058):
+ * "15/03/2026 18:00 (horário de Brasília) — 15/03/2026 21:00 UTC". Sem data, "—".
+ */
+export function formatLocalWithUtcIn(date: Date | null, timeZone: string): string {
+  if (date === null) {
+    return NO_DATE;
+  }
+  return `${formatDateTimeIn(date, timeZone)} (${timezoneLabel(timeZone)}) — ${formatDateTimeIn(date, 'UTC')} UTC`;
+}
+
+/** Valor para preencher um `<input type="datetime-local">` no fuso informado. */
+export function toLocalInputIn(date: Date | null, timeZone: string): string {
+  return date === null ? '' : formatIn(date, LOCAL_INPUT_PATTERN, timeZone);
+}
+
+/**
+ * Converte "AAAA-MM-DDTHH:mm" digitado no fuso do cliente para o instante
+ * UTC (`Display::toUtc`). Devolve `null` quando o texto não está nesse
+ * formato ou a data não existe no calendário (31/02, 25:00).
+ *
+ * Diferenças do Laravel (POSTS-333): lá o `Carbon::parse` aceitava qualquer
+ * texto ("next monday", "2026-03") e um valor com fuso explícito ("…Z")
+ * ignorava o fuso do cliente; aqui só o formato do campo `datetime-local`
+ * passa. Mudança de horário de verão do fuso do cliente, com regra fixa e
+ * testada: horário que não existe (o relógio pula de 02:00 para 03:00)
+ * avança pelo tamanho do salto (02:30 vira 03:30); horário que se repete (o
+ * relógio volta de 02:00 para 01:00) fica com a primeira ocorrência (a do
+ * horário de verão). O texto "local e UTC" mostra o resultado na hora.
+ */
+export function localInputToUtc(value: string, timeZone: string): Date | null {
+  const match = LOCAL_INPUT.exec(value.trim());
+  if (match === null) {
+    return null;
+  }
+  const [year, month, day, hour, minute, second] = match.slice(1).map((part) => Number(part ?? 0));
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    hour === undefined ||
+    minute === undefined ||
+    second === undefined
+  ) {
+    return null;
+  }
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const zoned = new TZDate(year, month - 1, day, hour, minute, second, timeZone);
+  const time = zoned.getTime();
+  return Number.isNaN(time) ? null : new Date(time);
+}
+
+/**
+ * O instante sem segundos nem milissegundos (POSTS-339): o campo
+ * `datetime-local` só tem minutos, então `scheduled_at` é sempre gravado no
+ * minuto, e a comparação de "mudou a data?" é feita no minuto. Assim um
+ * valor com segundos (importado do Laravel, gravado por `now()`) não vira
+ * "conteúdo alterado" no primeiro salvamento automático.
+ */
+export function truncateToMinute(date: Date): Date;
+export function truncateToMinute(date: Date | null): Date | null;
+export function truncateToMinute(date: Date | null): Date | null {
+  if (date === null) {
+    return null;
+  }
+  return new Date(Math.floor(date.getTime() / 60_000) * 60_000);
+}
+
+/** Mesmo minuto (nulo só é igual a nulo). */
+export function sameMinute(a: Date | null, b: Date | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return truncateToMinute(a).getTime() === truncateToMinute(b).getTime();
+}

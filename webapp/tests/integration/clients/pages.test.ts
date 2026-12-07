@@ -200,7 +200,10 @@ describe('telas de clientes', () => {
     expect(page).toContain('Editar cliente');
     expect(page).toContain('A conexão com o Instagram chega na Fase C da nova versão');
     expect(page).toContain('A conexão com Google Drive e OneDrive chega na Fase C da nova versão');
-    expect(page).toContain('O módulo de posts chega na próxima etapa da Fase B da nova versão');
+    // Desde o passo de posts: os últimos posts de verdade (aqui, nenhum) e o "Novo post".
+    expect(page).toContain('Últimos posts');
+    expect(page).toContain('Nenhum post ainda');
+    expect(page).toContain('/painel/posts/novo?cliente=');
     expect(page).toContain('A exportação e a exclusão de dados chega na Fase D da nova versão');
     expect(page).not.toContain('acme_ig');
     expect(page).toContain('Pessoas com acesso');

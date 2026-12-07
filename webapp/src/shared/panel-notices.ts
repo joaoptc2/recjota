@@ -14,6 +14,10 @@ export const PANEL_NOTICES = Object.freeze({
     'Cliente cadastrado. Agora configure a aprovação, envie a logo e convide quem aprova.',
   // Envio da logo sem JavaScript (o route handler redireciona de volta).
   'logo-salva': LOGO_MESSAGES.saved,
+  // "Salvar rascunho" do composer (POSTS-073, POSTS-135).
+  'rascunho-salvo': 'Rascunho salvo.',
+  'rascunho-salvo-irmaos':
+    'Rascunho salvo. Cada conta marcada em "Publicar também em" ganhou um post próprio, em rascunho, com o mesmo conteúdo; eles aparecem nos últimos posts do cliente.',
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -39,6 +43,8 @@ export const PANEL_ERRORS = Object.freeze({
     'Não foi possível salvar a logo agora. Tente de novo em alguns minutos; se continuar, avise o responsável pelo sistema.',
   // Biblioteca sem nenhum cliente acessível (MIDIA-128, TELAS-054): volta para Clientes.
   'sem-cliente-biblioteca': 'Você precisa de ao menos um cliente atribuído para usar a biblioteca.',
+  // Novo post sem nenhum cliente acessível (POSTS-142, TELAS-054).
+  'sem-cliente-posts': 'Você precisa de ao menos um cliente atribuído para criar posts.',
 });
 export type PanelError = keyof typeof PANEL_ERRORS;
 

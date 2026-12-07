@@ -11,6 +11,7 @@ export const DEMO_PASSWORD = 'senha-demo-2026';
 
 export const DEMO = {
   owner: { name: 'Ana Owner', email: 'owner@agencia.test' },
+  gestor: { name: 'Gabriel Gestor', email: 'gestor@agencia.test' },
   criador: { name: 'Carla Criadora', email: 'criador@agencia.test' },
   acmeAdmin: { name: 'Marcos da Acme', email: 'aprovador@acme.test' },
 } as const;
@@ -22,6 +23,8 @@ export const DEMO = {
  */
 export const E2E_USERS = {
   admin: { name: 'Alice Admin', email: 'admin@agencia.test' },
+  /** Criador que nenhum teste vincula a cliente (Novo post sem cliente, post alheio → 403). */
+  noClient: { name: 'Criador Sem Cliente', email: 'sem-cliente@agencia.test' },
   /** Criador com nome (120) e e-mail longos sem espaço: telas que não podem alargar. */
   longNames: {
     name: 'Zz_Pessoa_Com_Nome_Longo_'.padEnd(120, 'n'),
@@ -32,6 +35,14 @@ export const E2E_USERS = {
     const label = project === 'mobile' ? 'Mobile' : 'Desktop';
     return { name: `Alvo ${label}`, email: `alvo-${label.toLowerCase()}@agencia.test` };
   },
+} as const;
+
+/** Dados do composer só do e2e (scripts/e2e-db.ts): segunda conta e conjunto de hashtags do Acme. */
+export const E2E_POSTS = {
+  client: 'Acme Café',
+  account: 'acmecafe',
+  extraAccount: 'acmecafe_loja',
+  hashtagSet: { name: 'Café da manhã', hashtags: '#cafe #manha #acme' },
 } as const;
 
 export const test = base.extend<{ browserProblems: string[] }>({

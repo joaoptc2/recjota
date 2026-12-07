@@ -1,0 +1,44 @@
+import type { Metadata } from 'next';
+import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { BackLink } from '@/components/layout/back-link';
+import { PageHeader } from '@/components/layout/page-header';
+import { PostComposer } from '@/components/posts/post-composer';
+import { withPageErrors } from '@/server/lib/page-guards';
+import { getEditPostPage } from '@/server/modules/posts/queries';
+import { requireAgencyContext } from '@/server/modules/shell/guards';
+import { PANEL_NOTICE_PARAM, panelNoticeText } from '@/shared/panel-notices';
+import { POST_ROUTES } from '@/shared/posts-view';
+
+export const metadata: Metadata = { title: 'Editar post' };
+
+/**
+ * `/painel/posts/<ulid>/editar` (POSTS-149, POSTS-168, TELAS-156): `update`
+ * no post (posts.update no cliente **e** status editável: post alheio ou
+ * que não se edita mais → 403; inexistente → 404). O aviso "Rascunho
+ * salvo." chega por `?aviso=` (chave conhecida). O composer remonta a cada
+ * versão nova vinda do servidor.
+ */
+export default async function EditPostPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ ulid: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  const data = await withPageErrors(() => getEditPostPage(ctx, ulid));
+  const notice = panelNoticeText((await searchParams)[PANEL_NOTICE_PARAM]);
+  const post = data.post;
+  return (
+    <>
+      <BackLink href={POST_ROUTES.show(ulid)}>Post</BackLink>
+      <PageHeader titleOnMobile title="Editar post" subtitle={data.client.name} />
+      <div className="mt-4 lg:mt-6">
+        <PageFeedbackProvider initial={notice}>
+          <PostComposer key={`${ulid}:${post?.version ?? 0}`} data={data} />
+        </PageFeedbackProvider>
+      </div>
+    </>
+  );
+}

@@ -10,9 +10,11 @@ import {
   clientUser,
   cloudConnections,
   comments,
+  hashtagSets,
   invitations,
   MorphType,
   mediaAssets,
+  metricsPost,
   postMedia,
   posts,
   socialAccounts,
@@ -67,6 +69,7 @@ export type ApprovalLinkRow = typeof approvalLinks.$inferSelect;
 export type CommentRow = typeof comments.$inferSelect;
 export type TaskRow = typeof tasks.$inferSelect;
 export type InvitationRow = typeof invitations.$inferSelect;
+export type HashtagSetRow = typeof hashtagSets.$inferSelect;
 export type CloudConnectionRow = typeof cloudConnections.$inferSelect;
 
 export interface FactoryOptions {
@@ -568,6 +571,51 @@ export async function attachMediaToPost(
       .values({ ...attrs, position, postId: post.id, mediaAssetId: asset.id })
       .returning(),
     'mídia do post',
+  );
+}
+
+/**
+ * Conjunto de hashtags como a `HashtagSetFactory` (POSTS-086): "Conjunto
+ * {n}" com `#marketing #conteudo #agencia`.
+ */
+export async function createHashtagSet(
+  attrs: Partial<typeof hashtagSets.$inferInsert> = {},
+  options?: FactoryOptions,
+): Promise<HashtagSetRow> {
+  const n = nextSequence();
+  const clientId = attrs.clientId ?? (await createClient({}, options)).id;
+  return first(
+    await database(options)
+      .insert(hashtagSets)
+      .values({
+        name: `Conjunto ${n}`,
+        hashtags: ['#marketing', '#conteudo', '#agencia'],
+        ...attrs,
+        clientId,
+      })
+      .returning(),
+    'conjunto de hashtags',
+  );
+}
+
+/** Métrica de um post publicado (`metrics_post`), coletada agora por padrão. */
+export async function createPostMetric(
+  post: Pick<PostRow, 'id'>,
+  attrs: Partial<Omit<typeof metricsPost.$inferInsert, 'postId'>> = {},
+  options?: FactoryOptions,
+): Promise<typeof metricsPost.$inferSelect> {
+  return first(
+    await database(options)
+      .insert(metricsPost)
+      .values({
+        collectedAt: new Date(),
+        reach: 1000,
+        engagementRate: 5,
+        ...attrs,
+        postId: post.id,
+      })
+      .returning(),
+    'métrica do post',
   );
 }
 

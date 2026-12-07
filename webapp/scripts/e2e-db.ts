@@ -1,11 +1,12 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { and, eq, isNull } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { hashPassword } from '@/server/auth/password';
 import { closeDb, getDb } from '@/server/db/client';
 import { runMigrations } from '@/server/db/migrate';
-import { users } from '@/server/db/schema';
+import { clients, hashtagSets, socialAccounts, users } from '@/server/db/schema';
 import { DEMO_PASSWORD, seedDemo } from '@/server/db/seed';
 import { getEnv } from '@/server/lib/env';
 import { logger } from '@/server/lib/logger';
@@ -71,6 +72,8 @@ export const E2E_USERS = [
   { name: 'Alvo Mobile', email: 'alvo-mobile@agencia.test', role: 'criador' },
   { name: 'Alvo Desktop', email: 'alvo-desktop@agencia.test', role: 'criador' },
   { name: 'Alice Admin', email: 'admin@agencia.test', role: 'admin' },
+  // Nunca é vinculada a cliente nenhum (o "Novo post" sem cliente e o 403 do post alheio).
+  { name: 'Criador Sem Cliente', email: 'sem-cliente@agencia.test', role: 'criador' },
   {
     name: 'Zz_Pessoa_Com_Nome_Longo_'.padEnd(120, 'n'),
     email:
@@ -97,6 +100,39 @@ async function createE2eUsers(): Promise<void> {
     );
 }
 
+/**
+ * Dados do composer só do e2e (o seed, como o `DemoSeeder`, não cria
+ * conjuntos de hashtags, POSTS-086): uma segunda conta do Acme Café, para
+ * "Publicar também em", e um conjunto de hashtags. Os mesmos dados ficam em
+ * `E2E_POSTS` (tests/e2e/fixtures.ts).
+ */
+async function createE2ePostFixtures(): Promise<void> {
+  const db = getDb();
+  const [acme] = await db
+    .select({ id: clients.id })
+    .from(clients)
+    .where(and(eq(clients.name, 'Acme Café'), isNull(clients.deletedAt)))
+    .limit(1);
+  if (acme === undefined) {
+    throw new Error('O seed não criou o cliente "Acme Café".');
+  }
+  await db.insert(socialAccounts).values({
+    clientId: acme.id,
+    platform: 'instagram',
+    externalId: '17841400000000999',
+    username: 'acmecafe_loja',
+    displayName: 'Acme Café Loja',
+    accountType: 'business',
+    connectionStatus: 'connected',
+    scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+  });
+  await db.insert(hashtagSets).values({
+    clientId: acme.id,
+    name: 'Café da manhã',
+    hashtags: ['#cafe', '#manha', '#acme'],
+  });
+}
+
 /** Esvazia a pasta de arquivos do e2e; recusa qualquer outra (nunca apaga a mídia real). */
 async function resetStorage(storagePath: string): Promise<void> {
   if (!/^e2e-storage(-\d+)?$/.test(path.basename(storagePath))) {
@@ -114,6 +150,7 @@ async function main(): Promise<void> {
   await runMigrations(env.DATABASE_URL);
   await seedDemo();
   await createE2eUsers();
+  await createE2ePostFixtures();
   await clearRedis(env.REDIS_URL, env.REDIS_PREFIX);
   await resetStorage(env.STORAGE_PATH);
   log.info('Banco dos testes e2e pronto (migrations + seed de demonstração).');

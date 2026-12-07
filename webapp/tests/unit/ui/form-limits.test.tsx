@@ -10,6 +10,7 @@ import {
 import { FormAlerts } from '@/components/auth/form-state';
 import { ClientForm } from '@/components/clients/client-form';
 import { ClientSettingsForm } from '@/components/clients/client-settings-form';
+import { PostComposer } from '@/components/posts/post-composer';
 import { BrandingForm } from '@/components/settings/branding-form';
 import { InviteForm } from '@/components/users/invite-form';
 import {
@@ -21,6 +22,7 @@ import {
 import { MEDIA_FOLDER_NAME_MAX, MEDIA_SEARCH_MAX } from '@/shared/rules/media';
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH } from '@/shared/schemas/auth';
 import { CLIENT_TEXT_MAX, DOCUMENT_MAX, GUIDELINES_MAX, NOTES_MAX } from '@/shared/schemas/clients';
+import { POST_CAPTION_MAX, POST_FIRST_COMMENT_MAX } from '@/shared/schemas/posts';
 import { AGENCY_NAME_MAX } from '@/shared/schemas/settings';
 
 vi.mock('react', async (importOriginal) => {
@@ -108,6 +110,46 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
     );
     expect(maxLengthOf(invite, 'name')).toBe(NAME_MAX_LENGTH);
     expect(maxLengthOf(invite, 'email')).toBe(EMAIL_MAX_LENGTH);
+  });
+
+  it('composer de post: legenda (5.000) e primeiro comentário (2.200), com o maior texto abaixo de 1 MB', () => {
+    const html = renderToStaticMarkup(
+      <PostComposer
+        data={{
+          client: {
+            ulid: '01JCLIENTE0000000000000000',
+            name: 'Acme',
+            timeZone: 'America/Sao_Paulo',
+          },
+          post: null,
+          initial: {
+            type: 'feed_image',
+            caption: '',
+            firstComment: '',
+            socialAccount: '',
+            campaign: '',
+            scheduledAt: '',
+            media: [],
+          },
+          accounts: [],
+          campaigns: [],
+          hashtagSets: [],
+          bestHours: {},
+          permissions: { canSchedule: true, canRequestApproval: true, canUploadMedia: true },
+          removedMediaCount: 0,
+        }}
+      />,
+    );
+    expect(maxLengthOf(html, 'caption')).toBe(POST_CAPTION_MAX);
+    expect(maxLengthOf(html, 'firstComment')).toBe(POST_FIRST_COMMENT_MAX);
+    expect([POST_CAPTION_MAX, POST_FIRST_COMMENT_MAX]).toEqual([5000, 2200]);
+    const fields: Array<[string, string]> = [
+      ['caption', '😀'.repeat(POST_CAPTION_MAX)],
+      ['firstComment', '😀'.repeat(POST_FIRST_COMMENT_MAX)],
+    ];
+    expect(exceedsServerActionBodyLimit(fields, { ok: false, message: 'x', errors: {} })).toBe(
+      false,
+    );
   });
 
   it('telas de acesso: e-mail, nome e senha', () => {

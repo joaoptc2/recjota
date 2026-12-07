@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import {
   cancelarConvite,
   convidar,
@@ -19,11 +20,13 @@ import { RoleForm } from '@/components/users/role-form';
 import { formatCalendarDate } from '@/server/lib/dates';
 import { withPageErrors } from '@/server/lib/page-guards';
 import { getClientDetail } from '@/server/modules/clients/queries';
+import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial } from '@/server/modules/shell/queries';
 import { getClientPeople } from '@/server/modules/users/queries';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
+import { POST_ROUTES } from '@/shared/posts-view';
 
 type Params = { params: Promise<{ ulid: string }> };
 
@@ -43,8 +46,9 @@ function YesNo({ value }: { value: boolean }) {
 /**
  * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-138 a CLIENTES-149,
  * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio). Os
- * blocos de módulos futuros (Instagram, nuvem, posts, LGPD) dizem o que vem
- * e quando, sem inventar dado.
+ * blocos de módulos futuros (Instagram, nuvem, LGPD) dizem o que vem e
+ * quando, sem inventar dado. "Últimos posts" (CLIENTES-145, TELAS-123): os
+ * 10 últimos por data decrescente, os sem data por último, com "Novo post".
  */
 export default async function ClientPage({
   params,
@@ -54,6 +58,7 @@ export default async function ClientPage({
   const ctx = await requireAgencyContext();
   const detail = await withPageErrors(() => getClientDetail(ctx, ulid));
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
+  const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
   const notice = panelNoticeText((await searchParams).aviso);
   const { approval } = detail;
 
@@ -231,15 +236,56 @@ export default async function ClientPage({
               importados de cada uma.
             </FutureSection>
 
-            <FutureSection
-              title="Últimos posts"
-              module="O módulo de posts"
-              phase="próxima etapa da Fase B"
-              className="lg:col-span-3"
-            >
-              Os 10 últimos posts do cliente, com o tipo, a data e a situação de cada um, aparecem
-              aqui.
-            </FutureSection>
+            {recent.canView && (
+              <section className="card min-w-0 lg:col-span-3" aria-labelledby="ultimos-posts">
+                <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                  <h2 id="ultimos-posts" className="text-sm font-semibold">
+                    Últimos posts
+                  </h2>
+                  {recent.canCreate && (
+                    <LinkButton
+                      href={POST_ROUTES.create(detail.ulid)}
+                      className="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs"
+                    >
+                      Novo post
+                    </LinkButton>
+                  )}
+                </header>
+                {recent.items.length === 0 ? (
+                  <EmptyState title="Nenhum post ainda">
+                    {recent.canCreate
+                      ? 'Crie o primeiro post em "Novo post". Ele aparece aqui assim que for salvo.'
+                      : 'Quando a equipe criar posts para este cliente, eles aparecem aqui.'}
+                  </EmptyState>
+                ) : (
+                  <ul data-testid="recent-posts">
+                    {recent.items.map((item) => (
+                      <li
+                        key={item.ulid}
+                        className="border-b border-slate-100 last:border-0 dark:border-slate-800"
+                      >
+                        <Link
+                          href={POST_ROUTES.show(item.ulid)}
+                          className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                        >
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium [overflow-wrap:anywhere]">
+                              {item.captionLabel}
+                            </span>
+                            <span className="block text-xs text-slate-500 dark:text-slate-400">
+                              {item.typeLabel} · {item.scheduledLabel}
+                            </span>
+                          </span>
+                          <Badge classes={item.statusClasses} className="shrink-0">
+                            {item.statusLabel}
+                          </Badge>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
 
             {detail.permissions.update && (
               <FutureSection

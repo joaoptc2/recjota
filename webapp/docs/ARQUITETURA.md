@@ -971,8 +971,9 @@ Decisões e diferenças em relação ao Laravel:
 - **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
   cliente" (situação, documento, início do contrato, cor, logo, observações;
   no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
-  (contas do Instagram e nuvem: Fase C; últimos posts: próxima etapa da
-  Fase B; LGPD: Fase D, só para quem tem `update`, CLIENTES-128) aparecem
+  (contas do Instagram e nuvem: Fase C; LGPD: Fase D, só para quem tem
+  `update`, CLIENTES-128; os "Últimos posts" saíram daqui no passo C1, seção
+  18) aparecem
   como `FutureSection`, dizendo o que virá e quando, **sem mostrar dado**
   mesmo que o banco já tenha (o seed tem contas e posts): os links e ações
   desses blocos ainda não existem. "Pessoas com acesso" ordena por nome
@@ -1432,3 +1433,228 @@ Decisões e diferenças em relação ao Laravel:
 - **E2E com o worker** (seção 15): o fluxo enviar → miniatura → pasta →
   mover → excluir roda no celular e no desktop com o worker de verdade.
 - Nenhuma dependência nova (sharp, file-type e ffmpeg já estavam previstos).
+
+## 18. Fase B — posts e composer: como ficou e decisões
+
+Passo C1: posts (modelo, máquina de estados, versões, mídia do post),
+composer com preview, biblioteca em modo seleção, posts irmãos, melhores
+horários, conjuntos de hashtags, reagendar (o caso de uso; o arrastar no
+calendário é do passo C2), página do post e os "Últimos posts" da página do
+cliente. O **pedido** de aprovação (revisão interna, link mágico, e-mails,
+comentários, fila, portal) é do bloco 3; a conexão de contas e a publicação,
+da Fase C; métricas, da Fase D. Onde mora cada coisa:
+
+- Código puro (servidor e navegador): `src/shared/rules/posts.ts`
+  (contadores da legenda, corte do feed, lista "Resolva antes de enviar para
+  aprovação", avisos, escolher/mover mídia, conjuntos de hashtags, rótulos de
+  conta e preview, composer vazio), `src/shared/rules/post-lifecycle.ts`
+  (invariantes do model `Post`: `isApprovedVersionCurrent`, lock de 15 min,
+  container de 24 h, tentativas, `idempotencyKey` = `post:{id}:v{versão}`,
+  conteúdo relevante, snapshot da versão, textos das versões),
+  `src/shared/rules/best-hours.ts`, `src/shared/rules/datetime.ts` (fuso
+  explícito: conversão do `datetime-local`, texto "local e UTC", minuto;
+  `src/server/lib/dates.ts` passou a usar estas funções),
+  `limitText`/`displayWidth` em `src/shared/rules/text.ts` (`Str::limit`),
+  `src/shared/schemas/posts.ts` (formulário do composer) e
+  `src/shared/posts-view.ts` (formas que as telas recebem, `POST_ROUTES`).
+- `src/server/modules/posts`: `records.ts` (post por ULID sem escopo, com
+  `FOR UPDATE`), `transition.ts` (`transitionPost`), `persistence.ts`
+  (CreatePost, UpdatePost, SyncPostMedia e RecordPostVersion como peças
+  internas, sempre dentro da transação do caso de uso), `actions/save-post.ts`
+  (`savePostDraft`: "Salvar rascunho" e salvamento automático, com os posts
+  irmãos), `actions/reschedule-post.ts`, `approval-readiness.ts` (contrato do
+  bloco 3), `scopes.ts` (escopos e lock do motor da Fase C), `queries.ts`
+  (composer, página do post, últimos posts, melhores horários), `rules.ts`
+  (textos) e `form-actions.ts`. `src/server/modules/media/picker.ts`: a
+  biblioteca em modo seleção.
+- Telas: `/painel/posts/novo`, `/painel/posts/<ulid>`,
+  `/painel/posts/<ulid>/editar`; rota `GET /api/midia/selecao` (JSON da
+  biblioteca em modo seleção). Server Actions em `src/app/_actions/posts.ts`.
+  Componentes em `src/components/posts` (`PostComposer`, `MediaPicker`,
+  `InstagramPreview`, `PostClientPicker`). O `MediaUploader` ganhou
+  `onStored` (o arquivo enviado dentro do composer entra já escolhido).
+- Nenhuma dependência nova e nenhuma mudança de schema (as tabelas já
+  estavam completas desde a Fase A; sem migration).
+
+Decisões e diferenças em relação ao Laravel:
+
+- **Máquina de estados:** `PostStatus` (Fase A) com a tabela do PHP,
+  conferida contra a fixture do Laravel; `transitionPost(db, post, para,
+  colunas)` é o único caminho para gravar `status`: confere a transição e
+  grava com UPDATE condicional ao status lido (outro processo mudou o status
+  no meio → `InvalidStateTransition` "O status deste post mudou enquanto você
+  trabalhava nele..."). No Laravel `transitionTo` só atribuía (POSTS-017).
+  **Mensagem da transição ilegal** (POSTS-016, POSTS-141): a da Fase A,
+  com os rótulos ("Não é possível mudar o post de "Rascunho" para
+  "Publicado". Atualize a página...") em vez de "Transição de status ilegal:
+  draft → published.", porque ela chega à tela; os valores ficam em
+  `from`/`to` e no `details` do erro (para o log).
+- **Composer é um formulário de verdade** (Adaptações 1, 2 e 13): os campos
+  têm `name`, "Salvar rascunho" envia o formulário para a Server Action
+  (guarda de 1 MB no `onSubmit`, `maxLength` 5.000 na legenda e 2.200 no
+  primeiro comentário, o `persist()` do Laravel, POSTS-071). Post novo vai
+  para a edição com `?aviso=rascunho-salvo`; post em edição fica na tela com
+  "Rascunho salvo." e a situação nova (sem remontar o composer). A lista de
+  bloqueios, os contadores, o preview e o texto "local e UTC" são
+  calculados no navegador a cada mudança, com as mesmas funções que o
+  servidor usa. Erros de campo (legenda > 5.000, data inválida, conta de
+  outro cliente, mídia acima do máximo) aparecem abaixo do campo (no Laravel
+  só o de `media`, POSTS-220).
+- **Salvamento automático** (POSTS-074, POSTS-218, POSTS-310, POSTS-342,
+  POSTS-344): temporizador de 20 s no navegador que manda o mesmo formulário
+  **só quando algo mudou** desde o último salvamento (no Laravel, toda volta
+  recriava as linhas de `post_media`); composer vazio (sem legenda,
+  comentário, mídia nem data) não cria post; quando o primeiro salvamento
+  cria o post, o endereço vira o da edição (`history.replaceState`): recarregar
+  não cria outro rascunho. O composer mostra situação, aprovação e versão, e
+  o aviso de post aprovado acompanha a situação devolvida pelo servidor.
+  Cada salvamento com mudança no conteúdo gera versão, como no Laravel.
+  Erro aparece ao lado do indicador ("Não foi possível salvar
+  automaticamente: …") e a pessoa continua escrevendo; 403/404/409 (sem
+  acesso, post que não se edita mais, edição simultânea) param o salvamento
+  automático com o alerta. O indicador é "salvo automaticamente às
+  HH:MM:SS" no fuso do cliente (hora do servidor).
+- **Edição simultânea** (POSTS-331): o formulário leva a versão que estava na
+  tela (`expectedVersion`); diferente da gravada → 409 "Este post foi
+  alterado em outra janela ou por outra pessoa... (agora está na versão N).
+  Recarregue a página..." e nada é sobrescrito. O post é travado (`FOR
+  UPDATE`) durante o salvamento.
+- **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
+  vazia tira as mídias (no Laravel a edição não limpava nada, POSTS-215); o
+  autor (`created_by`) não muda (POSTS-216); a data é gravada no minuto e,
+  no mesmo minuto da gravada, não muda nem conta como conteúdo alterado
+  (POSTS-339: valor com segundos vindo do Laravel não gera versão no primeiro
+  salvamento automático); mídia que continua no post mantém texto
+  alternativo, `thumbnail_offset_ms` e `cover_path` (POSTS-243) e a mesma
+  lista não recria as linhas. Aprovado ou agendado com mudança volta para o
+  cliente e revoga os links da versão anterior, como no Laravel (sem abrir
+  pedido: o pedido é do bloco 3, POSTS-228). **"Falhou" com aprovação** e
+  conteúdo alterado volta para rascunho (aprovação pendente, sem
+  `approved_version`, falha zerada): a aprovação era de outra versão e
+  "Falhou" não tem transição para "Aguardando cliente"; no Laravel ele
+  ficava preso (POSTS-309). Sem aprovação exigida, continua "Falhou" até ser
+  reagendado.
+- **Reagendar** (`reschedulePost`, POSTS-053 a POSTS-056, POSTS-324): numa
+  transação, com o post travado, autorizando `reschedule` (posts.schedule no
+  cliente) no próprio caso de uso; publicando/publicado → 409 com a frase do
+  Laravel; data no minuto. **A aprovação acompanha** (POSTS-229): se valia
+  para a versão anterior, `approved_version` passa para a nova (só a data
+  mudou; no Laravel ficava presa e o despachante pulava o post sem aviso).
+  **"Falhou" volta para a fila** (POSTS-340): reagendado para uma data, com a
+  aprovação valendo (ou sem aprovação exigida) → "Agendado", com tentativas,
+  erro, lock e container zerados; sem a aprovação → rascunho. Post
+  aguardando o cliente continua com o link da versão anterior obsoleto
+  (POSTS-308): o reenvio é do bloco 3.
+- **Data só com `posts.schedule`** (POSTS-226): pôr ou mudar "Agendar para"
+  no composer exige a mesma permissão do arrastar no calendário. O criador
+  vê o campo só para leitura ("Seu papel não define a data de publicação: um
+  gestor agenda o post.") e edita o resto de um post com data; data nova num
+  pedido montado à mão → erro no campo. No Laravel o criador agendava pelo
+  composer e recebia 403 ao arrastar.
+- **Formato e fuso da data** (POSTS-333): só o formato do `datetime-local`
+  (`AAAA-MM-DDTHH:mm`) é aceito — nada de "next monday" nem valor com fuso
+  explícito; 31/02 → "A data de agendamento não é válida...". Horário de
+  verão do fuso do cliente, regra fixa e testada: horário que não existe
+  avança pelo salto (02:30 → 03:30 em Nova York, 08/03/2026); horário que se
+  repete fica com a primeira ocorrência. O texto "local e UTC" mostra o
+  resultado.
+- **Referências do cliente** (POSTS-247, POSTS-325): conta, campanha e contas
+  extras chegam por ULID e precisam existir, não estar excluídas e ser do
+  cliente do post (erro no campo, sem dizer de quem são); mídia por ULID:
+  acima do máximo do tipo ("Reel aceita no máximo 1 mídia." /
+  "Carrossel aceita no máximo 10 itens."), de outro cliente (inclusive
+  excluída) "Há mídia de outro cliente nesta seleção.", inexistente ou
+  excluída e repetida com mensagem — nunca erro de banco. O post e o cliente
+  do post novo seguem a regra do projeto: alheio → 403, inexistente → 404.
+- **Posts irmãos** (POSTS-078 a POSTS-080, POSTS-248, POSTS-341): nascem no
+  "Salvar rascunho" (não no salvamento automático), com o conteúdo daquele
+  momento e na mesma transação do principal; só um rascunho que não é irmão
+  e ainda não tem irmãos os ganha (de novo → erro no campo). A seção
+  "Publicar também em" fica enquanto o composer é o do post novo e diz que os
+  posts nascem ao salvar. Conta extra igual à principal é ignorada.
+- **Regras do composer além do Laravel:** mídia que não combina com o tipo
+  bloqueia (MIDIA-348: Reel e Vídeo no feed só com vídeo, Imagem no feed só
+  com imagem; no Laravel a Meta recusava na hora de publicar); conta
+  escolhida sem conexão vira aviso (POSTS-246). A ordem e os textos da lista
+  são os do Laravel (inclusive "aceita no máximo 1 itens."). Contas por
+  usuário (ICU, sem usuário por último, id), campanhas por início
+  decrescente com as sem data por último, conjuntos por nome (POSTS-348).
+- **Conjuntos de hashtags** (POSTS-086, POSTS-311): sem tela de cadastro,
+  como no Laravel; aplicar põe a legenda, uma linha em branco e só as
+  hashtags que a legenda ainda não tem (aplicar duas vezes não duplica; o
+  começo da legenda não é aparado). Os conjuntos vêm do servidor já filtrados
+  pelo cliente do post (o id forjado de outro cliente não existe mais). O
+  e2e cria um conjunto e uma segunda conta do Acme em `scripts/e2e-db.ts`
+  (o seed segue o `DemoSeeder`, que não cria conjuntos).
+- **Melhores horários** (POSTS-081 a POSTS-083, POSTS-299): a métrica mais
+  recente de cada post publicado da conta (`DISTINCT ON`), 30+ medidos, hora
+  no fuso do cliente, arredondamento do `round()` do PHP. Calculados no
+  servidor para todas as contas do cliente; sem base, a tela diz
+  "Melhores horários: indisponível. A conta tem N posts publicados com
+  métricas; a sugestão aparece a partir de 30 (faltam M)." (no Laravel, nada
+  aparecia). Sem métricas coletadas (Fase D), é o que se vê.
+- **Story:** a legenda continua editável, com a nota de que Stories não
+  levam legenda; o primeiro comentário some do formulário mas o texto já
+  digitado continua guardado (campo oculto), como no Laravel (POSTS-347).
+- **Preview** (POSTS-346): "Vídeo no feed" na moldura do Reel (o motor
+  publica como Reels), setas para ver cada item do carrossel, "sem mídia"
+  também no Reel; nome de usuário e legenda longos quebram em qualquer ponto.
+- **Biblioteca em modo seleção** (MIDIA-033, MIDIA-038, MIDIA-256,
+  MIDIA-391): o botão "Escolher da biblioteca" abre a grade do cliente
+  (busca, tipo, 24 por página, pela rota JSON `GET /api/midia/selecao`,
+  `view` no cliente e `media.view`); clicar (ou Enter) põe a mídia no fim do
+  post ou a tira, com o máximo do tipo e a mensagem do campo; escolhida tem
+  borda, "✓" e a posição; sem "Excluir". O envio de arquivos fica para quem
+  pode enviar, e o arquivo enviado (ou a duplicata que já existia) entra já
+  escolhido. No Laravel a escolha emitia um evento sem ouvinte e nenhuma tela
+  punha mídia no post (POSTS-338).
+- **Mídias escolhidas:** grade com a posição e os botões ←, ✕ e → **sempre
+  visíveis** (no Laravel só ao passar o mouse; no toque ficavam invisíveis,
+  TELAS-237), com rótulo que inclui o nome do arquivo. A ordem do carrossel é
+  pelos botões (alternativa de teclado); arrastar (@dnd-kit) fica para o
+  calendário (C2). Mídia excluída da biblioteca sai da seleção com aviso.
+- **"Enviar para aprovação"** fica visível e desabilitado, com a nota "O envio
+  para aprovação chega na próxima etapa da nova versão..." (e, para quem não
+  tem `approvals.request`, "Seu papel não envia posts para aprovação: quando
+  estiver pronto, avise um gestor."). **Contrato do bloco 3**
+  (`approval-readiness.ts`): `getApprovalReadiness(ctx, ulid, now)` e
+  `assertPostReadyForApproval(ctx, post, tx, now)` recalculam a lista no
+  servidor a partir do que está gravado; sem `approvals.request` → 403
+  (POSTS-225); com bloqueios → `ValidationError` no campo `caption` com
+  "Corrija os pontos listados antes de enviar para aprovação." e a lista em
+  `details.blockers`. O envio do bloco 3: salvar (`savePostDraft`), travar o
+  post, chamar `assertPostReadyForApproval` e transicionar com
+  `transitionPost`.
+- **Escopos e lock do motor** (POSTS-030, POSTS-033): `postScopes.due`,
+  `retryDue`, `stuckPublishing`, `eligibleForPublishing`, `unlocked`,
+  `awaitingContainer`, `awaitingApproval`, `between` (condições SQL para somar
+  ao `tenantScope`) e `acquirePublishLock`/`touchPublishLock`/
+  `releasePublishLock` (UPDATE condicional; só um processo ganha), prontos
+  para a Fase C.
+- **Telas:** "Novo post" com o seletor "Cliente" num cartão com a nota
+  (só com mais de um cliente; some quando o rascunho já foi salvo),
+  caminho de volta para o cliente; sem cliente → `/painel/clientes?erro=
+  sem-cliente-posts`; `?cliente=` alheio → 403, malformado ou inexistente →
+  404; clientes pausados e encerrados aparecem (POSTS-322). "Editar post":
+  `update` (alheio ou status que não se edita → 403, como no Laravel; o
+  alerta "Este post está ... e não pode mais ser editado." continua
+  inalcançável pela página, mas é a resposta do salvamento quando o post
+  deixa de ser editável com o composer aberto). **Página do post**: além do
+  Laravel (POSTS-186), "Editar post" para quem pode editar, as mídias em
+  ordem, campanha, autor e o histórico de versões; comentários com a versão
+  e as quebras de linha (POSTS-321) e o estado vazio dizendo onde nascem.
+  **Página do cliente**: "Últimos posts" de verdade (10 por data
+  decrescente, sem data por último, legenda em 70 com `Str::limit`, link
+  para o post) e o botão "Novo post"; o estado vazio manda usar "Novo post"
+  (o Laravel mandava ir em "Calendário › Novo post", que não existia).
+  Nenhum item de menu fica ativo nas telas de post, como no Laravel.
+- **Mobile (390 px):** legenda, nomes de arquivo, de conta, de campanha e de
+  cliente quebram em qualquer ponto (`min-w-0` + `overflow-wrap:anywhere`);
+  o e2e (`tests/e2e/posts.spec.ts`) usa uma palavra de 180 caracteres sem
+  espaço na legenda e um nome de arquivo longo e confere `scrollWidth ==
+  clientWidth` no composer, na edição, na página do post e na do cliente,
+  no celular e no desktop.
+- **E2E:** o salvamento automático é conferido esperando o indicador (até
+  35 s, sem espera fixa); as imagens são geradas na hora com cor e tamanho
+  sorteados e as legendas levam projeto + hora + sufixo aleatório. O
+  `DEMO.gestor` entrou nas fixtures.

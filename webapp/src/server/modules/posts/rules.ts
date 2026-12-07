@@ -1,0 +1,38 @@
+import 'server-only';
+import { PostStatus } from '@/shared/enums';
+
+/**
+ * Textos do módulo de posts no servidor. Os do Laravel ficam literais
+ * (SyncPostMedia, ReschedulePost, composer); os novos dizem o que aconteceu
+ * e o que fazer.
+ */
+export const POST_MESSAGES = Object.freeze({
+  postNotFound:
+    'Este post não existe ou foi excluído. Volte para a página do cliente e abra o post de novo.',
+  clientNotFound:
+    'Este cliente não existe ou foi arquivado. Escolha outro cliente e tente de novo.',
+  accountNotFound:
+    'A conta escolhida não existe mais ou não é deste cliente. Escolha a conta de novo na lista.',
+  campaignNotFound:
+    'A campanha escolhida não existe mais ou não é deste cliente. Escolha outra campanha na lista.',
+  extraAccountNotFound:
+    'Uma das contas marcadas em "Publicar também em" não existe mais ou não é deste cliente. Desmarque-a e tente de novo.',
+  mediaNotFound:
+    'Uma das mídias escolhidas não existe mais. Remova-a da seleção e escolha outra na biblioteca.',
+  /** SyncPostMedia (POSTS-138), literal. */
+  mediaOtherClient: 'Há mídia de outro cliente nesta seleção.',
+  mediaDuplicated: 'A mesma mídia foi adicionada duas vezes.',
+  mediaDeleted: (filename: string) =>
+    `A mídia "${filename}" foi excluída da biblioteca. Remova-a do post e escolha outra.`,
+  scheduleNotAllowed:
+    'Seu papel não define nem muda a data de publicação: deixe "Agendar para" como estava e peça a um gestor para agendar o post.',
+  notEditable: (status: PostStatus) =>
+    `Este post está ${PostStatus.label(status).toLowerCase()} e não pode mais ser editado.`,
+  versionConflict: (version: number) =>
+    `Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão ${version}). Recarregue a página para ver a versão atual; o que você mudou aqui ainda não foi salvo.`,
+  siblingsAlreadyCreated:
+    'Os posts das outras contas deste post já foram criados. Abra cada um deles para editar.',
+  siblingsOnlyForDraft:
+    'Só um rascunho novo pode ser publicado em outras contas. Crie um post novo para a outra conta.',
+  draftSaved: 'Rascunho salvo.',
+});

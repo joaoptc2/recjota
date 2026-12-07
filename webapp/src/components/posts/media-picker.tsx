@@ -1,0 +1,296 @@
+'use client';
+
+import { Check, ImageOff, LoaderCircle, Search } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { MediaUploader } from '@/components/media/media-uploader';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/components/ui/cn';
+import { Input, Select } from '@/components/ui/form';
+import { type ComposerMedia, type MediaPickerPage, POST_ROUTES } from '@/shared/posts-view';
+import { MEDIA_SEARCH_MAX } from '@/shared/rules/media';
+
+/**
+ * Biblioteca em modo seleção, dentro do composer (MIDIA-033, MIDIA-038,
+ * TELAS-143). Clicar numa mídia (ou Enter/Espaço) a põe no post, na ordem
+ * de escolha, ou a tira; a escolhida tem borda, "✓" e a posição. Sem
+ * "Excluir" aqui. A busca e o tipo funcionam como na biblioteca. O envio de
+ * arquivos fica disponível para quem pode enviar, e o arquivo enviado entra
+ * já escolhido (MIDIA-391).
+ *
+ * Diferença do Laravel (MIDIA-256, POSTS-244, POSTS-338): lá a escolha na
+ * biblioteca emitia um evento que ninguém ouvia e nenhum caminho de tela
+ * punha mídia no post; aqui a escolha muda as mídias do post na hora.
+ */
+
+type LoadState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; page: MediaPickerPage };
+
+const SEARCH_DELAY_MS = 300;
+
+export const PICKER_MESSAGES = Object.freeze({
+  failed:
+    'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
+  emptyLibrary:
+    'Nenhum arquivo na biblioteca deste cliente ainda. Envie imagens e vídeos aqui mesmo, ou pela tela Biblioteca.',
+});
+
+async function fetchPicker(query: URLSearchParams, signal: AbortSignal): Promise<MediaPickerPage> {
+  const response = await fetch(`${POST_ROUTES.picker}?${query.toString()}`, {
+    headers: { Accept: 'application/json' },
+    signal,
+    cache: 'no-store',
+  });
+  const body = (await response.json().catch(() => null)) as {
+    ok: boolean;
+    message?: string;
+    data?: MediaPickerPage;
+  } | null;
+  if (body?.ok && body.data) {
+    return body.data;
+  }
+  throw new Error(body?.message ?? PICKER_MESSAGES.failed);
+}
+
+export function MediaPicker({
+  clientUlid,
+  selected,
+  onToggle,
+  canUpload,
+}: {
+  clientUlid: string;
+  /** ULIDs escolhidos, na ordem do post. */
+  selected: readonly string[];
+  onToggle: (media: ComposerMedia) => void;
+  canUpload: boolean;
+}) {
+  const searchId = useId();
+  const typeId = useId();
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [type, setType] = useState('todos');
+  const [page, setPage] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+
+  // A busca vai ao servidor 300 ms depois de parar de digitar (como na biblioteca).
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setQuery(search.trim());
+      setPage(1);
+    }, SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `reload` refaz a busca de propósito ("Tentar de novo", arquivo enviado)
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ cliente: clientUlid, pagina: String(page) });
+    if (query !== '') params.set('busca', query);
+    if (type !== 'todos') params.set('tipo', type);
+    setState({ kind: 'loading' });
+    fetchPicker(params, controller.signal)
+      .then((data) => setState({ kind: 'ready', page: data }))
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setState({
+            kind: 'error',
+            message: error instanceof Error ? error.message : PICKER_MESSAGES.failed,
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [clientUlid, query, type, page, reload]);
+
+  // Arquivo enviado aqui: recarrega a página 1 e põe no post o que ainda não está.
+  const onStored = useCallback(
+    (ulids: string[]) => {
+      setPage(1);
+      setReload((value) => value + 1);
+      const missing = ulids.filter((ulid) => !selectedRef.current.includes(ulid));
+      if (missing.length === 0) {
+        return;
+      }
+      const params = new URLSearchParams({ cliente: clientUlid });
+      params.set('ids', missing.join(','));
+      fetchPicker(params, new AbortController().signal)
+        .then((data) => {
+          for (const item of data.items) {
+            if (!selectedRef.current.includes(item.ulid)) {
+              onToggle(item);
+            }
+          }
+        })
+        .catch(() => undefined);
+    },
+    [clientUlid, onToggle],
+  );
+
+  return (
+    <div className="space-y-3" data-testid="media-picker">
+      {canUpload && (
+        <MediaUploader
+          clientUlid={clientUlid}
+          folderUlid={null}
+          folderName={null}
+          onStored={onStored}
+        />
+      )}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <div className="relative">
+          <label htmlFor={searchId} className="sr-only">
+            Buscar na biblioteca
+          </label>
+          <Search
+            aria-hidden="true"
+            size={16}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+          <Input
+            id={searchId}
+            type="search"
+            value={search}
+            maxLength={MEDIA_SEARCH_MAX}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="nome do arquivo"
+            className="pl-9"
+          />
+        </div>
+        <div>
+          <label htmlFor={typeId} className="sr-only">
+            Tipo de arquivo
+          </label>
+          <Select
+            id={typeId}
+            value={type}
+            onChange={(event) => {
+              setType(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="todos">Todos</option>
+            <option value="imagem">Imagens</option>
+            <option value="video">Vídeos</option>
+          </Select>
+        </div>
+      </div>
+
+      <div aria-live="polite">
+        {state.kind === 'loading' && (
+          <p
+            className="flex items-center gap-2 py-4 text-sm text-slate-500 dark:text-slate-400"
+            role="status"
+          >
+            <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />
+            Carregando a biblioteca…
+          </p>
+        )}
+        {state.kind === 'error' && (
+          <div className="space-y-2 py-2 text-sm text-rose-700 dark:text-rose-300" role="alert">
+            <p className="[overflow-wrap:anywhere]">{state.message}</p>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setReload((value) => value + 1)}
+            >
+              Tentar de novo
+            </Button>
+          </div>
+        )}
+        {state.kind === 'ready' && state.page.items.length === 0 && (
+          <p className="py-4 text-sm text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
+            {query !== '' || type !== 'todos'
+              ? `Nenhum arquivo encontrado${query !== '' ? ` com "${query}" no nome` : ''}. Mude a busca ou o tipo.`
+              : PICKER_MESSAGES.emptyLibrary}
+          </p>
+        )}
+        {state.kind === 'ready' && state.page.items.length > 0 && (
+          <>
+            <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="Mídias da biblioteca">
+              {state.page.items.map((item) => {
+                const position = selected.indexOf(item.ulid);
+                const chosen = position >= 0;
+                return (
+                  <li key={item.ulid} className="min-w-0">
+                    <button
+                      type="button"
+                      aria-pressed={chosen}
+                      onClick={() => onToggle(item)}
+                      title={item.filename}
+                      data-testid="picker-item"
+                      className={cn(
+                        'relative block aspect-square w-full overflow-hidden rounded-lg border-2 bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 dark:bg-slate-800',
+                        chosen ? 'border-brand-600' : 'border-transparent',
+                      )}
+                    >
+                      {item.thumbUrl !== null ? (
+                        // biome-ignore lint/performance/noImgElement: miniatura autenticada (rota com a policy)
+                        <img
+                          src={item.thumbUrl}
+                          alt=""
+                          loading="lazy"
+                          className="size-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex size-full flex-col items-center justify-center gap-1 p-1 text-[11px] text-slate-600 dark:text-slate-400">
+                          {item.processingStatus === 'pending' ? (
+                            <LoaderCircle aria-hidden="true" size={18} className="animate-spin" />
+                          ) : (
+                            <ImageOff aria-hidden="true" size={18} />
+                          )}
+                          {item.processingStatus === 'pending' ? 'Processando…' : 'Sem miniatura'}
+                        </span>
+                      )}
+                      <span className="sr-only">
+                        {item.filename}
+                        {chosen ? ` (escolhida, posição ${position + 1})` : ''}
+                      </span>
+                      {chosen && (
+                        <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded-full bg-brand-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          <Check aria-hidden="true" size={12} />
+                          {position + 1}
+                        </span>
+                      )}
+                    </button>
+                    <p
+                      className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400"
+                      title={item.filename}
+                    >
+                      {item.filename}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+            {state.page.totalPages > 1 && (
+              <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={state.page.page <= 1}
+                  onClick={() => setPage(state.page.page - 1)}
+                >
+                  Anterior
+                </Button>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Página {state.page.page} de {state.page.totalPages}
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={state.page.page >= state.page.totalPages}
+                  onClick={() => setPage(state.page.page + 1)}
+                >
+                  Próxima
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

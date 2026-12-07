@@ -29,6 +29,8 @@ interface UploadOutcome {
   ok: boolean;
   message: string;
   duplicate?: boolean;
+  /** ULID da mídia guardada (nova ou a duplicata que já existia). */
+  ulid?: string;
 }
 
 /** Arquivos enviados ao mesmo tempo (os demais esperam na fila). */
@@ -59,9 +61,14 @@ function sendFile(url: string, file: File, onProgress: (ratio: number) => void) 
         const body = JSON.parse(request.responseText) as {
           ok: boolean;
           message: string;
-          data?: { duplicate?: boolean };
+          data?: { duplicate?: boolean; ulid?: string };
         };
-        resolve({ ok: body.ok, message: body.message, duplicate: body.data?.duplicate });
+        resolve({
+          ok: body.ok,
+          message: body.message,
+          duplicate: body.data?.duplicate,
+          ulid: body.data?.ulid,
+        });
         return;
       } catch {
         // Corpo que não é JSON: cai na mensagem pelo status.
@@ -89,6 +96,11 @@ function sendFile(url: string, file: File, onProgress: (ratio: number) => void) 
  * (MIDIA-394): aqui cada envio substitui o resultado anterior. Antes de
  * enviar, o navegador confere o tamanho (até 100 MB) e o tipo informado; o
  * servidor confere tudo de novo, o tipo pela assinatura do arquivo.
+ *
+ * Dentro do composer (biblioteca em modo seleção), `onStored` recebe os
+ * ULIDs guardados — inclusive o da duplicata que já existia — e a mídia
+ * entra já escolhida no post (MIDIA-391; no Laravel o arquivo enviado
+ * entrava na grade sem ser marcado); a tela não é recarregada.
  */
 export function MediaUploader({
   clientUlid,
@@ -96,13 +108,15 @@ export function MediaUploader({
   folderName,
   firstPageHref,
   onFirstPage,
+  onStored,
 }: {
   clientUlid: string;
   folderUlid: string | null;
   folderName: string | null;
   /** Endereço da página 1 com os filtros atuais (o envio aparece no início). */
-  firstPageHref: string;
-  onFirstPage: boolean;
+  firstPageHref?: string;
+  onFirstPage?: boolean;
+  onStored?: (ulids: string[]) => void;
 }) {
   const router = useRouter();
   const inputId = useId();
@@ -138,6 +152,7 @@ export function MediaUploader({
     setBusy(true);
     const url = MEDIA_ROUTES.upload(clientUlid, folderUlid);
     let stored = 0;
+    const storedUlids: string[] = [];
     const worker = async () => {
       for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
         const { file, item } = next;
@@ -145,6 +160,9 @@ export function MediaUploader({
         const outcome = await sendFile(url, file, (ratio) => update(item.key, { progress: ratio }));
         if (outcome.ok) {
           stored++;
+          if (outcome.ulid !== undefined) {
+            storedUlids.push(outcome.ulid);
+          }
         }
         update(item.key, {
           progress: 1,
@@ -159,7 +177,9 @@ export function MediaUploader({
       input.current.value = '';
     }
     if (stored > 0) {
-      if (onFirstPage) {
+      if (onStored !== undefined) {
+        onStored(storedUlids);
+      } else if (onFirstPage || firstPageHref === undefined) {
         router.refresh();
       } else {
         router.replace(firstPageHref, { scroll: false });
