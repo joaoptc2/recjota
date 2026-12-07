@@ -35,13 +35,16 @@ export function FormAlerts({
   state,
   fields,
   className = 'mb-4',
+  localError = null,
 }: {
   state: State;
   fields: readonly string[];
   className?: string;
+  /** Erro achado no navegador antes de enviar (ex.: formulário grande demais). */
+  localError?: string | null;
 }) {
-  const error = generalError(state, fields);
-  const success = state?.ok ? state.message : undefined;
+  const error = localError ?? generalError(state, fields);
+  const success = localError === null && state?.ok ? state.message : undefined;
   return (
     <>
       {error !== null && (

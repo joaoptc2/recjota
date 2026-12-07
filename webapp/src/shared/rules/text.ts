@@ -20,3 +20,28 @@ const UNSAFE_CHARACTERS =
 export function stripUnsafeCharacters(value: string): string {
   return value.replace(UNSAFE_CHARACTERS, '');
 }
+
+/**
+ * Texto de uma linha (nomes, razão social, documento): tabulação e quebras de
+ * linha (que um formulário montado à mão pode mandar) viram espaço, para as
+ * palavras não grudarem; o resto do que é inseguro sai. Não apara: quem chama
+ * apara depois (`.trim()` do zod).
+ */
+export function cleanSingleLineText(value: string): string {
+  return stripUnsafeCharacters(value.replace(/[\t\n\v\f\r]/g, ' '));
+}
+
+/**
+ * Texto de várias linhas (observações, diretrizes): mantém tabulação e
+ * quebras de linha, normalizadas para `\n` (o navegador envia `\r\n`, mas
+ * conta cada quebra como 1 caractere no `maxLength` do `<textarea>`: assim o
+ * limite do servidor é o mesmo da tela), e tira os demais controles (o NUL)
+ * e os de direção.
+ */
+export function cleanMultilineText(value: string): string {
+  return value.replace(/\r\n?/g, '\n').replace(UNSAFE_MULTILINE_CHARACTERS, '');
+}
+
+const UNSAFE_MULTILINE_CHARACTERS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: é exatamente o que se remove
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;

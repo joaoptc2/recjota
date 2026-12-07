@@ -8,8 +8,10 @@ next-env.d.ts
 *.tsbuildinfo
 
 # serviços locais (Postgres/Redis de desenvolvimento) e mídia
-.tmp/
-storage/
+# Âncora "/": só as pastas da raiz do webapp. Sem ela, "storage/" escondia
+# também src/server/storage/ (código); tests/unit/repo/gitignore.test.ts confere.
+/.tmp/
+/storage/
 
 # testes
 coverage/

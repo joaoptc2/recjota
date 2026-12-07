@@ -1,17 +1,34 @@
+import { randomBytes, randomInt } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 import sharp from 'sharp';
-import { DEMO, expect, login, test } from './fixtures';
+import { DEMO, expect, login, test, waitForHydration } from './fixtures';
 
 /**
  * Biblioteca de mídia (Fase B, passo 2), no celular (390 px) e no desktop.
  * Os dois projetos usam a biblioteca do mesmo cliente do seed ao mesmo
- * tempo: cada um trabalha em pastas próprias (nome com o projeto e a hora) e
- * envia imagens de conteúdo próprio (cor e tamanho diferentes = checksum
- * diferente), então um nunca vê nem apaga o que é do outro.
+ * tempo: cada um trabalha em pastas próprias (nome com o projeto, a hora e
+ * um sufixo aleatório) e envia imagens de conteúdo próprio (cor e tamanho
+ * sorteados = checksum diferente), então um nunca vê nem apaga o que é do
+ * outro. Nada de unicidade só pela hora: dois testes que começam no mesmo
+ * milissegundo (ou com 1 ms de diferença, como os dois projetos em paralelo
+ * ou o `--repeat-each`) gerariam o mesmo nome ou a mesma imagem, e a segunda
+ * cairia em "já estava na biblioteca".
  */
 
+/** Marca única do teste: projeto, hora e 6 dígitos hexadecimais aleatórios. */
+function stamp(testInfo: TestInfo, separator = ' '): string {
+  return [testInfo.project.name, Date.now().toString(36), randomBytes(3).toString('hex')].join(
+    separator,
+  );
+}
+
 function unique(testInfo: TestInfo, label: string): string {
-  return `${label} ${testInfo.project.name} ${Date.now().toString(36)}`;
+  return `${label} ${stamp(testInfo)}`;
+}
+
+/** Semente aleatória de 31 bits: cor (24 bits) e largura sorteadas. */
+function randomSeed(): number {
+  return randomInt(0, 2 ** 31);
 }
 
 /** Largura do PNG de teste (varia com a semente). */
@@ -27,11 +44,17 @@ async function uniquePng(seed: number): Promise<Buffer> {
       width,
       height: 500,
       channels: 3,
-      background: { r: seed % 256, g: (seed * 7) % 256, b: (seed * 13) % 256 },
+      background: { r: seed & 0xff, g: (seed >> 8) & 0xff, b: (seed >> 16) & 0xff },
     },
   })
     .png()
     .toBuffer();
+}
+
+/** Abre a biblioteca e espera os componentes da tela hidratarem (busca, pastas, envio). */
+async function openLibrary(page: Page, path = '/painel/biblioteca'): Promise<void> {
+  await page.goto(path);
+  await waitForHydration(page.getByLabel('Buscar'));
 }
 
 async function createFolder(page: Page, name: string): Promise<void> {
@@ -60,12 +83,12 @@ test('enviar imagem, ver a miniatura na grade, criar pasta, mover, recusar tipo 
   const origin = unique(testInfo, 'Origem');
   const target = unique(testInfo, 'Destino');
   const filename = `${unique(testInfo, 'foto').replaceAll(' ', '-')}.png`;
-  const seed = Date.now() + (testInfo.project.name === 'mobile' ? 1 : 2);
+  const seed = randomSeed();
   const png = await uniquePng(seed);
 
   await login(page, DEMO.owner.email);
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/biblioteca');
+  await openLibrary(page);
   // Owner com vários clientes: abre o primeiro por nome, com o seletor.
   await expect(page.getByText('Acme Café', { exact: true }).first()).toBeVisible();
   await expect(page.getByLabel('Cliente')).toBeVisible();
@@ -109,14 +132,30 @@ test('enviar imagem, ver a miniatura na grade, criar pasta, mover, recusar tipo 
   expect((await part.body()).byteLength).toBe(100);
 
   // Mesmo arquivo de novo: avisa que já estava (no Laravel a duplicata era silenciosa).
-  // O envio é segurado por 1,5 s para ver o "Enviando…" enquanto dura.
+  // O envio fica segurado até o "Enviando…" aparecer na tela; só então segue. Sem espera
+  // fixa e sem corrida: a rota só sai depois de o handler terminar (`behavior: 'wait'`),
+  // então o `route.continue()` nunca roda numa rota já removida.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route('**/api/midia/enviar**', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await held;
     await route.continue();
   });
-  await upload(page, { name: `copia-${filename}`, mimeType: 'image/png', buffer: png });
-  await expect(page.getByText('Enviando e gerando miniaturas…')).toBeVisible();
-  await page.unroute('**/api/midia/enviar**');
+  try {
+    const response = page.waitForResponse(
+      (candidate) =>
+        candidate.url().includes('/api/midia/enviar') && candidate.request().method() === 'POST',
+    );
+    await upload(page, { name: `copia-${filename}`, mimeType: 'image/png', buffer: png });
+    await expect(page.getByText('Enviando e gerando miniaturas…')).toBeVisible();
+    release();
+    expect((await response).status()).toBe(200);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
   await expect(page.getByTestId('upload-ok')).toHaveText(
     `Já estava na biblioteca como "${filename}" (arquivo idêntico); nada foi enviado de novo.`,
   );
@@ -168,7 +207,7 @@ test('busca sem resultado diz o próximo passo e limpa a busca', async ({ page }
   const term = unique(testInfo, 'nada-com-este-nome').replaceAll(' ', '-');
   await login(page, DEMO.owner.email);
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/biblioteca');
+  await openLibrary(page);
   await page.getByLabel('Buscar').fill(term);
   await expect(page).toHaveURL(new RegExp(`busca=${term}`));
   await expect(page.getByText('Nenhum arquivo encontrado')).toBeVisible();
@@ -193,13 +232,15 @@ test('buscar mantém o foco e o texto no campo depois da pausa de 300 ms (MIDIA-
 }) => {
   await login(page, DEMO.owner.email);
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/biblioteca');
+  await openLibrary(page);
   const field = page.getByLabel('Buscar');
   await field.click();
   // Digitação de verdade (tecla a tecla), com uma pausa natural maior que 300 ms no meio.
   await field.pressSequentially('Ação', { delay: 60 });
   await expect(page).toHaveURL((url) => url.searchParams.get('busca') === 'Ação');
-  await page.waitForTimeout(800);
+  // A tela já foi redesenhada com o resultado da busca nova (quando um remonte trocaria o
+  // campo e tiraria o foco): sincronia pelo conteúdo, não por espera fixa.
+  await expect(page.getByText('com "Ação" no nome', { exact: false })).toBeVisible();
   await expect(field).toBeFocused();
   await field.pressSequentially(' Café', { delay: 60 });
   await expect(page).toHaveURL((url) => url.searchParams.get('busca') === 'Ação Café');
@@ -208,7 +249,7 @@ test('buscar mantém o foco e o texto no campo depois da pausa de 300 ms (MIDIA-
   // Digitação lenta (uma busca por tecla): o foco continua no campo.
   await field.pressSequentially(' x', { delay: 400 });
   await expect(page).toHaveURL((url) => url.searchParams.get('busca') === 'Ação Café x');
-  await page.waitForTimeout(500);
+  await expect(page.getByText('com "Ação Café x" no nome', { exact: false })).toBeVisible();
   await expect(field).toBeFocused();
   await expect(field).toHaveValue('Ação Café x');
   await expect(page.getByRole('searchbox')).toHaveCount(1);
@@ -225,6 +266,24 @@ async function expectNoHorizontalScroll(page: Page): Promise<void> {
     .toBe(0);
 }
 
+/** A lista de resultados do envio (e cada linha e mensagem dela) cabe na largura, sem rolar de lado. */
+async function expectUploadResultsFit(page: Page): Promise<void> {
+  const results = page.getByTestId('upload-results');
+  await expect(results).toBeVisible();
+  await expect
+    .poll(() =>
+      results.evaluate((list) =>
+        Math.max(
+          ...[list, ...Array.from(list.querySelectorAll('li, p'))].map(
+            (el) => el.scrollWidth - el.clientWidth,
+          ),
+        ),
+      ),
+    )
+    .toBe(0);
+  await expectNoHorizontalScroll(page);
+}
+
 /** O diálogo aberto não rola de lado e o botão de fechar fica inteiro na tela. */
 async function expectDialogFits(page: Page): Promise<void> {
   const dialog = page.getByRole('dialog');
@@ -238,14 +297,14 @@ test('nomes longos sem espaço (pasta de 80 caracteres, arquivo, busca) não ala
   page,
 }, testInfo) => {
   test.setTimeout(90_000);
-  const stamp = `${testInfo.project.name}_${Date.now().toString(36)}`;
-  const folder = `Campanha_Black_Friday_Stories_Reels_${stamp}_`.padEnd(80, 'x');
-  const filename = `Post_Instagram_Black_Friday_Campanha_Final_v3_aprovado_${stamp}.png`;
-  const seed = Date.now() + (testInfo.project.name === 'mobile' ? 3 : 4);
+  const tag = stamp(testInfo, '_');
+  const folder = `Campanha_Black_Friday_Stories_Reels_${tag}_`.padEnd(80, 'x');
+  const filename = `Post_Instagram_Black_Friday_Campanha_Final_v3_aprovado_${tag}.png`;
+  const seed = randomSeed();
 
   await login(page, DEMO.owner.email);
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/biblioteca');
+  await openLibrary(page);
   await createFolder(page, folder);
   // Raiz: o chip da pasta encolhe e trunca, com o nome inteiro na dica.
   const chip = page.getByRole('link', { name: folder, exact: true });
@@ -262,10 +321,36 @@ test('nomes longos sem espaço (pasta de 80 caracteres, arquivo, busca) não ala
   await page.getByRole('dialog').getByRole('button', { name: 'Fechar' }).click();
 
   // Arquivo de nome longo: grade, detalhe (título do diálogo) e confirmação.
-  await upload(page, { name: filename, mimeType: 'image/png', buffer: await uniquePng(seed) });
+  const longPng = await uniquePng(seed);
+  await upload(page, { name: filename, mimeType: 'image/png', buffer: longPng });
   await expect(page.getByTestId('upload-ok')).toBeVisible();
   await expect(page.getByTestId('media-item').filter({ hasText: filename })).toBeVisible();
   await expectNoHorizontalScroll(page);
+
+  // Mensagens por arquivo com dado longo sem espaço, todas de uma vez: a duplicata cita o
+  // nome existente; a recusa no navegador cita o tipo informado; o erro do servidor.
+  const longMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  await page.locator('input[type="file"]').setInputFiles([
+    { name: filename, mimeType: 'image/png', buffer: longPng },
+    {
+      name: `Planilha_${tag}_orcamento_campanha_final.xlsx`,
+      mimeType: longMime,
+      buffer: Buffer.from('xlsx'),
+    },
+    {
+      name: `Texto_disfarcado_de_imagem_${tag}_nao_e_foto.jpg`,
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from('isto não é uma imagem, é texto'),
+    },
+  ]);
+  await expect(page.getByTestId('upload-ok')).toHaveText(
+    `Já estava na biblioteca como "${filename}" (arquivo idêntico); nada foi enviado de novo.`,
+  );
+  await expect(page.getByTestId('upload-error')).toHaveText([
+    `Tipo de arquivo não aceito (${longMime}). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.`,
+    'Tipo de arquivo não aceito (desconhecido). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
+  ]);
+  await expectUploadResultsFit(page);
   await page.getByRole('button', { name: `Ver detalhes de ${filename}` }).click();
   const details = page.getByRole('dialog', { name: filename });
   await expect(details.getByText(folder, { exact: true })).toBeVisible();
@@ -281,7 +366,7 @@ test('nomes longos sem espaço (pasta de 80 caracteres, arquivo, busca) não ala
   await expectNoHorizontalScroll(page);
 
   // Busca longa sem espaço: o estado vazio repete o termo sem alargar a tela.
-  const term = `sem_resultado_${stamp}_`.padEnd(100, 'y');
+  const term = `sem_resultado_${tag}_`.padEnd(100, 'y');
   await page.getByLabel('Buscar').fill(term);
   await expect(page.getByText('Nenhum arquivo encontrado')).toBeVisible();
   await expectNoHorizontalScroll(page);
@@ -298,12 +383,33 @@ test('nomes longos sem espaço (pasta de 80 caracteres, arquivo, busca) não ala
   await expectNoHorizontalScroll(page);
 });
 
+test('nome longo de cliente sem espaço (cabeçalho da biblioteca e da página do cliente) não alarga a tela', async ({
+  page,
+}, testInfo) => {
+  // "Zz" no começo: fica depois do "Acme Café", o primeiro cliente que os outros testes abrem.
+  const name = `Zz_Cliente_${stamp(testInfo, '_')}_`.padEnd(120, 'n');
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/clientes/novo');
+  await page.getByLabel('Nome do cliente').fill(name);
+  await page.getByRole('button', { name: 'Cadastrar cliente' }).click();
+  await expect(page).toHaveURL(/\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/);
+  const ulid = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url())?.[1] ?? '';
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+
+  await page.goto(`/painel/biblioteca?cliente=${ulid}`);
+  await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Nenhum arquivo aqui ainda')).toBeVisible();
+  await expectNoHorizontalScroll(page);
+});
+
 test('criador não vê "Excluir" nem o aviso da nuvem; usuário do portal volta para /portal', async ({
   page,
 }) => {
   await login(page, DEMO.criador.email);
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/biblioteca');
+  await openLibrary(page);
   await expect(page.getByText('Enviar arquivos', { exact: true })).toBeVisible();
   await expect(page.getByTestId('cloud-notice')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Excluir', exact: true })).toHaveCount(0);

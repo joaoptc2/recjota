@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ClientStatus } from '../enums/client-status';
+import { cleanMultilineText, cleanSingleLineText } from '../rules/text';
 import { isKnownTimeZone } from '../rules/timezones';
 import { COLOR_FORMAT_MESSAGE, HEX_COLOR_6 } from './settings';
 
@@ -11,7 +12,9 @@ import { COLOR_FORMAT_MESSAGE, HEX_COLOR_6 } from './settings';
  * usuários"). Mensagens em pt-BR dizem o que aconteceu e o que fazer.
  */
 
-const MAX_TEXT = 255;
+/** Nome e razão social (string 255 da migration). */
+export const CLIENT_TEXT_MAX = 255;
+const MAX_TEXT = CLIENT_TEXT_MAX;
 export const DOCUMENT_MAX = 32;
 export const NOTES_MAX = 10_000;
 export const GUIDELINES_MAX = 10_000;
@@ -19,10 +22,15 @@ export const DEADLINE_HOURS_MIN = 1;
 /** 30 dias: o link mágico vale no máximo 168 h, mas o prazo pode ser maior. */
 export const DEADLINE_HOURS_MAX = 720;
 
-/** Texto opcional aparado: vazio vira `null`. */
-function optionalText(max: number, message: string) {
+/**
+ * Texto opcional limpo e aparado: vazio vira `null`. Sem os caracteres de
+ * controle (o NUL dava erro 500 no Postgres) nem os de direção; o de várias
+ * linhas mantém as quebras de linha.
+ */
+function optionalText(max: number, message: string, lines: 'single' | 'multi' = 'single') {
   return z
     .string()
+    .overwrite(lines === 'multi' ? cleanMultilineText : cleanSingleLineText)
     .trim()
     .max(max, message)
     .optional()
@@ -48,6 +56,7 @@ export function isCalendarDate(value: string): boolean {
 export const clientFormSchema = z.object({
   name: z
     .string({ error: 'Informe o nome do cliente.' })
+    .overwrite(cleanSingleLineText)
     .trim()
     .min(1, { error: 'Informe o nome do cliente.', abort: true })
     .max(MAX_TEXT, 'O nome pode ter no máximo 255 caracteres. Abrevie e tente de novo.'),
@@ -78,6 +87,7 @@ export const clientFormSchema = z.object({
   notes: optionalText(
     NOTES_MAX,
     `As observações podem ter no máximo ${NOTES_MAX.toLocaleString('pt-BR')} caracteres. Resuma e tente de novo.`,
+    'multi',
   ),
   /** Cor do cliente (`brand_colors.primary`); vazio = usa a cor da agência. */
   primaryColor: z
@@ -122,6 +132,7 @@ export const clientSettingsFormSchema = z.object({
   brandGuidelines: optionalText(
     GUIDELINES_MAX,
     `As diretrizes podem ter no máximo ${GUIDELINES_MAX.toLocaleString('pt-BR')} caracteres. Resuma e tente de novo.`,
+    'multi',
   ),
 });
 

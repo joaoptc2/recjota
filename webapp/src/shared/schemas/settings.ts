@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cleanSingleLineText } from '../rules/text';
 import { emailField } from './auth';
 
 /**
@@ -20,6 +21,7 @@ export const COLOR_FORMAT_MESSAGE = 'A cor precisa estar no formato #RRGGBB, por
 export const agencyBrandingSchema = z.object({
   agencyName: z
     .string({ error: 'Informe o nome da agência.' })
+    .overwrite(cleanSingleLineText)
     .trim()
     .min(1, { error: 'Informe o nome da agência.', abort: true })
     .max(

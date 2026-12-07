@@ -18,14 +18,14 @@ export async function GuestShell({
   return (
     <div className="flex min-h-dvh items-center justify-center px-4 py-10">
       <main id="conteudo" className="w-full max-w-sm">
-        <div className="mb-8 text-center">
+        <div className="mb-8 text-center [overflow-wrap:anywhere]">
           <p className="text-2xl font-semibold tracking-tight">{branding.name}</p>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{subtitle}</p>
         </div>
 
         <Card className="p-6">{children}</Card>
 
-        <p className="mt-6 text-center text-xs text-slate-400">
+        <p className="mt-6 text-center text-xs text-slate-400 [overflow-wrap:anywhere]">
           {branding.supportEmail ? (
             <>
               Precisa de ajuda?{' '}

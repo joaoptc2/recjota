@@ -76,9 +76,79 @@ describe('regras puras da mídia', () => {
       /^b{60}-[A-Za-z0-9]{8}\.mp4$/,
     );
     expect(slugify('Ação & Reação — Ünïcode')).toBe('acao-reacao-unicode');
+    // Nome só de símbolos: slug vazio → "arquivo"; "@" sozinho vira "at" (dicionário do Str::slug).
+    expect(safeStoredFilename('!!!.png', 'image/png')).toMatch(/^arquivo-[A-Za-z0-9]{8}\.png$/);
+    expect(safeStoredFilename('___.png', 'image/png')).toMatch(/^arquivo-[A-Za-z0-9]{8}\.png$/);
+    expect(safeStoredFilename('@.png', 'image/png')).toMatch(/^at-[A-Za-z0-9]{8}\.png$/);
+    // Pontuação some antes do corte: o "." do meio não vira "-".
+    expect(safeStoredFilename('foto.final.v2.jpeg', 'image/jpeg')).toMatch(
+      /^fotofinalv2-[A-Za-z0-9]{8}\.jpg$/,
+    );
+    // Corte em 60 depois do slug ("_" vira "-"; "@" vira "-at-").
+    expect(
+      safeStoredFilename(
+        'Campanha_Black_Friday_Stories_Reels_2026_v3_aprovado_pelo_cliente_final.png',
+        'image/png',
+      ),
+    ).toMatch(/^campanha-black-friday-stories-reels-2026-v3-aprovado-pelo-cl-[A-Za-z0-9]{8}\.png$/);
+    expect(safeStoredFilename(`${'x'.repeat(58)}@y.png`, 'image/png')).toMatch(
+      /^x{58}-a-[A-Za-z0-9]{8}\.png$/,
+    );
     expect(originalRelativePath(7, '01J0000000000000000000000A', 'x-ab.jpg')).toBe(
       'clients/7/midia/01J0000000000000000000000A-x-ab.jpg',
     );
+  });
+
+  it('slugify = Str::slug do Laravel 12 sobre Str::ascii (MIDIA-022): saídas do PHP', () => {
+    // Saídas esperadas do Str::slug do Laravel 12.69.2 sobre o Str::ascii (voku/portable-ascii
+    // 2.1.1). Não vieram de uma execução em PHP (sem vendor/ no repositório): vieram de uma
+    // emulação que segue as regras do Str.php 12.69.2 e do ASCII.php 2.1.1 e lê o mapa mesclado
+    // do voku como dado, comparada com o slugify em todos os pontos de código de U+0080 a
+    // U+2FFFF e em 20.000 nomes aleatórios.
+    const cases: Array<[string, string]> = [
+      // Acentos e letras sem decomposição.
+      ['Promoção de Verão', 'promocao-de-verao'],
+      ['Nº 1ª edição', 'no-1a-edicao'],
+      ['Straße Æsir Œuvre øre Łódź Þór', 'strasse-aesir-oeuvre-ore-lodz-thor'],
+      ['cafe\u0301', 'cafe'], // nome em NFD (macOS)
+      ['x²³', 'x23'],
+      ['ﬁle ™ ½', 'file'],
+      ['Ștefan Țara Ǻngel Ẁalter', 'stefan-tara-angel-walter'],
+      ['Ạnh Đức ẞig', 'anh-duc-ssig'],
+      // Letras latinas com decomposição canônica que o mapa do voku não traz: somem (a NFD
+      // sozinha deixaria a letra base), inclusive os sinais de Kelvin e de Ångström.
+      ['Ḁbc Ȁx Ǧol', 'bc-x-ol'],
+      ['ab\u212acd ab\u212bcd', 'abcd-abcd'],
+      // "@" → "-at-" e "_" → separador.
+      ['contato@agencia', 'contato-at-agencia'],
+      ['@', 'at'],
+      ['a_b__c', 'a-b-c'],
+      ['naïve-café_2024@home', 'naive-cafe-2024-at-home'],
+      // Pontuação é removida (não vira "-").
+      ['foto.final.v2', 'fotofinalv2'],
+      ["Tom's photo", 'toms-photo'],
+      ['100% real', '100-real'],
+      ['#hashtag', 'hashtag'],
+      ['Foto (cópia) — final!!', 'foto-copia-final'],
+      ['R$ 10,00 – €5 £3', 'r-1000-eur5-ps3'],
+      // Espaços (inclusive Unicode, tabulação e quebra de linha) e "-" em sequência: um "-" só, aparado.
+      ['foto   final', 'foto-final'],
+      ['  -- foto -- ', 'foto'],
+      ['a\u00a0b\u2003c\u200bd', 'a-b-c-d'],
+      ['a\tb\nc', 'a-b-c'],
+      // Só símbolos: vazio (o nome seguro usa "arquivo").
+      ['!!!', ''],
+      ['___', ''],
+    ];
+    for (const [input, expected] of cases) {
+      expect(slugify(input), JSON.stringify(input)).toBe(expected);
+    }
+    // Divergências registradas em MIDIA-022: outros alfabetos e os símbolos de moeda dessas
+    // escritas somem aqui (o voku translitera: "Привет" → "privet", "元" → "cny"), e a chave
+    // "Aι" do voku dá "ai" lá e "a" aqui. Só muda o nome interno no disco; o exibido é o original.
+    expect(slugify('Привет')).toBe('');
+    expect(slugify('元')).toBe('');
+    expect(slugify('Aι')).toBe('a');
   });
 
   it('busca: % _ e \\ escapados; acentos e maiúsculas dobrados como no translate do SQL (MIDIA-251)', () => {

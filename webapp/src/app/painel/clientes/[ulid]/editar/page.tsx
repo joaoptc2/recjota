@@ -55,7 +55,8 @@ export default async function EditClientPage({ params, searchParams }: PageProps
           initial={panelNoticeText(query[PANEL_NOTICE_PARAM])}
           initialError={panelErrorText(query[PANEL_ERROR_PARAM])}
         >
-          <div className="grid gap-4 lg:grid-cols-3">
+          {/* grid-cols-1 no celular: a coluna implícita cresceria até o min-content. */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <section className="card p-4 lg:col-span-2" aria-labelledby="dados">
               <h2 id="dados" className="mb-3 text-sm font-semibold">
                 Dados do cliente

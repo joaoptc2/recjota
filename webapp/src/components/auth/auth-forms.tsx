@@ -7,6 +7,7 @@ import { Field, fieldA11y, Input } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import { ROUTES } from '@/shared/routes';
+import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH } from '@/shared/schemas/auth';
 import { FormAlerts, fieldErrors, fieldValue } from './form-state';
 
 /**
@@ -32,6 +33,7 @@ export function LoginForm({ action, returnTo }: { action: FormAction; returnTo?:
             {...fieldA11y('email', email)}
             name="email"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             autoComplete="username"
             required
@@ -45,6 +47,7 @@ export function LoginForm({ action, returnTo }: { action: FormAction; returnTo?:
             {...fieldA11y('password', password)}
             name="password"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="current-password"
             required
           />
@@ -77,6 +80,7 @@ export function ForgotPasswordForm({ action }: { action: FormAction }) {
             {...fieldA11y('email', email)}
             name="email"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             autoComplete="username"
             required
@@ -117,6 +121,7 @@ export function ResetPasswordForm({
             {...fieldA11y('email', emailErrors)}
             name="email"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             autoComplete="username"
             required
@@ -129,6 +134,7 @@ export function ResetPasswordForm({
             {...fieldA11y('password', password)}
             name="password"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
             autoFocus
@@ -139,6 +145,7 @@ export function ResetPasswordForm({
             id="passwordConfirmation"
             name="passwordConfirmation"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
           />
@@ -174,6 +181,7 @@ export function InvitationForm({
             {...fieldA11y('name', nameErrors)}
             name="name"
             type="text"
+            maxLength={NAME_MAX_LENGTH}
             autoComplete="name"
             required
             autoFocus
@@ -186,6 +194,7 @@ export function InvitationForm({
             {...fieldA11y('password', password)}
             name="password"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
           />
@@ -195,6 +204,7 @@ export function InvitationForm({
             id="passwordConfirmation"
             name="passwordConfirmation"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
           />
@@ -223,6 +233,7 @@ export function FirstOwnerForm({ action, accessKey }: { action: FormAction; acce
             {...fieldA11y('name', nameErrors)}
             name="name"
             type="text"
+            maxLength={NAME_MAX_LENGTH}
             autoComplete="name"
             required
             autoFocus
@@ -235,6 +246,7 @@ export function FirstOwnerForm({ action, accessKey }: { action: FormAction; acce
             {...fieldA11y('email', emailErrors)}
             name="email"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             autoComplete="username"
             required
@@ -247,6 +259,7 @@ export function FirstOwnerForm({ action, accessKey }: { action: FormAction; acce
             {...fieldA11y('password', password)}
             name="password"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
           />
@@ -256,6 +269,7 @@ export function FirstOwnerForm({ action, accessKey }: { action: FormAction; acce
             id="passwordConfirmation"
             name="passwordConfirmation"
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             autoComplete="new-password"
             required
           />

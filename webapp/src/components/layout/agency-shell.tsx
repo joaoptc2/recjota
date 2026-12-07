@@ -36,7 +36,9 @@ export function AgencyShell({
       <div className="lg:flex">
         <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:block lg:h-dvh dark:border-slate-800 dark:bg-slate-900">
           <div className="flex h-full flex-col p-4">
-            <div className="px-2 py-3">
+            {/* Nome da agência e do usuário (até 255 caracteres sem espaço) quebram em
+                qualquer ponto em vez de passar da barra de 256 px e alargar a página. */}
+            <div className="px-2 py-3 [overflow-wrap:anywhere]">
               <p className="text-lg font-semibold tracking-tight">{agencyName}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">Painel da agência</p>
             </div>
@@ -44,7 +46,10 @@ export function AgencyShell({
             <AgencySidebarNav keys={navKeys} />
 
             <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-              <p className="px-3 text-sm font-medium" data-testid="user-name">
+              <p
+                className="px-3 text-sm font-medium [overflow-wrap:anywhere]"
+                data-testid="user-name"
+              >
                 {userName}
               </p>
               <p className="px-3 text-xs text-slate-500 dark:text-slate-400">{roleLabel}</p>

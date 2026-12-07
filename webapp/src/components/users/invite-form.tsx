@@ -3,8 +3,10 @@
 import { useActionState } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
+import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
+import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH } from '@/shared/schemas/auth';
 
 type State = ActionResult<{ role: string }> | null;
 
@@ -36,12 +38,18 @@ export function InviteForm({
   const email = failed ? (fieldValue(state, 'email') ?? '') : '';
   const formKey = `${state === null ? 'novo' : state.ok ? `ok-${state.message}` : 'erro'}-${role}-${name}-${email}`;
   const idPrefix = clientUlid === undefined ? 'invite' : 'client-invite';
+  const sizeGuard = useFormSizeGuard(state);
   return (
     <>
-      <FormAlerts state={state} fields={['name', 'email', 'role', 'clientUlid']} />
+      <FormAlerts
+        state={state}
+        fields={['name', 'email', 'role', 'clientUlid']}
+        localError={sizeGuard.error}
+      />
       <form
         key={formKey}
         action={formAction}
+        onSubmit={sizeGuard.onSubmit}
         className="grid gap-3 sm:grid-cols-4"
         noValidate
         data-testid={`${idPrefix}-form`}
@@ -51,7 +59,7 @@ export function InviteForm({
           <Input
             {...fieldA11y(`${idPrefix}-name`, fieldErrors(state, 'name'))}
             name="name"
-            maxLength={255}
+            maxLength={NAME_MAX_LENGTH}
             autoComplete="off"
             defaultValue={name}
           />
@@ -61,6 +69,7 @@ export function InviteForm({
             {...fieldA11y(`${idPrefix}-email`, fieldErrors(state, 'email'))}
             name="email"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             autoComplete="off"
             required

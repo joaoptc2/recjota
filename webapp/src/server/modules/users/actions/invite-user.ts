@@ -15,6 +15,7 @@ import { clients, invitations, users } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { DomainError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
+import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { sendMail } from '@/server/mail/send';
 import { ROUTES } from '@/shared/routes';
@@ -74,11 +75,14 @@ export async function inviteUser(
   const db = getDb();
   let client: { id: number; name: string; timezone: string } | null = null;
   if (data.clientUlid !== null) {
-    const [found] = await db
-      .select({ id: clients.id, name: clients.name, timezone: clients.timezone })
-      .from(clients)
-      .where(and(eq(clients.ulid, data.clientUlid), isNull(clients.deletedAt)))
-      .limit(1);
+    // ULID malformado (até com NUL, que o Postgres recusaria com erro 500) = cliente não achado.
+    const [found] = isUlid(data.clientUlid)
+      ? await db
+          .select({ id: clients.id, name: clients.name, timezone: clients.timezone })
+          .from(clients)
+          .where(and(eq(clients.ulid, data.clientUlid), isNull(clients.deletedAt)))
+          .limit(1)
+      : [];
     if (found === undefined) {
       throw ValidationError.field('clientUlid', MESSAGES.inviteClientNotFound);
     }

@@ -1,4 +1,4 @@
-import { DEMO, expect, isMobile, login, test } from './fixtures';
+import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 
 const AGENCY_AREAS = [
   'Painel',
@@ -36,6 +36,8 @@ test('owner demo entra, cai no painel e vê toda a navegação', async ({ page }
       'Calendário',
       'Aprovações',
     ]);
+    // O menu é um diálogo do React: clicar antes de hidratar não abre nada.
+    await waitForHydration(page.getByRole('button', { name: 'Abrir menu' }));
     await page.getByRole('button', { name: 'Abrir menu' }).click();
     const menu = page.getByRole('dialog').getByRole('navigation', { name: 'Menu' });
     await expect(menu.getByRole('link')).toHaveText(AGENCY_AREAS);

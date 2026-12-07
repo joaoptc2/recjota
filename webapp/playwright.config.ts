@@ -9,7 +9,8 @@ import { chromium, defineConfig, devices } from '@playwright/test';
  *
  * O webServer recria o banco `recjota_e2e` (migrations + seed de
  * demonstração, scripts/e2e-db.ts) e sobe o build standalone na porta 3100
- * como a imagem Docker (scripts/e2e-server.mjs), em modo produção (CSP,
+ * como a imagem Docker (scripts/e2e-server.mjs: copiado para fora da árvore
+ * do projeto, sem node_modules acima, como /app/web), em modo produção (CSP,
  * cookies `secure`, service worker). Cada
  * teste manda um IP próprio em X-Forwarded-For (tests/e2e/fixtures.ts), para
  * os limites de tentativas por IP (20 logins por minuto) valerem por teste:
@@ -33,8 +34,8 @@ const DATABASE_URL =
 const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
 /**
  * Pasta de arquivos (logos enviadas) própria de cada porta, fora do build:
- * caminho absoluto, porque o servidor standalone muda o diretório atual para
- * .next/standalone. O scripts/e2e-db.ts a esvazia no início de cada execução.
+ * caminho absoluto, porque o servidor standalone roda de outra pasta (a cópia
+ * fora do projeto). O scripts/e2e-db.ts a esvazia no início de cada execução.
  */
 const STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${PORT}`);
 
@@ -108,6 +109,9 @@ export default defineConfig({
     url: `${baseURL}/api/health`,
     reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
     timeout: 180_000,
+    // SIGTERM (e não o SIGKILL padrão): o scripts/e2e-server.mjs encerra o servidor e o
+    // worker e apaga a cópia do standalone em $TMPDIR (~80 MB por porta).
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
     env: {
       PORT: String(PORT),
       APP_URL: baseURL,

@@ -9,7 +9,7 @@ import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { getStorage } from '@/server/storage';
 import { MediaProcessingStatus } from '@/shared/enums';
 import { isVideoMime, MEDIA_DERIVATIVES } from '@/shared/rules/media';
-import { extractVideoFrame, probeVideo, renderDerivatives } from './media-tools';
+import { extractVideoFrame, MediaReadError, probeVideo, renderDerivatives } from './media-tools';
 import { listStalePendingAssets } from './queries';
 import { derivativeRelativePath } from './rules';
 
@@ -20,9 +20,14 @@ import { derivativeRelativePath } from './rules';
  *   q82) em WebP; em vídeo, a partir de um quadro de capa tirado com o
  *   ffmpeg. Idempotente: só age sobre mídia `pending`, grava os arquivos de
  *   forma atômica com nome fixo pelo ULID e marca `ready` com um UPDATE
- *   condicional; falha de leitura marca `failed` (a mídia continua na
- *   biblioteca, sem miniatura). Mídia excluída no meio do caminho tem os
- *   derivados apagados.
+ *   condicional. O que é defeito do arquivo (o sharp não decodifica, o
+ *   ffprobe/ffmpeg sai com erro ou passa do tempo limite, original sumiu)
+ *   marca `failed`: a mídia continua na biblioteca, sem miniatura, e a tela
+ *   diz para excluir e enviar de novo. O que é do servidor (ffmpeg/ffprobe
+ *   fora do PATH do worker, falha ao gravar no disco ou no banco) faz o job
+ *   falhar sem marcar nada: a mídia fica `pending` e a limpeza horária
+ *   reenfileira, e ela se resolve sozinha quando o servidor volta ao normal.
+ *   Mídia excluída no meio do caminho tem os derivados apagados.
  * - `cleanup-temp-media` (agendamento `limpar-temporarios`, de hora em
  *   hora): apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio
  *   interrompido, temporário esquecido) e reenfileira as mídias que ficaram
@@ -103,6 +108,15 @@ export async function generateMediaDerivatives(
     }
     buffers = await renderDerivatives(input, [MEDIA_DERIVATIVES.thumb, MEDIA_DERIVATIVES.preview]);
   } catch (error) {
+    if (error instanceof MediaReadError && error.reason === 'tool_missing') {
+      // Falha do servidor, não do arquivo: marcar `failed` mandaria excluir e enviar
+      // de novo, o que não resolve. Fica `pending`; a limpeza horária reenfileira.
+      log.error(
+        { err: error, asset: asset.ulid },
+        'ffmpeg/ffprobe não encontrado no PATH do worker: a miniatura do vídeo fica pendente até instalar o ffmpeg (a limpeza de hora em hora tenta de novo)',
+      );
+      throw error;
+    }
     log.warn({ err: error, asset: asset.ulid }, 'Não foi possível gerar a miniatura da mídia');
     await markFailed(asset.id);
     return 'failed';

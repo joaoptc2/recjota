@@ -13,6 +13,7 @@ import { Alert } from '@/components/ui/display';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
 import type { ActionResult } from '@/server/lib/action-result';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
+import { exceedsServerActionBodyLimit, FORM_TOO_LARGE_MESSAGE } from '@/shared/rules/form-size';
 import { MEDIA_FOLDER_NAME_MAX } from '@/shared/rules/media';
 
 interface FolderLink {
@@ -51,6 +52,11 @@ function FolderNameDialog({
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
+    if (exceedsServerActionBodyLimit(formData.entries())) {
+      // O Next recusaria o corpo antes da ação (e a tela iria para o "Erro 500").
+      setState({ ok: false, message: FORM_TOO_LARGE_MESSAGE, errors: {}, status: 413 });
+      return;
+    }
     startTransition(async () => {
       const result = await submit(formData);
       if (result.ok) {

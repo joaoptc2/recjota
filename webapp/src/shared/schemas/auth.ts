@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RoleName } from '../enums/role-name';
+import { cleanSingleLineText } from '../rules/text';
 
 /**
  * Schemas zod dos formulários de autenticação, convite e primeiro acesso.
@@ -12,10 +13,16 @@ import { RoleName } from '../enums/role-name';
  * de tradução (AUTH-225), aqui há texto que diz o que fazer.
  *
  * Regras de entrada (AUTH-302): e-mail e nome são aparados (`trim`); senha
- * nunca é aparada (um espaço no fim faz parte da senha).
+ * nunca é aparada (um espaço no fim faz parte da senha). Nomes perdem os
+ * caracteres de controle e de direção (`cleanSingleLineText`: o NUL dava
+ * erro 500 no Postgres); senha e token ficam como vieram (a senha vira hash
+ * e o token é conferido pelo hash).
  */
 
 const MAX_TEXT = 255;
+/** Nome de pessoa (convite, aceite, primeiro acesso) e e-mail: string 255. */
+export const NAME_MAX_LENGTH = MAX_TEXT;
+export const EMAIL_MAX_LENGTH = MAX_TEXT;
 /** Teto de tamanho da senha: protege o hash (argon2) de entradas gigantes. */
 export const PASSWORD_MAX_LENGTH = 1024;
 
@@ -120,6 +127,7 @@ export function acceptInvitationSchema(options: PasswordPolicyOptions) {
     .object({
       name: z
         .string({ error: 'Informe seu nome.' })
+        .overwrite(cleanSingleLineText)
         .trim()
         .min(1, { error: 'Informe seu nome.', abort: true })
         .max(MAX_TEXT, 'O nome pode ter no máximo 255 caracteres. Abrevie e tente de novo.'),
@@ -139,6 +147,7 @@ export type AcceptInvitationInput = z.input<ReturnType<typeof acceptInvitationSc
 export const inviteUserSchema = z.object({
   name: z
     .string()
+    .overwrite(cleanSingleLineText)
     .trim()
     .max(MAX_TEXT, 'O nome pode ter no máximo 255 caracteres. Abrevie e tente de novo.')
     .optional()
@@ -167,6 +176,7 @@ export const firstOwnerSchema = z
   .object({
     name: z
       .string({ error: 'Informe seu nome.' })
+      .overwrite(cleanSingleLineText)
       .trim()
       .min(1, { error: 'Informe seu nome.', abort: true })
       .max(MAX_TEXT, 'O nome pode ter no máximo 255 caracteres. Abrevie e tente de novo.'),

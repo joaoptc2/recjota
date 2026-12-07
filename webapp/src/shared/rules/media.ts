@@ -159,12 +159,17 @@ export function emptySearchMessage(filters: {
   return `Não há ${what}${named}${where}. Limpe a busca ou troque o tipo para ver tudo.`;
 }
 
+/** Tamanho máximo da busca da biblioteca (o campo tem o mesmo `maxLength`). */
+export const MEDIA_SEARCH_MAX = 100;
+
 /**
  * Busca da biblioteca: sem caracteres de controle nem de direção (o NUL
  * derrubava a consulta com erro 500), aparada, até 100 caracteres.
  */
 export function parseMediaSearch(value: unknown): string {
-  return typeof value === 'string' ? stripUnsafeCharacters(value).trim().slice(0, 100) : '';
+  return typeof value === 'string'
+    ? stripUnsafeCharacters(value).trim().slice(0, MEDIA_SEARCH_MAX)
+    : '';
 }
 
 /**

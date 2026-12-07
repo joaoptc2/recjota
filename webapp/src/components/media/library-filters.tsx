@@ -6,6 +6,7 @@ import { buttonClasses } from '@/components/ui/button';
 import { Input, Label, Select } from '@/components/ui/form';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
 import {
+  MEDIA_SEARCH_MAX,
   MEDIA_TYPE_FILTERS,
   type MediaTypeFilter,
   parseMediaTypeFilter,
@@ -94,7 +95,7 @@ export function LibraryFilters({
           name="busca"
           placeholder="nome do arquivo"
           autoComplete="off"
-          maxLength={100}
+          maxLength={MEDIA_SEARCH_MAX}
           value={text}
           onChange={(event) => {
             const value = event.target.value;

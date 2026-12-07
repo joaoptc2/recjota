@@ -74,7 +74,11 @@ export default async function ClientPage({
       />
       <div className="mt-4 lg:mt-6">
         <PageFeedbackProvider initial={notice}>
-          <div className="grid gap-4 lg:grid-cols-3">
+          {/* grid-cols-1 (minmax(0, 1fr)) também no celular: sem trilha definida, a
+              coluna implícita crescia até o min-content do maior texto (um nome
+              com truncate, um e-mail longo) e alargava todos os cartões. Textos com
+              dado do usuário quebram em qualquer ponto ([overflow-wrap:anywhere]). */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <section className="card p-4 lg:col-span-1" aria-labelledby="aprovacao">
               <div className="flex items-center justify-between gap-2">
                 <h2 id="aprovacao" className="text-sm font-semibold">
@@ -136,7 +140,9 @@ export default async function ClientPage({
                   <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
                     Diretrizes da marca
                   </h3>
-                  <p className="mt-1 whitespace-pre-line text-sm">{approval.brandGuidelines}</p>
+                  <p className="mt-1 whitespace-pre-line text-sm [overflow-wrap:anywhere]">
+                    {approval.brandGuidelines}
+                  </p>
                 </div>
               )}
             </section>
@@ -162,7 +168,7 @@ export default async function ClientPage({
                     className="size-14 shrink-0 rounded-lg border border-slate-200 bg-white object-contain dark:border-slate-700"
                   />
                 )}
-                <dl className="grid min-w-0 flex-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+                <dl className="grid min-w-0 flex-1 grid-cols-1 gap-x-6 gap-y-2 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
                   <div>
                     <dt className="text-slate-500 dark:text-slate-400">Situação</dt>
                     <dd className="mt-0.5">
@@ -278,7 +284,7 @@ export default async function ClientPage({
                             </span>
                           )}
                         </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                           {member.email} · {member.roleLabel}
                           {member.isPrimaryContact ? ' · contato principal' : ''}
                         </p>
@@ -349,7 +355,7 @@ export default async function ClientPage({
                           <p className="truncate text-sm font-medium">
                             {invitation.name ?? invitation.email}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                             {invitation.email} · {invitation.roleLabel} · expira{' '}
                             {invitation.expiresOn}
                           </p>

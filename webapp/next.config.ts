@@ -23,6 +23,16 @@ const nextConfig: NextConfig = {
     'playwright-core',
     'pino',
   ],
+  // Arquivos que o rastreamento do standalone não vê e o servidor carrega em
+  // tempo de execução. O file-type vai empacotado no chunk do servidor, mas o
+  // fileTypeFromFile (envio de mídia, /m/<token>) faz `import('strtok3')` com
+  // especificador não literal (webpackIgnore): sem isto, na imagem (que roda
+  // de /app/web, sem node_modules acima) todo envio caía em
+  // ERR_MODULE_NOT_FOUND. O e2e roda o standalone fora da árvore do projeto
+  // e confere os import() dinâmicos dos chunks (scripts/e2e-server.mjs).
+  outputFileTracingIncludes: {
+    '/*': ['node_modules/strtok3/**/*'],
+  },
   poweredByHeader: false,
   reactStrictMode: true,
   experimental: {

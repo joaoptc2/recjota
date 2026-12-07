@@ -1,5 +1,6 @@
-import type { Page, TestInfo } from '@playwright/test';
-import { DEMO, E2E_USERS, expect, login, test } from './fixtures';
+import { randomBytes } from 'node:crypto';
+import type { Locator, Page, TestInfo } from '@playwright/test';
+import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
 
 /**
  * Fluxos de clientes e usuários (Fase B, passo 1), no celular (390 px) e no
@@ -15,8 +16,9 @@ const LOGO_PNG = Buffer.from(
 
 const GESTOR_EMAIL = 'gestor@agencia.test';
 
+/** Projeto, hora e sufixo aleatório: dois testes no mesmo milissegundo não colidem. */
 function unique(testInfo: TestInfo, label: string): string {
-  return `${label} ${testInfo.project.name} ${Date.now().toString(36)}`;
+  return `${label} ${testInfo.project.name} ${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
 }
 
 /** Owner cadastra um cliente pela tela e devolve o ULID da URL. */
@@ -42,7 +44,7 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
 }, testInfo) => {
   // Com apóstrofo: as confirmações (diálogo) funcionam com qualquer nome (CLIENTES-197).
   const name = unique(testInfo, "Padaria D'Ouro");
-  const email = `aprovador-${testInfo.project.name}-${Date.now().toString(36)}@cliente.test`;
+  const email = `aprovador-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
 
   await login(page, DEMO.owner.email);
   await expect(page).toHaveURL(/\/painel$/);
@@ -261,6 +263,7 @@ test('owner troca o papel de uma pessoa do cliente e o retorno aparece no topo',
   const julia = page.getByRole('listitem').filter({ hasText: 'leitor@bonsai.test' });
   await expect(julia).toContainText('Visualizador do cliente');
 
+  await waitForHydration(julia.getByRole('button', { name: 'Mudar papel' }));
   await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_admin');
   await julia.getByRole('button', { name: 'Mudar papel' }).click();
   await expect(page.getByTestId('page-success')).toHaveText(
@@ -285,6 +288,8 @@ test('Configurações: desativar pede confirmação, reativar não; retornos no 
   const row = page.getByTestId('agency-user').filter({ hasText: target.email });
   await expect(row).toContainText('Ativo');
 
+  // O diálogo de confirmação é do React: clicar antes de hidratar não abre nada.
+  await waitForHydration(row.getByRole('button', { name: 'Desativar' }));
   await row.getByRole('button', { name: 'Desativar' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText(
@@ -311,6 +316,7 @@ test('Configurações: admin que tenta desativar o proprietário recebe o erro n
   await page.goto('/painel/configuracoes');
   const owner = page.getByTestId('agency-user').filter({ hasText: DEMO.owner.email });
   // O botão aparece pela policy (update); a regra de owner recusa ao confirmar.
+  await waitForHydration(owner.getByRole('button', { name: 'Desativar' }));
   await owner.getByRole('button', { name: 'Desativar' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Desativar' }).click();
   await expect(page.getByTestId('page-error')).toHaveText(
@@ -318,4 +324,166 @@ test('Configurações: admin que tenta desativar o proprietário recebe o erro n
   );
   await expect(owner).toContainText('Ativo');
   await expect(owner).not.toContainText('Desativado');
+});
+
+test('texto além do limite: o campo para no maxLength e um corpo acima de 1 MB não vira a página de erro 500', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const tooLarge =
+    'O formulário ficou grande demais para enviar (o limite é de 1 MB): algum campo tem texto demais. Resuma o texto e tente de novo.';
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const ulid = await createClientAsOwner(page, unique(testInfo, 'Limites'));
+  await page.goto(`/painel/clientes/${ulid}/editar`);
+
+  // Colar mais que o limite do schema: o navegador para nos 10.000 caracteres.
+  for (const label of ['Observações (opcional)', 'Diretrizes da marca (opcional)']) {
+    const field = page.getByLabel(label);
+    await expect(field).toHaveAttribute('maxlength', '10000');
+    await field.fill('a'.repeat(10_050));
+    await expect
+      .poll(() => field.evaluate((el: HTMLTextAreaElement) => el.value.length))
+      .toBe(10_000);
+  }
+  await page.getByRole('button', { name: 'Salvar dados do cliente' }).click();
+  await expect(page.getByText('Dados do cliente salvos.')).toBeVisible();
+
+  // Sem o maxLength (página alterada, extensão do navegador): 1,1 MB num campo. O Next
+  // recusaria o corpo antes do caso de uso (413) e a tela iria para o "Erro 500"; o
+  // formulário barra o envio e diz o que fazer.
+  const forms = [
+    ['Observações (opcional)', 'Salvar dados do cliente'],
+    ['Diretrizes da marca (opcional)', 'Salvar configuração de aprovação'],
+  ] as const;
+  for (const [index, [label, button]] of forms.entries()) {
+    const field = page.getByLabel(label);
+    // A conferência roda no onSubmit do React: sem hidratar, o envio nativo sairia.
+    await waitForHydration(field);
+    await field.evaluate((el: HTMLTextAreaElement) => {
+      el.removeAttribute('maxlength');
+      el.value = 'b'.repeat(1_100_000);
+    });
+    await page.getByRole('button', { name: button }).click();
+    // Cada formulário mostra o aviso no próprio alerta (o do anterior continua na tela).
+    await expect(page.getByText(tooLarge)).toHaveCount(index + 1);
+    await expect(page.getByText(tooLarge).nth(index)).toBeVisible();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`/painel/clientes/${ulid}/editar(#.*)?$`));
+  }
+});
+
+/** A página não rola de lado (regra mobile-first: nada passa da largura da janela). */
+async function expectNoHorizontalScroll(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    )
+    .toBe(0);
+}
+
+/** O conteúdo não passa da largura do próprio elemento (texto vazando ou cortado no cartão). */
+async function expectFits(locator: Locator): Promise<void> {
+  await expect.poll(() => locator.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+}
+
+test('nomes, e-mails e endereços longos sem espaço não alargam as telas de clientes e Configurações', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const tag = `${testInfo.project.name}_${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
+  // "Zz" no começo: fica depois dos clientes que os outros testes abrem primeiro.
+  const name = `Zz_Cliente_${tag}_`.padEnd(120, 'n');
+  const inviteName = `Convidado_${tag}_`.padEnd(200, 'c');
+  const inviteEmail = `aprovador.${tag}@cliente-com-um-dominio-bem-comprido-para-teste.test`;
+  const notesUrl =
+    'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789?usp=sharing';
+  const guidelinesUrl =
+    'https://www.exemplo-de-marca.com.br/manual-da-marca/versao-final-aprovada-2026.pdf';
+  const person = E2E_USERS.longNames;
+
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const ulid = await createClientAsOwner(page, name);
+  await expectNoHorizontalScroll(page);
+
+  // Edição: o "← <cliente>" (BackLink) leva o nome longo.
+  await page.goto(`/painel/clientes/${ulid}/editar`);
+  await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  await page.getByLabel('Observações (opcional)').fill(`Drive: ${notesUrl}`);
+  await page.getByRole('button', { name: 'Salvar dados do cliente' }).click();
+  await expect(page.getByText('Dados do cliente salvos.')).toBeVisible();
+  await page.getByLabel('Diretrizes da marca (opcional)').fill(`Manual: ${guidelinesUrl}`);
+  await page.getByRole('button', { name: 'Salvar configuração de aprovação' }).click();
+  await expect(page.getByText('Configuração de aprovação salva.')).toBeVisible();
+  await expectNoHorizontalScroll(page);
+
+  // Detalhe: observações e diretrizes com endereço longo, convite com nome e e-mail longos e
+  // pessoa da equipe de nome longo no seletor e na lista de quem tem acesso.
+  await page.goto(`/painel/clientes/${ulid}`);
+  await expect(page.getByText(`Drive: ${notesUrl}`)).toBeVisible();
+  await expect(page.getByText(`Manual: ${guidelinesUrl}`)).toBeVisible();
+  await expectNoHorizontalScroll(page);
+
+  const invite = page.getByTestId('client-invite-form');
+  await invite.getByLabel('Nome (opcional)').fill(inviteName);
+  await invite.getByLabel('E-mail').fill(inviteEmail);
+  await invite.getByRole('button', { name: 'Enviar convite' }).click();
+  await expect(
+    page.getByText(`Convite enviado para ${inviteEmail}. O link vale por 7 dias.`),
+  ).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: inviteEmail })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+
+  await page.getByLabel('Pessoa da equipe').selectOption({
+    label: `${person.name} · Criador de conteúdo · ${person.email}`,
+  });
+  await page.getByRole('button', { name: 'Dar acesso' }).click();
+  await expect(page.getByText(`${person.name} agora tem acesso a ${name}.`)).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: person.email })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  for (const section of await page.locator('main section').all()) {
+    await expectFits(section);
+  }
+
+  // Lista de clientes: cartão no celular; no desktop a tabela cabe no cartão (overflow-hidden),
+  // sem cortar as colunas da direita.
+  await page.goto('/painel/clientes');
+  await expect(page.getByRole('link', { name }).filter({ visible: true })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  if (!isMobile(page)) {
+    await expectFits(page.locator('main .card').filter({ has: page.locator('table') }));
+  }
+
+  // Configurações: o convite (com o nome do cliente) e a pessoa da equipe com e-mail longo.
+  await page.goto('/painel/configuracoes');
+  await expect(
+    page.getByTestId('pending-invitation').filter({ hasText: inviteEmail }),
+  ).toContainText(name);
+  await expect(page.getByTestId('agency-user').filter({ hasText: person.email })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  for (const section of await page.locator('main section').all()) {
+    await expectFits(section);
+  }
+
+  // A própria pessoa de nome longo: o nome na barra lateral (desktop) e no menu (celular).
+  await page.context().clearCookies();
+  await login(page, person.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await expectNoHorizontalScroll(page);
+  if (isMobile(page)) {
+    const menu = page.getByRole('button', { name: 'Abrir menu' });
+    await waitForHydration(menu);
+    await menu.click();
+    const drawer = page.getByRole('dialog');
+    await expect(drawer.getByText(person.name)).toBeVisible();
+    await expectFits(drawer);
+  } else {
+    await expect(page.getByTestId('user-name')).toHaveText(person.name);
+    await expectFits(page.locator('aside'));
+  }
+  await expectNoHorizontalScroll(page);
 });

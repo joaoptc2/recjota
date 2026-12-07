@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import sharp from 'sharp';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
 import { getQueue, JobName, QueueName } from '@/server/jobs/queues';
 import { schedulers, syncSchedulers } from '@/server/jobs/schedulers';
+import { logger } from '@/server/lib/logger';
 import {
   cleanupTemporaryMedia,
   generateMediaDerivatives,
@@ -16,17 +17,19 @@ import {
   TEMP_FILES_TTL_MS,
 } from '@/server/modules/media/jobs';
 import { extractVideoFrame, MediaReadError, probeVideo } from '@/server/modules/media/media-tools';
+import { getStorage } from '@/server/storage';
 import { MediaProcessingStatus } from '@/shared/enums';
 import { processors } from '@/worker/processors';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createMediaAsset } from '../../helpers/factories';
 import {
-  hasFfmpeg,
   jpeg,
   jpegWithOrientation,
   makeVideo,
   png,
+  requireFfmpeg,
   setupTemporaryStorage,
+  skipVideoTests,
 } from '../../helpers/media';
 
 const storage = setupTemporaryStorage('rj-derivados-');
@@ -149,7 +152,9 @@ describe('job generate-media-derivatives (miniatura e preview no worker)', () =>
     expect(processors[JobName.CleanupTempMedia]).toBeTypeOf('function');
   });
 
-  describe.skipIf(!hasFfmpeg())('vídeo (ffmpeg)', () => {
+  describe.skipIf(skipVideoTests())('vídeo (ffmpeg)', () => {
+    beforeAll(requireFfmpeg);
+
     it('quadro de capa vira miniatura e preview; vídeo sem dimensões é lido de novo pelo ffprobe (Adaptações, item 5)', async () => {
       const video = await readFile(makeVideo(scratch, { seconds: 1.5, width: 640, height: 360 }));
       const asset = await pendingAsset(video, {
@@ -206,6 +211,48 @@ describe('job generate-media-derivatives (miniatura e preview no worker)', () =>
       expect((await extractVideoFrame(real, 1000)).length).toBeGreaterThan(0);
     });
 
+    it('ffmpeg/ffprobe fora do PATH do worker não marca failed: fica pending, a limpeza reenfileira e com o ffmpeg de volta o job conclui (MIDIA-340)', async () => {
+      const video = await readFile(makeVideo(scratch, { seconds: 1, width: 320, height: 240 }));
+      const asset = await pendingAsset(video, {
+        mimeType: 'video/mp4',
+        width: null,
+        height: null,
+        durationMs: null,
+        createdAt: new Date(Date.now() - STALE_PENDING_MS - 60_000),
+      });
+      const errorLog = vi.spyOn(logger, 'error');
+      const emptyBin = mkdtempSync(path.join(scratch, 'sem-ffmpeg-'));
+      vi.stubEnv('PATH', emptyBin);
+      try {
+        // O job falha (a fila registra o erro) e diz no log o que fazer; a mídia não vira
+        // `failed`, que mandaria excluir e enviar de novo (não resolve: o defeito é do servidor).
+        const failure = await generateMediaDerivatives(asset.id).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(MediaReadError);
+        expect((failure as MediaReadError).reason).toBe('tool_missing');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(errorLog).toHaveBeenCalledWith(
+        expect.objectContaining({ asset: asset.ulid }),
+        expect.stringContaining('ffmpeg/ffprobe não encontrado no PATH do worker'),
+      );
+      errorLog.mockRestore();
+      expect(await reload(asset.id)).toMatchObject({
+        processingStatus: MediaProcessingStatus.Pending,
+        localThumbPath: null,
+      });
+
+      // ffmpeg instalado de novo: a limpeza horária reenfileira e o job seguinte conclui.
+      expect((await cleanupTemporaryMedia()).requeued).toBe(1);
+      expect(await generateMediaDerivatives(asset.id)).toBe('ready');
+      expect(await reload(asset.id)).toMatchObject({
+        processingStatus: MediaProcessingStatus.Ready,
+        width: 320,
+        height: 240,
+        durationMs: 1000,
+      });
+    });
+
     it('vídeo que o ffmpeg não abre marca failed', async () => {
       const broken = Buffer.concat([
         Buffer.from('\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41', 'latin1'),
@@ -258,6 +305,42 @@ describe('limpeza horária (agendamento limpar-temporarios)', () => {
     expect(jobs.map((job) => [job.name, job.data])).toEqual([
       [JobName.GenerateMediaDerivatives, { assetId: stale.id }],
     ]);
+  });
+
+  it('falha técnica ao gravar a miniatura não deixa a mídia sem miniatura para sempre: fica pending, a limpeza reenfileira e o job seguinte conclui (MIDIA-340)', async () => {
+    const asset = await pendingAsset(await jpeg(600, 400), {
+      createdAt: new Date(Date.now() - STALE_PENDING_MS - 60_000),
+    });
+    const diskFull = Object.assign(new Error('ENOSPC: no space left on device, write'), {
+      code: 'ENOSPC',
+    });
+    const write = vi.spyOn(getStorage(), 'write').mockRejectedValueOnce(diskFull);
+    try {
+      // O job falha (a fila registra o erro) sem marcar `failed`: não é defeito do arquivo.
+      await expect(generateMediaDerivatives(asset.id)).rejects.toThrow('ENOSPC');
+    } finally {
+      write.mockRestore();
+    }
+    expect(await reload(asset.id)).toMatchObject({
+      processingStatus: MediaProcessingStatus.Pending,
+      localThumbPath: null,
+      localPreviewPath: null,
+    });
+
+    // No Laravel os derivados nunca eram refeitos; aqui a limpeza horária reenfileira.
+    expect((await cleanupTemporaryMedia()).requeued).toBe(1);
+    const jobs = await getQueue(QueueName.Default).getJobs(['waiting', 'delayed', 'prioritized']);
+    expect(jobs.map((job) => [job.name, job.data])).toEqual([
+      [JobName.GenerateMediaDerivatives, { assetId: asset.id }],
+    ]);
+    expect(await generateMediaDerivatives(asset.id)).toBe('ready');
+    const done = await reload(asset.id);
+    expect(done.processingStatus).toBe(MediaProcessingStatus.Ready);
+    expect(await webpSize(done.localThumbPath)).toEqual({
+      format: 'webp',
+      width: 320,
+      height: 213,
+    });
   });
 
   it('o agendamento roda de hora em hora, em UTC', async () => {

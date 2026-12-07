@@ -97,9 +97,12 @@ export default async function ClientsPage({
                   {page.items.map((client) => (
                     <tr key={client.ulid} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                       <td className="px-4 py-3">
+                        {/* Nome do cliente (até 255 caracteres sem espaço): quebra em
+                            qualquer ponto em vez de alargar a coluna e empurrar as
+                            outras para fora do cartão (overflow-hidden). */}
                         <NextLink
                           href={CLIENT_ROUTES.show(client.ulid)}
-                          className="font-medium hover:underline"
+                          className="font-medium [overflow-wrap:anywhere] hover:underline"
                         >
                           {client.name}
                         </NextLink>
@@ -130,8 +133,11 @@ export default async function ClientsPage({
                 <li key={client.ulid}>
                   <NextLink href={CLIENT_ROUTES.show(client.ulid)} className="card block p-4">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="font-medium">{client.name}</p>
-                      <Badge classes={ClientStatus.badgeClasses(client.status)}>
+                      <p className="min-w-0 font-medium [overflow-wrap:anywhere]">{client.name}</p>
+                      <Badge
+                        classes={ClientStatus.badgeClasses(client.status)}
+                        className="shrink-0"
+                      >
                         {ClientStatus.label(client.status)}
                       </Badge>
                     </div>

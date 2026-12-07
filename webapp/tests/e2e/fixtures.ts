@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * Base dos testes e2e: usuários do seed de demonstração (src/server/db/seed.ts)
@@ -22,6 +22,12 @@ export const DEMO = {
  */
 export const E2E_USERS = {
   admin: { name: 'Alice Admin', email: 'admin@agencia.test' },
+  /** Criador com nome (120) e e-mail longos sem espaço: telas que não podem alargar. */
+  longNames: {
+    name: 'Zz_Pessoa_Com_Nome_Longo_'.padEnd(120, 'n'),
+    email:
+      'pessoa.com.um.endereco.de.email.bem.comprido@agencia-de-marketing-com-dominio-longo.test',
+  },
   toggleTarget: (project: string) => {
     const label = project === 'mobile' ? 'Mobile' : 'Desktop';
     return { name: `Alvo ${label}`, email: `alvo-${label.toLowerCase()}@agencia.test` };
@@ -66,6 +72,24 @@ export async function login(page: Page, email: string, password = DEMO_PASSWORD)
   await page.getByLabel('E-mail').fill(email);
   await page.getByLabel('Senha').fill(password);
   await page.getByRole('button', { name: 'Entrar' }).click();
+}
+
+/**
+ * Espera o React hidratar o elemento (ligar os eventos) antes de interagir.
+ * O HTML do servidor chega antes do JavaScript: um clique num botão de
+ * componente cliente (ex.: "Nova pasta", que abre um diálogo) ou uma
+ * digitação num campo controlado antes da hidratação se perde, e sob carga
+ * isso reprovava o teste. O React marca o nó hidratado com uma propriedade
+ * `__reactProps$<id>`.
+ */
+export async function waitForHydration(locator: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      locator.evaluate((element) =>
+        Object.keys(element).some((key) => key.startsWith('__reactProps$')),
+      ),
+    )
+    .toBe(true);
 }
 
 export function isMobile(page: Page): boolean {

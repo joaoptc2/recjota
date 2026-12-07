@@ -155,7 +155,7 @@ export function AgencyMenuDrawer({
           <NavList keys={keys} onNavigate={() => setOpen(false)} />
         </nav>
         <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-          <p className="px-3 text-sm font-medium">{userName}</p>
+          <p className="px-3 text-sm font-medium [overflow-wrap:anywhere]">{userName}</p>
           <p className="px-3 text-xs text-slate-500 dark:text-slate-400">{roleLabel}</p>
         </div>
       </DialogContent>

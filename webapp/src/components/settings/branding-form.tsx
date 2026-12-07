@@ -4,8 +4,10 @@ import { useActionState } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
+import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
+import { EMAIL_MAX_LENGTH } from '@/shared/schemas/auth';
 import { AGENCY_NAME_MAX } from '@/shared/schemas/settings';
 
 type Values = { agencyName: string; supportEmail: string; primaryColor: string };
@@ -34,10 +36,17 @@ export function BrandingForm({
     primaryColor: fieldValue(state, 'primaryColor') ?? saved?.primaryColor ?? initial.primaryColor,
   };
   const formKey = JSON.stringify({ failed, ...current });
+  const sizeGuard = useFormSizeGuard(state);
   return (
     <>
-      <FormAlerts state={state} fields={FIELDS} />
-      <form key={formKey} action={formAction} className="grid gap-4 sm:grid-cols-2" noValidate>
+      <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
+      <form
+        key={formKey}
+        action={formAction}
+        onSubmit={sizeGuard.onSubmit}
+        className="grid gap-4 sm:grid-cols-2"
+        noValidate
+      >
         <Field
           id="agencyName"
           label="Nome da agência"
@@ -61,6 +70,7 @@ export function BrandingForm({
             {...fieldA11y('supportEmail', fieldErrors(state, 'supportEmail'))}
             name="supportEmail"
             type="email"
+            maxLength={EMAIL_MAX_LENGTH}
             inputMode="email"
             required
             defaultValue={current.supportEmail}

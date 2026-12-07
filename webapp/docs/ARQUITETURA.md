@@ -610,8 +610,11 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - GitHub Actions (`.github/workflows/webapp.yml`), job `checks`: migrations
   em dia com o schema (`drizzle-kit check` passa e `drizzle-kit generate`
   não pode gerar nada novo),
-  typecheck, lint, migrations e seed (duas vezes), test com serviços postgres
-  e redis, build, e2e (Chromium instalado pelo `playwright install`,
+  typecheck, lint, migrations e seed (duas vezes), ffmpeg/ffprobe instalados
+  pelo apt (os testes de vídeo **falham** no CI sem eles, em vez de pular:
+  `tests/helpers/ffmpeg.ts` só pula fora do CI), test com serviços postgres
+  e redis, build, e2e (sobre o standalone copiado para fora da árvore do
+  projeto; Chromium instalado pelo `playwright install`,
   relatório anexado quando falha) e build do worker — os mesmos comandos do
   README. Job `docker`, em paralelo: sintaxe de `docker/*.sh`, `docker compose
   config` com o `.env.example` (a recusa sem `POSTGRES_PASSWORD`, rotação de
@@ -620,7 +623,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   (`scripts/check-caddy-logs.sh`), build da imagem, Chromium (lançado pelo
   playwright-core como o usuário node), ffmpeg/ffprobe e fontes Noto na
   imagem, código só leitura para o usuário node (graváveis só o cache do
-  Next e `/data/*`), `web` subindo com as migrations e
+  Next e `/data/*`), todo `import("pacote")` literal dos chunks do servidor
+  resolvendo dentro de `/app/web` (`scripts/check-runtime-imports.mjs`; ver
+  E2E na seção 15), `web` subindo com as migrations e
   respondendo `/api/health` (e imprimindo o link de primeiro acesso) e
   `worker` subindo e saindo com código 0 no SIGTERM. O workflow também roda
   quando mudam os enums do Laravel (`app/Support/Enums`,
@@ -858,7 +863,18 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   de produção.
 - **E2E:** `npm run build && npm run e2e`. O webServer recria o banco
   `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
-  **standalone** como a imagem Docker (`scripts/e2e-server.mjs`). Se a
+  **standalone** como a imagem Docker (`scripts/e2e-server.mjs`): copiado
+  para uma pasta **fora da árvore do projeto** (`$TMPDIR/recjota-e2e-web-<porta>`,
+  sem `node_modules` em nenhuma pasta acima, como `/app/web` na imagem), com
+  `.next/static` e `public/` ao lado, e apagado no fim (o webServer encerra
+  com SIGTERM, `gracefulShutdown`). Rodando de dentro de `webapp/`, o Node
+  achava em `webapp/node_modules` o pacote que o rastreamento deixou fora do
+  standalone, e o e2e passava com a imagem quebrada (o `import('strtok3')`
+  do file-type: todo envio de mídia dava `ERR_MODULE_NOT_FOUND` na imagem;
+  agora em `outputFileTracingIncludes` no `next.config.ts`). Antes de subir,
+  `scripts/check-runtime-imports.mjs` confere que todo `import("pacote")`
+  literal dos chunks do servidor resolve a partir da cópia; o job `docker`
+  do CI roda o mesmo script dentro da imagem. Se a
   revisão do Chromium do Playwright não estiver baixada, usa
   `E2E_CHROMIUM_PATH` ou o Chromium de `PLAYWRIGHT_BROWSERS_PATH`. Nunca
   reaproveita um servidor já no ar (só com `E2E_REUSE_SERVER=1`): na mesma
@@ -877,7 +893,17 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   faixa 198.18.0.0/15), lido como o que o Caddy acrescenta: o limite de 20
   logins por minuto por IP vale por teste (com um IP por projeto, a suíte
   passava de 20 logins num minuto ao ficar mais rápida e o último login caía
-  em "Muitas tentativas").
+  em "Muitas tentativas"). **Sem corrida nos specs:** nada de espera fixa
+  como sincronização (`waitForTimeout`); a primeira interação com componente
+  cliente depois de abrir uma página espera a hidratação
+  (`waitForHydration`, `tests/e2e/fixtures.ts`: o clique antes do React
+  ligar os eventos se perdia sob carga); interceptação de rota segura a
+  requisição até a condição conferida, libera, espera a resposta e sai com
+  `unrouteAll({ behavior: 'wait' })` (o `route.continue()` depois do
+  `unroute` lançava "Route is already handled!"); nomes e imagens de teste
+  levam um sufixo aleatório, não só a hora (dois testes no mesmo
+  milissegundo geravam a mesma imagem e o segundo caía em "já estava na
+  biblioteca"). Conferido com `--repeat-each=5 --workers=4` sob carga.
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 
@@ -1093,6 +1119,55 @@ Decisões e diferenças em relação ao Laravel:
 - **Avisos depois de redirecionar** ("Cliente cadastrado...") vão na URL só
   como chave conhecida (`?aviso=cliente-criado`, `PANEL_NOTICES`), nunca como
   texto.
+- **Tamanho dos campos e do corpo das Server Actions:** todo campo de texto
+  dos formulários (B1, B2 e telas de acesso) tem `maxLength` igual ao
+  limite do schema (observações e diretrizes: 10.000; nomes e e-mails: 255;
+  nome da agência: 80; pasta: 80; busca: 100; senha: 1.024), com as
+  constantes exportadas dos schemas (o teste
+  `tests/unit/ui/form-limits.test.tsx` confere). O navegador corta o que for
+  colado além disso, inclusive sem JavaScript. As quebras de linha do
+  `<textarea>` são gravadas como `\n` (o navegador conta cada uma como 1
+  caractere e envia `\r\n`): o limite do servidor é o mesmo da tela. Rede de
+  segurança para o corpo acima de 1 MB (o `bodySizeLimit` padrão, em que o
+  Next recusa com 413 antes do caso de uso e a tela ia para a página
+  genérica "Erro 500"): `useFormSizeGuard` (`src/components/ui/form-size-guard.ts`)
+  no `onSubmit` dos formulários de cliente, configuração, branding e convite
+  (e a mesma conta no diálogo de pasta) estima o corpo (campos + o estado
+  anterior do `useActionState`, que vai junto) e, acima de 1 MB menos 64 KB,
+  cancela o envio e mostra "O formulário ficou grande demais para enviar (o
+  limite é de 1 MB)... Resuma o texto e tente de novo." no alerta do
+  formulário. O `action` continua sendo a Server Action (sem JavaScript o
+  envio nativo funciona, com o `maxLength` aplicado pelo navegador). O e2e
+  `clientes.spec.ts` remove o `maxLength` e cola 1,1 MB para conferir.
+- **Texto livre sem controle nem direção** (`src/shared/rules/text.ts`): os
+  schemas tiram o byte NUL (o Postgres recusa em `text`: era erro 500) e os
+  demais controles e os de direção do Unicode antes de aparar e validar o
+  tamanho. Uma linha (`cleanSingleLineText`: nome e razão social e documento
+  do cliente, nome da agência, nome no convite, no aceite e no primeiro
+  acesso): tabulação e quebra de linha viram espaço. Várias linhas
+  (`cleanMultilineText`: observações, diretrizes da marca): as quebras de
+  linha ficam. Só controle → vazio → a mensagem do campo obrigatório (ou
+  `null` no opcional). Senha e token não passam pela limpeza (a senha vira
+  hash; o token é conferido pelo hash) e e-mail com controle cai na
+  validação de e-mail. ULID de cliente malformado no convite (até com NUL) é
+  "cliente não encontrado" no campo, não consulta.
+- **Dado do usuário longo e sem espaço não alarga a tela** (a mesma regra
+  do MOBILE-03 na biblioteca, seção 17): nome do cliente (até 255), nome e
+  e-mail de pessoas e convites, observações e diretrizes com endereço longo.
+  Texto ao lado de ícone num flex fica num elemento próprio com `min-w-0` e
+  `overflow-wrap: anywhere` (o `BackLink` "← <cliente>" da edição; o nome no
+  cartão da lista, com o selo `shrink-0`); linhas de e-mail, observações,
+  documento e diretrizes quebram em qualquer ponto; na tabela da lista o
+  nome quebra em vez de empurrar as colunas para fora do cartão
+  (`overflow-hidden`). Os grids das páginas do cliente usam `grid-cols-1`
+  no celular: sem trilha definida, a coluna implícita crescia até o
+  min-content do maior texto (até um nome com `truncate`) e alargava todos
+  os cartões. Nome da agência e do usuário na barra lateral, no menu do
+  celular e na tela de entrada também quebram. O e2e de `clientes.spec.ts`
+  (pessoa do e2e com nome de 120 e e-mail de 90 caracteres, cliente de 120,
+  convite de 200) confere `scrollWidth == clientWidth` na lista, na edição,
+  no detalhe, em Configurações, na barra lateral e no menu, no celular e no
+  desktop.
 - **Seletor de cliente pronto para as próximas telas:**
   `resolveClientSelection(ctx, ?cliente, 'optional' | 'required')` e
   `<ClientSelector>`. Diferenças do Laravel (TELAS-053, TELAS-054, AUTH-332):
@@ -1175,12 +1250,27 @@ Decisões e diferenças em relação ao Laravel:
   MIDIA-221): o envio grava `pending` e enfileira `generate-media-derivatives`
   (id fixo por mídia). O job é idempotente (só age em `pending`, grava os
   arquivos com nome fixo pelo ULID, marca `ready` com UPDATE condicional e
-  apaga os derivados se a mídia foi excluída no meio). Falha de leitura →
+  apaga os derivados se a mídia foi excluída no meio). Defeito do arquivo →
   `failed`: a mídia fica, sem miniatura ("Sem miniatura" na grade e o que
-  fazer no detalhe). Redis fora no envio não desfaz o envio: a limpeza
-  horária (`limpar-temporarios`) reenfileira o que está `pending` há mais de
-  15 min e apaga de `tmp/` o que não muda há 6 h. Assim nenhuma falha
-  técnica deixa registro sem miniatura para sempre (no Laravel, MIDIA-340).
+  fazer no detalhe: excluir e enviar de novo; a excluída não conta como
+  duplicata). Conta como defeito do arquivo tudo o que falha ao ler,
+  decodificar ou extrair o quadro: o sharp recusa (inclusive acima do teto
+  de pixels), o ffprobe/ffmpeg sai com erro, não devolve quadro ou passa do
+  tempo limite, o original sumiu. O sharp não distingue falta de memória de
+  arquivo corrompido, e um tempo esgotado pode ser carga do servidor: nesses
+  casos raros a mídia também fica `failed`. Defeito do servidor relança o
+  erro sem marcar `failed`, e a mídia fica `pending`: ffmpeg/ffprobe fora do
+  PATH do worker (`MediaReadError` `tool_missing`, com log de erro dizendo
+  para instalar; marcar `failed` mandaria reenviar, o que não resolve),
+  falha ao gravar a miniatura (ex.: disco cheio) ou ao atualizar o banco; e
+  Redis fora no envio não desfaz o envio (o job só não foi enfileirado). A
+  limpeza horária (`limpar-temporarios`) reenfileira o que está `pending` há
+  mais de 15 min e apaga de `tmp/` o que não muda há 6 h: a mídia conclui
+  sozinha quando o servidor volta ao normal. No envio, mover o arquivo e
+  criar o registro vão numa transação (banco falhou → o arquivo movido é
+  apagado) e a falha técnica vira mensagem pt-BR sem detalhe interno, com
+  log. Assim falha do servidor não deixa registro sem miniatura para sempre
+  nem mensagem crua na tela (no Laravel, MIDIA-340).
 - **Vídeo** (Adaptações, item 5): o ffprobe lê no envio largura, altura (já
   com a rotação gravada pelo celular) e duração; o worker tira um quadro de
   capa (em 1 s, ou na metade de vídeo curto) com o ffmpeg e gera a miniatura
@@ -1188,8 +1278,10 @@ Decisões e diferenças em relação ao Laravel:
   passam a valer (MIDIA-248; posts de vídeo que passavam no Laravel podem
   ser reprovados). Vídeo que o ffprobe não lê é recusado com mensagem; sem o
   ffprobe instalado (fora do Docker), o envio segue sem dimensões e o
-  worker tenta de novo. A imagem Docker tem ffmpeg; os testes de vídeo são
-  pulados (`hasFfmpeg()`) numa máquina sem ele. **Arquivo do usuário no
+  worker tenta de novo. A imagem Docker tem ffmpeg e o job `checks` do CI o
+  instala; numa máquina de desenvolvimento sem ele os testes de vídeo são
+  pulados, e no CI (variável `CI`) eles falham dizendo como instalar
+  (`tests/helpers/ffmpeg.ts`), para o pulo silencioso não voltar. **Arquivo do usuário no
   ffmpeg:** ffprobe e ffmpeg rodam com `-protocol_whitelist file,pipe -f mov`
   (`VIDEO_INPUT_HARDENING`): só MP4/MOV passam pela assinatura, e sem forçar o
   demuxer o ffmpeg adivinharia o formato pelo conteúdo, e demuxers como
@@ -1206,7 +1298,11 @@ Decisões e diferenças em relação ao Laravel:
 - **Entrega autenticada** (MIDIA-103 a MIDIA-106): sem sessão → 401 (é uma
   imagem, não uma página). Miniatura e preview caem no original **só em
   imagem**; vídeo sem quadro de capa → 404 (no Laravel o vídeo saía como
-  `image/webp`, MIDIA-244). A grade só usa o original como miniatura na
+  `image/webp`, MIDIA-244). **No fallback, o `Content-Type` é o MIME do
+  original** (`image/jpeg`, `image/png`...), não `image/webp` como no Laravel
+  (MIDIA-105): o arquivo entregue é o próprio original, e anunciar um JPEG
+  como WebP seria errado (com `nosniff` o navegador pode recusar a imagem).
+  Correção intencional; só o derivado gerado sai como `image/webp`. A grade só usa o original como miniatura na
   imagem `ready` sem derivado (linha importada do Laravel): enquanto está
   `pending` mostra "Processando…" (e se atualiza a cada 3 s, até 2 min) e,
   `failed`, "Sem miniatura", em vez de baixar o original inteiro (que o
@@ -1295,8 +1391,16 @@ Decisões e diferenças em relação ao Laravel:
   de até 80 caracteres, arquivo) não alarga a tela a 390 px: o chip da pasta
   trunca (nome inteiro na dica), a trilha, a dica do envio, o detalhe e os
   títulos de diálogo quebram em qualquer ponto (`overflow-wrap: anywhere`;
-  no `DialogContent`, `Alert` e `EmptyState` compartilhados, para todo dado
-  do usuário), e o botão de fechar do diálogo nunca sai da tela.
+  no `DialogContent`, `Alert`, `EmptyState` e `PageHeader` compartilhados,
+  para todo dado do usuário: o nome do cliente no cabeçalho também), e o
+  botão de fechar do diálogo nunca sai da tela. As mensagens por arquivo do
+  envio (enviado, duplicata com o nome existente, recusa no navegador com o
+  tipo informado, erro do servidor) ficam num elemento próprio com
+  `min-w-0` e `overflow-wrap: anywhere` ao lado do ícone: texto solto num
+  flex vira item anônimo com `min-width: auto` e não encolhe (MOBILE-03).
+  O e2e reenvia o arquivo de nome longo junto com uma recusa e um erro e
+  confere `scrollWidth == clientWidth` da lista e da página, no celular e
+  no desktop.
   Seleção com caixas sempre visíveis (no toque os controles do Laravel só
   apareciam com foco), "Selecionar todas desta página", "Mover para" e
   "Excluir" com confirmação no diálogo ("Excluir {arquivo}? Isto não pode

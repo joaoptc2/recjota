@@ -4,15 +4,19 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as uploadRoute } from '@/app/api/midia/enviar/route';
-import { getDb } from '@/server/db/client';
+import { getDb, getPool } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
 import { getQueue, JobName, jobIdFor, QueueName } from '@/server/jobs/queues';
-import { PayloadTooLargeError } from '@/server/lib/errors';
+import { UNEXPECTED_ERROR_MESSAGE } from '@/server/lib/action-result';
+import { NotFoundError, PayloadTooLargeError } from '@/server/lib/errors';
+import { logger } from '@/server/lib/logger';
 import { createMediaFolder } from '@/server/modules/media/actions/folders';
+import { getMediaLibrary } from '@/server/modules/media/queries';
 import { receiveToTemporary } from '@/server/modules/media/upload-stream';
-import { MediaProcessingStatus, RoleName } from '@/shared/enums';
+import { getStorage } from '@/server/storage';
+import { ClientStatus, MediaProcessingStatus, RoleName } from '@/shared/enums';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -20,13 +24,14 @@ import { createClient, createMediaAsset, createUser } from '../../helpers/factor
 import {
   chunkedBody,
   gif,
-  hasFfmpeg,
   jpeg,
   jpegWithOrientation,
   makeVideo,
   png,
+  requireFfmpeg,
   setupTemporaryStorage,
   signIn,
+  skipVideoTests,
   webp,
 } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
@@ -432,6 +437,111 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
     expect(await assetCount()).toBe(1);
   });
 
+  it('falha técnica no envio: mensagem pt-BR sem detalhe interno, vai para o log e não deixa registro nem arquivo (MIDIA-340)', async () => {
+    const client = await createClient();
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const errorLog = vi.spyOn(logger, 'error');
+    // A pasta do armazenamento é do arquivo de teste inteiro (o id do cliente se repete).
+    const clientDir = path.join(storage.root(), 'clients', String(client.id), 'midia');
+    const listClientDir = () => (existsSync(clientDir) ? readdirSync(clientDir).sort() : []);
+    const before = listClientDir();
+
+    // Disco: o arquivo não é movido para o lugar definitivo (MIDIA-126 adaptada).
+    const move = vi
+      .spyOn(getStorage(), 'moveIn')
+      .mockRejectedValueOnce(new Error('EIO: i/o error, rename /data/storage/tmp/x'));
+    try {
+      const { response, json } = await upload(client.ulid, bytes(await png()));
+      expect(response.status).toBe(422);
+      expect(json.message).toBe(
+        'Não foi possível gravar o arquivo. Verifique se a pasta de STORAGE_PATH existe e aceita gravação, e tente de novo.',
+      );
+      expect(json.message).not.toContain('EIO');
+    } finally {
+      move.mockRestore();
+    }
+
+    // Banco: a gravação do registro falha depois de mover o arquivo. No Laravel o asset
+    // ficava criado, sem miniatura, e a mensagem crua (em inglês) ia para a tela.
+    await getPool().query(`
+      create function rj_test_fail_media() returns trigger language plpgsql as $$
+      begin raise exception 'disk quota exceeded in tablespace pg_default'; end $$;
+      create trigger rj_test_fail_media before insert on media_assets
+        for each row execute function rj_test_fail_media();
+    `);
+    const sameFile = await png();
+    try {
+      resetFakeRequest();
+      await signIn(owner.id);
+      const { response, json } = await upload(client.ulid, bytes(sameFile));
+      expect(response.status).toBe(500);
+      expect(json.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+      expect(json.message).not.toMatch(/quota|tablespace|insert/i);
+    } finally {
+      await getPool().query(
+        'drop trigger rj_test_fail_media on media_assets; drop function rj_test_fail_media();',
+      );
+    }
+    expect(errorLog).toHaveBeenCalledWith(expect.anything(), 'Falha ao gravar o arquivo enviado');
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.anything(),
+      'Erro inesperado numa ação de formulário',
+    );
+    errorLog.mockRestore();
+    expect(await assetCount()).toBe(0);
+    expect(temporaryFiles()).toEqual([]);
+    // O arquivo movido antes da falha do banco foi apagado: nada novo fica em clients/.
+    expect(listClientDir()).toEqual(before);
+
+    // Resolvido o problema, o mesmo arquivo entra normalmente (não cai em "duplicata").
+    resetFakeRequest();
+    await signIn(owner.id);
+    const again = await upload(client.ulid, bytes(sameFile));
+    expect(again.json.ok).toBe(true);
+    expect(again.json.data?.duplicate).toBe(false);
+  });
+
+  it('cliente pausado ou encerrado aparece no seletor da biblioteca e aceita envio; excluído não (MIDIA-343)', async () => {
+    const active = await createClient({ name: 'Ativo' });
+    const paused = await createClient({ name: 'Pausado', status: ClientStatus.Paused });
+    const churned = await createClient({ name: 'Encerrado', status: ClientStatus.Churned });
+    const removed = await createClient({ name: 'Excluído', deletedAt: new Date() });
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+
+    // Como o `Client::query()->orderBy('name')` do Laravel: qualquer situação, sem os excluídos.
+    const page = await getMediaLibrary(ctx, {});
+    if (page.kind !== 'library') throw new Error('sem cliente');
+    expect(page.clientOptions.map((option) => option.name)).toEqual([
+      'Ativo',
+      'Encerrado',
+      'Pausado',
+    ]);
+    expect(page.client.ulid).toBe(active.ulid);
+    for (const client of [paused, churned]) {
+      const opened = await getMediaLibrary(ctx, { cliente: client.ulid });
+      if (opened.kind !== 'library') throw new Error('sem cliente');
+      expect(opened.client.ulid).toBe(client.ulid);
+    }
+    await expect(getMediaLibrary(ctx, { cliente: removed.ulid })).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+
+    await signIn(owner.id);
+    for (const client of [paused, churned]) {
+      const { response, json } = await upload(client.ulid, bytes(await png()));
+      expect(response.status).toBe(200);
+      expect(json.ok).toBe(true);
+      expect((await assetRow(json.data?.ulid ?? '')).clientId).toBe(client.id);
+    }
+    const refused = await upload(removed.ulid, bytes(await png()));
+    expect(refused.response.status).toBe(404);
+    expect(refused.json.ok).toBe(false);
+    expect(await assetCount()).toBe(2);
+    expect(temporaryFiles()).toEqual([]);
+  });
+
   it('pasta: o arquivo entra na pasta aberta; pasta de outro cliente é recusada (MIDIA-032, MIDIA-339)', async () => {
     const client = await createClient();
     const other = await createClient();
@@ -467,7 +577,9 @@ describe('envio para a biblioteca (POST /api/midia/enviar)', () => {
     ).toBe(403);
   });
 
-  describe.skipIf(!hasFfmpeg())('vídeo (ffprobe)', () => {
+  describe.skipIf(skipVideoTests())('vídeo (ffprobe)', () => {
+    beforeAll(requireFfmpeg);
+
     it('MP4 e MOV: MIME real, dimensões e duração pelo ffprobe; rotação do celular troca largura e altura', async () => {
       const client = await createClient();
       const owner = await createUser({ role: RoleName.Owner });

@@ -5,10 +5,11 @@ import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-stat
 import { LinkButton } from '@/components/ui/button';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
+import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import { ClientStatus } from '@/shared/enums/client-status';
-import { DOCUMENT_MAX } from '@/shared/schemas/clients';
+import { CLIENT_TEXT_MAX, DOCUMENT_MAX, NOTES_MAX } from '@/shared/schemas/clients';
 
 type State = ActionResult | null;
 
@@ -60,17 +61,24 @@ export function ClientForm({
   const value = (name: (typeof FIELDS)[number]) => fieldValue(state, name) ?? initial[name];
   const errors = (name: (typeof FIELDS)[number]) => fieldErrors(state, name);
   const formKey = JSON.stringify(state !== null && !state.ok ? state.values : initial);
+  const sizeGuard = useFormSizeGuard(state);
 
   return (
     <>
-      <FormAlerts state={state} fields={FIELDS} />
-      <form key={formKey} action={formAction} className="grid gap-4 sm:grid-cols-2" noValidate>
+      <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
+      <form
+        key={formKey}
+        action={formAction}
+        onSubmit={sizeGuard.onSubmit}
+        className="grid gap-4 sm:grid-cols-2"
+        noValidate
+      >
         <Field id="name" label="Nome do cliente" errors={errors('name')} className="sm:col-span-2">
           <Input
             {...fieldA11y('name', errors('name'))}
             name="name"
             required
-            maxLength={255}
+            maxLength={CLIENT_TEXT_MAX}
             autoComplete="organization"
             defaultValue={value('name')}
           />
@@ -79,7 +87,7 @@ export function ClientForm({
           <Input
             {...fieldA11y('legalName', errors('legalName'))}
             name="legalName"
-            maxLength={255}
+            maxLength={CLIENT_TEXT_MAX}
             defaultValue={value('legalName')}
           />
         </Field>
@@ -163,6 +171,7 @@ export function ClientForm({
             {...fieldA11y('notes', errors('notes'))}
             name="notes"
             rows={4}
+            maxLength={NOTES_MAX}
             defaultValue={value('notes')}
           />
         </Field>

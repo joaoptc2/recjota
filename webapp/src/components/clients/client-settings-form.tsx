@@ -3,9 +3,10 @@
 import { useActionState } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { Checkbox, Field, fieldA11y, Input, Textarea } from '@/components/ui/form';
+import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
-import { DEADLINE_HOURS_MAX, DEADLINE_HOURS_MIN } from '@/shared/schemas/clients';
+import { DEADLINE_HOURS_MAX, DEADLINE_HOURS_MIN, GUIDELINES_MAX } from '@/shared/schemas/clients';
 
 type State = ActionResult | null;
 
@@ -42,11 +43,18 @@ export function ClientSettingsForm({
     fieldValue(state, 'approvalDeadlineHours') ?? String(initial.approvalDeadlineHours);
   const guidelines = fieldValue(state, 'brandGuidelines') ?? initial.brandGuidelines;
   const formKey = JSON.stringify(failed ? state.values : initial);
+  const sizeGuard = useFormSizeGuard(state);
 
   return (
     <>
-      <FormAlerts state={state} fields={FIELDS} />
-      <form key={formKey} action={formAction} className="space-y-4" noValidate>
+      <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
+      <form
+        key={formKey}
+        action={formAction}
+        onSubmit={sizeGuard.onSubmit}
+        className="space-y-4"
+        noValidate
+      >
         <fieldset className="space-y-3">
           <legend className="sr-only">Regras de aprovação</legend>
           <Checkbox
@@ -97,6 +105,7 @@ export function ClientSettingsForm({
             {...fieldA11y('brandGuidelines', fieldErrors(state, 'brandGuidelines'))}
             name="brandGuidelines"
             rows={4}
+            maxLength={GUIDELINES_MAX}
             defaultValue={guidelines}
           />
         </Field>

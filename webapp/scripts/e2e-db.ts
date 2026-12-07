@@ -63,12 +63,20 @@ async function clearRedis(redisUrl: string, prefix: string): Promise<void> {
 /**
  * Usuários só do e2e (fora do seed de demonstração), para fluxos que mudam
  * estado sem disputar registro com os testes paralelos: um alvo de
- * desativar/reativar por projeto do Playwright e um admin (o seed não tem).
+ * desativar/reativar por projeto do Playwright, um admin (o seed não tem) e
+ * uma pessoa com nome e e-mail longos sem espaço (telas que não podem
+ * alargar a 390 px). Os mesmos dados ficam em tests/e2e/fixtures.ts.
  */
 export const E2E_USERS = [
   { name: 'Alvo Mobile', email: 'alvo-mobile@agencia.test', role: 'criador' },
   { name: 'Alvo Desktop', email: 'alvo-desktop@agencia.test', role: 'criador' },
   { name: 'Alice Admin', email: 'admin@agencia.test', role: 'admin' },
+  {
+    name: 'Zz_Pessoa_Com_Nome_Longo_'.padEnd(120, 'n'),
+    email:
+      'pessoa.com.um.endereco.de.email.bem.comprido@agencia-de-marketing-com-dominio-longo.test',
+    role: 'criador',
+  },
 ] as const;
 
 async function createE2eUsers(): Promise<void> {

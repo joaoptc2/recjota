@@ -1,4 +1,4 @@
-import { DEMO, expect, isMobile, login, test } from './fixtures';
+import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 
 test('celular mostra a barra inferior; desktop mostra a barra lateral', async ({ page }) => {
   await login(page, DEMO.owner.email);
@@ -34,6 +34,8 @@ test('tema alterna, fica gravado e vale após recarregar', async ({ page }) => {
   const toggle = page
     .getByRole('button', { name: 'Alternar tema claro e escuro' })
     .filter({ visible: true });
+  // O botão alterna pelo React: clicar antes de hidratar não faz nada.
+  await waitForHydration(toggle);
   await toggle.click();
   await expect(html).toHaveClass(/\bdark\b/);
   expect(await page.evaluate(() => localStorage.getItem('recjota:theme'))).toBe('dark');
@@ -41,6 +43,7 @@ test('tema alterna, fica gravado e vale após recarregar', async ({ page }) => {
   await page.reload();
   await expect(html).toHaveClass(/\bdark\b/);
 
+  await waitForHydration(toggle);
   await toggle.click();
   await expect(html).not.toHaveClass(/\bdark\b/);
   expect(await page.evaluate(() => localStorage.getItem('recjota:theme'))).toBe('light');

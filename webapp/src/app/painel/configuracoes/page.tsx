@@ -100,7 +100,8 @@ export default async function SettingsPage() {
                           </span>
                         )}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {/* E-mail (e nome do cliente no convite) sem espaço: quebra em qualquer ponto. */}
+                      <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                         {member.email} · {member.roleLabel}
                       </p>
                     </div>
@@ -174,7 +175,7 @@ export default async function SettingsPage() {
                         <p className="truncate text-sm font-medium">
                           {invitation.name ?? invitation.email}
                         </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                           {invitation.email} · {invitation.roleLabel}
                           {invitation.clientName !== null ? ` · ${invitation.clientName}` : ''} ·
                           expira {invitation.expiresOn}

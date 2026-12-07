@@ -251,7 +251,12 @@ export function MediaUploader({
                     ) : (
                       <CircleCheck aria-hidden="true" size={14} className="mt-px shrink-0" />
                     )}
-                    {item.message}
+                    {/*
+                      O texto num elemento próprio que pode encolher e quebrar em qualquer
+                      ponto: solto no flex, ele vira item anônimo com min-width:auto e um
+                      nome longo sem espaço (o da duplicata) alargava a página a 390 px.
+                    */}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{item.message}</span>
                   </p>
                 )}
               </li>

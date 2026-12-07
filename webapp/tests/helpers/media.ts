@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -68,15 +68,7 @@ export function jpegWithOrientation(
   return solid(width, height, nextColor()).jpeg().withMetadata({ orientation }).toBuffer();
 }
 
-let ffmpegAvailable: boolean | undefined;
-
-/** ffmpeg e ffprobe no PATH (a imagem Docker tem; o CI precisa instalar). */
-export function hasFfmpeg(): boolean {
-  ffmpegAvailable ??=
-    spawnSync('ffmpeg', ['-version']).status === 0 &&
-    spawnSync('ffprobe', ['-version']).status === 0;
-  return ffmpegAvailable;
-}
+export { hasFfmpeg, requireFfmpeg, skipVideoTests } from './ffmpeg';
 
 /** Vídeo curto de teste (MP4 H.264, ou MOV), gerado com o ffmpeg. */
 export function makeVideo(

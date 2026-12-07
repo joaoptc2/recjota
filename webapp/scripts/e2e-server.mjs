@@ -1,31 +1,81 @@
 // Sobe o build de produção para os testes e2e do mesmo jeito que a imagem
 // Docker: o servidor standalone (.next/standalone/server.js) com public/ e
-// .next/static ao lado. Assim o e2e também prova que o bundle standalone
-// (pacotes externos, proxy.ts) funciona. Precisa de `npm run build` antes.
+// .next/static ao lado, numa pasta FORA da árvore do projeto (na imagem ele
+// roda de /app/web, sem node_modules acima). Dentro de webapp/ o Node acharia
+// em webapp/node_modules qualquer pacote que o rastreamento do Next deixou
+// fora do standalone, e o e2e passaria com a imagem quebrada (foi o caso do
+// strtok3: todo envio de mídia dava ERR_MODULE_NOT_FOUND na imagem). Antes de
+// subir, confere que todo import() dinâmico com nome de pacote nos chunks do
+// servidor resolve a partir da cópia. Precisa de `npm run build` antes.
 // Sobe também o worker (tsx), para as miniaturas das mídias enviadas.
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync } from 'node:fs';
+import { cpSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertRuntimeImportsResolve } from './check-runtime-imports.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const standalone = `${root}.next/standalone`;
+const standalone = path.join(root, '.next', 'standalone');
+const port = process.env.PORT ?? '3100';
 
-if (!existsSync(`${standalone}/server.js`)) {
+if (!existsSync(path.join(standalone, 'server.js'))) {
   console.error('Build não encontrado: rode `npm run build` antes de `npm run e2e`.');
   process.exit(1);
 }
 
-cpSync(`${root}public`, `${standalone}/public`, { recursive: true });
-cpSync(`${root}.next/static`, `${standalone}/.next/static`, { recursive: true });
+/** Pasta onde a cópia roda: como /app/web na imagem. */
+const webDir = path.join(tmpdir(), `recjota-e2e-web-${port}`);
 
-const child = spawn(process.execPath, [`${standalone}/server.js`], {
+/**
+ * Nenhuma pasta acima da cópia pode ter node_modules (nem ser o projeto):
+ * senão um pacote faltando no standalone seria achado ali, como em webapp/.
+ */
+function assertIsolated(dir) {
+  if (!path.relative(root, dir).startsWith('..')) {
+    throw new Error(
+      `A pasta do servidor do e2e (${dir}) fica dentro do projeto. Defina TMPDIR para uma pasta fora de ${root}.`,
+    );
+  }
+  for (let current = path.dirname(dir); ; current = path.dirname(current)) {
+    if (existsSync(path.join(current, 'node_modules'))) {
+      throw new Error(
+        `Há um node_modules em ${current}, acima da pasta do servidor do e2e (${dir}): ele esconderia pacote faltando no standalone. Defina TMPDIR para outra pasta.`,
+      );
+    }
+    if (path.dirname(current) === current) {
+      return;
+    }
+  }
+}
+
+try {
+  assertIsolated(webDir);
+  rmSync(webDir, { recursive: true, force: true });
+  // verbatimSymlinks: os links de .next/node_modules (pacotes externos) são
+  // relativos; sem isto o cp os reescreve apontando de volta para webapp/.
+  cpSync(standalone, webDir, { recursive: true, verbatimSymlinks: true });
+  cpSync(path.join(root, 'public'), path.join(webDir, 'public'), { recursive: true });
+  cpSync(path.join(root, '.next', 'static'), path.join(webDir, '.next', 'static'), {
+    recursive: true,
+  });
+  assertRuntimeImportsResolve(webDir);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+
+const child = spawn(process.execPath, [path.join(webDir, 'server.js')], {
   stdio: 'inherit',
+  cwd: webDir,
   env: {
     ...process.env,
+    // Sem atalhos de resolução fora da pasta (como na imagem).
+    NODE_PATH: '',
     NODE_ENV: 'production',
     // Como no Dockerfile. Em máquina com IPv6, E2E_HOSTNAME=:: atende os dois.
     HOSTNAME: process.env.E2E_HOSTNAME ?? '0.0.0.0',
-    PORT: process.env.PORT ?? '3100',
+    PORT: port,
   },
 });
 
@@ -36,7 +86,7 @@ const worker =
   process.env.E2E_WORKER === '0'
     ? null
     : spawn(
-        `${root}node_modules/.bin/tsx`,
+        path.join(root, 'node_modules', '.bin', 'tsx'),
         ['--import', './scripts/server-only-hook.mjs', 'src/worker/main.ts'],
         { stdio: 'inherit', cwd: root, env: { ...process.env, NODE_ENV: 'production' } },
       );
@@ -54,5 +104,6 @@ worker?.on('exit', (code) => {
 });
 child.on('exit', (code, signal) => {
   worker?.kill('SIGTERM');
+  rmSync(webDir, { recursive: true, force: true });
   process.exit(code ?? (signal ? 1 : 0));
 });

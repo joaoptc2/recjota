@@ -24,7 +24,8 @@ const MISSING_FILE = 'O arquivo desta mídia não está no servidor.';
  * (`media.view` + alcança o cliente; de outro cliente → 403, MIDIA-104).
  *
  * - miniatura: `local_thumb_path` (WebP); sem ela, o original **só se for
- *   imagem**, com o MIME real. No Laravel o fallback valia para tudo e o
+ *   imagem**, com o MIME real dele (o Laravel mandava sempre `image/webp`,
+ *   MIDIA-105: errado para um JPEG). No Laravel o fallback valia para tudo e o
  *   vídeo sem miniatura saía como `image/webp` (MIDIA-244); aqui o vídeo
  *   ganha quadro de capa no worker e, sem ele, a resposta é 404 (a tela
  *   mostra o marcador "sem miniatura");

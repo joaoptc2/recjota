@@ -102,6 +102,13 @@ jobs:
           npm run db:seed
           npm run db:seed
 
+      - name: ffmpeg e ffprobe (testes de vídeo; no CI eles falham sem o ffmpeg, não pulam)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+
       - name: Testes (unitários e integração com Postgres e Redis)
         run: npm test
 
@@ -236,6 +243,15 @@ jobs:
               console.log('Chromium do playwright-core:', browser.version());
               await browser.close();
             });"
+
+      - name: Pacotes que o servidor carrega em tempo de execução estão na imagem
+        run: |
+          # import("pacote") literal nos chunks (ex.: o import('strtok3') do
+          # file-type no envio de mídia) fica fora do rastreamento do
+          # standalone; dentro da imagem não há node_modules acima de /app/web.
+          docker run --rm --entrypoint node -w /app/web \
+            -v "$PWD/scripts/check-runtime-imports.mjs:/tmp/check-runtime-imports.mjs:ro" \
+            recjota-webapp:ci /tmp/check-runtime-imports.mjs /app/web
 
       - name: Web (migrations no start e /api/health)
         run: |

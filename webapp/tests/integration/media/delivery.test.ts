@@ -24,12 +24,13 @@ import {
   createUser,
 } from '../../helpers/factories';
 import {
-  hasFfmpeg,
   jpeg,
   makeVideo,
   png,
+  requireFfmpeg,
   setupTemporaryStorage,
   signIn,
+  skipVideoTests,
 } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
 
@@ -164,12 +165,25 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
     const image = await storedAsset(await png(), { clientId: client.id, mimeType: 'image/png' });
+    const photo = await jpeg(400, 500);
+    const jpegAsset = await storedAsset(photo, { clientId: client.id, mimeType: 'image/jpeg' });
     const video = await storedAsset(Buffer.alloc(64), { clientId: client.id, kind: 'video' });
     await signIn(owner.id);
 
     const fallback = await get(image.ulid, 'miniatura');
     expect(fallback.status).toBe(200);
     expect(fallback.headers.get('content-type')).toBe('image/png');
+    expect((await get(image.ulid, 'preview')).headers.get('content-type')).toBe('image/png');
+    // Divergência intencional do Laravel (que mandava sempre image/webp): o fallback é o
+    // próprio original, então vai com o MIME dele. Um JPEG anunciado como WebP seria errado
+    // (e com `nosniff` o navegador recusaria a imagem).
+    for (const variant of ['miniatura', 'preview'] as const) {
+      const response = await get(jpegAsset.ulid, variant);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/jpeg');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(Buffer.from(await response.arrayBuffer()).equals(photo)).toBe(true);
+    }
     expect((await get(video.ulid, 'miniatura')).status).toBe(404);
     expect((await get(video.ulid, 'preview')).status).toBe(404);
     expect((await get(video.ulid, 'original')).headers.get('content-type')).toBe('video/mp4');
@@ -268,7 +282,8 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     );
   });
 
-  it.skipIf(!hasFfmpeg())('MOV de verdade → .mov e video/quicktime', async () => {
+  it.skipIf(skipVideoTests())('MOV de verdade → .mov e video/quicktime', async () => {
+    requireFfmpeg();
     const client = await createClient();
     const mov = await readFile(makeVideo(scratch, { format: 'mov', seconds: 1 }));
     const asset = await storedAsset(mov, {

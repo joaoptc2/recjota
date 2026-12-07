@@ -29,7 +29,9 @@ export function PageHeader({
 }) {
   return (
     <div className={cn('flex flex-wrap items-start justify-between gap-3', className)}>
-      <div className="min-w-0">
+      {/* Título e subtítulo levam dado do usuário (o nome do cliente, até 255 caracteres
+          sem espaço): quebram em qualquer ponto em vez de alargar a página. */}
+      <div className="min-w-0 [overflow-wrap:anywhere]">
         <h1
           className={cn(
             'font-semibold tracking-tight',
