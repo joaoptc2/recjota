@@ -37,17 +37,22 @@ const ALERT_STYLES: Record<AlertType, string> = {
 
 const ALERT_ICONS = { info: Info, success: CircleCheck, error: CircleExclamationPoint } as const;
 
-/** Alerta (`x-alert`): sempre `role="status"`, como no Laravel. */
+/**
+ * Alerta (`x-alert`): `role="status"`, como no Laravel. Com `live={false}`,
+ * sem o papel: dentro de uma região que já anuncia a mudança (o anúncio não
+ * sai duas vezes) ou quando outro elemento anuncia o mesmo texto.
+ */
 export function Alert({
   type = 'info',
+  live = true,
   className,
   children,
   ...props
-}: ComponentProps<'div'> & { type?: AlertType }) {
+}: ComponentProps<'div'> & { type?: AlertType; live?: boolean }) {
   const IconComponent = ALERT_ICONS[type];
   return (
     <div
-      role="status"
+      role={live ? 'status' : undefined}
       className={cn(
         'flex gap-2 rounded-lg border px-4 py-3 text-sm',
         ALERT_STYLES[type],

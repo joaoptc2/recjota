@@ -78,6 +78,12 @@ export interface ComposerPostState {
   approvalLabel: string;
   approvalClasses: string;
   version: number;
+  /**
+   * Data gravada, em ISO (UTC). O composer a usa quando o campo continua com
+   * o texto que mostrou para ela (horário repetido do fim do horário de
+   * verão, `resolveLocalInput`).
+   */
+  scheduledAtIso: string | null;
 }
 
 export interface ComposerInitial {

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
+import { E2E_DATABASE_URL, E2E_PORT, E2E_RUN_NAME, E2E_STORAGE_PATH } from './tests/e2e/run-env';
 
 /**
  * E2E (Playwright) dos fluxos críticos, em celular (390 px) e desktop.
@@ -23,21 +24,16 @@ import { chromium, defineConfig, devices } from '@playwright/test';
  * servidor (e o banco) da outra. Reaproveitar um servidor já no ar só com
  * `E2E_REUSE_SERVER=1`.
  */
-const PORT = Number(process.env.E2E_PORT ?? 3100);
+const PORT = E2E_PORT;
 /** Banco e prefixo do Redis próprios de cada porta (a 3100 mantém os nomes de sempre). */
-const RUN_NAME = PORT === 3100 ? 'recjota_e2e' : `recjota_${PORT}_e2e`;
+const RUN_NAME = E2E_RUN_NAME;
 // "localhost" (e não 127.0.0.1): o Chromium aceita cookie `secure` em
 // http://localhost, como o servidor de produção grava o da sessão.
 const baseURL = `http://localhost:${PORT}`;
-const DATABASE_URL =
-  process.env.E2E_DATABASE_URL ?? `postgres://postgres@127.0.0.1:54329/${RUN_NAME}`;
+const DATABASE_URL = E2E_DATABASE_URL;
 const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
-/**
- * Pasta de arquivos (logos enviadas) própria de cada porta, fora do build:
- * caminho absoluto, porque o servidor standalone roda de outra pasta (a cópia
- * fora do projeto). O scripts/e2e-db.ts a esvazia no início de cada execução.
- */
-const STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${PORT}`);
+/** Pasta de arquivos do e2e (tests/e2e/run-env.ts): absoluta, esvaziada a cada execução. */
+const STORAGE_PATH = E2E_STORAGE_PATH;
 
 /**
  * Navegador: o do Playwright instalado. Se a revisão esperada não estiver

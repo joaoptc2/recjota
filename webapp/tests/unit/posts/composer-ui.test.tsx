@@ -4,11 +4,18 @@ import { InstagramPreview } from '@/components/posts/instagram-preview';
 import { PostComposer } from '@/components/posts/post-composer';
 import type { ComposerData, ComposerMedia } from '@/shared/posts-view';
 
+/** Resposta do "Salvar rascunho" que o `useActionState` devolve na renderização (null = nenhuma). */
+const action = vi.hoisted(() => ({ state: null as unknown }));
+
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {
     ...actual,
-    useActionState: (_action: unknown, initial: unknown) => [initial, () => undefined, false],
+    useActionState: (_action: unknown, initial: unknown) => [
+      action.state ?? initial,
+      () => undefined,
+      false,
+    ],
   };
 });
 
@@ -131,6 +138,7 @@ describe('composer renderizado', () => {
             approvalLabel: 'Aprovado',
             approvalClasses: '',
             version: 4,
+            scheduledAtIso: null,
           },
           accounts: [ACCOUNT, { ...ACCOUNT, ulid: '01JCONTA000000000000000001', handle: '@outra' }],
         })}
@@ -141,6 +149,103 @@ describe('composer renderizado', () => {
     expect(html).toContain('Este post já foi aprovado.');
     expect(html).not.toContain('Publicar também em');
     expect(html).toContain('name="expectedVersion" value="4"');
+  });
+});
+
+describe('retorno do "Salvar rascunho" junto dos botões (POSTS-073, POSTS-331, POSTS-332)', () => {
+  const POST = {
+    ulid: '01JPOST0000000000000000000',
+    status: 'draft',
+    statusLabel: 'Rascunho',
+    statusClasses: '',
+    approvalStatus: 'pending',
+    approvalLabel: 'Pendente',
+    approvalClasses: '',
+    version: 2,
+    scheduledAtIso: null,
+  } as const;
+
+  /** Posição no HTML: o retorno fica depois dos campos e logo antes do botão. */
+  function positions(html: string) {
+    return {
+      feedback: html.indexOf('data-testid="save-feedback"'),
+      lastField: html.indexOf('Agendar para'),
+      button: html.indexOf('>Salvar rascunho<'),
+    };
+  }
+
+  it('edição simultânea (409): a explicação aparece junto do botão, não no topo do formulário', () => {
+    action.state = {
+      ok: false,
+      message:
+        'Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão 3). Recarregue a página.',
+      errors: {},
+      status: 409,
+    };
+    try {
+      const html = text(<PostComposer data={data({ post: POST })} />);
+      const at = positions(html);
+      expect(at.feedback).toBeGreaterThan(at.lastField);
+      expect(at.button).toBeGreaterThan(at.feedback);
+      expect(html.indexOf('foi alterado em outra janela')).toBeGreaterThan(at.feedback);
+      expect(html.indexOf('foi alterado em outra janela')).toBeLessThan(at.button);
+      // Uma vez só (não há mais o alerta no topo do formulário).
+      expect(html.split('foi alterado em outra janela')).toHaveLength(2);
+      expect(html).toContain('id="post-save-feedback"');
+      expect(html).toMatch(/id="post-save-feedback" tabindex="-1" aria-live="polite"/);
+    } finally {
+      action.state = null;
+    }
+  });
+
+  it('sucesso: "Rascunho salvo." junto do botão; erro de campo: o resumo com a lista junto do botão e o erro abaixo do campo', () => {
+    try {
+      action.state = { ok: true, message: 'Rascunho salvo.', data: undefined };
+      const saved = text(<PostComposer data={data({ post: POST })} />);
+      const at = positions(saved);
+      expect(saved.indexOf('Rascunho salvo.')).toBeGreaterThan(at.feedback);
+      expect(saved.indexOf('Rascunho salvo.')).toBeLessThan(at.button);
+
+      action.state = {
+        ok: false,
+        message: 'Alguns campos precisam de correção. Revise os campos destacados e tente de novo.',
+        errors: { media: ['A mídia "foto.png" foi excluída da biblioteca. Remova-a do post.'] },
+        status: 422,
+      };
+      const invalid = text(<PostComposer data={data({ post: POST })} />);
+      const field = invalid.indexOf('data-testid="media-error"');
+      const where = positions(invalid);
+      expect(field).toBeGreaterThan(-1);
+      expect(field).toBeLessThan(where.feedback);
+      expect(invalid).toContain(
+        'O rascunho não foi salvo. Corrija o que está indicado e tente de novo:',
+      );
+      expect(invalid.lastIndexOf('foi excluída da biblioteca')).toBeGreaterThan(where.feedback);
+      expect(invalid.lastIndexOf('foi excluída da biblioteca')).toBeLessThan(where.button);
+    } finally {
+      action.state = null;
+    }
+  });
+
+  it('mensagens com nome de arquivo sem espaço quebram: indicador do salvamento automático, erro da mídia e dos campos', () => {
+    action.state = {
+      ok: false,
+      message: 'Alguns campos precisam de correção.',
+      errors: { media: ['A mídia "x" foi excluída.'], caption: ['legenda'] },
+      status: 422,
+    };
+    try {
+      const html = text(<PostComposer data={data({ post: POST })} />);
+      expect(html).toMatch(
+        /class="[^"]*min-w-0[^"]*\[overflow-wrap:anywhere\][^"]*" aria-live="polite" data-testid="autosave-status"/,
+      );
+      expect(html).toMatch(
+        /class="[^"]*\[overflow-wrap:anywhere\][^"]*" role="alert" data-testid="media-error"/,
+      );
+      expect(html).toMatch(/<p id="post-caption-erro" class="[^"]*\[overflow-wrap:anywhere\]/);
+    } finally {
+      action.state = null;
+    }
   });
 });
 

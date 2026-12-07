@@ -126,6 +126,14 @@ describe('Novo post (/painel/posts/novo, POSTS-167, TELAS-055, TELAS-156 a TELAS
     expect(html).toContain(
       'Trocar o cliente recomeça o rascunho: mídia e contas pertencem a um cliente só.',
     );
+    // Troca pelo botão sempre visível (não ao mudar a lista: a seta do teclado já mudaria
+    // de página, WCAG 3.2.2), com ou sem JavaScript.
+    expect(html).toMatch(
+      /<button type="submit"[^>]*aria-describedby="post-client-note"[^>]*>Trocar<\/button>/,
+    );
+    expect(html).not.toContain('<noscript><button');
+    // Formulário GET de verdade (`?cliente=<ulid>`): sem JavaScript, o botão também troca.
+    expect(html).toMatch(/<form[^>]*method="get"[^>]*>(?:(?!<\/form>)[\s\S])*name="cliente"/);
     for (const type of PostType.values) {
       expect(html).toContain(`>${PostType.label(type)}</option>`);
     }
@@ -396,7 +404,7 @@ describe('Últimos posts na página do cliente (CLIENTES-022, CLIENTES-145, CLIE
         scheduledAt: new Date(`2026-04-${String(day).padStart(2, '0')}T21:00:00Z`),
       });
     }
-    await createPost({
+    const latest = await createPost({
       clientId: client.id,
       caption: `${'a'.repeat(80)}`,
       scheduledAt: new Date('2026-05-01T12:00:00Z'),
@@ -413,6 +421,9 @@ describe('Últimos posts na página do cliente (CLIENTES-022, CLIENTES-145, CLIE
     expect(html).toContain(`href="/painel/posts/novo?cliente=${client.ulid}"`);
     expect(html).toContain(`${'a'.repeat(70)}...`);
     expect(html).toContain('Imagem no feed · 01/05/2026 09:00');
+    // Cada linha leva ao post e mostra o selo do status (TELAS-123).
+    expect(html).toContain(`href="/painel/posts/${latest.ulid}"`);
+    expect(html).toContain('>Agendado</span>');
     expect(html).toContain('Post do dia 2');
     // 10 itens: o mais antigo (dia 1) e o sem data ficaram de fora.
     expect(html).not.toContain('Post do dia 1<');

@@ -92,6 +92,7 @@ export async function computeApprovalReadiness(
     clientHasAccounts: (accounts?.total ?? 0) > 0,
     caption: post.caption ?? '',
     scheduledAt: toLocalInputIn(post.scheduledAt, timeZone),
+    currentScheduledAt: post.scheduledAt,
     timeZone,
     now,
   };

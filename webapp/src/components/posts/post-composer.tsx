@@ -11,11 +11,13 @@ import {
   useState,
 } from 'react';
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
-import { FormAlerts, fieldErrors } from '@/components/auth/form-state';
+import { fieldErrors, generalError } from '@/components/auth/form-state';
+import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Alert, Badge } from '@/components/ui/display';
 import { Field, FieldError, fieldA11y, Input, Label, Select, Textarea } from '@/components/ui/form';
+import { isFocusUnclaimed, preventImplicitSubmit } from '@/components/ui/form-keyboard';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import { PostStatus } from '@/shared/enums/post-status';
@@ -48,9 +50,12 @@ import { MediaPicker } from './media-picker';
  *
  * É um formulário de verdade: "Salvar rascunho" envia os campos para a
  * Server Action (`salvarRascunho`), que leva à edição do post com
- * "Rascunho salvo.". O salvamento automático manda o mesmo formulário a
- * cada 20 s, só quando algo mudou desde o último salvamento, e nunca
- * interrompe quem escreve: o erro aparece ao lado do indicador.
+ * "Rascunho salvo.". Só o botão envia: o Enter num campo de linha única não
+ * salva (no Laravel, sem formulário, nenhum Enter salvava). O salvamento
+ * automático manda o mesmo formulário a cada 20 s, só quando algo mudou
+ * desde o último salvamento, e nunca interrompe quem escreve: o erro aparece
+ * ao lado do indicador, e a resposta do "Salvar rascunho" não tira o foco de
+ * quem voltou a escrever.
  *
  * Diferenças do Laravel (ARQUITETURA, seção 18): não cria post vazio; no
  * post novo, o primeiro salvamento automático troca o endereço para o da
@@ -61,6 +66,10 @@ import { MediaPicker } from './media-picker';
  */
 
 const AUTOSAVE_EVERY_MS = 20_000;
+/** Respostas que param o salvamento automático: sem acesso, post sumiu, versão desatualizada ou post que não se edita mais. */
+const BLOCKING_STATUSES: ReadonlySet<number> = new Set([403, 404, 409]);
+/** Id da região do retorno do salvamento, junto dos botões (lida pelo botão desabilitado). */
+const SAVE_FEEDBACK_ID = 'post-save-feedback';
 
 interface ComposerFields {
   type: PostType;
@@ -77,8 +86,59 @@ type AutosaveStatus =
   | { kind: 'saving' }
   | { kind: 'saved'; at: string }
   | { kind: 'error'; message: string; lastSavedAt: string | null }
-  /** Versão desatualizada, post que não se edita mais, sem acesso: para de salvar. */
-  | { kind: 'blocked'; message: string };
+  /**
+   * Versão desatualizada, post que não se edita mais, sem acesso: para de
+   * salvar. `source` diz quem descobriu (o salvamento automático, enquanto a
+   * pessoa pode estar no topo da tela, ou o "Salvar rascunho").
+   */
+  | { kind: 'blocked'; message: string; source: 'autosave' | 'save' };
+
+interface SaveFeedback {
+  type: 'success' | 'error';
+  message: string;
+  /** Erros dos campos repetidos junto dos botões (o campo pode estar fora da tela). */
+  details: string[];
+}
+
+/**
+ * Retorno do salvamento mostrado junto dos botões (POSTS-073, POSTS-331,
+ * POSTS-332): quem clica em "Salvar rascunho" está no fim do composer, e o
+ * alerta no topo do formulário ficava fora da tela (no celular e no
+ * desktop). `stale` = um salvamento automático posterior tornou a última
+ * resposta do "Salvar rascunho" antiga (ele gravou, ou ela era um sucesso e
+ * houve mudança depois); um erro do "Salvar rascunho" continua à vista
+ * enquanto o salvamento automático só repete o erro.
+ */
+function saveFeedback(input: {
+  state: ComposerFormState;
+  localError: string | null;
+  stale: boolean;
+  autosave: AutosaveStatus;
+  fields: readonly string[];
+}): SaveFeedback | null {
+  const { state, localError, stale, autosave } = input;
+  // Salvamento parado vence: o botão está desabilitado e esta é a explicação.
+  if (autosave.kind === 'blocked') {
+    return { type: 'error', message: autosave.message, details: [] };
+  }
+  if (!stale && localError !== null) {
+    return { type: 'error', message: localError, details: [] };
+  }
+  if (!stale && state !== null) {
+    if (!state.ok) {
+      const general = generalError(state, input.fields);
+      if (general !== null) {
+        return { type: 'error', message: general, details: [] };
+      }
+      const details = [...new Set(input.fields.flatMap((field) => state.errors[field] ?? []))];
+      return { type: 'error', message: COMPOSER_MESSAGES.saveFieldErrors, details };
+    }
+    if (state.message !== undefined) {
+      return { type: 'success', message: state.message, details: [] };
+    }
+  }
+  return null;
+}
 
 function contentKey(fields: ComposerFields): string {
   return JSON.stringify({ ...fields, media: fields.media.map((item) => item.ulid) });
@@ -125,6 +185,17 @@ export function PostComposer({
   );
   const guard = useFormSizeGuard(state);
   const formRef = useRef<HTMLFormElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  const pickerButtonRef = useRef<HTMLButtonElement>(null);
+  const mediaListRef = useRef<HTMLOListElement>(null);
+  /** Seletor do botão que recebe o foco depois de mexer na lista de mídias (o clicado pode sumir ou ficar desabilitado). */
+  const pendingMediaFocus = useRef<string | null>(null);
+  const showPageNotice = usePageFeedback();
+  // Lido por referência no efeito da resposta: ele só pode rodar quando chega uma
+  // resposta nova (se rodasse a cada renderização, moveria o foco sem parar).
+  const showPageNoticeRef = useRef(showPageNotice);
+  showPageNoticeRef.current = showPageNotice;
   const startedNew = data.post === null;
 
   const [fields, setFields] = useState<ComposerFields>(() => ({ ...data.initial }));
@@ -133,6 +204,12 @@ export function PostComposer({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [autosave, setAutosave] = useState<AutosaveStatus>({ kind: 'idle' });
+  /** Um salvamento automático posterior tornou antiga a última resposta do "Salvar rascunho". */
+  const [resultStale, setResultStale] = useState(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  /** Muda a cada resposta do "Salvar rascunho" (ou recusa no navegador): leva o retorno e o foco para junto do botão. */
+  const [feedbackTick, setFeedbackTick] = useState(0);
   const savedKey = useRef(contentKey(data.initial));
   const busy = useRef(false);
   /** Hora do último salvamento automático que deu certo (mostrada junto do erro). */
@@ -148,8 +225,12 @@ export function PostComposer({
   const submitKey = useRef<string | null>(null);
 
   // Resposta do "Salvar rascunho" num post em edição: situação nova, sem recarregar a tela.
+  // 403/404/409 também param o salvamento automático (ele receberia a mesma recusa).
   useEffect(() => {
-    if (state?.ok && state.data) {
+    if (state === null) {
+      return;
+    }
+    if (state.ok && state.data) {
       const saved = state.data;
       setPost(saved.post);
       postRef.current = saved.post;
@@ -157,7 +238,59 @@ export function PostComposer({
         savedKey.current = submitKey.current;
       }
     }
+    if (!state.ok && BLOCKING_STATUSES.has(state.status)) {
+      blockedRef.current = true;
+      setAutosave({ kind: 'blocked', message: state.message, source: 'save' });
+    }
+    // O aviso "Rascunho salvo." que veio pela URL é de outro salvamento: sai do topo.
+    showPageNoticeRef.current({ ok: true });
+    setResultStale(false);
+    setFeedbackTick((tick) => tick + 1);
   }, [state]);
+
+  // O retorno aparece junto dos botões. Se o foco se perdeu (o "Salvar rascunho" ficou
+  // desabilitado durante o envio e o largou no <body>), a tela vai até o retorno e o foco
+  // volta ao botão ou, se ele continua desabilitado (salvamento parado), vai para a
+  // mensagem. Quem voltou a outro controle durante o envio (continuou escrevendo na
+  // legenda, abriu a biblioteca) fica onde está, sem rolar a tela: a região aria-live
+  // anuncia o retorno. Tirar o foco dela perdia o que se digitava, e o Espaço seguinte
+  // acionava o botão, gravando uma versão que ninguém pediu.
+  useEffect(() => {
+    if (feedbackTick === 0) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const region = feedbackRef.current;
+      const button = saveButtonRef.current;
+      if (
+        region === null ||
+        !isFocusUnclaimed<Node>(document.activeElement, document.body, [button, region])
+      ) {
+        return;
+      }
+      region.scrollIntoView({ block: 'nearest' });
+      if (button !== null && !button.disabled) {
+        button.focus({ preventScroll: true });
+      } else {
+        region.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [feedbackTick]);
+
+  // Depois de remover ou mover uma mídia pelos botões, o foco não pode cair no <body>.
+  useEffect(() => {
+    const selector = pendingMediaFocus.current;
+    if (selector === null) {
+      return;
+    }
+    pendingMediaFocus.current = null;
+    const target =
+      selector === 'picker'
+        ? pickerButtonRef.current
+        : mediaListRef.current?.querySelector<HTMLButtonElement>(selector);
+    target?.focus();
+  });
 
   const set = useCallback(<K extends keyof ComposerFields>(key: K, value: ComposerFields[K]) => {
     setFields((current) => ({ ...current, [key]: value }));
@@ -167,6 +300,11 @@ export function PostComposer({
   const counters = captionCounters(fields.caption);
   const max = PostType.maxMediaItems(fields.type);
   const selectedUlids = useMemo(() => fields.media.map((item) => item.ulid), [fields.media]);
+  // Data gravada: o mesmo texto no campo vale ela (horário repetido do fim do horário de verão).
+  const currentScheduledAt =
+    post?.scheduledAtIso === null || post?.scheduledAtIso === undefined
+      ? null
+      : new Date(post.scheduledAtIso);
   const blockers = composerBlockingIssues({
     type: fields.type,
     media: fields.media,
@@ -174,11 +312,12 @@ export function PostComposer({
     clientHasAccounts: data.accounts.length > 0,
     caption: fields.caption,
     scheduledAt: fields.scheduledAt,
+    currentScheduledAt,
     timeZone: data.client.timeZone,
     now: new Date(),
   });
   const warnings = composerWarnings({ type: fields.type, media: fields.media, account });
-  const hint = scheduleHint(fields.scheduledAt, data.client.timeZone);
+  const hint = scheduleHint(fields.scheduledAt, data.client.timeZone, currentScheduledAt);
   const bestHours = account === null ? null : (data.bestHours[account.ulid] ?? null);
   const approved =
     post !== null && (post.status === PostStatus.Approved || post.status === PostStatus.Scheduled);
@@ -231,6 +370,9 @@ export function PostComposer({
       setAutosave({ kind: 'saving' });
       autosalvarPost(formData)
         .then((result) => {
+          if (result.ok || stateRef.current?.ok === true) {
+            setResultStale(true);
+          }
           if (result.ok && result.data) {
             const saved = result.data;
             savedKey.current = key;
@@ -249,9 +391,9 @@ export function PostComposer({
             ? ''
             : (Object.values(result.errors).flat()[0] ?? result.message);
           const status = result.ok ? 200 : result.status;
-          if (status === 403 || status === 404 || status === 409) {
+          if (BLOCKING_STATUSES.has(status)) {
             blockedRef.current = true;
-            setAutosave({ kind: 'blocked', message });
+            setAutosave({ kind: 'blocked', message, source: 'autosave' });
           } else {
             setAutosave({ kind: 'error', message, lastSavedAt: lastSavedAt.current });
           }
@@ -271,9 +413,33 @@ export function PostComposer({
     return () => clearInterval(timer);
   }, []);
 
-  const errors = (field: string) => fieldErrors(state, field);
+  const errors = (field: string) => (resultStale ? undefined : fieldErrors(state, field));
   const dateReadOnly = !data.permissions.canSchedule;
   const F = POST_FORM_FIELDS;
+  const feedback = saveFeedback({
+    state,
+    localError: guard.error,
+    stale: resultStale,
+    autosave,
+    fields: Object.values(F),
+  });
+  const mediaFieldError = mediaError ?? errors(F.media)?.[0];
+
+  const removeMedia = (item: ComposerMedia, index: number) => {
+    const remaining = fields.media.length - 1;
+    const next = fields.media[index + 1] ?? fields.media[index - 1];
+    pendingMediaFocus.current =
+      remaining === 0 || next === undefined ? 'picker' : `[data-media-remove="${next.ulid}"]`;
+    toggleMedia(item);
+  };
+
+  const moveMedia = (item: ComposerMedia, index: number, to: number) => {
+    const last = fields.media.length - 1;
+    // Na ponta, a seta clicada fica desabilitada: o foco vai para a do outro lado.
+    const direction = to === 0 ? 'right' : to === last ? 'left' : to < index ? 'left' : 'right';
+    pendingMediaFocus.current = `[data-media-move="${direction}"][data-media-ulid="${item.ulid}"]`;
+    set('media', moveMediaItem(fields.media, index, to));
+  };
 
   return (
     <>
@@ -284,7 +450,16 @@ export function PostComposer({
         onSubmit={(event) => {
           submitKey.current = contentKey(fieldsRef.current);
           guard.onSubmit(event);
+          if (event.defaultPrevented) {
+            // Recusado no navegador (grande demais): a explicação vai para junto do botão.
+            setResultStale(false);
+            setFeedbackTick((tick) => tick + 1);
+          }
         }}
+        // Sem envio implícito: o Enter num campo de linha única ("Agendar para", as caixas
+        // de "Publicar também em") não é o "Salvar rascunho", que sai só do botão (como no
+        // Laravel, onde o composer não era formulário).
+        onKeyDown={preventImplicitSubmit}
         className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]"
         noValidate
       >
@@ -298,12 +473,6 @@ export function PostComposer({
         <div className="min-w-0 space-y-4">
           {post !== null && <StatusLine post={post} />}
 
-          <FormAlerts
-            state={state}
-            fields={Object.values(F)}
-            className=""
-            localError={guard.error}
-          />
           {approved && <Alert type="info">{COMPOSER_MESSAGES.approvedEdit}</Alert>}
           {data.removedMediaCount > 0 && (
             <Alert type="info">
@@ -312,8 +481,10 @@ export function PostComposer({
                 : `${data.removedMediaCount} mídias deste post foram excluídas da biblioteca e saíram da seleção. Escolha outras se precisar.`}
             </Alert>
           )}
-          {autosave.kind === 'blocked' && (
-            <Alert type="error" data-testid="autosave-blocked">
+          {autosave.kind === 'blocked' && autosave.source === 'autosave' && (
+            // Quem escreve no topo vê por que parou; o anúncio para leitor de tela sai
+            // uma vez só, pela região do retorno junto dos botões.
+            <Alert type="error" live={false} data-testid="autosave-blocked">
               {autosave.message}
             </Alert>
           )}
@@ -424,17 +595,18 @@ export function PostComposer({
                 {fields.media.length}/{max}
               </span>
             </div>
-            {(mediaError ?? errors(F.media)?.[0]) && (
+            {mediaFieldError !== undefined && mediaFieldError !== null && (
               <p
-                className="mt-2 text-sm text-rose-600 dark:text-rose-400"
+                className="mt-2 min-w-0 text-sm text-rose-600 [overflow-wrap:anywhere] dark:text-rose-400"
                 role="alert"
                 data-testid="media-error"
               >
-                {mediaError ?? errors(F.media)?.[0]}
+                {mediaFieldError}
               </p>
             )}
             {fields.media.length > 0 && (
               <ol
+                ref={mediaListRef}
                 className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5"
                 aria-label="Mídias do post, na ordem"
               >
@@ -454,8 +626,10 @@ export function PostComposer({
                     <div className="flex justify-between bg-slate-50 dark:bg-slate-800/80">
                       <button
                         type="button"
-                        onClick={() => set('media', moveMediaItem(fields.media, index, index - 1))}
+                        onClick={() => moveMedia(item, index, index - 1)}
                         disabled={index === 0}
+                        data-media-move="left"
+                        data-media-ulid={item.ulid}
                         aria-label={`Mover ${item.filename} para a esquerda`}
                         title="Mover para a esquerda"
                         className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -464,7 +638,8 @@ export function PostComposer({
                       </button>
                       <button
                         type="button"
-                        onClick={() => toggleMedia(item)}
+                        onClick={() => removeMedia(item, index)}
+                        data-media-remove={item.ulid}
                         aria-label={`Remover ${item.filename}`}
                         title="Remover"
                         className="flex flex-1 justify-center py-1.5 text-rose-700 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-brand-600 dark:text-rose-300 dark:hover:bg-rose-950"
@@ -473,8 +648,10 @@ export function PostComposer({
                       </button>
                       <button
                         type="button"
-                        onClick={() => set('media', moveMediaItem(fields.media, index, index + 1))}
+                        onClick={() => moveMedia(item, index, index + 1)}
                         disabled={index === fields.media.length - 1}
+                        data-media-move="right"
+                        data-media-ulid={item.ulid}
                         aria-label={`Mover ${item.filename} para a direita`}
                         title="Mover para a direita"
                         className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -487,6 +664,7 @@ export function PostComposer({
               </ol>
             )}
             <Button
+              ref={pickerButtonRef}
               type="button"
               variant="secondary"
               className="mt-3"
@@ -670,19 +848,52 @@ export function PostComposer({
           </section>
 
           <div className="space-y-2">
+            {/* Retorno do "Salvar rascunho" e motivo do salvamento parado, junto dos botões
+                (no topo ficava fora da tela de quem clica). Região sempre presente para o
+                leitor de tela anunciar a mudança; recebe o foco quando o botão fica desabilitado. */}
+            <div
+              ref={feedbackRef}
+              id={SAVE_FEEDBACK_ID}
+              tabIndex={-1}
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="save-feedback"
+              className="min-w-0 scroll-mt-20 scroll-mb-28 rounded-lg focus-visible:outline-2 focus-visible:outline-brand-600 lg:scroll-mb-6"
+            >
+              {feedback !== null && (
+                <Alert
+                  type={feedback.type}
+                  live={false}
+                  data-testid={feedback.type === 'error' ? 'form-error' : 'save-success'}
+                >
+                  {feedback.message}
+                  {feedback.details.length > 0 && (
+                    <ul className="mt-1 list-disc pl-5">
+                      {feedback.details.map((detail) => (
+                        <li key={detail}>{detail}</li>
+                      ))}
+                    </ul>
+                  )}
+                </Alert>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-3">
               <SubmitButton
+                ref={saveButtonRef}
                 variant="secondary"
                 pendingLabel="Salvando…"
                 disabled={autosave.kind === 'saving' || autosave.kind === 'blocked'}
+                aria-describedby={autosave.kind === 'blocked' ? SAVE_FEEDBACK_ID : undefined}
               >
                 Salvar rascunho
               </SubmitButton>
               <Button type="button" disabled aria-describedby="post-send-note">
                 Enviar para aprovação
               </Button>
+              {/* Item próprio do flex, com min-w-0: a mensagem pode trazer um nome de arquivo
+                  sem espaço, que alargaria a tela a 390 px e cobriria os botões. */}
               <span
-                className="text-xs text-slate-500 dark:text-slate-400"
+                className="min-w-0 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400"
                 aria-live="polite"
                 data-testid="autosave-status"
               >
@@ -694,6 +905,7 @@ export function PostComposer({
                       ? ''
                       : ` O último salvamento foi às ${autosave.lastSavedAt}.`
                   }`}
+                {autosave.kind === 'blocked' && COMPOSER_MESSAGES.autosaveStopped}
               </span>
             </div>
             <p id="post-send-note" className="text-xs text-slate-500 dark:text-slate-400">

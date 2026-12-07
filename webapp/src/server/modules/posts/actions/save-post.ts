@@ -15,7 +15,7 @@ import {
   findClientByUlid,
 } from '@/server/modules/clients/queries';
 import { PostStatus } from '@/shared/enums';
-import { localInputToUtc, sameMinute } from '@/shared/rules/datetime';
+import { resolveLocalInput, sameMinute } from '@/shared/rules/datetime';
 import { POST_FORM_MESSAGES, postComposerSchema } from '@/shared/schemas/posts';
 import { createPostRecord, type PostInput, updatePostRecord } from '../persistence';
 import { countSiblings, findPostByUlid, type PostRow } from '../records';
@@ -206,7 +206,9 @@ export async function savePostDraft(
     const timeZone = displayTimezone(client.timezone);
     let scheduledAt: Date | null = null;
     if (data.scheduledAt !== null) {
-      scheduledAt = localInputToUtc(data.scheduledAt, timeZone);
+      // O mesmo texto que o composer mostrou para a data gravada mantém a data
+      // (inclusive na 2ª ocorrência de um horário repetido do horário de verão).
+      scheduledAt = resolveLocalInput(data.scheduledAt, timeZone, existing?.scheduledAt ?? null);
       if (scheduledAt === null) {
         throw ValidationError.field('scheduledAt', POST_FORM_MESSAGES.scheduledAt);
       }

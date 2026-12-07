@@ -1,7 +1,7 @@
 import { AccountType } from '../enums/account-type';
 import { ConnectionStatus } from '../enums/connection-status';
 import { PostType } from '../enums/post-type';
-import { formatLocalWithUtcIn, localInputToUtc } from './datetime';
+import { formatLocalWithUtcIn, resolveLocalInput } from './datetime';
 import { PLATFORM_LIMITS } from './limits';
 import { isVideoMime } from './media';
 import { type PlatformMediaInput, validateMediaForPlatform } from './platform-media';
@@ -209,12 +209,20 @@ export function previewInitial(username: string): string {
 // ---------------------------------------------------------------------------
 // Agendamento (POSTS-064, POSTS-067)
 
-/** Texto auxiliar "local e UTC" da data digitada; vazio ou inválido → `null`. */
-export function scheduleHint(localValue: string, timeZone: string): string | null {
+/**
+ * Texto auxiliar "local e UTC" da data digitada; vazio ou inválido → `null`.
+ * `current` é a data gravada do post: com o mesmo texto, vale ela (horário
+ * repetido do fim do horário de verão, `resolveLocalInput`).
+ */
+export function scheduleHint(
+  localValue: string,
+  timeZone: string,
+  current: Date | null = null,
+): string | null {
   if (localValue.trim() === '') {
     return null;
   }
-  const date = localInputToUtc(localValue, timeZone);
+  const date = resolveLocalInput(localValue, timeZone, current);
   return date === null ? null : formatLocalWithUtcIn(date, timeZone);
 }
 
@@ -231,6 +239,11 @@ export const COMPOSER_MESSAGES = Object.freeze({
   datePast: 'A data de agendamento já passou.',
   dateInvalid: 'A data de agendamento não é válida.',
   fixBeforeSending: 'Corrija os pontos listados antes de enviar para aprovação.',
+  /** "Salvar rascunho" recusado por erro de campo: repetido junto dos botões, com a lista. */
+  saveFieldErrors: 'O rascunho não foi salvo. Corrija o que está indicado e tente de novo:',
+  /** Indicador ao lado dos botões quando o salvamento automático parou (o motivo fica logo acima). */
+  autosaveStopped:
+    'Salvamento automático parado: recarregue a página para continuar (copie antes o que não quer perder).',
   /** Alerta da edição de post aprovado ou agendado (POSTS-143). */
   approvedEdit:
     'Este post já foi aprovado. Qualquer alteração cria uma versão nova, devolve o post para o cliente e invalida os links de aprovação já enviados.',
@@ -257,6 +270,8 @@ export interface ComposerCheckInput {
   caption: string;
   /** "AAAA-MM-DDTHH:mm" no fuso do cliente; vazio = sem data (permitido, POSTS-305). */
   scheduledAt: string;
+  /** Data gravada do post: com o mesmo texto, vale ela (`resolveLocalInput`). */
+  currentScheduledAt?: Date | null;
   timeZone: string;
   now: Date;
 }
@@ -339,7 +354,11 @@ export function composerBlockingIssues(input: ComposerCheckInput): string[] {
     issues.push(COMPOSER_MESSAGES.storyNeedsBusiness);
   }
   if (input.scheduledAt.trim() !== '') {
-    const date = localInputToUtc(input.scheduledAt, input.timeZone);
+    const date = resolveLocalInput(
+      input.scheduledAt,
+      input.timeZone,
+      input.currentScheduledAt ?? null,
+    );
     if (date === null) {
       issues.push(COMPOSER_MESSAGES.dateInvalid);
     } else if (date.getTime() < input.now.getTime()) {

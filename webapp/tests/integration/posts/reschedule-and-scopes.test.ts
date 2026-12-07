@@ -134,6 +134,21 @@ describe('reagendar (ReschedulePost, POSTS-053 a POSTS-056, POSTS-324)', () => {
     );
   });
 
+  it('data inválida (Invalid Date) ou fora da faixa do banco (ano 10000): erro no campo, nada gravado', async () => {
+    const { client, ctx } = await gestorOf();
+    const post = await createPost({
+      clientId: client.id,
+      scheduledAt: new Date('2026-03-15T21:00:00Z'),
+    });
+    for (const date of [new Date('não é data'), new Date(Date.UTC(10000, 0, 1))]) {
+      const error = await rejection(reschedulePost(ctx, post.ulid, date));
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).fieldErrors.scheduledAt?.[0]).toContain('não é válida');
+    }
+    expect((await reload(post)).scheduledAt?.toISOString()).toBe('2026-03-15T21:00:00.000Z');
+    expect(await versions(post)).toHaveLength(0);
+  });
+
   it('criador (sem posts.schedule) recebe 403; post de outro cliente também (POSTS-159, POSTS-150)', async () => {
     const client = await createClient();
     const criador = await createUser({ role: RoleName.Criador, clients: [client] });

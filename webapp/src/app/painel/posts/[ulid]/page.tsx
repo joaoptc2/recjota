@@ -197,15 +197,21 @@ export default async function PostPage({ params }: { params: Promise<{ ulid: str
           ) : (
             <ol data-testid="post-versions">
               {post.versions.map((version) => (
+                // Autor e data em linha própria: na mesma linha flex, o resumo com
+                // overflow-wrap:anywhere era espremido até quebrar no meio da palavra
+                // ("Rascunh|o criado") a 390 px.
                 <li
                   key={version.version}
-                  className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-slate-100 px-4 py-2.5 text-sm last:border-0 dark:border-slate-800"
+                  className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-slate-100 px-4 py-2.5 text-sm last:border-0 dark:border-slate-800"
                 >
-                  <span className="font-medium">versão {version.version}</span>
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <span className="shrink-0 font-medium">versão {version.version}</span>
+                  <span
+                    className="min-w-0 flex-1 basis-40 [overflow-wrap:break-word]"
+                    data-testid="version-summary"
+                  >
                     {version.summary ?? '—'}
                   </span>
-                  <span className="min-w-0 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
+                  <span className="min-w-0 basis-full text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                     {version.authorName ?? 'Sistema'} · {version.createdAtLabel}
                   </span>
                 </li>

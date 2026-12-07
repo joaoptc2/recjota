@@ -22,7 +22,11 @@ export function FieldError({ id, messages }: { id: string; messages?: readonly s
     return null;
   }
   return (
-    <p id={errorId(id)} className="mt-1.5 text-sm text-rose-600 dark:text-rose-400">
+    // A mensagem pode trazer dado do usuário sem espaço (nome de arquivo): quebra em vez de alargar a tela.
+    <p
+      id={errorId(id)}
+      className="mt-1.5 min-w-0 text-sm text-rose-600 [overflow-wrap:anywhere] dark:text-rose-400"
+    >
       {first}
     </p>
   );

@@ -26,6 +26,12 @@ export interface DialogContentProps {
   className?: string;
   /** Esconde o título visualmente (continua para o leitor de tela). */
   hideTitle?: boolean;
+  /**
+   * Para onde vai o foco ao fechar (o Radix devolve ao botão que abriu): quem
+   * sabe que esse botão saiu da tela chama `event.preventDefault()` e foca
+   * outro elemento.
+   */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function DialogContent({
@@ -35,11 +41,13 @@ export function DialogContent({
   side = 'center',
   className,
   hideTitle = false,
+  onCloseAutoFocus,
 }: DialogContentProps) {
   return (
     <RadixDialog.Portal>
       <RadixDialog.Overlay className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px]" />
       <RadixDialog.Content
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           'fixed z-50 bg-white shadow-xl focus:outline-none dark:bg-slate-900',
           side === 'left'

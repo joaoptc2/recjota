@@ -15,8 +15,10 @@ export const metadata: Metadata = { title: 'Editar post' };
  * `/painel/posts/<ulid>/editar` (POSTS-149, POSTS-168, TELAS-156): `update`
  * no post (posts.update no cliente **e** status editável: post alheio ou
  * que não se edita mais → 403; inexistente → 404). O aviso "Rascunho
- * salvo." chega por `?aviso=` (chave conhecida). O composer remonta a cada
- * versão nova vinda do servidor.
+ * salvo." chega por `?aviso=` (chave conhecida) e sai do endereço depois
+ * de mostrado (recarregar não repete o aviso); o próximo salvamento tira o
+ * aviso do topo e mostra o próprio retorno junto dos botões. O composer
+ * remonta a cada versão nova vinda do servidor.
  */
 export default async function EditPostPage({
   params,
@@ -35,7 +37,7 @@ export default async function EditPostPage({
       <BackLink href={POST_ROUTES.show(ulid)}>Post</BackLink>
       <PageHeader titleOnMobile title="Editar post" subtitle={data.client.name} />
       <div className="mt-4 lg:mt-6">
-        <PageFeedbackProvider initial={notice}>
+        <PageFeedbackProvider initial={notice} consumeUrlNotice>
           <PostComposer key={`${ulid}:${post?.version ?? 0}`} data={data} />
         </PageFeedbackProvider>
       </div>

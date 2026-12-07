@@ -1177,8 +1177,9 @@ Decisões e diferenças em relação ao Laravel:
   → 404 no modo `required`, como o `firstWhere` nulo do Laravel (MIDIA-029), e
   visão agregada no `optional` (TELAS-053); vazio ou só espaços = sem
   cliente (`filled()`); o seletor mantém os
-  outros filtros da URL (no Laravel eram descartados, TELAS-384) e, sem
-  JavaScript, tem o botão "Ver".
+  outros filtros da URL (no Laravel eram descartados, TELAS-384) e troca
+  pelo botão "Ver", sempre visível (desde o passo C1 não envia mais ao mudar
+  a opção: a seta do teclado trocava de página, WCAG 3.2.2).
 - Nenhuma dependência nova; nenhuma mudança de schema (sem migration).
 
 ## 17. Fase B — mídia: como ficou e decisões
@@ -1439,7 +1440,7 @@ Decisões e diferenças em relação ao Laravel:
 Passo C1: posts (modelo, máquina de estados, versões, mídia do post),
 composer com preview, biblioteca em modo seleção, posts irmãos, melhores
 horários, conjuntos de hashtags, reagendar (o caso de uso; o arrastar no
-calendário é do passo C2), página do post e os "Últimos posts" da página do
+calendário veio no passo C2, seção 19), página do post e os "Últimos posts" da página do
 cliente. O **pedido** de aprovação (revisão interna, link mágico, e-mails,
 comentários, fila, portal) é do bloco 3; a conexão de contas e a publicação,
 da Fase C; métricas, da Fase D. Onde mora cada coisa:
@@ -1493,8 +1494,54 @@ Decisões e diferenças em relação ao Laravel:
   têm `name`, "Salvar rascunho" envia o formulário para a Server Action
   (guarda de 1 MB no `onSubmit`, `maxLength` 5.000 na legenda e 2.200 no
   primeiro comentário, o `persist()` do Laravel, POSTS-071). Post novo vai
-  para a edição com `?aviso=rascunho-salvo`; post em edição fica na tela com
-  "Rascunho salvo." e a situação nova (sem remontar o composer). A lista de
+  para a edição com `?aviso=rascunho-salvo` (a edição abre no topo, com o
+  aviso à vista; o parâmetro sai do endereço depois de mostrado, por
+  `history.replaceState`, e recarregar não repete o aviso:
+  `PageFeedbackProvider consumeUrlNotice`); post em edição fica na tela com
+  a situação nova (sem remontar o composer). **O retorno do salvamento fica
+  junto dos botões** (POSTS-073, POSTS-331, POSTS-332): quem clica em
+  "Salvar rascunho" está no fim do composer, e o alerta no topo do
+  formulário ficava fora da tela no celular e no desktop (o Laravel
+  redirecionava e o aviso aparecia no topo de uma página nova). Uma região
+  `aria-live` logo acima dos botões mostra "Rascunho salvo.", o erro geral
+  (edição simultânea, post que não se edita mais, 403, 404, limite, erro
+  inesperado, formulário grande demais) ou, com erro de campo, "O rascunho
+  não foi salvo. Corrija o que está indicado e tente de novo:" com a lista
+  dos erros (cada campo continua com o seu). **Só quando o foco se perdeu**
+  (está no `<body>`, para onde vai o do botão desabilitado durante o envio,
+  no próprio botão ou na região; `isFocusUnclaimed` em
+  `src/components/ui/form-keyboard.ts`), a região é levada à tela
+  (`scrollIntoView`, com margem para a barra inferior do celular) e o foco
+  volta ao "Salvar rascunho" ou, se o botão continua desabilitado, vai para
+  a mensagem. Quem voltou à legenda (ou a outro controle) com o salvamento
+  em andamento continua onde está, sem a tela rolar, e a região `aria-live`
+  anuncia o retorno: tirar o foco dele perdia o que se digitava depois da
+  resposta, o Espaço seguinte acionava o botão e gravava uma versão que
+  ninguém pediu, e no celular a legenda ia para baixo do cabeçalho e o
+  teclado fechava. O aviso da URL sai do topo no salvamento seguinte (não aparecem
+  dois "Rascunho salvo."). Um salvamento automático que grava, ou que vem
+  depois de um "Rascunho salvo." (houve mudança desde então), tira o retorno
+  antigo e as marcas dos campos; um erro do "Salvar rascunho" continua à
+  vista enquanto o salvamento automático só o repete. O motivo do
+  salvamento parado vence os demais. O foco é movido uma vez por resposta
+  (`usePageFeedback` devolve sempre a mesma função, com ou sem provedor: a
+  função nova a cada renderização fazia o efeito da resposta rodar sem
+  parar e roubar o foco de quem voltava a escrever, no post novo). O e2e
+  confere com `toBeInViewport` e a barra inferior, a 390 px e no desktop,
+  no sucesso e no 409, que o foco não é roubado depois e, com o "Salvar
+  rascunho" segurado por `page.route`, que quem escreve na legenda durante o
+  envio continua nela, no mesmo lugar, com o texto digitado depois da
+  resposta, e sem outro envio do formulário. **Sem envio implícito:** o
+  composer é um `<form>`, e o Enter num campo de linha única fazia o
+  "Salvar rascunho" (em "Agendar para" criava o post ou gravava uma versão;
+  na caixa de "Publicar também em" criava também os irmãos, embora a nota
+  diga que eles nascem ao clicar no botão). No Laravel o composer não era
+  formulário e nenhum Enter salvava. O `onKeyDown` do formulário
+  (`preventImplicitSubmit`) cancela o Enter em todo `<input>` dele que não é
+  botão, arquivo nem cor (fora da composição de um IME): o "Salvar rascunho"
+  sai só do clique ou da tecla no botão. Manter o Enter como atalho de
+  salvar foi descartado: confirmar uma data ou marcar uma caixa não é pedir
+  para salvar (a mesma classe do Enter na busca, abaixo). A lista de
   bloqueios, os contadores, o preview e o texto "local e UTC" são
   calculados no navegador a cada mudança, com as mesmas funções que o
   servidor usa. Erros de campo (legenda > 5.000, data inválida, conta de
@@ -1511,9 +1558,19 @@ Decisões e diferenças em relação ao Laravel:
   Cada salvamento com mudança no conteúdo gera versão, como no Laravel.
   Erro aparece ao lado do indicador ("Não foi possível salvar
   automaticamente: …") e a pessoa continua escrevendo; 403/404/409 (sem
-  acesso, post que não se edita mais, edição simultânea) param o salvamento
-  automático com o alerta. O indicador é "salvo automaticamente às
-  HH:MM:SS" no fuso do cliente (hora do servidor).
+  acesso, post que não se edita mais, edição simultânea), vindos do
+  salvamento automático ou do "Salvar rascunho", param o salvamento
+  automático: o motivo aparece junto dos botões (o "Salvar rascunho"
+  desabilitado aponta para ele com `aria-describedby`) e o indicador diz
+  "Salvamento automático parado: recarregue a página para continuar (copie
+  antes o que não quer perder)."; quando quem descobriu foi o salvamento
+  automático, o motivo aparece também no topo (quem escreve na legenda pode
+  estar lá), sem segundo anúncio para o leitor de tela. O indicador é "salvo
+  automaticamente às HH:MM:SS" no fuso do cliente (hora do servidor). Ele e
+  o erro do campo Mídia ficam num elemento próprio com `min-w-0` e
+  `overflow-wrap:anywhere` (o `FieldError` também): a mensagem de mídia
+  excluída traz o nome do arquivo, e um nome de câmera sem espaço alargava a
+  tela a 390 px e, no indicador, cobria os botões.
 - **Edição simultânea** (POSTS-331): o formulário leva a versão que estava na
   tela (`expectedVersion`); diferente da gravada → 409 "Este post foi
   alterado em outra janela ou por outra pessoa... (agora está na versão N).
@@ -1537,7 +1594,9 @@ Decisões e diferenças em relação ao Laravel:
 - **Reagendar** (`reschedulePost`, POSTS-053 a POSTS-056, POSTS-324): numa
   transação, com o post travado, autorizando `reschedule` (posts.schedule no
   cliente) no próprio caso de uso; publicando/publicado → 409 com a frase do
-  Laravel; data no minuto. **A aprovação acompanha** (POSTS-229): se valia
+  Laravel; data no minuto; `Invalid Date` ou fora da faixa do banco →
+  `ValidationError` no campo `scheduledAt` (era `RangeError` ou erro de
+  banco). **A aprovação acompanha** (POSTS-229): se valia
   para a versão anterior, `approved_version` passa para a nova (só a data
   mudou; no Laravel ficava presa e o despachante pulava o post sem aviso).
   **"Falhou" volta para a fila** (POSTS-340): reagendado para uma data, com a
@@ -1557,7 +1616,19 @@ Decisões e diferenças em relação ao Laravel:
   verão do fuso do cliente, regra fixa e testada: horário que não existe
   avança pelo salto (02:30 → 03:30 em Nova York, 08/03/2026); horário que se
   repete fica com a primeira ocorrência. O texto "local e UTC" mostra o
-  resultado.
+  resultado. **Post já gravado na segunda ocorrência** (01/11/2026 06:30 UTC
+  = 01:30 EST; nasce pelo reagendamento, por `now()` no motor ou pela
+  importação): o campo mostra "01:30", e o texto igual ao que o campo
+  mostrou para a data gravada mantém a data (`resolveLocalInput`, no
+  servidor, na lista de bloqueios e no texto "local e UTC"; o composer
+  recebe a data gravada em `scheduledAtIso`). Sem isso, toda edição de outro
+  campo antecipava o post em 1 h e gerava versão (aprovado voltava ao
+  cliente), e o criador não conseguia salvar ("Seu papel não define nem muda
+  a data..."). **Faixa da data:** de 1000-01-01 a 9999-12-31 em UTC
+  (`STORABLE_INSTANT_RANGE`, a faixa do DATETIME do MySQL do Laravel): o
+  node-pg não grava ano de cinco dígitos (31/12/9999 21:00 em São Paulo vira
+  o ano 10000 em UTC, e era erro de banco, 500); fora dela, "não é válida"
+  no campo.
 - **Referências do cliente** (POSTS-247, POSTS-325): conta, campanha e contas
   extras chegam por ULID e precisam existir, não estar excluídas e ser do
   cliente do post (erro no campo, sem dizer de quem são); mídia por ULID:
@@ -1606,13 +1677,23 @@ Decisões e diferenças em relação ao Laravel:
   post ou a tira, com o máximo do tipo e a mensagem do campo; escolhida tem
   borda, "✓" e a posição; sem "Excluir". O envio de arquivos fica para quem
   pode enviar, e o arquivo enviado (ou a duplicata que já existia) entra já
-  escolhido. No Laravel a escolha emitia um evento sem ouvinte e nenhuma tela
+  escolhido. A biblioteca fica dentro do `<form>` do composer: **o Enter na
+  busca só busca** (na hora, sem esperar os 300 ms); antes ele fazia o envio
+  implícito do formulário, o "Salvar rascunho", que criava o post (até vazio,
+  e com os irmãos de "Publicar também em") ou gravava uma versão sem a
+  pessoa pedir (hoje o formulário bloqueia o envio implícito em todo campo,
+  acima). No Laravel a escolha emitia um evento sem ouvinte e nenhuma tela
   punha mídia no post (POSTS-338).
 - **Mídias escolhidas:** grade com a posição e os botões ←, ✕ e → **sempre
   visíveis** (no Laravel só ao passar o mouse; no toque ficavam invisíveis,
   TELAS-237), com rótulo que inclui o nome do arquivo. A ordem do carrossel é
-  pelos botões (alternativa de teclado); arrastar (@dnd-kit) fica para o
-  calendário (C2). Mídia excluída da biblioteca sai da seleção com aviso.
+  pelos botões (alternativa de teclado); o @dnd-kit entrou no calendário
+  (passo C2, seção 19), e a ordem do carrossel continua pelos botões. Mídia
+  excluída da biblioteca sai da seleção com aviso.
+  Foco com o teclado: remover pelo ✕ leva o foco ao ✕ da mídia seguinte (ou
+  da anterior) e, sem mídia, a "Escolher da biblioteca"; mover para a ponta
+  leva o foco à seta do outro lado (a clicada fica desabilitada) — antes o
+  foco caía no `<body>`.
 - **"Enviar para aprovação"** fica visível e desabilitado, com a nota "O envio
   para aprovação chega na próxima etapa da nova versão..." (e, para quem não
   tem `approvals.request`, "Seu papel não envia posts para aprovação: quando
@@ -1624,15 +1705,22 @@ Decisões e diferenças em relação ao Laravel:
   "Corrija os pontos listados antes de enviar para aprovação." e a lista em
   `details.blockers`. O envio do bloco 3: salvar (`savePostDraft`), travar o
   post, chamar `assertPostReadyForApproval` e transicionar com
-  `transitionPost`.
+  `transitionPost`. Por isso POSTS-133, POSTS-179, TELAS-086 e TELAS-161
+  ficam desmarcados na paridade até o bloco 3 (o botão sempre desabilitado e
+  a mensagem só no contrato não são o comportamento do item).
 - **Escopos e lock do motor** (POSTS-030, POSTS-033): `postScopes.due`,
   `retryDue`, `stuckPublishing`, `eligibleForPublishing`, `unlocked`,
   `awaitingContainer`, `awaitingApproval`, `between` (condições SQL para somar
   ao `tenantScope`) e `acquirePublishLock`/`touchPublishLock`/
   `releasePublishLock` (UPDATE condicional; só um processo ganha), prontos
   para a Fase C.
-- **Telas:** "Novo post" com o seletor "Cliente" num cartão com a nota
-  (só com mais de um cliente; some quando o rascunho já foi salvo),
+- **Telas:** "Novo post" com o seletor "Cliente" num cartão com o botão
+  "Trocar" e a nota (só com mais de um cliente; some quando o rascunho já
+  foi salvo; a troca é pelo botão, não ao mudar a lista: no Chromium uma
+  seta ↓ no seletor fechado já muda o valor, e enviar no `change` trocava de
+  página com o foco no `<body>`, WCAG 3.2.2; o `ClientSelector` da
+  biblioteca, seção 16, passou a ter o "Ver" sempre visível pelo mesmo
+  motivo),
   caminho de volta para o cliente; sem cliente → `/painel/clientes?erro=
   sem-cliente-posts`; `?cliente=` alheio → 403, malformado ou inexistente →
   404; clientes pausados e encerrados aparecem (POSTS-322). "Editar post":
@@ -1641,7 +1729,9 @@ Decisões e diferenças em relação ao Laravel:
   inalcançável pela página, mas é a resposta do salvamento quando o post
   deixa de ser editável com o composer aberto). **Página do post**: além do
   Laravel (POSTS-186), "Editar post" para quem pode editar, as mídias em
-  ordem, campanha, autor e o histórico de versões; comentários com a versão
+  ordem, campanha, autor e o histórico de versões (autor e data em linha
+  própria: na mesma linha, o resumo era espremido até quebrar no meio da
+  palavra a 390 px); comentários com a versão
   e as quebras de linha (POSTS-321) e o estado vazio dizendo onde nascem.
   **Página do cliente**: "Últimos posts" de verdade (10 por data
   decrescente, sem data por último, legenda em 70 com `Str::limit`, link
@@ -1657,4 +1747,234 @@ Decisões e diferenças em relação ao Laravel:
 - **E2E:** o salvamento automático é conferido esperando o indicador (até
   35 s, sem espera fixa); as imagens são geradas na hora com cor e tamanho
   sorteados e as legendas levam projeto + hora + sufixo aleatório. O
-  `DEMO.gestor` entrou nas fixtures.
+  `DEMO.gestor` entrou nas fixtures. **Datas relativas ao ano corrente**
+  (ano + 5 no futuro, ano − 1 no passado; São Paulo sem horário de verão):
+  uma data fixa no futuro quebraria o teste no dia em que passasse.
+  Congelar o `Date` do navegador com `page.clock` não serve: o `Date` falso
+  devolve um `Date` nativo no construtor, o `TZDate` (subclasse) perde o
+  fuso e o texto "local e UTC" mostra o horário local como UTC. Estado que a
+  tela não produz sozinha (mídia excluída por outra pessoa com o composer
+  aberto: pela biblioteca, mídia em uso não se exclui) é preparado direto no
+  banco do e2e (`tests/e2e/run-env.ts`, o mesmo banco que o
+  `playwright.config.ts` passa ao servidor). Retorno do salvamento conferido
+  com `toBeInViewport` e acima da barra inferior; foco com `toBeFocused`; o
+  Enter da busca, pela ausência de Server Action antes da resposta da busca;
+  o Enter em "Agendar para" e em "Publicar também em" e o Espaço depois da
+  resposta, pelo evento `submit` (o "Salvar rascunho" é envio de formulário,
+  o salvamento automático não: a contagem não depende do temporizador de
+  20 s); a seta no seletor de cliente, pela ausência de navegação.
+
+## 19. Fase B — calendário: como ficou e decisões
+
+Passo C2: o calendário editorial (`/painel/calendario`) com as quatro visões
+do Laravel — Mês, Semana, Lista e Grade de feed —, filtros, navegação de
+período, reagendar arrastando e pelo menu "Reagendar", e a miniatura da mídia
+nos cartões. Quadro de tarefas, campanhas, briefings e eventos ficam para os
+passos deles. Onde mora cada coisa:
+
+- Código puro (servidor e navegador): `src/shared/rules/calendar.ts` (datas
+  civis, período de cada visão, navegação, rótulos em pt-BR, dia de cada post
+  no fuso do cliente, nova data do post solto num dia e o retorno),
+  `src/shared/schemas/calendar.ts` (estado na URL e entrada do "mover para o
+  dia", com zod) e `src/shared/calendar-view.ts` (formas que a tela recebe e
+  `calendarHref`).
+- `src/server/modules/calendar`: `queries.ts` (`getCalendarPage`: seletor,
+  período, posts no fuso, filtros, links), `actions/move-post-to-day.ts`
+  (`movePostToDay`) e `form-actions.ts` (`movePostToDayAction`). O
+  `reschedulePost` do passo C1 ganhou a parte interna
+  `applyReschedule(tx, ctx, post, data)`, usada por ele e pelo "mover para o
+  dia" na mesma transação; `clientAccounts`/`clientCampaigns` passaram a ser
+  exportadas de `posts/queries.ts` (mesma ordem no composer e no filtro).
+- Tela: `src/app/painel/calendario/page.tsx`; Server Action
+  `moverPostParaDia` em `src/app/_actions/calendar.ts` (chama `refresh()`);
+  componentes em `src/components/calendar`: `CalendarToolbar` e `FeedGrid`
+  (sem JavaScript próprio: links e formulário GET), `CalendarBoard`
+  (componente cliente: Mês, Semana e Lista, o arrastar e o menu) e
+  `CalendarThumb`. `DialogContent` ganhou `onCloseAutoFocus` e as ações do
+  `PageHeader` quebram linha (seletor de cliente + "Novo post" a 390 px).
+- Nenhuma dependência nova: o `@dnd-kit/core` já estava (seção 14), com
+  importação estática (entra no rastreamento do standalone sem
+  `outputFileTracingIncludes`). Nenhuma mudança de schema (sem migration).
+
+Decisões e diferenças em relação ao Laravel:
+
+- **Datas civis e fuso** (POSTS-088, POSTS-094, Adaptações para a VPS, item
+  7): as visões andam por datas civis (ano, mês, dia), sem hora nem fuso;
+  "hoje" é a data civil de agora no fuso do calendário (o do cliente
+  escolhido; na visão agregada, `AGENCY_DEFAULT_TIMEZONE`) e cada post cai no
+  dia civil do seu `scheduled_at` no fuso **do seu cliente**. A consulta busca
+  numa faixa UTC com um dia de folga de cada lado (os fusos vão de −12 h a
+  +14 h) e cada post é conferido pela chave `AAAA-MM-DD` no fuso dele: o dia
+  de 25 horas e a meia-noite que não existe na virada do horário de verão
+  (Santiago, 04/04 e 06/09/2026) e o post das 21h30 de Brasília (00:30 UTC do
+  dia seguinte) caem no dia certo, e nada depende do fuso da máquina
+  (testes com `TZ=America/Manaus`). **Semana de segunda a domingo**, como o
+  cabeçalho "Seg … Dom" (no Laravel o Carbon com `pt_BR` começava no domingo
+  e a coluna "Seg" recebia os domingos, POSTS-233). **Visão agregada:** o dia
+  e a hora vêm do fuso do cliente do post (no Laravel o dia vinha do fuso da
+  agência e a hora do fuso do cliente, e o post podia aparecer num dia
+  diferente do que o chip dizia, POSTS-232, TELAS-225); a barra diz isso
+  ("Cada post aparece no dia e na hora do fuso do seu cliente; "Hoje" segue o
+  fuso da agência…").
+- **Estado na URL** (POSTS-087, TELAS-056; Adaptações, itens 4 e 6): os nomes
+  do Laravel (`view`, `anchor`, `status`, `type`, `accountId`, `campaignId`,
+  mais `cliente`), sem os valores padrão; conta e campanha por **ULID** (no
+  Laravel, id inteiro, TELAS-229). Valor inválido vira o padrão e nunca
+  quebra a tela nem filtra por algo que não existe: visão desconhecida → Mês
+  (no Laravel caía no ramo da Grade com os posts do mês, TELAS-133); âncora
+  que não é `AAAA-MM-DD` de uma data que existe, de 1900 a 9998 → hoje (no
+  Laravel ia ao `Carbon::parse`: "next monday" valia e texto estranho dava
+  500, POSTS-315); status ou tipo fora dos enums → todos; conta ou campanha
+  que não é do cliente escolhido (ou na visão agregada) → ignorada e tirada
+  dos links (no Laravel filtrava sem o seletor na tela, POSTS-330). `?cliente=`
+  segue o seletor das telas com "Todos os clientes" (seção 16: alheio → 403,
+  inexistente → 404, malformado → agregado, POSTS-164). **Com um cliente só,
+  o calendário abre nele** (com os filtros de conta e campanha; no Laravel,
+  sem seletor, ficava na visão agregada sem eles, POSTS-240). Setas, "Hoje",
+  visões e "Limpar filtros" são links (`prefetch={false}`): cada troca cria
+  uma entrada no histórico e "Voltar" a desfaz (no Laravel o `#[Url]` usava
+  `replaceState`, TELAS-422).
+- **Navegação** (POSTS-090, POSTS-091): Semana anda 7 dias; Mês, **Lista** e
+  Grade andam um mês **sem transbordo** (no Laravel a Lista usava `addMonths`
+  e 31/01 + 1 ia para 03/03, pulando fevereiro, POSTS-235). Fora de 1900–9998
+  a seta fica desabilitada (a grade do mês transbordaria para um ano de cinco
+  dígitos, que o banco não grava). **Grade de feed:** os 6 meses civis que
+  terminam no mês da âncora, rótulo "Julho a dezembro de 2026", e as setas e
+  "Hoje" andam por ela (no Laravel o rótulo dizia "Últimos 6 meses", a
+  consulta trazia todos os publicados de sempre, sem paginação, e as setas não
+  mudavam nada, POSTS-234, POSTS-316, TELAS-226). Os filtros continuam valendo
+  na Grade (status diferente de publicado → vazia).
+- **Visões e celular** (POSTS-188, POSTS-192, TELAS-227, TELAS-430): as
+  visões são links com `aria-current="page"` numa `nav` "Visões do
+  calendário" (elas navegam; o `role="tab"` do Laravel não tinha `tabpanel`,
+  setas nem `aria-selected="false"`) e as quatro aparecem também no celular
+  (no Laravel Mês e Semana sumiam abaixo de 768 px e nenhuma aba visível
+  ficava marcada). Abaixo de 768 px, Mês e Semana mostram a grade compacta
+  (número do dia e um ponto por post na cor do status, "+n" depois de 3; o dia
+  com post leva à lista e diz quantos posts tem ao leitor de tela) e, abaixo,
+  a lista do período (no Laravel, só a lista). Dias de fora do mês ficam com
+  fundo e número mais claros, **sem** a opacidade de 40% do Laravel, que
+  tirava o contraste dos chips (POSTS-191). Chip: "{HH:MM} {legenda ou tipo,
+  22}", dica "{data} — {status}", e o status (que só a cor mostrava) e, na
+  visão agregada, o cliente também em texto para o leitor de tela. Lista: na
+  visão agregada, o nome do cliente na linha (no Laravel nenhum cartão dizia
+  de que cliente era o post, POSTS-329); legenda, conta e cliente quebram em
+  vez de cortar (`[overflow-wrap:anywhere]`). Grade: o link do quadrado diz
+  "Publicado em {data}: {legenda}" (no Laravel, só a imagem decorativa).
+- **Filtros** (POSTS-190, TELAS-134): formulário GET com o botão "Filtrar"
+  (sem JavaScript também funciona), como o seletor de cliente: aplicar ao
+  mudar a lista trocava de página com a seta do teclado (WCAG 3.2.2; seção
+  16). O formulário remonta (`key` com o estado) quando um link muda o estado:
+  os campos usam `defaultValue` e, depois de "Limpar filtros" sem recarregar,
+  mostravam e reenviavam o filtro antigo (achado no e2e). Conta e campanha só
+  com cliente escolhido e se houver (contas por usuário com ICU, sem usuário
+  por último; campanhas por início decrescente, sem data por último; id como
+  desempate, POSTS-348). No celular os filtros ficam em duas colunas, com
+  texto de 16 px (sem o zoom do Safari, TELAS-389). Trocar de cliente mantém
+  visão, âncora, status e tipo (conta e campanha são do cliente e saem,
+  TELAS-384).
+- **Estados vazios** (POSTS-194, POSTS-195, TELAS-392): Lista e lista do
+  celular "Nenhum post neste período / Use as setas para navegar, ou crie um
+  post…", com "Novo post" para quem cria; Mês e Semana no desktop mostram o
+  mesmo aviso acima da grade (no Laravel, só a grade em branco); com filtro,
+  "Nenhum post com estes filtros neste período" com "Limpar filtros"; Grade
+  "Nada publicado ainda" (mais "Use ← para ver os meses anteriores"). Sem
+  nenhum cliente: "Nenhum cliente atribuído a você" (ou, para quem vê todos,
+  "Nenhum cliente cadastrado" com o caminho para Clientes). O calendário
+  ganhou "Novo post" no cabeçalho (a decisão do C1 de dar entrada ao
+  composer, TELAS-230).
+- **Reagendar: puxador, arrastar e menu** (POSTS-097, POSTS-099, POSTS-239,
+  POSTS-345; Adaptações, item 3): cada post que se move ganha, só para quem
+  pode reagendar (`posts.schedule` no cliente do post), o puxador "⠿" (no
+  Laravel o chip era arrastável para todos e o criador recebia 403 ao
+  soltar). Arrastar o puxador (mouse, caneta ou dedo) e soltar num dia muda
+  a data; clicar nele, ou Enter/Espaço, abre o menu "Reagendar" com o campo
+  "Novo dia" (`type="date"`) e "O horário continua {HH:MM} ({fuso})" — a
+  alternativa ao arrastar para teclado, leitor de tela e quem prefere tocar
+  (no Laravel só havia arrastar HTML5 no desktop; no celular não havia como
+  reagendar). **Por que assim:** `PointerSensor` com 6 px de movimento antes
+  de começar (o toque ou clique sem mover vira o clique do menu, e o clique
+  que termina um arrastar é ignorado); `touch-action: none` só no puxador (o
+  resto do cartão continua rolando a página no celular); sem o
+  `KeyboardSensor` do @dnd-kit, porque o Enter/Espaço do botão já abre o menu,
+  em que se digita o dia de destino em vez de andar célula por célula com as
+  setas, inclusive para um mês que não está na tela. Um `DndContext` por
+  layout (grade larga; grade compacta + lista; Lista): o layout escondido por
+  CSS registraria áreas de soltar com caixa vazia. `id` do `DndContext` pelo
+  `useId` (o `aria-describedby` dos puxadores sai igual no servidor e no
+  navegador) e anúncios e instruções em pt-BR (os do @dnd-kit são em inglês).
+  Podem receber o post: as células da grade larga e da compacta e os dias da
+  lista. O post vai para o dia novo na hora (`useOptimistic`, "movendo…") e
+  a tela relida pela Server Action confirma ou desfaz.
+- **Mover para o dia** (`movePostToDay`, POSTS-097, POSTS-098, POSTS-162):
+  o post chega por ULID e é carregado **sem** escopo e travado (`FOR
+  UPDATE`): cliente alheio ou criador → 403 pela policy (no Laravel o
+  `findOrFail` com escopo dava 404 e a ação recebia id inteiro), inexistente,
+  malformado ou excluído → 404, dia inválido → "Escolha um dia válido (de
+  1900 a 9998) e tente de novo." (nunca erro de banco; a Server Action recebe
+  o que o navegador mandar). A hora atual é lida na mesma transação em que a
+  nova é gravada (duas pessoas arrastando ao mesmo tempo não combinam a hora
+  de uma com o dia da outra). Nova data: o dia escolhido com a hora e o
+  minuto que o post tinha no fuso do cliente do post (sem data, a hora de
+  agora), pela regra do horário de verão do composer (horário que não existe
+  avança pelo salto; que se repete, primeira ocorrência). **Soltar no mesmo
+  dia mantém o instante gravado:** sem versão (POSTS-231), sem trocar a
+  segunda ocorrência de 01:30 pela primeira e sem "Reagendado de 10/04 18:00
+  para 10/04 18:00" por causa de segundos vindos do Laravel (POSTS-339); o
+  retorno "… foi para …" sai igual. Depois, o `applyReschedule` do C1:
+  publicando/publicado → 409 "Um post publicado não pode ser reagendado."; a
+  aprovação acompanha quando só a data mudou (POSTS-229); "Falhou" volta para
+  a fila (POSTS-340). **Data no passado** continua aceita (POSTS-230), mas o
+  retorno acrescenta "Essa data já passou: se o post estiver aprovado ou
+  agendado, ele entra na próxima rodada de publicação.", porque o
+  despachante da Fase C publica o que venceu.
+- **Retorno** (POSTS-098, POSTS-189, TELAS-077): "“{legenda ou 'Sem
+  legenda', 30}” foi para {dd/mm/aaaa HH:MM}." no fuso do cliente, num alerta
+  logo acima do calendário, levado à tela com o mínimo de rolagem. A
+  **recusa sai em vermelho** (no Laravel, no mesmo alerta verde do sucesso,
+  TELAS-221; Adaptações, item 10). O alerta tem "Fechar aviso" e some ao
+  navegar (a `key` do `CalendarBoard` é o estado da URL; no Laravel ficava
+  até o próximo arrastar, TELAS-385, POSTS-316). A Server Action chama
+  `refresh()` no sucesso e nas recusas que vêm de um estado que mudou por
+  fora (404, 409: o post publicado aparece sem o puxador). **Foco:** no menu,
+  o erro fica no campo e o menu continua aberto; ao fechar sem mover, o foco
+  volta ao puxador que o abriu (o menu não tem `DialogTrigger`; sem isso caía
+  no `<body>`, achado no e2e); depois de mover, o post foi para outro dia e o
+  foco vai para o alerta. No arrastar, o foco só vai para o alerta quando se
+  perdeu (o post foi montado em outro dia), pela mesma regra do composer
+  (`isFocusUnclaimed`, seção 18).
+- **Consulta** (POSTS-093, POSTS-161): `tenantScope` em tudo; posts de
+  cliente arquivado não aparecem nem para quem vê todos os clientes (o
+  seletor também os tira); conta excluída vira "conta a definir"; ordem por
+  `scheduled_at` (Grade: `published_at` decrescente) com o id como
+  desempate; sem limite nem paginação, como no Laravel (TELAS-413). Posts sem
+  data continuam fora de Mês, Semana e Lista (POSTS-238).
+- **Miniaturas** (MIDIA-369, TELAS-429): Lista (48 px) e Grade pela rota
+  autenticada `/api/midia/<ulid>/miniatura`, com `loading="lazy"` (no layout
+  escondido por CSS o navegador não baixa); enquanto o worker gera,
+  "Processando…"; se ele não leu o arquivo, "Sem miniatura"; vídeo com o
+  símbolo de play; "❏" com mais de uma mídia. Os chips do Mês e da Semana
+  não levam miniatura (como no Laravel).
+- **Texto longo a 390 px:** nome do cliente (até 255, no subtítulo, no
+  seletor com `max-w-64` e na linha da Lista), legenda e conta sem espaço
+  quebram em qualquer ponto; o chip corta (`truncate`, grade com
+  `minmax(0,1fr)`) e o link dele é `relative`: o texto só para o leitor de
+  tela (`sr-only`, posição absoluta) com o status e o nome do cliente ficava
+  depois do texto cortado e, num post de domingo (a coluna da borda direita),
+  alargava a página no desktop (achado na execução repetida do e2e; o teste
+  agora põe o post num domingo). O e2e confere `scrollWidth == clientWidth`
+  no Mês, na Lista, na Grade e com o menu aberto, no celular e no desktop.
+- **E2E** (`tests/e2e/calendario.spec.ts`): cada teste grava os próprios
+  posts direto no banco do e2e, num **cliente próprio** vinculado ao gestor
+  do seed e num **ano sorteado** bem no futuro (o mês só tem os posts dele;
+  os vazios usam 9000–9998), com sufixo aleatório. O cliente próprio não é
+  enfeite: na primeira versão os posts iam para o Acme Café e, sendo os mais
+  futuros, tiravam dos "Últimos posts" o post que o `posts.spec.ts` confere
+  (falhou na suíte inteira, conforme a ordem). O
+  arrastar é com o mouse no desktop e com **toques de verdade** no celular
+  (`Input.dispatchTouchEvent` do Chromium), e a data nova é conferida na
+  tela, no banco e na página do post. A miniatura é um arquivo WebP gravado
+  na pasta de arquivos do e2e (`E2E_STORAGE_PATH`, que passou para
+  `tests/e2e/run-env.ts`) e servido pela rota autenticada (o teste confere a
+  largura natural da imagem). "Hoje" é conferido contra a data calculada na
+  hora do teste, nunca contra uma data fixa.

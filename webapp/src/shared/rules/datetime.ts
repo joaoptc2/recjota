@@ -22,6 +22,29 @@ export const BRASILIA_TIMEZONE = 'America/Sao_Paulo';
 
 const LOCAL_INPUT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
 
+/**
+ * Instantes que o banco grava como data de agendamento: de 1000-01-01 a
+ * 9999-12-31 em UTC (a faixa do DATETIME do MySQL do Laravel). Acima de
+ * 9999 o node-pg serializa o ano com seis dígitos ("+010000-…") e o
+ * Postgres recusa com erro de banco (era um 500 "Algo deu errado" ao
+ * digitar 31/12/9999 21:00 em São Paulo); abaixo de 1000 não é data de
+ * agendamento.
+ */
+export const STORABLE_INSTANT_RANGE = Object.freeze({
+  min: Date.UTC(1000, 0, 1),
+  max: Date.UTC(9999, 11, 31, 23, 59, 59, 999),
+});
+
+/** Data válida (não `Invalid Date`) dentro de `STORABLE_INSTANT_RANGE`. */
+export function isStorableInstant(date: Date): boolean {
+  const time = date.getTime();
+  return (
+    Number.isFinite(time) &&
+    time >= STORABLE_INSTANT_RANGE.min &&
+    time <= STORABLE_INSTANT_RANGE.max
+  );
+}
+
 /** Formata o instante no fuso informado com um padrão do date-fns, em pt-BR. */
 export function formatIn(date: Date, pattern: string, timeZone: string): string {
   return format(new TZDate(date.getTime(), timeZone), pattern, { locale: ptBR });
@@ -66,6 +89,8 @@ export function toLocalInputIn(date: Date | null, timeZone: string): string {
  * avança pelo tamanho do salto (02:30 vira 03:30); horário que se repete (o
  * relógio volta de 02:00 para 01:00) fica com a primeira ocorrência (a do
  * horário de verão). O texto "local e UTC" mostra o resultado na hora.
+ * Fora de `STORABLE_INSTANT_RANGE` (ano de cinco dígitos em UTC) também é
+ * `null`: "data não é válida" no campo, nunca erro de banco.
  */
 export function localInputToUtc(value: string, timeZone: string): Date | null {
   const match = LOCAL_INPUT.exec(value.trim());
@@ -95,8 +120,34 @@ export function localInputToUtc(value: string, timeZone: string): Date | null {
     return null;
   }
   const zoned = new TZDate(year, month - 1, day, hour, minute, second, timeZone);
-  const time = zoned.getTime();
-  return Number.isNaN(time) ? null : new Date(time);
+  const date = new Date(zoned.getTime());
+  return isStorableInstant(date) ? date : null;
+}
+
+/**
+ * Como `localInputToUtc`, mas mantém o instante já gravado (`current`)
+ * quando o texto recebido é o mesmo que o campo mostrou para ele
+ * (`toLocalInputIn`, no minuto). Sem isso, um post gravado na **segunda**
+ * ocorrência de um horário que se repete (o relógio volta de 02:00 para
+ * 01:00 no fim do horário de verão do fuso do cliente) voltava ao composer
+ * como "01:30", era reconvertido para a primeira ocorrência e andava 1 h a
+ * cada salvamento, sem a pessoa tocar na data — e o criador, sem
+ * `posts.schedule`, nem conseguia salvar (POSTS-333, POSTS-339). Um post
+ * assim nasce pelo reagendamento, por `now()` no motor ou pela importação.
+ */
+export function resolveLocalInput(
+  value: string,
+  timeZone: string,
+  current: Date | null,
+): Date | null {
+  if (
+    current !== null &&
+    isStorableInstant(current) &&
+    value.trim().slice(0, 16) === toLocalInputIn(current, timeZone)
+  ) {
+    return current;
+  }
+  return localInputToUtc(value, timeZone);
 }
 
 /**

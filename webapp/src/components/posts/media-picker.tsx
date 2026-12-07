@@ -17,6 +17,10 @@ import { MEDIA_SEARCH_MAX } from '@/shared/rules/media';
  * arquivos fica disponível para quem pode enviar, e o arquivo enviado entra
  * já escolhido (MIDIA-391).
  *
+ * Fica dentro do formulário do composer: o Enter na busca só busca (o
+ * composer não deixa o Enter de nenhum campo de linha única enviar o
+ * formulário, que seria o "Salvar rascunho").
+ *
  * Diferença do Laravel (MIDIA-256, POSTS-244, POSTS-338): lá a escolha na
  * biblioteca emitia um evento que ninguém ouvia e nenhum caminho de tela
  * punha mídia no post; aqui a escolha muda as mídias do post na hora.
@@ -155,6 +159,18 @@ export function MediaPicker({
             value={search}
             maxLength={MEDIA_SEARCH_MAX}
             onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              // A biblioteca fica dentro do <form> do composer: o Enter, gesto natural
+              // de buscar, busca na hora (sem esperar a pausa). O envio implícito do
+              // formulário ("Salvar rascunho") ele já não faz: o composer o bloqueia em
+              // todo campo de linha única (preventImplicitSubmit).
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                setQuery(search.trim());
+                setPage(1);
+              }
+            }}
+            enterKeyHint="search"
             placeholder="nome do arquivo"
             className="pl-9"
           />

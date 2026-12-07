@@ -14,6 +14,7 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/s
 import { savePostDraft } from '@/server/modules/posts/actions/save-post';
 import { createPostRecord, syncPostMedia } from '@/server/modules/posts/persistence';
 import { ApprovalStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
+import { toLocalInputIn } from '@/shared/rules/datetime';
 import type { PostComposerInput } from '@/shared/schemas/posts';
 import { contextFor } from '../../helpers/auth';
 import { resetDb } from '../../helpers/db';
@@ -588,6 +589,66 @@ describe('referências do cliente, data e isolamento (POSTS-147 a POSTS-150, POS
       }),
     );
     expect((impossible as ValidationError).fieldErrors.scheduledAt?.[0]).toContain('não é válida');
+  });
+
+  it('post na 2ª ocorrência de um horário repetido: salvar sem tocar na data mantém a data, para o criador e o gestor (POSTS-333, POSTS-339)', async () => {
+    const NY = 'America/New_York';
+    const client = await createClient({ timezone: NY });
+    const criador = await contextFor(
+      await createUser({ role: RoleName.Criador, clients: [client] }),
+    );
+    const gestor = await contextFor(await createUser({ role: RoleName.Gestor, clients: [client] }));
+    // 01/11/2026 06:30 UTC = 01:30 EST: a segunda vez que o relógio de Nova York marca 01:30.
+    const second = new Date('2026-11-01T06:30:00Z');
+    const shown = toLocalInputIn(second, NY);
+    expect(shown).toBe('2026-11-01T01:30');
+    const post = await createPost({
+      clientId: client.id,
+      caption: 'A',
+      scheduledAt: second,
+      state: 'approved',
+    });
+    // Gestor salva sem mudar nada: sem versão, a aprovação continua (antes: a data andava 1 h e o post voltava ao cliente).
+    const untouched = await savePostDraft(
+      gestor,
+      form({ postUlid: post.ulid, caption: 'A', scheduledAt: shown }),
+      { mode: 'autosave' },
+    );
+    expect(untouched.versionCreated).toBe(false);
+    expect(untouched.post.scheduledAt?.toISOString()).toBe(second.toISOString());
+    expect(untouched.post.status).toBe(PostStatus.Approved);
+    // Criador edita a legenda com a mesma data na tela: salva (antes: "Seu papel não define nem muda a data...").
+    const byCriador = await savePostDraft(
+      criador,
+      form({ postUlid: post.ulid, caption: 'B', scheduledAt: shown }),
+      { mode: 'autosave' },
+    );
+    expect(byCriador.post.caption).toBe('B');
+    expect(byCriador.post.scheduledAt?.toISOString()).toBe(second.toISOString());
+    // Mudar de verdade continua valendo a regra fixa (o repetido digitado é a 1ª ocorrência).
+    const moved = await savePostDraft(
+      gestor,
+      form({ postUlid: post.ulid, caption: 'B', scheduledAt: '2026-11-01T01:45' }),
+      { mode: 'save' },
+    );
+    expect(moved.post.scheduledAt?.toISOString()).toBe('2026-11-01T05:45:00.000Z');
+  });
+
+  it('data fora da faixa que o banco grava (31/12/9999 21:00 em São Paulo = ano 10000 UTC): erro no campo, nunca erro de banco', async () => {
+    const { client, ctx } = await setup();
+    const error = await rejection(
+      savePostDraft(ctx, form({ clientUlid: client.ulid, scheduledAt: '9999-12-31T21:00' }), {
+        mode: 'save',
+      }),
+    );
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).fieldErrors.scheduledAt?.[0]).toContain('não é válida');
+    const last = await savePostDraft(
+      ctx,
+      form({ clientUlid: client.ulid, scheduledAt: '9999-12-31T20:59' }),
+      { mode: 'save' },
+    );
+    expect(last.post.scheduledAt?.toISOString()).toBe('9999-12-31T23:59:00.000Z');
   });
 
   it('post de outro cliente por ULID → 403; cliente alheio no post novo → 403; excluído → 404 (POSTS-148, POSTS-285)', async () => {

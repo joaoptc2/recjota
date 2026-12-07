@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
 import { Button, type ButtonVariant } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert } from '@/components/ui/display';
+import { PANEL_ERROR_PARAM, PANEL_NOTICE_PARAM } from '@/shared/panel-notices';
 
 /**
  * Retorno das ações de lista (desativar, cancelar convite, remover acesso...)
@@ -39,12 +41,19 @@ export function PageFeedbackProvider({
   children,
   initial,
   initialError,
+  consumeUrlNotice = false,
 }: {
   children: ReactNode;
   /** Aviso vindo de um redirecionamento (`?aviso=`), já resolvido no servidor. */
   initial?: string | null;
   /** Erro vindo de um redirecionamento (`?erro=`), já resolvido no servidor. */
   initialError?: string | null;
+  /**
+   * Tira `?aviso=`/`?erro=` do endereço depois de mostrar o aviso: recarregar
+   * a página (ou voltar a ela) não repete um aviso de algo que não aconteceu
+   * de novo (a edição do post, que continua aberta depois do salvamento).
+   */
+  consumeUrlNotice?: boolean;
 }) {
   const [state, setState] = useState<FeedbackState | null>(() => {
     if (initialError) {
@@ -54,6 +63,20 @@ export function PageFeedbackProvider({
   });
   const anchor = useRef<HTMLDivElement>(null);
   const counter = useRef(1);
+  const hadUrlNotice = Boolean(initial || initialError);
+
+  useEffect(() => {
+    if (!consumeUrlNotice || !hadUrlNotice) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(PANEL_NOTICE_PARAM) && !url.searchParams.has(PANEL_ERROR_PARAM)) {
+      return;
+    }
+    url.searchParams.delete(PANEL_NOTICE_PARAM);
+    url.searchParams.delete(PANEL_ERROR_PARAM);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [consumeUrlNotice, hadUrlNotice]);
 
   const show = useCallback((outcome: ActionOutcome) => {
     if (!outcome.message) {
@@ -89,9 +112,17 @@ export function PageFeedbackProvider({
   );
 }
 
+/** Fora do provedor: nada a mostrar. Constante, para a identidade não mudar a cada renderização. */
+const NO_PAGE_FEEDBACK = (_outcome: ActionOutcome): void => undefined;
+
+/**
+ * A função que mostra o retorno no topo. É estável (mesma função a cada
+ * renderização, com ou sem provedor): pode ir na lista de dependências de um
+ * efeito sem fazê-lo rodar a cada renderização.
+ */
 export function usePageFeedback(): (outcome: ActionOutcome) => void {
   const show = useContext(FeedbackContext);
-  return show ?? (() => undefined);
+  return show ?? NO_PAGE_FEEDBACK;
 }
 
 /**

@@ -86,13 +86,14 @@ export function toPostState(post: PostRow): ComposerPostState {
     approvalLabel: ApprovalStatus.label(post.approvalStatus),
     approvalClasses: ApprovalStatus.badgeClasses(post.approvalStatus),
     version: post.currentVersion,
+    scheduledAtIso: post.scheduledAt === null ? null : post.scheduledAt.toISOString(),
   };
 }
 
 // ---------------------------------------------------------------------------
 // Listas do composer (POSTS-061)
 
-type AccountRow = Pick<
+export type AccountRow = Pick<
   typeof socialAccounts.$inferSelect,
   'id' | 'ulid' | 'username' | 'displayName' | 'accountType' | 'connectionStatus'
 >;
@@ -102,7 +103,7 @@ type AccountRow = Pick<
  * maiúsculas nem acentos, as sem usuário por último e o id como desempate
  * (POSTS-348: a ordem do MySQL dependia da collation e dos nulos).
  */
-async function clientAccounts(
+export async function clientAccounts(
   ctx: RequestContext,
   clientId: number,
   db: DbOrTx,
@@ -140,7 +141,7 @@ function toComposerAccount(account: AccountRow): ComposerAccount {
 }
 
 /** Campanhas do cliente por início decrescente, as sem data por último (como no MySQL), id como desempate. */
-async function clientCampaigns(ctx: RequestContext, clientId: number, db: DbOrTx) {
+export async function clientCampaigns(ctx: RequestContext, clientId: number, db: DbOrTx) {
   return db
     .select({ id: campaigns.id, ulid: campaigns.ulid, name: campaigns.name })
     .from(campaigns)

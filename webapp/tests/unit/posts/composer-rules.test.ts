@@ -8,7 +8,9 @@ import {
 } from '@/shared/rules/best-hours';
 import {
   formatLocalWithUtcIn,
+  isStorableInstant,
   localInputToUtc,
+  resolveLocalInput,
   sameMinute,
   toLocalInputIn,
   truncateToMinute,
@@ -368,6 +370,57 @@ describe('agendamento no fuso do cliente (POSTS-064, POSTS-274, POSTS-333, POSTS
     expect(localInputToUtc('2026-11-01T01:30', 'America/New_York')?.toISOString()).toBe(
       '2026-11-01T05:30:00.000Z',
     );
+  });
+
+  it('horário repetido: o post gravado na 2ª ocorrência mantém a data quando o texto não muda (POSTS-333)', () => {
+    const NY = 'America/New_York';
+    // 01/11/2026 06:30 UTC = 01:30 EST, a segunda vez que o relógio marca 01:30.
+    const second = new Date('2026-11-01T06:30:00Z');
+    const shown = toLocalInputIn(second, NY);
+    expect(shown).toBe('2026-11-01T01:30');
+    // Sem a data gravada, o texto vira a 1ª ocorrência (1 h antes): era o defeito.
+    expect(localInputToUtc(shown, NY)?.toISOString()).toBe('2026-11-01T05:30:00.000Z');
+    expect(resolveLocalInput(shown, NY, second)).toBe(second);
+    expect(resolveLocalInput(`${shown}:00`, NY, second)).toBe(second);
+    expect(scheduleHint(shown, NY, second)).toBe(
+      '01/11/2026 01:30 (America/New York) — 01/11/2026 06:30 UTC',
+    );
+    // Outro texto é conversão normal; data gravada com segundos continua a mesma.
+    expect(resolveLocalInput('2026-11-01T01:31', NY, second)?.toISOString()).toBe(
+      '2026-11-01T05:31:00.000Z',
+    );
+    const withSeconds = new Date('2026-03-15T21:00:37Z');
+    expect(resolveLocalInput('2026-03-15T18:00', SP, withSeconds)).toBe(withSeconds);
+    expect(resolveLocalInput('2026-03-15T18:00', SP, null)?.toISOString()).toBe(
+      '2026-03-15T21:00:00.000Z',
+    );
+    // A lista de bloqueios usa a mesma regra ("já passou" pela data gravada).
+    // A lista de bloqueios usa a mesma regra: às 06:00 UTC a data gravada (06:30) não passou.
+    const blockers = check({
+      scheduledAt: shown,
+      currentScheduledAt: second,
+      timeZone: NY,
+      now: new Date('2026-11-01T06:00:00Z'),
+    });
+    expect(blockers).not.toContain(COMPOSER_MESSAGES.datePast);
+    expect(
+      check({ scheduledAt: shown, timeZone: NY, now: new Date('2026-11-01T06:00:00Z') }),
+    ).toContain(COMPOSER_MESSAGES.datePast);
+  });
+
+  it('fora da faixa que o banco grava (ano de 5 dígitos em UTC, ano < 1000): não é válida, nunca erro de banco', () => {
+    expect(localInputToUtc('9999-12-31T20:59', SP)?.toISOString()).toBe('9999-12-31T23:59:00.000Z');
+    expect(localInputToUtc('9999-12-31T21:00', SP)).toBeNull();
+    expect(localInputToUtc('0999-12-31T10:00', 'UTC')).toBeNull();
+    expect(localInputToUtc('0050-01-01T10:00', 'UTC')).toBeNull();
+    expect(localInputToUtc('1000-01-01T00:00', 'UTC')?.toISOString()).toBe(
+      '1000-01-01T00:00:00.000Z',
+    );
+    expect(scheduleHint('9999-12-31T21:00', SP)).toBeNull();
+    expect(isStorableInstant(new Date('invalid'))).toBe(false);
+    expect(isStorableInstant(new Date(Date.UTC(10000, 0, 1)))).toBe(false);
+    expect(isStorableInstant(new Date('2026-03-15T21:00:00Z'))).toBe(true);
+    expect(check({ scheduledAt: '9999-12-31T21:00' })).toContain(COMPOSER_MESSAGES.dateInvalid);
   });
 
   it('a data é guardada e comparada no minuto (segundos não contam)', () => {

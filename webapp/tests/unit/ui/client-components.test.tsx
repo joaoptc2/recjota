@@ -83,5 +83,8 @@ describe('componentes da Fase B (clientes)', () => {
     expect(html).toContain('name="cliente"');
     expect(html).toContain('<input type="hidden" name="filtro" value="ajustes"/>');
     expect(html).toMatch(/<option value="B2" selected="">Bonsai<\/option>/);
+    // Troca pelo botão sempre visível, nunca ao mudar a opção (WCAG 3.2.2).
+    expect(html).toMatch(/<button type="submit"[^>]*>Ver<\/button>/);
+    expect(html).not.toContain('<noscript>');
   });
 });
