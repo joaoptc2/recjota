@@ -107,7 +107,7 @@ test('criar uma tarefa e movê-la arrastando e pelo menu "Mover tarefa"', async 
   await page.getByLabel('Título').fill(title);
   await page.getByLabel('Responsável').selectOption({ label: DEMO.criador.name });
   await page.getByLabel('Prazo').fill(`${year}-03-12T18:30`);
-  await page.getByLabel('Prioridade').selectOption('high');
+  await page.getByLabel('Prioridade').selectOption('urgent');
   await page.getByRole('button', { name: 'Criar tarefa' }).click();
 
   // Retorno na tela (no Laravel nada aparecia), formulário fechado e o foco em "Nova tarefa".
@@ -116,10 +116,26 @@ test('criar uma tarefa e movê-la arrastando e pelo menu "Mover tarefa"', async 
   const created = await savedTask({ title });
   expect(created).toMatchObject({
     status: 'todo',
-    priority: 'high',
+    priority: 'urgent',
     assignee: DEMO.criador.email,
     completed: false,
   });
+  // Reaberto, o formulário vem com título, responsável e prazo vazios e a prioridade escolhida
+  // (POSTS-109, TELAS-148: a prioridade fica para a próxima tarefa).
+  await page.getByRole('button', { name: 'Nova tarefa' }).click();
+  await expect(page.getByLabel('Título')).toHaveValue('');
+  await expect(page.getByLabel('Responsável')).toHaveValue('');
+  await expect(page.getByLabel('Prazo')).toHaveValue('');
+  await expect(page.getByLabel('Prioridade')).toHaveValue('urgent');
+  // "Cancelar" descarta o que foi digitado (no Laravel o texto voltava ao reabrir; divergência
+  // registrada no TELAS-148); a prioridade continua.
+  await page.getByLabel('Título').fill(`Descartado ${tag}`);
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await page.getByRole('button', { name: 'Nova tarefa' }).click();
+  await expect(page.getByLabel('Título')).toHaveValue('');
+  await expect(page.getByLabel('Prioridade')).toHaveValue('urgent');
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(page.getByLabel('Título')).toHaveCount(0);
   // 18:30 em São Paulo = 21:30 UTC.
   expect(created.dueAt?.toISOString()).toBe(`${year}-03-12T21:30:00.000Z`);
   const todo = column(page, 'todo');
@@ -129,6 +145,9 @@ test('criar uma tarefa e movê-la arrastando e pelo menu "Mover tarefa"', async 
   );
   await expect(todo.locator(`li[data-task="${created.ulid}"]`)).toContainText(`12/03/${year}`);
   await expect(page.getByTestId('count-todo')).toHaveText('1');
+  // O nome de cada coluna (região) separa o rótulo da contagem: "A fazer 1", não "A fazer1".
+  await expect(todo).toHaveAccessibleName('A fazer 1');
+  await expect(column(page, 'doing')).toHaveAccessibleName('Em andamento 0');
 
   // Arrastar para "Em andamento".
   await dragTaskTo(page, created.ulid, 'doing');
@@ -153,6 +172,9 @@ test('criar uma tarefa e movê-la arrastando e pelo menu "Mover tarefa"', async 
   await expect(page.getByTestId('task-feedback')).toBeFocused();
   const done = await savedTask({ ulid: created.ulid });
   expect(done).toMatchObject({ status: 'done', completed: true });
+  // Concluída continua com o puxador: dá para tirá-la de lá (POSTS-252).
+  await expect(column(page, 'done').locator(`[data-move-task="${created.ulid}"]`)).toBeVisible();
+  await expect(column(page, 'done')).toHaveAccessibleName('Concluída 1');
   await expectNoHorizontalOverflow(page);
 });
 
@@ -209,6 +231,47 @@ test('teclado: Enter no puxador abre o menu, Esc devolve o foco; "Só as minhas"
   await expect(card(page, theirs)).toHaveCount(0);
   await filter.getByRole('link', { name: 'Todas as tarefas' }).click();
   await expect(card(page, theirs)).toBeVisible();
+});
+
+test('menu "Mover tarefa" recusado (a tarefa foi excluída por fora): o foco fica no menu e, ao fechar, vai para o alerta do quadro com a recusa', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Tarefas e2e ${tag}`);
+  const ulid = await insertTask({ clientId: client.id, title: `Excluída por fora ${tag}` });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
+  const handle = page.locator(`[data-move-task="${ulid}"]`);
+  await waitForHydration(handle);
+  await handle.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Mover tarefa' });
+  await expect(dialog).toBeVisible();
+
+  // Com o menu aberto, outra pessoa exclui a tarefa.
+  await withDatabase((db) =>
+    db.query('update tasks set deleted_at = now() where ulid = $1', [ulid]),
+  );
+  const review = dialog.getByRole('button', { name: /^(Mover para Em revisão|Movendo…)$/ });
+  await review.focus();
+  await page.keyboard.press('Enter');
+  const error = dialog.getByTestId('move-task-error');
+  await expect(error).toContainText('não existe mais');
+  const refusal = (await error.textContent()) ?? '';
+  // O botão ficou indisponível durante o envio sem largar o foco: ele continua focado, dentro
+  // do diálogo (com `disabled`, o foco caía no <body> e a recusa chegava sem ninguém no menu).
+  await expect(review).toHaveText('Mover para Em revisão');
+  await expect(review).toBeFocused();
+  expect(
+    await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))),
+  ).toBe(true);
+  // A tela relida tirou a tarefa (e o puxador que abriu o menu).
+  await expect(card(page, ulid)).toHaveCount(0);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId('task-error')).toHaveText(refusal);
+  await expect(page.getByTestId('task-feedback')).toBeFocused();
 });
 
 test('título vazio: erro em pt-BR abaixo do campo; o criador também cria e move', async ({

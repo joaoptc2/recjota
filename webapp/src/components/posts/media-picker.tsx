@@ -26,8 +26,13 @@ import { MEDIA_SEARCH_MAX } from '@/shared/rules/media';
  * punha mídia no post; aqui a escolha muda as mídias do post na hora.
  */
 
+/**
+ * `loading` guarda a página que estava na tela: a grade e as setas de página continuam
+ * montadas enquanto a próxima chega (desmontadas, levavam junto o foco de quem passou de
+ * página pelo teclado, que caía no <body>).
+ */
 type LoadState =
-  | { kind: 'loading' }
+  | { kind: 'loading'; previous: MediaPickerPage | null }
   | { kind: 'error'; message: string }
   | { kind: 'ready'; page: MediaPickerPage };
 
@@ -76,7 +81,7 @@ export function MediaPicker({
   const [type, setType] = useState('todos');
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
-  const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const [state, setState] = useState<LoadState>({ kind: 'loading', previous: null });
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -95,7 +100,15 @@ export function MediaPicker({
     const params = new URLSearchParams({ cliente: clientUlid, pagina: String(page) });
     if (query !== '') params.set('busca', query);
     if (type !== 'todos') params.set('tipo', type);
-    setState({ kind: 'loading' });
+    setState((current) => ({
+      kind: 'loading',
+      previous:
+        current.kind === 'ready'
+          ? current.page
+          : current.kind === 'loading'
+            ? current.previous
+            : null,
+    }));
     fetchPicker(params, controller.signal)
       .then((data) => setState({ kind: 'ready', page: data }))
       .catch((error: unknown) => {
@@ -132,6 +145,10 @@ export function MediaPicker({
     },
     [clientUlid, onToggle],
   );
+
+  const loading = state.kind === 'loading';
+  const shown =
+    state.kind === 'ready' ? state.page : state.kind === 'loading' ? state.previous : null;
 
   return (
     <div className="space-y-3" data-testid="media-picker">
@@ -194,7 +211,7 @@ export function MediaPicker({
         </div>
       </div>
 
-      <div aria-live="polite">
+      <div aria-live="polite" aria-busy={state.kind === 'loading' || undefined}>
         {state.kind === 'loading' && (
           <p
             className="flex items-center gap-2 py-4 text-sm text-slate-500 dark:text-slate-400"
@@ -223,10 +240,10 @@ export function MediaPicker({
               : PICKER_MESSAGES.emptyLibrary}
           </p>
         )}
-        {state.kind === 'ready' && state.page.items.length > 0 && (
+        {shown !== null && shown.items.length > 0 && (
           <>
             <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="Mídias da biblioteca">
-              {state.page.items.map((item) => {
+              {shown.items.map((item) => {
                 const position = selected.indexOf(item.ulid);
                 const chosen = position >= 0;
                 return (
@@ -281,24 +298,28 @@ export function MediaPicker({
                 );
               })}
             </ul>
-            {state.page.totalPages > 1 && (
+            {shown.totalPages > 1 && (
+              // Na primeira ou na última página (e enquanto a próxima carrega), a seta fica
+              // indisponível sem sair do foco: quem chega à última pelo teclado continua nela.
               <div className="mt-3 flex items-center justify-between gap-2 text-sm">
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={state.page.page <= 1}
-                  onClick={() => setPage(state.page.page - 1)}
+                  disabled={loading || shown.page <= 1}
+                  focusableWhenDisabled
+                  onClick={() => setPage(shown.page - 1)}
                 >
                   Anterior
                 </Button>
-                <span className="text-slate-500 dark:text-slate-400">
-                  Página {state.page.page} de {state.page.totalPages}
+                <span className="text-slate-500 dark:text-slate-400" data-testid="picker-page">
+                  Página {shown.page} de {shown.totalPages}
                 </span>
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={state.page.page >= state.page.totalPages}
-                  onClick={() => setPage(state.page.page + 1)}
+                  disabled={loading || shown.page >= shown.totalPages}
+                  focusableWhenDisabled
+                  onClick={() => setPage(shown.page + 1)}
                 >
                   Próxima
                 </Button>

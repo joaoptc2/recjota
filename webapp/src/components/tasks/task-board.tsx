@@ -336,6 +336,7 @@ export function TaskBoard({ columns, mine, hrefs, create, createHint }: TaskBoar
         task={menuTask}
         onClose={() => setMenuTask(null)}
         onMoved={showResult}
+        onRefusalWithoutOpener={(message) => showResult({ ok: false, message })}
         focusTarget={feedbackRef}
         openerRef={menuOpener}
       />
@@ -474,13 +475,14 @@ function Column({
         isOver && 'ring-2 ring-brand-500 ring-inset',
       )}
     >
-      {/* Maiúsculas só pelo CSS: o texto do HTML é o normal (POSTS-327). */}
+      {/* Maiúsculas só pelo CSS: o texto do HTML é o normal (POSTS-327). O espaço explícito
+          separa o rótulo da contagem no nome da região ("A fazer 1", não "A fazer1"). */}
       <h2
         id={headingId}
         className="px-1 py-1.5 text-xs font-semibold tracking-wide text-slate-600 uppercase dark:text-slate-300"
       >
-        {label}
-        <span className="ml-1 font-normal" data-testid={`count-${status}`}>
+        {label}{' '}
+        <span className="font-normal" data-testid={`count-${status}`}>
           {tasks.length}
         </span>
       </h2>
@@ -570,18 +572,25 @@ function MoveDialog({
   task,
   onClose,
   onMoved,
+  onRefusalWithoutOpener,
   focusTarget,
   openerRef,
 }: {
   task: BoardTask | null;
   onClose: () => void;
   onMoved: (result: MoveResult) => void;
+  /** A recusa repetida no alerta do quadro quando o puxador que abriu o menu sumiu. */
+  onRefusalWithoutOpener: (message: string) => void;
   focusTarget: RefObject<HTMLDivElement | null>;
   openerRef: RefObject<HTMLElement | null>;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  /** A coluna escolhida (o botão que mostra "Movendo…"). */
+  const [chosen, setChosen] = useState<TaskStatus | null>(null);
   const movedRef = useRef(false);
+  /** A última recusa mostrada no menu (lida ao fechar, quando o puxador já não existe). */
+  const refusalRef = useRef<string | null>(null);
 
   /** Todo fechamento limpa o erro: o diálogo fica montado entre uma abertura e outra. */
   function close() {
@@ -594,6 +603,8 @@ function MoveDialog({
       return;
     }
     setError(null);
+    setChosen(status);
+    refusalRef.current = null;
     startTransition(async () => {
       const result = await requestMove(task.ulid, status);
       if (result.ok) {
@@ -602,6 +613,7 @@ function MoveDialog({
         close();
         return;
       }
+      refusalRef.current = result.message;
       setError(result.message);
     });
   }
@@ -622,33 +634,51 @@ function MoveDialog({
           onCloseAutoFocus={(event) => {
             // O menu abre sem `DialogTrigger` (pelo puxador, que também arrasta): ao fechar sem
             // mover, o foco volta para ele; depois de mover, o cartão foi para outra coluna e o
-            // foco vai para o retorno, em vez de cair no <body>.
+            // foco vai para o retorno, em vez de cair no <body>. Se o puxador sumiu (a tarefa
+            // foi excluída por fora e a tela relida pela recusa a tirou), o foco vai para o
+            // alerta do quadro, que repete a recusa.
             event.preventDefault();
             const opener = openerRef.current;
+            const refusal = refusalRef.current;
             openerRef.current = null;
+            refusalRef.current = null;
             if (movedRef.current) {
               movedRef.current = false;
               focusTarget.current?.focus();
             } else if (opener?.isConnected) {
               opener.focus();
+            } else {
+              if (refusal !== null) {
+                onRefusalWithoutOpener(refusal);
+              }
+              focusTarget.current?.focus();
             }
           }}
         >
           <div className="mt-4 space-y-4">
-            {error !== null && (
-              <Alert type="error" data-testid="move-task-error">
-                {error}
-              </Alert>
-            )}
+            {/* Região viva montada com o menu: a recusa que chega depois é anunciada. */}
+            <div aria-live="polite" aria-atomic="true">
+              {error !== null && (
+                <Alert type="error" live={false} data-testid="move-task-error">
+                  {error}
+                </Alert>
+              )}
+            </div>
             <ul className="grid gap-2" aria-label="Colunas do quadro">
               {TaskStatus.values.map((status) => {
                 const current = status === task.status;
                 return (
                   <li key={status}>
+                    {/* Durante o envio, os botões ficam indisponíveis sem largar o foco: o
+                        clicado mostra "Movendo…" e continua focado (com `disabled`, o foco
+                        caía no <body> e a recusa chegava sem ninguém no menu). */}
                     <Button
                       variant={current ? 'secondary' : 'primary'}
                       block
                       disabled={current || pending}
+                      focusableWhenDisabled={!current}
+                      pending={pending && chosen === status}
+                      pendingLabel="Movendo…"
                       onClick={() => choose(status)}
                     >
                       {current

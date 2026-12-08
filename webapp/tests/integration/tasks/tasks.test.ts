@@ -135,7 +135,11 @@ describe('quadro (POSTS-106, POSTS-199, POSTS-253, TELAS-149)', () => {
       overdue: true,
     });
     // Concluída não fica atrasada (POSTS-103).
-    expect(cards.find((card) => card.title === 'Feita')).toMatchObject({ overdue: false });
+    // ...e continua arrastável, para sair de "Concluída" (POSTS-252).
+    expect(cards.find((card) => card.title === 'Feita')).toMatchObject({
+      overdue: false,
+      movable: true,
+    });
     expect(page.total).toBe(7);
   });
 
@@ -346,13 +350,16 @@ describe('criar tarefa (POSTS-104, POSTS-109, POSTS-146, POSTS-247)', () => {
   });
 
   it('clientes pausados e encerrados aceitam tarefa, como no Laravel (POSTS-322)', async () => {
-    const { ctx, gestor } = await gestorOf();
+    const { gestor } = await gestorOf();
     const paused = await createClient({ status: ClientStatus.Paused });
+    const ended = await createClient({ status: ClientStatus.Churned });
     await attachUserToClient(gestor, paused);
+    await attachUserToClient(gestor, ended);
     const fresh = await contextFor(gestor);
-    const task = await createTask(fresh, { clientUlid: paused.ulid, title: 'Pausado' }, NOW);
-    expect(task.clientId).toBe(paused.id);
-    expect(ctx).toBeDefined();
+    const onPaused = await createTask(fresh, { clientUlid: paused.ulid, title: 'Pausado' }, NOW);
+    expect(onPaused.clientId).toBe(paused.id);
+    const onEnded = await createTask(fresh, { clientUlid: ended.ulid, title: 'Encerrado' }, NOW);
+    expect(onEnded).toMatchObject({ clientId: ended.id, status: 'todo' });
   });
 });
 

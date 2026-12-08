@@ -2,8 +2,12 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { buttonClasses } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
+import {
+  FOCUS_AFTER_NAVIGATION_ATTRIBUTE,
+  FocusAfterNavigation,
+} from '@/components/ui/focus-after-navigation';
 import { Select } from '@/components/ui/form';
-import type { CalendarOption } from '@/shared/calendar-view';
+import { type CalendarOption, CLEAR_FILTERS_FOCUS_ID } from '@/shared/calendar-view';
 import {
   CALENDAR_FILTER_ALL,
   CALENDAR_VIEW_LABELS,
@@ -152,6 +156,7 @@ export function CalendarToolbar({
         className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
         aria-label="Filtros do calendário"
       >
+        <FocusAfterNavigation />
         {Object.entries(keep).map(([name, value]) => (
           <input key={name} type="hidden" name={name} value={value} />
         ))}
@@ -159,7 +164,7 @@ export function CalendarToolbar({
           Filtrar por status
         </label>
         <Select
-          id="filtro-status"
+          id={CLEAR_FILTERS_FOCUS_ID}
           name="status"
           defaultValue={query.status}
           className={FILTER_SELECT}
@@ -230,6 +235,7 @@ export function CalendarToolbar({
             href={hrefs.clearFilters}
             prefetch={false}
             className={buttonClasses('ghost', { className: 'px-3 py-1.5' })}
+            {...{ [FOCUS_AFTER_NAVIGATION_ATTRIBUTE]: CLEAR_FILTERS_FOCUS_ID }}
           >
             Limpar filtros
           </Link>

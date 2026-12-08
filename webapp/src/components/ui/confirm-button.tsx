@@ -53,7 +53,9 @@ export function ConfirmButton({
   return (
     <DialogRoot open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <DialogTrigger asChild>
-        <Button variant={variant} className={className} disabled={disabled}>
+        {/* Focável mesmo indisponível: o diálogo devolve o foco a ele ao fechar, e a ação
+            pode tê-lo deixado indisponível (a seleção esvaziou depois de excluir). */}
+        <Button variant={variant} className={className} disabled={disabled} focusableWhenDisabled>
           {children}
         </Button>
       </DialogTrigger>

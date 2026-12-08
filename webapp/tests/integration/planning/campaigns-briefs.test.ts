@@ -409,6 +409,40 @@ describe('briefings: registrar e mudar a situação (POSTS-114 a POSTS-117, POST
     expect((archivedError as NotFoundError).message).toBe(BRIEF_MESSAGES.clientArchived);
   });
 
+  it('rascunho do cliente: a agência não o vê nem muda a situação dele pelo ULID (404, nada gravado)', async () => {
+    const { client, ctx } = await gestorOf();
+    const [draft] = await getDb()
+      .insert(briefs)
+      .values({ clientId: client.id, title: 'Rascunho do cliente', status: BriefStatus.Draft })
+      .returning();
+    if (draft === undefined) {
+      throw new Error('rascunho não gravado');
+    }
+    const page = await getBriefsPage(ctx, { cliente: client.ulid, situacao: 'todos' });
+    expect(JSON.stringify(page)).not.toContain(draft.ulid);
+    for (const status of ['archived', 'submitted', 'done', 'in_progress']) {
+      const error = await rejection(changeBriefStatus(ctx, { briefUlid: draft.ulid, status }));
+      expect(error).toBeInstanceOf(NotFoundError);
+      expect((error as NotFoundError).message).toBe(BRIEF_MESSAGES.draftOfClient);
+    }
+    // Quem vê todos os clientes (owner) também não mexe no rascunho.
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    expect(
+      await rejection(changeBriefStatus(owner, { briefUlid: draft.ulid, status: 'archived' })),
+    ).toBeInstanceOf(NotFoundError);
+    // Rascunho de outro cliente continua 403 pela policy (não diz que existe).
+    const outro = await createClient();
+    const [alheio] = await getDb()
+      .insert(briefs)
+      .values({ clientId: outro.id, title: 'Rascunho alheio', status: BriefStatus.Draft })
+      .returning();
+    expect(
+      await rejection(changeBriefStatus(ctx, { briefUlid: alheio?.ulid ?? '', status: 'done' })),
+    ).toBeInstanceOf(ForbiddenError);
+    const [stored] = await getDb().select().from(briefs).where(eq(briefs.id, draft.id));
+    expect(stored?.status).toBe(BriefStatus.Draft);
+  });
+
   it('Server Action: retorno em pt-BR e a tela atualizada; recusa sem atualizar', async () => {
     const { client, gestor, ctx } = await gestorOf();
     const { brief } = await createBrief(ctx, { clientUlid: client.ulid, title: 'Inverno' }, NOW);

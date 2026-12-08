@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { EmptyState } from '@/components/ui/display';
-import type { CalendarPostItem } from '@/shared/calendar-view';
+import { type CalendarPostItem, CLEAR_FILTERS_FOCUS_ID } from '@/shared/calendar-view';
 import { CalendarThumb } from './calendar-thumb';
 
 /**
@@ -28,7 +28,11 @@ export function FeedGrid({
         {filtered ? (
           <EmptyState
             title="Nada publicado com estes filtros"
-            action={{ label: 'Limpar filtros', href: clearFiltersHref }}
+            action={{
+              label: 'Limpar filtros',
+              href: clearFiltersHref,
+              focusAfterNavigation: CLEAR_FILTERS_FOCUS_ID,
+            }}
           >
             A grade mostra só o que já foi publicado. Tire os filtros, ou use ← para ver os meses
             anteriores.

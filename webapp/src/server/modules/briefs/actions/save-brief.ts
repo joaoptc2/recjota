@@ -65,8 +65,10 @@ export async function createBrief(
  * Mudar a situação: `briefs.manage` no cliente (BriefPolicy `update`: alheio
  * ou papel sem a permissão → 403); briefing inexistente, excluído ou de
  * cliente arquivado → 404; situação fora de Enviado, Em produção, Atendido e
- * Arquivado → mensagem (o "Rascunho" é do cliente no portal). Escolher a
- * situação em que já está não grava nada.
+ * Arquivado → mensagem (o "Rascunho" é do cliente no portal). **Briefing em
+ * rascunho → 404:** é do cliente até ele enviar, e a agência não o vê na
+ * lista; com o ULID na mão, também não o arquiva nem o envia por ele.
+ * Escolher a situação em que já está não grava nada.
  */
 export async function changeBriefStatus(
   ctx: RequestContext,
@@ -87,6 +89,9 @@ export async function changeBriefStatus(
     assertCan(ctx, briefPolicy, 'update', before);
     if (!clientActive) {
       throw new NotFoundError(BRIEF_MESSAGES.clientArchived);
+    }
+    if (before.status === BriefStatus.Draft) {
+      throw new NotFoundError(BRIEF_MESSAGES.draftOfClient);
     }
     if (before.status === status) {
       return { brief: before, unchanged: true };

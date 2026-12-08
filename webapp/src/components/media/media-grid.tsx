@@ -366,6 +366,7 @@ export function MediaGrid({
                   variant="secondary"
                   className="px-3 py-1.5 text-sm"
                   disabled={chosen.length === 0}
+                  focusableWhenDisabled
                   pending={moving}
                   pendingLabel="Movendo…"
                 >

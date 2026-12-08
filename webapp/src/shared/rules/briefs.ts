@@ -79,6 +79,8 @@ export const BRIEF_MESSAGES = Object.freeze({
     'Este briefing não existe mais (pode ter sido excluído). Atualize a página para ver a lista como está agora.',
   clientArchived:
     'O cliente deste briefing foi arquivado, e os briefings dele não mudam mais. Atualize a página para ver a lista como está agora.',
+  draftOfClient:
+    'Este briefing ainda é um rascunho do cliente: a agência só vê e muda o briefing depois que o cliente o envia. Atualize a página para ver a lista como está agora.',
   created: 'Briefing registrado como "Enviado". Mude a situação quando a produção começar.',
 });
 

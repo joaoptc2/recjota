@@ -39,11 +39,12 @@ import { DialogContent, DialogRoot } from '@/components/ui/dialog';
 import { Alert, Badge, EmptyState } from '@/components/ui/display';
 import { errorId, FieldError, Input, Label } from '@/components/ui/form';
 import { isFocusUnclaimed } from '@/components/ui/form-keyboard';
-import type {
-  CalendarDayCell,
-  CalendarEventItem,
-  CalendarMoveData,
-  CalendarPostItem,
+import {
+  type CalendarDayCell,
+  type CalendarEventItem,
+  type CalendarMoveData,
+  type CalendarPostItem,
+  CLEAR_FILTERS_FOCUS_ID,
 } from '@/shared/calendar-view';
 import { CALENDAR_MESSAGES, parseDayKey, WEEKDAY_HEADERS } from '@/shared/rules/calendar';
 import { CalendarThumb } from './calendar-thumb';
@@ -339,6 +340,9 @@ export function CalendarBoard({
         onClose={() => setMenuPost(null)}
         onMoved={(result) => {
           showResult(result);
+        }}
+        onRefusalWithoutOpener={(message) => {
+          showResult({ ok: false, message, status: 409, errors: {} });
         }}
         focusTarget={feedbackRef}
         openerRef={menuOpener}
@@ -801,7 +805,11 @@ function EmptyNote({
     <EmptyState
       className="card mb-3 py-6"
       title="Nenhum post com estes filtros neste período"
-      action={{ label: 'Limpar filtros', href: clearFiltersHref }}
+      action={{
+        label: 'Limpar filtros',
+        href: clearFiltersHref,
+        focusAfterNavigation: CLEAR_FILTERS_FOCUS_ID,
+      }}
     >
       Tire os filtros, ou use as setas para navegar.
     </EmptyState>
@@ -971,12 +979,15 @@ function RescheduleDialog({
   post,
   onClose,
   onMoved,
+  onRefusalWithoutOpener,
   focusTarget,
   openerRef,
 }: {
   post: BoardPost | null;
   onClose: () => void;
   onMoved: (result: MoveResult) => void;
+  /** A recusa repetida no alerta do calendário quando o puxador que abriu o menu sumiu. */
+  onRefusalWithoutOpener: (message: string) => void;
   focusTarget: RefObject<HTMLDivElement | null>;
   openerRef: RefObject<HTMLElement | null>;
 }) {
@@ -990,6 +1001,8 @@ function RescheduleDialog({
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const movedRef = useRef(false);
+  /** A última recusa mostrada no menu (lida ao fechar, quando o puxador já não existe). */
+  const refusalRef = useRef<string | null>(null);
   const fieldId = 'reagendar-dia';
 
   /**
@@ -1010,6 +1023,7 @@ function RescheduleDialog({
     }
     const value = String(new FormData(event.currentTarget).get('day') ?? '').trim();
     setGeneralError(null);
+    refusalRef.current = null;
     if (parseDayKey(value) === null) {
       setError(CALENDAR_MESSAGES.invalidDay);
       return;
@@ -1029,6 +1043,7 @@ function RescheduleDialog({
       if (dayError !== undefined) {
         setError(dayError);
       } else {
+        refusalRef.current = result.message;
         setGeneralError(result.message);
       }
     });
@@ -1050,24 +1065,38 @@ function RescheduleDialog({
           onCloseAutoFocus={(event) => {
             // O menu abre sem `DialogTrigger` (pelo puxador, que também arrasta): o foco
             // volta para quem o abriu. Depois de mover, o post (e o puxador) foi para outro
-            // dia: o foco vai para o retorno, em vez de cair no <body>.
+            // dia: o foco vai para o retorno, em vez de cair no <body>. Se o puxador sumiu
+            // (o post foi publicado ou excluído por fora, e a tela relida pela recusa o
+            // tirou), o foco vai para o alerta do calendário, que repete a recusa.
             event.preventDefault();
             const opener = openerRef.current;
+            const refusal = refusalRef.current;
             openerRef.current = null;
+            refusalRef.current = null;
             if (movedRef.current) {
               movedRef.current = false;
               focusTarget.current?.focus();
             } else if (opener?.isConnected) {
               opener.focus();
+            } else {
+              if (refusal !== null) {
+                onRefusalWithoutOpener(refusal);
+              }
+              focusTarget.current?.focus();
             }
           }}
         >
           <form onSubmit={submit} className="mt-4 space-y-4" noValidate>
-            {generalError !== null && (
-              <Alert type="error" data-testid="reschedule-error">
-                {generalError}
-              </Alert>
-            )}
+            {/* Região viva montada com o menu: a recusa que chega depois é anunciada (o
+                alerta que entrava no DOM já com o texto podia passar em silêncio). O foco
+                fica em quem enviou: o botão, que continua focável enquanto envia, ou o campo. */}
+            <div aria-live="polite" aria-atomic="true" data-testid="reschedule-error-region">
+              {generalError !== null && (
+                <Alert type="error" live={false} data-testid="reschedule-error">
+                  {generalError}
+                </Alert>
+              )}
+            </div>
             <div>
               <Label htmlFor={fieldId}>Novo dia</Label>
               <Input

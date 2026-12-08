@@ -3,7 +3,7 @@
 import { CircleAlert, CircleCheck, Upload } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useId, useRef, useState } from 'react';
-import { buttonClasses } from '@/components/ui/button';
+import { buttonClasses, unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { MEDIA_ROUTES, UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
 import {
@@ -129,7 +129,8 @@ export function MediaUploader({
   }
 
   async function start(files: File[]) {
-    if (files.length === 0) {
+    // Durante um envio o campo fica indisponível (o clique não abre o seletor).
+    if (files.length === 0 || busy) {
       return;
     }
     const batch = files.map((file, index) => {
@@ -196,7 +197,9 @@ export function MediaUploader({
           type="file"
           multiple
           accept={MEDIA_ACCEPT_ATTRIBUTE}
-          disabled={busy}
+          // Durante o envio, indisponível sem largar o foco (o `disabled` o jogava no <body>
+          // de quem escolheu os arquivos pelo teclado): o clique não abre o seletor.
+          {...unavailableProps<HTMLInputElement>(busy)}
           className="peer sr-only"
           onChange={(event) => void start(Array.from(event.target.files ?? []))}
         />

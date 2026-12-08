@@ -63,6 +63,44 @@ export function PageFeedbackProvider({
   });
   const anchor = useRef<HTMLDivElement>(null);
   const counter = useRef(1);
+  /**
+   * Um retorno acabou de aparecer: se a ação levou embora o elemento que tinha o foco (o
+   * briefing que saiu do filtro com o botão "Mudar situação", a linha do convite cancelado,
+   * a mídia excluída), o foco vai para o alerta, em vez de cair no <body>. Vale até a
+   * próxima tecla ou toque da pessoa.
+   */
+  const rescueArmed = useRef(false);
+
+  const rescueIfLost = useCallback(() => {
+    if (!rescueArmed.current) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active === null || active === document.body) {
+      rescueArmed.current = false;
+      anchor.current?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    // O elemento focado que some (ou fica desabilitado) dispara `focusout` sem destino.
+    const onFocusOut = (event: FocusEvent) => {
+      if (rescueArmed.current && event.relatedTarget === null) {
+        requestAnimationFrame(rescueIfLost);
+      }
+    };
+    const disarm = () => {
+      rescueArmed.current = false;
+    };
+    document.addEventListener('focusout', onFocusOut, true);
+    document.addEventListener('pointerdown', disarm, true);
+    document.addEventListener('keydown', disarm, true);
+    return () => {
+      document.removeEventListener('focusout', onFocusOut, true);
+      document.removeEventListener('pointerdown', disarm, true);
+      document.removeEventListener('keydown', disarm, true);
+    };
+  }, [rescueIfLost]);
   const hadUrlNotice = Boolean(initial || initialError);
 
   useEffect(() => {
@@ -78,24 +116,38 @@ export function PageFeedbackProvider({
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
   }, [consumeUrlNotice, hadUrlNotice]);
 
-  const show = useCallback((outcome: ActionOutcome) => {
-    if (!outcome.message) {
-      setState(null);
-      return;
-    }
-    setState({
-      type: outcome.ok ? 'success' : 'error',
-      message: outcome.message,
-      key: counter.current++,
-    });
-    requestAnimationFrame(() => anchor.current?.scrollIntoView({ block: 'nearest' }));
-  }, []);
+  const show = useCallback(
+    (outcome: ActionOutcome) => {
+      if (!outcome.message) {
+        setState(null);
+        return;
+      }
+      setState({
+        type: outcome.ok ? 'success' : 'error',
+        message: outcome.message,
+        key: counter.current++,
+      });
+      rescueArmed.current = true;
+      requestAnimationFrame(() => {
+        anchor.current?.scrollIntoView({ block: 'nearest' });
+        // A tela relida pode ter chegado antes do retorno e já ter levado o foco embora.
+        rescueIfLost();
+      });
+    },
+    [rescueIfLost],
+  );
 
   const value = useMemo(() => show, [show]);
 
   return (
     <FeedbackContext.Provider value={value}>
-      <div ref={anchor} aria-live="polite" className="scroll-mt-20">
+      <div
+        ref={anchor}
+        tabIndex={-1}
+        aria-live="polite"
+        className="scroll-mt-20 outline-none"
+        data-testid="page-feedback"
+      >
         {state !== null && (
           <Alert
             key={state.key}

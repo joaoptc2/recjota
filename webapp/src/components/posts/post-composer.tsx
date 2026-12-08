@@ -13,7 +13,7 @@ import {
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
-import { Button } from '@/components/ui/button';
+import { Button, unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Alert, Badge } from '@/components/ui/display';
 import { Field, FieldError, fieldA11y, Input, Label, Select, Textarea } from '@/components/ui/form';
@@ -210,6 +210,17 @@ export function PostComposer({
   stateRef.current = state;
   /** Muda a cada resposta do "Salvar rascunho" (ou recusa no navegador): leva o retorno e o foco para junto do botão. */
   const [feedbackTick, setFeedbackTick] = useState(0);
+  /**
+   * O último retorno do "Salvar rascunho" foi levado à tela (o foco estava livre). Quando não
+   * foi (a pessoa voltou à legenda durante o envio), o motivo de um salvamento parado aparece
+   * também no alerta fixo do topo: o retorno junto dos botões fica fora da tela.
+   */
+  const [feedbackOnScreen, setFeedbackOnScreen] = useState(true);
+  /**
+   * "Salvar rascunho" pedido com o salvamento automático em andamento: sai assim que ele
+   * responder, com a versão que ele gravou (os dois com a mesma versão davam um falso 409).
+   */
+  const [saveQueued, setSaveQueued] = useState(false);
   const savedKey = useRef(contentKey(data.initial));
   const busy = useRef(false);
   /** Hora do último salvamento automático que deu certo (mostrada junto do erro). */
@@ -221,6 +232,12 @@ export function PostComposer({
   const blockedRef = useRef(false);
   const submittingRef = useRef(submitting);
   submittingRef.current = submitting;
+  /**
+   * O "Salvar rascunho" saiu e a resposta ainda não chegou. Marcado no próprio envio: o
+   * `submitting` do `useActionState` só chega numa renderização posterior, e o temporizador
+   * que disparasse nesse meio-tempo mandaria a mesma versão (um dos dois levaria 409).
+   */
+  const saveInFlight = useRef(false);
   /** Conteúdo no momento do "Salvar rascunho" (vira o "salvo" quando a resposta chega). */
   const submitKey = useRef<string | null>(null);
 
@@ -230,6 +247,7 @@ export function PostComposer({
     if (state === null) {
       return;
     }
+    saveInFlight.current = false;
     if (state.ok && state.data) {
       const saved = state.data;
       setPost(saved.post);
@@ -266,10 +284,12 @@ export function PostComposer({
         region === null ||
         !isFocusUnclaimed<Node>(document.activeElement, document.body, [button, region])
       ) {
+        setFeedbackOnScreen(false);
         return;
       }
+      setFeedbackOnScreen(true);
       region.scrollIntoView({ block: 'nearest' });
-      if (button !== null && !button.disabled) {
+      if (button !== null && button.getAttribute('aria-disabled') !== 'true') {
         button.focus({ preventScroll: true });
       } else {
         region.focus({ preventScroll: true });
@@ -277,6 +297,29 @@ export function PostComposer({
     });
     return () => cancelAnimationFrame(frame);
   }, [feedbackTick]);
+
+  // O envio sai só depois da renderização com a resposta do salvamento automático: o campo
+  // oculto da versão já tem a que ele gravou. Se ele descobriu um bloqueio (409, 403, 404),
+  // nada sai e o motivo aparece junto do botão, como na resposta do próprio botão.
+  useEffect(() => {
+    if (!saveQueued || autosave.kind === 'saving') {
+      return;
+    }
+    setSaveQueued(false);
+    if (autosave.kind === 'blocked') {
+      setResultStale(false);
+      setFeedbackTick((tick) => tick + 1);
+      return;
+    }
+    formRef.current?.requestSubmit(saveButtonRef.current);
+  }, [saveQueued, autosave]);
+
+  // Resposta que não chegou ao efeito acima (o envio terminou sem estado novo): libera o temporizador.
+  useEffect(() => {
+    if (!submitting) {
+      saveInFlight.current = false;
+    }
+  }, [submitting]);
 
   // Depois de remover ou mover uma mídia pelos botões, o foco não pode cair no <body>.
   useEffect(() => {
@@ -346,7 +389,7 @@ export function PostComposer({
   useEffect(() => {
     const timer = setInterval(() => {
       const form = formRef.current;
-      if (form === null || busy.current || submittingRef.current) {
+      if (form === null || busy.current || saveInFlight.current || submittingRef.current) {
         return;
       }
       const key = contentKey(fieldsRef.current);
@@ -434,9 +477,10 @@ export function PostComposer({
   };
 
   const moveMedia = (item: ComposerMedia, index: number, to: number) => {
-    const last = fields.media.length - 1;
-    // Na ponta, a seta clicada fica desabilitada: o foco vai para a do outro lado.
-    const direction = to === 0 ? 'right' : to === last ? 'left' : to < index ? 'left' : 'right';
+    // O foco fica na seta clicada, que acompanha a mídia: o React pode reinserir o item na
+    // lista (e o navegador tira o foco do que é reinserido). Na ponta ela continua focável,
+    // indisponível (`aria-disabled`), em vez de largar o foco no <body>.
+    const direction = to < index ? 'left' : 'right';
     pendingMediaFocus.current = `[data-media-move="${direction}"][data-media-ulid="${item.ulid}"]`;
     set('media', moveMediaItem(fields.media, index, to));
   };
@@ -448,13 +492,23 @@ export function PostComposer({
         ref={formRef}
         action={formAction}
         onSubmit={(event) => {
+          if (busy.current) {
+            // O salvamento automático já saiu (o temporizador pode ter disparado no mesmo
+            // instante do clique, antes de a tela mudar): o "Salvar rascunho" espera a
+            // resposta dele e sai em seguida.
+            event.preventDefault();
+            setSaveQueued(true);
+            return;
+          }
           submitKey.current = contentKey(fieldsRef.current);
           guard.onSubmit(event);
           if (event.defaultPrevented) {
             // Recusado no navegador (grande demais): a explicação vai para junto do botão.
             setResultStale(false);
             setFeedbackTick((tick) => tick + 1);
+            return;
           }
+          saveInFlight.current = true;
         }}
         // Sem envio implícito: o Enter num campo de linha única ("Agendar para", as caixas
         // de "Publicar também em") não é o "Salvar rascunho", que sai só do botão (como no
@@ -481,10 +535,16 @@ export function PostComposer({
                 : `${data.removedMediaCount} mídias deste post foram excluídas da biblioteca e saíram da seleção. Escolha outras se precisar.`}
             </Alert>
           )}
-          {autosave.kind === 'blocked' && autosave.source === 'autosave' && (
-            // Quem escreve no topo vê por que parou; o anúncio para leitor de tela sai
-            // uma vez só, pela região do retorno junto dos botões.
-            <Alert type="error" live={false} data-testid="autosave-blocked">
+          {autosave.kind === 'blocked' && (autosave.source === 'autosave' || !feedbackOnScreen) && (
+            // Quem escreve no meio do composer (na legenda, com o retorno dos botões fora da
+            // tela) vê por que parou: o alerta acompanha a rolagem, logo abaixo do cabeçalho.
+            // O anúncio para leitor de tela sai uma vez só, pela região junto dos botões.
+            <Alert
+              type="error"
+              live={false}
+              className="sticky top-16 z-10 shadow-md lg:top-4"
+              data-testid="autosave-blocked"
+            >
               {autosave.message}
             </Alert>
           )}
@@ -626,13 +686,12 @@ export function PostComposer({
                     <div className="flex justify-between bg-slate-50 dark:bg-slate-800/80">
                       <button
                         type="button"
-                        onClick={() => moveMedia(item, index, index - 1)}
-                        disabled={index === 0}
+                        {...unavailableProps(index === 0, () => moveMedia(item, index, index - 1))}
                         data-media-move="left"
                         data-media-ulid={item.ulid}
                         aria-label={`Mover ${item.filename} para a esquerda`}
                         title="Mover para a esquerda"
-                        className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
+                        className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 aria-disabled:cursor-default aria-disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
                         <ArrowLeft aria-hidden="true" size={14} />
                       </button>
@@ -648,13 +707,14 @@ export function PostComposer({
                       </button>
                       <button
                         type="button"
-                        onClick={() => moveMedia(item, index, index + 1)}
-                        disabled={index === fields.media.length - 1}
+                        {...unavailableProps(index === fields.media.length - 1, () =>
+                          moveMedia(item, index, index + 1),
+                        )}
                         data-media-move="right"
                         data-media-ulid={item.ulid}
                         aria-label={`Mover ${item.filename} para a direita`}
                         title="Mover para a direita"
-                        className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
+                        className="flex flex-1 justify-center py-1.5 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-brand-600 aria-disabled:cursor-default aria-disabled:opacity-30 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
                         <ArrowRight aria-hidden="true" size={14} />
                       </button>
@@ -878,11 +938,16 @@ export function PostComposer({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              {/* Não fica indisponível durante o salvamento automático (o clique espera por ele,
+                  `saveQueued`); com o salvamento parado, continua focável (`aria-disabled`) e
+                  aponta para o motivo: o foco de quem estava nele não cai no <body>. */}
               <SubmitButton
                 ref={saveButtonRef}
                 variant="secondary"
+                pending={saveQueued}
                 pendingLabel="Salvando…"
-                disabled={autosave.kind === 'saving' || autosave.kind === 'blocked'}
+                disabled={autosave.kind === 'blocked'}
+                focusableWhenDisabled
                 aria-describedby={autosave.kind === 'blocked' ? SAVE_FEEDBACK_ID : undefined}
               >
                 Salvar rascunho

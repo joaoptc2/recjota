@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
 import { PostStatus } from '../../src/shared/enums/post-status';
 import {
+  CALENDAR_FILTER_ALL,
   CALENDAR_MESSAGES,
   type CivilDate,
   isoWeekday,
@@ -168,6 +169,17 @@ function calendarUrl(params: Record<string, string>): string {
 async function signIn(page: Page, email: string): Promise<void> {
   await login(page, email);
   await page.waitForURL(/\/painel$/);
+}
+
+/** Onde está o foco: no <body> (perdido) e dentro de um diálogo aberto. */
+async function focusSummary(page: Page): Promise<{ body: boolean; inDialog: boolean }> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      body: active === null || active === document.body,
+      inDialog: Boolean(active?.closest('[role="dialog"]')),
+    };
+  });
 }
 
 /** Onde ficam o Mês e a Semana na tela: a grade larga no desktop, a compacta + lista no celular. */
@@ -490,9 +502,17 @@ test('filtrar por status e por tipo, e limpar os filtros', async ({ page }) => {
   await expect(list.locator(`[data-post="${draft.ulid}"]`)).toHaveCount(0);
   await expect(list.locator(`[data-post="${reel.ulid}"]`)).toHaveCount(0);
 
-  await page.getByRole('link', { name: 'Limpar filtros' }).click();
+  // "Limpar filtros" pelo teclado: o link some com os filtros e o foco vai para a primeira
+  // lista (que agora diz "Todos os status"), não para o <body> da tela nova.
+  const clear = page.getByRole('link', { name: 'Limpar filtros' });
+  await waitForHydration(clear);
+  await clear.focus();
+  await page.keyboard.press('Enter');
   await expect(page).not.toHaveURL(/status=/);
   await expect(list.locator(`[data-post="${draft.ulid}"]`)).toBeVisible();
+  await expect(page.getByLabel('Filtrar por status')).toBeFocused();
+  await expect(page.getByLabel('Filtrar por status')).toHaveValue(CALENDAR_FILTER_ALL);
+  await expect(page.getByRole('link', { name: 'Limpar filtros' })).toHaveCount(0);
 
   await page.getByLabel('Filtrar por tipo').selectOption('reel');
   await page.getByRole('button', { name: 'Filtrar' }).click();
@@ -721,11 +741,23 @@ test('sem conexão ao mover (arrastar ou menu): o aviso diz o que houve e o que 
   await expect(dialog).toBeVisible();
   const field = dialog.getByLabel('Novo dia');
   await field.fill(`${year}-03-18`);
-  await dialog.getByRole('button', { name: 'Mover para este dia' }).click();
+  // Enviado pelo teclado no botão: ele fica indisponível durante o envio sem largar o foco
+  // (com `disabled`, o foco caía no <body> com o diálogo aberto).
+  const submit = dialog.getByRole('button', { name: 'Mover para este dia' });
+  await submit.focus();
+  await page.keyboard.press('Enter');
   await expect(dialog.getByText(CALENDAR_MESSAGES.offline)).toBeVisible();
   await expect(field).not.toHaveAttribute('aria-invalid');
   await expect(field).toHaveAttribute('aria-describedby', 'reagendar-dia-dica');
   await expect(dialog.getByTestId('reschedule-error')).toHaveText(CALENDAR_MESSAGES.offline);
+  // A recusa entra numa região viva que já estava no menu (é anunciada) e o foco continua
+  // no botão, dentro do diálogo.
+  await expect(dialog.getByTestId('reschedule-error-region')).toHaveAttribute(
+    'aria-live',
+    'polite',
+  );
+  await expect(submit).toBeFocused();
+  expect(await focusSummary(page)).toEqual({ body: false, inDialog: true });
   await expect(dialog).toBeVisible();
   await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -748,6 +780,56 @@ test('sem conexão ao mover (arrastar ou menu): o aviso diz o que houve e o que 
   await expect(postInDay(page, post.ulid, `${year}-03-17`)).toBeVisible();
   expect((await savedPost(post.ulid)).scheduledAt.toISOString()).toBe(
     `${year}-03-17T21:00:00.000Z`,
+  );
+});
+
+test('menu "Reagendar" recusado (o post foi publicado por fora): o foco fica no menu e, ao fechar, vai para o alerta do calendário com a recusa', async ({
+  page,
+}) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  const caption = `Publicado por fora ${suffix()}`;
+  const post = await insertPost({
+    clientId: acme.id,
+    caption,
+    scheduledAt: `${year}-03-10T21:00:00Z`,
+  });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10`, view: 'lista' }));
+  const handle = page.getByTestId('calendar-list').locator(`[data-move-handle="${post.ulid}"]`);
+  await waitForHydration(handle);
+  await handle.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Reagendar post' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Novo dia').fill(`${year}-03-18`);
+
+  // Com o menu aberto, o post é publicado (outra pessoa, o motor da Fase C).
+  await withDatabase((db) =>
+    db.query(
+      "update posts set status = 'published', approval_status = 'approved', approved_version = 1, published_at = scheduled_at where ulid = $1",
+      [post.ulid],
+    ),
+  );
+  const submit = dialog.getByRole('button', { name: 'Mover para este dia' });
+  await submit.focus();
+  await page.keyboard.press('Enter');
+  const refusal = 'Um post publicado não pode ser reagendado.';
+  await expect(dialog.getByTestId('reschedule-error')).toHaveText(refusal);
+  await expect(submit).toBeFocused();
+  expect(await focusSummary(page)).toEqual({ body: false, inDialog: true });
+  // A tela relida tirou o puxador (o post está publicado).
+  await expect(page.locator(`[data-move-handle="${post.ulid}"]`)).toHaveCount(0);
+
+  // Fechar: sem o puxador para voltar, o foco vai para o alerta do calendário, que repete a
+  // recusa (antes caía no <body> e nada aparecia na página).
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId('calendar-error')).toHaveText(refusal);
+  await expect(page.getByTestId('calendar-feedback')).toBeFocused();
+  expect(await focusSummary(page)).toEqual({ body: false, inDialog: false });
+  expect((await savedPost(post.ulid)).scheduledAt.toISOString()).toBe(
+    `${year}-03-10T21:00:00.000Z`,
   );
 });
 
@@ -896,8 +978,13 @@ test('estados vazios dizem o próximo passo (Mês, Lista, Grade e com filtro)', 
     calendarUrl({ cliente: acme.ulid, anchor: `${year}-06-15`, view: 'lista', status: 'failed' }),
   );
   await expect(page.getByText('Nenhum post com estes filtros neste período')).toBeVisible();
-  await page.getByTestId('calendar-list').getByRole('link', { name: 'Limpar filtros' }).click();
+  // O "Limpar filtros" do estado vazio também some: o foco vai para a primeira lista de filtros.
+  const clear = page.getByTestId('calendar-list').getByRole('link', { name: 'Limpar filtros' });
+  await waitForHydration(page.getByLabel('Filtrar por status'));
+  await clear.focus();
+  await page.keyboard.press('Enter');
   await expect(page).not.toHaveURL(/status=/);
+  await expect(page.getByLabel('Filtrar por status')).toBeFocused();
   await expectNoHorizontalOverflow(page);
 });
 

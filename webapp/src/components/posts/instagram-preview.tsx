@@ -2,6 +2,7 @@
 
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
+import { unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { PostType } from '@/shared/enums/post-type';
 import type { ComposerMedia } from '@/shared/posts-view';
@@ -25,6 +26,10 @@ import {
  * Nome de usuário e legenda longos sem espaço quebram em vez de alargar a
  * tela (390 px).
  */
+
+/** Seta do carrossel: some na ponta (indisponível) e reaparece esmaecida se receber o foco. */
+const ARROW_CLASS =
+  'absolute left-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/80 text-slate-800 shadow focus-visible:outline-2 focus-visible:outline-brand-600 aria-disabled:cursor-default aria-disabled:opacity-0 aria-disabled:focus-visible:opacity-60';
 
 function Thumb({ media, className }: { media: ComposerMedia | undefined; className?: string }) {
   if (media === undefined || media.thumbUrl === null) {
@@ -151,21 +156,24 @@ export function InstagramPreview({
               <span className="absolute right-2.5 top-2.5 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white">
                 {current + 1}/{media.length}
               </span>
+              {/* Na ponta, a seta continua focável (`aria-disabled`, sem o atributo `disabled`):
+                  quem chegou ao último item pelo teclado fica nela, em vez de o foco cair no
+                  <body>. Invisível, como antes, até receber o foco. */}
               <button
                 type="button"
-                onClick={() => setIndex(Math.max(0, current - 1))}
-                disabled={current === 0}
+                {...unavailableProps(current === 0, () => setIndex(Math.max(0, current - 1)))}
                 aria-label="Item anterior do carrossel"
-                className="absolute left-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/80 text-slate-800 shadow disabled:opacity-0"
+                className={ARROW_CLASS}
               >
                 <ChevronLeft aria-hidden="true" size={16} />
               </button>
               <button
                 type="button"
-                onClick={() => setIndex(Math.min(media.length - 1, current + 1))}
-                disabled={current === media.length - 1}
+                {...unavailableProps(current === media.length - 1, () =>
+                  setIndex(Math.min(media.length - 1, current + 1)),
+                )}
                 aria-label="Próximo item do carrossel"
-                className="absolute right-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/80 text-slate-800 shadow disabled:opacity-0"
+                className={cn(ARROW_CLASS, 'right-2 left-auto')}
               >
                 <ChevronRight aria-hidden="true" size={16} />
               </button>

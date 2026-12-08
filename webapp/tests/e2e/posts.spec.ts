@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import pg from 'pg';
 import sharp from 'sharp';
+import { ulid as newUlid } from 'ulid';
 import {
   DEMO,
   E2E_POSTS,
@@ -12,6 +13,7 @@ import {
   test,
   waitForHydration,
 } from './fixtures';
+import { planningClient, suffix } from './planning-helpers';
 import { E2E_DATABASE_URL } from './run-env';
 
 /**
@@ -202,6 +204,46 @@ function recordServerActions(page: Page): string[] {
     }
   });
   return calls;
+}
+
+/**
+ * Guarda o callback do temporizador de 20 s do salvamento automático (antes de a página
+ * carregar), para o teste disparar o salvamento na hora que quiser, sem esperar 20 s e sem
+ * corrida com o relógio: `runAutosaveTick` chama o do composer montado por último.
+ */
+async function captureAutosaveTimer(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const ticks: Array<() => void> = [];
+    (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks = ticks;
+    const original = window.setInterval.bind(window);
+    window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
+      if (timeout === 20_000 && typeof handler === 'function') {
+        ticks.push(() => handler(...rest));
+      }
+      return original(handler, timeout, ...rest);
+    }) as typeof window.setInterval;
+  });
+}
+
+async function runAutosaveTick(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const ticks = (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks;
+    ticks[ticks.length - 1]?.();
+  });
+}
+
+/** Versão gravada e quantas versões o post tem no banco do e2e. */
+async function storedVersions(editUrl: string): Promise<{ current: number; versions: number }> {
+  const ulid = new URL(editUrl).pathname.split('/')[3];
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ current: number; versions: string }>(
+      `select p.current_version as current,
+              (select count(*) from post_versions v where v.post_id = p.id) as versions
+       from posts p where p.ulid = $1`,
+      [ulid],
+    );
+    return { current: Number(rows[0]?.current), versions: Number(rows[0]?.versions) };
+  });
 }
 
 test('compor post com mídia da biblioteca, salvar, salvamento automático com versão nova e página do post', async ({
@@ -584,6 +626,199 @@ test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a respo
   }
 });
 
+test('"Salvar rascunho" no mesmo instante em que o salvamento automático dispara: espera a resposta dele e grava sem o falso 409', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const mark = stamp(testInfo);
+  const caption = `Corrida ${mark}`;
+  await captureAutosaveTimer(page);
+  const editUrl = await createDraft(page, caption);
+  await openComposer(page, editUrl);
+  const status = page.getByTestId('composer-status');
+  await expect(status).toContainText('versão 1');
+  const actions = recordServerActions(page);
+
+  // O temporizador dispara e, na mesma tarefa do navegador (antes de a tela mudar), a pessoa
+  // clica em "Salvar rascunho": os dois levavam a versão 1, e o segundo recebia 409.
+  await page.getByLabel('Legenda').fill(`${caption} (mudou)`);
+  await page.evaluate(() => {
+    const ticks = (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks;
+    ticks[ticks.length - 1]?.();
+    const save = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Salvar rascunho',
+    );
+    save?.click();
+  });
+
+  await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
+  await expect(page.getByTestId('form-error')).toHaveCount(0);
+  await expect(page.getByTestId('autosave-blocked')).toHaveCount(0);
+  await expect(page.getByTestId('autosave-status')).not.toContainText('parado');
+  await expect(status).toContainText('versão 2');
+  // Uma gravação de conteúdo (a versão 2, do salvamento automático); o "Salvar rascunho" saiu
+  // depois dele, com a versão 2, e não tinha o que mudar.
+  expect(await storedVersions(editUrl)).toEqual({ current: 2, versions: 2 });
+  expect(actions, 'o salvamento automático e, depois dele, o "Salvar rascunho"').toHaveLength(2);
+  await expect(page.getByRole('button', { name: 'Salvar rascunho' })).not.toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+});
+
+test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e o Enter seguinte salva', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const mark = stamp(testInfo);
+  const caption = `Foco no botão ${mark}`;
+  await captureAutosaveTimer(page);
+  const editUrl = await createDraft(page, caption);
+  await openComposer(page, editUrl);
+  const status = page.getByTestId('composer-status');
+  await expect(status).toContainText('versão 1');
+  const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
+
+  // O salvamento automático fica segurado até o foco ser conferido com ele em andamento.
+  const path = new URL(editUrl).pathname;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let serverActions = 0;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+        await route.fallback();
+        return;
+      }
+      serverActions++;
+      if (serverActions === 1) {
+        await held;
+      }
+      await route.continue();
+    },
+  );
+  try {
+    await page.getByLabel('Legenda').fill(`${caption} (mudou)`);
+    await save.focus();
+    await runAutosaveTick(page);
+    await expect(page.getByTestId('autosave-status')).toHaveText('salvando…');
+    // Durante o salvamento automático o botão continua disponível e com o foco (antes ficava
+    // desabilitado e o foco caía no <body>).
+    await expect(save).toBeFocused();
+    await expect(save).toHaveText('Salvar rascunho');
+    await expect(save).not.toHaveAttribute('aria-disabled', 'true');
+    const response = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === 'POST' &&
+        candidate.request().headers()['next-action'] !== undefined,
+    );
+    release();
+    expect((await response).status()).toBe(200);
+    await expect(page.getByTestId('autosave-status')).toContainText('salvo automaticamente às');
+    await expect(status).toContainText('versão 2');
+    await expect(save).toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement === document.body),
+      'o foco não caiu no <body>',
+    ).toBe(false);
+
+    // O Enter seguinte, no botão, salva.
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
+    await expect(save).toBeFocused();
+    expect(serverActions).toBe(2);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do salvamento parado fica à vista, sem tirar o foco dela', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const mark = stamp(testInfo);
+  const caption = `Parado e à vista ${mark}`;
+  const editUrl = await createDraft(page, caption);
+  await openComposer(page, editUrl);
+  await expect(page.getByTestId('composer-status')).toContainText('versão 1');
+  const legend = page.getByLabel('Legenda');
+  const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
+
+  // O "Salvar rascunho" fica segurado; enquanto isso, outra janela grava a versão 2.
+  const path = new URL(editUrl).pathname;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+        await route.fallback();
+        return;
+      }
+      await held;
+      await route.continue();
+    },
+  );
+  try {
+    await save.scrollIntoViewIfNeeded();
+    await save.click();
+    await expect(save).toHaveText('Salvando…');
+    const ulid = path.split('/')[3];
+    await withDatabase((db) =>
+      db.query('update posts set current_version = current_version + 1 where ulid = $1', [ulid]),
+    );
+    // A pessoa volta à legenda e continua escrevendo antes da resposta.
+    await legend.click();
+    await legend.press('ControlOrMeta+End');
+    await page.keyboard.type(' abc');
+    const response = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === 'POST' &&
+        candidate.request().headers()['next-action'] !== undefined,
+    );
+    release();
+    expect((await response).status()).toBe(200);
+    await expect(page.getByTestId('autosave-status')).toContainText('Salvamento automático parado');
+    await animationFrames(page, 5);
+
+    // O foco continua na legenda e o motivo está na tela de quem escreve (o retorno junto dos
+    // botões ficou fora dela): o alerta do topo acompanha a rolagem, abaixo do cabeçalho.
+    await expect(legend).toBeFocused();
+    const notice = page.getByTestId('autosave-blocked');
+    await expect(notice).toContainText('foi alterado em outra janela ou por outra pessoa');
+    await expect(notice).toContainText('agora está na versão 2');
+    await expectOnScreen(page, notice);
+    const header = page.locator('header').first();
+    if (await header.isVisible()) {
+      const [noticeBox, headerBox] = await Promise.all([
+        notice.boundingBox(),
+        header.boundingBox(),
+      ]);
+      if (noticeBox !== null && headerBox !== null) {
+        expect(noticeBox.y, 'o alerta fica abaixo do cabeçalho fixo').toBeGreaterThanOrEqual(
+          headerBox.y + headerBox.height - 1,
+        );
+      }
+    }
+    // Rolando até o fim do composer, o alerta continua à vista.
+    await save.scrollIntoViewIfNeeded();
+    await expectOnScreen(page, notice);
+    await expect(save).toBeDisabled();
+    await expectNoHorizontalOverflow(page);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
 test('Enter em "Publicar também em" e em "Agendar para" não envia o composer: o "Salvar rascunho" sai só do botão', async ({
   page,
 }) => {
@@ -614,13 +849,11 @@ test('Enter em "Publicar também em" e em "Agendar para" não envia o composer: 
   await expect(page.getByTestId('schedule-hint')).toHaveText(FUTURE_HINT);
 
   // O "Salvar rascunho" continua saindo do botão (e o contador vê o envio). Com a data, o
-  // salvamento automático pode correr a qualquer momento e desabilitar o botão por um
-  // instante: o clique espera ele voltar e, se cair bem nesse instante, é repetido.
+  // salvamento automático pode correr a qualquer momento: o botão não fica indisponível por
+  // causa dele (o clique espera a resposta dele e sai em seguida, com um segundo `submit`).
   const save = page.getByRole('button', { name: 'Salvar rascunho' });
-  await expect(async () => {
-    await save.click({ timeout: 5_000 });
-    expect(await formSubmits(), 'clique no "Salvar rascunho"').toBe(1);
-  }).toPass();
+  await save.click({ timeout: 5_000 });
+  await expect.poll(formSubmits, { message: 'clique no "Salvar rascunho"' }).toBeGreaterThan(0);
   await expect(page).toHaveURL(new RegExp(`/painel/posts/${ULID}/editar`));
   await expect(page.getByLabel('Agendar para')).toHaveValue(FUTURE_LOCAL);
 });
@@ -788,4 +1021,95 @@ test('teclado: remover mídia pelo ✕ não perde o foco (vai para a próxima, o
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('selected-media')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Escolher da biblioteca' })).toBeFocused();
+});
+
+test('teclado: as setas na ponta (mídias do post, preview do carrossel e páginas da biblioteca) ficam indisponíveis sem largar o foco', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Posts teclado ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  // 25 mídias: a biblioteca do composer mostra 24 por página (duas páginas).
+  await withDatabase(async (db) => {
+    for (let index = 0; index < 25; index++) {
+      await db.query(
+        `insert into media_assets (ulid, client_id, source, filename, mime_type, size_bytes,
+           width, height, checksum, processing_status)
+         values ($1, $2, 'upload', $3, 'image/png', 1000, 1080, 1080, $4, 'failed')`,
+        [
+          newUlid(),
+          client.id,
+          `teclado-${tag}-${String(index).padStart(2, '0')}.png`,
+          randomBytes(32).toString('hex'),
+        ],
+      );
+    }
+  });
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openComposer(page, `/painel/posts/novo?cliente=${client.ulid}`);
+  await page.getByLabel('Tipo', { exact: true }).selectOption('carousel');
+  await page.getByRole('button', { name: 'Escolher da biblioteca' }).click();
+  const picker = page.getByTestId('media-picker');
+  await expect(picker.getByTestId('picker-page')).toHaveText('Página 1 de 2');
+  // Duas mídias da primeira página entram no post.
+  await picker.getByTestId('picker-item').nth(0).click();
+  await picker.getByTestId('picker-item').nth(1).click();
+  await expect(page.getByTestId('selected-media')).toHaveCount(2);
+
+  // Páginas da biblioteca: "Próxima" leva à última página e continua com o foco, indisponível.
+  const next = picker.getByRole('button', { name: 'Próxima' });
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(picker.getByTestId('picker-page')).toHaveText('Página 2 de 2');
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Enter');
+  await expect(picker.getByTestId('picker-page')).toHaveText('Página 2 de 2');
+  await expect(next).toBeFocused();
+  await page.getByRole('button', { name: 'Fechar biblioteca' }).click();
+
+  // Mídias do post: mover a primeira para a direita a leva à ponta; a seta continua focada,
+  // agora indisponível, e o Enter seguinte não muda a ordem.
+  const items = page.getByTestId('selected-media');
+  const firstName = (
+    await items
+      .nth(0)
+      .getByRole('button', { name: /^Remover / })
+      .getAttribute('aria-label')
+  )?.replace('Remover ', '');
+  const right = page.getByRole('button', { name: `Mover ${firstName} para a direita` });
+  await right.focus();
+  await page.keyboard.press('Enter');
+  await expect(items.nth(1)).toContainText(firstName ?? '');
+  await expect(right).toBeFocused();
+  await expect(right).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Enter');
+  await expect(items.nth(1)).toContainText(firstName ?? '');
+  await expect(right).toBeFocused();
+
+  // Preview do carrossel: "Próximo item" chega ao último e continua com o foco.
+  const preview = page.getByTestId('instagram-preview');
+  const forward = preview.getByRole('button', { name: 'Próximo item do carrossel' });
+  await forward.focus();
+  await page.keyboard.press('Enter');
+  await expect(preview).toContainText('2/2');
+  await expect(forward).toBeFocused();
+  await expect(forward).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Enter');
+  await expect(preview).toContainText('2/2');
+  await expect(forward).toBeFocused();
+  // A seta do outro lado continua funcionando.
+  await page.keyboard.press('Shift+Tab');
+  const back = preview.getByRole('button', { name: 'Item anterior do carrossel' });
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(preview).toContainText('1/2');
+  await expect(back).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+    'o foco não caiu no <body>',
+  ).toBe(false);
 });

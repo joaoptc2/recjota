@@ -71,8 +71,12 @@ export interface EmptyStateProps {
   title: ReactNode;
   /** O próximo passo — obrigatório: estado vazio sempre diz o que fazer. */
   children: ReactNode;
-  /** Ação opcional: só aparece com rótulo **e** destino (TELAS-049). */
-  action?: { label: string; href: string };
+  /**
+   * Ação opcional: só aparece com rótulo **e** destino (TELAS-049). `focusAfterNavigation`:
+   * id do elemento que recebe o foco quando a tela do destino chega (o link some com ela;
+   * `FocusAfterNavigation`).
+   */
+  action?: { label: string; href: string; focusAfterNavigation?: string };
   className?: string;
 }
 
@@ -87,7 +91,11 @@ export function EmptyState({ title, children, action, className }: EmptyStatePro
       <p className="text-sm font-medium text-slate-700 dark:text-slate-200">{title}</p>
       <div className="max-w-sm text-sm text-slate-500 dark:text-slate-400">{children}</div>
       {action && (
-        <LinkButton href={action.href} className="mt-2">
+        <LinkButton
+          href={action.href}
+          className="mt-2"
+          data-focus-after-navigation={action.focusAfterNavigation}
+        >
           {action.label}
         </LinkButton>
       )}

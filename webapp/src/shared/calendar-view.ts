@@ -118,3 +118,9 @@ export interface CalendarMoveData {
   dayKey: string;
   dateTimeLabel: string;
 }
+
+/**
+ * Quem recebe o foco depois de "Limpar filtros" (o link some com os filtros e o formulário
+ * dos filtros é recriado): a primeira lista, que passa a dizer "Todos os status".
+ */
+export const CLEAR_FILTERS_FOCUS_ID = 'filtro-status';

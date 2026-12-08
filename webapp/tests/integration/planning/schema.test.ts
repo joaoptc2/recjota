@@ -1,7 +1,16 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { activityLog, briefs, calendarEvents, campaigns, posts, tasks } from '@/server/db/schema';
+import {
+  activityLog,
+  briefs,
+  calendarEvents,
+  campaigns,
+  clients,
+  posts,
+  tasks,
+  users,
+} from '@/server/db/schema';
 import { createBrief } from '@/server/modules/briefs/actions/save-brief';
 import { createCalendarEvent } from '@/server/modules/calendar-events/actions/save-event';
 import { createCampaign } from '@/server/modules/campaigns/actions/save-campaign';
@@ -109,6 +118,34 @@ describe('referências e auditoria', () => {
     const [taskRow] = await getDb().select().from(tasks).where(eq(tasks.id, task.id));
     expect(postRow?.campaignId).toBeNull();
     expect(taskRow?.relatedCampaignId).toBeNull();
+  });
+
+  it('tarefas: apagar o cliente apaga as tarefas (cascade); apagar o usuário ou o post só desvincula (set null, POSTS-100)', async () => {
+    const db = getDb();
+    const client = await createClient();
+    const other = await createClient();
+    const assignee = await createUser({ role: RoleName.Criador, clients: [client] });
+    const author = await createUser({ role: RoleName.Gestor, clients: [client] });
+    const post = await createPost({ clientId: client.id });
+    const task = await createTaskRow({
+      clientId: client.id,
+      assigneeId: assignee.id,
+      createdBy: author.id,
+      relatedPostId: post.id,
+    });
+    const kept = await createTaskRow({ clientId: other.id, createdBy: author.id });
+
+    await db.delete(users).where(eq(users.id, assignee.id));
+    await db.delete(users).where(eq(users.id, author.id));
+    await db.delete(posts).where(eq(posts.id, post.id));
+    const [unlinked] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(unlinked).toMatchObject({ assigneeId: null, createdBy: null, relatedPostId: null });
+
+    await db.delete(clients).where(eq(clients.id, client.id));
+    expect(await db.select().from(tasks).where(eq(tasks.id, task.id))).toEqual([]);
+    // As tarefas de outro cliente ficam (só sem autoria).
+    const [otherTask] = await db.select().from(tasks).where(eq(tasks.id, kept.id));
+    expect(otherTask?.createdBy).toBeNull();
   });
 
   it('criar e mover tarefa, criar campanha, briefing e evento não gravam auditoria (POSTS-101)', async () => {

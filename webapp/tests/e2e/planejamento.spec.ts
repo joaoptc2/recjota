@@ -181,18 +181,31 @@ test('registrar um briefing e mudar a situação', async ({ page }) => {
   await select.selectOption('in_progress');
   // Mudar a lista não envia nada (WCAG 3.2.2): só o botão.
   expect((await briefByTitle(title))?.status).toBe('submitted');
-  await item.getByRole('button', { name: 'Mudar situação' }).click();
+  // Pelo teclado: o botão fica indisponível durante o envio sem largar o foco; o briefing
+  // continua em "Abertos" e o foco continua nele.
+  const change = item.getByRole('button', { name: /^(Mudar situação|Mudando…)$/ });
+  await change.focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-success')).toHaveText(`“${title}” agora está Em produção.`);
   await expect(item.locator('.badge')).toHaveText('Em produção');
   expect((await briefByTitle(title))?.status).toBe('in_progress');
+  await expect(change).toHaveText('Mudar situação');
+  await expect(change).toBeFocused();
 
   await item.getByLabel(`Situação do briefing ${title}`).selectOption('done');
-  await item.getByRole('button', { name: 'Mudar situação' }).click();
+  await change.focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-success')).toHaveText(`“${title}” agora está Atendido.`);
-  // Saiu de "Abertos"; aparece em "Atendidos".
+  // Saiu de "Abertos" (com o botão que tinha o foco); aparece em "Atendidos". O foco vai
+  // para o retorno no topo, não para o <body>.
   await expect(
     page.locator('[data-testid="brief-list"] li').filter({ hasText: title }),
   ).toHaveCount(0);
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+    'o foco não caiu no <body>',
+  ).toBe(false);
   await page
     .getByRole('navigation', { name: 'Situação dos briefings' })
     .getByRole('link', { name: 'Atendidos' })
