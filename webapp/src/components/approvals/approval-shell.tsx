@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { MagicLinkBrand } from '@/shared/approvals-view';
+import { readableTextColor } from '@/shared/rules/color';
 
 /**
  * Casca das telas do link mágico (layout `approval` do Laravel,
@@ -22,7 +23,13 @@ export function ApprovalShell({
   subtitle?: ReactNode;
   children: ReactNode;
 }) {
-  const style = brand ? ({ '--portal-primary': brand.primaryColor } as CSSProperties) : undefined;
+  // A letra da inicial é branca ou preta, a que der mais contraste com a cor do cliente.
+  const style = brand
+    ? ({
+        '--portal-primary': brand.primaryColor,
+        '--portal-on-primary': readableTextColor(brand.primaryColor),
+      } as CSSProperties)
+    : undefined;
   return (
     <div className="min-h-dvh bg-slate-50 dark:bg-slate-950" style={style}>
       <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -38,7 +45,7 @@ export function ApprovalShell({
           ) : (
             <span
               aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary,#4f46e5) text-sm font-semibold text-white"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary,#4f46e5) text-sm font-semibold text-(--portal-on-primary,#fff)"
             >
               {brand?.initial ?? '?'}
             </span>

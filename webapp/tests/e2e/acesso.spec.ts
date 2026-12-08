@@ -92,7 +92,7 @@ test('client_admin demo entra no portal com a marca do cliente e nada técnico',
   const nav = isMobile(page)
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
-  await expect(nav.getByRole('link')).toHaveText(['Aprovações', 'Relatórios']);
+  await expect(nav.getByRole('link')).toHaveText(['Seu painel', 'Aprovações', 'Relatórios']);
   for (const technical of ['Integrações', 'Configurações', 'Clientes']) {
     await expect(page.getByText(technical, { exact: true })).toHaveCount(0);
   }

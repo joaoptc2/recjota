@@ -8,6 +8,7 @@ import type { MailTemplateInput, MailTemplateName } from '@/server/mail/template
 import { type ApprovalStatus, PostType } from '@/shared/enums';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { captionExcerpt, decisionVerb } from '@/shared/rules/approvals';
+import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import type { Person } from './records';
 
 /**
@@ -17,7 +18,9 @@ import type { Person } from './records';
  * enfileirado **depois do commit** — no Redis não há a atomicidade da fila
  * `database` do Laravel: e-mail de decisão desfeita não sai e o worker não lê
  * dado ainda não gravado (Adaptações para a VPS, itens 1 e 24). A linha em
- * `notifications` nunca leva a URL com o token (APROVACAO-318).
+ * `notifications` nunca leva a URL com o token (APROVACAO-318); as datas dela
+ * saem no formato do `toIso8601String()` do Laravel (`toLaravelIso8601`), o
+ * mesmo das linhas importadas.
  */
 
 const log = createLogger({ component: 'approvals' });
@@ -118,7 +121,7 @@ export async function notifyApprovalRequested(
     post_id: post.id,
     post_ulid: post.ulid,
     cliente: client.name,
-    prazo: input.dueAt?.toISOString() ?? null,
+    prazo: input.dueAt === null ? null : toLaravelIso8601(input.dueAt),
   });
   outbox.add('approval-requested', approver.email, {
     recipientName: approver.name,
@@ -147,7 +150,7 @@ export async function notifyDeadlineApproaching(
     tipo: 'prazo_de_aprovacao',
     post_id: post.id,
     post_ulid: post.ulid,
-    prazo: input.dueAt.toISOString(),
+    prazo: toLaravelIso8601(input.dueAt),
   });
   outbox.add('approval-deadline', approver.email, {
     clientName: client.name,

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AuthUser } from '@/server/auth/auth-user';
 import type { RequestContext } from '@/server/authz/context';
-import { agencyNavigationFor, canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import {
+  agencyNavigationFor,
+  canOpenAgencyArea,
+  portalNavigationFor,
+} from '@/server/modules/shell/navigation';
 import { clientInitial, resolvePrimaryColor } from '@/server/modules/shell/queries';
 import { RoleName, UserType } from '@/shared/enums';
 
@@ -93,5 +97,27 @@ describe('white-label do portal', () => {
     expect(clientInitial('  bonsai')).toBe('B');
     expect(clientInitial('')).toBe('?');
     expect(clientInitial(null)).toBe('?');
+  });
+});
+
+describe('menu do portal por papel (TELAS-419)', () => {
+  const PORTAL_ALL = ['home', 'calendar', 'approvals', 'files', 'reports', 'briefs'];
+
+  it('aprovador e visualizador veem Aprovações e Relatórios', () => {
+    expect(portalNavigationFor(contextFor(RoleName.ClientAdmin, UserType.Client))).toEqual(
+      PORTAL_ALL,
+    );
+    expect(portalNavigationFor(contextFor(RoleName.ClientViewer, UserType.Client))).toEqual(
+      PORTAL_ALL,
+    );
+  });
+
+  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403', () => {
+    expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual([
+      'home',
+      'calendar',
+      'files',
+      'briefs',
+    ]);
   });
 });

@@ -351,7 +351,16 @@ export const APPROVAL_MESSAGES = Object.freeze({
   linkRevoked: 'Link revogado. Quem tiver este link não consegue mais decidir por ele.',
   linkAlreadyRevoked: 'Este link já estava revogado.',
   linkNotFound: 'Este link não existe mais. Atualize a página para ver os links atuais deste post.',
+  linkReissued:
+    'Link novo emitido; o anterior deixou de valer. Copie o link abaixo ou mande por WhatsApp.',
+  linkReissueConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido. Confira a conexão e atualize a página antes de tentar de novo.',
+  linkReissuedEmailed:
+    'Link novo emitido e enviado por e-mail; o anterior deixou de valer. Ele também está abaixo para copiar.',
   // Tela do link
+  /** O que a página 404 do link diz (`/aprovar/not-found.tsx`), também na decisão. */
+  magicLinkGone:
+    'Este link de aprovação não existe ou o post foi removido. Confira se abriu o link inteiro, direto do e-mail; se o post foi substituído por uma versão nova, peça um link novo à equipe da agência.',
   unavailableTitle: 'Este link não está mais válido',
   unavailableNext: 'Peça um link novo à equipe — nada do que você aprovou antes foi perdido.',
   tooManyRequests:

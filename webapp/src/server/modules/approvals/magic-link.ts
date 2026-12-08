@@ -59,7 +59,7 @@ export interface OpenOptions {
 }
 
 async function brandOf(
-  link: Pick<ApprovalLinkRow, 'id' | 'clientId'>,
+  link: Pick<ApprovalLinkRow, 'ulid' | 'clientId'>,
   now: Date,
 ): Promise<MagicLinkBrand & { timeZone: string }> {
   const branding = await getShellBranding();
@@ -82,7 +82,7 @@ async function brandOf(
     clientName: client.name,
     initial: clientInitial(client.name),
     primaryColor: resolvePrimaryColor(colors?.primary, branding.primaryColor),
-    logoUrl: client.logoPath ? approvalLogoUrl(link.id, now) : null,
+    logoUrl: client.logoPath ? approvalLogoUrl(link.ulid, now) : null,
     agencyName: branding.name,
     timeZone: displayTimezone(client.timezone),
   };
@@ -116,7 +116,7 @@ async function throttled(ip: string): Promise<MagicLinkPageView | null> {
   }
 }
 
-async function mediaOf(linkId: number, postId: number, now: Date): Promise<MagicLinkMedia[]> {
+async function mediaOf(linkUlid: string, postId: number, now: Date): Promise<MagicLinkMedia[]> {
   const rows = await getDb()
     .select({
       ulid: mediaAssets.ulid,
@@ -130,8 +130,8 @@ async function mediaOf(linkId: number, postId: number, now: Date): Promise<Magic
     .orderBy(asc(postMedia.position), asc(postMedia.id));
   return rows.map((row, index) => ({
     key: `m${index}`,
-    previewUrl: approvalMediaUrl(linkId, row.ulid, 'preview', now),
-    thumbUrl: approvalMediaUrl(linkId, row.ulid, 'miniatura', now),
+    previewUrl: approvalMediaUrl(linkUlid, row.ulid, 'preview', now),
+    thumbUrl: approvalMediaUrl(linkUlid, row.ulid, 'miniatura', now),
     altText: row.altText ?? '',
     isVideo: isVideoMime(row.mimeType),
   }));
@@ -187,7 +187,7 @@ export async function openMagicLinkPost(
     scheduledLabel:
       post.scheduledAt === null ? 'a combinar' : formatDateTimeIn(post.scheduledAt, brand.timeZone),
     typeLabel: PostType.label(post.type),
-    media: await mediaOf(link.id, post.id, now),
+    media: await mediaOf(link.ulid, post.id, now),
     pending:
       pending === null
         ? null
@@ -252,7 +252,7 @@ async function batchPosts(
     .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
   const items: MagicLinkBatchItem[] = [];
   for (const post of rows) {
-    const media = await mediaOf(link.id, post.id, now);
+    const media = await mediaOf(link.ulid, post.id, now);
     items.push({
       postUlid: post.ulid,
       captionExcerpt: captionExcerpt(post.caption, 280),

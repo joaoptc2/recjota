@@ -4,24 +4,35 @@ import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/components/ui/cn';
 import { Icon } from '@/components/ui/icons';
-import { isNavItemActive, PORTAL_NAV, portalBottomNav } from '@/shared/navigation';
+import {
+  isNavItemActive,
+  PORTAL_NAV,
+  type PortalNavKey,
+  portalBottomNav,
+} from '@/shared/navigation';
 
 /**
- * Navegação do portal (TELAS-027, TELAS-035 a TELAS-037): Aprovações e
- * Relatórios; Calendário, Arquivos e Solicitações aparecem como "em breve",
- * como no Laravel. O item ativo é marcado (no Laravel nunca era, TELAS-210).
+ * Navegação do portal (TELAS-027, TELAS-035 a TELAS-037): "Seu painel",
+ * Aprovações e Relatórios; Calendário, Arquivos e Solicitações aparecem como
+ * "em breve", como no Laravel. O item ativo é marcado (no Laravel nunca era,
+ * TELAS-210). O servidor passa as chaves que o usuário pode abrir.
  */
 
 const SOON_HINT = 'Disponível em uma fase seguinte';
 
-export function PortalTopNav() {
+function itemsFor(keys: readonly PortalNavKey[]) {
+  const allowed = new Set(keys);
+  return PORTAL_NAV.filter((item) => allowed.has(item.key));
+}
+
+export function PortalTopNav({ keys }: { keys: readonly PortalNavKey[] }) {
   const pathname = usePathname();
   return (
     <nav
       className="mx-auto hidden max-w-3xl gap-1 px-4 pb-2 sm:flex"
       aria-label="Navegação do portal"
     >
-      {PORTAL_NAV.map((item) => {
+      {itemsFor(keys).map((item) => {
         const base = 'flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition';
         if (item.href === null) {
           return (
@@ -59,7 +70,7 @@ export function PortalTopNav() {
   );
 }
 
-export function PortalBottomNav() {
+export function PortalBottomNav({ keys }: { keys: readonly PortalNavKey[] }) {
   const pathname = usePathname();
   return (
     <nav
@@ -67,7 +78,7 @@ export function PortalBottomNav() {
       data-testid="bottom-nav"
       className="pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200 bg-white sm:hidden dark:border-slate-800 dark:bg-slate-900"
     >
-      {portalBottomNav(PORTAL_NAV).map((item) => {
+      {portalBottomNav(itemsFor(keys)).map((item) => {
         const itemClass = 'flex flex-col items-center gap-1 py-2.5 text-[11px] font-medium';
         if (item.href === null) {
           return (

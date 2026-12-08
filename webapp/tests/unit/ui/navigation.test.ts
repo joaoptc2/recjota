@@ -26,14 +26,19 @@ describe('navegação do painel e do portal', () => {
     ]);
   });
 
-  it('menu do portal com Calendário, Arquivos e Solicitações "em breve" (TELAS-035)', () => {
-    expect(PORTAL_NAV.map((item) => [item.label, item.href])).toEqual([
-      ['Calendário', null],
-      ['Aprovações', '/portal/aprovacoes'],
-      ['Arquivos', null],
-      ['Relatórios', '/portal/relatorios'],
-      ['Solicitações', null],
+  it('menu do portal: "Seu painel" na frente e Calendário, Arquivos e Solicitações "em breve" (TELAS-035, TELAS-210)', () => {
+    expect(PORTAL_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
+      // Divergência: no Laravel nada levava de volta a "Seu painel" (TELAS-210, TELAS-421).
+      ['Seu painel', '/portal', 'dashboard'],
+      ['Calendário', null, 'calendar'],
+      ['Aprovações', '/portal/aprovacoes', 'approvals'],
+      ['Arquivos', null, 'files'],
+      ['Relatórios', '/portal/relatorios', 'reports'],
+      ['Solicitações', null, 'briefs'],
     ]);
+    const [home] = PORTAL_NAV;
+    expect(isNavItemActive(home, '/portal')).toBe(true);
+    expect(isNavItemActive(home, '/portal/aprovacoes')).toBe(false);
   });
 
   it('marca o item ativo pelo caminho, inclusive em subpáginas; o Painel só no exato', () => {
@@ -65,7 +70,15 @@ describe('navegação do painel e do portal', () => {
 
   it('barra inferior do portal: disponíveis primeiro, na ordem original (TELAS-037)', () => {
     expect(portalBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
+      'Seu painel',
       'Aprovações',
+      'Relatórios',
+      'Calendário',
+    ]);
+    // Sem Aprovações (usuário sem posts.view): os "em breve" completam as quatro vagas.
+    const withoutApprovals = PORTAL_NAV.filter((item) => item.key !== 'approvals');
+    expect(portalBottomNav(withoutApprovals).map((item) => item.label)).toEqual([
+      'Seu painel',
       'Relatórios',
       'Calendário',
       'Arquivos',

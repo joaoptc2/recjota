@@ -19,6 +19,7 @@ describe('componentes da Fase B (clientes)', () => {
         clientLogoUrl="/api/clientes/01ABC/logo?v=logo-1.webp"
         primaryColor="#B45309"
         userName="Marcos"
+        navKeys={['home', 'approvals', 'reports']}
       >
         conteúdo
       </PortalShell>,
@@ -28,7 +29,13 @@ describe('componentes da Fase B (clientes)', () => {
     expect(withLogo).not.toContain('data-testid="portal-initial"');
 
     const withoutLogo = renderToStaticMarkup(
-      <PortalShell clientName="Acme Café" clientInitial="A" primaryColor="#B45309" userName="M">
+      <PortalShell
+        clientName="Acme Café"
+        clientInitial="A"
+        primaryColor="#B45309"
+        userName="M"
+        navKeys={['home', 'approvals', 'reports']}
+      >
         conteúdo
       </PortalShell>,
     );

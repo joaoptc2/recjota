@@ -15,9 +15,12 @@ import { ConnectionBoundary } from './connection-boundary';
  * Tela do lote (`approval/lote.blade.php`, APROVACAO-118, APROVACAO-119,
  * APROVACAO-312, TELAS-186): os posts aguardando o cliente, cada um com
  * "Aprovar este" (o lote só aprova; ajustes e reprovação são pelo link do
- * post). Depois de aprovar, o post sai da lista e o subtítulo conta de novo,
- * sem reler a página (cada leitura conta um uso do link); o foco vai para a
- * mensagem de sucesso (o cartão com o botão clicado some).
+ * post). Depois de aprovar, o post sai da lista e a contagem "{n}
+ * aguardando você", abaixo do título, conta de novo, sem reler a página
+ * (cada leitura conta um uso do link); o foco vai para a mensagem de sucesso
+ * (o cartão com o botão clicado some). A contagem fica só aqui: o cabeçalho
+ * da casca diz "Aprovação de conteúdo" (repetida lá, ficava com o número da
+ * abertura enquanto esta mudava).
  */
 
 type DecisionAction = (

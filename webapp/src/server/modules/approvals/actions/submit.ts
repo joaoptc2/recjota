@@ -21,8 +21,7 @@ import {
   approvalRoute,
   deadlineHoursOf,
 } from '@/shared/rules/approvals';
-import { submitApprovalSchema } from '@/shared/schemas/approvals';
-import { postComposerSchema } from '@/shared/schemas/posts';
+import { composerSubmitSchema, submitApprovalSchema } from '@/shared/schemas/approvals';
 import { issuePostLink, toIssuedLink } from '../links';
 import { MailOutbox, notifyApprovalRequested } from '../notify';
 import {
@@ -296,11 +295,7 @@ export async function saveAndSubmitForApproval(
   input: unknown,
   now: Date = new Date(),
 ): Promise<ComposerSubmitResult> {
-  const data = parseInput(postComposerSchema, input);
-  const expectedStatus =
-    typeof (input as { expectedStatus?: unknown } | null)?.expectedStatus === 'string'
-      ? ((input as { expectedStatus: string }).expectedStatus.trim() as string)
-      : null;
+  const { expectedStatus, ...data } = parseInput(composerSubmitSchema, input);
   const outbox = new MailOutbox();
   const result = await withTransaction(async (tx) => {
     if (data.postUlid !== null) {

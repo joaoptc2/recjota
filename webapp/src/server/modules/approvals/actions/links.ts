@@ -19,6 +19,7 @@ import {
   clientBasics,
   findLinkByUlid,
   findPendingApproval,
+  lockLinkById,
   settingsOfClient,
 } from '../records';
 
@@ -48,7 +49,10 @@ export async function revokeApprovalLink(
 
 /**
  * Reemite o link para o mesmo destinatário (o antigo é revogado): para quem
- * perdeu o e-mail ou recebeu um link vencido. Link de post exige pedido
+ * perdeu o e-mail ou recebeu um link vencido. Trava o post e só então o link
+ * (a ordem da decisão; ARQUITETURA, seção 21) e confere tudo de novo com as
+ * travas: uma decisão que chegou antes já está gravada e a reemissão recebe
+ * 409, sem impasse. Link de post exige pedido
  * pendente da versão atual; o e-mail "Aprovação pendente" sai de novo só se
  * o destinatário ainda for aprovador ativo do cliente (quem perdeu o acesso
  * não recebe link novo por e-mail; o link volta para a agência mandar à mão).
@@ -61,8 +65,12 @@ export async function reissueApprovalLink(
   const data = parseInput(approvalLinkRefSchema, input);
   const outbox = new MailOutbox();
   const result = await withTransaction(async (tx) => {
-    const old = await findLinkByUlid(data.linkUlid, tx, { forUpdate: true });
-    assertCan(ctx, approvalLinkPolicy, 'update', old);
+    const found = await findLinkByUlid(data.linkUlid, tx);
+    assertCan(ctx, approvalLinkPolicy, 'update', found);
+    // Ordem das travas do módulo, a mesma da decisão: post → link → pedido.
+    // Travar o link antes do post fazia impasse com a decisão pelo mesmo link.
+    const lockedPost = found.postId === null ? null : await lockPostById(found.postId, tx);
+    const old = await lockLinkById(found.id, tx);
     const client = await clientBasics(old.clientId, tx);
     if (client.deletedAt !== null) {
       throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
@@ -92,8 +100,8 @@ export async function reissueApprovalLink(
       };
     }
 
-    const post = await lockPostById(old.postId, tx);
-    if (post.deletedAt !== null) {
+    const post = lockedPost;
+    if (post === null || post.deletedAt !== null) {
       throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
     }
     const approval = await findPendingApproval(post.id, post.currentVersion, tx);

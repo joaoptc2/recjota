@@ -71,7 +71,7 @@ describe('lembrete de prazo', () => {
       tipo: 'prazo_de_aprovacao',
       post_id: s.post.id,
       post_ulid: s.post.ulid,
-      prazo: at(6).toISOString(),
+      prazo: '2026-03-10T21:00:00+00:00',
     });
     expect((await approvalsOf(s.post))[0]?.remindedAt).toEqual(NOW);
 

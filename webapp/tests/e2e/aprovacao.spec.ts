@@ -1,17 +1,24 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import type { Locator, Page, Route } from '@playwright/test';
-import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
-import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import {
+  connectedAccount,
+  decisionOf,
+  expectFocusInside,
+  magicLink,
+  magicToken,
+  pendingApproval,
+  postState,
+  readyPost,
+  type Seeded,
+} from './approval-helpers';
+import { DEMO, E2E_USERS, expect, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
   suffix,
+  userId,
   withDatabase,
 } from './planning-helpers';
-import { E2E_STORAGE_PATH } from './run-env';
 
 /**
  * Aprovação e link mágico (Fase B, passo D1) no celular (390 px) e no
@@ -23,202 +30,6 @@ import { E2E_STORAGE_PATH } from './run-env';
  * nunca depende da data do dia (o post é de um ano futuro; os prazos são
  * relativos ao relógio do banco).
  */
-
-const FUTURE_YEAR = new Date().getUTCFullYear() + 3;
-const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-
-/** Token do link mágico no formato do servidor (64 letras e dígitos); o banco guarda o SHA-256. */
-function magicToken(): string {
-  return Array.from({ length: 64 }, () => TOKEN_ALPHABET[randomInt(TOKEN_ALPHABET.length)]).join(
-    '',
-  );
-}
-
-function sha256(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-interface Seeded {
-  id: number;
-  ulid: string;
-}
-
-async function connectedAccount(clientId: number, username: string): Promise<number> {
-  return withDatabase(async (db) => {
-    const { rows } = await db.query<{ id: string }>(
-      `insert into social_accounts (ulid, client_id, platform, external_id, username, display_name,
-         account_type, connection_status)
-       values ($1, $2, 'instagram', $3, $4, $4, 'business', 'connected') returning id`,
-      [newUlid(), clientId, `1784${randomInt(1e9, 9e9)}`, username],
-    );
-    return Number(rows[0]?.id);
-  });
-}
-
-/**
- * Post pronto para enviar (conta, legenda, data futura e uma imagem com
- * miniatura e preview de verdade no disco do e2e, que a tela do link entrega
- * por URL assinada).
- */
-async function readyPost(seed: {
-  clientId: number;
-  accountId: number;
-  caption: string;
-  status?: string;
-  version?: number;
-}): Promise<Seeded> {
-  const ulid = newUlid();
-  const mediaUlid = newUlid();
-  const relative = `clients/${seed.clientId}/derivados/${mediaUlid}-preview.webp`;
-  const file = join(E2E_STORAGE_PATH, relative);
-  await mkdir(dirname(file), { recursive: true });
-  const color = randomInt(0, 2 ** 24);
-  await writeFile(
-    file,
-    await sharp({
-      create: {
-        width: 400,
-        height: 500,
-        channels: 3,
-        background: { r: color & 0xff, g: (color >> 8) & 0xff, b: (color >> 16) & 0xff },
-      },
-    })
-      .webp()
-      .toBuffer(),
-  );
-  const id = await withDatabase(async (db) => {
-    const { rows } = await db.query<{ id: string }>(
-      `insert into posts (ulid, client_id, type, caption, scheduled_at, status, approval_status,
-         current_version, social_account_id)
-       values ($1, $2, 'feed_image', $3, $4, $5, 'pending', $6, $7) returning id`,
-      [
-        ulid,
-        seed.clientId,
-        seed.caption,
-        `${FUTURE_YEAR}-04-10T21:00:00Z`,
-        seed.status ?? 'draft',
-        seed.version ?? 1,
-        seed.accountId,
-      ],
-    );
-    const postId = Number(rows[0]?.id);
-    const media = await db.query<{ id: string }>(
-      `insert into media_assets (ulid, client_id, source, filename, mime_type, size_bytes, width,
-         height, checksum, local_thumb_path, local_preview_path, processing_status)
-       values ($1, $2, 'upload', $3, 'image/jpeg', 1000, 1080, 1350, $4, $5, $5, 'ready')
-       returning id`,
-      [
-        mediaUlid,
-        seed.clientId,
-        `capa-${mediaUlid}.jpg`,
-        randomBytes(32).toString('hex'),
-        relative,
-      ],
-    );
-    await db.query(
-      'insert into post_media (post_id, media_asset_id, position) values ($1, $2, 0)',
-      [postId, Number(media.rows[0]?.id)],
-    );
-    return postId;
-  });
-  return { id, ulid };
-}
-
-/** Pedido pendente da versão do post, prazo em 48 h (relógio do banco). */
-async function pendingApproval(clientId: number, postId: number, version = 1): Promise<void> {
-  await withDatabase((db) =>
-    db.query(
-      `insert into approvals (client_id, post_id, post_version, requested_at, due_at, status)
-       values ($1, $2, $3, now(), now() + interval '48 hours', 'pending')`,
-      [clientId, postId, version],
-    ),
-  );
-}
-
-/** Link mágico com token conhecido (o e-mail não sai no e2e: MAIL_DRIVER=log). */
-async function magicLink(seed: {
-  clientId: number;
-  postId: number | null;
-  boundVersion?: number | null;
-  expired?: boolean;
-  revoked?: boolean;
-  recipientName?: string | null;
-}): Promise<string> {
-  const token = magicToken();
-  await withDatabase((db) =>
-    db.query(
-      `insert into approval_links (ulid, token, client_id, post_id, scope, expires_at, max_uses,
-         recipient_name, bound_version, revoked_at)
-       values ($1, $2, $3, $4, $5,
-         case when $6 then now() - interval '1 hour' else now() + interval '72 hours' end,
-         $7, $8, $9, case when $10 then now() else null end)`,
-      [
-        newUlid(),
-        sha256(token),
-        seed.clientId,
-        seed.postId,
-        seed.postId === null ? 'batch' : 'single_post',
-        seed.expired === true,
-        seed.postId === null ? 50 : 20,
-        seed.recipientName ?? null,
-        seed.postId === null ? null : (seed.boundVersion ?? 1),
-        seed.revoked === true,
-      ],
-    ),
-  );
-  return token;
-}
-
-async function postState(ulid: string): Promise<{
-  status: string;
-  approvalStatus: string;
-  approvedVersion: number | null;
-  version: number;
-}> {
-  return withDatabase(async (db) => {
-    const { rows } = await db.query<{
-      status: string;
-      approval_status: string;
-      approved_version: number | null;
-      current_version: number;
-    }>(
-      'select status, approval_status, approved_version, current_version from posts where ulid = $1',
-      [ulid],
-    );
-    const row = rows[0];
-    if (row === undefined) {
-      throw new Error('post sumiu');
-    }
-    return {
-      status: row.status,
-      approvalStatus: row.approval_status,
-      approvedVersion: row.approved_version,
-      version: row.current_version,
-    };
-  });
-}
-
-async function decisionOf(postId: number): Promise<{ status: string; via: string | null }[]> {
-  return withDatabase(async (db) => {
-    const { rows } = await db.query<{ status: string; decided_via: string | null }>(
-      'select status, decided_via from approvals where post_id = $1 order by id',
-      [postId],
-    );
-    return rows.map((row) => ({ status: row.status, via: row.decided_via }));
-  });
-}
-
-/** O foco está num elemento da página (nunca largado no <body>). */
-async function expectFocusInside(page: Page): Promise<void> {
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const active = document.activeElement;
-        return active !== null && active !== document.body && active !== document.documentElement;
-      }),
-    )
-    .toBe(true);
-}
 
 async function openSummary(page: Page, name: string): Promise<Locator> {
   const summary = page.locator('summary', { hasText: name });
@@ -389,17 +200,21 @@ test('link mágico: pedir ajustes e reprovar exigem o texto; nome do cliente e l
   expect(await decisionOf(second.id)).toEqual([{ status: 'rejected', via: 'magic_link' }]);
 });
 
-test('link de lote: aprovar um por um até "Nada pendente"', async ({ page }) => {
+test('link de lote: aprovar um por um até "Nada pendente"; a contagem fica num lugar só e a legenda longa sem espaço não alarga a tela', async ({
+  page,
+}) => {
   test.setTimeout(60_000);
   const tag = suffix();
   const client = await planningClient(`Lote e2e ${tag}`, []);
   const accountId = await connectedAccount(client.id, `conta_${tag}`);
   const posts: Seeded[] = [];
-  for (const label of ['Primeiro', 'Segundo']) {
+  // A primeira legenda é uma palavra longa sem espaço: o cartão não pode alargar a tela.
+  const longCaption = `Primeirodolote${'w'.repeat(300)}${tag}`;
+  for (const caption of [longCaption, `Segundo do lote ${tag}`]) {
     const post = await readyPost({
       clientId: client.id,
       accountId,
-      caption: `${label} do lote ${tag}`,
+      caption,
       status: 'awaiting_client',
     });
     await pendingApproval(client.id, post.id);
@@ -410,7 +225,10 @@ test('link de lote: aprovar um por um até "Nada pendente"', async ({ page }) =>
   await page.goto(`/aprovar/lote/${token}`);
   await expect(page.getByRole('heading', { name: 'Aprovações pendentes' })).toBeVisible();
   await expect(page.getByTestId('batch-count')).toHaveText('2 aguardando você');
+  // A contagem fica num lugar só (o cabeçalho não repete um número que não se atualiza).
+  await expect(page.getByText(/aguardando você/)).toHaveCount(1);
   await expect(page.getByTestId('batch-post')).toHaveCount(2);
+  await expect(page.getByTestId('batch-post').first()).toContainText(longCaption.slice(0, 200));
   await expectNoHorizontalOverflow(page);
 
   for (const remaining of [1, 0]) {
@@ -418,6 +236,7 @@ test('link de lote: aprovar um por um até "Nada pendente"', async ({ page }) =>
     await waitForHydration(approve);
     await approve.click();
     await expect(page.getByTestId('batch-count')).toHaveText(`${remaining} aguardando você`);
+    await expect(page.getByText(/aguardando você/)).toHaveCount(1);
     await expect(page.getByTestId('decision-success')).toHaveText(
       'Aprovado. A equipe já foi avisada.',
     );
@@ -606,4 +425,246 @@ test('corrida no composer: "Enviar para aprovação" no instante em que o salvam
   await expect(page).toHaveURL(new RegExp(`/painel/posts/${doubled.ulid}$`));
   expect(await approvalCount(doubled.id)).toBe(1);
   expect(actions.length - before, 'um envio só').toBe(1);
+});
+
+async function commentsOf(postId: number): Promise<{ body: string; internal: boolean }[]> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ body: string; is_internal: boolean }>(
+      `select body, is_internal from comments
+        where commentable_type = 'post' and commentable_id = $1 order by id`,
+      [postId],
+    );
+    return rows.map((row) => ({ body: row.body, internal: row.is_internal }));
+  });
+}
+
+async function linksOfPost(
+  postId: number,
+): Promise<{ recipient: string | null; revoked: boolean; version: number | null }[]> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{
+      recipient_name: string | null;
+      revoked_at: Date | null;
+      bound_version: number | null;
+    }>(
+      'select recipient_name, revoked_at, bound_version from approval_links where post_id = $1 order by id',
+      [postId],
+    );
+    return rows.map((row) => ({
+      recipient: row.recipient_name,
+      revoked: row.revoked_at !== null,
+      version: row.bound_version,
+    }));
+  });
+}
+
+test('página do post: o comentário marcado "Interno" continua interno depois de um erro; o foco fica em "Comentar" e o cliente não vê pelo link', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Conversa e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Post da conversa ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, post.id);
+  const token = await magicLink({ clientId: client.id, postId: post.id });
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/${post.ulid}`);
+  const body = page.getByLabel('Novo comentário');
+  const internal = page.getByLabel('Interno — o cliente não vê');
+  const submit = page.getByRole('button', { name: 'Comentar' });
+  await waitForHydration(submit);
+
+  // Marca "Interno" e envia vazio: o erro aparece e a marca continua (antes ela voltava
+  // desmarcada e o texto seguinte saía público, para o cliente).
+  await internal.check();
+  await submit.click();
+  await expect(page.getByText('Escreva o comentário antes de enviar.').first()).toBeVisible();
+  await expect(internal).toBeChecked();
+  await expect(submit).toBeFocused();
+  const secret = `Segredo interno ${tag}`;
+  await body.fill(secret);
+  await submit.click();
+  await expect(page.getByText('Comentário interno salvo — o cliente não vê.')).toBeVisible();
+  await expect(submit).toBeFocused();
+  // Depois de gravar, o campo volta vazio e a caixa desmarcada (decisão de APROVACAO-206).
+  await expect(body).toHaveValue('');
+  await expect(internal).not.toBeChecked();
+  await expect(page.getByRole('region', { name: 'Conversa' })).toContainText(secret);
+
+  const shared = `Recado para o cliente ${tag}`;
+  await body.fill(shared);
+  await submit.click();
+  await expect(page.getByText('Comentário enviado.')).toBeVisible();
+  await expect(submit).toBeFocused();
+  expect(await commentsOf(post.id)).toEqual([
+    { body: secret, internal: true },
+    { body: shared, internal: false },
+  ]);
+
+  // O cliente, pelo link, vê o recado e nunca o interno.
+  await page.context().clearCookies();
+  await page.goto(`/aprovar/${token}`);
+  const conversation = page.getByRole('region', { name: 'Conversa' });
+  await expect(conversation).toContainText(shared);
+  await expect(page.getByText(secret)).toHaveCount(0);
+});
+
+test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo; o foco nunca cai no <body>', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Links da página e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Post dos links ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, post.id);
+  const ritaUlid = newUlid();
+  const brunoUlid = newUlid();
+  await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    recipientName: `Rita ${tag}`,
+    recipientEmail: `rita-${tag}@cliente.test`,
+    ulid: ritaUlid,
+  });
+  await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    recipientName: `Bruno ${tag}`,
+    recipientEmail: `bruno-${tag}@cliente.test`,
+    ulid: brunoUlid,
+  });
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/${post.ulid}`);
+  await openSummary(page, 'Links enviados (2)');
+  const links = page.getByTestId('approval-links');
+
+  // Revogar: confirmação no diálogo; o retorno no topo recebe o foco (o botão some).
+  const rita = links.locator(`[data-link="${ritaUlid}"]`);
+  await rita.getByRole('button', { name: 'Revogar' }).click();
+  const confirmRevoke = page.getByRole('dialog').getByRole('button', { name: 'Revogar' });
+  await expect(page.getByRole('dialog')).toContainText(`Revogar o link de Rita ${tag}?`);
+  await confirmRevoke.click();
+  await expect(page.getByTestId('page-success')).toContainText('Link revogado.');
+  await expect(rita).toContainText('Este link foi revogado pela agência.');
+  await expect(rita.getByRole('button', { name: 'Revogar' })).toHaveCount(0);
+  await expectFocusInside(page);
+
+  // Reemitir sem conexão: o aviso fica na linha (sem afirmar que nada mudou) e o foco no botão.
+  const bruno = links.locator(`[data-link="${brunoUlid}"]`);
+  const reissue = bruno.getByRole('button', { name: 'Reemitir' });
+  const postPath = `/painel/posts/${post.ulid}`;
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.route(`**${postPath}`, offline);
+  await reissue.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+  await expect(bruno.getByTestId('reissue-feedback')).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido.',
+  );
+  await expect(reissue).toBeFocused();
+  await page.unroute(`**${postPath}`, offline);
+  expect(await linksOfPost(post.id)).toHaveLength(2);
+
+  // Reemitir: confirmação; o link novo aparece na linha para copiar, e o foco volta ao botão.
+  await reissue.click();
+  await expect(page.getByRole('dialog')).toContainText(`Reemitir o link de Bruno ${tag}?`);
+  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+  await expect(bruno.getByTestId('reissue-feedback')).toContainText(
+    'Link novo emitido; o anterior deixou de valer.',
+  );
+  const url = bruno.getByTestId('issued-link-url');
+  await expect(url).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
+  await expect(reissue).toBeFocused();
+  await expect(links.locator('summary')).toHaveText('Links enviados (3)');
+  await expectNoHorizontalOverflow(page);
+  expect(await linksOfPost(post.id)).toEqual([
+    { recipient: `Rita ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
+  ]);
+
+  // O link novo abre a tela de aprovação sem login.
+  const path = new URL(await url.inputValue()).pathname;
+  await page.context().clearCookies();
+  await page.goto(path);
+  await expect(page.getByRole('heading', { name: 'Aprovar post' })).toBeVisible();
+});
+
+test('página do post: quem pediu, destinatário, quem decidiu, nota e comentário longos sem espaço não alargam a tela', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Textos longos e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Post de textos longos ${tag}`,
+    status: 'awaiting_client',
+    version: 2,
+  });
+  const requester = await userId(E2E_USERS.longNames.email);
+  const decider = `Decisor_${tag}_`.padEnd(120, 'd');
+  const note = `Nota${'n'.repeat(400)}${tag}`;
+  const comment = `Comentario${'c'.repeat(400)}${tag}`;
+  const recipient = `Destinatario_${tag}_`.padEnd(192, 'r');
+  await withDatabase(async (db) => {
+    // Versão 1 com ajustes pedidos (a última decisão) e a versão 2 aguardando o cliente.
+    await db.query(
+      `insert into approvals (client_id, post_id, post_version, requested_at, due_at, status,
+         decided_by_name, decided_at, decision_note, decided_via)
+       values ($1, $2, 1, now() - interval '2 days', now(), 'changes_requested', $3,
+         now() - interval '1 day', $4, 'magic_link')`,
+      [client.id, post.id, decider, note],
+    );
+    await db.query(
+      `insert into comments (client_id, commentable_type, commentable_id, user_id, body,
+         is_internal, post_version)
+       values ($1, 'post', $2, $3, $4, false, 2)`,
+      [client.id, post.id, requester, comment],
+    );
+  });
+  await pendingApproval(client.id, post.id, 2, requester);
+  await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    boundVersion: 2,
+    recipientName: recipient,
+    recipientEmail: `destinatario-${tag}@cliente-com-dominio-bem-longo.test`,
+  });
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/${post.ulid}`);
+  const panel = page.getByTestId('approval-panel');
+  await expect(panel.getByTestId('approval-pending')).toContainText(E2E_USERS.longNames.name);
+  await expect(panel.getByTestId('approval-last-decision')).toContainText(note);
+  await expect(page.getByRole('region', { name: 'Conversa' })).toContainText(comment);
+  await expectNoHorizontalOverflow(page);
+  const links = await openSummary(page, 'Links enviados (1)');
+  await expect(links).toContainText(recipient);
+  await expectNoHorizontalOverflow(page);
 });

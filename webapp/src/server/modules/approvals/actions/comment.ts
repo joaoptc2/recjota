@@ -1,11 +1,13 @@
 import 'server-only';
 import type { RequestContext } from '@/server/authz/context';
 import { commentPolicy, postPolicy } from '@/server/authz/policies';
-import { assertCan, can } from '@/server/authz/policy';
+import { assertCan, can, isClient } from '@/server/authz/policy';
 import { withTransaction } from '@/server/db/client';
 import { comments, MorphType } from '@/server/db/schema';
+import { NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { findPostByUlid } from '@/server/modules/posts/records';
+import { isPostVisibleToClient, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { commentSchema } from '@/shared/schemas/approvals';
 
@@ -18,7 +20,10 @@ import { commentSchema } from '@/shared/schemas/approvals';
  * por fora grava um comentário normal, sem erro (APROVACAO-104). Criar
  * comentário não notifica ninguém (APROVACAO-059). Comentário interno nunca
  * chega ao cliente: as consultas do link mágico, do portal e dos e-mails
- * filtram `is_internal` (APROVACAO-103).
+ * filtram `is_internal` (APROVACAO-103). O usuário do cliente não comenta
+ * em rascunho nem em revisão interna, que o portal não mostra (404, como a
+ * página do post do portal; no Laravel comentava em qualquer post do
+ * cliente pelo id, APROVACAO-328).
  */
 export async function createPostComment(
   ctx: RequestContext,
@@ -28,6 +33,9 @@ export async function createPostComment(
   return withTransaction(async (tx) => {
     const post = await findPostByUlid(data.postUlid, tx);
     assertCan(ctx, postPolicy, 'view', post);
+    if (isClient(ctx) && !isPostVisibleToClient(post.status)) {
+      throw new NotFoundError(QUEUE_MESSAGES.portalPostInPreparation);
+    }
     assertCan(ctx, commentPolicy, 'create');
     const internal = data.internal && can(ctx, commentPolicy, 'createInternal');
     await tx.insert(comments).values({

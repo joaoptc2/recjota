@@ -49,7 +49,7 @@ describe('aprovar todos (APROVACAO-220, 096, 203)', () => {
     // Aguardando sem pedido (editado depois de aprovado): pulado.
     const noRequest = await readyPost(s.client.id, s.account.id, { state: 'awaitingClient' });
     const result = await approveAllPending(s.ctx.approver ?? s.ctx.gestor, {}, NOW);
-    expect(result).toEqual({ approved: 3, message: '3 post(s) aprovado(s).' });
+    expect(result).toEqual({ approved: 3, skipped: 0, message: '3 post(s) aprovado(s).' });
     for (const post of sent) {
       expect(await reloadPost(post)).toMatchObject({
         status: PostStatus.Approved,
@@ -59,7 +59,7 @@ describe('aprovar todos (APROVACAO-220, 096, 203)', () => {
     }
     expect((await reloadPost(noRequest)).status).toBe(PostStatus.AwaitingClient);
     const again = await approveAllPending(s.ctx.approver ?? s.ctx.gestor, {}, NOW);
-    expect(again).toEqual({ approved: 0, message: 'Nada pendente para aprovar.' });
+    expect(again).toEqual({ approved: 0, skipped: 0, message: 'Nada pendente para aprovar.' });
   });
 
   it('não alcança outro cliente; sem permissão de decidir → 403', async () => {
@@ -258,15 +258,41 @@ describe('seção "Aprovação" da página do post', () => {
       recipientLabel: 'Marcos da Acme',
       usesLabel: '0/20 usos',
       unavailableReason: null,
+      hasRecipient: true,
       canRevoke: true,
+      canReissue: true,
     });
     expect(JSON.stringify(panel)).not.toContain(tokenOf(sent.links[0]?.url ?? ''));
+    // Revogado: "Revogar" some e "Reemitir" fica (o pedido continua pendente nesta versão).
+    await revokeApprovalLink(s.ctx.gestor, { linkUlid: panel.links[0]?.ulid }, NOW);
+    expect((await getPostApprovalPanel(s.ctx.gestor, post.ulid, NOW)).links[0]).toMatchObject({
+      unavailableReason: 'Este link foi revogado pela agência.',
+      canRevoke: false,
+      canReissue: true,
+    });
+    // O criador não gere links: nem revoga nem reemite.
+    expect((await getPostApprovalPanel(s.ctx.criador, post.ulid, NOW)).links[0]).toMatchObject({
+      canRevoke: false,
+      canReissue: false,
+    });
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    const resent = await linksOf(post);
+    const decisionToken = tokenOf(sent.links[0]?.url ?? '');
+    expect(resent).toHaveLength(2);
+    const fresh = await getPostApprovalPanel(s.ctx.gestor, post.ulid, NOW);
+    const freshLink = fresh.links.find((link) => link.unavailableReason === null);
+    expect(freshLink?.canReissue).toBe(true);
+    expect(decisionToken).not.toBe('');
     await decideByMagicLink(
-      tokenOf(sent.links[0]?.url ?? ''),
+      tokenOf(
+        (await reissueApprovalLink(s.ctx.gestor, { linkUlid: freshLink?.ulid }, NOW)).link.url,
+      ),
       { postUlid: post.ulid, decision: 'changes_requested', note: 'Mais contraste' },
       NOW,
     );
     panel = await getPostApprovalPanel(s.ctx.gestor, post.ulid, NOW);
+    // Decidido: sem pedido pendente, nenhum link se reemite.
+    expect(panel.links.every((link) => !link.canReissue)).toBe(true);
     expect(panel.lastDecision).toEqual({
       label: 'Marcos da Acme pediu ajustes na versão 1 em 10/03/2026 12:00 (link mágico).',
       note: 'Mais contraste',

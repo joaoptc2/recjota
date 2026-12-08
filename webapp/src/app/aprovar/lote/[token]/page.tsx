@@ -42,11 +42,9 @@ export default async function MagicLinkBatchPage({ params }: { params: Params })
   const view = await load(token);
   const branding = await getShellBranding();
   return (
-    <ApprovalShell
-      brand={view.brand}
-      agencyName={branding.name}
-      subtitle={view.kind === 'batch' ? `${view.posts.length} aguardando você` : undefined}
-    >
+    // A contagem "{n} aguardando você" fica só abaixo do título, onde a tela a atualiza
+    // depois de cada "Aprovar este" (no cabeçalho ela ficaria com o número da abertura).
+    <ApprovalShell brand={view.brand} agencyName={branding.name}>
       {view.kind === 'batch' && (
         <MagicLinkBatchScreen posts={view.posts} action={decidirPorLink.bind(null, token)} />
       )}

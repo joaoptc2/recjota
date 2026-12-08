@@ -1,16 +1,24 @@
 import NextLink from 'next/link';
 import type { CSSProperties, ReactNode } from 'react';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
+import type { PortalNavKey } from '@/shared/navigation';
 import { ROUTES } from '@/shared/routes';
+import { readableTextColor } from '@/shared/rules/color';
 import { LogoutButton } from './logout-button';
 import { PortalBottomNav, PortalTopNav } from './portal-nav';
 import { SkipLink } from './skip-link';
 
 /**
  * Casca do portal do cliente (layout `portal` do Laravel, TELAS-024 a
- * TELAS-028; logo do cliente quando houver, TELAS-217/CLIENTES-211): arejada, white-label pela variável CSS `--portal-primary` (cor
- * do cliente ou da agência), menu horizontal a partir de 640 px e barra
- * inferior abaixo. Nada técnico aparece aqui.
+ * TELAS-028; logo do cliente quando houver, TELAS-217/CLIENTES-211):
+ * arejada, white-label pela variável CSS `--portal-primary` (cor do cliente
+ * ou da agência), menu horizontal a partir de 640 px e barra inferior
+ * abaixo. Nada técnico aparece aqui. A cor do cliente pinta só o quadrado da
+ * inicial (decisão de APROVACAO-069: os botões ficam na paleta do sistema,
+ * que tem contraste garantido), e a letra da inicial é branca ou preta, o que
+ * der mais contraste com a cor escolhida (`readableTextColor`, pelo menos
+ * 4,5:1 com qualquer cor: no Laravel era sempre branca, ilegível sobre uma
+ * cor clara). O menu mostra só o que o usuário pode abrir (`navKeys`).
  */
 export interface PortalShellProps {
   clientName: string | null;
@@ -19,6 +27,8 @@ export interface PortalShellProps {
   clientLogoUrl?: string | null;
   primaryColor: string;
   userName: string;
+  /** Itens do menu que o usuário pode abrir (`portalNavigationFor`). */
+  navKeys: readonly PortalNavKey[];
   children: ReactNode;
 }
 
@@ -28,9 +38,13 @@ export function PortalShell({
   clientLogoUrl = null,
   primaryColor,
   userName,
+  navKeys,
   children,
 }: PortalShellProps) {
-  const style = { '--portal-primary': primaryColor } as CSSProperties;
+  const style = {
+    '--portal-primary': primaryColor,
+    '--portal-on-primary': readableTextColor(primaryColor),
+  } as CSSProperties;
   return (
     <div className="min-h-dvh bg-white pb-bottomnav sm:pb-0 dark:bg-slate-950" style={style}>
       <SkipLink />
@@ -49,13 +63,13 @@ export function PortalShell({
               <span
                 aria-hidden="true"
                 data-testid="portal-initial"
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary) text-sm font-semibold text-white"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary) text-sm font-semibold text-(--portal-on-primary)"
               >
                 {clientInitial}
               </span>
             )}
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold">
+              <span className="block truncate text-sm font-semibold" data-testid="portal-client">
                 {clientName ?? 'Seu perfil'}
               </span>
               <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
@@ -69,14 +83,14 @@ export function PortalShell({
             <LogoutButton variant="icon" className="text-slate-400" />
           </div>
         </div>
-        <PortalTopNav />
+        <PortalTopNav keys={navKeys} />
       </header>
 
       <main id="conteudo" className="mx-auto max-w-3xl px-4 py-6">
         {children}
       </main>
 
-      <PortalBottomNav />
+      <PortalBottomNav keys={navKeys} />
     </div>
   );
 }

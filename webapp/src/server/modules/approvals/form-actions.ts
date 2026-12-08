@@ -11,11 +11,12 @@ import { ValidationError } from '@/server/lib/errors';
 import type { IssuedLink, MagicLinkDecisionData } from '@/shared/approvals-view';
 import { approvalSentNoticeUrl } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
+import { withRefreshHint } from '@/shared/rules/approval-queue';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { POST_FORM_FIELDS } from '@/shared/schemas/posts';
 import { createPostComment } from './actions/comment';
-import { decideByMagicLink } from './actions/decide';
+import { approveAllPending, decideByMagicLink, decideFromPortal } from './actions/decide';
 import { reissueApprovalLink, revokeApprovalLink } from './actions/links';
 import { saveAndSubmitForApproval, submitPostForApproval } from './actions/submit';
 import { throttleMagicLink } from './magic-link';
@@ -138,6 +139,7 @@ export function withBlockers(error: unknown): ActionFailure {
 async function submitFromPostPage(
   formData: FormData,
   now: Date,
+  channel: 'page' | 'queue' = 'page',
 ): Promise<ActionResult<SubmitPanelData>> {
   const ctx = await getRequestContext();
   const result = await submitPostForApproval(
@@ -154,12 +156,90 @@ async function submitFromPostPage(
     message = APPROVAL_MESSAGES.sentToInternalReview;
   } else if (result.withoutApprover) {
     message = APPROVAL_MESSAGES.linkWithoutApprover;
+  } else if (channel === 'queue') {
+    // Os textos da fila do Laravel (APROVACAO-082): quantas pessoas receberam o link.
+    message = APPROVAL_MESSAGES.linksSent(result.links.length);
   } else if (result.approvalCreated) {
     message = APPROVAL_MESSAGES.sentToClient(result.emails);
   } else {
     message = APPROVAL_MESSAGES.resent(result.emails);
   }
   return { ok: true, message, data: { links: result.links } };
+}
+
+/**
+ * "Enviar para aprovação"/"Reenviar link"/"Enviar ao cliente" do cartão da
+ * fila da agência (`ApprovalQueue::send`, APROVACAO-082, APROVACAO-094): o
+ * mesmo caso de uso da página do post (situação e versão da tela, bloqueios
+ * recalculados no servidor), com os textos da fila.
+ */
+export async function submitFromQueueAction(
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult<SubmitPanelData>> {
+  try {
+    return await submitFromPostPage(formData, now, 'queue');
+  } catch (error) {
+    return withBlockers(error);
+  }
+}
+
+/**
+ * Decisão na fila (portal do cliente e, para owner/admin, a da agência,
+ * `ApprovalQueue::decide`, APROVACAO-083): canal `portal`, com a versão que o
+ * cartão mostrava. O "Comentário da decisão" volta no erro, para não se
+ * perder; a recusa porque a situação mudou por fora diz para atualizar a
+ * página.
+ */
+export async function decideFromQueueAction(
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult> {
+  const values = { note: formText(formData, F.note) ?? '' };
+  try {
+    const ctx = await getRequestContext();
+    const result = await decideFromPortal(
+      ctx,
+      {
+        postUlid: formText(formData, F.postUlid),
+        decision: formText(formData, F.decision),
+        note: formText(formData, F.note),
+        expectedVersion: formText(formData, F.expectedVersion),
+      },
+      now,
+    );
+    return { ok: true, message: result.message };
+  } catch (error) {
+    const failure = actionFailure(error, { values });
+    // A mensagem geral é a do campo quando há uma (o cartão a mostra junto do botão; a da nota
+    // fica também abaixo do campo), senão a recusa com o próximo passo.
+    const fieldMessage = failure.errors[F.decision]?.[0] ?? failure.errors[F.note]?.[0];
+    return { ...failure, message: fieldMessage ?? withRefreshHint(failure.message) };
+  }
+}
+
+/**
+ * "Aprovar todos" do portal (`ApprovalQueue::approveAll`, APROVACAO-084,
+ * APROVACAO-096): os posts e as versões que a lista mostrava
+ * (`item` = `ulid:versão`); um post que mudou de versão desde então fica de
+ * fora, e a mensagem diz quantos.
+ */
+export async function approveAllAction(
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const items = formData.getAll(F.item).filter((value) => typeof value === 'string');
+    const result = await approveAllPending(ctx, { items }, now);
+    // Nada aprovado é recusa (alerta vermelho), não sucesso: no Laravel "Nada pendente
+    // para aprovar." saía no mesmo alerta verde do sucesso (APROVACAO-205).
+    return result.approved > 0
+      ? { ok: true, message: result.message }
+      : { ok: false, message: result.message, errors: {}, status: 409 };
+  } catch (error) {
+    return actionFailure(error);
+  }
 }
 
 /** "Revogar" de um link da seção "Aprovação" (ULID ligado ao botão). */
@@ -173,17 +253,16 @@ export async function revokeLinkAction(linkUlid: string): Promise<ActionResult> 
   }
 }
 
-export async function reissueLinkAction(
-  formData: FormData,
-): Promise<ActionResult<SubmitPanelData>> {
+/** "Reemitir" de um link da seção "Aprovação" (ULID ligado ao botão), com o link novo. */
+export async function reissueLinkAction(linkUlid: string): Promise<ActionResult<SubmitPanelData>> {
   try {
     const ctx = await getRequestContext();
-    const result = await reissueApprovalLink(ctx, { linkUlid: formText(formData, F.linkUlid) });
+    const result = await reissueApprovalLink(ctx, { linkUlid });
     return {
       ok: true,
       message: result.emailed
-        ? 'Link novo emitido e enviado por e-mail; o anterior deixou de valer.'
-        : 'Link novo emitido; o anterior deixou de valer. Copie o link ou mande por WhatsApp.',
+        ? APPROVAL_MESSAGES.linkReissuedEmailed
+        : APPROVAL_MESSAGES.linkReissued,
       data: { links: [result.link] },
     };
   } catch (error) {
@@ -191,8 +270,15 @@ export async function reissueLinkAction(
   }
 }
 
+/**
+ * Comentário na conversa do post. No erro, o texto **e a marca "Interno"**
+ * voltam em `values`: o formulário os repõe (o React 19 recria os campos não
+ * controlados depois do envio, e a marca perdida fazia o texto corrigido sair
+ * público, para o cliente).
+ */
 export async function commentAction(formData: FormData): Promise<ActionResult> {
   const body = formText(formData, F.body) ?? '';
+  const internal = formData.get(F.internal) !== null ? '1' : '';
   try {
     const ctx = await getRequestContext();
     const result = await createPostComment(ctx, {
@@ -202,6 +288,6 @@ export async function commentAction(formData: FormData): Promise<ActionResult> {
     });
     return { ok: true, message: result.message };
   } catch (error) {
-    return actionFailure(error, { values: { body } });
+    return actionFailure(error, { values: { body, internal } });
   }
 }

@@ -2,8 +2,9 @@ import 'server-only';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/server/db/client';
-import { approvalLinks, clients, mediaAssets } from '@/server/db/schema';
+import { approvalLinks, clients, mediaAssets, posts } from '@/server/db/schema';
 import { signPayload, verifySignedPayload } from '@/server/lib/signed-url';
+import { isUlid } from '@/server/lib/ulid';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import { APPROVAL_ROUTES } from '@/shared/approvals-view';
 import { isImageMime } from '@/shared/rules/media';
@@ -14,24 +15,33 @@ import { isImageMime } from '@/shared/rules/media';
  * carregavam para o visitante (APROVACAO-105, APROVACAO-210, MIDIA-270);
  * aqui (Adaptações para a VPS, item 9) a tela recebe URLs
  * `/aprovar/midia/<assinatura>` de curta duração (2 h), assinadas com HMAC
- * (propósito próprio) e presas ao link: a rota confere a assinatura, o
- * vencimento, que o link ainda vale (não revogado nem vencido) e que a mídia
- * é do cliente do link. Só miniatura e preview (nunca o original, que pode
- * ter 100 MB). O caminho começa com `/aprovar/`, que o log do Caddy apaga
- * (ARQUITETURA, seção 12).
+ * (propósito próprio) e presas ao link **pelo ULID** (o corpo da assinatura é
+ * JSON em base64url, que qualquer um lê: o id inteiro do link revelaria o
+ * contador de links de todos os clientes). Só miniatura e preview (nunca o
+ * original, que pode ter 100 MB). O caminho começa com `/aprovar/`, que o
+ * log do Caddy apaga (ARQUITETURA, seção 12).
+ *
+ * A mídia confere, a cada pedido, que o link ainda vale (revogado → 404,
+ * vencido → 410), que a mídia é do cliente do link e, no link de um post,
+ * que o post existe e continua na versão do link (editado em "Aguardando
+ * cliente", o que não revoga o link, ou excluído → 410): a URL já entregue
+ * não serve a mídia de uma versão que morreu. A logo só confere o link e o
+ * cliente (não arquivado): ela aparece também na tela "Link indisponível".
  */
 
 export const APPROVAL_MEDIA_PURPOSE = 'approval-media';
 const TTL_SECONDS = 2 * 60 * 60;
 
+const linkRef = z.string().refine(isUlid);
+
 const payloadSchema = z.union([
   z.object({
     k: z.literal('m'),
-    l: z.number().int().positive(),
+    l: linkRef,
     a: z.string(),
     v: z.enum(['p', 't']),
   }),
-  z.object({ k: z.literal('logo'), l: z.number().int().positive() }),
+  z.object({ k: z.literal('logo'), l: linkRef }),
 ]);
 type Payload = z.infer<typeof payloadSchema>;
 
@@ -43,17 +53,17 @@ function sign(payload: Payload, now: Date): string {
 
 /** URL da miniatura (`t`) ou do preview (`p`) de uma mídia, para a tela do link. */
 export function approvalMediaUrl(
-  linkId: number,
+  linkUlid: string,
   assetUlid: string,
   variant: 'preview' | 'miniatura',
   now: Date,
 ): string {
-  return sign({ k: 'm', l: linkId, a: assetUlid, v: variant === 'preview' ? 'p' : 't' }, now);
+  return sign({ k: 'm', l: linkUlid, a: assetUlid, v: variant === 'preview' ? 'p' : 't' }, now);
 }
 
 /** URL do logo do cliente do link. */
-export function approvalLogoUrl(linkId: number, now: Date): string {
-  return sign({ k: 'logo', l: linkId }, now);
+export function approvalLogoUrl(linkUlid: string, now: Date): string {
+  return sign({ k: 'logo', l: linkUlid }, now);
 }
 
 export type ApprovalMediaResolution =
@@ -78,17 +88,34 @@ export async function resolveApprovalMedia(
   const [link] = await db
     .select({
       clientId: approvalLinks.clientId,
+      postId: approvalLinks.postId,
+      boundVersion: approvalLinks.boundVersion,
       revokedAt: approvalLinks.revokedAt,
       expiresAt: approvalLinks.expiresAt,
     })
     .from(approvalLinks)
-    .where(eq(approvalLinks.id, payload.l))
+    .where(eq(approvalLinks.ulid, payload.l))
     .limit(1);
-  if (link === undefined || link.revokedAt !== null) {
+  if (link === undefined) {
     return { ok: false, status: 404 };
   }
-  if (link.expiresAt.getTime() <= now.getTime()) {
-    return { ok: false, status: 410 };
+  if (payload.k === 'm') {
+    if (link.revokedAt !== null) {
+      return { ok: false, status: 404 };
+    }
+    if (link.expiresAt.getTime() <= now.getTime()) {
+      return { ok: false, status: 410 };
+    }
+    if (link.postId !== null) {
+      const [post] = await db
+        .select({ version: posts.currentVersion, deletedAt: posts.deletedAt })
+        .from(posts)
+        .where(eq(posts.id, link.postId))
+        .limit(1);
+      if (post === undefined || post.deletedAt !== null || post.version !== link.boundVersion) {
+        return { ok: false, status: 410 };
+      }
+    }
   }
 
   let relativePath: string | null;
@@ -97,7 +124,7 @@ export async function resolveApprovalMedia(
     const [client] = await db
       .select({ logoPath: clients.logoPath })
       .from(clients)
-      .where(eq(clients.id, link.clientId))
+      .where(and(eq(clients.id, link.clientId), isNull(clients.deletedAt)))
       .limit(1);
     relativePath = client?.logoPath ? client.logoPath : null;
     contentType = 'image/webp';

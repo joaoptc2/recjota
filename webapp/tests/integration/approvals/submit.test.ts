@@ -124,7 +124,7 @@ describe('enviar para aprovação', () => {
       post_id: post.id,
       post_ulid: post.ulid,
       cliente: 'Acme Café',
-      prazo: '2026-03-12T15:00:00.000Z',
+      prazo: '2026-03-12T15:00:00+00:00',
     });
     expect(JSON.stringify(row?.data)).not.toContain(token);
   });
@@ -453,6 +453,27 @@ describe('enviar pelo composer (salva e envia na mesma transação)', () => {
     expect(result.links).toEqual([]);
     expect(await approvalsOf(post)).toHaveLength(1);
     expect(await linksOf(post)).toHaveLength(0);
+  });
+
+  it('a situação da tela passa pelo Zod: diferente da gravada → 409; fora do enum (até com NUL) vale como ausente', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    const media = await mediaUlidsOf(post);
+    const base = form(post, {
+      socialAccount: s.account.ulid,
+      media,
+      scheduledAt: '2026-12-20T18:00',
+    });
+    await expect(
+      saveAndSubmitForApproval(s.ctx.gestor, { ...base, expectedStatus: 'in_review' }, NOW),
+    ).rejects.toMatchObject({ status: 409, code: 'post_status_conflict' });
+    expect((await reloadPost(post)).currentVersion).toBe(1);
+    const result = await saveAndSubmitForApproval(
+      s.ctx.gestor,
+      { ...base, expectedStatus: 'dr\u0000aft' },
+      NOW,
+    );
+    expect(result.post.status).toBe(PostStatus.AwaitingClient);
   });
 
   it('envio durante o salvamento automático: o segundo recebe 409, sem pedido duplicado', async () => {

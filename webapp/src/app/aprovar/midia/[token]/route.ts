@@ -4,9 +4,10 @@ import { getStorage } from '@/server/storage';
 
 /**
  * Mídia e logo da tela do link mágico, para o visitante sem sessão: URL
- * assinada (HMAC, 2 h) presa ao link (Adaptações para a VPS, item 9).
- * Adulterada ou de link revogado → 404; vencida → 410. Só miniatura e
- * preview; `Cache-Control: private`, `nosniff`, `noindex`.
+ * assinada (HMAC, 2 h) presa ao link pelo ULID (Adaptações para a VPS, item
+ * 9). Adulterada ou de link revogado → 404; vencida, de link vencido ou de
+ * post editado ou excluído → 410 (regras em `resolveApprovalMedia`). Só
+ * miniatura e preview; `Cache-Control: private`, `nosniff`, `noindex`.
  */
 const ROBOTS = 'noindex, nofollow, noarchive';
 

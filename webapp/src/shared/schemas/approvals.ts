@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { ApprovalStatus } from '../enums/approval-status';
+import { PostStatus } from '../enums/post-status';
 import { APPROVAL_LIMITS, APPROVAL_MESSAGES } from '../rules/approvals';
 import { captionLength } from '../rules/posts';
 import { cleanMultilineText, cleanSingleLineText } from '../rules/text';
+import { postComposerSchema } from './posts';
 
 /**
  * Entradas do subsistema de aprovação (link mágico, portal, comentários e
@@ -23,6 +25,8 @@ export const APPROVAL_FORM_FIELDS = Object.freeze({
   linkUlid: 'linkUlid',
   expectedVersion: 'expectedVersion',
   expectedStatus: 'expectedStatus',
+  /** "Aprovar todos": um campo por post da lista (`ulid:versão`). */
+  item: 'item',
 });
 
 export const APPROVAL_NOTE_MAX = APPROVAL_LIMITS.noteMax;
@@ -78,8 +82,53 @@ export const portalDecisionSchema = z.object({
   postUlid: postRef,
   decision,
   note: multiline(APPROVAL_NOTE_MAX, APPROVAL_MESSAGES.noteTooLong),
+  /**
+   * Versão que a tela mostrava (passo D2): o portal não tem link preso à
+   * versão, e sem isto quem abriu a fila antes de a equipe editar e reenviar
+   * aprovaria a versão nova sem tê-la visto. Ausente ou inválida = não confere.
+   */
+  expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
 });
 export type PortalDecisionInput = z.input<typeof portalDecisionSchema>;
+
+/** Máximo de posts num "Aprovar todos" (a fila não pagina; a lista vem da própria tela). */
+export const APPROVE_ALL_MAX_ITEMS = 500;
+
+/**
+ * "Aprovar todos" do portal: os posts **e as versões** que a tela mostrava
+ * (`ulid:versão`). Só esses são aprovados, cada um se ainda estiver na mesma
+ * versão: um post editado e reenviado depois de a lista abrir não é aprovado
+ * sem ser visto. Item malformado é ignorado (é a tela que monta a lista) e o
+ * mesmo post repetido conta uma vez. Passando de `APPROVE_ALL_MAX_ITEMS`,
+ * valem os primeiros (a tela manda no máximo esses e diz quantos ficam para
+ * a próxima vez): antes a lista inteira era descartada e nada era aprovado.
+ */
+export const approveAllSchema = z.object({
+  items: z
+    .array(z.unknown())
+    .catch([])
+    .transform((items) => {
+      const seen = new Set<string>();
+      const parsed: { postUlid: string; version: number }[] = [];
+      for (const item of items) {
+        if (parsed.length >= APPROVE_ALL_MAX_ITEMS) {
+          break;
+        }
+        const match =
+          typeof item === 'string'
+            ? /^([0-9A-HJKMNP-TV-Z]{26}):([1-9][0-9]{0,8})$/.exec(item.trim())
+            : null;
+        const postUlid = match?.[1];
+        if (match === null || postUlid === undefined || seen.has(postUlid)) {
+          continue;
+        }
+        seen.add(postUlid);
+        parsed.push({ postUlid, version: Number(match[2]) });
+      }
+      return parsed;
+    }),
+});
+export type ApproveAllInput = z.input<typeof approveAllSchema>;
 
 /** Comentário na conversa do post (fila, página do post). */
 export const commentSchema = z.object({
@@ -100,6 +149,19 @@ export const commentSchema = z.object({
 export type CommentInput = z.input<typeof commentSchema>;
 
 /**
+ * Situação do post que a tela mostrava (`expectedStatus`): só um valor de
+ * `PostStatus`, aparado. Outro valor (vazio, desconhecido, com NUL) vale como
+ * ausente: o campo é a trava contra o clique repetido e a aba antiga, não uma
+ * credencial — quem monta o pedido à mão pode simplesmente omiti-lo.
+ */
+export const expectedStatusField = z
+  .preprocess(
+    (value) => (typeof value === 'string' ? value.trim() : value),
+    z.enum(PostStatus.values).optional().nullable(),
+  )
+  .catch(null);
+
+/**
  * Envio para aprovação pela página do post (e pela fila do passo D2): a
  * versão e a situação que estavam na tela, para um clique repetido (ou uma
  * tela antiga) não reabrir nem reenviar o que já mudou.
@@ -107,7 +169,15 @@ export type CommentInput = z.input<typeof commentSchema>;
 export const submitApprovalSchema = z.object({
   postUlid: postRef,
   expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
-  expectedStatus: z.string().trim().max(32).optional().nullable().catch(null),
+  expectedStatus: expectedStatusField,
+});
+
+/**
+ * "Enviar para aprovação" do composer: o formulário do composer (salvo na
+ * mesma transação) mais a situação que ele mostrava.
+ */
+export const composerSubmitSchema = postComposerSchema.extend({
+  expectedStatus: expectedStatusField,
 });
 export type SubmitApprovalInput = z.input<typeof submitApprovalSchema>;
 

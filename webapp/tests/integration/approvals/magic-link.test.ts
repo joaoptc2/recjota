@@ -3,7 +3,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { approvalLinks, clientSettings, mediaAssets, posts } from '@/server/db/schema';
+import { approvalLinks, clientSettings, clients, mediaAssets, posts } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { decideByMagicLink, decideFromPortal } from '@/server/modules/approvals/actions/decide';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
@@ -110,6 +110,55 @@ describe('link mágico: abrir', () => {
     );
     await getDb().update(approvalLinks).set({ revokedAt: T0 });
     expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 404 });
+  });
+
+  it('a URL assinada leva o ULID do link, nunca o id inteiro; post editado ou excluído → 410 (MIDIA-270, APROVACAO-105)', async () => {
+    const s = await sentScenario();
+    const [ulid] = await mediaUlidsOf(s.post);
+    const relative = `clients/${s.client.id}/derivados/${ulid}-preview.webp`;
+    const absolute = path.join(process.env.STORAGE_PATH ?? '', relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, await webp(64, 64));
+    await getDb()
+      .update(mediaAssets)
+      .set({ localPreviewPath: relative })
+      .where(eq(mediaAssets.ulid, ulid ?? ''));
+    const [link] = await linksOf(s.post);
+    const view = expectPost(await openMagicLinkPost(s.token, { ip: IP, now: T0 }));
+    const signed = decodeURIComponent((view.media[0]?.previewUrl ?? '').split('/').at(-1) ?? '');
+    // O corpo da assinatura é JSON em base64url, que qualquer um lê: nada de id sequencial.
+    const body = JSON.parse(Buffer.from(signed.split('.')[0] ?? '', 'base64url').toString('utf8'));
+    expect(body.d).toMatchObject({ k: 'm', l: link?.ulid, a: ulid });
+    expect(JSON.stringify(body.d)).not.toMatch(/:\s*\d+[,}]/);
+    expect(await resolveApprovalMedia(signed, T0)).toMatchObject({ ok: true });
+
+    // O post editado em "Aguardando cliente" (a edição não revoga o link): a mídia da
+    // versão antiga deixa de sair pela URL já entregue.
+    await getDb().update(posts).set({ currentVersion: 2 }).where(eq(posts.id, s.post.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 410 });
+    await getDb()
+      .update(posts)
+      .set({ currentVersion: 1, deletedAt: T0 })
+      .where(eq(posts.id, s.post.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 410 });
+  });
+
+  it('a logo do cliente aparece também na tela "Link indisponível" (revogado ou vencido)', async () => {
+    const s = await sentScenario();
+    const relative = `clients/${s.client.id}/logo-teste.webp`;
+    const absolute = path.join(process.env.STORAGE_PATH ?? '', relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, await webp(32, 32));
+    await getDb().update(clients).set({ logoPath: relative }).where(eq(clients.id, s.client.id));
+    await getDb().update(approvalLinks).set({ revokedAt: T0 });
+    const view = await openMagicLinkPost(s.token, { ip: IP, now: T0 });
+    expect(view.kind).toBe('unavailable');
+    const logo = decodeURIComponent((view.brand?.logoUrl ?? '').split('/').at(-1) ?? '');
+    expect(await resolveApprovalMedia(logo, T0)).toMatchObject({
+      ok: true,
+      relativePath: relative,
+      contentType: 'image/webp',
+    });
   });
 
   it('token inexistente ou malformado → 404 (APROVACAO-237, APROVACAO-117)', async () => {
@@ -484,6 +533,25 @@ describe('link mágico: decidir', () => {
     expect(error).toBeInstanceOf(MagicLinkUnavailableError);
     expect((error as MagicLinkUnavailableError).status).toBe(410);
     expect((error as MagicLinkUnavailableError).message).toBe('Este link expirou.');
+  });
+
+  it('cliente arquivado: a tela e a decisão respondem 404, nada é gravado e ninguém é avisado', async () => {
+    const s = await sentScenario();
+    await getDb().update(clients).set({ deletedAt: T0 }).where(eq(clients.id, s.client.id));
+    await expect(openMagicLinkPost(s.token, { ip: IP, now: T0 })).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+    const error = await decideByMagicLink(
+      s.token,
+      { postUlid: s.post.ulid, decision: 'approved' },
+      T0,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(NotFoundError);
+    expect((error as NotFoundError).message).toBe(APPROVAL_MESSAGES.magicLinkGone);
+    expect((await reloadPost(s.post)).status).toBe(PostStatus.AwaitingClient);
+    expect((await approvalsOf(s.post))[0]?.status).toBe(ApprovalStatus.Pending);
+    expect(mailsTo(s.gestor.email)).toHaveLength(0);
+    expect((await linksOf(s.post))[0]?.usedCount).toBe(0);
   });
 
   it('editar o post com o link aberto: a decisão recebe "alterado" e nada é gravado (APROVACAO-232, POSTS-300)', async () => {

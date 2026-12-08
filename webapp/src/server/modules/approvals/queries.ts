@@ -8,9 +8,9 @@ import { approvalLinks, users } from '@/server/db/schema';
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import type { ApprovalLinkRowView, PostApprovalPanel } from '@/shared/approvals-view';
-import { ApprovalStatus, DecisionChannel, PostStatus } from '@/shared/enums';
+import { ApprovalStatus, DecisionChannel } from '@/shared/enums';
+import { approvalSendLabel } from '@/shared/rules/approval-queue';
 import {
-  approvalRoute,
   decisionVerb,
   isApprovalOverdue,
   MAGIC_LINK_REASONS,
@@ -24,32 +24,52 @@ import { approvalsOfPost, approversOf, clientBasics, settingsOfClient } from './
  * (desde quando, prazo, atraso), a última decisão (quem, quando, por onde e
  * qual versão — no Laravel nenhuma tela mostrava, APROVACAO-291), o botão de
  * envio que cabe na situação e os links emitidos (destinatário, validade,
- * usos e situação, **sem o token**), com "Revogar" para quem gere os links.
+ * usos e situação, **sem o token**), com "Revogar" e "Reemitir" para quem
+ * gere os links.
  */
 
 const NO_PERMISSION_NOTE =
   'Seu papel não envia posts para aprovação: quando estiver pronto, avise um gestor.';
 
-function sendLabelFor(
-  status: PostStatus,
-  internalReview: boolean,
-  hasPending: boolean,
-  hasApprovers: boolean,
-): string | null {
-  const route = approvalRoute(status, internalReview);
-  if (route.kind === 'refused') {
-    return null;
-  }
-  if (route.kind === 'internal_review') {
-    return 'Enviar para revisão interna';
-  }
-  if (status === PostStatus.InReview) {
-    return 'Enviar ao cliente';
-  }
-  if (status === PostStatus.AwaitingClient && hasPending) {
-    return hasApprovers ? 'Reenviar link' : 'Gerar link';
-  }
-  return 'Enviar para aprovação';
+/** Quantos links a lista "Links enviados" mostra por post (os mais recentes). */
+export const LINKS_PER_POST = 30;
+
+/**
+ * Linhas de "Links enviados" (página do post e painel da fila da agência):
+ * destinatário, validade, usos e situação — **sem o token** —, com
+ * "Revogar" (link válido, policy `revoke`) e "Reemitir" (link da versão
+ * atual com pedido pendente dessa versão, policy `update`; cliente
+ * arquivado, não).
+ */
+export function toLinkRows(
+  ctx: RequestContext,
+  rows: ReadonlyArray<typeof approvalLinks.$inferSelect>,
+  state: {
+    currentVersion: number;
+    hasPending: boolean;
+    clientArchived: boolean;
+    timeZone: string;
+    now: Date;
+  },
+): ApprovalLinkRowView[] {
+  return rows.map((link) => {
+    const reason = magicLinkUnavailableReason(link, state.currentVersion, state.now);
+    return {
+      ulid: link.ulid,
+      recipientLabel: link.recipientName ?? link.recipientEmail ?? 'Link avulso',
+      createdAtLabel: formatDateTimeIn(link.createdAt, state.timeZone),
+      expiresAtLabel: formatDateTimeIn(link.expiresAt, state.timeZone),
+      usesLabel: `${link.usedCount}/${link.maxUses} usos`,
+      unavailableReason: reason === null ? null : MAGIC_LINK_REASONS[reason],
+      hasRecipient: link.recipientName !== null || link.recipientEmail !== null,
+      canRevoke: reason === null && can(ctx, approvalLinkPolicy, 'revoke', link),
+      canReissue:
+        state.hasPending &&
+        !state.clientArchived &&
+        link.boundVersion === state.currentVersion &&
+        can(ctx, approvalLinkPolicy, 'update', link),
+    };
+  });
 }
 
 export async function getPostApprovalPanel(
@@ -88,18 +108,13 @@ export async function getPostApprovalPanel(
     .from(approvalLinks)
     .where(eq(approvalLinks.postId, post.id))
     .orderBy(desc(approvalLinks.createdAt), desc(approvalLinks.id))
-    .limit(30);
-  const links: ApprovalLinkRowView[] = linkRows.map((link) => {
-    const reason = magicLinkUnavailableReason(link, post.currentVersion, now);
-    return {
-      ulid: link.ulid,
-      recipientLabel: link.recipientName ?? link.recipientEmail ?? 'Link avulso',
-      createdAtLabel: formatDateTimeIn(link.createdAt, timeZone),
-      expiresAtLabel: formatDateTimeIn(link.expiresAt, timeZone),
-      usesLabel: `${link.usedCount}/${link.maxUses} usos`,
-      unavailableReason: reason === null ? null : MAGIC_LINK_REASONS[reason],
-      canRevoke: reason === null && can(ctx, approvalLinkPolicy, 'revoke', link),
-    };
+    .limit(LINKS_PER_POST);
+  const links = toLinkRows(ctx, linkRows, {
+    currentVersion: post.currentVersion,
+    hasPending: pending !== null,
+    clientArchived: client.deletedAt !== null,
+    timeZone,
+    now,
   });
 
   return {
@@ -133,7 +148,7 @@ export async function getPostApprovalPanel(
           },
     internalReviewRequired: internalReview,
     sendLabel: canRequest
-      ? sendLabelFor(post.status, internalReview, pending !== null, hasApprovers)
+      ? approvalSendLabel(post.status, internalReview, pending !== null, hasApprovers)
       : null,
     sendNote: canRequest ? null : NO_PERMISSION_NOTE,
     links,

@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, Copy, MessageCircle } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { buttonClasses } from '@/components/ui/button';
 import type { IssuedLink } from '@/shared/approvals-view';
 
@@ -15,6 +15,8 @@ import type { IssuedLink } from '@/shared/approvals-view';
  * nonce não roda (APROVACAO-339).
  */
 export function IssuedLinks({ links }: { links: IssuedLink[] }) {
+  // Pode haver mais de uma lista na tela (o envio e o "Reemitir" de uma linha): ids únicos.
+  const idPrefix = useId();
   if (links.length === 0) {
     return null;
   }
@@ -29,18 +31,17 @@ export function IssuedLinks({ links }: { links: IssuedLink[] }) {
       </p>
       <ul className="mt-3 space-y-3">
         {links.map((link, index) => (
-          <IssuedLinkRow key={link.url} link={link} index={index} />
+          <IssuedLinkRow key={link.url} link={link} inputId={`${idPrefix}-${index}`} />
         ))}
       </ul>
     </div>
   );
 }
 
-function IssuedLinkRow({ link, index }: { link: IssuedLink; index: number }) {
+function IssuedLinkRow({ link, inputId }: { link: IssuedLink; inputId: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState<'copied' | 'selected' | null>(null);
   const label = link.recipientName ?? link.recipientEmail ?? 'Link avulso';
-  const inputId = `link-emitido-${index}`;
 
   async function copy() {
     try {

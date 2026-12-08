@@ -20,8 +20,10 @@ import {
   whatsAppApprovalText,
   whatsAppApprovalUrl,
 } from '@/shared/rules/approvals';
+import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import {
   commentSchema,
+  expectedStatusField,
   magicLinkDecisionSchema,
   portalDecisionSchema,
   submitApprovalSchema,
@@ -346,6 +348,23 @@ describe('schemas', () => {
     ).toEqual({ postUlid: 'x', expectedVersion: 3, expectedStatus: 'draft' });
     expect(
       submitApprovalSchema.parse({ postUlid: 'x', expectedVersion: 'abc', expectedStatus: '' }),
-    ).toEqual({ postUlid: 'x', expectedVersion: null, expectedStatus: '' });
+    ).toEqual({ postUlid: 'x', expectedVersion: null, expectedStatus: null });
+    // Só um valor de PostStatus, aparado; o resto (até com NUL) vale como ausente.
+    expect(expectedStatusField.parse(' awaiting_client ')).toBe('awaiting_client');
+    expect(expectedStatusField.parse('dr\u0000aft')).toBeNull();
+    expect(expectedStatusField.parse('qualquer')).toBeNull();
+    expect(expectedStatusField.parse(42)).toBeNull();
+    expect(expectedStatusField.parse(undefined)).toBeUndefined();
+  });
+});
+
+describe('datas em notifications.data (APROVACAO-155, APROVACAO-158)', () => {
+  it('saem no formato do toIso8601String() do Laravel: sem milissegundos, +00:00', () => {
+    expect(toLaravelIso8601(new Date('2026-03-12T15:00:00.000Z'))).toBe(
+      '2026-03-12T15:00:00+00:00',
+    );
+    expect(toLaravelIso8601(new Date('2026-03-12T15:00:59.987Z'))).toBe(
+      '2026-03-12T15:00:59+00:00',
+    );
   });
 });

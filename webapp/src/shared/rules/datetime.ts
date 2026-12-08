@@ -173,3 +173,14 @@ export function sameMinute(a: Date | null, b: Date | null): boolean {
   }
   return truncateToMinute(a).getTime() === truncateToMinute(b).getTime();
 }
+
+/**
+ * Instante no formato do `toIso8601String()` do Carbon com `APP_TIMEZONE=UTC`
+ * (`2026-03-12T15:00:00+00:00`: sem milissegundos, deslocamento `+00:00`),
+ * para os campos de data em `notifications.data` (APROVACAO-155,
+ * APROVACAO-158): as linhas importadas do Laravel e as novas ficam no mesmo
+ * formato. Os segundos fracionários são descartados, como no Carbon.
+ */
+export function toLaravelIso8601(date: Date): string {
+  return `${date.toISOString().slice(0, 19)}+00:00`;
+}

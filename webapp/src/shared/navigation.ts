@@ -25,13 +25,23 @@ export const AGENCY_NAV = [
 
 export type AgencyNavKey = (typeof AGENCY_NAV)[number]['key'];
 
+/**
+ * Menu do portal: o do Laravel (TELAS-035) com "Seu painel" na frente — no
+ * Laravel nada levava de volta ao painel do portal (TELAS-210), e no celular
+ * a barra inferior gastava duas das quatro vagas com itens "em breve"
+ * (TELAS-037, TELAS-421). Calendário, Arquivos e Solicitações continuam "em
+ * breve", como no Laravel (telas sem paridade, ARQUITETURA seção 22).
+ */
 export const PORTAL_NAV = [
+  { key: 'home', label: 'Seu painel', href: '/portal', icon: 'dashboard', exact: true },
   { key: 'calendar', label: 'Calendário', href: null, icon: 'calendar', soon: true },
   { key: 'approvals', label: 'Aprovações', href: '/portal/aprovacoes', icon: 'approvals' },
   { key: 'files', label: 'Arquivos', href: null, icon: 'files', soon: true },
   { key: 'reports', label: 'Relatórios', href: '/portal/relatorios', icon: 'reports' },
   { key: 'briefs', label: 'Solicitações', href: null, icon: 'briefs', soon: true },
 ] as const satisfies readonly NavItem[];
+
+export type PortalNavKey = (typeof PORTAL_NAV)[number]['key'];
 
 export interface NavItem {
   key: string;
@@ -71,7 +81,9 @@ export function agencyBottomNav<T extends { key: string; soon?: boolean }>(
 
 /**
  * Barra inferior do portal: os disponíveis primeiro, mantida a ordem
- * original, 4 itens → Aprovações, Relatórios, Calendário, Arquivos (TELAS-037).
+ * original, 4 itens → Seu painel, Aprovações, Relatórios, Calendário (no
+ * Laravel, sem "Seu painel": Aprovações, Relatórios, Calendário, Arquivos,
+ * TELAS-037).
  */
 export function portalBottomNav<T extends { key: string; soon?: boolean }>(
   items: readonly T[],

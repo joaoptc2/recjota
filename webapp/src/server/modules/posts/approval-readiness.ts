@@ -17,19 +17,21 @@ import {
 import { findPostByUlid, type PostRow } from './records';
 
 /**
- * Contrato para o envio para aprovação (bloco 3 da Fase B). O pedido em si
- * (revisão interna, link mágico, e-mails, fila) não existe ainda: aqui fica
- * a conferência que ele precisa fazer antes de enviar — a mesma lista
- * "Resolva antes de enviar para aprovação" que o composer mostra, calculada
- * de novo no servidor a partir do que está gravado (`composerBlockingIssues`,
- * src/shared/rules/posts.ts) —, e a permissão de pedir aprovação
+ * Conferência do envio para aprovação: a mesma lista "Resolva antes de
+ * enviar para aprovação" que o composer mostra, calculada de novo no
+ * servidor a partir do que está gravado (`composerBlockingIssues`,
+ * src/shared/rules/posts.ts), e a permissão de pedir aprovação
  * (`requestApproval` = `approvals.request`; no Laravel o composer não a
  * conferia e o criador enviava, POSTS-225).
  *
- * Uso esperado no bloco 3 (`sendForApproval(ctx, postUlid)`): salvar o que
- * está no composer (`savePostDraft`), abrir a transação com o post travado,
- * chamar `assertPostReadyForApproval(ctx, post, tx)` e só então transicionar
- * (`transitionPost`) para `in_review` ou `awaiting_client`.
+ * Quem usa (passo D1, ARQUITETURA seção 21): `submitLockedPost`
+ * (src/server/modules/approvals/actions/submit.ts), chamado com o post já
+ * travado pela página do post (`submitPostForApproval`) e pelo composer
+ * (`saveAndSubmitForApproval`, que salva o formulário com
+ * `savePostDraftInTransaction` na mesma transação), chama
+ * `assertPostReadyForApproval(ctx, post, tx, now)` antes de qualquer
+ * transição para `in_review` ou `awaiting_client`. A fila do passo D2 usa o
+ * mesmo `submitPostForApproval`.
  */
 
 export interface ApprovalReadiness {
@@ -116,7 +118,7 @@ export async function getApprovalReadiness(
 }
 
 /**
- * O que o envio do bloco 3 chama antes de transicionar: sem `approvals.request`
+ * O que `submitLockedPost` chama antes de transicionar: sem `approvals.request`
  * → 403; com bloqueios → erro de validação no campo `caption` com "Corrija os
  * pontos listados antes de enviar para aprovação." (POSTS-075, POSTS-133) e
  * a lista em `details.blockers`.

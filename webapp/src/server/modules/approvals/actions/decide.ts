@@ -1,12 +1,12 @@
 import 'server-only';
-import { and, asc, count, eq, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { auditModelChange } from '@/server/audit';
 import { clientRestrictedContext, type RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
 import { postPolicy } from '@/server/authz/policies';
 import { allowsGlobally, assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
-import { getDb, type Transaction, withTransaction } from '@/server/db/client';
+import { type DbOrTx, getDb, type Transaction, withTransaction } from '@/server/db/client';
 import { approvals, clients, comments, MorphType, posts } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
@@ -18,6 +18,7 @@ import { POST_MESSAGES } from '@/server/modules/posts/rules';
 import { transitionPost } from '@/server/modules/posts/transition';
 import type { MagicLinkComment, MagicLinkDecisionData } from '@/shared/approvals-view';
 import { ApprovalStatus, DecisionChannel, PostStatus } from '@/shared/enums';
+import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import {
   APPROVAL_MESSAGES,
   decisionSuccessMessage,
@@ -25,7 +26,11 @@ import {
   postStatusAfterDecision,
 } from '@/shared/rules/approvals';
 import { truncateToMinute } from '@/shared/rules/datetime';
-import { magicLinkDecisionSchema, portalDecisionSchema } from '@/shared/schemas/approvals';
+import {
+  approveAllSchema,
+  magicLinkDecisionSchema,
+  portalDecisionSchema,
+} from '@/shared/schemas/approvals';
 import { visibleComments } from '../comments-view';
 import { consumeLinkUse } from '../links';
 import { MagicLinkUnavailableError } from '../magic-link-errors';
@@ -253,6 +258,14 @@ async function currentVersionOf(postId: number | null): Promise<number | null> {
   return row?.version ?? null;
 }
 
+/** Cliente do link arquivado → 404 com o texto da página do link (`/aprovar/not-found.tsx`). */
+async function assertClientActive(clientId: number, db: DbOrTx): Promise<void> {
+  const client = await clientBasics(clientId, db);
+  if (client.deletedAt !== null) {
+    throw new NotFoundError(APPROVAL_MESSAGES.magicLinkGone);
+  }
+}
+
 async function awaitingCount(tx: Transaction, clientId: number): Promise<number> {
   const [row] = await tx
     .select({ total: count() })
@@ -272,7 +285,9 @@ async function awaitingCount(tx: Transaction, clientId: number): Promise<number>
  * sem login e ignorando quem estiver logado (`decided_by` nulo, canal
  * `magic_link`, nome = "Seu nome", senão o destinatário do link, senão
  * "Cliente"; APROVACAO-100). Link indisponível → `MagicLinkUnavailableError`
- * (410) com o motivo, antes de validar o formulário (como o Laravel); link de
+ * (410) com o motivo, antes de validar o formulário (como o Laravel); cliente
+ * arquivado → 404 com o texto da página do link (a tela já respondia 404, e o
+ * envio, o lembrete e a reemissão recusam esse cliente); link de
  * post único decidindo outro post do cliente → 403 (APROVACAO-099). A
  * decisão conta um uso do link, na mesma transação e só se ainda couber.
  */
@@ -283,8 +298,10 @@ export async function decideByMagicLink(
 ): Promise<MagicLinkDecisionResult> {
   const link = await findLinkByToken(token);
   if (link === null) {
-    throw new NotFoundError('Este link de aprovação não existe.');
+    throw new NotFoundError(APPROVAL_MESSAGES.magicLinkGone);
   }
+  // Cliente arquivado: a tela do link responde 404 (`brandOf`), e a decisão também.
+  await assertClientActive(link.clientId, getDb());
   const reason = magicLinkUnavailableReason(link, await currentVersionOf(link.postId), now);
   if (reason !== null) {
     throw new MagicLinkUnavailableError(reason);
@@ -295,6 +312,8 @@ export async function decideByMagicLink(
 
   const result = await withTransaction(async (tx) => {
     const post = await lockPostOfClient(tx, data.postUlid, link.clientId);
+    // De novo com o post travado: arquivado entre a leitura e a decisão.
+    await assertClientActive(link.clientId, tx);
     if (link.postId !== null && link.postId !== post.id) {
       throw new ForbiddenError(
         'Este link decide só o post para o qual foi enviado. Abra o link que veio no e-mail daquele post.',
@@ -354,12 +373,41 @@ export async function decideByMagicLink(
 // ---------------------------------------------------------------------------
 // Portal / fila (passo D2)
 
+/** Post de cliente arquivado não é decidido pelas telas (a fila e o portal não o mostram). */
+async function assertClientNotArchived(clientId: number, db: DbOrTx): Promise<void> {
+  const client = await clientBasics(clientId, db);
+  if (client.deletedAt !== null) {
+    throw new NotFoundError(
+      'O cliente deste post foi arquivado, e os posts dele não recebem mais decisão.',
+    );
+  }
+}
+
+/** A versão que a tela mostrava não é mais a atual (a equipe editou o post depois). */
+function assertScreenVersion(post: PostRow, expectedVersion: number | null | undefined): void {
+  if (
+    expectedVersion !== null &&
+    expectedVersion !== undefined &&
+    expectedVersion !== post.currentVersion
+  ) {
+    throw new DomainError(QUEUE_MESSAGES.versionChangedOnScreen(post.currentVersion), {
+      code: 'approval_version_changed',
+      status: 409,
+    });
+  }
+}
+
 /**
  * Decisão de quem está logado (portal do cliente e fila da agência, passo
  * D2): `decide` no post (owner, admin e client_admin; 403 para o resto,
  * APROVACAO-088, APROVACAO-095); canal `portal`, com o usuário e o nome dele
  * (APROVACAO-228). Sem pedido pendente da versão atual → "Este post não está
- * aguardando decisão." (APROVACAO-078).
+ * aguardando decisão." (APROVACAO-078). A versão que a tela mostrava
+ * (`expectedVersion`) é conferida com o post travado: no portal não há link
+ * preso à versão, e quem abriu a fila antes de a equipe editar e reenviar o
+ * post aprovaria a versão nova sem tê-la visto (409, nada gravado). Post de
+ * cliente arquivado → 404 (as telas não o mostram; como o reagendar,
+ * ARQUITETURA seção 19).
  */
 export async function decideFromPortal(
   ctx: RequestContext,
@@ -371,6 +419,8 @@ export async function decideFromPortal(
   const result = await withTransaction(async (tx) => {
     const post = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
     assertCan(ctx, postPolicy, 'decide', post);
+    await assertClientNotArchived(post.clientId, tx);
+    assertScreenVersion(post, data.expectedVersion);
     const approval = await findPendingApproval(post.id, post.currentVersion, tx, {
       forUpdate: true,
     });
@@ -407,12 +457,22 @@ export async function decideFromPortal(
  * demais sem erro. Diferença do Laravel: um post que falha no meio (decidido
  * por outro canal no mesmo instante) é pulado, sem interromper os seguintes.
  * `clientUlid` restringe a um cliente (alheio → 403 pela policy).
+ *
+ * `items` (a tela do portal manda): os posts **e as versões** que a lista
+ * mostrava. Só esses entram, e cada um só se ainda estiver na mesma versão
+ * (conferido com o post travado): um post que a equipe editou e reenviou
+ * depois de a lista abrir não é aprovado sem ser visto. Todo post da tela
+ * que não foi aprovado entra em `skipped`, e a mensagem diz quantos e por
+ * quê: os que mudaram de versão (decidir um por um, vendo a versão nova) e
+ * os que já não aguardavam decisão (decididos pelo link no meio, retirados
+ * pela equipe, excluídos). Sem `items`, todos os pendentes da versão atual
+ * (o contrato do passo D1), e `skipped` conta só quem mudou no meio.
  */
 export async function approveAllPending(
   ctx: RequestContext,
-  input: { clientUlid?: string | null } = {},
+  input: { clientUlid?: string | null; items?: unknown } = {},
   now: Date = new Date(),
-): Promise<{ approved: number; message: string }> {
+): Promise<{ approved: number; skipped: number; message: string }> {
   if (!allowsGlobally(ctx, Permission.ApprovalsDecide)) {
     throw new ForbiddenError();
   }
@@ -427,6 +487,12 @@ export async function approveAllPending(
     }
     clientId = client.id;
   }
+  const expected =
+    input.items === undefined ? null : parseInput(approveAllSchema, { items: input.items }).items;
+  const versions = new Map(expected?.map((item) => [item.postUlid, item.version]));
+  if (expected !== null && expected.length === 0) {
+    return { approved: 0, skipped: 0, message: APPROVAL_MESSAGES.nothingToApprove };
+  }
   const candidates = await db
     .select({ ulid: posts.ulid, clientId: posts.clientId, status: posts.status })
     .from(posts)
@@ -438,11 +504,13 @@ export async function approveAllPending(
         isNull(posts.deletedAt),
         isNull(clients.deletedAt),
         clientId === null ? undefined : eq(posts.clientId, clientId),
+        expected === null ? undefined : inArray(posts.ulid, [...versions.keys()]),
       ),
     )
-    .orderBy(asc(posts.scheduledAt), asc(posts.id));
+    .orderBy(sql`${posts.scheduledAt} asc nulls last`, asc(posts.id));
 
   let approved = 0;
+  let skipped = 0;
   for (const candidate of candidates) {
     if (!can(ctx, postPolicy, 'decide', candidate)) {
       continue;
@@ -451,6 +519,10 @@ export async function approveAllPending(
     try {
       await withTransaction(async (tx) => {
         const post = await findPostByUlid(candidate.ulid, tx, { forUpdate: true });
+        const shown = versions.get(post.ulid);
+        if (shown !== undefined && shown !== post.currentVersion) {
+          throw new ChangedPost();
+        }
         const approval = await findPendingApproval(post.id, post.currentVersion, tx, {
           forUpdate: true,
         });
@@ -476,6 +548,10 @@ export async function approveAllPending(
       await outbox.flush();
       approved += 1;
     } catch (error) {
+      if (error instanceof ChangedPost) {
+        skipped += 1;
+        continue;
+      }
       if (!(error instanceof SkipPost) && !(error instanceof DomainError)) {
         throw error;
       }
@@ -484,13 +560,22 @@ export async function approveAllPending(
       }
     }
   }
+  // Da tela, o que não foi aprovado nem mudou de versão já não aguardava a decisão: saiu da
+  // consulta (decidido pelo link antes dela, excluído) ou foi pulado com o post travado.
+  const leftOut = expected === null ? 0 : Math.max(0, versions.size - approved - skipped);
+  const base =
+    approved === 0 ? APPROVAL_MESSAGES.nothingToApprove : APPROVAL_MESSAGES.approvedMany(approved);
+  const notes = [
+    skipped === 0 ? null : QUEUE_MESSAGES.approveAllSkipped(skipped),
+    leftOut === 0 ? null : QUEUE_MESSAGES.approveAllLeftOut(leftOut),
+  ].filter((note): note is string => note !== null);
   return {
     approved,
-    message:
-      approved === 0
-        ? APPROVAL_MESSAGES.nothingToApprove
-        : APPROVAL_MESSAGES.approvedMany(approved),
+    skipped: skipped + leftOut,
+    message: [base, ...notes].join(' '),
   };
 }
 
 class SkipPost extends Error {}
+/** Post da lista mudou de versão desde que a tela abriu (não é aprovado sem ser visto). */
+class ChangedPost extends Error {}

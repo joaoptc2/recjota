@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useActionState, useEffect, useState } from 'react';
+import { Fragment, useActionState, useEffect, useId, useState } from 'react';
 import { type CommentState, comentarNoPost } from '@/app/_actions/approvals';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
 import { Alert } from '@/components/ui/display';
@@ -13,9 +13,17 @@ import { COMMENT_BODY_MAX, APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/ap
  * "Escrever um comentário" na conversa do post (`ApprovalQueue::comment`,
  * APROVACAO-058, APROVACAO-130): até 2000 caracteres, preso à versão atual;
  * "Interno — o cliente não vê" só para quem pode (APROVACAO-104). Depois de
- * enviar, o campo volta vazio (só o campo é recriado; o botão continua
+ * gravar, o campo volta vazio (só os campos são recriados; o botão continua
  * montado, com o foco) e a caixa "Interno" volta desmarcada (no Laravel
  * ficava marcada, APROVACAO-206).
+ *
+ * **No erro, a marca "Interno" fica** (APROVACAO-103): o React 19 recria os
+ * campos não controlados de um `<form action>` depois de cada envio, e eles
+ * voltam ao `defaultValue`/`defaultChecked`. O texto já voltava pelo
+ * `defaultValue`; a caixa voltava desmarcada, e o texto corrigido saía
+ * público — para o cliente, na conversa do link. Agora a Server Action
+ * devolve a marca em `values.internal` e a caixa a recebe em
+ * `defaultChecked` (e2e em `aprovacao.spec.ts`).
  */
 export function PostCommentForm({
   postUlid,
@@ -28,6 +36,8 @@ export function PostCommentForm({
 }) {
   const [state, formAction] = useActionState<CommentState, FormData>(comentarNoPost, null);
   const guard = useFormSizeGuard(state);
+  // Ids próprios: na fila há um formulário por painel aberto (e a página do post tem o seu).
+  const fieldId = `${useId()}-novo-comentario`;
   const [round, setRound] = useState(0);
   useEffect(() => {
     if (state?.ok) {
@@ -39,6 +49,7 @@ export function PostCommentForm({
   }
   const errors = fieldErrors(state, F.body);
   const general = guard.error ?? generalError(state, [F.body]);
+  const failed = state !== null && !state.ok ? state : null;
   return (
     <form
       action={formAction}
@@ -48,18 +59,23 @@ export function PostCommentForm({
     >
       <input type="hidden" name={F.postUlid} value={postUlid} />
       <Fragment key={round}>
-        <Label htmlFor="novo-comentario">Novo comentário</Label>
+        <Label htmlFor={fieldId}>Novo comentário</Label>
         <Textarea
-          {...fieldA11y('novo-comentario', errors)}
+          {...fieldA11y(fieldId, errors)}
           name={F.body}
           rows={3}
           maxLength={COMMENT_BODY_MAX}
-          defaultValue={state !== null && !state.ok ? (state.values?.body ?? '') : ''}
+          defaultValue={failed?.values?.body ?? ''}
           placeholder="Escrever um comentário"
         />
-        <FieldError id="novo-comentario" messages={errors} />
+        <FieldError id={fieldId} messages={errors} />
         {canCommentInternally && (
-          <Checkbox name={F.internal} label="Interno — o cliente não vê" className="mt-2" />
+          <Checkbox
+            name={F.internal}
+            label="Interno — o cliente não vê"
+            className="mt-2"
+            defaultChecked={failed?.values?.internal === '1'}
+          />
         )}
       </Fragment>
       <div aria-live="polite" className="mt-2">

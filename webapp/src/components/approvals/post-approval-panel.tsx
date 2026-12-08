@@ -1,12 +1,19 @@
 'use client';
 
-import { useActionState, useEffect, useRef } from 'react';
-import { type ApprovalPanelState, enviarPelaPagina, revogarLink } from '@/app/_actions/approvals';
+import { useActionState, useEffect, useRef, useState } from 'react';
+import {
+  type ApprovalPanelState,
+  enviarPelaPagina,
+  reemitirLink,
+  revogarLink,
+} from '@/app/_actions/approvals';
 import { ActionButton } from '@/components/feedback/page-feedback';
+import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert, Badge } from '@/components/ui/display';
 import { isFocusUnclaimed } from '@/components/ui/form-keyboard';
 import { SubmitButton } from '@/components/ui/submit-button';
-import type { PostApprovalPanel } from '@/shared/approvals-view';
+import type { ApprovalLinkRowView, PostApprovalPanel } from '@/shared/approvals-view';
+import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { IssuedLinks } from './issued-links';
 
@@ -18,7 +25,9 @@ const OVERDUE_BADGE =
  * quem, o prazo e o atraso), a última decisão (quem, quando, por onde, qual
  * versão; APROVACAO-291), o envio que cabe na situação ("Enviar para
  * aprovação", "Enviar para revisão interna", "Enviar ao cliente", "Reenviar
- * link", "Gerar link") e os links emitidos, com "Revogar".
+ * link", "Gerar link") e os links emitidos, com "Revogar" e "Reemitir".
+ * Texto com dado do usuário (quem pediu, quem decidiu, a nota, o
+ * destinatário) quebra em qualquer ponto: a 390 px a página não alarga.
  *
  * O retorno do envio fica junto do botão, com os links recém-emitidos para
  * copiar ou mandar por WhatsApp (o token só existe nesse instante). O foco
@@ -59,7 +68,7 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
       </header>
       <div className="space-y-3 p-4 text-sm">
         {panel.pending !== null ? (
-          <p data-testid="approval-pending">
+          <p className="min-w-0 [overflow-wrap:anywhere]" data-testid="approval-pending">
             Aguardando o cliente desde {panel.pending.requestedAtLabel}
             {panel.pending.requestedBy !== null && ` (enviado por ${panel.pending.requestedBy})`}.
             {panel.pending.dueAtLabel !== null && <> Prazo: {panel.pending.dueAtLabel}.</>}{' '}
@@ -125,43 +134,120 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
           {state?.ok && state.data && <IssuedLinks links={state.data.links} />}
         </div>
 
-        {panel.canManageLinks && panel.links.length > 0 && (
-          <details className="group" data-testid="approval-links">
-            <summary className="cursor-pointer text-sm font-medium text-brand-700 dark:text-brand-300">
-              Links enviados ({panel.links.length})
-            </summary>
-            <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
-              {panel.links.map((link) => (
-                <li
-                  key={link.ulid}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium [overflow-wrap:anywhere]">{link.recipientLabel}</p>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Emitido em {link.createdAtLabel} · vale até {link.expiresAtLabel} ·{' '}
-                      {link.usesLabel}
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      {link.unavailableReason ?? 'Válido'}
-                    </p>
-                  </div>
-                  {link.canRevoke && (
-                    <ActionButton
-                      action={revogarLink.bind(null, link.ulid)}
-                      confirm={`Revogar o link de ${link.recipientLabel}? Quem tiver este link não consegue mais decidir por ele.`}
-                      confirmLabel="Revogar"
-                      pendingLabel="Revogando…"
-                    >
-                      Revogar
-                    </ActionButton>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        {panel.canManageLinks && <ApprovalLinksDetails links={panel.links} />}
       </div>
     </section>
+  );
+}
+
+/**
+ * "Links enviados ({n})": a lista dos links emitidos para o post, com
+ * "Revogar" e "Reemitir" em cada um (página do post e painel da fila da
+ * agência). Sem links, nada.
+ */
+export function ApprovalLinksDetails({ links }: { links: ApprovalLinkRowView[] }) {
+  if (links.length === 0) {
+    return null;
+  }
+  return (
+    <details className="group" data-testid="approval-links">
+      <summary className="cursor-pointer text-sm font-medium text-brand-700 dark:text-brand-300">
+        Links enviados ({links.length})
+      </summary>
+      <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+        {links.map((link) => (
+          <LinkRow key={link.ulid} link={link} />
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/**
+ * Um link emitido, com "Revogar" e "Reemitir" (no Laravel não havia nenhum
+ * dos dois, APROVACAO-034). Revogar confirma num diálogo e mostra o retorno
+ * no topo da página (o botão some com o link revogado; o foco vai para o
+ * retorno). Reemitir confirma, revoga o link e emite outro para o mesmo
+ * destinatário (por e-mail, se ainda for aprovador): o link novo aparece
+ * **nesta linha**, para copiar ou mandar por WhatsApp (o token em claro só
+ * existe agora), e o foco volta ao botão, que continua na tela (fica também
+ * no link revogado). O retorno é estado desta linha (a `key` é o ULID): a
+ * tela relida (`refresh()`) acrescenta o link novo à lista sem apagá-lo.
+ */
+function LinkRow({ link }: { link: ApprovalLinkRowView }) {
+  const [reissued, setReissued] = useState<ApprovalPanelState>(null);
+  return (
+    <li className="min-w-0 py-2" data-testid="approval-link" data-link={link.ulid}>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-medium [overflow-wrap:anywhere]">{link.recipientLabel}</p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Emitido em {link.createdAtLabel} · vale até {link.expiresAtLabel} · {link.usesLabel}
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            {link.unavailableReason ?? 'Válido'}
+          </p>
+        </div>
+        {(link.canReissue || link.canRevoke) && (
+          <div className="flex flex-wrap gap-2">
+            {link.canReissue && (
+              <ConfirmButton
+                title={
+                  link.hasRecipient
+                    ? `Reemitir o link de ${link.recipientLabel}?`
+                    : 'Reemitir este link avulso?'
+                }
+                description={
+                  link.hasRecipient
+                    ? 'O link atual deixa de valer. O novo vai por e-mail se a pessoa ainda for aprovadora deste cliente, e aparece aqui para copiar ou mandar por WhatsApp.'
+                    : 'O link atual deixa de valer. O novo aparece aqui para copiar ou mandar por WhatsApp.'
+                }
+                confirmLabel="Reemitir"
+                cancelLabel="Voltar"
+                pendingLabel="Reemitindo…"
+                confirmVariant="primary"
+                className="px-3 py-1.5 text-xs"
+                onConfirm={async () => {
+                  try {
+                    setReissued(await reemitirLink(link.ulid));
+                  } catch {
+                    // O `fetch` da Server Action rejeita sem rede: aviso na linha, sem afirmar
+                    // que nada mudou (não dá para saber se o pedido chegou ao servidor).
+                    setReissued({
+                      ok: false,
+                      message: APPROVAL_MESSAGES.linkReissueConnectionLost,
+                      errors: {},
+                      status: 0,
+                    });
+                  }
+                }}
+              >
+                Reemitir
+              </ConfirmButton>
+            )}
+            {link.canRevoke && (
+              <ActionButton
+                action={revogarLink.bind(null, link.ulid)}
+                confirm={`Revogar o link de ${link.recipientLabel}? Quem tiver este link não consegue mais decidir por ele.`}
+                confirmLabel="Revogar"
+                pendingLabel="Revogando…"
+              >
+                Revogar
+              </ActionButton>
+            )}
+          </div>
+        )}
+      </div>
+      <div aria-live="polite" className="min-w-0" data-testid="reissue-feedback">
+        {reissued !== null && (
+          <div className="mt-2 space-y-2">
+            <Alert type={reissued.ok ? 'success' : 'error'} live={false}>
+              {reissued.message}
+            </Alert>
+            {reissued.ok && reissued.data && <IssuedLinks links={reissued.data.links} />}
+          </div>
+        )}
+      </div>
+    </li>
   );
 }

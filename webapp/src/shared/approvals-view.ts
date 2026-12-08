@@ -115,7 +115,16 @@ export interface ApprovalLinkRowView {
   usesLabel: string;
   /** `null` = utilizável; senão o motivo. */
   unavailableReason: string | null;
+  /** O link tem destinatário (nome ou e-mail); senão é "Link avulso". */
+  hasRecipient: boolean;
   canRevoke: boolean;
+  /**
+   * "Reemitir" (link novo para o mesmo destinatário, o atual deixa de valer):
+   * link da versão atual, com pedido pendente dessa versão e a policy
+   * `update` de `ApprovalLink`. Fica também no link já revogado: a agência dá
+   * um link novo a quem revogou por engano, e o botão não some da tela.
+   */
+  canReissue: boolean;
 }
 
 /** Seção "Aprovação" da página do post. */

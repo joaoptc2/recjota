@@ -1,7 +1,12 @@
 import { eq } from 'drizzle-orm';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decidirPorLink, enviarParaAprovacao, enviarPelaPagina } from '@/app/_actions/approvals';
+import {
+  comentarNoPost,
+  decidirPorLink,
+  enviarParaAprovacao,
+  enviarPelaPagina,
+} from '@/app/_actions/approvals';
 import MagicLinkPage from '@/app/aprovar/[token]/page';
 import MagicLinkBatchPage from '@/app/aprovar/lote/[token]/page';
 import PostPage from '@/app/painel/posts/[ulid]/page';
@@ -188,7 +193,7 @@ describe('telas e ações da aprovação', () => {
     expect(await approvalsOf(post)).toHaveLength(0);
   });
 
-  it('composer: criador não envia, e o post novo não nasce (APROVACAO-046)', async () => {
+  it('composer: criador não envia, e o post novo não nasce (APROVACAO-200, POSTS-225)', async () => {
     const s = await approvalScenario();
     const post = await readyPost(s.client.id, s.account.id);
     await signIn(s.criador.id);
@@ -238,6 +243,31 @@ describe('telas e ações da aprovação', () => {
       expect(result.data?.links[0]?.whatsAppUrl).toMatch(/^https:\/\/wa\.me\/\?text=/);
     }
     expect((await reloadPost(post)).status).toBe(PostStatus.AwaitingClient);
+  });
+
+  it('comentar: no erro o texto e a marca "Interno" voltam para o formulário; o interno é gravado interno (APROVACAO-103)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const failed = await comentarNoPost(
+      null,
+      form({ postUlid: post.ulid, body: '   ', internal: 'on' }),
+    );
+    expect(failed).toMatchObject({
+      ok: false,
+      errors: { body: [APPROVAL_MESSAGES.commentRequired] },
+      values: { body: '   ', internal: '1' },
+    });
+    const ok = await comentarNoPost(
+      failed,
+      form({ postUlid: post.ulid, body: 'Só para a equipe', internal: 'on' }),
+    );
+    expect(ok).toMatchObject({ ok: true, message: APPROVAL_MESSAGES.internalCommentSaved });
+    expect(
+      (await commentsOf(post)).map((row) => ({ body: row.body, internal: row.isInternal })),
+    ).toEqual([{ body: 'Só para a equipe', internal: true }]);
+    const plain = await comentarNoPost(null, form({ postUlid: post.ulid, body: '' }));
+    expect(plain).toMatchObject({ ok: false, values: { body: '', internal: '' } });
   });
 
   it('link mágico: abre sem login com a marca do cliente, a legenda e as três decisões (TELAS-183)', async () => {
@@ -353,7 +383,7 @@ describe('telas e ações da aprovação', () => {
     expect(await httpError(linkPage('curto'))).toBe(404);
   });
 
-  it('link mágico: a 11ª requisição da hora mostra "Muitas tentativas" falando em até uma hora (APROVACAO-030)', async () => {
+  it('link mágico: a 11ª requisição da hora mostra "Muitas tentativas" falando em até uma hora (APROVACAO-106, APROVACAO-322)', async () => {
     const s = await approvalScenario();
     const post = await readyPost(s.client.id, s.account.id);
     await signIn(s.gestor.id);
@@ -372,7 +402,35 @@ describe('telas e ações da aprovação', () => {
     expect(html).toContain('até uma hora');
   });
 
-  it('link de lote: lista os pendentes do cliente com "Aprovar este" (TELAS-187)', async () => {
+  it('abrir e decidir contam um uso e uma requisição da hora cada (2, sem a leitura de volta); a 11ª requisição é barrada (TELAS-244, APROVACAO-190)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const sent = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const token = tokenOf(sent.ok ? (sent.data?.links[0]?.url ?? '') : '');
+
+    anonymous('198.51.100.61');
+    expect(await linkPage(token)).toContain('Aprovar post');
+    const decided = await decidirPorLink(
+      token,
+      null,
+      form({ postUlid: post.ulid, decision: ApprovalStatus.Approved }),
+    );
+    // A tela decidida sai do retorno da ação: nenhuma leitura a mais.
+    expect(decided).toMatchObject({ ok: true, data: { statusLabel: 'Aprovado' } });
+    expect((await linksOf(post))[0]?.usedCount).toBe(2);
+    // 2 das 10 requisições da hora foram usadas: mais 8 passam, a seguinte não.
+    for (let i = 0; i < RATE_LIMITS.magicLink.max - 2; i++) {
+      expect(await linkPage(token)).not.toContain('data-testid="link-throttled"');
+    }
+    expect(await linkPage(token)).toContain('data-testid="link-throttled"');
+    expect((await linksOf(post))[0]?.usedCount).toBe(2 + RATE_LIMITS.magicLink.max - 2);
+  });
+
+  it('link de lote: lista os pendentes do cliente com "Aprovar este" (TELAS-186)', async () => {
     const s = await approvalScenario();
     const first = await readyPost(s.client.id, s.account.id, { caption: 'Primeiro do lote' });
     const second = await readyPost(s.client.id, s.account.id, { caption: 'Segundo do lote' });

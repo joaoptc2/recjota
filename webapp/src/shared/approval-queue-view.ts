@@ -1,0 +1,185 @@
+import type { ApprovalLinkRowView } from './approvals-view';
+import type { PostStatus } from './enums/post-status';
+import {
+  DEFAULT_QUEUE_FILTER,
+  QUEUE_FILTER_PARAM,
+  type QueueArea,
+  type QueueFilter,
+} from './rules/approval-queue';
+
+/**
+ * Formas que o servidor entrega à fila de aprovação e às telas do portal
+ * (só ULID, nunca id inteiro; o token do link mágico só no retorno da
+ * emissão) e os endereços delas. Código puro: os componentes cliente
+ * importam daqui, não de `src/server`.
+ */
+
+export const PORTAL_ROUTES = Object.freeze({
+  home: '/portal',
+  approvals: '/portal/aprovacoes',
+  reports: '/portal/relatorios',
+  post: (ulid: string) => `/portal/posts/${encodeURIComponent(ulid)}`,
+});
+
+export const AGENCY_QUEUE_PATH = '/painel/aprovacoes';
+
+/** Id do cartão na fila (âncora do "Decidir em Aprovações" da página do post do portal). */
+export function queueCardId(postUlid: string): string {
+  return `post-${postUlid}`;
+}
+
+/**
+ * Endereço da fila com o cliente e o filtro (o padrão "Pendentes" não vai
+ * para a URL) e, opcionalmente, o post a abrir (`?post=<ulid>#post-<ulid>`).
+ */
+export function queueHref(
+  area: QueueArea,
+  state: { cliente?: string | null; filtro?: QueueFilter | null; post?: string | null } = {},
+): string {
+  const params = new URLSearchParams();
+  if (area === 'agency' && state.cliente) {
+    params.set('cliente', state.cliente);
+  }
+  if (state.filtro && state.filtro !== DEFAULT_QUEUE_FILTER) {
+    params.set(QUEUE_FILTER_PARAM, state.filtro);
+  }
+  if (state.post) {
+    params.set('post', state.post);
+  }
+  const base = area === 'agency' ? AGENCY_QUEUE_PATH : PORTAL_ROUTES.approvals;
+  const query = params.toString();
+  const hash = state.post ? `#${queueCardId(state.post)}` : '';
+  return `${query === '' ? base : `${base}?${query}`}${hash}`;
+}
+
+/** Mídia de um cartão (rota autenticada com a policy; o visitante do portal tem sessão). */
+export interface QueueMedia {
+  key: string;
+  thumbUrl: string | null;
+  previewUrl: string | null;
+  isVideo: boolean;
+  alt: string;
+  /** "Processando…" ou "Sem miniatura" quando não há imagem. */
+  placeholder: string | null;
+}
+
+export interface QueueComment {
+  key: string;
+  authorName: string;
+  body: string;
+  isInternal: boolean;
+  version: number | null;
+  createdAtLabel: string;
+}
+
+export interface QueueCard {
+  postUlid: string;
+  version: number;
+  status: PostStatus;
+  statusLabel: string;
+  statusClasses: string;
+  /** Nome do cliente no cartão (sempre na agência; no portal só com mais de um cliente). */
+  clientName: string | null;
+  /** Legenda cortada em 160 ("Sem legenda."). */
+  captionExcerpt: string;
+  /** Legenda completa do painel expandido (vazia quando não há, como no Laravel). */
+  caption: string;
+  metaLine: string;
+  /** "responder até {data}" do pedido pendente da versão atual. */
+  dueLine: string | null;
+  overdue: boolean;
+  media: QueueMedia[];
+  /** Página do post no painel ("Ver post"; só na agência). */
+  postHref: string | null;
+  /** Botão de envio da agência (texto conforme o caminho), ou `null`. */
+  sendLabel: string | null;
+  /** Quem vê pode decidir agora (permissão, aguardando o cliente, pedido da versão atual). */
+  canDecide: boolean;
+  /** Aguardando o cliente sem pedido da versão atual: o texto que explica (APROVACAO-285). */
+  waitingNote: string | null;
+  comments: QueueComment[];
+  /** "Links enviados" do post (só na agência, para quem gere os links): Revogar e Reemitir. */
+  links: ApprovalLinkRowView[];
+}
+
+export interface QueueFilterLink {
+  value: QueueFilter;
+  label: string;
+  href: string;
+  current: boolean;
+}
+
+export interface ApprovalQueuePage {
+  area: QueueArea;
+  /** Cliente escolhido no seletor (agência) — `null` = todos. */
+  client: { ulid: string; name: string } | null;
+  clientOptions: Array<{ ulid: string; name: string }>;
+  seesEveryClient: boolean;
+  /** Sem nenhum cliente acessível (estado vazio próprio). */
+  hasClients: boolean;
+  filter: QueueFilter;
+  filters: QueueFilterLink[];
+  cards: QueueCard[];
+  /** Faixa "{n} post(s) passaram do prazo de decisão" (só na agência). */
+  overdueCount: number;
+  /**
+   * "Aprovar todos" (portal, aprovador, "Pendentes", algo a decidir): os posts e versões da tela,
+   * no máximo `APPROVE_ALL_MAX_ITEMS` (os primeiros da lista).
+   */
+  approveAll: Array<{ postUlid: string; version: number }> | null;
+  /** Decidíveis além do limite do "Aprovar todos" (o diálogo diz que ficam para a próxima). */
+  approveAllRemaining: number;
+  /** O que o seletor de cliente mantém ao trocar (o filtro). */
+  clientSelectorKeep: Record<string, string>;
+  canComment: boolean;
+  canCommentInternally: boolean;
+  /** Post aberto ao chegar (`?post=<ulid>`), se estiver na lista. */
+  openPostUlid: string | null;
+  /** Visualizador do cliente: acompanha sem decidir (texto no cartão). */
+  viewerOnly: boolean;
+}
+
+/** Cartão do painel do portal (posts aguardando e próximas publicações). */
+export interface PortalPostItem {
+  postUlid: string;
+  href: string;
+  captionExcerpt: string;
+  metaLine: string;
+  statusLabel: string;
+  statusClasses: string;
+  clientName: string | null;
+}
+
+export interface PortalHomePage {
+  hasClients: boolean;
+  canDecide: boolean;
+  awaiting: PortalPostItem[];
+  /** Título da faixa ("{n} posts aguardam sua aprovação"). */
+  awaitingTitle: string | null;
+  /** "O prazo mais próximo é {data}." (ou o vencido). */
+  deadlineLine: string | null;
+  upcoming: Array<PortalPostItem & { scheduledLabel: string }>;
+  /** Indicadores: `null` sem cliente vinculado (não há dado; nunca zero inventado). */
+  upcomingCount: number | null;
+  publishedThisMonth: number | null;
+  /** Mês do indicador, no fuso do cliente do portal ("dezembro de 2026"). */
+  monthLabel: string;
+  approvalsHref: string | null;
+}
+
+export interface PortalPostPage {
+  postUlid: string;
+  clientName: string;
+  showClientName: boolean;
+  statusLabel: string;
+  statusClasses: string;
+  scheduledLine: string;
+  caption: string;
+  metaLine: string;
+  media: QueueMedia[];
+  comments: QueueComment[];
+  canComment: boolean;
+  /** "Decidir em Aprovações": quem decide, aguardando, com pedido da versão atual. */
+  decideHref: string | null;
+  waitingNote: string | null;
+}

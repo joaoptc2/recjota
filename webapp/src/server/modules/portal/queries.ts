@@ -1,0 +1,312 @@
+import 'server-only';
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
+import type { RequestContext } from '@/server/authz/context';
+import { Permission } from '@/server/authz/permissions';
+import { commentPolicy, postPolicy, reportPolicy } from '@/server/authz/policies';
+import { allowsGlobally, assertCan, can } from '@/server/authz/policy';
+import { tenantScope } from '@/server/authz/tenancy';
+import { getDb } from '@/server/db/client';
+import { approvals, clients, posts, socialAccounts } from '@/server/db/schema';
+import { NotFoundError } from '@/server/lib/errors';
+import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
+import { displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
+import { findPostByUlid } from '@/server/modules/posts/records';
+import { getPortalClient } from '@/server/modules/shell/queries';
+import {
+  PORTAL_ROUTES,
+  type PortalHomePage,
+  type PortalPostItem,
+  type PortalPostPage,
+  queueHref,
+} from '@/shared/approval-queue-view';
+import { ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
+import {
+  isPostVisibleToClient,
+  portalAwaitingTitle,
+  portalDeadlineLine,
+  portalMetaLine,
+  QUEUE_MESSAGES,
+} from '@/shared/rules/approval-queue';
+import { captionExcerpt } from '@/shared/rules/approvals';
+import { formatDateTimeIn, formatIn } from '@/shared/rules/datetime';
+import { accountHandle } from '@/shared/rules/posts';
+
+/**
+ * Leituras do portal do cliente (`Portal\DashboardController`,
+ * `Portal\PostController`, `Portal\ReportController` do Laravel). Toda lista
+ * passa pelo `tenantScope` (o usuário do cliente só alcança os clientes
+ * dele, sem os arquivados); o post por ULID é carregado sem escopo e a
+ * policy responde 403 para o de outro cliente (APROVACAO-101, APROVACAO-242).
+ * O cliente nunca vê rascunho nem revisão interna (seção 22 da ARQUITETURA).
+ * Usuário com mais de um cliente vê a união (cada item diz de qual cliente
+ * é); a marca do cabeçalho é a do primeiro vínculo (APROVACAO-068).
+ */
+
+const UPCOMING_LIMIT = 6;
+
+interface PortalRow {
+  id: number;
+  ulid: string;
+  status: PostStatus;
+  type: PostType;
+  caption: string | null;
+  scheduledAt: Date | null;
+  clientName: string;
+  clientTimezone: string | null;
+}
+
+function toItem(row: PortalRow, limit: number, emptyCaption: string, showClient: boolean) {
+  const timeZone = displayTimezone(row.clientTimezone);
+  const scheduledLabel =
+    row.scheduledAt === null ? null : formatDateTimeIn(row.scheduledAt, timeZone);
+  const item: PortalPostItem = {
+    postUlid: row.ulid,
+    href: PORTAL_ROUTES.post(row.ulid),
+    captionExcerpt: captionExcerpt(row.caption, limit, emptyCaption),
+    metaLine: portalMetaLine(PostType.label(row.type), scheduledLabel),
+    statusLabel: PostStatus.label(row.status),
+    statusClasses: PostStatus.badgeClasses(row.status),
+    clientName: showClient ? row.clientName : null,
+  };
+  return { item, scheduledLabel };
+}
+
+const portalRowColumns = {
+  id: posts.id,
+  ulid: posts.ulid,
+  status: posts.status,
+  type: posts.type,
+  caption: posts.caption,
+  scheduledAt: posts.scheduledAt,
+  clientName: clients.name,
+  clientTimezone: clients.timezone,
+};
+
+/**
+ * "Seu painel" (`/portal`, APROVACAO-067, APROVACAO-132 a APROVACAO-135):
+ * os posts aguardando o cliente (por data, os sem data primeiro, como o
+ * MySQL, APROVACAO-295), o prazo mais próximo — só dos pedidos da versão
+ * atual (APROVACAO-192) —, as próximas publicações (6 na lista; o indicador
+ * conta todas, APROVACAO-207) e os publicados no mês **no fuso de cada
+ * cliente** (no Laravel, o mês UTC, TELAS-224). `/portal` não chama policy,
+ * como no Laravel (TELAS-419): só o escopo.
+ */
+export async function getPortalHome(
+  ctx: RequestContext,
+  now: Date = new Date(),
+): Promise<PortalHomePage> {
+  const db = getDb();
+  const options = await listClientOptions(ctx);
+  const showClient = options.length > 1;
+  const canDecide = allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const portalClient = ctx.user === null ? null : await getPortalClient(ctx.user.id);
+  const portalZone = displayTimezone(
+    portalClient === null
+      ? null
+      : ((
+          await db
+            .select({ timezone: clients.timezone })
+            .from(clients)
+            .where(eq(clients.ulid, portalClient.ulid))
+            .limit(1)
+        )[0]?.timezone ?? null),
+  );
+  const monthLabel = formatIn(now, "MMMM 'de' yyyy", portalZone);
+
+  if (options.length === 0) {
+    return {
+      hasClients: false,
+      canDecide,
+      awaiting: [],
+      awaitingTitle: null,
+      deadlineLine: null,
+      upcoming: [],
+      upcomingCount: null,
+      publishedThisMonth: null,
+      monthLabel,
+      approvalsHref: null,
+    };
+  }
+
+  const visible = and(
+    tenantScope(ctx, posts.clientId),
+    isNull(posts.deletedAt),
+    isNull(clients.deletedAt),
+  );
+  const awaitingRows = await db
+    .select(portalRowColumns)
+    .from(posts)
+    .innerJoin(clients, eq(clients.id, posts.clientId))
+    .where(and(visible, eq(posts.status, PostStatus.AwaitingClient)))
+    .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
+
+  // Prazo mais próximo: só pedidos pendentes da versão atual de posts aguardando.
+  const [deadline] =
+    awaitingRows.length === 0
+      ? []
+      : await db
+          .select({ dueAt: approvals.dueAt, clientTimezone: clients.timezone })
+          .from(approvals)
+          .innerJoin(posts, eq(posts.id, approvals.postId))
+          .innerJoin(clients, eq(clients.id, posts.clientId))
+          .where(
+            and(
+              inArray(
+                approvals.postId,
+                awaitingRows.map((row) => row.id),
+              ),
+              eq(approvals.status, ApprovalStatus.Pending),
+              eq(approvals.postVersion, posts.currentVersion),
+              sql`${approvals.dueAt} is not null`,
+            ),
+          )
+          .orderBy(asc(approvals.dueAt))
+          .limit(1);
+
+  const upcomingRows = await db
+    .select(portalRowColumns)
+    .from(posts)
+    .innerJoin(clients, eq(clients.id, posts.clientId))
+    .where(
+      and(
+        visible,
+        inArray(posts.status, [PostStatus.Approved, PostStatus.Scheduled]),
+        gte(posts.scheduledAt, now),
+      ),
+    )
+    .orderBy(asc(posts.scheduledAt), asc(posts.id));
+
+  // Publicados no mês: o mês é o do fuso de cada cliente, e o mês local de `now` pode ser o
+  // anterior ou o seguinte ao mês UTC (às 23h de 31/01 em São Paulo já é fevereiro em UTC).
+  // A faixa da consulta cobre do início do mês UTC anterior ao fim do seguinte (os fusos vão de
+  // −12 h a +14 h) e o mês de cada post é conferido no fuso do cliente dele.
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1));
+  const publishedRows = await db
+    .select({ publishedAt: posts.publishedAt, clientTimezone: clients.timezone })
+    .from(posts)
+    .innerJoin(clients, eq(clients.id, posts.clientId))
+    .where(
+      and(
+        visible,
+        eq(posts.status, PostStatus.Published),
+        gte(posts.publishedAt, monthStart),
+        lt(posts.publishedAt, monthEnd),
+      ),
+    );
+  const publishedThisMonth = publishedRows.filter((row) => {
+    if (row.publishedAt === null) {
+      return false;
+    }
+    const zone = displayTimezone(row.clientTimezone);
+    return formatIn(row.publishedAt, 'yyyy-MM', zone) === formatIn(now, 'yyyy-MM', zone);
+  }).length;
+
+  const dueAt = deadline?.dueAt ?? null;
+  return {
+    hasClients: true,
+    canDecide,
+    awaiting: awaitingRows.map((row) => toItem(row, 70, 'Sem legenda', showClient).item),
+    awaitingTitle:
+      awaitingRows.length === 0 ? null : portalAwaitingTitle(awaitingRows.length, canDecide),
+    deadlineLine:
+      dueAt === null
+        ? null
+        : portalDeadlineLine(
+            formatDateTimeIn(dueAt, displayTimezone(deadline?.clientTimezone ?? null)),
+            dueAt.getTime() < now.getTime(),
+          ),
+    upcoming: upcomingRows.slice(0, UPCOMING_LIMIT).map((row) => {
+      const { item, scheduledLabel } = toItem(row, 50, 'Sem legenda', showClient);
+      return { ...item, scheduledLabel: scheduledLabel ?? '' };
+    }),
+    upcomingCount: upcomingRows.length,
+    publishedThisMonth,
+    monthLabel,
+    approvalsHref: can(ctx, postPolicy, 'viewAny') ? PORTAL_ROUTES.approvals : null,
+  };
+}
+
+/**
+ * "Post para revisão" (`/portal/posts/<ulid>`, APROVACAO-136, APROVACAO-137,
+ * TELAS-182): `view` no post (de outro cliente → 403; inexistente ou
+ * excluído → 404). Rascunho e revisão interna → 404 com o motivo (o cliente
+ * não vê o trabalho da equipe; no Laravel abria qualquer status,
+ * APROVACAO-328); cliente arquivado → 404. Além do Laravel: as mídias, o
+ * formulário de comentário e, para quem decide um post aguardando com pedido
+ * da versão atual, o caminho para decidir em Aprovações (APROVACAO-331).
+ */
+export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<PortalPostPage> {
+  const db = getDb();
+  const post = await findPostByUlid(ulid, db);
+  assertCan(ctx, postPolicy, 'view', post);
+  if (!isPostVisibleToClient(post.status)) {
+    throw new NotFoundError(QUEUE_MESSAGES.portalPostInPreparation);
+  }
+  const [client] = await db
+    .select({ name: clients.name, timezone: clients.timezone, deletedAt: clients.deletedAt })
+    .from(clients)
+    .where(eq(clients.id, post.clientId))
+    .limit(1);
+  if (client === undefined || client.deletedAt !== null) {
+    throw new NotFoundError(QUEUE_MESSAGES.portalArchivedClient);
+  }
+  const timeZone = displayTimezone(client.timezone);
+  const [account] =
+    post.socialAccountId === null
+      ? []
+      : await db
+          .select({ username: socialAccounts.username, displayName: socialAccounts.displayName })
+          .from(socialAccounts)
+          .where(eq(socialAccounts.id, post.socialAccountId))
+          .limit(1);
+  const [pending] = await db
+    .select({ id: approvals.id })
+    .from(approvals)
+    .where(
+      and(
+        eq(approvals.postId, post.id),
+        eq(approvals.postVersion, post.currentVersion),
+        eq(approvals.status, ApprovalStatus.Pending),
+      ),
+    )
+    .limit(1);
+  const [media, conversation, options] = await Promise.all([
+    mediaByPost(db, [post.id]),
+    commentsByPost(db, ctx, [{ id: post.id, clientTimezone: client.timezone }]),
+    listClientOptions(ctx),
+  ]);
+  const awaiting = post.status === PostStatus.AwaitingClient;
+  const decides = awaiting && pending !== undefined && can(ctx, postPolicy, 'decide', post);
+  return {
+    postUlid: post.ulid,
+    clientName: client.name,
+    showClientName: options.length > 1,
+    statusLabel: PostStatus.label(post.status),
+    statusClasses: PostStatus.badgeClasses(post.status),
+    scheduledLine:
+      post.scheduledAt === null
+        ? 'data a combinar'
+        : `previsto para ${formatDateTimeIn(post.scheduledAt, timeZone)}`,
+    caption: post.caption?.trim() ? post.caption : 'Sem legenda.',
+    metaLine: `${PostType.label(post.type)} · ${account === undefined ? 'conta a definir' : accountHandle(account)}`,
+    media: media.get(post.id) ?? [],
+    comments: conversation.get(post.id) ?? [],
+    canComment: can(ctx, commentPolicy, 'create'),
+    decideHref: decides ? queueHref('portal', { post: post.ulid }) : null,
+    waitingNote: awaiting && pending === undefined ? QUEUE_MESSAGES.waitingResendPortal : null,
+  };
+}
+
+/**
+ * Relatórios do portal (`/portal/relatorios`, APROVACAO-138, TELAS-181):
+ * `viewAny` de Report (`reports.view`). As métricas são da Fase D: até lá a
+ * tela diz que estão indisponíveis e o próximo passo, sem número inventado.
+ */
+export async function getPortalReports(
+  ctx: RequestContext,
+): Promise<{ clientName: string | null }> {
+  assertCan(ctx, reportPolicy, 'viewAny');
+  const client = ctx.user === null ? null : await getPortalClient(ctx.user.id);
+  return { clientName: client?.name ?? null };
+}

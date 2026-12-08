@@ -4,13 +4,16 @@ import { refresh } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/server/lib/action-result';
 import {
+  approveAllAction,
   commentAction,
   decideByMagicLinkAction,
+  decideFromQueueAction,
   reissueLinkAction,
   revokeLinkAction,
   type SubmitPanelData,
   submitFromComposerAction,
   submitFromPostPageAction,
+  submitFromQueueAction,
 } from '@/server/modules/approvals/form-actions';
 import type { MagicLinkDecisionData } from '@/shared/approvals-view';
 
@@ -67,11 +70,9 @@ export async function revogarLink(linkUlid: string): Promise<ActionResult> {
   return result;
 }
 
-export async function reemitirLink(
-  _previous: ApprovalPanelState,
-  formData: FormData,
-): Promise<ActionResult<SubmitPanelData>> {
-  const result = await reissueLinkAction(formData);
+/** "Reemitir" um link da seção "Aprovação" (ULID ligado ao botão): devolve o link novo. */
+export async function reemitirLink(linkUlid: string): Promise<ActionResult<SubmitPanelData>> {
+  const result = await reissueLinkAction(linkUlid);
   if (result.ok) {
     refresh();
   }
@@ -88,5 +89,47 @@ export async function comentarNoPost(
   if (result.ok) {
     refresh();
   }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Fila de aprovação (painel e portal, passo D2)
+
+export type QueueSendState = ActionResult<SubmitPanelData> | null;
+
+/** Envio pelo cartão da fila da agência: devolve os links emitidos (o token só existe agora). */
+export async function enviarPelaFila(
+  _previous: QueueSendState,
+  formData: FormData,
+): Promise<ActionResult<SubmitPanelData>> {
+  const result = await submitFromQueueAction(formData);
+  if (result.ok || result.status === 409) {
+    refresh();
+  }
+  return result;
+}
+
+export type QueueDecisionState = ActionResult | null;
+
+/** Decisão no cartão da fila (Aprovar, Solicitar ajustes, Reprovar), canal `portal`. */
+export async function decidirNaFila(
+  _previous: QueueDecisionState,
+  formData: FormData,
+): Promise<ActionResult> {
+  const result = await decideFromQueueAction(formData);
+  // No sucesso e quando a situação mudou por fora (409), a fila volta relida.
+  if (result.ok || result.status === 409) {
+    refresh();
+  }
+  return result;
+}
+
+/** "Aprovar todos" do portal: os posts e versões que a lista mostrava. */
+export async function aprovarTodos(
+  _previous: QueueDecisionState,
+  formData: FormData,
+): Promise<ActionResult> {
+  const result = await approveAllAction(formData);
+  refresh();
   return result;
 }
