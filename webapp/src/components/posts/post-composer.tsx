@@ -413,6 +413,9 @@ export function PostComposer({
       setAutosave({ kind: 'saving' });
       autosalvarPost(formData)
         .then((result) => {
+          // Livre antes de a tela mudar: um "Salvar rascunho" que esperava por este salvamento
+          // (`saveQueued`) sai na renderização com a resposta e não pode encontrar `busy` ligado.
+          busy.current = false;
           if (result.ok || stateRef.current?.ok === true) {
             setResultStale(true);
           }
@@ -442,6 +445,7 @@ export function PostComposer({
           }
         })
         .catch(() => {
+          busy.current = false;
           setAutosave({
             kind: 'error',
             message:

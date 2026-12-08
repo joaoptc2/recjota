@@ -35,6 +35,11 @@ interface FeedbackState {
   key: number;
 }
 
+/** Por quanto tempo, depois do retorno, a perda do foco é conferida a cada quadro. */
+const RESCUE_AFTER_FEEDBACK_MS = 3_000;
+/** Idem, depois de um `focusout` sem destino enquanto a conferência vale. */
+const RESCUE_AFTER_FOCUSOUT_MS = 500;
+
 const FeedbackContext = createContext<((outcome: ActionOutcome) => void) | null>(null);
 
 export function PageFeedbackProvider({
@@ -65,28 +70,48 @@ export function PageFeedbackProvider({
   const counter = useRef(1);
   /**
    * Um retorno acabou de aparecer: se a ação levou embora o elemento que tinha o foco (o
-   * briefing que saiu do filtro com o botão "Mudar situação", a linha do convite cancelado,
-   * a mídia excluída), o foco vai para o alerta, em vez de cair no <body>. Vale até a
-   * próxima tecla ou toque da pessoa.
+   * briefing que saiu do filtro com o botão "Mudar situação", a linha do convite cancelado com
+   * o diálogo que a confirmou), o foco vai para o alerta, em vez de ficar no <body>. A perda
+   * pode vir depois do retorno (o diálogo de confirmação fecha em seguida e devolve o foco a um
+   * gatilho que já não existe): a conferência se repete a cada quadro por alguns segundos e a
+   * cada `focusout` sem destino, até a próxima tecla ou toque da pessoa. Quem já está em outro
+   * controle continua onde está (docs/ARQUITETURA.md, seção 15).
    */
   const rescueArmed = useRef(false);
+  const rescueDeadline = useRef(0);
+  const rescueFrame = useRef(0);
 
-  const rescueIfLost = useCallback(() => {
+  const watchFocus = useCallback(() => {
+    rescueFrame.current = 0;
     if (!rescueArmed.current) {
       return;
     }
     const active = document.activeElement;
     if (active === null || active === document.body) {
-      rescueArmed.current = false;
+      // Continua conferindo: o diálogo que fecha pode devolver o foco ao gatilho logo depois,
+      // e a tela relida tirar o gatilho em seguida (a ordem muda com a rede).
       anchor.current?.focus({ preventScroll: true });
     }
+    if (performance.now() < rescueDeadline.current) {
+      rescueFrame.current = requestAnimationFrame(watchFocus);
+    }
   }, []);
+
+  const watchFor = useCallback(
+    (ms: number) => {
+      rescueDeadline.current = Math.max(rescueDeadline.current, performance.now() + ms);
+      if (rescueFrame.current === 0) {
+        rescueFrame.current = requestAnimationFrame(watchFocus);
+      }
+    },
+    [watchFocus],
+  );
 
   useEffect(() => {
     // O elemento focado que some (ou fica desabilitado) dispara `focusout` sem destino.
     const onFocusOut = (event: FocusEvent) => {
       if (rescueArmed.current && event.relatedTarget === null) {
-        requestAnimationFrame(rescueIfLost);
+        watchFor(RESCUE_AFTER_FOCUSOUT_MS);
       }
     };
     const disarm = () => {
@@ -99,8 +124,10 @@ export function PageFeedbackProvider({
       document.removeEventListener('focusout', onFocusOut, true);
       document.removeEventListener('pointerdown', disarm, true);
       document.removeEventListener('keydown', disarm, true);
+      cancelAnimationFrame(rescueFrame.current);
+      rescueFrame.current = 0;
     };
-  }, [rescueIfLost]);
+  }, [watchFor]);
   const hadUrlNotice = Boolean(initial || initialError);
 
   useEffect(() => {
@@ -128,13 +155,10 @@ export function PageFeedbackProvider({
         key: counter.current++,
       });
       rescueArmed.current = true;
-      requestAnimationFrame(() => {
-        anchor.current?.scrollIntoView({ block: 'nearest' });
-        // A tela relida pode ter chegado antes do retorno e já ter levado o foco embora.
-        rescueIfLost();
-      });
+      watchFor(RESCUE_AFTER_FEEDBACK_MS);
+      requestAnimationFrame(() => anchor.current?.scrollIntoView({ block: 'nearest' }));
     },
-    [rescueIfLost],
+    [watchFor],
   );
 
   const value = useMemo(() => show, [show]);

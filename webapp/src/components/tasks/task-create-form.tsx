@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useRef } from 'react';
+import { Fragment, useActionState, useEffect, useRef } from 'react';
 import { criarTarefa, type TaskFormState } from '@/app/_actions/tasks';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
@@ -62,76 +62,80 @@ export function TaskCreateForm({
   return (
     <form
       id={id}
-      key={formKey}
       action={formAction}
       onSubmit={sizeGuard.onSubmit}
       className="card mt-3 space-y-3 p-4"
       aria-label={`Nova tarefa para ${clientName}`}
       noValidate
     >
-      {/* O cliente vem da tela (campo oculto): o erro dele (cliente arquivado no meio do caminho)
+      {/* Só os campos são recriados quando o resultado muda (o `defaultValue` passa a
+          ser o enviado): o botão de envio continua montado, e o foco de quem enviou fica
+          nele em vez de cair no <body> (ARQUITETURA §15). */}
+      <Fragment key={formKey}>
+        {/* O cliente vem da tela (campo oculto): o erro dele (cliente arquivado no meio do caminho)
           aparece no alerta do formulário. */}
-      <FormAlerts
-        state={state}
-        fields={[...FIELDS, 'clientUlid']}
-        localError={sizeGuard.error ?? fieldErrors(state, 'clientUlid')?.[0] ?? null}
-      />
-      <input type="hidden" name={TASK_FORM_FIELDS.clientUlid} value={clientUlid} />
-      <Field id="tarefa-titulo" label="Título" errors={errors('title')}>
-        <Input
-          {...fieldA11y('tarefa-titulo', errors('title'))}
-          name={TASK_FORM_FIELDS.title}
-          maxLength={TASK_TITLE_MAX}
-          aria-required="true"
-          autoComplete="off"
-          // O formulário abre por um clique em "Nova tarefa": o foco vai para o primeiro campo.
-          autoFocus
-          defaultValue={value('title', '')}
+        <FormAlerts
+          state={state}
+          fields={[...FIELDS, 'clientUlid']}
+          localError={sizeGuard.error ?? fieldErrors(state, 'clientUlid')?.[0] ?? null}
         />
-      </Field>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Field id="tarefa-responsavel" label="Responsável" errors={errors('assignee')}>
-          <Select
-            {...fieldA11y('tarefa-responsavel', errors('assignee'))}
-            name={TASK_FORM_FIELDS.assignee}
-            defaultValue={value('assignee', '')}
-          >
-            <option value="">Ninguém</option>
-            {assignees.map((person) => (
-              <option key={person.ulid} value={person.ulid}>
-                {person.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          id="tarefa-prazo"
-          label="Prazo"
-          errors={errors('dueAt')}
-          hint={`Data e hora no fuso do cliente (${timeZoneLabel}).`}
-        >
+        <input type="hidden" name={TASK_FORM_FIELDS.clientUlid} value={clientUlid} />
+        <Field id="tarefa-titulo" label="Título" errors={errors('title')}>
           <Input
-            {...fieldA11y('tarefa-prazo', errors('dueAt'))}
-            name={TASK_FORM_FIELDS.dueAt}
-            type="datetime-local"
-            defaultValue={value('dueAt', '')}
+            {...fieldA11y('tarefa-titulo', errors('title'))}
+            name={TASK_FORM_FIELDS.title}
+            maxLength={TASK_TITLE_MAX}
+            aria-required="true"
+            autoComplete="off"
+            // O formulário abre por um clique em "Nova tarefa": o foco vai para o primeiro campo.
+            autoFocus
+            defaultValue={value('title', '')}
           />
         </Field>
-        <Field id="tarefa-prioridade" label="Prioridade" errors={errors('priority')}>
-          <Select
-            {...fieldA11y('tarefa-prioridade', errors('priority'))}
-            name={TASK_FORM_FIELDS.priority}
-            defaultValue={value('priority', priority)}
-            onChange={(event) => onPriorityChange(event.target.value)}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field id="tarefa-responsavel" label="Responsável" errors={errors('assignee')}>
+            <Select
+              {...fieldA11y('tarefa-responsavel', errors('assignee'))}
+              name={TASK_FORM_FIELDS.assignee}
+              defaultValue={value('assignee', '')}
+            >
+              <option value="">Ninguém</option>
+              {assignees.map((person) => (
+                <option key={person.ulid} value={person.ulid}>
+                  {person.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
+            id="tarefa-prazo"
+            label="Prazo"
+            errors={errors('dueAt')}
+            hint={`Data e hora no fuso do cliente (${timeZoneLabel}).`}
           >
-            {priorities.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
-      </div>
+            <Input
+              {...fieldA11y('tarefa-prazo', errors('dueAt'))}
+              name={TASK_FORM_FIELDS.dueAt}
+              type="datetime-local"
+              defaultValue={value('dueAt', '')}
+            />
+          </Field>
+          <Field id="tarefa-prioridade" label="Prioridade" errors={errors('priority')}>
+            <Select
+              {...fieldA11y('tarefa-prioridade', errors('priority'))}
+              name={TASK_FORM_FIELDS.priority}
+              defaultValue={value('priority', priority)}
+              onChange={(event) => onPriorityChange(event.target.value)}
+            >
+              {priorities.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+      </Fragment>
       <SubmitButton pendingLabel="Criando…">Criar tarefa</SubmitButton>
     </form>
   );

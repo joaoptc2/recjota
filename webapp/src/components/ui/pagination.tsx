@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import NextLink from 'next/link';
 import { cn } from './cn';
+import { focusAfterNavigation } from './focus-after-navigation-attribute';
 import {
   pageHref,
   paginationItems,
@@ -11,7 +12,11 @@ import {
 /**
  * Paginação em pt-BR (no Laravel a da biblioteca saía em inglês, TELAS-238).
  * Links comuns (`?pagina=N`), então funciona sem JavaScript; os outros
- * filtros da URL são preservados.
+ * filtros da URL são preservados. Na primeira e na última página, "Anterior"
+ * e "Próxima" viram texto indisponível (`role="link"` + `aria-disabled`),
+ * focável pelo script (`tabIndex=-1`) e com o mesmo `id` do link: quem chega
+ * à última página pela "Próxima" do teclado fica nela, em vez de o foco cair
+ * no `<body>` (`FocusAfterNavigation`, ARQUITETURA §15).
  */
 export interface PaginationProps {
   page: number;
@@ -52,7 +57,12 @@ export function Pagination({
     ITEM,
     'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
   );
-  const disabledClass = cn(ITEM, 'cursor-not-allowed text-slate-300 dark:text-slate-700');
+  const disabledClass = cn(
+    ITEM,
+    'cursor-not-allowed text-slate-300 outline-none focus-visible:outline-2 focus-visible:outline-brand-600 dark:text-slate-700',
+  );
+  const previousId = `${param}-anterior`;
+  const nextId = `${param}-proxima`;
 
   return (
     <nav
@@ -65,12 +75,25 @@ export function Pagination({
       <ul className="flex items-center gap-1">
         <li>
           {page > 1 ? (
-            <NextLink href={href(page - 1)} className={linkClass} rel="prev">
+            <NextLink
+              id={previousId}
+              href={href(page - 1)}
+              className={linkClass}
+              rel="prev"
+              {...focusAfterNavigation(previousId)}
+            >
               <ChevronLeft aria-hidden="true" size={16} />
               <span>Anterior</span>
             </NextLink>
           ) : (
-            <span className={disabledClass} aria-disabled="true">
+            // biome-ignore lint/a11y/useSemanticElements: link indisponível, sem destino (um <a> sem href não é link para o leitor de tela)
+            <span
+              id={previousId}
+              role="link"
+              tabIndex={-1}
+              className={disabledClass}
+              aria-disabled="true"
+            >
               <ChevronLeft aria-hidden="true" size={16} />
               <span>Anterior</span>
             </span>
@@ -100,12 +123,25 @@ export function Pagination({
         )}
         <li>
           {page < totalPages ? (
-            <NextLink href={href(page + 1)} className={linkClass} rel="next">
+            <NextLink
+              id={nextId}
+              href={href(page + 1)}
+              className={linkClass}
+              rel="next"
+              {...focusAfterNavigation(nextId)}
+            >
               <span>Próxima</span>
               <ChevronRight aria-hidden="true" size={16} />
             </NextLink>
           ) : (
-            <span className={disabledClass} aria-disabled="true">
+            // biome-ignore lint/a11y/useSemanticElements: link indisponível, sem destino (um <a> sem href não é link para o leitor de tela)
+            <span
+              id={nextId}
+              role="link"
+              tabIndex={-1}
+              className={disabledClass}
+              aria-disabled="true"
+            >
               <span>Próxima</span>
               <ChevronRight aria-hidden="true" size={16} />
             </span>

@@ -73,6 +73,9 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   await expect(
     page.getByText('O prazo de decisão precisa ser de pelo menos 1 hora.'),
   ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Salvar configuração de aprovação' }),
+  ).toBeFocused();
   await page.getByLabel('Prazo de decisão (horas)').fill('24');
   await page.getByRole('button', { name: 'Salvar configuração de aprovação' }).click();
   await expect(
@@ -84,6 +87,8 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   await page.getByLabel('Situação').selectOption('paused');
   await page.getByRole('button', { name: 'Salvar dados do cliente' }).click();
   await expect(page.getByText('Dados do cliente salvos.')).toBeVisible();
+  // Os campos são recriados com o que foi gravado; o botão fica montado e com o foco.
+  await expect(page.getByRole('button', { name: 'Salvar dados do cliente' })).toBeFocused();
 
   // Foto grande (≈ 9 MB, acima até do teto de 3 MB do proxy): o erro aparece no
   // campo, sem página de erro 500 (CLIENTES-186).
@@ -151,6 +156,9 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   await expect(invite.getByLabel('E-mail')).toHaveValue('');
   await expect(invite.getByLabel('Nome (opcional)')).toHaveValue('');
   await expect(invite.getByLabel('Papel')).toHaveValue('client_viewer');
+  // Os campos são recriados limpos, mas o botão continua montado e com o foco de quem enviou
+  // (o formulário inteiro recriado o largava no <body>).
+  await expect(invite.getByRole('button', { name: 'Enviar convite' })).toBeFocused();
 
   // Cancelar pede confirmação e mostra o retorno no topo.
   await pending.getByRole('button', { name: 'Cancelar' }).click();
@@ -159,6 +167,9 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
     `Convite de ${email} cancelado. O link deixou de funcionar.`,
   );
   await expect(page.getByRole('listitem').filter({ hasText: email })).toHaveCount(0);
+  // A linha saiu com o botão que abriu a confirmação: o foco vai para o retorno no topo, não
+  // para o <body> (ARQUITETURA §15, "Foco em controle que fica indisponível").
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
 
   // Dar acesso a alguém da equipe e remover, com a confirmação no diálogo.
   await page
@@ -177,6 +188,7 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
     `${DEMO.criador.name} não tem mais acesso a ${name}.`,
   );
   await expect(page.getByRole('listitem').filter({ hasText: DEMO.criador.email })).toHaveCount(0);
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
 
   // Na lista, o cliente novo aparece com a situação e o fuso.
   await page.goto('/painel/clientes');
@@ -245,6 +257,7 @@ test('Configurações: owner vê equipe e convites; cor inválida mostra o erro 
   await expect(
     page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
   ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Salvar dados da agência' })).toBeFocused();
   // Nada mudou: o nome da agência continua o do .env do e2e.
   await page.reload();
   await expect(page.getByLabel('Nome da agência')).toHaveValue('Agência Demo');
@@ -265,11 +278,17 @@ test('owner troca o papel de uma pessoa do cliente e o retorno aparece no topo',
 
   await waitForHydration(julia.getByRole('button', { name: 'Mudar papel' }));
   await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_admin');
-  await julia.getByRole('button', { name: 'Mudar papel' }).click();
+  // Pelo teclado: o botão continua montado e focado quando o papel muda (só a lista é recriada).
+  const change = julia.getByRole('button', { name: /^(Mudar papel|Salvando…)$/ });
+  await change.focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-success')).toHaveText(
     'Júlia do Bonsai agora é Aprovador do cliente.',
   );
   await expect(julia).toContainText('Aprovador do cliente');
+  await expect(julia.getByLabel('Papel de Júlia do Bonsai')).toHaveValue('client_admin');
+  await expect(change).toHaveText('Mudar papel');
+  await expect(change).toBeFocused();
 
   await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_viewer');
   await julia.getByRole('button', { name: 'Mudar papel' }).click();
@@ -348,6 +367,8 @@ test('texto além do limite: o campo para no maxLength e um corpo acima de 1 MB 
   }
   await page.getByRole('button', { name: 'Salvar dados do cliente' }).click();
   await expect(page.getByText('Dados do cliente salvos.')).toBeVisible();
+  // Os campos são recriados com o que foi gravado; o botão fica montado e com o foco.
+  await expect(page.getByRole('button', { name: 'Salvar dados do cliente' })).toBeFocused();
 
   // Sem o maxLength (página alterada, extensão do navegador): 1,1 MB num campo. O Next
   // recusaria o corpo antes do caso de uso (413) e a tela iria para o "Erro 500"; o
@@ -416,6 +437,8 @@ test('nomes, e-mails e endereços longos sem espaço não alargam as telas de cl
   await page.getByLabel('Observações (opcional)').fill(`Drive: ${notesUrl}`);
   await page.getByRole('button', { name: 'Salvar dados do cliente' }).click();
   await expect(page.getByText('Dados do cliente salvos.')).toBeVisible();
+  // Os campos são recriados com o que foi gravado; o botão fica montado e com o foco.
+  await expect(page.getByRole('button', { name: 'Salvar dados do cliente' })).toBeFocused();
   await page.getByLabel('Diretrizes da marca (opcional)').fill(`Manual: ${guidelinesUrl}`);
   await page.getByRole('button', { name: 'Salvar configuração de aprovação' }).click();
   await expect(page.getByText('Configuração de aprovação salva.')).toBeVisible();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { Fragment, useActionState } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { LinkButton } from '@/components/ui/button';
 import { ColorField } from '@/components/ui/color-field';
@@ -67,114 +67,123 @@ export function ClientForm({
     <>
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
-        key={formKey}
         action={formAction}
         onSubmit={sizeGuard.onSubmit}
         className="grid gap-4 sm:grid-cols-2"
         noValidate
       >
-        <Field id="name" label="Nome do cliente" errors={errors('name')} className="sm:col-span-2">
-          <Input
-            {...fieldA11y('name', errors('name'))}
-            name="name"
-            required
-            maxLength={CLIENT_TEXT_MAX}
-            autoComplete="organization"
-            defaultValue={value('name')}
-          />
-        </Field>
-        <Field id="legalName" label="Razão social (opcional)" errors={errors('legalName')}>
-          <Input
-            {...fieldA11y('legalName', errors('legalName'))}
-            name="legalName"
-            maxLength={CLIENT_TEXT_MAX}
-            defaultValue={value('legalName')}
-          />
-        </Field>
-        <Field id="document" label="CNPJ ou CPF (opcional)" errors={errors('document')}>
-          <Input
-            {...fieldA11y('document', errors('document'))}
-            name="document"
-            maxLength={DOCUMENT_MAX}
-            inputMode="numeric"
-            defaultValue={value('document')}
-          />
-        </Field>
-        <Field
-          id="timezone"
-          label="Fuso horário"
-          errors={errors('timezone')}
-          hint="As datas deste cliente (posts, prazos, validade de acesso) aparecem neste fuso."
-        >
-          <Select
-            {...fieldA11y('timezone', errors('timezone'))}
-            name="timezone"
-            defaultValue={value('timezone')}
+        {/* Só os campos são recriados quando o resultado muda (o `defaultValue` passa a
+            ser o gravado ou o enviado): o botão de envio continua montado, e o foco de quem
+            enviou fica nele em vez de cair no <body> (ARQUITETURA §15). */}
+        <Fragment key={formKey}>
+          <Field
+            id="name"
+            label="Nome do cliente"
+            errors={errors('name')}
+            className="sm:col-span-2"
           >
-            <optgroup label="Brasil">
-              {brazilTimezones.map((zone) => (
-                <option key={zone} value={zone}>
-                  {zone}
+            <Input
+              {...fieldA11y('name', errors('name'))}
+              name="name"
+              required
+              maxLength={CLIENT_TEXT_MAX}
+              autoComplete="organization"
+              defaultValue={value('name')}
+            />
+          </Field>
+          <Field id="legalName" label="Razão social (opcional)" errors={errors('legalName')}>
+            <Input
+              {...fieldA11y('legalName', errors('legalName'))}
+              name="legalName"
+              maxLength={CLIENT_TEXT_MAX}
+              defaultValue={value('legalName')}
+            />
+          </Field>
+          <Field id="document" label="CNPJ ou CPF (opcional)" errors={errors('document')}>
+            <Input
+              {...fieldA11y('document', errors('document'))}
+              name="document"
+              maxLength={DOCUMENT_MAX}
+              inputMode="numeric"
+              defaultValue={value('document')}
+            />
+          </Field>
+          <Field
+            id="timezone"
+            label="Fuso horário"
+            errors={errors('timezone')}
+            hint="As datas deste cliente (posts, prazos, validade de acesso) aparecem neste fuso."
+          >
+            <Select
+              {...fieldA11y('timezone', errors('timezone'))}
+              name="timezone"
+              defaultValue={value('timezone')}
+            >
+              <optgroup label="Brasil">
+                {brazilTimezones.map((zone) => (
+                  <option key={zone} value={zone}>
+                    {zone}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Outros fusos">
+                {otherTimezones.map((zone) => (
+                  <option key={zone} value={zone}>
+                    {zone}
+                  </option>
+                ))}
+              </optgroup>
+            </Select>
+          </Field>
+          <Field id="status" label="Situação" errors={errors('status')}>
+            <Select
+              {...fieldA11y('status', errors('status'))}
+              name="status"
+              defaultValue={value('status')}
+            >
+              {ClientStatus.values.map((status) => (
+                <option key={status} value={status}>
+                  {ClientStatus.label(status)}
                 </option>
               ))}
-            </optgroup>
-            <optgroup label="Outros fusos">
-              {otherTimezones.map((zone) => (
-                <option key={zone} value={zone}>
-                  {zone}
-                </option>
-              ))}
-            </optgroup>
-          </Select>
-        </Field>
-        <Field id="status" label="Situação" errors={errors('status')}>
-          <Select
-            {...fieldA11y('status', errors('status'))}
-            name="status"
-            defaultValue={value('status')}
+            </Select>
+          </Field>
+          <Field
+            id="contractStart"
+            label="Início do contrato (opcional)"
+            errors={errors('contractStart')}
           >
-            {ClientStatus.values.map((status) => (
-              <option key={status} value={status}>
-                {ClientStatus.label(status)}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          id="contractStart"
-          label="Início do contrato (opcional)"
-          errors={errors('contractStart')}
-        >
-          <Input
-            {...fieldA11y('contractStart', errors('contractStart'))}
-            name="contractStart"
-            type="date"
-            defaultValue={value('contractStart')}
+            <Input
+              {...fieldA11y('contractStart', errors('contractStart'))}
+              name="contractStart"
+              type="date"
+              defaultValue={value('contractStart')}
+            />
+          </Field>
+          <ColorField
+            id="primaryColor"
+            label="Cor do cliente (opcional)"
+            defaultValue={value('primaryColor')}
+            placeholder={agencyColor}
+            errors={errors('primaryColor')}
+            hint="Usada no portal e na página de aprovação. Em branco, vale a cor da agência."
+            optional
           />
-        </Field>
-        <ColorField
-          id="primaryColor"
-          label="Cor do cliente (opcional)"
-          defaultValue={value('primaryColor')}
-          placeholder={agencyColor}
-          errors={errors('primaryColor')}
-          hint="Usada no portal e na página de aprovação. Em branco, vale a cor da agência."
-          optional
-        />
-        <Field
-          id="notes"
-          label="Observações (opcional)"
-          errors={errors('notes')}
-          className="sm:col-span-2"
-        >
-          <Textarea
-            {...fieldA11y('notes', errors('notes'))}
-            name="notes"
-            rows={4}
-            maxLength={NOTES_MAX}
-            defaultValue={value('notes')}
-          />
-        </Field>
+          <Field
+            id="notes"
+            label="Observações (opcional)"
+            errors={errors('notes')}
+            className="sm:col-span-2"
+          >
+            <Textarea
+              {...fieldA11y('notes', errors('notes'))}
+              name="notes"
+              rows={4}
+              maxLength={NOTES_MAX}
+              defaultValue={value('notes')}
+            />
+          </Field>
+        </Fragment>
         <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
           <LinkButton href={cancelHref} variant="secondary">
             Cancelar

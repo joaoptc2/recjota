@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { Fragment, useActionState } from 'react';
 import { type BriefFormState, registrarBriefing } from '@/app/_actions/briefs';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { LinkButton } from '@/components/ui/button';
@@ -36,43 +36,47 @@ export function BriefForm({
     <>
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
-        key={formKey}
         action={formAction}
         onSubmit={sizeGuard.onSubmit}
         className="grid grid-cols-1 gap-4"
         noValidate
       >
-        <ClientField
-          id="briefing-cliente"
-          name={BRIEF_FORM_FIELDS.clientUlid}
-          options={clients}
-          defaultValue={fieldValue(state, 'clientUlid') ?? selectedClient ?? ''}
-          errors={errors('clientUlid')}
-        />
-        <Field id="briefing-titulo" label="Título" errors={errors('title')}>
-          <Input
-            {...fieldA11y('briefing-titulo', errors('title'))}
-            name={BRIEF_FORM_FIELDS.title}
-            maxLength={BRIEF_TITLE_MAX}
-            aria-required="true"
-            autoComplete="off"
-            defaultValue={fieldValue(state, 'title') ?? ''}
+        {/* Só os campos são recriados quando o resultado muda (o `defaultValue` passa a
+            ser o enviado): o botão de envio continua montado, e o foco de quem enviou fica
+            nele em vez de cair no <body> (ARQUITETURA §15). */}
+        <Fragment key={formKey}>
+          <ClientField
+            id="briefing-cliente"
+            name={BRIEF_FORM_FIELDS.clientUlid}
+            options={clients}
+            defaultValue={fieldValue(state, 'clientUlid') ?? selectedClient ?? ''}
+            errors={errors('clientUlid')}
           />
-        </Field>
-        <Field
-          id="briefing-texto"
-          label="Briefing (opcional)"
-          errors={errors('body')}
-          hint="O que o cliente pediu: objetivo, público, formato, prazos e referências."
-        >
-          <Textarea
-            {...fieldA11y('briefing-texto', errors('body'))}
-            name={BRIEF_FORM_FIELDS.body}
-            rows={8}
-            maxLength={BRIEF_BODY_MAX}
-            defaultValue={fieldValue(state, 'body') ?? ''}
-          />
-        </Field>
+          <Field id="briefing-titulo" label="Título" errors={errors('title')}>
+            <Input
+              {...fieldA11y('briefing-titulo', errors('title'))}
+              name={BRIEF_FORM_FIELDS.title}
+              maxLength={BRIEF_TITLE_MAX}
+              aria-required="true"
+              autoComplete="off"
+              defaultValue={fieldValue(state, 'title') ?? ''}
+            />
+          </Field>
+          <Field
+            id="briefing-texto"
+            label="Briefing (opcional)"
+            errors={errors('body')}
+            hint="O que o cliente pediu: objetivo, público, formato, prazos e referências."
+          >
+            <Textarea
+              {...fieldA11y('briefing-texto', errors('body'))}
+              name={BRIEF_FORM_FIELDS.body}
+              rows={8}
+              maxLength={BRIEF_BODY_MAX}
+              defaultValue={fieldValue(state, 'body') ?? ''}
+            />
+          </Field>
+        </Fragment>
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <LinkButton href={cancelHref} variant="secondary">
             Cancelar

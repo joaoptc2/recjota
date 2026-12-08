@@ -905,6 +905,86 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   levam um sufixo aleatório, não só a hora (dois testes no mesmo
   milissegundo geravam a mesma imagem e o segundo caía em "já estava na
   biblioteca"). Conferido com `--repeat-each=5 --workers=4` sob carga.
+- **Foco em controle que fica indisponível** (decisão única para a classe,
+  Fase B, bloco 2, rodada final): o atributo `disabled` faz o navegador largar
+  no `<body>` o foco do botão que fica desabilitado com o foco nele, e o mesmo
+  acontece com o elemento focado que some (a linha da lista que a ação tirou, o
+  link que a navegação troca). Quem usa teclado ou leitor de tela recomeçava do
+  topo da página (WCAG 2.4.3). Os casos achados: o "Salvar rascunho" durante o
+  salvamento automático, o "Mover para este dia" do menu "Reagendar" e os
+  botões do "Mover tarefa" durante o envio, as setas do preview do carrossel e
+  das mídias do post na ponta, as páginas da biblioteca do composer, o
+  briefing que sai do filtro com o botão "Mudar situação", a linha do convite
+  cancelado, o "Limpar filtros" do calendário, a "Próxima" na última página e
+  os formulários recriados pela `key` depois do envio (convite, cliente,
+  configuração, branding, campanha, briefing, evento, nova tarefa, papel e
+  situação do briefing). A regra, em quatro partes:
+  - **Indisponível sem tirar o foco.** O `Button` com `pending` nunca usa
+    `disabled`: fica com `aria-disabled="true"` e `aria-busy`, mostra o texto
+    de espera e recusa a ativação (`unavailableProps` em
+    `src/components/ui/button.tsx`: o clique, o Enter e o Espaço, que o
+    navegador transforma em clique, e o envio implícito do formulário, também
+    um clique no botão de envio, recebem `preventDefault` e não chamam o
+    `onClick`; o `requestSubmit` do código não passa por ele). Vale para todo
+    `SubmitButton`, `ConfirmButton`, `ActionButton` e diálogo dos blocos 1 e 2.
+    O botão que pode estar com o foco no instante em que fica indisponível usa
+    `focusableWhenDisabled` (mesmo efeito com `disabled`): as setas na ponta, o
+    "Salvar rascunho" com o salvamento parado, o "Mover" da biblioteca e o
+    gatilho do `ConfirmButton` com a seleção vazia, as páginas da biblioteca do
+    composer (que continuam montadas enquanto a próxima carrega), os botões do
+    "Mover tarefa". As classes `.btn-*` e as setas têm o estilo de
+    `aria-disabled`. O atributo `disabled` fica só para o controle que já nasce
+    indisponível e não deve entrar na ordem do Tab ("Enviar para aprovação", a
+    coluna atual do "Mover tarefa", o "Cancelar" de um diálogo durante o envio,
+    que ninguém alcança com o envio em andamento).
+  - **O que some leva o foco a um alvo previsível.** O `PageFeedbackProvider`
+    (`src/components/feedback/page-feedback.tsx`), ao mostrar um retorno,
+    confere a cada quadro, por 3 s, e a cada `focusout` sem destino, até a
+    próxima tecla ou toque, se o foco se perdeu (está no `<body>`); se perdeu, o
+    foco vai para o alerta do topo (`tabIndex=-1`, `aria-live`). A conferência
+    continua depois de um resgate: o diálogo de confirmação que fecha devolve o
+    foco ao gatilho, e a tela relida tira o gatilho logo depois (a ordem muda
+    com a rede; achado no e2e do celular). Quem já está em outro
+    controle continua onde está. Nos quadros (calendário e tarefas), o menu
+    fechado depois de uma recusa que tirou o puxador da tela (post publicado ou
+    tarefa excluída por fora) leva o foco ao alerta do quadro, que repete a
+    recusa; no composer, o ✕ de uma mídia leva o foco ao ✕ seguinte (ou a
+    "Escolher da biblioteca"), e o retorno do "Salvar rascunho" ao botão ou à
+    mensagem (seção 18).
+  - **Recriar só os campos, nunca o botão.** Os formulários que voltam aos
+    valores gravados ou enviados com uma `key` (o `defaultValue` só vale na
+    montagem) põem a `key` num `Fragment` em volta dos campos (ou só na lista,
+    no "Mudar papel" e no "Mudar situação"), e o botão de envio continua
+    montado: o foco de quem enviou fica nele, no sucesso e no erro. Antes o
+    `<form>` inteiro era recriado e o foco caía no `<body>`.
+  - **Link que some com a navegação que ele faz.** O link marca
+    `data-focus-after-navigation="<id>"` (`focusAfterNavigation(id)`,
+    `src/components/ui/focus-after-navigation-attribute.ts`) e o
+    `FocusAfterNavigation`, montado uma vez na casca do painel, leva o foco ao
+    elemento `<id>` quando o endereço do link chega com o foco perdido (o
+    roteador troca o endereço no mesmo commit da tela nova; desiste depois de
+    15 s). "Limpar filtros" (barra e estados vazios do calendário) leva à
+    lista "Filtrar por status"; "Anterior"/"Próxima" da paginação e as setas
+    "Período anterior"/"Próximo período" do calendário, na primeira/última
+    página ou no fim da faixa (1900–9998), viram texto indisponível com o mesmo
+    `id` (`role="link"`, `aria-disabled`, `tabIndex=-1`: focável pelo script,
+    fora da ordem do Tab), e o foco fica nele, no mesmo lugar.
+  Descartado: devolver o foco "ao `<body>` e deixar o leitor de tela se virar"
+  (o que havia), e trocar todo `disabled` por `aria-disabled` (o botão que já
+  nasce indisponível entraria na ordem do Tab sem motivo). Os e2e conferem
+  `document.activeElement` depois da ação (`toBeFocused` no alvo e, onde a
+  falha era essa, que não é o `<body>`): `posts.spec.ts` (o "Salvar rascunho"
+  durante e depois do salvamento automático; as setas das mídias, do preview e
+  das páginas da biblioteca), `calendario.spec.ts` (o menu recusado sem
+  conexão e com o post publicado por fora; "Limpar filtros" da barra e do
+  estado vazio; a seta no fim da faixa), `tarefas.spec.ts` (o menu recusado com
+  a tarefa excluída por fora; o título, que recebe o foco, depois do título
+  vazio recusado),
+  `planejamento.spec.ts` (o "Mudar situação" e o briefing que sai do filtro; o
+  "Criar campanha" depois da recusa), `biblioteca.spec.ts` (a paginação) e
+  `clientes.spec.ts` (o convite enviado e o cancelado, o acesso removido, os
+  formulários de cliente, configuração e branding, o "Mudar papel");
+  `tests/unit/ui/button.test.tsx` confere o `Button` e o `unavailableProps`.
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 
@@ -1519,12 +1599,12 @@ Decisões e diferenças em relação ao Laravel:
   inesperado, formulário grande demais) ou, com erro de campo, "O rascunho
   não foi salvo. Corrija o que está indicado e tente de novo:" com a lista
   dos erros (cada campo continua com o seu). **Só quando o foco se perdeu**
-  (está no `<body>`, para onde vai o do botão desabilitado durante o envio,
-  no próprio botão ou na região; `isFocusUnclaimed` em
+  (está no `<body>`, no próprio botão ou na região; `isFocusUnclaimed` em
   `src/components/ui/form-keyboard.ts`), a região é levada à tela
   (`scrollIntoView`, com margem para a barra inferior do celular) e o foco
-  volta ao "Salvar rascunho" ou, se o botão continua desabilitado, vai para
-  a mensagem. Quem voltou à legenda (ou a outro controle) com o salvamento
+  fica no "Salvar rascunho" (que continua focado durante o envio:
+  indisponível por `aria-disabled`, não pelo atributo `disabled`, seção 15)
+  ou, se o salvamento parou, vai para a mensagem. Quem voltou à legenda (ou a outro controle) com o salvamento
   em andamento continua onde está, sem a tela rolar, e a região `aria-live`
   anuncia o retorno: tirar o foco dele perdia o que se digitava depois da
   resposta, o Espaço seguinte acionava o botão e gravava uma versão que
@@ -1574,9 +1654,27 @@ Decisões e diferenças em relação ao Laravel:
   automático: o motivo aparece junto dos botões (o "Salvar rascunho"
   desabilitado aponta para ele com `aria-describedby`) e o indicador diz
   "Salvamento automático parado: recarregue a página para continuar (copie
-  antes o que não quer perder)."; quando quem descobriu foi o salvamento
-  automático, o motivo aparece também no topo (quem escreve na legenda pode
-  estar lá), sem segundo anúncio para o leitor de tela. O indicador é "salvo
+  antes o que não quer perder)."; o motivo aparece também num alerta no topo
+  do composer, que **acompanha a rolagem** (`sticky`, logo abaixo do
+  cabeçalho fixo do celular), sem segundo anúncio para o leitor de tela,
+  quando quem descobriu foi o salvamento automático ou quando a resposta do
+  "Salvar rascunho" chegou com o foco em outro controle (a pessoa voltou à
+  legenda durante o envio: o retorno junto dos botões não foi levado à tela, e
+  ela continuava escrevendo num composer que não salvava mais, sem nada
+  visível no celular; `feedbackOnScreen`). **O "Salvar rascunho" não fica
+  indisponível durante o salvamento automático** (rodada final): com o
+  `disabled`, o foco de quem estava nele caía no `<body>` quando o temporizador
+  disparava e o Enter seguinte não fazia nada. O clique que chega com o
+  salvamento automático em andamento — inclusive no mesmo instante em que o
+  temporizador dispara, antes de a tela mudar, quando o botão ainda parecia
+  disponível — é guardado (`saveQueued`; o botão mostra "Salvando…") e sai
+  depois da resposta dele, com a versão que ele gravou: os dois saíam com a
+  mesma `expectedVersion` e o segundo recebia um falso 409 ("alterado em outra
+  janela… o que você mudou aqui ainda não foi salvo", frase falsa) e parava o
+  salvamento. Se o salvamento automático descobriu um bloqueio, nada sai e o
+  motivo aparece junto do botão. O inverso também vale: o envio marca
+  `saveInFlight` no próprio `onSubmit` e o temporizador não sai até a
+  resposta. O indicador é "salvo
   automaticamente às HH:MM:SS" no fuso do cliente (hora do servidor). Ele e
   o erro do campo Mídia ficam num elemento próprio com `min-w-0` e
   `overflow-wrap:anywhere` (o `FieldError` também): a mensagem de mídia
@@ -1679,8 +1777,11 @@ Decisões e diferenças em relação ao Laravel:
   levam legenda; o primeiro comentário some do formulário mas o texto já
   digitado continua guardado (campo oculto), como no Laravel (POSTS-347).
 - **Preview** (POSTS-346): "Vídeo no feed" na moldura do Reel (o motor
-  publica como Reels), setas para ver cada item do carrossel, "sem mídia"
-  também no Reel; nome de usuário e legenda longos quebram em qualquer ponto.
+  publica como Reels), setas para ver cada item do carrossel (na ponta, a seta
+  fica invisível e indisponível, mas focável: quem chega ao último item pelo
+  teclado continua nela, que reaparece esmaecida com o foco; seção 15), "sem
+  mídia" também no Reel; nome de usuário e legenda longos quebram em qualquer
+  ponto.
 - **Biblioteca em modo seleção** (MIDIA-033, MIDIA-038, MIDIA-256,
   MIDIA-391): o botão "Escolher da biblioteca" abre a grade do cliente
   (busca, tipo, 24 por página, pela rota JSON `GET /api/midia/selecao`,
@@ -1702,9 +1803,13 @@ Decisões e diferenças em relação ao Laravel:
   (passo C2, seção 19), e a ordem do carrossel continua pelos botões. Mídia
   excluída da biblioteca sai da seleção com aviso.
   Foco com o teclado: remover pelo ✕ leva o foco ao ✕ da mídia seguinte (ou
-  da anterior) e, sem mídia, a "Escolher da biblioteca"; mover para a ponta
-  leva o foco à seta do outro lado (a clicada fica desabilitada) — antes o
-  foco caía no `<body>`.
+  da anterior) e, sem mídia, a "Escolher da biblioteca"; mover deixa o foco na
+  seta clicada, que acompanha a mídia, e na ponta ela fica indisponível e
+  focável (`aria-disabled`; o Enter seguinte não muda nada) — antes o foco
+  caía no `<body>`. Na biblioteca do composer, "Anterior"/"Próxima" continuam
+  montadas e focáveis enquanto a página seguinte carrega e na última página;
+  a pausa de 300 ms da busca só volta à página 1 quando a busca mudou (na
+  abertura, ela desfazia a "Próxima" usada nesses 300 ms: achado pelo e2e).
 - **"Enviar para aprovação"** fica visível e desabilitado, com a nota "O envio
   para aprovação chega na próxima etapa da nova versão..." (e, para quem não
   tem `approvals.request`, "Seu papel não envia posts para aprovação: quando
@@ -1773,7 +1878,14 @@ Decisões e diferenças em relação ao Laravel:
   o Enter em "Agendar para" e em "Publicar também em" e o Espaço depois da
   resposta, pelo evento `submit` (o "Salvar rascunho" é envio de formulário,
   o salvamento automático não: a contagem não depende do temporizador de
-  20 s); a seta no seletor de cliente, pela ausência de navegação.
+  20 s); a seta no seletor de cliente, pela ausência de navegação. Rodada
+  final: o temporizador de 20 s é capturado por `addInitScript` (o teste
+  chama o callback quando quer, sem esperar nem correr com o relógio) para
+  conferir o clique no mesmo instante do disparo (sem 409, versão 2, uma
+  gravação de conteúdo) e o foco no "Salvar rascunho" durante e depois do
+  salvamento automático (segurado por `page.route` até a conferência); o 409
+  com a pessoa de volta na legenda confere, a 390 px e no desktop, o alerta do
+  topo na tela, abaixo do cabeçalho, também depois de rolar até os botões.
 
 ## 19. Fase B — calendário: como ficou e decisões
 
@@ -1841,16 +1953,18 @@ Decisões e diferenças em relação ao Laravel:
   segue o seletor das telas com "Todos os clientes" (seção 16: alheio → 403,
   inexistente → 404, malformado → agregado, POSTS-164). **Com um cliente só,
   o calendário abre nele** (com os filtros de conta e campanha; no Laravel,
-  sem seletor, ficava na visão agregada sem eles; o POSTS-240 fica desmarcado
-  até o quadro de tarefas, que ele também cobre). Setas, "Hoje",
+  sem seletor, ficava na visão agregada sem eles; o quadro de tarefas do passo
+  C3 também abre no cliente, seção 20, POSTS-240). Setas, "Hoje",
   visões e "Limpar filtros" são links (`prefetch={false}`): cada troca cria
   uma entrada no histórico e "Voltar" a desfaz (no Laravel o `#[Url]` usava
   `replaceState`, TELAS-422).
 - **Navegação** (POSTS-090, POSTS-091): Semana anda 7 dias; Mês, **Lista** e
   Grade andam um mês **sem transbordo** (no Laravel a Lista usava `addMonths`
   e 31/01 + 1 ia para 03/03, pulando fevereiro, POSTS-235). Fora de 1900–9998
-  a seta fica desabilitada (a grade do mês transbordaria para um ano de cinco
-  dígitos, que o banco não grava). **Grade de feed:** os 6 meses civis que
+  a seta fica indisponível (a grade do mês transbordaria para um ano de cinco
+  dígitos, que o banco não grava): vira texto com `aria-disabled` e o mesmo
+  `id`, e quem chegou ao limite pela seta do teclado continua nela, em vez de
+  o foco cair no `<body>` (`FocusAfterNavigation`, seção 15). **Grade de feed:** os 6 meses civis que
   terminam no mês da âncora, rótulo "Julho a dezembro de 2026", e as setas e
   "Hoje" andam por ela (no Laravel o rótulo dizia "Últimos 6 meses", a
   consulta trazia todos os publicados de sempre, sem paginação, e as setas não
@@ -1883,7 +1997,10 @@ Decisões e diferenças em relação ao Laravel:
   mudar a lista trocava de página com a seta do teclado (WCAG 3.2.2; seção
   16). O formulário remonta (`key` com o estado) quando um link muda o estado:
   os campos usam `defaultValue` e, depois de "Limpar filtros" sem recarregar,
-  mostravam e reenviavam o filtro antigo (achado no e2e). Conta e campanha só
+  mostravam e reenviavam o filtro antigo (achado no e2e). "Limpar filtros"
+  (da barra e dos estados vazios) some com os filtros: depois dele o foco vai
+  para a lista "Filtrar por status", que passa a dizer "Todos os status"
+  (`FocusAfterNavigation`, seção 15; antes caía no `<body>`). Conta e campanha só
   com cliente escolhido e se houver (contas por usuário com ICU, sem usuário
   por último; campanhas por início decrescente, sem data por último; id como
   desempate, POSTS-348). No celular (abaixo de 640 px) cada lista ocupa uma
@@ -1965,10 +2082,17 @@ Decisões e diferenças em relação ao Laravel:
   o dia inválido fica no campo (com `aria-invalid`) e o resto (sem conexão,
   409, 403, 404) num alerta dentro do diálogo, sem marcar o campo, que tem
   uma data válida (rodada 2: tudo ia para o campo, e o leitor de tela o
-  anunciava como inválido); o menu continua aberto; ao fechar sem mover, o foco
-  volta ao puxador que o abriu (o menu não tem `DialogTrigger`; sem isso caía
-  no `<body>`, achado no e2e); depois de mover, o post foi para outro dia e o
-  foco vai para o alerta. No arrastar, o foco só vai para o alerta quando se
+  anunciava como inválido); o alerta entra numa região `aria-live` montada
+  com o menu (antes entrava no DOM já com o texto e o anúncio não era
+  garantido); o menu continua aberto e o foco fica em quem enviou: o campo ou
+  o "Mover para este dia", que continua focável durante o envio (`Button`
+  com `pending`, seção 15; com `disabled`, o foco caía no `<body>` com o
+  diálogo modal aberto, WCAG 2.4.3). Ao fechar sem mover, o foco volta ao
+  puxador que o abriu (o menu não tem `DialogTrigger`; sem isso caía no
+  `<body>`, achado no e2e); se o puxador sumiu (a recusa do post publicado por
+  fora relê a tela e tira o puxador), o foco vai para o alerta do calendário,
+  que repete a recusa (antes caía no `<body>` e nada aparecia na página);
+  depois de mover, o post foi para outro dia e o foco vai para o alerta. No arrastar, o foco só vai para o alerta quando se
   perdeu (o post foi montado em outro dia), pela mesma regra do composer
   (`isFocusUnclaimed`, seção 18). Todo fechamento do menu (Cancelar, Esc,
   fora, X e o sucesso) limpa os erros: o diálogo fica montado entre uma
@@ -2031,7 +2155,11 @@ Decisões e diferenças em relação ao Laravel:
   cor, ~1,1:1 — agora `dark:bg-current` também); no menu sem conexão, o
   campo não ganha `aria-invalid`; o "Ver" depois do "Calendário" do menu
   espera o endereço com `cliente=` vazio (as asserções de antes já valiam
-  antes do clique).
+  antes do clique). Rodada final: o menu recusado pelo teclado (sem conexão e
+  com o post publicado por fora com o menu aberto) mantém o foco no botão,
+  dentro do diálogo, e, sem o puxador, fecha com o foco no alerta do
+  calendário com a recusa; "Limpar filtros" pelo teclado deixa o foco na lista
+  de status; a seta que chega a dezembro de 9998 fica indisponível e focada.
   No teste de integração da Server Action, que lê `new Date()`, só o `Date`
   fica parado (`vi.useFakeTimers({ toFake: ['Date'] })`, depois de carregar
   os módulos: congelado antes, o `TZDate` do `@date-fns/tz` herdaria do
@@ -2090,7 +2218,9 @@ abaixo. Onde mora cada coisa:
 Decisões e diferenças em relação ao Laravel:
 
 - **Quadro** (POSTS-105 a POSTS-109, POSTS-196 a POSTS-200): 4 colunas lado a
-  lado a partir de 768 px e empilhadas abaixo, com o rótulo e a contagem;
+  lado a partir de 768 px e empilhadas abaixo, com o rótulo e a contagem
+  separados por espaço (o título dá o nome da região da coluna: "A fazer 1";
+  sem o espaço, o leitor de tela dizia "A fazer1");
   "vazio" na coluna sem tarefas; cartão com título, "{cliente} · {responsável}"
   (só com responsável) e o prazo `dd/mm/aaaa` no fuso do cliente da tarefa,
   "atrasada · " em vermelho e negrito quando vencido e não concluído (o
@@ -2118,7 +2248,13 @@ Decisões e diferenças em relação ao Laravel:
   cliente, dito na dica) e "Prioridade" (Normal por padrão; a escolhida fica
   para a próxima). A tarefa nasce "A fazer" com quem a criou; o formulário
   fecha, o retorno "Tarefa “…” criada em A fazer." aparece acima do quadro e o
-  foco volta a "Nova tarefa" (no Laravel nada aparecia, TELAS-428). Erros em
+  foco volta a "Nova tarefa" (no Laravel nada aparecia, TELAS-428).
+  **"Cancelar" descarta o que foi digitado** (divergência, TELAS-148): o
+  formulário é desmontado e volta vazio ao reabrir; só a prioridade, guardada
+  pelo quadro, fica. No Laravel o `$toggle('showForm')` só escondia o
+  formulário e título, responsável e prazo voltavam ao reabrir. Cancelar é
+  desistir: um título que volta sozinho dias depois (o estado do Livewire
+  vivia enquanto a página estivesse aberta) é mais surpresa do que ajuda. Erros em
   pt-BR abaixo de cada campo (no Laravel só o do título, em inglês,
   POSTS-146, TELAS-393); o formulário usa `noValidate` como os demais, então
   o título vazio ou só de espaços recebe a mensagem do servidor em pt-BR em
@@ -2151,9 +2287,13 @@ Decisões e diferenças em relação ao Laravel:
   (`useOptimistic`, "movendo…") e a tela relida pela Server Action
   (`refresh()`) confirma ou desfaz; o retorno "“…” foi para Em andamento."
   aparece no alerta acima do quadro (vermelho na recusa), com "Fechar aviso".
-  Foco: ao fechar o menu sem mover, volta ao puxador; depois de mover, o
-  cartão foi para outra coluna e o foco vai para o alerta; no arrastar, só
-  quando se perdeu (`isFocusUnclaimed`). Sem conexão: o aviso de conexão, sem
+  Foco: durante o envio os botões do menu ficam indisponíveis sem largar o
+  foco (o clicado mostra "Movendo…", seção 15) e a recusa entra numa região
+  `aria-live` do menu; ao fechar o menu sem mover, o foco volta ao puxador ou,
+  se ele sumiu (a tarefa foi excluída por fora e a tela relida a tirou), vai
+  para o alerta do quadro, que repete a recusa; depois de mover, o cartão foi
+  para outra coluna e o foco vai para o alerta; no arrastar, só quando se
+  perdeu (`isFocusUnclaimed`). Sem conexão: o aviso de conexão, sem
   afirmar que nada mudou. **O clique que fecha um arrastar** é ignorado só
   até o próximo `setTimeout(0)` (esse clique sai na mesma tarefa do navegador
   que o `pointerup`): com a janela de 400 ms do calendário, um clique de
@@ -2174,7 +2314,16 @@ Decisões e diferenças em relação ao Laravel:
   Editar segue o `SaveCampaign`: campo vazio limpa, o cliente não muda. O
   caso de uso valida e autoriza (no Laravel "quem chamar valida e autoriza",
   e ninguém chamava). Sem excluir campanha nesta etapa (o Laravel também não
-  tinha); sem auditoria, como no Laravel.
+  tinha); sem auditoria, como no Laravel. **Edição simultânea: vale a última
+  gravação** (last-write-wins), em campanhas e eventos, como nos outros
+  formulários simples (cliente, configurações): `updateCampaign` e
+  `updateCalendarEvent` travam o registro (`FOR UPDATE`) durante a gravação,
+  mas não conferem se ele mudou desde que o formulário abriu; duas pessoas
+  editando ao mesmo tempo, a segunda sobrescreve a primeira sem aviso. Nada se
+  corrompe (cada gravação é inteira) e, como no Laravel, não há versões nem
+  auditoria desses registros: o conflito é raro e o custo de um campo de
+  versão em cada formulário não se paga. O composer é diferente: o post tem
+  versões e aprovação, e lá a edição simultânea é recusada (409, seção 18).
 - **Briefings** (POSTS-114 a POSTS-117, POSTS-156): "Novo briefing" (cliente,
   título até 255, texto até 10.000 com as quebras de linha) para quem tem
   `briefs.create`; o briefing nasce **"Enviado"**, com quem registrou e
@@ -2182,9 +2331,15 @@ Decisões e diferenças em relação ao Laravel:
   pediu por e-mail, mensagem ou reunião. Quem tem `briefs.manage` muda a
   situação entre Enviado, Em produção, Atendido e Arquivado pela lista e o
   botão "Mudar situação" (não ao mudar a lista, WCAG 3.2.2), com o retorno no
-  alerta do topo; a mesma situação não grava nada. **"Rascunho" é do cliente**
+  alerta do topo; a mesma situação não grava nada. O briefing que sai do
+  filtro (Atendido ou Arquivado com "Abertos") leva junto o botão que tinha o
+  foco: o foco vai para o retorno no topo (`PageFeedbackProvider`, seção 15),
+  não para o `<body>`. **"Rascunho" é do cliente**
   (o portal, "Solicitações", continua "em breve" até o bloco do portal): a
-  agência não vê rascunhos nem escolhe essa situação. Filtro por situação em
+  agência não vê rascunhos nem escolhe essa situação, e o servidor confere:
+  `changeBriefStatus` recusa um briefing em rascunho com 404 ("Este briefing
+  ainda é um rascunho do cliente…"), também com o ULID na mão e para quem vê
+  todos os clientes (rascunho de cliente alheio continua 403 pela policy). Filtro por situação em
   links (`?situacao=`: Abertos — Enviado e Em produção, como os `openBriefs`
   do portal no Laravel —, Atendidos, Arquivados, Todos), ordem por envio
   decrescente e id. O aprovador do cliente tem `briefs.create` e usará o mesmo
@@ -2247,3 +2402,12 @@ Decisões e diferenças em relação ao Laravel:
   início recusado), vê-lo no dia, editar para o dia inteiro e excluir;
   permissões (o criador vê sem criar; quem não alcança o cliente recebe 403);
   o menu com os links e sem "em breve". Tudo conferido também no banco.
+  Rodada final: a prioridade escolhida fica e os outros campos voltam vazios
+  ao reabrir (depois de criar e de "Cancelar"); o nome acessível de cada
+  coluna ("A fazer 1"); o cartão concluído continua com o puxador; o menu
+  "Mover tarefa" recusado com a tarefa excluída por fora (foco no botão,
+  dentro do diálogo; ao fechar, no alerta do quadro com a recusa); a situação
+  do briefing pelo teclado, com o foco no botão e, quando o briefing sai do
+  filtro, no retorno do topo. Integração: tarefa para cliente Encerrado
+  (POSTS-322), o cascade do cliente e o set null de usuário e post nas
+  tarefas (POSTS-100) e o rascunho do cliente recusado pelo ULID.

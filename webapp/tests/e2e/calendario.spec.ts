@@ -461,6 +461,33 @@ test('navegar entre visões e períodos: setas, "Hoje", Mês, Semana, Lista e Gr
   await expectNoHorizontalOverflow(page);
 });
 
+test('teclado: a seta que chega ao fim da faixa (9998) fica indisponível sem largar o foco no <body>', async ({
+  page,
+}) => {
+  const acme = await calendarClient();
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: '9998-11-15' }));
+  const label = page.getByTestId('period-label');
+  await expect(label).toHaveText('Novembro de 9998');
+  const next = page.getByRole('link', { name: 'Próximo período' });
+  await waitForHydration(next);
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(label).toHaveText('Dezembro de 9998');
+  // Depois de dezembro de 9998 não há para onde ir: a seta vira texto indisponível, no mesmo
+  // lugar, e o foco fica nela.
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await expect(next).not.toHaveAttribute('href');
+  await expect(next).toBeFocused();
+  expect(await focusSummary(page)).toEqual({ body: false, inDialog: false });
+  // A seta do outro lado continua funcionando (e o foco fica nela).
+  const previous = page.getByRole('link', { name: 'Período anterior' });
+  await previous.focus();
+  await page.keyboard.press('Enter');
+  await expect(label).toHaveText('Novembro de 9998');
+  await expect(previous).toBeFocused();
+});
+
 test('filtrar por status e por tipo, e limpar os filtros', async ({ page }) => {
   const year = postYear();
   const acme = await calendarClient();

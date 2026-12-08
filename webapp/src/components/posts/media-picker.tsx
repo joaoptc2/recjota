@@ -84,12 +84,20 @@ export function MediaPicker({
   const [state, setState] = useState<LoadState>({ kind: 'loading', previous: null });
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
-  // A busca vai ao servidor 300 ms depois de parar de digitar (como na biblioteca).
+  // A busca vai ao servidor 300 ms depois de parar de digitar (como na biblioteca). Só a
+  // busca que mudou volta à página 1: na abertura (e depois do Enter, que já buscou) o
+  // temporizador não tem o que aplicar, e a "Próxima" usada nesses 300 ms era desfeita (a
+  // página voltava sozinha para a 1).
   useEffect(() => {
+    const next = search.trim();
     const timer = setTimeout(() => {
-      setQuery(search.trim());
-      setPage(1);
+      if (next !== queryRef.current) {
+        setQuery(next);
+        setPage(1);
+      }
     }, SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [search]);

@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 import sharp from 'sharp';
+import { ulid as newUlid } from 'ulid';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import { planningClient, suffix, withDatabase } from './planning-helpers';
 
 /**
  * Biblioteca de mídia (Fase B, passo 2), no celular (390 px) e no desktop.
@@ -523,4 +525,57 @@ test('criador não vê "Excluir" nem o aviso da nuvem; usuário do portal volta 
   await expect(page).toHaveURL(/\/portal$/);
   await page.goto('/painel/biblioteca');
   await expect(page).toHaveURL(/\/portal$/);
+});
+
+test('teclado: "Próxima" até a última página (e "Anterior" até a primeira) não larga o foco no <body>', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Biblioteca páginas ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  // 25 mídias: 24 por página, duas páginas.
+  await withDatabase(async (db) => {
+    for (let index = 0; index < 25; index++) {
+      await db.query(
+        `insert into media_assets (ulid, client_id, source, filename, mime_type, size_bytes,
+           width, height, checksum, processing_status)
+         values ($1, $2, 'upload', $3, 'image/png', 1000, 1080, 1080, $4, 'failed')`,
+        [
+          newUlid(),
+          client.id,
+          `pagina-${tag}-${String(index).padStart(2, '0')}.png`,
+          randomBytes(32).toString('hex'),
+        ],
+      );
+    }
+  });
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page, `/painel/biblioteca?cliente=${client.ulid}`);
+  const pagination = page.getByRole('navigation', { name: 'Paginação' });
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
+
+  // Na última página o link vira texto indisponível: o foco fica nele (mesmo lugar), não
+  // no <body> da tela nova.
+  const next = pagination.getByRole('link', { name: 'Próxima' });
+  await waitForHydration(next);
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/[?&]pagina=2/);
+  await expect(pagination).toContainText('Mostrando 25–25 de 25');
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await expect(next).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+    'o foco não caiu no <body>',
+  ).toBe(false);
+
+  // Na volta, o mesmo com "Anterior".
+  const previous = pagination.getByRole('link', { name: 'Anterior' });
+  await previous.focus();
+  await page.keyboard.press('Enter');
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
+  await expect(previous).toHaveAttribute('aria-disabled', 'true');
+  await expect(previous).toBeFocused();
 });

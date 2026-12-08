@@ -46,7 +46,16 @@ export function BriefStatusForm({
       <label htmlFor={id} className="sr-only">
         Situação do briefing {briefTitle}
       </label>
-      <Select id={id} name="status" defaultValue={status} className="w-auto py-1.5 text-sm">
+      {/* Só a lista é recriada quando a situação gravada muda (o `defaultValue` passa a ser a
+          nova): o botão continua montado, e o foco de quem o acionou pelo teclado fica nele (o
+          formulário inteiro recriado o largava no <body>). */}
+      <Select
+        key={status}
+        id={id}
+        name="status"
+        defaultValue={status}
+        className="w-auto py-1.5 text-sm"
+      >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
+import { FocusAfterNavigation } from '@/components/ui/focus-after-navigation';
 import type { AgencyNavKey } from '@/shared/navigation';
 import {
   AgencyBottomNav,
@@ -33,6 +34,8 @@ export function AgencyShell({
   return (
     <div className="min-h-dvh pb-bottomnav lg:pb-0">
       <SkipLink />
+      {/* Foco dos links que somem com a navegação ("Limpar filtros", "Próxima" na última página). */}
+      <FocusAfterNavigation />
       <div className="lg:flex">
         <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:block lg:h-dvh dark:border-slate-800 dark:bg-slate-900">
           <div className="flex h-full flex-col p-4">

@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { Fragment, useActionState } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
@@ -50,48 +50,56 @@ export function InviteForm({
         localError={sizeGuard.error ?? clientError}
       />
       <form
-        key={formKey}
         action={formAction}
         onSubmit={sizeGuard.onSubmit}
         className="grid gap-3 sm:grid-cols-4"
         noValidate
         data-testid={`${idPrefix}-form`}
       >
-        {clientUlid !== undefined && <input type="hidden" name="clientUlid" value={clientUlid} />}
-        <Field id={`${idPrefix}-name`} label="Nome (opcional)" errors={fieldErrors(state, 'name')}>
-          <Input
-            {...fieldA11y(`${idPrefix}-name`, fieldErrors(state, 'name'))}
-            name="name"
-            maxLength={NAME_MAX_LENGTH}
-            autoComplete="off"
-            defaultValue={name}
-          />
-        </Field>
-        <Field id={`${idPrefix}-email`} label="E-mail" errors={fieldErrors(state, 'email')}>
-          <Input
-            {...fieldA11y(`${idPrefix}-email`, fieldErrors(state, 'email'))}
-            name="email"
-            type="email"
-            maxLength={EMAIL_MAX_LENGTH}
-            inputMode="email"
-            autoComplete="off"
-            required
-            defaultValue={email}
-          />
-        </Field>
-        <Field id={`${idPrefix}-role`} label="Papel" errors={fieldErrors(state, 'role')}>
-          <Select
-            {...fieldA11y(`${idPrefix}-role`, fieldErrors(state, 'role'))}
-            name="role"
-            defaultValue={role}
+        {/* Só os campos são recriados quando o resultado muda (o `defaultValue` passa a
+            ser o gravado ou o enviado): o botão de envio continua montado, e o foco de quem
+            enviou fica nele em vez de cair no <body> (ARQUITETURA §15). */}
+        <Fragment key={formKey}>
+          {clientUlid !== undefined && <input type="hidden" name="clientUlid" value={clientUlid} />}
+          <Field
+            id={`${idPrefix}-name`}
+            label="Nome (opcional)"
+            errors={fieldErrors(state, 'name')}
           >
-            {roles.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+            <Input
+              {...fieldA11y(`${idPrefix}-name`, fieldErrors(state, 'name'))}
+              name="name"
+              maxLength={NAME_MAX_LENGTH}
+              autoComplete="off"
+              defaultValue={name}
+            />
+          </Field>
+          <Field id={`${idPrefix}-email`} label="E-mail" errors={fieldErrors(state, 'email')}>
+            <Input
+              {...fieldA11y(`${idPrefix}-email`, fieldErrors(state, 'email'))}
+              name="email"
+              type="email"
+              maxLength={EMAIL_MAX_LENGTH}
+              inputMode="email"
+              autoComplete="off"
+              required
+              defaultValue={email}
+            />
+          </Field>
+          <Field id={`${idPrefix}-role`} label="Papel" errors={fieldErrors(state, 'role')}>
+            <Select
+              {...fieldA11y(`${idPrefix}-role`, fieldErrors(state, 'role'))}
+              name="role"
+              defaultValue={role}
+            >
+              {roles.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </Fragment>
         <div className="flex items-end">
           <SubmitButton block pendingLabel="Enviando…">
             Enviar convite

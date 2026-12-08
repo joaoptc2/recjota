@@ -2,10 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { buttonClasses } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
-import {
-  FOCUS_AFTER_NAVIGATION_ATTRIBUTE,
-  FocusAfterNavigation,
-} from '@/components/ui/focus-after-navigation';
+import { focusAfterNavigation } from '@/components/ui/focus-after-navigation-attribute';
 import { Select } from '@/components/ui/form';
 import { type CalendarOption, CLEAR_FILTERS_FOCUS_ID } from '@/shared/calendar-view';
 import {
@@ -16,6 +13,8 @@ import {
 } from '@/shared/rules/calendar';
 import type { CalendarQuery } from '@/shared/schemas/calendar';
 
+const PREVIOUS_ID = 'calendario-periodo-anterior';
+const NEXT_ID = 'calendario-proximo-periodo';
 /**
  * Cada lista numa linha inteira no celular (abaixo de 640 px): em duas colunas, a 390 px e
  * com o texto de 16 px (sem o zoom do Safari, TELAS-389), o rótulo da opção era cortado
@@ -73,20 +72,29 @@ export function CalendarToolbar({
     <div className="card space-y-3 p-3" data-testid="calendar-toolbar">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {/* No fim da faixa (1900–9998) a seta vira texto indisponível com o mesmo `id`,
+              focável pelo script: quem chegou ao limite pela seta do teclado fica nela
+              (`FocusAfterNavigation`), em vez de o foco cair no <body>. */}
           {hrefs.previous === null ? (
+            // biome-ignore lint/a11y/useSemanticElements: link indisponível, sem destino (um <a> sem href não é link para o leitor de tela)
             <span
+              id={PREVIOUS_ID}
+              role="link"
+              tabIndex={-1}
               aria-disabled="true"
+              aria-label="Período anterior"
               className={buttonClasses('secondary', { className: cn(arrow, 'opacity-50') })}
             >
               <ChevronLeft aria-hidden="true" size={16} />
-              <span className="sr-only">Período anterior</span>
             </span>
           ) : (
             <Link
+              id={PREVIOUS_ID}
               href={hrefs.previous}
               prefetch={false}
               aria-label="Período anterior"
               className={buttonClasses('secondary', { className: arrow })}
+              {...focusAfterNavigation(PREVIOUS_ID)}
             >
               <ChevronLeft aria-hidden="true" size={16} />
             </Link>
@@ -99,19 +107,25 @@ export function CalendarToolbar({
             Hoje
           </Link>
           {hrefs.next === null ? (
+            // biome-ignore lint/a11y/useSemanticElements: link indisponível, sem destino (um <a> sem href não é link para o leitor de tela)
             <span
+              id={NEXT_ID}
+              role="link"
+              tabIndex={-1}
               aria-disabled="true"
+              aria-label="Próximo período"
               className={buttonClasses('secondary', { className: cn(arrow, 'opacity-50') })}
             >
               <ChevronRight aria-hidden="true" size={16} />
-              <span className="sr-only">Próximo período</span>
             </span>
           ) : (
             <Link
+              id={NEXT_ID}
               href={hrefs.next}
               prefetch={false}
               aria-label="Próximo período"
               className={buttonClasses('secondary', { className: arrow })}
+              {...focusAfterNavigation(NEXT_ID)}
             >
               <ChevronRight aria-hidden="true" size={16} />
             </Link>
@@ -156,7 +170,6 @@ export function CalendarToolbar({
         className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
         aria-label="Filtros do calendário"
       >
-        <FocusAfterNavigation />
         {Object.entries(keep).map(([name, value]) => (
           <input key={name} type="hidden" name={name} value={value} />
         ))}
@@ -235,7 +248,7 @@ export function CalendarToolbar({
             href={hrefs.clearFilters}
             prefetch={false}
             className={buttonClasses('ghost', { className: 'px-3 py-1.5' })}
-            {...{ [FOCUS_AFTER_NAVIGATION_ATTRIBUTE]: CLEAR_FILTERS_FOCUS_ID }}
+            {...focusAfterNavigation(CLEAR_FILTERS_FOCUS_ID)}
           >
             Limpar filtros
           </Link>

@@ -38,11 +38,14 @@ export function RoleForm({
   // repetidos nem cortados; cada rótulo aponta para o próprio select.
   const selectId = useId();
   return (
-    <form action={formAction} className="flex items-center gap-2" key={current ?? 'sem-papel'}>
+    <form action={formAction} className="flex items-center gap-2">
       <label htmlFor={selectId} className="sr-only">
         Papel de {personName}
       </label>
+      {/* Só a lista é recriada quando o papel gravado muda (o `defaultValue` passa a ser o
+          novo): o botão continua montado e com o foco de quem o acionou pelo teclado. */}
       <Select
+        key={current ?? 'sem-papel'}
         id={selectId}
         name="role"
         defaultValue={current ?? ''}

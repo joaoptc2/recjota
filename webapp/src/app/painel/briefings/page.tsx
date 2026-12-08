@@ -148,7 +148,6 @@ export default async function BriefsPage({
                     {brief.canChangeStatus && (
                       <div className="mt-3">
                         <BriefStatusForm
-                          key={`${brief.ulid}:${brief.status}`}
                           briefUlid={brief.ulid}
                           briefTitle={brief.title}
                           status={brief.status}

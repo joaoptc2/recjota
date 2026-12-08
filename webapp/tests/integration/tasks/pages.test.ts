@@ -87,8 +87,10 @@ describe('/painel/tarefas', () => {
     expect(html).toContain('aria-label="Filtro das tarefas"');
     expect(html).toMatch(/aria-current="page"[^>]*>Todas as tarefas<\/a>/);
     expect(html).toContain('href="/painel/tarefas?mine=1"');
+    // O rótulo e a contagem separados por espaço: o nome da região é "A fazer 1", não
+    // "A fazer1" (o h2 dá o nome da coluna pelo aria-labelledby).
     for (const label of ['A fazer', 'Em andamento', 'Em revisão', 'Concluída']) {
-      expect(html).toContain(`>${label}<span`);
+      expect(html).toContain(`>${label} <span`);
     }
     expect(html).toContain('>Fechar pauta</p>');
     expect(html).toContain('>vazio</p>');

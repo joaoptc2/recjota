@@ -288,6 +288,9 @@ test('título vazio: erro em pt-BR abaixo do campo; o criador também cria e mov
   await page.getByRole('button', { name: 'Criar tarefa' }).click();
   await expect(page.getByText('Informe o título da tarefa.')).toBeVisible();
   await expect(page.getByLabel('Título')).toHaveAttribute('aria-invalid', 'true');
+  // Os campos são recriados com o erro e o foco vai para o título (o campo marcado), não para o
+  // <body>.
+  await expect(page.getByLabel('Título')).toBeFocused();
 
   const title = `Do criador ${tag}`;
   await page.getByLabel('Título').fill(title);
