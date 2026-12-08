@@ -6,7 +6,12 @@ import PainelLayout from '@/app/painel/layout';
 import PortalHomePage from '@/app/portal/(inicio)/page';
 import PortalApprovalsPage from '@/app/portal/aprovacoes/page';
 import PortalLayout from '@/app/portal/layout';
-import PortalPostPage from '@/app/portal/posts/[ulid]/page';
+import PortalPostNotFound, {
+  metadata as portalPostNotFoundMetadata,
+} from '@/app/portal/posts/[ulid]/not-found';
+import PortalPostPage, {
+  generateMetadata as portalPostMetadata,
+} from '@/app/portal/posts/[ulid]/page';
 import PortalReportsPage from '@/app/portal/relatorios/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
@@ -234,6 +239,41 @@ describe('telas da fila e do portal', () => {
     expect(html).not.toContain('Interno — o cliente não vê');
     expect(await httpError(page(foreign.ulid))).toBe(403);
     expect(await httpError(page(draft.ulid))).toBe(404);
+
+    // Título da aba: o 404 sai do `generateMetadata` para valer o título do `not-found.tsx`
+    // ("Post não disponível"); o 403, o da página de acesso negado.
+    const title = (ulid: string) => portalPostMetadata({ params: Promise.resolve({ ulid }) });
+    expect(await title(post.ulid)).toEqual({ title: 'Post para revisão' });
+    expect(await title(foreign.ulid)).toEqual({ title: 'Você não tem acesso a isto' });
+    expect(await httpError(title(draft.ulid))).toBe(404);
+    expect(await httpError(title('01J0000000000000000000000Z'))).toBe(404);
+    expect(portalPostNotFoundMetadata.title).toBe('Post não disponível');
+    const notFound = markup(PortalPostNotFound());
+    expect(notFound).toContain('Post não disponível');
+    expect(notFound).toContain('href="/portal"');
+  });
+
+  it('sem cliente vinculado: Seu painel e Aprovações dizem isso e o que fazer, sem indicador com zero nem promessa de post (TELAS-404)', async () => {
+    const lonely = await createUser({ role: RoleName.ClientAdmin });
+    await signIn(lonely.id);
+    const home = markup(await PortalHomePage());
+    expect(home).toContain('data-testid="portal-no-client"');
+    expect(home).toContain('Nenhum perfil vinculado à sua conta');
+    expect(home).toContain('Peça à agência para vincular seu usuário ao cliente certo.');
+    expect(home).not.toContain('Publicados no mês');
+    expect(home).not.toContain('Próximas publicações');
+    expect(home).not.toContain('Nada esperando por você');
+
+    const queue = markup(await PortalApprovalsPage(params()));
+    expect(queue).toContain('data-testid="queue-no-client"');
+    expect(queue).toContain('Nenhum perfil vinculado à sua conta');
+    expect(queue).toContain('Peça à agência para vincular seu usuário ao cliente certo.');
+    expect(queue).not.toContain('Nada nesta lista');
+    expect(queue).not.toContain('Quando um post for enviado para aprovação');
+    expect(queue).not.toContain('Situação dos posts na fila');
+
+    const reports = markup(await PortalReportsPage());
+    expect(reports).toContain('Nenhum perfil vinculado à sua conta');
   });
 
   it('Relatórios: "indisponível" e o próximo passo, sem número inventado nem exportação (APROVACAO-138, TELAS-181)', async () => {
@@ -323,8 +363,17 @@ describe('Server Actions da fila', () => {
     const result = await aprovarTodos(null, form({ item: [`${a.ulid}:1`, `${b.ulid}:1`] }));
     expect(result).toEqual({ ok: true, message: '2 post(s) aprovado(s).' });
     expect((await reloadPost(a)).status).toBe(PostStatus.Approved);
+    // A mesma tela de novo (aba antiga): nada aprovado é recusa, e a mensagem diz que o post da
+    // lista já não aguardava a decisão.
     const nothing = await aprovarTodos(null, form({ item: [`${a.ulid}:1`] }));
     expect(nothing).toEqual({
+      ok: false,
+      message:
+        'Nada pendente para aprovar. 1 post(s) da lista já não aguardavam a sua decisão (decididos pelo link ou retirados pela equipe) e ficaram de fora.',
+      errors: {},
+      status: 409,
+    });
+    expect(await aprovarTodos(null, form({ item: [] }))).toEqual({
       ok: false,
       message: 'Nada pendente para aprovar.',
       errors: {},

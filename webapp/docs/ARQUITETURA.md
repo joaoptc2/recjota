@@ -2815,8 +2815,9 @@ Push são do D3. Onde mora cada coisa:
   de contraste da WCAG) e `src/shared/approval-queue-view.ts` (o que as
   telas recebem, `PORTAL_ROUTES`, `queueHref`, `queueCardId`). Schemas em
   `src/shared/schemas/approvals.ts`: `portalDecisionSchema` ganhou
-  `expectedVersion`; `approveAllSchema` lê os itens `ulid:versão` (até
-  `APPROVE_ALL_MAX_ITEMS` = 500; item fora do formato é ignorado).
+  `expectedVersion`; `approveAllSchema` lê os itens `ulid:versão` (item fora
+  do formato é ignorado; passando de `APPROVE_ALL_MAX_ITEMS` = 500, valem os
+  500 primeiros — antes a lista inteira era descartada e nada era aprovado).
 - **Servidor**: `src/server/modules/approvals/queue.ts` (`getApprovalQueue`
   dos dois lados), `src/server/modules/portal/queries.ts` (`getPortalHome`,
   `getPortalPost`, `getPortalReports`), `toLinkRows`/`LINKS_PER_POST` em
@@ -2852,7 +2853,12 @@ Push são do D3. Onde mora cada coisa:
   Valor desconhecido vale "Pendentes" (no Laravel a lista saía sem filtro de
   status e o cliente via rascunhos, APROVACAO-204/TELAS-424). Os filtros são
   links numa `nav` "Situação dos posts na fila" com `aria-current="page"` e
-  criam entrada no histórico (TELAS-422/430). Ordem `scheduled_at ASC NULLS
+  criam entrada no histórico (TELAS-422/430). A `nav`
+  (`ApprovalQueueFilters`) fica **fora** da `key` que recria a lista e o
+  retorno do topo, nas duas páginas: o link ativado pelo teclado continua
+  montado na tela nova e o foco fica nele. Dentro da `key` ele era destruído
+  e recriado e o foco caía no `<body>` (seção 15; o calendário já deixava a
+  barra de visões fora do quadro com `key`). Ordem `scheduled_at ASC NULLS
   LAST`, depois id (adaptação 16); sem paginação, como no Laravel
   (TELAS-240).
 - **Cartão:** miniatura, selo, cliente (agência, ou portal com mais de um
@@ -2870,7 +2876,15 @@ Push são do D3. Onde mora cada coisa:
   (owner e admin também decidem na fila da agência, canal `portal`,
   APROVACAO-202). O "Aprovar" leva a nota **do próprio cartão** quando o
   painel dele está aberto (APROVACAO-215); a de outro cartão nunca vai junto
-  (no Laravel ia, APROVACAO-283).
+  (no Laravel ia, APROVACAO-283). Fechar o painel — inclusive ao abrir outro
+  cartão — limpa a nota e o comentário da conversa, como o `focus()` do
+  Laravel (APROVACAO-128/TELAS-129): reabrir mostra os campos vazios, e o
+  "Aprovar" nunca leva um texto esquecido num painel fechado. Decidir e
+  "Aprovar todos" seguem o **papel global** (`approvals.decide`,
+  `client_admin`), e o e-mail e o link do pedido, o papel no vínculo
+  (`client_user.role`), como no Laravel (APROVACAO-294); a divergência só
+  nasce de dado importado, porque o convite grava os dois iguais e "Mudar
+  papel" muda também o dos vínculos (seção 16).
 - **Painel:** legenda completa, mídia, "Comentário da decisão" (2000,
   controlado; "Solicitar ajustes" e "Reprovar"), na agência os "Links
   enviados (n)" com "Revogar" e "Reemitir" (componentes do D1, até
@@ -2907,11 +2921,17 @@ Push são do D3. Onde mora cada coisa:
   "Pendentes" e pelo menos um post decidível — no Laravel aparecia também
   sem nada decidível e respondia "Nada pendente", APROVACAO-296): confirma em
   diálogo ("Aprovar todos os posts pendentes?" e quantos) e manda
-  `item=ulid:versão` dos posts da tela. `approveAllPending(ctx, { clientUlid?,
-  items? }, now)` aprova só esses, cada um na própria transação; o que mudou
-  de versão ou deixou de estar pendente (decidido pelo link no meio) é
-  pulado e contado em `skipped`, e a mensagem diz quantos ficaram de fora.
-  Nenhum aprovado → `ok: false`, 409, em vermelho. **Divergência:** no
+  `item=ulid:versão` dos posts da tela (até 500; com mais, o diálogo diz
+  quantos ficam para o próximo "Aprovar todos"). `approveAllPending(ctx, {
+  clientUlid?, items? }, now)` aprova só esses, cada um na própria transação
+  com o post travado. Os da tela que não foram aprovados entram em
+  `skipped`, e a mensagem diz quantos e por quê, em duas frases: os que
+  **mudaram de versão** ("…mudaram desde que a lista abriu e não foram
+  aprovados: confira a versão nova…") e os que **já não aguardavam a
+  decisão** — decididos pelo link ou por outro aprovador antes do clique ou
+  no meio dele, retirados pela equipe, excluídos ou fora do alcance ("…já não
+  aguardavam a sua decisão (decididos pelo link ou retirados pela equipe) e
+  ficaram de fora."). Nenhum aprovado → `ok: false`, 409, em vermelho. **Divergência:** no
   Laravel o botão aprovava todos os pendentes do momento do clique, inclusive
   os que chegaram depois que a tela abriu e que o cliente nunca viu.
 
@@ -2937,14 +2957,30 @@ Push são do D3. Onde mora cada coisa:
   assim que puder." (APROVACAO-195). Aguardando em `scheduled_at ASC NULLS
   FIRST` (APROVACAO-295). "Próximas publicações" conta todos e lista 6 (no
   Laravel o número parava em 6, APROVACAO-207/TELAS-223); "Publicados no
-  mês" usa o mês no fuso de cada cliente (no Laravel, UTC, TELAS-224).
+  mês" usa o mês no fuso de cada cliente (no Laravel, UTC, TELAS-224): a
+  consulta pega do início do mês UTC anterior ao início do mês UTC seguinte
+  ao próximo (cobre os fusos de −12 h a +14 h) e o mês de cada post é
+  conferido no fuso do cliente dele. A janela antiga partia do mês UTC de
+  `now`: às 23h de 31/01 em São Paulo (já fevereiro em UTC) ela deixava de
+  fora quase todo janeiro e o indicador mostrava 1 em vez de 3.
+- **Sem cliente vinculado** (TELAS-404): "Seu painel", Aprovações e
+  Relatórios mostram "Nenhum perfil vinculado à sua conta" / "Peça à agência
+  para vincular seu usuário ao cliente certo.", sem filtros, sem indicadores
+  (não há dado: `getPortalHome` devolve `null`, não zero) e sem o vazio "Quando
+  um post for enviado…", que prometia um post que não vai chegar. No Laravel,
+  os indicadores em 0 e "Nada nesta lista".
 - **Post para revisão:** mídia, legenda, "{tipo} · {@conta ou 'conta a
   definir'}", "previsto para {data}" ou "data a combinar" (APROVACAO-314),
   conversa sem os internos com o formulário de comentário (sem "Interno"),
   "Decidir em Aprovações" para quem decide (abre o cartão:
   `/portal/aprovacoes?post=<ulid>#post-<ulid>`) e "Seu painel" para voltar
   (TELAS-421). No Laravel a página não mostrava mídia nem tinha caminho para
-  decidir (APROVACAO-136/137, TELAS-232).
+  decidir (APROVACAO-136/137, TELAS-232). Título da aba pelo
+  `generateMetadata` da página: "Post para revisão — {cliente}"; no 404 o
+  `notFound()` sai dele, e só assim o Next usa o `metadata` do `not-found.tsx`
+  aninhado ("Post não disponível — {cliente}"; com um `metadata` fixo na
+  página, o 404 ficava com o título da página); no 403, o título da página
+  de acesso negado.
 - **Relatórios:** `reports.viewAny`; sem cliente, "Nenhum perfil vinculado à
   sua conta"; com cliente, "Seguidores" e "Alcance no mês" como
   "indisponível" e o próximo passo (os números chegam com a Fase D). Nada de
@@ -2992,18 +3028,22 @@ Push são do D3. Onde mora cada coisa:
   botões por papel, links no painel, owner decide, revisão interna,
   arquivado/excluído, o que o portal vê, união de clientes, "Aprovar todos"
   visível, 403 sem papel, `?post=`, decisão com canal e versão da tela,
-  viewer/alheio/inexistente/arquivado, "Aprovar todos" com versões e a
-  corrida com o link), `portal.test.ts` (Seu painel, prazo vencido e
-  visualizador, sem cliente, dois clientes, Post para revisão, status
-  escondidos, comentário 404, relatórios) e `queue-pages.test.ts` (páginas
-  renderizadas, casca sem nada técnico, redirecionamentos e as três Server
-  Actions).
+  viewer/alheio/inexistente/arquivado, o papel em dois lugares, "Aprovar
+  todos" com versões, o post decidido antes do clique, mais de 500 itens e a
+  corrida com o link), `portal.test.ts` (Seu painel, publicados no mês na
+  virada em fuso negativo e positivo, prazo vencido e visualizador, sem
+  cliente, dois clientes, Post para revisão, status escondidos, comentário
+  404 em rascunho e revisão interna, relatórios) e `queue-pages.test.ts`
+  (páginas renderizadas, estado sem cliente, título da aba do post, casca
+  sem nada técnico, redirecionamentos e as três Server Actions).
 - E2E (`tests/e2e/fila-portal.spec.ts`, celular e desktop): gestor envia da
   revisão interna pela fila (links no topo, troca de filtro, "Fechar");
-  seletor que mantém o filtro, envio em "Com ajustes" que esvazia a lista,
-  "Revogar" e "Reemitir" no painel; cliente decide pelo portal (nota
-  obrigatória junto do campo, conversa sem os internos); "Aprovar" com nota
-  de outro cartão aberta, sem conexão, duplo clique e "Aprovar todos";
+  filtros pelo teclado na agência e no portal (Enter no link, o foco fica
+  nele: `toBeFocused`, nunca o `<body>`); seletor que mantém o filtro, envio
+  em "Com ajustes" que esvazia a lista, "Revogar" e "Reemitir" no painel;
+  cliente decide pelo portal (nota obrigatória junto do campo, conversa sem
+  os internos); fechar o painel limpa a nota e o comentário, "Aprovar" com
+  nota de outro cartão aberta, sem conexão, duplo clique e "Aprovar todos";
   white-label (logo; inicial amarela com letra preta); visualizador só vê
-  (403/404); nomes e legendas longos sem rolagem lateral; foco nunca no
-  `<body>`.
+  (403/404, com o título da aba de cada um); nomes e legendas longos sem
+  rolagem lateral; foco nunca no `<body>`.

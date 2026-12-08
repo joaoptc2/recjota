@@ -1,17 +1,41 @@
 import { ImageOff, Play } from 'lucide-react';
 import type { Metadata } from 'next';
 import { PostCommentForm } from '@/components/approvals/post-comment-form';
+import { ERROR_CONTENT } from '@/components/errors/error-content';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
+import { ForbiddenError } from '@/server/lib/errors';
+import { throwAsHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { getPortalPost } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 
-export const metadata: Metadata = { title: 'Post para revisão' };
+type Params = { params: Promise<{ ulid: string }> };
+
+/**
+ * Título da aba ("{tela} — {cliente}", do layout do portal): "Post para
+ * revisão"; post inexistente ou que o cliente não vê (404), o do
+ * `not-found.tsx`, "Post não disponível"; de outro cliente (403), o da página
+ * de acesso negado. O Next só usa o `metadata` do `not-found.tsx` aninhado
+ * quando o `notFound()` sai daqui: com um `metadata` fixo na página, o 404
+ * ficava com o título "Post para revisão".
+ */
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { ulid } = await params;
+  const ctx = await requireClientContext();
+  try {
+    await getPortalPost(ctx, ulid);
+  } catch (error) {
+    if (error instanceof ForbiddenError) {
+      return { title: ERROR_CONTENT[403].title };
+    }
+    throwAsHttpInterrupt(error);
+  }
+  return { title: 'Post para revisão' };
+}
 
 /**
  * `/portal/posts/<ulid>` — "Post para revisão" (APROVACAO-136, APROVACAO-137,
@@ -22,7 +46,7 @@ export const metadata: Metadata = { title: 'Post para revisão' };
  * comentário e, para quem decide um post aguardando, o caminho para decidir
  * em Aprovações (o cartão do post já aberto).
  */
-export default async function PortalPostPage({ params }: { params: Promise<{ ulid: string }> }) {
+export default async function PortalPostPage({ params }: Params) {
   const { ulid } = await params;
   const ctx = await requireClientContext();
   const post = await withPageErrors(() => getPortalPost(ctx, ulid));

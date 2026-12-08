@@ -378,10 +378,13 @@ test('"Aprovar" de um toque (duplo clique decide uma vez) e "Aprovar todos" com 
   await waitForHydration(thirdToggle);
   await thirdToggle.click();
   await thirdCard.getByLabel('Comentário da decisão').fill(`Esquecido ${tag}`);
+  await thirdCard.getByLabel('Novo comentário').fill(`Rascunho da conversa ${tag}`);
   await thirdToggle.click();
   await expect(thirdCard.getByTestId('queue-panel')).toHaveCount(0);
+  await expect(thirdToggle).toBeFocused();
   await thirdToggle.click();
   await expect(thirdCard.getByLabel('Comentário da decisão')).toHaveValue('');
+  await expect(thirdCard.getByLabel('Novo comentário')).toHaveValue('');
 
   // O comentário digitado no painel de outro post não vai junto do "Aprovar" deste (APROVACAO-283),
   // e abrir outro cartão limpa o do anterior.
@@ -573,13 +576,18 @@ test('visualizador do cliente só vê: sem "Aprovar", sem "Aprovar todos" e sem 
   await expect(comment).toBeFocused();
   expect(await postState(post.ulid)).toMatchObject({ status: 'awaiting_client' });
 
-  // Isolamento: post de outro cliente pelo ULID → 403; rascunho do próprio → 404 do portal.
+  // Isolamento: post de outro cliente pelo ULID → 403; rascunho do próprio → 404 do portal. O
+  // título da aba acompanha a tela (antes o 404 ficava com "Post para revisão").
+  await page.goto(`/portal/posts/${post.ulid}`);
+  await expect(page).toHaveTitle(`Post para revisão — ${client.name}`);
   const forbidden = await page.goto(`/portal/posts/${foreign.ulid}`);
   expect(forbidden?.status()).toBe(403);
+  await expect(page).toHaveTitle(`Você não tem acesso a isto — ${client.name}`);
   const hidden = await page.goto(`/portal/posts/${draft.ulid}`);
   expect(hidden?.status()).toBe(404);
   await expect(page.getByTestId('portal-post-not-found')).toContainText('Post não disponível');
   await expect(page.getByRole('link', { name: 'Ir para o seu painel' })).toBeVisible();
+  await expect(page).toHaveTitle(`Post não disponível — ${client.name}`);
 });
 
 test('nome do cliente e legenda longos sem espaço não alargam a tela (fila da agência, painel, fila e página do post do portal)', async ({

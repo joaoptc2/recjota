@@ -30,7 +30,7 @@ import {
   createUser,
 } from '../../helpers/factories';
 import { holdLock, settle, waitForLockWaiters } from '../../helpers/locks';
-import { useInlineMail } from '../../helpers/mail';
+import { mailsTo, useInlineMail } from '../../helpers/mail';
 
 /**
  * Fila de aprovação (painel e portal, passo D2): as consultas por papel e
@@ -492,6 +492,71 @@ describe('decisão pelo portal (APROVACAO-228, APROVACAO-095)', () => {
       decideFromPortal(await owner(), { postUlid: foreign.ulid, decision: 'approved' }, NOW),
     ).rejects.toBeInstanceOf(NotFoundError);
     expect((await reloadPost(foreign)).status).toBe(PostStatus.AwaitingClient);
+  });
+});
+
+describe('papel em dois lugares (APROVACAO-294)', () => {
+  useInlineMail();
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  it('o e-mail e o link seguem o papel do vínculo; decidir, "Aprovar" e "Aprovar todos" no portal seguem o papel global', async () => {
+    const s = await approvalScenario({ approvers: 0 });
+    // Papel global de visualizador, vínculo de aprovador (dado importado do Laravel).
+    const byLink = await createUser({
+      name: 'Vânia do Vínculo',
+      email: `vania-${s.client.id}@acme.test`,
+      role: RoleName.ClientViewer,
+      clients: [{ client: s.client, role: RoleName.ClientAdmin }],
+    });
+    // O inverso: papel global de aprovador, vínculo de visualizador.
+    const byRole = await createUser({
+      name: 'Glória do Global',
+      email: `gloria-${s.client.id}@acme.test`,
+      role: RoleName.ClientAdmin,
+      clients: [{ client: s.client, role: RoleName.ClientViewer }],
+    });
+    const post = await readyPost(s.client.id, s.account.id);
+    const sent = await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+
+    // O pedido (e-mail e link pessoal) vai só para quem é aprovador no vínculo.
+    expect(sent.links.map((link) => link.recipientName)).toEqual(['Vânia do Vínculo']);
+    expect(mailsTo(byLink.email)).toHaveLength(1);
+    expect(mailsTo(byRole.email)).toHaveLength(0);
+
+    // No portal, quem decide é o papel global: a do vínculo só acompanha.
+    const linkCtx = await contextFor(byLink);
+    const linkPage = await getApprovalQueue(linkCtx, 'portal', {}, NOW);
+    expect(ulidsOf(linkPage)).toEqual([post.ulid]);
+    expect(linkPage.cards[0]?.canDecide).toBe(false);
+    expect(linkPage.approveAll).toBeNull();
+    await expect(
+      decideFromPortal(
+        linkCtx,
+        { postUlid: post.ulid, decision: 'approved', expectedVersion: 1 },
+        NOW,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      approveAllPending(linkCtx, { items: [`${post.ulid}:1`] }, NOW),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await reloadPost(post)).status).toBe(PostStatus.AwaitingClient);
+
+    // A do papel global decide e vê "Aprovar todos", sem ter recebido o e-mail.
+    const roleCtx = await contextFor(byRole);
+    const rolePage = await getApprovalQueue(roleCtx, 'portal', {}, NOW);
+    expect(rolePage.cards[0]?.canDecide).toBe(true);
+    expect(rolePage.approveAll).toEqual([{ postUlid: post.ulid, version: 1 }]);
+    const result = await approveAllPending(roleCtx, { items: [`${post.ulid}:1`] }, NOW);
+    expect(result.approved).toBe(1);
+    expect((await approvalsOf(post))[0]).toMatchObject({
+      status: ApprovalStatus.Approved,
+      decidedVia: DecisionChannel.Portal,
+      decidedBy: byRole.id,
+    });
   });
 });
 
