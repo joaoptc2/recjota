@@ -1,3 +1,4 @@
+import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { LOGO_MESSAGES } from './schemas/clients';
@@ -27,6 +28,9 @@ export const PANEL_NOTICES = Object.freeze({
   'evento-criado': 'Evento criado. Ele aparece no calendário, no dia escolhido.',
   'evento-salvo': 'Evento salvo.',
   'evento-excluido': 'Evento excluído do calendário.',
+  // Envio para aprovação pelo composer (POSTS-135, APROVACAO-049, APROVACAO-050).
+  'enviado-revisao-interna': APPROVAL_MESSAGES.sentToInternalReview,
+  'pedido-sem-aprovador': APPROVAL_MESSAGES.sentWithoutApprover,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -62,6 +66,44 @@ export function panelErrorText(value: unknown): string | null {
   return typeof value === 'string' && Object.hasOwn(PANEL_ERRORS, value)
     ? PANEL_ERRORS[value as PanelError]
     : null;
+}
+
+/** Parâmetro com quantos e-mails o envio enfileirou ("{n} e-mail(s) a caminho"). */
+export const APPROVAL_EMAILS_PARAM = 'emails';
+const APPROVAL_SENT_NOTICE = 'enviado-cliente';
+
+/**
+ * Destino do composer depois de "Enviar para aprovação": a página do post
+ * com o aviso pela chave (revisão interna, sem aprovador) ou, no envio ao
+ * cliente, a chave e o número de e-mails (só um número; o texto vem daqui).
+ */
+export function approvalSentNoticeUrl(
+  path: string,
+  result: { outcome: 'internal_review' | 'client'; emails: number; withoutApprover: boolean },
+): string {
+  if (result.outcome === 'internal_review') {
+    return withPanelNotice(path, 'enviado-revisao-interna');
+  }
+  if (result.withoutApprover) {
+    return withPanelNotice(path, 'pedido-sem-aprovador');
+  }
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}${PANEL_NOTICE_PARAM}=${APPROVAL_SENT_NOTICE}&${APPROVAL_EMAILS_PARAM}=${result.emails}`;
+}
+
+/** Texto do aviso da página do post: as chaves conhecidas e "Enviado para o cliente aprovar — {n} e-mail(s)". */
+export function postPageNoticeText(
+  params: Record<string, string | string[] | undefined>,
+): string | null {
+  const notice = params[PANEL_NOTICE_PARAM];
+  if (notice === APPROVAL_SENT_NOTICE) {
+    const raw = params[APPROVAL_EMAILS_PARAM];
+    const count = Number(Array.isArray(raw) ? raw[0] : raw);
+    return Number.isInteger(count) && count >= 1 && count <= 999
+      ? APPROVAL_MESSAGES.sentToClient(count)
+      : null;
+  }
+  return panelNoticeText(notice);
 }
 
 /** `caminho?erro=<chave>`. */

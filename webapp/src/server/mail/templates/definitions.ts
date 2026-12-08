@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
+import { firstName } from '@/shared/rules/approvals';
 import type { AgencyBranding } from '../branding';
 
 /**
@@ -28,6 +29,57 @@ export const userInvitedData = z.object({
   /** Fuso para mostrar o vencimento (do cliente do convite ou da agência). */
   timezone: z.string().min(1),
 });
+
+/**
+ * "Aprovação pendente" (`PostAwaitingApproval`, APROVACAO-152 a APROVACAO-154).
+ * O conteúdo é fixado no envio (o worker não relê o post: cliente arquivado
+ * ou post excluído no meio não perdem o e-mail, APROVACAO-292/321); o link
+ * com o token só existe aqui (job apagado do Redis ao terminar).
+ */
+export const approvalRequestedData = z.object({
+  recipientName: z.string().nullable(),
+  clientName: z.string().min(1),
+  postTypeLabel: z.string().min(1),
+  /** Legenda até 180 caracteres, ou "Sem legenda.". */
+  captionExcerpt: z.string(),
+  scheduledAt: z.iso.datetime({ offset: true }).nullable(),
+  dueAt: z.iso.datetime({ offset: true }).nullable(),
+  /** Até quando o link vale de verdade (no Laravel o e-mail dizia o prazo, APROVACAO-196). */
+  linkExpiresAt: z.iso.datetime({ offset: true }),
+  timezone: z.string().min(1),
+  approvalUrl: httpUrl,
+});
+
+/** "Faltam poucas horas" (`ApprovalDeadlineApproaching`, APROVACAO-156, APROVACAO-157). */
+export const approvalDeadlineData = z.object({
+  clientName: z.string().min(1),
+  /** Legenda até 180 caracteres, ou o rótulo do tipo. */
+  postLabel: z.string().min(1),
+  dueAt: z.iso.datetime({ offset: true }),
+  timezone: z.string().min(1),
+  approvalUrl: httpUrl,
+});
+
+/** "{nome} {verbo} um post" (`ApprovalDecided`, APROVACAO-159, APROVACAO-160). */
+export const approvalDecidedData = z.object({
+  /** `decided_by_name` (`null` → "O cliente"). */
+  deciderName: z.string().nullable(),
+  verb: z.string().min(1),
+  clientName: z.string().min(1),
+  /** Legenda até 120 caracteres, ou o rótulo do tipo. */
+  postLabel: z.string().min(1),
+  postVersion: z.number().int().positive(),
+  note: z.string().nullable(),
+  postUrl: httpUrl,
+});
+
+export function approvalDueText(data: { dueAt: string | null; timezone: string }): string | null {
+  return data.dueAt === null ? null : formatDateTime(data.dueAt, data.timezone);
+}
+
+export function deciderLabel(data: { deciderName: string | null }): string {
+  return data.deciderName ?? 'O cliente';
+}
 
 export interface MailTemplateDefinition<S extends z.ZodType> {
   schema: S;
@@ -87,6 +139,75 @@ export const mailTemplates = {
         '',
         `O link é pessoal e vale até ${invitationExpiryText(data)}.`,
         'Se você não esperava este convite, ignore este e-mail: nada acontece sem o aceite.',
+        '',
+        branding.name,
+      ].join('\n'),
+  }),
+  'approval-requested': define({
+    schema: approvalRequestedData,
+    sensitive: true,
+    subject: (data) => `Aprovação pendente — ${data.clientName}`,
+    text: (data, branding) => {
+      const greeting = firstName(data.recipientName);
+      const due = approvalDueText(data);
+      return [
+        'Um post espera por você',
+        '',
+        ...(greeting === null ? [] : [`Olá, ${greeting}.`, '']),
+        `A equipe preparou um conteúdo para ${data.clientName} e precisa do seu aval.`,
+        '',
+        data.postTypeLabel,
+        data.captionExcerpt,
+        ...(data.scheduledAt === null
+          ? []
+          : [`Previsto para ${formatDateTime(data.scheduledAt, data.timezone)}.`]),
+        '',
+        `Ver e aprovar: ${data.approvalUrl}`,
+        '',
+        'Não precisa de senha: o botão abre direto a tela de aprovação.',
+        ...(due === null ? [] : [`Se puder responder até ${due}, mantemos o calendário no lugar.`]),
+        'Se preferir ajustes, dá para pedir por essa mesma tela — a equipe recebe o seu recado com suas palavras.',
+        '',
+        'Obrigado,',
+        branding.name,
+        '',
+        `Este link é pessoal e vale até ${formatDateTime(data.linkExpiresAt, data.timezone)}. Se o post mudar, ele deixa de valer e a equipe envia um novo.`,
+      ].join('\n');
+    },
+  }),
+  'approval-deadline': define({
+    schema: approvalDeadlineData,
+    sensitive: true,
+    subject: (data) => `Faltam poucas horas — ${data.clientName}`,
+    text: (data, branding) =>
+      [
+        'Faltam poucas horas',
+        '',
+        `O prazo para decidir sobre este post de ${data.clientName} termina em ${formatDateTime(data.dueAt, data.timezone)}.`,
+        '',
+        data.postLabel,
+        '',
+        `Decidir agora: ${data.approvalUrl}`,
+        '',
+        'Um toque resolve. Se precisar de mais tempo, fale com a equipe da agência para reagendar.',
+        '',
+        branding.name,
+      ].join('\n'),
+  }),
+  'approval-decided': define({
+    schema: approvalDecidedData,
+    sensitive: false,
+    subject: (data) => `${deciderLabel(data)} ${data.verb} um post — ${data.clientName}`,
+    text: (data, branding) =>
+      [
+        `${deciderLabel(data)} ${data.verb} um post`,
+        '',
+        `Cliente: ${data.clientName}`,
+        `Post: ${data.postLabel}`,
+        `Versão decidida: ${data.postVersion}`,
+        ...(data.note === null ? [] : ['', data.note]),
+        '',
+        `Abrir no painel: ${data.postUrl}`,
         '',
         branding.name,
       ].join('\n'),

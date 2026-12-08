@@ -9,6 +9,7 @@ import {
   MEDIA_SEARCH_MAX,
   MEDIA_TYPE_FILTERS,
   type MediaTypeFilter,
+  parseMediaSearch,
   parseMediaTypeFilter,
 } from '@/shared/rules/media';
 
@@ -26,8 +27,11 @@ import {
  * por outro no meio da digitação, o foco iria para a página (no celular o
  * teclado fecha) e o que se digitasse depois da pausa se perderia. No
  * Laravel (`wire:model.live.debounce.300ms`) o campo mantém foco e texto. A
- * URL que muda por fora ("Limpar a busca", "Voltar") atualiza o campo, salvo
- * quando ele está em foco: aí a URL veio do que está sendo digitado.
+ * URL que muda por fora ("Limpar a busca", "Voltar") atualiza o campo mesmo
+ * com ele em foco — o "Limpar a busca" pelo teclado põe o foco no campo, e
+ * isso podia acontecer antes de o campo acompanhar a URL (a busca antiga
+ * ficava escrita, achado do e2e). Só a busca que este campo mandou para a URL
+ * não sobrescreve o que está sendo digitado.
  */
 export function LibraryFilters({
   clientUlid,
@@ -46,17 +50,30 @@ export function LibraryFilters({
   const [, startTransition] = useTransition();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const field = useRef<HTMLInputElement>(null);
+  /**
+   * Buscas que este campo mandou para a URL e que ainda não voltaram (já
+   * normalizadas como a página as lê): a resposta de uma busca anterior pode
+   * chegar depois de a pessoa ter continuado a digitar.
+   */
+  const ownSearches = useRef<string[]>([]);
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
   // Busca mudada por fora (link "Limpar a busca", "Voltar"): acompanha a URL
-  // sem remontar e descarta a busca que estava para sair. Com o campo em foco,
-  // a URL é a do que está sendo digitado e o texto local (mais novo) fica.
+  // sem remontar e descarta a busca que estava para sair. Quando a URL é a que
+  // este campo mandou e ele está em foco, o texto local (mais novo) fica.
   useEffect(() => {
-    if (field.current !== null && document.activeElement !== field.current) {
-      clearTimeout(timer.current);
-      setText(search);
+    const own = ownSearches.current.lastIndexOf(search);
+    if (own >= 0) {
+      ownSearches.current = ownSearches.current.slice(own + 1);
+      if (field.current !== null && document.activeElement !== field.current) {
+        setText(search);
+      }
+      return;
     }
+    ownSearches.current = [];
+    clearTimeout(timer.current);
+    setText(search);
   }, [search]);
 
   useEffect(() => {
@@ -65,6 +82,10 @@ export function LibraryFilters({
 
   function go(next: { busca: string; tipo: string }) {
     clearTimeout(timer.current);
+    const normalized = parseMediaSearch(next.busca);
+    if (normalized !== search) {
+      ownSearches.current.push(normalized);
+    }
     const url = MEDIA_ROUTES.library({
       cliente: clientUlid,
       pasta: folderUlid,

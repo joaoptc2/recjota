@@ -1,0 +1,200 @@
+import 'server-only';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { isWellFormedToken } from '@/server/auth/tokens';
+import { type DbOrTx, getDb } from '@/server/db/client';
+import {
+  approvalLinks,
+  approvals,
+  clientSettings,
+  clients,
+  clientUser,
+  users,
+} from '@/server/db/schema';
+import { sha256Hex } from '@/server/lib/crypto';
+import { NotFoundError } from '@/server/lib/errors';
+import { isUlid } from '@/server/lib/ulid';
+import { byName } from '@/server/modules/clients/queries';
+import { ApprovalStatus, RoleName, UserType } from '@/shared/enums';
+import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+
+/**
+ * Leituras do módulo de aprovação. Pedidos e links são carregados **sem**
+ * escopo de tenant: quem chama já tem o post (autorizado pela policy) ou o
+ * link (resolvido pelo hash do token, que é a própria credencial do
+ * visitante, APROVACAO-032).
+ */
+
+export type ApprovalRow = typeof approvals.$inferSelect;
+export type ApprovalLinkRow = typeof approvalLinks.$inferSelect;
+export type ClientSettingsRow = typeof clientSettings.$inferSelect;
+
+export interface Person {
+  id: number;
+  name: string;
+  email: string;
+}
+
+/** SHA-256 em hex do token em claro: o que a coluna `approval_links.token` guarda. */
+export function hashMagicToken(token: string): string {
+  return sha256Hex(token);
+}
+
+/**
+ * Link pelo token da URL, ou `null`. Token malformado (lixo na URL) nem
+ * consulta o banco; a comparação é por igualdade do hash no SQL
+ * (Adaptações para a VPS, item 20).
+ */
+export async function findLinkByToken(
+  token: string,
+  db: DbOrTx = getDb(),
+): Promise<ApprovalLinkRow | null> {
+  if (!isWellFormedToken(token)) {
+    return null;
+  }
+  const [row] = await db
+    .select()
+    .from(approvalLinks)
+    .where(eq(approvalLinks.token, hashMagicToken(token)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Link por id, travado para atualização (dentro da transação da decisão). */
+export async function lockLinkById(id: number, tx: DbOrTx): Promise<ApprovalLinkRow> {
+  const [row] = await tx
+    .select()
+    .from(approvalLinks)
+    .where(eq(approvalLinks.id, id))
+    .limit(1)
+    .for('update');
+  if (row === undefined) {
+    throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
+  }
+  return row;
+}
+
+/** Link por ULID (telas da agência). Malformado ou inexistente → 404. */
+export async function findLinkByUlid(
+  ulid: string,
+  db: DbOrTx = getDb(),
+  options: { forUpdate?: boolean } = {},
+): Promise<ApprovalLinkRow> {
+  if (!isUlid(ulid)) {
+    throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
+  }
+  const query = db.select().from(approvalLinks).where(eq(approvalLinks.ulid, ulid)).limit(1);
+  const [row] = options.forUpdate ? await query.for('update') : await query;
+  if (row === undefined) {
+    throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
+  }
+  return row;
+}
+
+/**
+ * Pedido pendente do post **para a versão informada** (a atual): é o que a
+ * decisão e o reenvio procuram (APROVACAO-018, APROVACAO-078).
+ */
+export async function findPendingApproval(
+  postId: number,
+  version: number,
+  db: DbOrTx,
+  options: { forUpdate?: boolean } = {},
+): Promise<ApprovalRow | null> {
+  const query = db
+    .select()
+    .from(approvals)
+    .where(
+      and(
+        eq(approvals.postId, postId),
+        eq(approvals.postVersion, version),
+        eq(approvals.status, ApprovalStatus.Pending),
+      ),
+    )
+    .orderBy(desc(approvals.requestedAt), desc(approvals.id))
+    .limit(1);
+  const [row] = options.forUpdate ? await query.for('update') : await query;
+  return row ?? null;
+}
+
+/** Pedidos do post, do mais recente para o mais antigo (`Post::approvals()`, APROVACAO-016). */
+export async function approvalsOfPost(postId: number, db: DbOrTx = getDb()) {
+  return db
+    .select()
+    .from(approvals)
+    .where(eq(approvals.postId, postId))
+    .orderBy(desc(approvals.requestedAt), desc(approvals.id));
+}
+
+/** Configuração de aprovação do cliente, ou `null` (os padrões valem, APROVACAO-208). */
+export async function settingsOfClient(
+  clientId: number,
+  db: DbOrTx,
+): Promise<ClientSettingsRow | null> {
+  const [row] = await db
+    .select()
+    .from(clientSettings)
+    .where(eq(clientSettings.clientId, clientId))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Nome e fuso do cliente (inclusive arquivado: o e-mail da decisão não pode quebrar, APROVACAO-321). */
+export async function clientBasics(clientId: number, db: DbOrTx) {
+  const [row] = await db
+    .select({
+      id: clients.id,
+      ulid: clients.ulid,
+      name: clients.name,
+      timezone: clients.timezone,
+      deletedAt: clients.deletedAt,
+    })
+    .from(clients)
+    .where(eq(clients.id, clientId))
+    .limit(1);
+  if (row === undefined) {
+    throw new NotFoundError();
+  }
+  return row;
+}
+
+/**
+ * Aprovadores do cliente: usuários do tipo cliente, ativos, com o papel
+ * `client_admin` **no vínculo** (`client_user.role`), por nome e id
+ * (APROVACAO-021, APROVACAO-107; o papel em dois lugares, APROVACAO-294).
+ */
+export async function approversOf(clientId: number, db: DbOrTx): Promise<Person[]> {
+  return db
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(
+      and(
+        eq(clientUser.clientId, clientId),
+        eq(clientUser.role, RoleName.ClientAdmin),
+        eq(users.type, UserType.Client),
+        eq(users.isActive, true),
+      ),
+    )
+    .orderBy(byName(users.name), asc(users.id));
+}
+
+/**
+ * Quem recebe o aviso da decisão: equipe da agência ativa com papel `gestor`
+ * ou `criador` no vínculo com o cliente; sem ninguém, ninguém (sem reserva
+ * para owner/admin, APROVACAO-042).
+ */
+export async function decisionTeamOf(clientId: number, db: DbOrTx): Promise<Person[]> {
+  return db
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(
+      and(
+        eq(clientUser.clientId, clientId),
+        inArray(clientUser.role, [RoleName.Gestor, RoleName.Criador]),
+        eq(users.type, UserType.Agency),
+        eq(users.isActive, true),
+      ),
+    )
+    .orderBy(byName(users.name), asc(users.id));
+}

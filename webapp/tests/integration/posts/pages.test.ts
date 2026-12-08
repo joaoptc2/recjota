@@ -61,8 +61,10 @@ async function editPage(ulid: string, query: Record<string, string> = {}): Promi
   );
 }
 
-async function postPage(ulid: string): Promise<string> {
-  return markup(await PostPage({ params: Promise.resolve({ ulid }) }));
+async function postPage(ulid: string, query: Record<string, string> = {}): Promise<string> {
+  return markup(
+    await PostPage({ params: Promise.resolve({ ulid }), searchParams: Promise.resolve(query) }),
+  );
 }
 
 async function httpError(promise: Promise<unknown>): Promise<number | null> {
@@ -102,7 +104,7 @@ beforeEach(async () => {
 });
 
 describe('Novo post (/painel/posts/novo, POSTS-167, TELAS-055, TELAS-156 a TELAS-161)', () => {
-  it('composer completo: campos, contadores, bloqueios, preview e o envio para a próxima etapa (POSTS-283, TELAS-257)', async () => {
+  it('composer completo: campos, contadores, bloqueios, preview e o envio indisponível com bloqueios (POSTS-283, TELAS-257)', async () => {
     const acme = await createClient({ name: 'Acme Café' });
     const bonsai = await createClient({ name: 'Bonsai Studio' });
     const gestor = await createUser({ role: RoleName.Gestor, clients: [acme, bonsai] });
@@ -162,8 +164,14 @@ describe('Novo post (/painel/posts/novo, POSTS-167, TELAS-055, TELAS-156 a TELAS
       'Adicione ao menos uma mídia: o Instagram não publica post só com texto.',
     );
     expect(html).toContain('Salvar rascunho');
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Enviar para aprovação<\/button>/);
-    expect(html).toContain('O envio para aprovação chega na próxima etapa da nova versão.');
+    // Com bloqueios, o envio fica indisponível (focável) e aponta para a explicação (POSTS-075).
+    expect(html).toMatch(
+      /<button type="submit"[^>]*aria-describedby="post-send-note"[^>]*aria-disabled="true"[^>]*>Enviar para aprovação<\/button>/,
+    );
+    expect(html).toContain(
+      'O envio para aprovação fica liberado quando a lista &quot;Resolva antes de enviar para aprovação&quot; estiver vazia.',
+    );
+    expect(html).toContain('name="expectedStatus" value=""');
     expect(html).toContain('type="datetime-local"');
     // Sem métricas: "indisponível", nunca um horário inventado.
     expect(html).toContain('Melhores horários: indisponível');

@@ -4,7 +4,7 @@ import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
 import { clientPolicy, postPolicy } from '@/server/authz/policies';
 import { allows, assertCan, can } from '@/server/authz/policy';
-import { type DbOrTx, withTransaction } from '@/server/db/client';
+import { type DbOrTx, type Transaction, withTransaction } from '@/server/db/client';
 import { campaigns, clients, mediaAssets, socialAccounts } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
@@ -16,7 +16,11 @@ import {
 } from '@/server/modules/clients/queries';
 import { PostStatus } from '@/shared/enums';
 import { resolveLocalInput, sameMinute } from '@/shared/rules/datetime';
-import { POST_FORM_MESSAGES, postComposerSchema } from '@/shared/schemas/posts';
+import {
+  POST_FORM_MESSAGES,
+  type PostComposerData,
+  postComposerSchema,
+} from '@/shared/schemas/posts';
 import { createPostRecord, type PostInput, updatePostRecord } from '../persistence';
 import { countSiblings, findPostByUlid, type PostRow } from '../records';
 import { POST_MESSAGES } from '../rules';
@@ -181,119 +185,133 @@ export async function savePostDraft(
   options: { mode: SaveMode },
 ): Promise<SavePostResult> {
   const data = parseInput(postComposerSchema, input);
-  return withTransaction(async (tx) => {
-    let existing: PostRow | null = null;
-    let client: ClientRow;
-    if (data.postUlid !== null) {
-      existing = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
-      assertCanEditPost(ctx, existing);
-      if (data.expectedVersion !== null && existing.currentVersion !== data.expectedVersion) {
-        throw new DomainError(POST_MESSAGES.versionConflict(existing.currentVersion), {
-          code: 'post_version_conflict',
-          status: 409,
-        });
+  return withTransaction((tx) => savePostDraftInTransaction(tx, ctx, data, options));
+}
+
+/**
+ * O salvamento dentro de uma transação aberta por quem chama: o envio para
+ * aprovação pelo composer (`saveAndSubmitForApproval`, módulo approvals)
+ * salva e envia na mesma transação — se o envio for recusado (bloqueios,
+ * permissão), nada do que estava no composer é gravado, como no Laravel,
+ * que conferia os bloqueios antes de salvar (APROVACAO-048).
+ */
+export async function savePostDraftInTransaction(
+  tx: Transaction,
+  ctx: RequestContext,
+  data: PostComposerData,
+  options: { mode: SaveMode },
+): Promise<SavePostResult> {
+  let existing: PostRow | null = null;
+  let client: ClientRow;
+  if (data.postUlid !== null) {
+    existing = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
+    assertCanEditPost(ctx, existing);
+    if (data.expectedVersion !== null && existing.currentVersion !== data.expectedVersion) {
+      throw new DomainError(POST_MESSAGES.versionConflict(existing.currentVersion), {
+        code: 'post_version_conflict',
+        status: 409,
+      });
+    }
+    client = await clientById(tx, existing.clientId);
+  } else {
+    if (data.clientUlid === null) {
+      throw new NotFoundError(POST_MESSAGES.clientNotFound);
+    }
+    client = await findClientByUlid(data.clientUlid, tx);
+    assertCan(ctx, clientPolicy, 'view', client);
+    assertCan(ctx, postPolicy, 'create');
+  }
+
+  const timeZone = displayTimezone(client.timezone);
+  let scheduledAt: Date | null = null;
+  if (data.scheduledAt !== null) {
+    // O mesmo texto que o composer mostrou para a data gravada mantém a data
+    // (inclusive na 2ª ocorrência de um horário repetido do horário de verão).
+    scheduledAt = resolveLocalInput(data.scheduledAt, timeZone, existing?.scheduledAt ?? null);
+    if (scheduledAt === null) {
+      throw ValidationError.field('scheduledAt', POST_FORM_MESSAGES.scheduledAt);
+    }
+  }
+  const dateChanged =
+    existing === null ? scheduledAt !== null : !sameMinute(existing.scheduledAt, scheduledAt);
+  if (dateChanged && !allows(ctx, Permission.PostsSchedule, client.id)) {
+    throw ValidationError.field('scheduledAt', POST_MESSAGES.scheduleNotAllowed);
+  }
+
+  const socialAccountId = await resolveAccount(
+    tx,
+    client.id,
+    data.socialAccount,
+    'socialAccount',
+    POST_MESSAGES.accountNotFound,
+  );
+  const campaignId = await resolveCampaign(tx, client.id, data.campaign);
+  const mediaIds = await resolveMedia(tx, data.media);
+  const postInput: PostInput = {
+    clientId: client.id,
+    type: data.type,
+    caption: data.caption,
+    firstComment: data.firstComment,
+    socialAccountId,
+    campaignId,
+    scheduledAt,
+    media: mediaIds.map((mediaAssetId) => ({ mediaAssetId })),
+    createdBy: ctx.user?.id ?? null,
+  };
+
+  let post: PostRow;
+  let versionCreated = true;
+  let returnedToClient = false;
+  if (existing === null) {
+    post = await createPostRecord(tx, ctx, postInput);
+  } else {
+    const result = await updatePostRecord(tx, ctx, existing, postInput);
+    post = result.post;
+    versionCreated = result.versionCreated;
+    returnedToClient = result.returnedToClient;
+  }
+
+  const siblings: PostRow[] = [];
+  if (options.mode === 'save' && data.extraAccounts.length > 0) {
+    const extraIds: number[] = [];
+    for (const ulid of new Set(data.extraAccounts)) {
+      const id = await resolveAccount(
+        tx,
+        client.id,
+        ulid,
+        'extraAccounts',
+        POST_MESSAGES.extraAccountNotFound,
+      );
+      if (id !== null && id !== post.socialAccountId) {
+        extraIds.push(id);
       }
-      client = await clientById(tx, existing.clientId);
-    } else {
-      if (data.clientUlid === null) {
-        throw new NotFoundError(POST_MESSAGES.clientNotFound);
+    }
+    if (extraIds.length > 0) {
+      if (post.status !== PostStatus.Draft || post.siblingGroupId !== null) {
+        throw ValidationError.field('extraAccounts', POST_MESSAGES.siblingsOnlyForDraft);
       }
-      client = await findClientByUlid(data.clientUlid, tx);
-      assertCan(ctx, clientPolicy, 'view', client);
-      assertCan(ctx, postPolicy, 'create');
-    }
-
-    const timeZone = displayTimezone(client.timezone);
-    let scheduledAt: Date | null = null;
-    if (data.scheduledAt !== null) {
-      // O mesmo texto que o composer mostrou para a data gravada mantém a data
-      // (inclusive na 2ª ocorrência de um horário repetido do horário de verão).
-      scheduledAt = resolveLocalInput(data.scheduledAt, timeZone, existing?.scheduledAt ?? null);
-      if (scheduledAt === null) {
-        throw ValidationError.field('scheduledAt', POST_FORM_MESSAGES.scheduledAt);
+      if ((await countSiblings(post.id, tx)) > 0) {
+        throw ValidationError.field('extraAccounts', POST_MESSAGES.siblingsAlreadyCreated);
       }
-    }
-    const dateChanged =
-      existing === null ? scheduledAt !== null : !sameMinute(existing.scheduledAt, scheduledAt);
-    if (dateChanged && !allows(ctx, Permission.PostsSchedule, client.id)) {
-      throw ValidationError.field('scheduledAt', POST_MESSAGES.scheduleNotAllowed);
-    }
-
-    const socialAccountId = await resolveAccount(
-      tx,
-      client.id,
-      data.socialAccount,
-      'socialAccount',
-      POST_MESSAGES.accountNotFound,
-    );
-    const campaignId = await resolveCampaign(tx, client.id, data.campaign);
-    const mediaIds = await resolveMedia(tx, data.media);
-    const postInput: PostInput = {
-      clientId: client.id,
-      type: data.type,
-      caption: data.caption,
-      firstComment: data.firstComment,
-      socialAccountId,
-      campaignId,
-      scheduledAt,
-      media: mediaIds.map((mediaAssetId) => ({ mediaAssetId })),
-      createdBy: ctx.user?.id ?? null,
-    };
-
-    let post: PostRow;
-    let versionCreated = true;
-    let returnedToClient = false;
-    if (existing === null) {
-      post = await createPostRecord(tx, ctx, postInput);
-    } else {
-      const result = await updatePostRecord(tx, ctx, existing, postInput);
-      post = result.post;
-      versionCreated = result.versionCreated;
-      returnedToClient = result.returnedToClient;
-    }
-
-    const siblings: PostRow[] = [];
-    if (options.mode === 'save' && data.extraAccounts.length > 0) {
-      const extraIds: number[] = [];
-      for (const ulid of new Set(data.extraAccounts)) {
-        const id = await resolveAccount(
-          tx,
-          client.id,
-          ulid,
-          'extraAccounts',
-          POST_MESSAGES.extraAccountNotFound,
+      for (const accountId of extraIds) {
+        siblings.push(
+          await createPostRecord(
+            tx,
+            ctx,
+            { ...postInput, socialAccountId: accountId },
+            { siblingGroupId: post.id },
+          ),
         );
-        if (id !== null && id !== post.socialAccountId) {
-          extraIds.push(id);
-        }
-      }
-      if (extraIds.length > 0) {
-        if (post.status !== PostStatus.Draft || post.siblingGroupId !== null) {
-          throw ValidationError.field('extraAccounts', POST_MESSAGES.siblingsOnlyForDraft);
-        }
-        if ((await countSiblings(post.id, tx)) > 0) {
-          throw ValidationError.field('extraAccounts', POST_MESSAGES.siblingsAlreadyCreated);
-        }
-        for (const accountId of extraIds) {
-          siblings.push(
-            await createPostRecord(
-              tx,
-              ctx,
-              { ...postInput, socialAccountId: accountId },
-              { siblingGroupId: post.id },
-            ),
-          );
-        }
       }
     }
+  }
 
-    return {
-      post,
-      client: { id: client.id, ulid: client.ulid, name: client.name, timezone: client.timezone },
-      created: existing === null,
-      versionCreated,
-      returnedToClient,
-      siblings,
-    };
-  });
+  return {
+    post,
+    client: { id: client.id, ulid: client.ulid, name: client.name, timezone: client.timezone },
+    created: existing === null,
+    versionCreated,
+    returnedToClient,
+    siblings,
+  };
 }

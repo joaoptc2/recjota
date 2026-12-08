@@ -3,6 +3,7 @@ import type { Job } from 'bullmq';
 import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
+import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
 
 /**
@@ -30,4 +31,6 @@ export const processors: ProcessorRegistry = {
   [JobName.GenerateMediaDerivatives]: (data, { logger }) =>
     generateMediaDerivatives(data.assetId, logger),
   [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),
+  [JobName.RemindPendingApprovals]: (data, { logger }) =>
+    remindPendingApprovals({ hours: data.hours, logger }),
 };

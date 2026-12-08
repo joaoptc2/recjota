@@ -1,13 +1,17 @@
 import { ImageOff } from 'lucide-react';
 import type { Metadata } from 'next';
+import { PostApprovalSection } from '@/components/approvals/post-approval-panel';
+import { PostCommentForm } from '@/components/approvals/post-comment-form';
+import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState } from '@/components/ui/display';
 import { withPageErrors } from '@/server/lib/page-guards';
+import { getPostApprovalPanel } from '@/server/modules/approvals/queries';
 import { getPostDetail } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { CLIENT_ROUTES } from '@/shared/panel-notices';
+import { CLIENT_ROUTES, postPageNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { PLATFORM_LIMITS } from '@/shared/rules/limits';
 
@@ -29,14 +33,23 @@ const INTERNAL_BADGE =
  * quando). Comentários mostram a versão a que se referem e mantêm as
  * quebras de linha (POSTS-321).
  */
-export default async function PostPage({ params }: { params: Promise<{ ulid: string }> }) {
+export default async function PostPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ ulid: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
   const post = await withPageErrors(() => getPostDetail(ctx, ulid));
+  const approval = await withPageErrors(() => getPostApprovalPanel(ctx, ulid));
+  // Retorno do "Enviar para aprovação" do composer (POSTS-076, POSTS-077, TELAS-069).
+  const notice = postPageNoticeText(await searchParams);
   const { state, counters } = post;
 
   return (
-    <>
+    <PageFeedbackProvider initial={notice} consumeUrlNotice>
       <BackLink href={CLIENT_ROUTES.show(post.client.ulid)}>{post.client.name}</BackLink>
       <PageHeader
         titleOnMobile
@@ -144,42 +157,50 @@ export default async function PostPage({ params }: { params: Promise<{ ulid: str
           </div>
         </section>
 
-        <section className="card min-w-0 lg:col-span-1" aria-labelledby="conversa">
-          <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-            <h2 id="conversa" className="text-sm font-semibold">
-              Conversa
-            </h2>
-          </header>
-          {post.comments.length === 0 ? (
-            <EmptyState title="Nenhum comentário">
-              Comentários internos e do cliente aparecem aqui, presos à versão do post. Eles nascem
-              no pedido de aprovação, que chega na próxima etapa da nova versão.
-            </EmptyState>
-          ) : (
-            <ul>
-              {post.comments.map((comment) => (
-                <li
-                  key={comment.id}
-                  className="border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
-                      {comment.authorName}
+        <div className="min-w-0 space-y-4 lg:col-span-1">
+          <PostApprovalSection panel={approval} />
+          <section className="card min-w-0" aria-labelledby="conversa">
+            <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <h2 id="conversa" className="text-sm font-semibold">
+                Conversa
+              </h2>
+            </header>
+            {post.comments.length === 0 ? (
+              <EmptyState title="Nenhum comentário">
+                Comentários internos e do cliente aparecem aqui, presos à versão do post. Escreva o
+                primeiro abaixo; o cliente também comenta ao pedir ajustes pelo link de aprovação.
+              </EmptyState>
+            ) : (
+              <ul>
+                {post.comments.map((comment) => (
+                  <li
+                    key={comment.id}
+                    className="border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+                        {comment.authorName}
+                      </p>
+                      {comment.isInternal && <Badge classes={INTERNAL_BADGE}>interno</Badge>}
+                    </div>
+                    <p className="mt-1 whitespace-pre-line text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
+                      {comment.body}
                     </p>
-                    {comment.isInternal && <Badge classes={INTERNAL_BADGE}>interno</Badge>}
-                  </div>
-                  <p className="mt-1 whitespace-pre-line text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
-                    {comment.body}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {comment.createdAtLabel}
-                    {comment.version !== null && ` · versão ${comment.version}`}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {comment.createdAtLabel}
+                      {comment.version !== null && ` · versão ${comment.version}`}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <PostCommentForm
+              postUlid={post.ulid}
+              canComment={post.permissions.canComment}
+              canCommentInternally={post.permissions.canCommentInternally}
+            />
+          </section>
+        </div>
 
         <section className="card min-w-0 lg:col-span-3" aria-labelledby="versoes">
           <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -220,6 +241,6 @@ export default async function PostPage({ params }: { params: Promise<{ ulid: str
           )}
         </section>
       </div>
-    </>
+    </PageFeedbackProvider>
   );
 }

@@ -1,4 +1,5 @@
-import { index, integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { index, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { ApprovalLinkScope } from '../../../shared/enums/approval-link-scope';
 import { ApprovalStatus } from '../../../shared/enums/approval-status';
 import { DecisionChannel } from '../../../shared/enums/decision-channel';
@@ -41,6 +42,11 @@ export const approvals = pgTable(
     index('approvals_due_at_index').on(t.dueAt),
     index('approvals_status_index').on(t.status),
     index('approvals_post_id_post_version_index').on(t.postId, t.postVersion),
+    // Um pedido pendente por versão do post: dois envios simultâneos não abrem
+    // dois pedidos (no Laravel a checagem era só na aplicação, APROVACAO-307).
+    uniqueIndex('approvals_pending_post_version_unique')
+      .on(t.postId, t.postVersion)
+      .where(sql`status = 'pending'`),
     enumCheck('approvals', t.status, ApprovalStatus.values),
     enumCheck('approvals', t.decidedVia, DecisionChannel.values),
     // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).

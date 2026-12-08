@@ -2,7 +2,9 @@
 
 import { ArrowLeft, ArrowRight, ImageOff, LoaderCircle, X } from 'lucide-react';
 import {
+  type FormEvent,
   type ReactNode,
+  startTransition,
   useActionState,
   useCallback,
   useEffect,
@@ -10,6 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { type ComposerSubmitState, enviarParaAprovacao } from '@/app/_actions/approvals';
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
@@ -19,7 +22,6 @@ import { Alert, Badge } from '@/components/ui/display';
 import { Field, FieldError, fieldA11y, Input, Label, Select, Textarea } from '@/components/ui/form';
 import { isFocusUnclaimed, preventImplicitSubmit } from '@/components/ui/form-keyboard';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
-import { SubmitButton } from '@/components/ui/submit-button';
 import { PostStatus } from '@/shared/enums/post-status';
 import { PostType } from '@/shared/enums/post-type';
 import type { ComposerData, ComposerMedia, ComposerPostState } from '@/shared/posts-view';
@@ -36,6 +38,7 @@ import {
   moveMediaItem,
   scheduleHint,
 } from '@/shared/rules/posts';
+import { APPROVAL_FORM_FIELDS } from '@/shared/schemas/approvals';
 import { POST_CAPTION_MAX, POST_FIRST_COMMENT_MAX, POST_FORM_FIELDS } from '@/shared/schemas/posts';
 import { InstagramPreview } from './instagram-preview';
 import { MediaPicker } from './media-picker';
@@ -70,6 +73,8 @@ const AUTOSAVE_EVERY_MS = 20_000;
 const BLOCKING_STATUSES: ReadonlySet<number> = new Set([403, 404, 409]);
 /** Id da região do retorno do salvamento, junto dos botões (lida pelo botão desabilitado). */
 const SAVE_FEEDBACK_ID = 'post-save-feedback';
+/** Id da nota que explica por que o "Enviar para aprovação" está indisponível. */
+const SEND_NOTE_ID = 'post-send-note';
 
 interface ComposerFields {
   type: PostType;
@@ -110,7 +115,7 @@ interface SaveFeedback {
  * enquanto o salvamento automático só repete o erro.
  */
 function saveFeedback(input: {
-  state: ComposerFormState;
+  state: ComposerFormState | ComposerSubmitState;
   localError: string | null;
   stale: boolean;
   autosave: AutosaveStatus;
@@ -126,6 +131,11 @@ function saveFeedback(input: {
   }
   if (!stale && state !== null) {
     if (!state.ok) {
+      // Recusa do envio por bloqueios conferidos no servidor: a lista do que falta.
+      const blockers = state.errors.blockers ?? [];
+      if (blockers.length > 0) {
+        return { type: 'error', message: state.message, details: [...blockers] };
+      }
       const general = generalError(state, input.fields);
       if (general !== null) {
         return { type: 'error', message: general, details: [] };
@@ -184,8 +194,14 @@ export function PostComposer({
     null,
   );
   const guard = useFormSizeGuard(state);
+  /** "Enviar para aprovação": salva e envia na mesma transação; no sucesso leva à página do post. */
+  const [sendState, sendAction, sending] = useActionState<ComposerSubmitState, FormData>(
+    enviarParaAprovacao,
+    null,
+  );
   const formRef = useRef<HTMLFormElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const sendButtonRef = useRef<HTMLButtonElement>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
   const pickerButtonRef = useRef<HTMLButtonElement>(null);
   const mediaListRef = useRef<HTMLOListElement>(null);
@@ -221,6 +237,17 @@ export function PostComposer({
    * responder, com a versão que ele gravou (os dois com a mesma versão davam um falso 409).
    */
   const [saveQueued, setSaveQueued] = useState(false);
+  /**
+   * "Enviar para aprovação" pedido com um salvamento em andamento (o automático ou o do
+   * botão): sai quando ele responder, com a versão que ele gravou.
+   */
+  const [sendQueued, setSendQueued] = useState(false);
+  /** "Enviar para aprovação" recusado no navegador: formulário grande demais para a Server Action. */
+  const [sendLocalError, setSendLocalError] = useState<string | null>(null);
+  /** Qual botão deu o último retorno junto dos botões. */
+  const [lastResponse, setLastResponse] = useState<'save' | 'send'>('save');
+  const lastResponseRef = useRef(lastResponse);
+  lastResponseRef.current = lastResponse;
   const savedKey = useRef(contentKey(data.initial));
   const busy = useRef(false);
   /** Hora do último salvamento automático que deu certo (mostrada junto do erro). */
@@ -238,6 +265,10 @@ export function PostComposer({
    * que disparasse nesse meio-tempo mandaria a mesma versão (um dos dois levaria 409).
    */
   const saveInFlight = useRef(false);
+  /** O "Enviar para aprovação" saiu e a resposta ainda não chegou (o temporizador espera). */
+  const sendInFlight = useRef(false);
+  const sendStateRef = useRef(sendState);
+  sendStateRef.current = sendState;
   /** Conteúdo no momento do "Salvar rascunho" (vira o "salvo" quando a resposta chega). */
   const submitKey = useRef<string | null>(null);
 
@@ -262,9 +293,30 @@ export function PostComposer({
     }
     // O aviso "Rascunho salvo." que veio pela URL é de outro salvamento: sai do topo.
     showPageNoticeRef.current({ ok: true });
+    setLastResponse('save');
     setResultStale(false);
     setFeedbackTick((tick) => tick + 1);
   }, [state]);
+
+  // Resposta do "Enviar para aprovação" que ficou na tela: só a recusa (o sucesso leva à
+  // página do post). Nada foi gravado (o envio salva e envia na mesma transação): o
+  // salvamento automático continua; se o post mudou em outro lugar, ele descobre sozinho.
+  useEffect(() => {
+    if (sendState === null) {
+      return;
+    }
+    sendInFlight.current = false;
+    showPageNoticeRef.current({ ok: true });
+    setLastResponse('send');
+    setResultStale(false);
+    setFeedbackTick((tick) => tick + 1);
+  }, [sendState]);
+
+  useEffect(() => {
+    if (!sending) {
+      sendInFlight.current = false;
+    }
+  }, [sending]);
 
   // O retorno aparece junto dos botões. Se o foco se perdeu (o "Salvar rascunho" ficou
   // desabilitado durante o envio e o largou no <body>), a tela vai até o retorno e o foco
@@ -279,10 +331,16 @@ export function PostComposer({
     }
     const frame = requestAnimationFrame(() => {
       const region = feedbackRef.current;
-      const button = saveButtonRef.current;
+      // O foco volta ao botão que deu o retorno ("Salvar rascunho" ou "Enviar para aprovação").
+      const button =
+        lastResponseRef.current === 'send' ? sendButtonRef.current : saveButtonRef.current;
       if (
         region === null ||
-        !isFocusUnclaimed<Node>(document.activeElement, document.body, [button, region])
+        !isFocusUnclaimed<Node>(document.activeElement, document.body, [
+          saveButtonRef.current,
+          sendButtonRef.current,
+          region,
+        ])
       ) {
         setFeedbackOnScreen(false);
         return;
@@ -313,6 +371,38 @@ export function PostComposer({
     }
     formRef.current?.requestSubmit(saveButtonRef.current);
   }, [saveQueued, autosave]);
+
+  // O envio para aprovação que esperava um salvamento sai com o que ele gravou. Montado à
+  // mão (não por `requestSubmit`): a resposta do "Salvar rascunho" só chega ao campo oculto
+  // da versão numa renderização posterior, e o envio com a versão antiga levaria 409.
+  useEffect(() => {
+    if (!sendQueued || autosave.kind === 'saving' || saveQueued || submitting) {
+      return;
+    }
+    setSendQueued(false);
+    const form = formRef.current;
+    if (autosave.kind === 'blocked' || form === null) {
+      setLastResponse('save');
+      setResultStale(false);
+      setFeedbackTick((tick) => tick + 1);
+      return;
+    }
+    const formData = new FormData(form);
+    const saved = postRef.current;
+    formData.set(POST_FORM_FIELDS.postUlid, saved?.ulid ?? '');
+    formData.set(POST_FORM_FIELDS.expectedVersion, saved === null ? '' : String(saved.version));
+    formData.set(APPROVAL_FORM_FIELDS.expectedStatus, saved?.status ?? '');
+    if (exceedsServerActionBodyLimit(formData.entries(), sendStateRef.current)) {
+      setLastResponse('send');
+      setSendLocalError(FORM_TOO_LARGE_MESSAGE);
+      setResultStale(false);
+      setFeedbackTick((tick) => tick + 1);
+      return;
+    }
+    setSendLocalError(null);
+    sendInFlight.current = true;
+    startTransition(() => sendAction(formData));
+  }, [sendQueued, autosave, saveQueued, submitting, sendAction]);
 
   // Resposta que não chegou ao efeito acima (o envio terminou sem estado novo): libera o temporizador.
   useEffect(() => {
@@ -389,7 +479,13 @@ export function PostComposer({
   useEffect(() => {
     const timer = setInterval(() => {
       const form = formRef.current;
-      if (form === null || busy.current || saveInFlight.current || submittingRef.current) {
+      if (
+        form === null ||
+        busy.current ||
+        saveInFlight.current ||
+        submittingRef.current ||
+        sendInFlight.current
+      ) {
         return;
       }
       const key = contentKey(fieldsRef.current);
@@ -460,17 +556,33 @@ export function PostComposer({
     return () => clearInterval(timer);
   }, []);
 
-  const errors = (field: string) => (resultStale ? undefined : fieldErrors(state, field));
+  // Erros de campo da última resposta (do "Salvar rascunho" ou do "Enviar para aprovação";
+  // a recusa por bloqueios não marca campo: a lista vem junto dos botões).
+  const responseState = lastResponse === 'send' ? sendState : state;
+  const errors = (field: string) =>
+    resultStale ||
+    (responseState !== null && !responseState.ok && responseState.errors.blockers !== undefined)
+      ? undefined
+      : fieldErrors(responseState, field);
   const dateReadOnly = !data.permissions.canSchedule;
   const F = POST_FORM_FIELDS;
   const feedback = saveFeedback({
-    state,
-    localError: guard.error,
+    state: responseState,
+    localError: lastResponse === 'send' ? sendLocalError : guard.error,
     stale: resultStale,
     autosave,
     fields: Object.values(F),
   });
   const mediaFieldError = mediaError ?? errors(F.media)?.[0];
+  const sendUnavailable =
+    !data.permissions.canRequestApproval || blockers.length > 0 || autosave.kind === 'blocked';
+  const sendNote = !data.permissions.canRequestApproval
+    ? COMPOSER_MESSAGES.creatorCannotSend
+    : blockers.length > 0
+      ? COMPOSER_MESSAGES.sendBlocked
+      : autosave.kind === 'blocked'
+        ? null
+        : COMPOSER_MESSAGES.sendSavesFirst;
 
   const removeMedia = (item: ComposerMedia, index: number) => {
     const remaining = fields.media.length - 1;
@@ -489,6 +601,32 @@ export function PostComposer({
     set('media', moveMediaItem(fields.media, index, to));
   };
 
+  // "Enviar para aprovação" (POSTS-075 a POSTS-077): com um salvamento em andamento, espera
+  // a resposta dele (`sendQueued`); senão sai com o formulário, pelo `formAction` do botão.
+  const submitForApproval = (event: FormEvent<HTMLFormElement>, submitter: HTMLElement) => {
+    if (busy.current || saveInFlight.current || submittingRef.current || saveQueued) {
+      event.preventDefault();
+      setSendLocalError(null);
+      setSendQueued(true);
+      return;
+    }
+    if (sendInFlight.current) {
+      event.preventDefault();
+      return;
+    }
+    const formData = new FormData(event.currentTarget, submitter);
+    if (exceedsServerActionBodyLimit(formData.entries(), sendState)) {
+      event.preventDefault();
+      setSendLocalError(FORM_TOO_LARGE_MESSAGE);
+      setLastResponse('send');
+      setResultStale(false);
+      setFeedbackTick((tick) => tick + 1);
+      return;
+    }
+    setSendLocalError(null);
+    sendInFlight.current = true;
+  };
+
   return (
     <>
       {post === null && clientPicker !== undefined && <div className="mb-4">{clientPicker}</div>}
@@ -496,6 +634,16 @@ export function PostComposer({
         ref={formRef}
         action={formAction}
         onSubmit={(event) => {
+          const submitter = (event.nativeEvent as SubmitEvent).submitter ?? null;
+          if (submitter !== null && submitter === sendButtonRef.current) {
+            submitForApproval(event, submitter);
+            return;
+          }
+          if (sendInFlight.current || sendQueued) {
+            // O envio para aprovação já salva o que está na tela.
+            event.preventDefault();
+            return;
+          }
           if (busy.current) {
             // O salvamento automático já saiu (o temporizador pode ter disparado no mesmo
             // instante do clique, antes de a tela mudar): o "Salvar rascunho" espera a
@@ -508,6 +656,7 @@ export function PostComposer({
           guard.onSubmit(event);
           if (event.defaultPrevented) {
             // Recusado no navegador (grande demais): a explicação vai para junto do botão.
+            setLastResponse('save');
             setResultStale(false);
             setFeedbackTick((tick) => tick + 1);
             return;
@@ -524,6 +673,12 @@ export function PostComposer({
         <input type="hidden" name={F.clientUlid} value={data.client.ulid} />
         <input type="hidden" name={F.postUlid} value={post?.ulid ?? ''} />
         <input type="hidden" name={F.expectedVersion} value={post?.version ?? ''} />
+        {/* Situação que a tela mostra: um segundo envio (ou de uma aba antiga) recebe 409. */}
+        <input
+          type="hidden"
+          name={APPROVAL_FORM_FIELDS.expectedStatus}
+          value={post?.status ?? ''}
+        />
         {fields.media.map((item) => (
           <input key={item.ulid} type="hidden" name={F.media} value={item.ulid} />
         ))}
@@ -532,6 +687,11 @@ export function PostComposer({
           {post !== null && <StatusLine post={post} />}
 
           {approved && <Alert type="info">{COMPOSER_MESSAGES.approvedEdit}</Alert>}
+          {post?.status === PostStatus.AwaitingClient && (
+            <Alert type="info" data-testid="awaiting-client-edit">
+              {COMPOSER_MESSAGES.awaitingClientEdit}
+            </Alert>
+          )}
           {data.removedMediaCount > 0 && (
             <Alert type="info">
               {data.removedMediaCount === 1
@@ -945,18 +1105,37 @@ export function PostComposer({
               {/* Não fica indisponível durante o salvamento automático (o clique espera por ele,
                   `saveQueued`); com o salvamento parado, continua focável (`aria-disabled`) e
                   aponta para o motivo: o foco de quem estava nele não cai no <body>. */}
-              <SubmitButton
+              <Button
+                type="submit"
                 ref={saveButtonRef}
                 variant="secondary"
-                pending={saveQueued}
+                pending={saveQueued || submitting}
                 pendingLabel="Salvando…"
-                disabled={autosave.kind === 'blocked'}
+                disabled={autosave.kind === 'blocked' || sending || sendQueued}
                 focusableWhenDisabled
                 aria-describedby={autosave.kind === 'blocked' ? SAVE_FEEDBACK_ID : undefined}
               >
                 Salvar rascunho
-              </SubmitButton>
-              <Button type="button" disabled aria-describedby="post-send-note">
+              </Button>
+              {/* Indisponível com bloqueios, com o salvamento parado ou para quem não envia
+                  (criador): focável (`aria-disabled`), apontando para a explicação. */}
+              <Button
+                type="submit"
+                ref={sendButtonRef}
+                formAction={sendAction}
+                pending={sending || sendQueued}
+                pendingLabel="Enviando…"
+                disabled={sendUnavailable}
+                focusableWhenDisabled
+                aria-describedby={
+                  autosave.kind === 'blocked'
+                    ? SAVE_FEEDBACK_ID
+                    : sendNote === null
+                      ? undefined
+                      : SEND_NOTE_ID
+                }
+                data-testid="send-for-approval"
+              >
                 Enviar para aprovação
               </Button>
               {/* Item próprio do flex, com min-w-0: a mensagem pode trazer um nome de arquivo
@@ -977,13 +1156,15 @@ export function PostComposer({
                 {autosave.kind === 'blocked' && COMPOSER_MESSAGES.autosaveStopped}
               </span>
             </div>
-            <p id="post-send-note" className="text-xs text-slate-500 dark:text-slate-400">
-              O envio para aprovação chega na próxima etapa da nova versão. Por enquanto, salve o
-              rascunho: ele fica pronto para enviar quando a lista "Resolva antes de enviar para
-              aprovação" estiver vazia.
-              {!data.permissions.canRequestApproval &&
-                ' Seu papel não envia posts para aprovação: quando estiver pronto, avise um gestor.'}
-            </p>
+            {sendNote !== null && (
+              <p
+                id={SEND_NOTE_ID}
+                className="text-xs text-slate-500 dark:text-slate-400"
+                data-testid="send-note"
+              >
+                {sendNote}
+              </p>
+            )}
           </div>
         </div>
 

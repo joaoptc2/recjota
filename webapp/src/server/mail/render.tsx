@@ -2,6 +2,9 @@ import 'server-only';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgencyBranding } from './branding';
+import { ApprovalDeadlineMail } from './templates/approval-deadline';
+import { ApprovalDecidedMail } from './templates/approval-decided';
+import { ApprovalRequestedMail } from './templates/approval-requested';
 import {
   type MailTemplateData,
   type MailTemplateName,
@@ -27,6 +30,9 @@ type Components = {
 const components: Components = {
   'password-reset': PasswordResetMail,
   'user-invited': UserInvitedMail,
+  'approval-requested': ApprovalRequestedMail,
+  'approval-deadline': ApprovalDeadlineMail,
+  'approval-decided': ApprovalDecidedMail,
 };
 
 export interface RenderedMail {

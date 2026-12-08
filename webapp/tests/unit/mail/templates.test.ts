@@ -10,8 +10,108 @@ const BRANDING: AgencyBranding = {
 };
 
 describe('templates de e-mail', () => {
-  it('catálogo tem redefinição de senha e convite', () => {
-    expect(MAIL_TEMPLATE_NAMES.sort()).toEqual(['password-reset', 'user-invited']);
+  it('catálogo tem redefinição de senha, convite e os três e-mails de aprovação', () => {
+    expect(MAIL_TEMPLATE_NAMES.sort()).toEqual([
+      'approval-deadline',
+      'approval-decided',
+      'approval-requested',
+      'password-reset',
+      'user-invited',
+    ]);
+  });
+
+  it('"Aprovação pendente": assunto, saudação, tipo e legenda em linhas próprias, prazo e validade no fuso (APROVACAO-152 a 154, 196, 336)', () => {
+    const mail = renderMail(
+      'approval-requested',
+      {
+        recipientName: 'Marcos da Acme',
+        clientName: 'Acme',
+        postTypeLabel: 'Carrossel',
+        captionExcerpt: 'Linha 1\nLinha 2 **sem negrito** <b>sem tag</b>',
+        scheduledAt: '2026-03-15T21:00:00.000Z',
+        dueAt: '2026-03-12T15:00:00.000Z',
+        linkExpiresAt: '2026-03-16T15:00:00.000Z',
+        timezone: 'America/Sao_Paulo',
+        approvalUrl: 'https://app.test/aprovar/TOKEN',
+      },
+      BRANDING,
+    );
+    expect(mail.subject).toBe('Aprovação pendente — Acme');
+    expect(mail.html).toContain('Um post espera por você');
+    expect(mail.html).toContain('Olá, Marcos.');
+    expect(mail.html).toContain('href="https://app.test/aprovar/TOKEN"');
+    expect(mail.html).toContain('Ver e aprovar');
+    // Texto do usuário literal: sem Markdown nem HTML interpretados, quebras preservadas.
+    expect(mail.html).toContain('**sem negrito** &lt;b&gt;sem tag&lt;/b&gt;');
+    expect(mail.html).toContain('white-space:pre-line');
+    expect(mail.text).toContain('Carrossel\nLinha 1\nLinha 2');
+    expect(mail.text).toContain('Previsto para 15/03/2026 18:00.');
+    expect(mail.text).toContain(
+      'Se puder responder até 12/03/2026 12:00, mantemos o calendário no lugar.',
+    );
+    expect(mail.text).toContain('Este link é pessoal e vale até 16/03/2026 12:00.');
+    expect(mail.text).toContain('Obrigado,\nAgência Sol');
+  });
+
+  it('"Aprovação pendente" sem nome, data e prazo', () => {
+    const mail = renderMail(
+      'approval-requested',
+      {
+        recipientName: null,
+        clientName: 'Acme',
+        postTypeLabel: 'Reel',
+        captionExcerpt: 'Sem legenda.',
+        scheduledAt: null,
+        dueAt: null,
+        linkExpiresAt: '2026-03-16T15:00:00.000Z',
+        timezone: 'UTC',
+        approvalUrl: 'https://app.test/aprovar/T',
+      },
+      BRANDING,
+    );
+    expect(mail.text).not.toContain('Olá');
+    expect(mail.text).not.toContain('Previsto para');
+    expect(mail.text).not.toContain('Se puder responder');
+  });
+
+  it('"Faltam poucas horas" e "decidiu um post" (APROVACAO-156, 157, 159, 160, 197)', () => {
+    const deadline = renderMail(
+      'approval-deadline',
+      {
+        clientName: 'Acme',
+        postLabel: 'Legenda',
+        dueAt: '2026-03-10T21:00:00.000Z',
+        timezone: 'America/Sao_Paulo',
+        approvalUrl: 'https://app.test/aprovar/T',
+      },
+      BRANDING,
+    );
+    expect(deadline.subject).toBe('Faltam poucas horas — Acme');
+    expect(deadline.text).toContain('termina em 10/03/2026 18:00');
+    expect(deadline.html).toContain('Decidir agora');
+    expect(deadline.text).not.toContain('responda este e-mail');
+
+    const decided = renderMail(
+      'approval-decided',
+      {
+        deciderName: null,
+        verb: 'pediu ajustes em',
+        clientName: 'Acme',
+        postLabel: 'Legenda',
+        postVersion: 3,
+        note: 'Troque a foto\n<script>x</script>',
+        postUrl: 'https://app.test/painel/posts/01H',
+      },
+      BRANDING,
+    );
+    expect(decided.subject).toBe('O cliente pediu ajustes em um post — Acme');
+    expect(decided.html).toContain(
+      '<strong>Cliente:</strong> Acme<br/><strong>Post:</strong> Legenda<br/><strong>Versão decidida:</strong> 3',
+    );
+    expect(decided.html).toContain('&lt;script&gt;');
+    expect(decided.html).not.toContain('<script>');
+    expect(decided.text).toContain('Versão decidida: 3\n\nTroque a foto\n<script>x</script>');
+    expect(decided.html).toContain('Abrir no painel');
   });
 
   it('convite: assunto, frase, botão, validade no fuso e branding', () => {

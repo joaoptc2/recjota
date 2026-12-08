@@ -1,0 +1,405 @@
+import { eq } from 'drizzle-orm';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decidirPorLink, enviarParaAprovacao, enviarPelaPagina } from '@/app/_actions/approvals';
+import MagicLinkPage from '@/app/aprovar/[token]/page';
+import MagicLinkBatchPage from '@/app/aprovar/lote/[token]/page';
+import PostPage from '@/app/painel/posts/[ulid]/page';
+import { RATE_LIMITS } from '@/server/auth/rate-limit';
+import { createSession, SESSION_COOKIE } from '@/server/auth/session';
+import { getDb } from '@/server/db/client';
+import { posts } from '@/server/db/schema';
+import { toLocalInputValue } from '@/server/lib/dates';
+import { issueBatchLink } from '@/server/modules/approvals/links';
+import { ApprovalStatus, PostStatus } from '@/shared/enums';
+import { APPROVAL_MESSAGES, MAGIC_LINK_REASONS } from '@/shared/rules/approvals';
+import { COMPOSER_MESSAGES } from '@/shared/rules/posts';
+import {
+  approvalScenario,
+  approvalsOf,
+  commentsOf,
+  linksOf,
+  mediaUlidsOf,
+  readyPost,
+  reloadPost,
+  tokenOf,
+} from '../../helpers/approvals';
+import { resetDb, resetRedis } from '../../helpers/db';
+import { createPost, daysFromNow } from '../../helpers/factories';
+import { mailsTo, useInlineMail } from '../../helpers/mail';
+import { expectRedirect, fakeRequest, resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+vi.mock('next/cache', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/cache')>()),
+  refresh: () => undefined,
+}));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: () => undefined, replace: () => undefined }),
+}));
+
+/**
+ * As telas e Server Actions da aprovação, renderizadas no servidor como o
+ * Next as entrega: o "Enviar para aprovação" do composer (POSTS-075 a
+ * POSTS-077), a seção "Aprovação" da página do post, as telas do link
+ * mágico (TELAS-183 a TELAS-187) e a decisão pelo link sem login.
+ */
+
+type Element = Parameters<typeof renderToStaticMarkup>[0];
+
+function markup(element: unknown): string {
+  return renderToStaticMarkup(element as Element).replaceAll('<!-- -->', '');
+}
+
+async function signIn(userId: number) {
+  resetFakeRequest();
+  const { token } = await createSession(userId, {});
+  fakeRequest.cookies.set(SESSION_COOKIE, { name: SESSION_COOKIE, value: token, options: {} });
+}
+
+/** Visitante do link mágico: sem cookie, um IP próprio por teste. */
+function anonymous(ip = '198.51.100.20') {
+  resetFakeRequest({ headers: { 'x-forwarded-for': ip } });
+}
+
+async function httpError(promise: Promise<unknown>): Promise<number | null> {
+  try {
+    await promise;
+  } catch (error) {
+    const digest = (error as { digest?: unknown }).digest;
+    if (typeof digest === 'string' && digest.startsWith('NEXT_HTTP_ERROR_FALLBACK;')) {
+      return Number(digest.split(';')[1]);
+    }
+    throw error;
+  }
+  return null;
+}
+
+function form(fields: Record<string, string | string[]>): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      data.append(key, item);
+    }
+  }
+  return data;
+}
+
+async function linkPage(token: string): Promise<string> {
+  return markup(await MagicLinkPage({ params: Promise.resolve({ token }) }));
+}
+
+beforeAll(() => {
+  process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS = 'true';
+});
+
+afterAll(() => {
+  delete process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS;
+});
+
+describe('telas e ações da aprovação', () => {
+  useInlineMail();
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  async function composerFields(
+    s: Awaited<ReturnType<typeof approvalScenario>>,
+    post: Awaited<ReturnType<typeof readyPost>>,
+    overrides: Record<string, string | string[]> = {},
+  ) {
+    return form({
+      clientUlid: s.client.ulid,
+      postUlid: post.ulid,
+      expectedVersion: String(post.currentVersion),
+      expectedStatus: post.status,
+      type: post.type,
+      caption: 'Legenda revisada no composer',
+      socialAccount: s.account.ulid,
+      // Data relativa a hoje (o envio confere "data no passado" com o relógio real).
+      scheduledAt: toLocalInputValue(daysFromNow(12), s.client.timezone),
+      media: await mediaUlidsOf(post),
+      ...overrides,
+    });
+  }
+
+  it('composer: salva, envia e leva à página do post com o aviso; o segundo clique recebe 409 (POSTS-075, POSTS-077)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const fields = await composerFields(s, post);
+
+    await expectRedirect(
+      enviarParaAprovacao(null, fields),
+      `/painel/posts/${post.ulid}?aviso=enviado-cliente&emails=1`,
+    );
+    const saved = await reloadPost(post);
+    expect(saved.caption).toBe('Legenda revisada no composer');
+    expect(saved.currentVersion).toBe(2);
+    expect(saved.status).toBe(PostStatus.AwaitingClient);
+    expect(await approvalsOf(post)).toHaveLength(1);
+    expect(mailsTo(s.approver?.email ?? '')).toHaveLength(1);
+
+    // Duplo clique / aba antiga: a tela ainda dizia "Rascunho" (versão 1).
+    const again = await enviarParaAprovacao(null, fields);
+    expect(again.ok).toBe(false);
+    if (!again.ok) {
+      expect(again.status).toBe(409);
+    }
+    expect(await approvalsOf(post)).toHaveLength(1);
+    expect(mailsTo(s.approver?.email ?? '')).toHaveLength(1);
+
+    // A página do post mostra o aviso que veio pela URL e a seção "Aprovação".
+    const html = markup(
+      await PostPage({
+        params: Promise.resolve({ ulid: post.ulid }),
+        searchParams: Promise.resolve({ aviso: 'enviado-cliente', emails: '1' }),
+      }),
+    );
+    expect(html).toContain(APPROVAL_MESSAGES.sentToClient(1));
+    expect(html).toContain('Reenviar link');
+    expect(html).toContain('Links enviados (1)');
+    expect(html).toContain('Marcos da Acme');
+    // O token só existe no e-mail e no retorno do envio: a lista não mostra endereço de link.
+    expect(html).not.toContain('/aprovar/');
+  });
+
+  it('composer: bloqueios conferidos no servidor voltam em lista e nada é gravado (APROVACAO-048)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const result = await enviarParaAprovacao(
+      null,
+      await composerFields(s, post, { media: [], caption: 'Sem mídia' }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toBe(COMPOSER_MESSAGES.fixBeforeSending);
+      expect(result.errors.blockers).toContain(
+        'Adicione ao menos uma mídia: o Instagram não publica post só com texto.',
+      );
+    }
+    const saved = await reloadPost(post);
+    expect(saved.caption).toBe(post.caption);
+    expect(saved.status).toBe(PostStatus.Draft);
+    expect(await approvalsOf(post)).toHaveLength(0);
+  });
+
+  it('composer: criador não envia, e o post novo não nasce (APROVACAO-046)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.criador.id);
+    const result = await enviarParaAprovacao(null, await composerFields(s, post));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(403);
+    }
+    expect((await reloadPost(post)).caption).toBe(post.caption);
+
+    const fresh = await enviarParaAprovacao(
+      null,
+      await composerFields(s, post, { postUlid: '', expectedVersion: '', expectedStatus: '' }),
+    );
+    expect(fresh.ok).toBe(false);
+    const all = await getDb().select({ id: posts.id }).from(posts);
+    expect(all).toHaveLength(1);
+  });
+
+  it('página do post: "Enviar para aprovação" devolve os links com WhatsApp; sem aprovador, "Gerar link" (APROVACAO-023)', async () => {
+    const s = await approvalScenario({ approvers: 0 });
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const before = markup(
+      await PostPage({
+        params: Promise.resolve({ ulid: post.ulid }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    expect(before).toMatch(/data-testid="approval-send">Enviar para aprovação<\/button>/);
+    expect(before).toContain('name="expectedStatus" value="draft"');
+    // Conversa vazia diz o próximo passo (APROVACAO-298).
+    expect(before).toContain(
+      'Escreva o primeiro abaixo; o cliente também comenta ao pedir ajustes pelo link de aprovação.',
+    );
+
+    const result = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toBe(APPROVAL_MESSAGES.linkWithoutApprover);
+      expect(result.data?.links).toHaveLength(1);
+      expect(result.data?.links[0]?.recipientName).toBeNull();
+      expect(result.data?.links[0]?.url).toMatch(/\/aprovar\/[A-Za-z0-9]{64}$/);
+      expect(result.data?.links[0]?.whatsAppUrl).toMatch(/^https:\/\/wa\.me\/\?text=/);
+    }
+    expect((await reloadPost(post)).status).toBe(PostStatus.AwaitingClient);
+  });
+
+  it('link mágico: abre sem login com a marca do cliente, a legenda e as três decisões (TELAS-183)', async () => {
+    const s = await approvalScenario({
+      client: { name: 'Padaria Pão de Queijo Mineiro Artesanal Ltda' },
+    });
+    const post = await readyPost(s.client.id, s.account.id, { caption: 'Legenda do pão' });
+    await signIn(s.gestor.id);
+    const sent = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const url = sent.ok ? (sent.data?.links[0]?.url ?? '') : '';
+
+    anonymous();
+    const html = await linkPage(tokenOf(url));
+    expect(html).toContain('Padaria Pão de Queijo Mineiro Artesanal Ltda');
+    // Marca do cliente: a cor pinta o quadrado da inicial; rodapé com a agência (APROVACAO-069, 108).
+    expect(html).toContain('--portal-primary:');
+    expect(html).toContain('Aprovação de conteúdo');
+    expect(html).toMatch(/Enviado por [^<]+/);
+    expect(html).toContain('Aprovar post');
+    expect(html).toContain('Legenda do pão');
+    expect(html).toContain('>Aprovar<');
+    expect(html).toContain('Solicitar ajustes');
+    expect(html).toContain('Reprovar');
+    // Mídia por URL assinada presa ao link (nunca a rota autenticada da biblioteca).
+    expect(html).toContain('/aprovar/midia/');
+    expect(html).not.toContain('/api/midia/');
+    // Nome e comentário com limite no navegador (o servidor confere de novo).
+    expect(html).toContain('maxLength="2000"');
+    expect(html).toContain('maxLength="120"');
+    // Comentário interno nunca chega ao cliente.
+    expect(html).not.toContain('Interno — o cliente não vê');
+    expect((await linksOf(post))[0]?.usedCount).toBe(1);
+  });
+
+  it('link mágico: decidir pelas três saídas, com a nota obrigatória e o que foi digitado de volta no erro', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const sent = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const token = tokenOf(sent.ok ? (sent.data?.links[0]?.url ?? '') : '');
+
+    anonymous();
+    const missing = await decidirPorLink(
+      token,
+      null,
+      form({ postUlid: post.ulid, decision: 'changes_requested', note: '  ', name: 'Marcos' }),
+    );
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.errors.note).toEqual([APPROVAL_MESSAGES.changesNeedNote]);
+      expect(missing.values?.name).toBe('Marcos');
+    }
+
+    const changes = await decidirPorLink(
+      token,
+      null,
+      form({
+        postUlid: post.ulid,
+        decision: 'changes_requested',
+        note: 'Trocar a foto\u0000 da capa',
+        name: 'Marcos',
+      }),
+    );
+    expect(changes.ok).toBe(true);
+    if (changes.ok) {
+      expect(changes.message).toBe(APPROVAL_MESSAGES.changesByLink);
+      expect(changes.data?.decision).toBe('changes_requested');
+    }
+    const saved = await reloadPost(post);
+    expect(saved.status).toBe(PostStatus.ChangesRequested);
+    const [comment] = await commentsOf(post);
+    // NUL removido, sem erro 500.
+    expect(comment?.body).toBe('Trocar a foto da capa');
+    expect(comment?.isInternal).toBe(false);
+
+    // Já decidido: a segunda decisão no mesmo pedido não grava.
+    const twice = await decidirPorLink(
+      token,
+      null,
+      form({ postUlid: post.ulid, decision: 'approved' }),
+    );
+    expect(twice.ok).toBe(false);
+    expect((await approvalsOf(post))[0]?.status).toBe(ApprovalStatus.ChangesRequested);
+  });
+
+  it('link mágico indisponível: versão antiga, revogado e vencido dizem o motivo e o próximo passo; token desconhecido é 404', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const sent = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const token = tokenOf(sent.ok ? (sent.data?.links[0]?.url ?? '') : '');
+    // O post mudou depois do envio: o link é de uma versão antiga.
+    await getDb().update(posts).set({ currentVersion: 2 }).where(eq(posts.id, post.id));
+
+    anonymous('198.51.100.31');
+    const html = await linkPage(token);
+    expect(html).toContain('Este link não está mais válido');
+    expect(html).toContain(MAGIC_LINK_REASONS.stale_version);
+    expect(html).toContain(APPROVAL_MESSAGES.unavailableNext);
+    // Sem botão para o login (o cliente não tem conta).
+    expect(html).not.toContain('/login');
+
+    expect(await httpError(linkPage('a'.repeat(64)))).toBe(404);
+    expect(await httpError(linkPage('curto'))).toBe(404);
+  });
+
+  it('link mágico: a 11ª requisição da hora mostra "Muitas tentativas" falando em até uma hora (APROVACAO-030)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    const sent = await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const token = tokenOf(sent.ok ? (sent.data?.links[0]?.url ?? '') : '');
+
+    anonymous('198.51.100.44');
+    for (let i = 0; i < RATE_LIMITS.magicLink.max; i++) {
+      await linkPage(i % 2 === 0 ? token : 'b'.repeat(64)).catch(() => undefined);
+    }
+    const html = await linkPage(token);
+    expect(html).toContain('data-testid="link-throttled"');
+    expect(html).toContain('até uma hora');
+  });
+
+  it('link de lote: lista os pendentes do cliente com "Aprovar este" (TELAS-187)', async () => {
+    const s = await approvalScenario();
+    const first = await readyPost(s.client.id, s.account.id, { caption: 'Primeiro do lote' });
+    const second = await readyPost(s.client.id, s.account.id, { caption: 'Segundo do lote' });
+    await createPost({ clientId: s.client.id, caption: 'Rascunho fora do lote' });
+    await signIn(s.gestor.id);
+    for (const post of [first, second]) {
+      await enviarPelaPagina(
+        null,
+        form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+      );
+    }
+    const issued = await issueBatchLink(getDb(), {
+      clientId: s.client.id,
+      recipient: s.approver ?? null,
+      createdBy: s.gestor.id,
+      deadlineHours: 48,
+      now: new Date(),
+    });
+
+    anonymous('198.51.100.52');
+    const html = markup(
+      await MagicLinkBatchPage({ params: Promise.resolve({ token: issued.token }) }),
+    );
+    expect(html).toContain('2 aguardando você');
+    expect(html).toContain('Primeiro do lote');
+    expect(html).toContain('Segundo do lote');
+    expect(html).not.toContain('Rascunho fora do lote');
+    expect(html.split('Aprovar este')).toHaveLength(3);
+  });
+});

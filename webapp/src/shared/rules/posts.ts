@@ -247,6 +247,15 @@ export const COMPOSER_MESSAGES = Object.freeze({
   /** Alerta da edição de post aprovado ou agendado (POSTS-143). */
   approvedEdit:
     'Este post já foi aprovado. Qualquer alteração cria uma versão nova, devolve o post para o cliente e invalida os links de aprovação já enviados.',
+  /** POSTS-308: no Laravel a edição de um post aguardando o cliente não avisava nada. */
+  awaitingClientEdit:
+    'Este post está aguardando o cliente. Qualquer alteração cria uma versão nova e invalida os links de aprovação já enviados: depois de alterar, clique em "Enviar para aprovação" para mandar links novos.',
+  creatorCannotSend:
+    'Seu papel não envia posts para aprovação: quando estiver pronto, avise um gestor.',
+  sendBlocked:
+    'O envio para aprovação fica liberado quando a lista "Resolva antes de enviar para aprovação" estiver vazia.',
+  sendSavesFirst:
+    'O envio para aprovação salva o que está na tela antes de enviar; não precisa salvar o rascunho antes.',
 });
 
 /** Mídia escolhida, como o composer a conhece (a linha de `media_assets` serve). */

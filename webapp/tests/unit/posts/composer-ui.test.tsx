@@ -314,3 +314,71 @@ describe('preview "Como vai aparecer" (POSTS-180 a POSTS-183, POSTS-346)', () =>
     expect(feedVideo).toContain('Vídeo no feed é publicado como Reel.');
   });
 });
+
+describe('"Enviar para aprovação" no composer (POSTS-075, POSTS-308)', () => {
+  const READY = {
+    ...data().initial,
+    caption: 'Legenda pronta',
+    media: [media('PRONTA', { width: 1080, height: 1350 })],
+  };
+  const button = (html: string) =>
+    html.match(/<button[^>]*data-testid="send-for-approval"[^>]*>[^<]*<\/button>/)?.[0] ?? '';
+
+  it('sem bloqueios: o botão envia pelo formAction, com a nota de que salva antes', () => {
+    const html = text(<PostComposer data={data({ initial: READY })} />);
+    const send = button(html);
+    expect(send).toContain('type="submit"');
+    expect(send).not.toContain('aria-disabled');
+    expect(send).not.toContain('disabled=""');
+    expect(send).toContain('aria-describedby="post-send-note"');
+    expect(html).toContain('O envio para aprovação salva o que está na tela antes de enviar');
+    expect(html).not.toContain('próxima etapa');
+  });
+
+  it('com bloqueios: indisponível mas focável, apontando para a lista', () => {
+    const html = text(<PostComposer data={data()} />);
+    const send = button(html);
+    expect(send).toContain('aria-disabled="true"');
+    expect(send).not.toContain('disabled=""');
+    expect(html).toContain('O envio para aprovação fica liberado quando a lista');
+  });
+
+  it('criador: indisponível, com a explicação do papel (APROVACAO-046)', () => {
+    const html = text(
+      <PostComposer
+        data={data({
+          initial: READY,
+          permissions: { canSchedule: true, canRequestApproval: false, canUploadMedia: true },
+        })}
+      />,
+    );
+    expect(button(html)).toContain('aria-disabled="true"');
+    expect(html).toContain(
+      'Seu papel não envia posts para aprovação: quando estiver pronto, avise um gestor.',
+    );
+  });
+
+  it('post aguardando o cliente: avisa que alterar invalida os links e leva a situação em campo oculto', () => {
+    const html = text(
+      <PostComposer
+        data={data({
+          initial: READY,
+          post: {
+            ulid: '01JPOST0000000000000000000',
+            status: 'awaiting_client',
+            statusLabel: 'Aguardando cliente',
+            statusClasses: '',
+            approvalStatus: 'pending',
+            approvalLabel: 'Pendente',
+            approvalClasses: '',
+            version: 3,
+            scheduledAtIso: null,
+          },
+        })}
+      />,
+    );
+    expect(html).toContain('Este post está aguardando o cliente.');
+    expect(html).toContain('invalida os links de aprovação já enviados');
+    expect(html).toContain('name="expectedStatus" value="awaiting_client"');
+  });
+});

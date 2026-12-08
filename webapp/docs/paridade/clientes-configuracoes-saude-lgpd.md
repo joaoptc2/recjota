@@ -70,8 +70,10 @@ um dashboard da agência com o que exige ação agora.
 - [x] CLIENTES-015 — A linha de configurações é opcional: nenhum fluxo a cria automaticamente com o cliente, e todo consumidor trata a ausência com reserva (ver itens seguintes). — fonte: app/Models/Client.php:77-80; database/seeders/DemoSeeder.php:96-105
 - [ ] CLIENTES-016 — `approval_required = false` faz o post nascer com `approval_status = not_required`; ausente ou verdadeiro → `pending` (regra executada na criação do post). — fonte: app/Actions/Posts/CreatePost.php:28-33
 - [ ] CLIENTES-017 — `internal_review_required = true`: "Enviar para aprovação" leva o post a "Em revisão interna" sem enviar e-mail ao cliente, com o status "Enviado para revisão interna.". — fonte: app/Livewire/Posts/PostComposer.php:353-362
-- [ ] CLIENTES-018 — `approval_deadline_hours` define o prazo do pedido de aprovação; ausente → `agency.approval.default_deadline_hours` = **48**. A validade do link mágico = mín(prazo × 3, **168 h**). — fonte: app/Actions/Approvals/RequestApproval.php:24-25; app/Actions/Approvals/IssueApprovalLink.php:73-81; config/agency.php:39-44
-- [ ] CLIENTES-019 — `auto_publish_on_approval = true`: ao aprovar, o post vai para "Agendado"; sem data marcada, `scheduled_at` = agora. Ausente ou falso → nada muda. — fonte: app/Actions/Approvals/SchedulePostAfterApproval.php:18-33
+- [x] CLIENTES-018 — `approval_deadline_hours` define o prazo do pedido de aprovação; ausente → `agency.approval.default_deadline_hours` = **48**. A validade do link mágico = mín(prazo × 3, **168 h**). — fonte: app/Actions/Approvals/RequestApproval.php:24-25; app/Actions/Approvals/IssueApprovalLink.php:73-81; config/agency.php:39-44
+  - **No webapp:** `deadlineHoursOf` e `magicLinkExpiresAt` (`src/shared/rules/approvals.ts`, teste unitário) usados no envio, no reenvio e no lembrete (passo D1).
+- [x] CLIENTES-019 — `auto_publish_on_approval = true`: ao aprovar, o post vai para "Agendado"; sem data marcada, `scheduled_at` = agora. Ausente ou falso → nada muda. — fonte: app/Actions/Approvals/SchedulePostAfterApproval.php:18-33
+  - **No webapp:** `schedulePostAfterApproval` na mesma transação da decisão (passo D1, teste de integração); a data vira agora no minuto.
 - [ ] CLIENTES-020 — `min_approvals` só é exibido e auditado: nenhum fluxo o consulta. `notify_channels` e `brand_guidelines` só são gravados/exportados. — fonte: resources/views/agency/clients/show.blade.php:24; app/Models/ClientSetting.php:21-39
 
 ### Lista e detalhe do cliente

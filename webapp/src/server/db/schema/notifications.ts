@@ -45,3 +45,23 @@ export const pushSubscriptions = pgTable(
   },
   (t) => [index('push_subscriptions_user_id_index').on(t.userId)],
 );
+
+/**
+ * Tipos de notificação gravados em `notifications.type`: o nome da classe do
+ * Laravel sem o namespace (`App\Notifications\PostAwaitingApproval` →
+ * `PostAwaitingApproval`). O importador converte com
+ * `LARAVEL_NOTIFICATION_CLASSES`.
+ */
+export const NotificationType = Object.freeze({
+  PostAwaitingApproval: 'PostAwaitingApproval',
+  ApprovalDeadlineApproaching: 'ApprovalDeadlineApproaching',
+  ApprovalDecided: 'ApprovalDecided',
+} as const);
+export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
+
+export const LARAVEL_NOTIFICATION_CLASSES: Readonly<Record<string, NotificationType>> =
+  Object.freeze(
+    Object.fromEntries(
+      Object.values(NotificationType).map((type) => [`App\\Notifications\\${type}`, type]),
+    ),
+  );

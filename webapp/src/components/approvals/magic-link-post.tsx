@@ -1,0 +1,382 @@
+'use client';
+
+import { ImageOff, Play } from 'lucide-react';
+import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import type { MagicLinkDecisionState } from '@/app/_actions/approvals';
+import { fieldErrors, generalError } from '@/components/auth/form-state';
+import { Alert } from '@/components/ui/display';
+import { FieldError, fieldA11y, Input, Label, Textarea } from '@/components/ui/form';
+import { useFormSizeGuard } from '@/components/ui/form-size-guard';
+import { SubmitButton } from '@/components/ui/submit-button';
+import type {
+  MagicLinkComment,
+  MagicLinkDecisionData,
+  MagicLinkMedia,
+  MagicLinkPostView,
+} from '@/shared/approvals-view';
+import { ApprovalStatus } from '@/shared/enums/approval-status';
+import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+import {
+  APPROVAL_NAME_MAX,
+  APPROVAL_NOTE_MAX,
+  APPROVAL_FORM_FIELDS as F,
+} from '@/shared/schemas/approvals';
+import { ConnectionBoundary } from './connection-boundary';
+
+/**
+ * Tela do link mágico (`approval/post.blade.php`, APROVACAO-109 a 115,
+ * TELAS-183 a 185): mídia primeiro, legenda com as quebras, data, formato e
+ * prazo; "Aprovar" largo, de um toque, sem confirmação; "Solicitar ajustes"
+ * e "Reprovar" abrem cada um o seu formulário, **um por vez** — `<details>`
+ * com o mesmo `name` (o navegador fecha o outro sozinho, também sem
+ * JavaScript; no Laravel os dois ficavam sempre abertos porque o Alpine não
+ * carregava, APROVACAO-112, TELAS-216). Cada formulário é uma Server Action
+ * (funciona sem JavaScript, Adaptações para a VPS, itens 5 e 25).
+ *
+ * Depois de decidir, a tela mostra o estado decidido e a conversa a partir
+ * do retorno da ação, sem reler a página (cada leitura conta um uso do
+ * link). O foco vai para a mensagem de sucesso (o botão clicado some); no
+ * erro, o foco fica no botão (indisponível por `aria-disabled` durante o
+ * envio, nunca `disabled`) e a mensagem aparece junto dele, com o texto
+ * digitado preservado (no Laravel a nota voltava vazia, APROVACAO-079).
+ */
+
+type DecisionAction = (
+  previous: MagicLinkDecisionState,
+  formData: FormData,
+) => Promise<NonNullable<MagicLinkDecisionState>>;
+
+interface Draft {
+  note: string;
+  name: string;
+}
+
+interface Decided {
+  statusLabel: string;
+  message: string | null;
+}
+
+export function MagicLinkPostScreen({
+  view,
+  action,
+}: {
+  view: MagicLinkPostView;
+  action: DecisionAction;
+}) {
+  const [decided, setDecided] = useState<Decided | null>(() =>
+    view.pending === null ? { statusLabel: view.statusLabel, message: null } : null,
+  );
+  const [comments, setComments] = useState<MagicLinkComment[]>(view.comments);
+  const [drafts, setDrafts] = useState<Record<'changes' | 'reject', Draft>>(() => ({
+    changes: { note: '', name: view.recipientName ?? '' },
+    reject: { note: '', name: view.recipientName ?? '' },
+  }));
+  const successRef = useRef<HTMLDivElement>(null);
+  const focusSuccess = useRef(false);
+
+  const onDecided = useCallback((data: MagicLinkDecisionData, message: string | undefined) => {
+    focusSuccess.current = true;
+    setDecided({ statusLabel: data.statusLabel, message: message ?? null });
+    setComments(data.comments);
+  }, []);
+
+  useEffect(() => {
+    if (decided !== null && focusSuccess.current) {
+      focusSuccess.current = false;
+      successRef.current?.focus();
+    }
+  }, [decided]);
+
+  return (
+    <>
+      <div ref={successRef} tabIndex={-1} className="outline-none" data-testid="decision-feedback">
+        {decided?.message && (
+          <Alert type="success" className="mb-4" data-testid="decision-success">
+            {decided.message}
+          </Alert>
+        )}
+      </div>
+      <h1 className="mb-3 text-lg font-semibold">Aprovar post</h1>
+
+      <article className="card overflow-hidden">
+        <MediaBlock media={view.media} />
+        <div className="p-4">
+          <p
+            className="whitespace-pre-line text-sm leading-relaxed [overflow-wrap:anywhere]"
+            data-testid="approval-caption"
+          >
+            {view.caption}
+          </p>
+          <dl className="mt-4 space-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex justify-between gap-3">
+              <dt>Previsto para</dt>
+              <dd className="font-medium text-slate-700 dark:text-slate-200">
+                {view.scheduledLabel}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt>Formato</dt>
+              <dd>{view.typeLabel}</dd>
+            </div>
+            {decided === null && view.pending?.dueLabel && (
+              <div className="flex justify-between gap-3">
+                <dt>Prazo para responder</dt>
+                <dd>{view.pending.dueLabel}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+      </article>
+
+      {decided !== null ? (
+        <div className="card mt-4 p-4 text-center" data-testid="already-decided">
+          <p className="text-sm font-medium">Este post já foi decidido.</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Situação atual: {decided.statusLabel}.
+          </p>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3">
+          <ConnectionBoundary>
+            <DecisionForm
+              action={action}
+              postUlid={view.postUlid}
+              decision={ApprovalStatus.Approved}
+              onDecided={onDecided}
+            />
+          </ConnectionBoundary>
+          {(['changes', 'reject'] as const).map((kind) => (
+            <details key={kind} name="decisao" className="group" data-testid={`decision-${kind}`}>
+              <summary
+                className={`btn-secondary w-full cursor-pointer list-none py-3 text-center [&::-webkit-details-marker]:hidden ${
+                  kind === 'reject' ? 'text-rose-700! dark:text-rose-300!' : ''
+                }`}
+              >
+                {kind === 'changes' ? 'Solicitar ajustes' : 'Reprovar'}
+              </summary>
+              <div className="card mt-3 p-4">
+                <ConnectionBoundary>
+                  <DecisionForm
+                    action={action}
+                    postUlid={view.postUlid}
+                    decision={
+                      kind === 'changes' ? ApprovalStatus.ChangesRequested : ApprovalStatus.Rejected
+                    }
+                    draft={drafts[kind]}
+                    onDraft={(draft) => setDrafts((current) => ({ ...current, [kind]: draft }))}
+                    onDecided={onDecided}
+                  />
+                </ConnectionBoundary>
+              </div>
+            </details>
+          ))}
+        </div>
+      )}
+
+      {comments.length > 0 && <Conversation comments={comments} />}
+    </>
+  );
+}
+
+const DECISION_COPY = {
+  [ApprovalStatus.ChangesRequested]: {
+    id: 'ajustes',
+    label: 'O que precisa mudar?',
+    submit: 'Enviar pedido de ajuste',
+  },
+  [ApprovalStatus.Rejected]: {
+    id: 'reprovar',
+    label: 'Por que reprovar?',
+    submit: 'Confirmar reprovação',
+  },
+} as const;
+
+function DecisionForm({
+  action,
+  postUlid,
+  decision,
+  draft,
+  onDraft,
+  onDecided,
+}: {
+  action: DecisionAction;
+  postUlid: string;
+  decision: ApprovalStatus;
+  draft?: Draft;
+  onDraft?: (draft: Draft) => void;
+  onDecided: (data: MagicLinkDecisionData, message: string | undefined) => void;
+}) {
+  const [state, formAction] = useActionState<MagicLinkDecisionState, FormData>(action, null);
+  const guard = useFormSizeGuard(state);
+  useEffect(() => {
+    if (state?.ok && state.data) {
+      onDecided(state.data, state.message);
+    }
+  }, [state, onDecided]);
+
+  const copy =
+    decision === ApprovalStatus.Approved
+      ? null
+      : DECISION_COPY[decision as keyof typeof DECISION_COPY];
+  const fields = [F.note, F.name, F.decision];
+  const general = guard.error ?? generalError(state, fields);
+  const message =
+    state !== null && !state.ok && state.status === 410 && general !== null
+      ? `${general} ${APPROVAL_MESSAGES.unavailableNext}`
+      : general;
+  const decisionError = fieldErrors(state, F.decision)?.[0];
+  const errorText = decisionError ?? message;
+
+  return (
+    <form action={formAction} onSubmit={guard.onSubmit} noValidate>
+      <input type="hidden" name={F.postUlid} value={postUlid} />
+      <input type="hidden" name={F.decision} value={decision} />
+      {copy !== null && draft !== undefined && onDraft !== undefined && (
+        <>
+          <Label htmlFor={`nota-${copy.id}`}>{copy.label}</Label>
+          <Textarea
+            {...fieldA11y(`nota-${copy.id}`, fieldErrors(state, F.note))}
+            name={F.note}
+            rows={3}
+            maxLength={APPROVAL_NOTE_MAX}
+            value={draft.note}
+            onChange={(event) => onDraft({ ...draft, note: event.target.value })}
+            placeholder="Escreva com suas palavras. A equipe recebe exatamente isto."
+          />
+          <FieldError id={`nota-${copy.id}`} messages={fieldErrors(state, F.note)} />
+          <Label htmlFor={`nome-${copy.id}`} className="mt-3">
+            Seu nome
+          </Label>
+          <Input
+            {...fieldA11y(`nome-${copy.id}`, fieldErrors(state, F.name))}
+            name={F.name}
+            type="text"
+            autoComplete="name"
+            maxLength={APPROVAL_NAME_MAX}
+            value={draft.name}
+            onChange={(event) => onDraft({ ...draft, name: event.target.value })}
+            placeholder="Para a equipe saber quem pediu"
+          />
+          <FieldError id={`nome-${copy.id}`} messages={fieldErrors(state, F.name)} />
+        </>
+      )}
+      {errorText !== null && errorText !== undefined && (
+        <Alert
+          type="error"
+          className={copy === null ? 'mb-3' : 'mt-3'}
+          data-testid="decision-error"
+        >
+          {errorText}
+        </Alert>
+      )}
+      <SubmitButton
+        block
+        className={copy === null ? 'py-3.5 text-base' : 'mt-3'}
+        pendingLabel="Enviando…"
+      >
+        {copy === null ? 'Aprovar' : copy.submit}
+      </SubmitButton>
+    </form>
+  );
+}
+
+function MediaBlock({ media }: { media: MagicLinkMedia[] }) {
+  const [first] = media;
+  if (first === undefined) {
+    return null;
+  }
+  return (
+    <>
+      <div className="relative aspect-square bg-slate-100 dark:bg-slate-800">
+        <Preview item={first} />
+        {media.length > 1 && (
+          <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
+            1/{media.length}
+          </span>
+        )}
+      </div>
+      {media.length > 1 && (
+        <ul className="flex gap-1.5 overflow-x-auto p-2" aria-label="Todas as mídias do post">
+          {media.map((item) => (
+            <li
+              key={item.key}
+              className="relative size-14 shrink-0 overflow-hidden rounded bg-slate-100 dark:bg-slate-800"
+            >
+              {item.thumbUrl !== null && (
+                // biome-ignore lint/performance/noImgElement: miniatura por URL assinada de curta duração
+                <img src={item.thumbUrl} alt="" className="size-full object-cover" loading="lazy" />
+              )}
+              {item.isVideo && (
+                <Play
+                  aria-hidden="true"
+                  size={14}
+                  className="absolute left-1 top-1 text-white drop-shadow"
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function Preview({ item }: { item: MagicLinkMedia }) {
+  const [failed, setFailed] = useState(false);
+  if (item.previewUrl === null || failed) {
+    return (
+      <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-xs text-slate-600 dark:text-slate-400">
+        <ImageOff aria-hidden="true" size={20} />
+        Prévia indisponível
+      </span>
+    );
+  }
+  return (
+    <>
+      {/* biome-ignore lint/performance/noImgElement: preview por URL assinada de curta duração */}
+      <img
+        src={item.previewUrl}
+        alt={item.altText}
+        className="absolute inset-0 size-full object-cover"
+        onError={() => setFailed(true)}
+      />
+      {item.isVideo && (
+        <span className="absolute inset-0 flex items-center justify-center">
+          <span className="rounded-full bg-black/60 p-3 text-white">
+            <Play aria-hidden="true" size={22} />
+            <span className="sr-only">Vídeo</span>
+          </span>
+        </span>
+      )}
+    </>
+  );
+}
+
+export function Conversation({ comments }: { comments: MagicLinkComment[] }) {
+  return (
+    <section className="card mt-5" aria-labelledby="conversa-link">
+      <h2
+        id="conversa-link"
+        className="border-b border-slate-200 px-4 py-3 text-sm font-semibold dark:border-slate-800"
+      >
+        Conversa
+      </h2>
+      <ul>
+        {comments.map((comment) => (
+          <li
+            key={comment.key}
+            className="border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800"
+          >
+            <p className="text-sm font-medium [overflow-wrap:anywhere]">{comment.authorName}</p>
+            <p className="mt-1 whitespace-pre-line text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
+              {comment.body}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {comment.createdAtLabel}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

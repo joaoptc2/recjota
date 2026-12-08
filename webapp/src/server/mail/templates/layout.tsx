@@ -177,3 +177,41 @@ export function MailFallbackLink({ href }: { href: string }) {
     </p>
   );
 }
+
+/** Painel cinza (o `mail::panel` do Laravel). */
+export function MailPanel({ children }: { children: ReactNode }) {
+  return (
+    <div
+      style={{
+        margin: '0 0 16px',
+        padding: '12px 16px',
+        backgroundColor: '#f4f4f5',
+        borderRadius: 8,
+        color: '#18181b',
+        fontSize: 15,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Texto digitado por alguém (legenda, nota da decisão): literal, com as
+ * quebras de linha preservadas e quebrando palavras longas — nada de
+ * Markdown nem HTML interpretado (APROVACAO-319).
+ */
+export function MailUserText({ children }: { children: string }) {
+  return (
+    <p
+      style={{
+        margin: 0,
+        whiteSpace: 'pre-line',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      }}
+    >
+      {children}
+    </p>
+  );
+}

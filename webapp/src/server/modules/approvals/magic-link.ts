@@ -1,0 +1,267 @@
+import 'server-only';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { RATE_LIMITS, rateLimitIp, throttle } from '@/server/auth/rate-limit';
+import { getDb } from '@/server/db/client';
+import { clients, mediaAssets, postMedia, posts } from '@/server/db/schema';
+import { NotFoundError, RateLimitedError } from '@/server/lib/errors';
+import { displayTimezone } from '@/server/modules/clients/queries';
+import {
+  clientInitial,
+  getShellBranding,
+  resolvePrimaryColor,
+} from '@/server/modules/shell/queries';
+import type {
+  MagicLinkBatchItem,
+  MagicLinkBrand,
+  MagicLinkMedia,
+  MagicLinkPageView,
+} from '@/shared/approvals-view';
+import { ApprovalLinkScope, PostStatus, PostType } from '@/shared/enums';
+import {
+  APPROVAL_MESSAGES,
+  captionExcerpt,
+  MAGIC_LINK_REASONS,
+  magicLinkUnavailableReason,
+} from '@/shared/rules/approvals';
+import { formatDateTimeIn } from '@/shared/rules/datetime';
+import { isVideoMime } from '@/shared/rules/media';
+import { visibleComments } from './comments-view';
+import { consumeLinkUse } from './links';
+import { approvalLogoUrl, approvalMediaUrl } from './media';
+import { type ApprovalLinkRow, findLinkByToken, findPendingApproval } from './records';
+
+/**
+ * Telas do link mágico, sem login (`MagicLinkController::show`/`batch`):
+ *
+ * 1. limite de 10 requisições por hora por IP, com chave própria das rotas
+ *    `/aprovar/*` (no Laravel a chave somava login, senha e convite,
+ *    APROVACAO-282); estourado → a tela "Muitas tentativas" falando em até
+ *    uma hora (APROVACAO-322). As três "rotas" do Laravel contam juntas: a
+ *    abertura da tela do post, a do lote e a decisão;
+ * 2. o link pelo SHA-256 do token, **antes** de qualquer sessão: quem
+ *    estiver logado (até de outro cliente) vê a mesma tela que o visitante
+ *    (no Laravel recebia 404, APROVACAO-281); token inexistente → 404;
+ * 3. link indisponível → a tela "Link indisponível" com o motivo (200), sem
+ *    contar uso; só depois o post sumido ou o link de lote aberto como post
+ *    → 404 (APROVACAO-117, APROVACAO-281);
+ * 4. a abertura válida conta um uso, numa instrução só (APROVACAO-033,
+ *    APROVACAO-304); a decisão conta outro, e a tela decidida aparece sem
+ *    outra requisição (no Laravel abrir + decidir gastava 3 usos e 3 das 10
+ *    requisições da hora, APROVACAO-190, APROVACAO-282).
+ *
+ * Toda consulta filtra pelo cliente do link (o `restrictToClient` do
+ * Laravel, Adaptações para a VPS, item 6): nada de outro cliente aparece.
+ */
+
+export interface OpenOptions {
+  ip: string;
+  now?: Date;
+}
+
+async function brandOf(
+  link: Pick<ApprovalLinkRow, 'id' | 'clientId'>,
+  now: Date,
+): Promise<MagicLinkBrand & { timeZone: string }> {
+  const branding = await getShellBranding();
+  const [client] = await getDb()
+    .select({
+      name: clients.name,
+      brandColors: clients.brandColors,
+      logoPath: clients.logoPath,
+      timezone: clients.timezone,
+      deletedAt: clients.deletedAt,
+    })
+    .from(clients)
+    .where(eq(clients.id, link.clientId))
+    .limit(1);
+  if (client === undefined || client.deletedAt !== null) {
+    throw new NotFoundError();
+  }
+  const colors = client.brandColors as { primary?: unknown } | null;
+  return {
+    clientName: client.name,
+    initial: clientInitial(client.name),
+    primaryColor: resolvePrimaryColor(colors?.primary, branding.primaryColor),
+    logoUrl: client.logoPath ? approvalLogoUrl(link.id, now) : null,
+    agencyName: branding.name,
+    timeZone: displayTimezone(client.timezone),
+  };
+}
+
+/**
+ * Uma requisição às rotas do link (abrir a tela do post, a do lote ou
+ * decidir): 10 por hora por IP. Estourado → `RateLimitedError` com o texto
+ * do link ("até uma hora").
+ */
+export async function throttleMagicLink(ip: string): Promise<void> {
+  try {
+    await throttle(RATE_LIMITS.magicLink, rateLimitIp(ip));
+  } catch (error) {
+    if (error instanceof RateLimitedError) {
+      throw new RateLimitedError(error.retryAfterSeconds, APPROVAL_MESSAGES.tooManyRequests);
+    }
+    throw error;
+  }
+}
+
+async function throttled(ip: string): Promise<MagicLinkPageView | null> {
+  try {
+    await throttleMagicLink(ip);
+    return null;
+  } catch (error) {
+    if (error instanceof RateLimitedError) {
+      return { kind: 'throttled', brand: null, message: error.message };
+    }
+    throw error;
+  }
+}
+
+async function mediaOf(linkId: number, postId: number, now: Date): Promise<MagicLinkMedia[]> {
+  const rows = await getDb()
+    .select({
+      ulid: mediaAssets.ulid,
+      mimeType: mediaAssets.mimeType,
+      altText: postMedia.altText,
+      filename: mediaAssets.filename,
+    })
+    .from(postMedia)
+    .innerJoin(mediaAssets, eq(mediaAssets.id, postMedia.mediaAssetId))
+    .where(and(eq(postMedia.postId, postId), isNull(mediaAssets.deletedAt)))
+    .orderBy(asc(postMedia.position), asc(postMedia.id));
+  return rows.map((row, index) => ({
+    key: `m${index}`,
+    previewUrl: approvalMediaUrl(linkId, row.ulid, 'preview', now),
+    thumbUrl: approvalMediaUrl(linkId, row.ulid, 'miniatura', now),
+    altText: row.altText ?? '',
+    isVideo: isVideoMime(row.mimeType),
+  }));
+}
+
+/** `/aprovar/[token]`: a tela do post. */
+export async function openMagicLinkPost(
+  token: string,
+  options: OpenOptions,
+): Promise<MagicLinkPageView> {
+  const now = options.now ?? new Date();
+  const limited = await throttled(options.ip);
+  if (limited !== null) {
+    return limited;
+  }
+  const link = await findLinkByToken(token);
+  if (link === null) {
+    throw new NotFoundError();
+  }
+  const db = getDb();
+  const [post] =
+    link.postId === null
+      ? []
+      : await db
+          .select()
+          .from(posts)
+          .where(
+            and(
+              eq(posts.id, link.postId),
+              eq(posts.clientId, link.clientId),
+              isNull(posts.deletedAt),
+            ),
+          )
+          .limit(1);
+  const reason = magicLinkUnavailableReason(link, post?.currentVersion ?? null, now);
+  if (reason !== null) {
+    const brand = await brandOf(link, now);
+    return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS[reason] };
+  }
+  if (post === undefined) {
+    throw new NotFoundError();
+  }
+  const brand = await brandOf(link, now);
+  if (!(await consumeLinkUse(db, link.id, now))) {
+    return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS.exhausted };
+  }
+  const pending = await findPendingApproval(post.id, post.currentVersion, db);
+  return {
+    kind: 'post',
+    brand,
+    postUlid: post.ulid,
+    caption: post.caption !== null && post.caption.trim() !== '' ? post.caption : 'Sem legenda.',
+    scheduledLabel:
+      post.scheduledAt === null ? 'a combinar' : formatDateTimeIn(post.scheduledAt, brand.timeZone),
+    typeLabel: PostType.label(post.type),
+    media: await mediaOf(link.id, post.id, now),
+    pending:
+      pending === null
+        ? null
+        : {
+            dueLabel:
+              pending.dueAt === null ? null : formatDateTimeIn(pending.dueAt, brand.timeZone),
+          },
+    statusLabel: PostStatus.label(post.status),
+    recipientName: link.recipientName,
+    comments: await visibleComments(db, post.id, brand.timeZone),
+  };
+}
+
+/**
+ * `/aprovar/lote/[token]`: os posts aguardando o cliente do link, por data
+ * (sem data primeiro, a ordem do MySQL, APROVACAO-295). Diferença do
+ * Laravel: só link de lote abre esta tela — o link pessoal de um post aberto
+ * como lote mostrava **todos** os posts pendentes do cliente a quem só
+ * deveria ver um (APROVACAO-191); aqui é 404.
+ */
+export async function openMagicLinkBatch(
+  token: string,
+  options: OpenOptions,
+): Promise<MagicLinkPageView> {
+  const now = options.now ?? new Date();
+  const limited = await throttled(options.ip);
+  if (limited !== null) {
+    return limited;
+  }
+  const link = await findLinkByToken(token);
+  if (link === null || link.scope !== ApprovalLinkScope.Batch || link.postId !== null) {
+    throw new NotFoundError();
+  }
+  const reason = magicLinkUnavailableReason(link, null, now);
+  const brand = await brandOf(link, now);
+  if (reason !== null) {
+    return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS[reason] };
+  }
+  const db = getDb();
+  if (!(await consumeLinkUse(db, link.id, now))) {
+    return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS.exhausted };
+  }
+  return { kind: 'batch', brand, posts: await batchPosts(link, brand.timeZone, now) };
+}
+
+async function batchPosts(
+  link: ApprovalLinkRow,
+  timeZone: string,
+  now: Date,
+): Promise<MagicLinkBatchItem[]> {
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(posts)
+    .where(
+      and(
+        eq(posts.clientId, link.clientId),
+        eq(posts.status, PostStatus.AwaitingClient),
+        isNull(posts.deletedAt),
+      ),
+    )
+    .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
+  const items: MagicLinkBatchItem[] = [];
+  for (const post of rows) {
+    const media = await mediaOf(link.id, post.id, now);
+    items.push({
+      postUlid: post.ulid,
+      captionExcerpt: captionExcerpt(post.caption, 280),
+      metaLabel: `${PostType.label(post.type)} · ${
+        post.scheduledAt === null ? 'data a combinar' : formatDateTimeIn(post.scheduledAt, timeZone)
+      }`,
+      cover: media[0] ?? null,
+      mediaCount: media.length,
+    });
+  }
+  return items;
+}

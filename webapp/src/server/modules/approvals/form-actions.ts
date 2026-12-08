@@ -1,0 +1,207 @@
+import 'server-only';
+import { getRequestMeta } from '@/server/auth/request-meta';
+import { getRequestContext } from '@/server/authz/context';
+import {
+  type ActionFailure,
+  type ActionResult,
+  actionFailure,
+  formText,
+} from '@/server/lib/action-result';
+import { ValidationError } from '@/server/lib/errors';
+import type { IssuedLink, MagicLinkDecisionData } from '@/shared/approvals-view';
+import { approvalSentNoticeUrl } from '@/shared/panel-notices';
+import { POST_ROUTES } from '@/shared/posts-view';
+import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
+import { POST_FORM_FIELDS } from '@/shared/schemas/posts';
+import { createPostComment } from './actions/comment';
+import { decideByMagicLink } from './actions/decide';
+import { reissueApprovalLink, revokeApprovalLink } from './actions/links';
+import { saveAndSubmitForApproval, submitPostForApproval } from './actions/submit';
+import { throttleMagicLink } from './magic-link';
+
+/**
+ * Funções prontas para as Server Actions de aprovação (`src/app/_actions/approvals.ts`):
+ * recebem o FormData, chamam o caso de uso e devolvem `ActionResult` em
+ * pt-BR. Erro de domínio vira mensagem na tela (nunca erro 500, nunca o
+ * texto cru da máquina de estados).
+ */
+
+/**
+ * Decisão pelo link mágico. Conta uma das 10 requisições por hora do IP
+ * (como o POST do Laravel). O que a pessoa digitou volta no erro, para não
+ * se perder (no Laravel a nota voltava vazia, APROVACAO-079).
+ */
+export async function decideByMagicLinkAction(
+  token: string,
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult<MagicLinkDecisionData>> {
+  const values = {
+    note: formText(formData, F.note) ?? '',
+    name: formText(formData, F.name) ?? '',
+  };
+  try {
+    const meta = await getRequestMeta();
+    await throttleMagicLink(meta.ip);
+    const result = await decideByMagicLink(
+      token,
+      {
+        postUlid: formText(formData, F.postUlid),
+        decision: formText(formData, F.decision),
+        note: formText(formData, F.note),
+        name: formText(formData, F.name),
+      },
+      now,
+    );
+    return { ok: true, message: result.message, data: result.data };
+  } catch (error) {
+    return actionFailure(error, { values });
+  }
+}
+
+function composerInput(formData: FormData) {
+  const F2 = POST_FORM_FIELDS;
+  const list = (name: string) =>
+    formData.getAll(name).filter((value): value is string => typeof value === 'string');
+  return {
+    clientUlid: formText(formData, F2.clientUlid),
+    postUlid: formText(formData, F2.postUlid),
+    expectedVersion: formText(formData, F2.expectedVersion),
+    expectedStatus: formText(formData, F.expectedStatus),
+    type: formText(formData, F2.type),
+    caption: formText(formData, F2.caption),
+    firstComment: formText(formData, F2.firstComment),
+    socialAccount: formText(formData, F2.socialAccount),
+    campaign: formText(formData, F2.campaign),
+    scheduledAt: formText(formData, F2.scheduledAt),
+    media: list(F2.media),
+    extraAccounts: list(F2.extraAccounts),
+  };
+}
+
+/**
+ * "Enviar para aprovação" do composer (POSTS-075 a POSTS-077): salva e envia
+ * na mesma transação e leva à página do post com o retorno do envio
+ * (APROVACAO-049, APROVACAO-050).
+ */
+export async function submitFromComposerAction(
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await saveAndSubmitForApproval(ctx, composerInput(formData), now);
+    return {
+      ok: true,
+      redirectTo: approvalSentNoticeUrl(POST_ROUTES.show(result.post.ulid), {
+        outcome: result.outcome,
+        emails: result.emails,
+        withoutApprover: result.withoutApprover,
+      }),
+    };
+  } catch (error) {
+    return withBlockers(error);
+  }
+}
+
+export interface SubmitPanelData {
+  links: IssuedLink[];
+}
+
+/** "Enviar para aprovação" / "Reenviar link" / "Gerar link" da página do post. */
+export async function submitFromPostPageAction(
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult<SubmitPanelData>> {
+  try {
+    return await submitFromPostPage(formData, now);
+  } catch (error) {
+    return withBlockers(error);
+  }
+}
+
+/**
+ * Recusa por bloqueios: a lista "Resolva antes de enviar para aprovação"
+ * vem em `errors.blockers`, para a tela mostrar o que falta (o contrato de
+ * `approval-readiness.ts` a leva em `details.blockers`).
+ */
+export function withBlockers(error: unknown): ActionFailure {
+  const failure = actionFailure(error);
+  const blockers = error instanceof ValidationError ? error.details?.blockers : undefined;
+  if (Array.isArray(blockers) && blockers.length > 0) {
+    return { ...failure, errors: { ...failure.errors, blockers: blockers.map(String) } };
+  }
+  return failure;
+}
+
+async function submitFromPostPage(
+  formData: FormData,
+  now: Date,
+): Promise<ActionResult<SubmitPanelData>> {
+  const ctx = await getRequestContext();
+  const result = await submitPostForApproval(
+    ctx,
+    {
+      postUlid: formText(formData, F.postUlid),
+      expectedVersion: formText(formData, F.expectedVersion),
+      expectedStatus: formText(formData, F.expectedStatus),
+    },
+    now,
+  );
+  let message: string;
+  if (result.outcome === 'internal_review') {
+    message = APPROVAL_MESSAGES.sentToInternalReview;
+  } else if (result.withoutApprover) {
+    message = APPROVAL_MESSAGES.linkWithoutApprover;
+  } else if (result.approvalCreated) {
+    message = APPROVAL_MESSAGES.sentToClient(result.emails);
+  } else {
+    message = APPROVAL_MESSAGES.resent(result.emails);
+  }
+  return { ok: true, message, data: { links: result.links } };
+}
+
+/** "Revogar" de um link da seção "Aprovação" (ULID ligado ao botão). */
+export async function revokeLinkAction(linkUlid: string): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await revokeApprovalLink(ctx, { linkUlid });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+export async function reissueLinkAction(
+  formData: FormData,
+): Promise<ActionResult<SubmitPanelData>> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await reissueApprovalLink(ctx, { linkUlid: formText(formData, F.linkUlid) });
+    return {
+      ok: true,
+      message: result.emailed
+        ? 'Link novo emitido e enviado por e-mail; o anterior deixou de valer.'
+        : 'Link novo emitido; o anterior deixou de valer. Copie o link ou mande por WhatsApp.',
+      data: { links: [result.link] },
+    };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+export async function commentAction(formData: FormData): Promise<ActionResult> {
+  const body = formText(formData, F.body) ?? '';
+  try {
+    const ctx = await getRequestContext();
+    const result = await createPostComment(ctx, {
+      postUlid: formText(formData, F.postUlid),
+      body: formText(formData, F.body),
+      internal: formText(formData, F.internal),
+    });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error, { values: { body } });
+  }
+}

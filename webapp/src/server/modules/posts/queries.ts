@@ -2,7 +2,7 @@ import 'server-only';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { clientPolicy, postPolicy } from '@/server/authz/policies';
+import { clientPolicy, commentPolicy, postPolicy } from '@/server/authz/policies';
 import { allows, assertCan, can, isClient } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
@@ -386,7 +386,13 @@ export interface PostDetail {
     version: number | null;
     createdAtLabel: string;
   }>;
-  permissions: { canEdit: boolean };
+  permissions: {
+    canEdit: boolean;
+    /** `comments.create` (todos os papéis). */
+    canComment: boolean;
+    /** `comments.internal`: a caixa "Interno — o cliente não vê". */
+    canCommentInternally: boolean;
+  };
 }
 
 /**
@@ -496,7 +502,11 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       version: row.version,
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
     })),
-    permissions: { canEdit: can(ctx, postPolicy, 'update', post) },
+    permissions: {
+      canEdit: can(ctx, postPolicy, 'update', post),
+      canComment: can(ctx, commentPolicy, 'create'),
+      canCommentInternally: can(ctx, commentPolicy, 'createInternal'),
+    },
   };
 }
 

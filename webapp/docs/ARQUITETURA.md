@@ -578,7 +578,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   Server Components — página e Server Action só chamam `sendMail`.
 - Templates JSX com layout da agência (nome e cor): `password-reset` (no
   Laravel era o e-mail padrão em inglês) e `user-invited` (validade no fuso
-  do cliente do convite ou da agência).
+  do cliente do convite ou da agência). O passo D1 acrescentou
+  `approval-requested`, `approval-deadline` (os dois com segredo: o job some
+  do Redis ao terminar) e `approval-decided` (seção 21).
 
 ## 9. Relatórios
 
@@ -1476,7 +1478,11 @@ Decisões e diferenças em relação ao Laravel:
   como o `wire:model.live.debounce.300ms` (remontar trocava o `<input>`,
   fechava o teclado do celular e perdia o que se digitava depois da pausa);
   a URL que muda por fora ("Limpar a busca", "Voltar") atualiza o campo
-  quando ele não está em foco;
+  mesmo com ele em foco (o campo guarda as buscas que ele mesmo mandou e só
+  essas não sobrescrevem o que está sendo digitado — antes a regra era "só
+  fora de foco", e o "Limpar a busca" pelo teclado, que põe o foco no campo,
+  às vezes chegava antes e a busca antiga ficava escrita: achado do e2e no
+  passo D1);
   página além da última cai na última, inclusive depois de excluir
   (MIDIA-250, MIDIA-397). Busca sem diferenciar maiúsculas nem acentos
   (`translate(lower(... collate "und-x-icu"))`), com `%` e `_` literais
@@ -1537,7 +1543,7 @@ composer com preview, biblioteca em modo seleção, posts irmãos, melhores
 horários, conjuntos de hashtags, reagendar (o caso de uso; o arrastar no
 calendário veio no passo C2, seção 19), página do post e os "Últimos posts" da página do
 cliente. O **pedido** de aprovação (revisão interna, link mágico, e-mails,
-comentários, fila, portal) é do bloco 3; a conexão de contas e a publicação,
+comentários, fila, portal) é do bloco 3 (passos D1 a D3; o D1, seção 21); a conexão de contas e a publicação,
 da Fase C; métricas, da Fase D. Onde mora cada coisa:
 
 - Código puro (servidor e navegador): `src/shared/rules/posts.ts`
@@ -1559,7 +1565,7 @@ da Fase C; métricas, da Fase D. Onde mora cada coisa:
   internas, sempre dentro da transação do caso de uso), `actions/save-post.ts`
   (`savePostDraft`: "Salvar rascunho" e salvamento automático, com os posts
   irmãos), `actions/reschedule-post.ts`, `approval-readiness.ts` (contrato do
-  bloco 3), `scopes.ts` (escopos e lock do motor da Fase C), `queries.ts`
+  bloco 3, usado pelo envio da seção 21), `scopes.ts` (escopos e lock do motor da Fase C), `queries.ts`
   (composer, página do post, últimos posts, melhores horários), `rules.ts`
   (textos) e `form-actions.ts`. `src/server/modules/media/picker.ts`: a
   biblioteca em modo seleção.
@@ -1698,7 +1704,8 @@ Decisões e diferenças em relação ao Laravel:
   alternativo, `thumbnail_offset_ms` e `cover_path` (POSTS-243) e a mesma
   lista não recria as linhas. Aprovado ou agendado com mudança volta para o
   cliente e revoga os links da versão anterior, como no Laravel (sem abrir
-  pedido: o pedido é do bloco 3, POSTS-228). **"Falhou" com aprovação** e
+  pedido: o pedido novo sai quando alguém clica "Enviar para aprovação",
+  POSTS-228; seção 21). **"Falhou" com aprovação** e
   conteúdo alterado volta para rascunho (aprovação pendente, sem
   `approved_version`, falha zerada): a aprovação era de outra versão e
   "Falhou" não tem transição para "Aguardando cliente"; no Laravel ele
@@ -1716,7 +1723,8 @@ Decisões e diferenças em relação ao Laravel:
   aprovação valendo (ou sem aprovação exigida) → "Agendado", com tentativas,
   erro, lock e container zerados; sem a aprovação → rascunho. Post
   aguardando o cliente continua com o link da versão anterior obsoleto
-  (POSTS-308): o reenvio é do bloco 3.
+  (POSTS-308): o composer avisa, e o reenvio é o "Enviar para aprovação"
+  (seção 21).
 - **Data só com `posts.schedule`** (POSTS-226): pôr ou mudar "Agendar para"
   no composer exige a mesma permissão do arrastar no calendário. O criador
   vê o campo só para leitura ("Seu papel não define a data de publicação: um
@@ -1814,20 +1822,15 @@ Decisões e diferenças em relação ao Laravel:
   montadas e focáveis enquanto a página seguinte carrega e na última página;
   a pausa de 300 ms da busca só volta à página 1 quando a busca mudou (na
   abertura, ela desfazia a "Próxima" usada nesses 300 ms: achado pelo e2e).
-- **"Enviar para aprovação"** fica visível e desabilitado, com a nota "O envio
-  para aprovação chega na próxima etapa da nova versão..." (e, para quem não
-  tem `approvals.request`, "Seu papel não envia posts para aprovação: quando
-  estiver pronto, avise um gestor."). **Contrato do bloco 3**
-  (`approval-readiness.ts`): `getApprovalReadiness(ctx, ulid, now)` e
-  `assertPostReadyForApproval(ctx, post, tx, now)` recalculam a lista no
-  servidor a partir do que está gravado; sem `approvals.request` → 403
+- **"Enviar para aprovação"**: no passo C1 ficava desabilitado, só com o
+  **contrato** (`approval-readiness.ts`): `getApprovalReadiness(ctx, ulid,
+  now)` e `assertPostReadyForApproval(ctx, post, tx, now)` recalculam a lista
+  no servidor a partir do que está gravado; sem `approvals.request` → 403
   (POSTS-225); com bloqueios → `ValidationError` no campo `caption` com
   "Corrija os pontos listados antes de enviar para aprovação." e a lista em
-  `details.blockers`. O envio do bloco 3: salvar (`savePostDraft`), travar o
-  post, chamar `assertPostReadyForApproval` e transicionar com
-  `transitionPost`. Por isso POSTS-133, POSTS-179, TELAS-086 e TELAS-161
-  ficam desmarcados na paridade até o bloco 3 (o botão sempre desabilitado e
-  a mensagem só no contrato não são o comportamento do item).
+  `details.blockers`. O passo D1 ligou o botão por esse contrato (salvar,
+  travar, conferir os bloqueios, abrir o pedido, numa transação só): ver a
+  seção 21.
 - **Escopos e lock do motor** (POSTS-030, POSTS-033): `postScopes.due`,
   `retryDue`, `stuckPublishing`, `eligibleForPublishing`, `unlocked`,
   `awaitingContainer`, `awaitingApproval`, `between` (condições SQL para somar
@@ -2415,3 +2418,270 @@ Decisões e diferenças em relação ao Laravel:
   filtro, no retorno do topo. Integração: tarefa para cliente Encerrado
   (POSTS-322), o cascade do cliente e o set null de usuário e post nas
   tarefas (POSTS-100) e o rascunho do cliente recusado pelo ULID.
+
+## 21. Fase B — aprovação e link mágico: como ficou e decisões
+
+Passo D1: envio para aprovação (composer e página do post), revisão interna,
+pedido amarrado à versão, link mágico (post e lote) sem login, decisão nas
+três saídas, publicação automática ao aprovar, comentários internos × cliente,
+lembrete de prazo, os três e-mails e as linhas em `notifications`. As filas
+`/painel/aprovacoes` e `/portal/aprovacoes` e as telas do portal são do passo
+D2; o painel da agência e o Web Push, do D3; o motor de publicação, da Fase C
+(contratos no fim desta seção). Onde mora cada coisa:
+
+- **Código puro** (servidor e navegador): `src/shared/rules/approvals.ts`
+  (`APPROVAL_LIMITS`, prazo e validade — `approvalDueAt`,
+  `magicLinkExpiresAt` = agora + mín(3 × prazo, 168 h) —, atraso e janela do
+  lembrete, motivo de link indisponível, `approvalRoute` (o caminho do envio
+  por situação), situação depois da decisão, verbo do e-mail, texto e URL do
+  WhatsApp, `APPROVAL_MESSAGES`), `src/shared/schemas/approvals.ts`
+  (decisão pelo link e pelo portal, comentário, envio; texto livre passa por
+  `cleanMultilineText`/`cleanSingleLineText`: NUL e marcas de direção somem,
+  nunca 500) e `src/shared/approvals-view.ts` (o que as telas recebem,
+  `APPROVAL_ROUTES`).
+- **`src/server/modules/approvals`**: `records.ts` (link por hash, travas,
+  pedido pendente da versão, aprovadores = `client_user.role = client_admin`
+  + `users.type = client` ativos, equipe = gestor/criador da agência ativos),
+  `links.ts` (`issuePostLink`, `issueBatchLink`, `consumeLinkUse`, URL do
+  `APP_URL`), `notify.ts` (`MailOutbox` e as três notificações),
+  `actions/submit.ts`, `actions/decide.ts`, `actions/comment.ts`,
+  `actions/links.ts`, `reminders.ts`, `media.ts` (URL assinada da mídia do
+  link), `magic-link.ts` (abrir as telas do link), `comments-view.ts`,
+  `queries.ts` (seção "Aprovação" da página do post) e `form-actions.ts`
+  (FormData → caso de uso → `ActionResult`). Server Actions finas em
+  `src/app/_actions/approvals.ts`.
+- **Telas**: `/aprovar/[token]`, `/aprovar/lote/[token]`,
+  `/aprovar/not-found.tsx` (404 próprio do link, sem mandar ao login) e o
+  route handler `/aprovar/midia/[token]`; na página do post, as seções
+  "Aprovação" (pedido pendente, última decisão, envio, links emitidos com
+  "Revogar") e "Conversa" com o formulário de comentário; no composer, o
+  botão "Enviar para aprovação" e o aviso do post aguardando o cliente.
+  Componentes em `src/components/approvals/`.
+- **Banco**: migração `0003_approvals_pending_unique` — índice único parcial
+  `approvals (post_id, post_version) WHERE status = 'pending'` (dois envios
+  simultâneos não abrem dois pedidos, APROVACAO-307). `notifications.type`
+  guarda o nome curto (`PostAwaitingApproval`, `ApprovalDeadlineApproaching`,
+  `ApprovalDecided`); `LARAVEL_NOTIFICATION_CLASSES` mapeia a classe PHP para
+  o importador.
+
+### Envio
+
+- **Caminho por situação** (`approvalRoute`, o mesmo em todo canal):
+  rascunho e "Ajustes solicitados" vão ao cliente (`awaiting_client`) ou,
+  com `internal_review_required`, para "Em revisão interna" — sem pedido, sem
+  e-mail, sem mexer em `approval_status` (APROVACAO-049, APROVACAO-337); "Em
+  revisão interna" vai ao cliente; "Aguardando cliente" reenvia; reprovado
+  passa por rascunho (`rejected → draft → …`, APROVACAO-209); aprovado,
+  agendado e "Falhou" são recusados com o que fazer (no Laravel, o primeiro
+  reabria a aprovação com `approved_version` velho, APROVACAO-303, e os
+  outros davam 500, POSTS-224). A fila do Laravel ignorava a revisão interna
+  (APROVACAO-308); aqui não.
+- **Pedido**: o pendente da versão atual é reaproveitado (reenvio: links
+  novos e e-mails de novo, os antigos continuam valendo); se o prazo já tinha
+  vencido, o prazo é renovado e `reminded_at` volta a nulo (no Laravel o
+  e-mail novo dizia "responda até {data passada}", APROVACAO-287). Sem
+  pendente, as transições pela máquina de estados (a última grava
+  `approval_status = pending`) e o pedido com prazo do cliente (48 h sem
+  configuração). Um link por aprovador, com o e-mail dele.
+- **Sem aprovador**: pela página do post sai um link avulso, mostrado ali
+  para copiar ou mandar por WhatsApp ("ficar em silêncio seria o pior
+  desfecho"); pelo **composer** o pedido abre sem link avulso — o endereço se
+  perderia no redirecionamento — e o aviso aponta "Gerar link" da seção
+  "Aprovação" (no Laravel apontava para a fila, onde o link não existia mais,
+  APROVACAO-198).
+- **Composer** (`saveAndSubmitForApproval`): salvar e enviar **numa
+  transação só** — trava o post, confere `approvals.request` e a situação que
+  a tela mostrava (`expectedStatus`; um segundo clique ou uma aba antiga
+  recebe 409), salva (`savePostDraftInTransaction`), trava de novo e chama
+  `submitLockedPost` (que roda `assertPostReadyForApproval`). Recusado por
+  bloqueio, papel ou situação, nada é gravado (no Laravel o conteúdo já tinha
+  sido salvo quando a transição falhava, POSTS-224). Os irmãos de contas
+  extras nascem rascunho e só o principal vai ao cliente, como no Laravel
+  (POSTS-306). Na tela: o botão fica indisponível sem sair da ordem do Tab
+  com bloqueio, salvamento parado ou para o criador (a nota diz por quê); o
+  clique que chega com um salvamento em andamento espera a resposta dele e
+  sai com a versão que ele gravou (montado à mão, não por `requestSubmit`: a
+  versão da resposta do "Salvar rascunho" só chega ao campo oculto numa
+  renderização posterior); o duplo clique envia uma vez só; a recusa aparece
+  junto dos botões com a lista do que falta. Sucesso → página do post com o
+  aviso pela URL (`?aviso=enviado-cliente&emails=N`, `pedido-sem-aprovador`
+  ou `enviado-revisao-interna`; só a chave e o número, o texto sai do
+  servidor).
+- **Página do post** (`submitPostForApproval`): rótulo do botão conforme o
+  caminho ("Enviar para revisão interna", "Enviar ao cliente", "Reenviar
+  link", "Gerar link", "Enviar para aprovação"); o retorno mostra os links
+  emitidos (`IssuedLinks`: campo só leitura que seleciona ao focar — handler
+  registrado, a CSP não roda inline —, "Copiar" e "WhatsApp" com o texto do
+  próprio post, APROVACAO-199); "Revogar" (diálogo de confirmação) e
+  "Reemitir" pela policy de `ApprovalLink` (no Laravel não havia revogação
+  manual, APROVACAO-034). O token em claro só existe no e-mail e nesse
+  retorno; a lista mostra destinatário, validade, usos e situação.
+
+### Link mágico
+
+- **Token**: 64 letras e dígitos (`generateToken`), SHA-256 em hex na
+  coluna `token`; formato inválido nem consulta o banco (404).
+- **Abrir** (`openMagicLinkPost`/`openMagicLinkBatch`): conta uma das 10
+  requisições por hora do IP (`RATE_LIMITS.magicLink`, chave própria, janela
+  deslizante em Redis; no Laravel o contador era o mesmo do login e do
+  convite, APROVACAO-282), resolve o link sem olhar a sessão (logado em outro
+  cliente abre normalmente, APROVACAO-281) e monta
+  `clientRestrictedContext(link.client_id)`. Indisponível → tela 200 com o
+  motivo e "Peça um link novo à equipe…", **sem** contar uso; disponível →
+  `consumeLinkUse` (`used_count + 1` com a condição `used_count < max_uses`
+  numa instrução, APROVACAO-304); link de post único em
+  `/aprovar/lote/{token}` ou de lote em `/aprovar/{token}` → 404. A página
+  não pode responder 429 (App Router): o limite estourado vira a tela "Muitas
+  tentativas em pouco tempo", falando em "até uma hora", sem botão para o
+  login (APROVACAO-322). Título absoluto "{tela} — {cliente, senão agência}",
+  `noindex`.
+- **Motivo, nesta ordem**: versão antiga → revogado → vencido (`expires_at
+  <= agora`, nunca motivo em branco, APROVACAO-306) → esgotado. A versão
+  antiga vem antes de "revogado" porque editar um aprovado revoga os links, e
+  "revogado pela agência" soava como ação contra o cliente (APROVACAO-334).
+- **Mídia e logo** (`/aprovar/midia/<assinatura>`): HMAC (`signPayload`,
+  propósito `approval-media`, 2 h) com o link, o asset e a variante; o handler
+  confere o link (revogado → 404, vencido → 410) e que o asset é do cliente do
+  link, e entrega só miniatura/preview (ou o original de imagem),
+  `Cache-Control: private, max-age=600`, `nosniff`, `X-Robots-Tag`. No
+  Laravel as imagens do link exigiam sessão e não carregavam (MIDIA-270).
+- **Tela do post**: mídia primeiro, legenda, data, formato e prazo;
+  "Aprovar" de um toque; "Solicitar ajustes" e "Reprovar" são `<details
+  name="decisao">` — um aberto por vez também sem JavaScript (no Laravel o
+  Alpine não carregava e os dois ficavam sempre abertos, APROVACAO-112).
+  Cada formulário é Server Action (sem sessão para o visitante, sem 419). A
+  decisão **não relê a página** (cada leitura conta um uso e uma requisição
+  da hora): o estado decidido e a conversa saem do retorno da ação; a
+  mensagem de sucesso recebe o foco. No erro, a mensagem aparece junto do
+  campo e do botão e o que foi digitado fica (os rascunhos de nota e nome
+  vivem acima do formulário; no Laravel a nota voltava vazia, APROVACAO-079).
+  Link indisponível na hora de decidir → status 410 com "{motivo} Peça um
+  link novo à equipe…" junto do botão. Falha de rede: `ConnectionBoundary`
+  troca só o formulário pelo aviso "Sem conexão com o servidor…" (que não
+  afirma que nada mudou) com "Tentar de novo", e os rascunhos voltam.
+- **Tela do lote**: posts aguardando o cliente por `scheduled_at ASC NULLS
+  FIRST` (como o MySQL, APROVACAO-295), "Aprovar este" tira o cartão sem
+  recarregar.
+
+### Decisão
+
+- **Travas, nesta ordem**: post (`FOR UPDATE`) → link (`FOR UPDATE`, motivo
+  conferido de novo) → pedido pendente da versão atual (`FOR UPDATE`) — a
+  mesma ordem da edição, que trava o post antes de revogar links. A gravação
+  é `UPDATE … WHERE status = 'pending'` conferindo a linha devolvida; a
+  segunda decisão (outro aprovador, duplo clique, link + portal) recebe "Este
+  post já foi decidido."/"Este post não está aguardando decisão.", nunca o
+  texto da máquina de estados (APROVACAO-307, APROVACAO-086).
+- `applyDecision`: valida (decisão, pendente, nota obrigatória para ajustes e
+  reprovação, versão da tela), grava quem/como/quando, transforma a nota em
+  comentário visível ao cliente (`guest_name` só sem usuário), transiciona o
+  post (`approval_status`, `approved_version` ao aprovar), agenda se o
+  cliente pediu publicação automática (sem data → agora, no minuto), audita
+  o post e avisa a equipe. Link: decisor = nome digitado, senão o destinatário
+  do link, senão "Cliente"; conta um uso. Portal (`decideFromPortal`): canal
+  `portal`, usuário logado, `approvals.decide` no cliente.
+- **Notificações**: a linha em `notifications` (forma do Laravel, com
+  `post_ulid` também em `prazo_de_aprovacao`) é gravada na transação; o
+  e-mail vai para a fila `mail` **depois do commit** (`MailOutbox.flush`):
+  decisão desfeita não manda e-mail (adaptação 1 da paridade).
+
+### Comentários, lembrete e e-mails
+
+- `createPostComment`: `view` do post e `CommentPolicy.create` explícitos;
+  "Interno" só com `comments.internal` — marcado por quem não tem, grava
+  comentário normal sem erro (APROVACAO-104). `visibleComments` (link e
+  e-mails): só não internos, sem excluídos, do mais novo para o mais antigo.
+- **Lembrete** (`remindPendingApprovals`, job `RemindPendingApprovals`,
+  agendador `lembrar-aprovacoes` `0 * * * *` com `{ hours: 24 }` validado por
+  Zod): pedidos pendentes não lembrados com prazo nas próximas 24 h; cada um
+  travado e conferido de novo; post excluído, cliente arquivado e pedido de
+  versão antiga são pulados **sem** marcar (no Laravel o cliente arquivado
+  derrubava o comando, APROVACAO-293); link novo por aprovador
+  (`created_by` nulo) e o e-mail; marca `reminded_at` também sem aprovador.
+  Duas execuções simultâneas lembram uma vez só.
+- **E-mails** (`approval-requested`, `approval-deadline`,
+  `approval-decided`): assuntos e textos do Laravel, com três correções: o
+  rodapé do pedido mostra a validade real do link (não o prazo) e diz que a
+  equipe envia um link novo se o post mudar (APROVACAO-196); o lembrete pede
+  para falar com a equipe em vez de "responda este e-mail" (o remetente é
+  "não responda", APROVACAO-197); legenda e nota entram como texto literal com
+  as quebras (`MailUserText`), sem Markdown (APROVACAO-319), e as linhas do
+  template não se juntam (APROVACAO-336). Os dois com link são sensíveis: o
+  job some do Redis ao terminar e o payload nunca vai para log
+  (APROVACAO-318). Os dados do e-mail são montados no envio (nome do
+  cliente, legenda, prazo), então cliente arquivado depois não derruba a
+  entrega.
+
+### Decisões registradas
+
+- **White-label nas telas do link** (APROVACAO-069): como no Laravel, a cor
+  do cliente pinta só o quadrado da inicial (sem logo); os botões ficam na
+  paleta do sistema, que tem contraste garantido. O portal (D2) segue a
+  mesma regra.
+- **Aprovador desativado** (APROVACAO-329): mantém — o link vale até vencer
+  ou esgotar; a agência revoga pela página do post, e a reemissão só manda
+  e-mail se o destinatário ainda for aprovador ativo.
+- **Pedido da versão antiga** (APROVACAO-192): continua `pending`, como no
+  Laravel (o histórico fica), mas o lembrete o pula; quem mostrar pendências
+  (D2/D3) considera só o pedido de `post_version = current_version`.
+- **Edição de post aguardando o cliente** (POSTS-308): o composer avisa que
+  alterar invalida os links já enviados; o reenvio é o botão.
+- **"Aprovar todos"** (`approveAllPending`): cada post na própria transação;
+  erro de domínio pula o post sem interromper (no Laravel interrompia,
+  APROVACAO-203).
+
+### Contratos para os próximos passos
+
+- **D2 (filas e portal)**: casos de uso prontos e testados —
+  `submitPostForApproval(ctx, { postUlid, expectedVersion?, expectedStatus?
+  }, now)` (enviar, reenviar, sair da revisão interna),
+  `decideFromPortal(ctx, { postUlid, decision, note }, now)`,
+  `approveAllPending(ctx, { clientUlid? }, now)` (devolve a mensagem
+  "{n} post(s) aprovado(s)."/"Nada pendente para aprovar."),
+  `createPostComment(ctx, { postUlid, body, internal })`,
+  `revokeApprovalLink(ctx, { linkUlid }, now)`,
+  `reissueApprovalLink(ctx, { linkUlid }, now)`, `issueBatchLink` (link de
+  lote) e `visibleComments`; componentes `IssuedLinks`, `Conversation` e
+  `PostCommentForm`; mensagens da fila em `APPROVAL_MESSAGES` (`linksSent`,
+  `linkWithoutApprover`, `decisionRecorded`, `commentSaved`,
+  `internalCommentSaved`…). Regras para as telas: o "pedido pendente" de um
+  cartão é o da **versão atual** (APROVACAO-284); `?filtro=` passa por Zod;
+  a fila ordena `scheduled_at ASC NULLS LAST` (adaptação 16); o portal usa
+  `visibleComments` (nunca os internos).
+- **D3 (painel e push)**: "Aguardando cliente" e "Vence em 24h" contam o
+  pedido pendente da versão atual; o ponto do Web Push é `notify.ts`
+  (`notifyApprovalRequested`, `notifyDecision`), junto da linha em
+  `notifications`.
+- **Fase C (motor)**: aprovar grava `approved_version = current_version`; com
+  publicação automática o post já vai para "Agendado"; o despachante usa
+  `postScopes.due` (aprovado e agendado vencidos) e pula o post em que
+  `isApprovedVersionCurrent` é falso (versão atual ≠ aprovada, com
+  aprovação exigida). Nenhuma chamada à Meta neste passo.
+
+### Testes
+
+- Unitários: `tests/unit/approvals/approval-rules.test.ts` (validade, prazo
+  e janela no fuso, motivos e precedência, caminho do envio, WhatsApp,
+  schemas), `tests/unit/mail/templates.test.ts` (os três e-mails),
+  `tests/unit/shared/panel-notices.test.ts` (aviso do envio) e
+  `tests/unit/posts/composer-ui.test.tsx` (botão, notas e aviso do post
+  aguardando o cliente).
+- Integração (Postgres e Redis reais): `tests/integration/approvals/`
+  `submit.test.ts` (envio, revisão interna, reenvio, simultâneos, índice
+  parcial, criador, bloqueios, situação da tela, irmãos, fila de e-mail sem
+  token em log), `magic-link.test.ts` (abrir, mídia assinada, motivos, usos
+  simultâneos, limite por IP, decisões, link + portal simultâneos, duplo
+  envio, publicação automática, isolamento, 410, edição com o link aberto,
+  NUL), `reminders.test.ts`, `links-comments.test.ts` (aprovar todos,
+  comentários, revogar, reemitir, seção da página do post) e
+  `pages-actions.test.ts` (as Server Actions e as páginas renderizadas).
+- E2E (`tests/e2e/aprovacao.spec.ts`, celular e desktop): enviar pelo
+  composer, gerar o link na página do post e aprovar sem login (com a imagem
+  assinada carregando); pedir ajustes e reprovar com o texto obrigatório e o
+  foco; lote até "Nada pendente"; links vencido, revogado, de versão antiga e
+  desconhecido (404 sem login); queda de conexão no meio da decisão
+  (`page.route` + `unroute`, rascunhos preservados); corrida do envio com o
+  salvamento automático e duplo clique; nome do cliente e legenda sem espaço
+  sem rolagem lateral; foco nunca no `<body>`. Os dados de cada teste são de
+  um cliente próprio (sufixo aleatório) e de um ano futuro; tokens de link
+  gravados direto no banco (o e-mail não sai no e2e).

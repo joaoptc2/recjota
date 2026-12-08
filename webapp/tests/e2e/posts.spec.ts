@@ -264,14 +264,16 @@ test('compor post com mídia da biblioteca, salvar, salvamento automático com v
   await expect(page.getByLabel('Cliente')).toHaveValue(/.+/);
   await expect(page.getByText('Trocar o cliente recomeça o rascunho')).toBeVisible();
   await expect(page.getByText(E2E_POSTS.client).first()).toBeVisible();
-  // Sem mídia: a lista diz o que falta, e o envio fica para a próxima etapa.
+  // Sem mídia: a lista diz o que falta, e o envio fica indisponível (focável) até ela esvaziar.
   const blockers = page.getByTestId('blocking-issues');
   await expect(blockers).toContainText('Resolva antes de enviar para aprovação');
   await expect(blockers).toContainText(
     'Adicione ao menos uma mídia: o Instagram não publica post só com texto.',
   );
-  await expect(page.getByRole('button', { name: 'Enviar para aprovação' })).toBeDisabled();
-  await expect(page.getByText('O envio para aprovação chega na próxima etapa')).toBeVisible();
+  await expect(page.getByTestId('send-for-approval')).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByTestId('send-note')).toContainText(
+    'O envio para aprovação fica liberado quando a lista',
+  );
   // A primeira conta conectada vem marcada; o preview usa o usuário sem "@".
   await expect(page.getByLabel('Conta', { exact: true })).toHaveValue(new RegExp(`^${ULID}$`));
   await expect(page.getByTestId('instagram-preview')).toContainText(E2E_POSTS.account);

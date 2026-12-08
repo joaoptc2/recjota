@@ -95,7 +95,11 @@ export const jobDefinitions = {
     }),
   },
 
-  [JobName.RemindPendingApprovals]: { queue: QueueName.Default, schema: tickPayload },
+  [JobName.RemindPendingApprovals]: {
+    queue: QueueName.Default,
+    // Janela do lembrete em horas (`approvals:remind --horas=24`, APROVACAO-061, APROVACAO-309).
+    schema: z.object({ hours: z.number().int().min(1).max(168).default(24) }).strict(),
+  },
   [JobName.RefreshSocialTokens]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.RefreshCloudTokens]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.CleanupTempMedia]: { queue: QueueName.Default, schema: tickPayload },

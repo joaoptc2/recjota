@@ -35,6 +35,14 @@ export function defineScheduler<N extends JobName>(
 /** Agendamentos ativos. Preenchidos pelos módulos à medida que forem implementados. */
 export const schedulers: SchedulerDefinition[] = [
   defineScheduler({
+    id: 'lembrar-aprovacoes',
+    job: JobName.RemindPendingApprovals,
+    payload: { hours: 24 },
+    pattern: '0 * * * *',
+    description:
+      'De hora em hora: lembrete único aos aprovadores dos pedidos com prazo nas próximas 24 h (link novo e e-mail "Faltam poucas horas").',
+  }),
+  defineScheduler({
     id: 'limpar-temporarios',
     job: JobName.CleanupTempMedia,
     payload: {},
