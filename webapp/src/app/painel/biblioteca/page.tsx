@@ -31,6 +31,9 @@ function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
         action={{
           label: 'Limpar a busca',
           href: MEDIA_ROUTES.library({ cliente: client.ulid, pasta: filters.folderUlid }),
+          // O link some com o estado vazio: pelo teclado, o foco vai para o campo de busca
+          // (ARQUITETURA §15, "Link que some com a navegação que ele faz").
+          focusAfterNavigation: 'busca-midia',
         }}
       >
         {emptySearchMessage({

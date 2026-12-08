@@ -936,7 +936,11 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     `aria-disabled`. O atributo `disabled` fica só para o controle que já nasce
     indisponível e não deve entrar na ordem do Tab ("Enviar para aprovação", a
     coluna atual do "Mover tarefa", o "Cancelar" de um diálogo durante o envio,
-    que ninguém alcança com o envio em andamento).
+    que ninguém alcança com o envio em andamento). Exceção: o puxador do
+    calendário e do quadro de tarefas fica `disabled` durante o movimento
+    otimista e pode estar com o foco nesse instante (depois de arrastar com o
+    mouse ou o dedo); ali o foco perdido vai para o alerta do quadro pela regra
+    do arrastar (`isFocusUnclaimed`, seções 19 e 20).
   - **O que some leva o foco a um alvo previsível.** O `PageFeedbackProvider`
     (`src/components/feedback/page-feedback.tsx`), ao mostrar um retorno,
     confere a cada quadro, por 3 s, e a cada `focusout` sem destino, até a

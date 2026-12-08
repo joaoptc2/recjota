@@ -69,6 +69,10 @@ const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // Pasta de rastros por porta: o Playwright esvazia a pasta de saída no início de cada
+  // execução, e duas execuções simultâneas na mesma pasta apagavam os rastros uma da outra
+  // (ENOENT ao fechar o contexto). A 3100 mantém o "test-results" de sempre.
+  outputDir: PORT === 3100 ? 'test-results' : `test-results-${PORT}`,
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,

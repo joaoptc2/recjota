@@ -220,9 +220,15 @@ test('busca sem resultado diz o próximo passo e limpa a busca', async ({ page }
   await expect(
     page.getByText(`Não há vídeos com "${term}" no nome nesta biblioteca.`),
   ).toBeVisible();
-  await page.getByRole('link', { name: 'Limpar a busca' }).click();
+  // Pelo teclado: o link some com o estado vazio e o foco vai para o campo de busca,
+  // não para o <body> da tela nova (ARQUITETURA §15).
+  const clear = page.getByRole('link', { name: 'Limpar a busca' });
+  await waitForHydration(clear);
+  await clear.focus();
+  await page.keyboard.press('Enter');
   await expect(page).not.toHaveURL(/busca=/);
   await expect(page).not.toHaveURL(/tipo=/);
+  await expect(page.getByLabel('Buscar')).toBeFocused();
   // O formulário não remonta: acompanha a URL (campo vazio, tipo "Todos").
   await expect(page.getByLabel('Buscar')).toHaveValue('');
   await expect(page.getByLabel('Tipo')).toHaveValue('todos');
