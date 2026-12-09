@@ -82,6 +82,15 @@ describe('componentes de UI', () => {
     expect(zero).toContain('text-emerald-600');
   });
 
+  it('"indisponível" legível no tema claro: slate-500 sobre branco (4,76:1), slate-400 só no escuro', () => {
+    const html = renderToStaticMarkup(<Stat label="Seguidores" value={null} />);
+    const classes = /<p class="([^"]*)">indisponível<\/p>/.exec(html)?.[1]?.split(/\s+/) ?? [];
+    expect(classes).toContain('text-slate-500');
+    expect(classes).toContain('dark:text-slate-400');
+    // slate-400 (#94a3b8) sobre branco dá 2,56:1, abaixo dos 4,5:1 da WCAG AA.
+    expect(classes).not.toContain('text-slate-400');
+  });
+
   it('alerta sempre com role="status" e o tom pedido', () => {
     const html = renderToStaticMarkup(<Alert type="error">Falhou.</Alert>);
     expect(html).toContain('role="status"');

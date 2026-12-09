@@ -1,3 +1,4 @@
+import { createECDH, createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
@@ -67,6 +68,22 @@ const executablePath = chromiumExecutable();
 // Chave fixa só para os testes (32 bytes em base64): nunca usada fora daqui.
 const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
 
+/**
+ * Par VAPID só do e2e, derivado de um texto fixo (o mesmo em todo processo do
+ * Playwright, sem chave gravada no repositório): liga o botão "Avisos neste
+ * aparelho". O e2e nunca dispara um push de verdade — a inscrição é imitada no
+ * navegador (tests/e2e/painel.spec.ts) e é de um usuário só do teste.
+ */
+function e2eVapidKeys(): { publicKey: string; privateKey: string } {
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(createHash('sha256').update('recjota-e2e-vapid').digest());
+  return {
+    publicKey: ecdh.getPublicKey().toString('base64url'),
+    privateKey: ecdh.getPrivateKey().toString('base64url'),
+  };
+}
+const E2E_VAPID = e2eVapidKeys();
+
 export default defineConfig({
   testDir: './tests/e2e',
   // Pasta de rastros por porta: o Playwright esvazia a pasta de saída no início de cada
@@ -123,6 +140,9 @@ export default defineConfig({
       MAIL_DRIVER: 'log',
       LOG_LEVEL: 'warn',
       AGENCY_NAME: 'Agência Demo',
+      VAPID_PUBLIC_KEY: E2E_VAPID.publicKey,
+      VAPID_PRIVATE_KEY: E2E_VAPID.privateKey,
+      VAPID_SUBJECT: 'mailto:e2e@recjota.test',
     },
   },
 });

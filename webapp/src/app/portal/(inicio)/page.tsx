@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import NextLink from 'next/link';
 import { PageHeader } from '@/components/layout/page-header';
+import { PushToggle } from '@/components/notifications/push-toggle';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
 import { getPortalHome } from '@/server/modules/portal/queries';
@@ -147,6 +148,8 @@ export default async function PortalHomePage() {
               </ul>
             )}
           </section>
+
+          {home.push !== null && <PushToggle publicKey={home.push.publicKey} area="portal" />}
         </div>
       )}
     </>

@@ -150,14 +150,23 @@ export async function deleteSession(sessionId: number, options: Options = {}): P
   await (options.db ?? getDb()).delete(sessions).where(eq(sessions.id, sessionId));
 }
 
-/** Apaga a sessão do token (sair). Token desconhecido não é erro. */
-export async function deleteSessionByToken(token: string, options: Options = {}): Promise<void> {
+/**
+ * Apaga a sessão do token (sair); devolve o usuário dela (ou `null` se não
+ * havia). Token desconhecido não é erro. As inscrições de avisos presas à
+ * sessão saem junto (cascade).
+ */
+export async function deleteSessionByToken(
+  token: string,
+  options: Options = {},
+): Promise<number | null> {
   if (!token || token.length > MAX_TOKEN_LENGTH) {
-    return;
+    return null;
   }
-  await (options.db ?? getDb())
+  const [removed] = await (options.db ?? getDb())
     .delete(sessions)
-    .where(eq(sessions.tokenHash, hashSessionToken(token)));
+    .where(eq(sessions.tokenHash, hashSessionToken(token)))
+    .returning({ userId: sessions.userId });
+  return removed?.userId ?? null;
 }
 
 /** Apaga todas as sessões do usuário (redefinição de senha), menos `exceptSessionId`. */
@@ -230,6 +239,22 @@ export async function setSessionCookie(
     if (throwIfReadOnly) {
       throw error;
     }
+  }
+}
+
+/**
+ * Entrar (login, aceite de convite, primeiro acesso): grava o cookie da
+ * sessão nova e encerra a sessão que o cookie deste navegador ainda tinha —
+ * de outra pessoa que não saiu, ou da mesma por uma aba antiga do login. O
+ * cookie antigo deixa de existir neste navegador e ninguém mais usaria a
+ * sessão; com ela saem as inscrições de avisos presas a ela (seção 23: o
+ * aparelho não continua recebendo os avisos de quem estava antes).
+ */
+export async function replaceSessionCookie(token: string, expiresAt: Date): Promise<void> {
+  const previous = await readSessionToken();
+  await setSessionCookie(token, expiresAt);
+  if (previous !== null && previous !== token) {
+    await deleteSessionByToken(previous);
   }
 }
 

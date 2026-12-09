@@ -134,7 +134,7 @@ export function Stat({ label, value, hint, tone = 'default', className }: StatPr
       <p
         className={cn(
           'mt-1 text-2xl font-semibold',
-          missing ? 'text-base font-medium text-slate-400 dark:text-slate-500' : STAT_TONES[tone],
+          missing ? 'text-base font-medium text-slate-500 dark:text-slate-400' : STAT_TONES[tone],
         )}
       >
         {missing ? UNAVAILABLE : value}

@@ -2,7 +2,10 @@ import 'server-only';
 import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
-import type { AgencyBranding } from '../branding';
+import { define } from './define';
+import { operationalTemplates } from './operational';
+
+export type { MailAttachmentRef, MailTemplateDefinition } from './define';
 
 /**
  * Catálogo dos e-mails: nome do template → dados aceitos (zod), assunto e
@@ -79,21 +82,6 @@ export function approvalDueText(data: { dueAt: string | null; timezone: string }
 
 export function deciderLabel(data: { deciderName: string | null }): string {
   return data.deciderName ?? 'O cliente';
-}
-
-export interface MailTemplateDefinition<S extends z.ZodType> {
-  schema: S;
-  subject(data: z.output<S>, branding: AgencyBranding): string;
-  text(data: z.output<S>, branding: AgencyBranding): string;
-  /**
-   * O conteúdo tem segredo (link com token)? O job é apagado do Redis assim
-   * que termina, com sucesso ou falha (AUTH-024).
-   */
-  sensitive: boolean;
-}
-
-function define<S extends z.ZodType>(definition: MailTemplateDefinition<S>) {
-  return definition;
 }
 
 export function invitationExpiryText(data: z.output<typeof userInvitedData>): string {
@@ -212,6 +200,7 @@ export const mailTemplates = {
         branding.name,
       ].join('\n'),
   }),
+  ...operationalTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

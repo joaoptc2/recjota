@@ -165,6 +165,12 @@ export interface PortalHomePage {
   /** Mês do indicador, no fuso do cliente do portal ("dezembro de 2026"). */
   monthLabel: string;
   approvalsHref: string | null;
+  /**
+   * "Avisos neste aparelho" (Web Push): só para quem decide, com cliente
+   * (quem recebe o aviso de post aguardando aprovação). `publicKey` nulo = push
+   * desligado no servidor.
+   */
+  push: { publicKey: string | null } | null;
 }
 
 export interface PortalPostPage {

@@ -1,7 +1,7 @@
 import { index, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { bigintRef, primaryId, timestamps, timestamptz } from './_helpers';
 import type { MorphType } from './morph';
-import { users } from './users';
+import { sessions, users } from './users';
 
 /**
  * Notificações in-app na forma da tabela `notifications` do Laravel
@@ -25,7 +25,14 @@ export const notifications = pgTable(
   ],
 );
 
-/** Assinatura de Web Push (VAPID) de um navegador/dispositivo do usuário (PWA). */
+/**
+ * Assinatura de Web Push (VAPID) de um navegador/dispositivo do usuário (PWA).
+ * Presa à sessão em que foi ativada (`session_id`, cascade): sair, redefinir
+ * a senha (que encerra todas as sessões), a sessão vencida apagada na
+ * validação ou outra pessoa entrando no mesmo navegador levam a inscrição
+ * junto — o aparelho só recebe avisos enquanto está conectado à conta
+ * (docs/ARQUITETURA.md, seção 23).
+ */
 export const pushSubscriptions = pgTable(
   'push_subscriptions',
   {
@@ -33,6 +40,9 @@ export const pushSubscriptions = pgTable(
     userId: bigintRef('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    sessionId: bigintRef('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
     endpoint: text('endpoint').notNull().unique(),
     /** Chaves públicas da assinatura (`keys.p256dh` e `keys.auth`). */
     p256dh: text('p256dh').notNull(),
@@ -43,7 +53,10 @@ export const pushSubscriptions = pgTable(
     lastUsedAt: timestamptz('last_used_at'),
     ...timestamps(),
   },
-  (t) => [index('push_subscriptions_user_id_index').on(t.userId)],
+  (t) => [
+    index('push_subscriptions_user_id_index').on(t.userId),
+    index('push_subscriptions_session_id_index').on(t.sessionId),
+  ],
 );
 
 /**
@@ -56,6 +69,14 @@ export const NotificationType = Object.freeze({
   PostAwaitingApproval: 'PostAwaitingApproval',
   ApprovalDeadlineApproaching: 'ApprovalDeadlineApproaching',
   ApprovalDecided: 'ApprovalDecided',
+  PostPublished: 'PostPublished',
+  PostPublishFailed: 'PostPublishFailed',
+  PostRescheduledByQuota: 'PostRescheduledByQuota',
+  SocialAccountExpired: 'SocialAccountExpired',
+  CloudConnectionExpired: 'CloudConnectionExpired',
+  MonthlyReportReady: 'MonthlyReportReady',
+  SystemAlert: 'SystemAlert',
+  // `UserInvited` não grava em `notifications` (só e-mail, para endereço avulso, APROVACAO-149).
 } as const);
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
 

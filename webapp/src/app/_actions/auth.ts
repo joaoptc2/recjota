@@ -29,8 +29,8 @@ export async function entrar(_previous: FormState, formData: FormData): Promise<
   return result;
 }
 
-export async function sair(): Promise<void> {
-  await logoutAction();
+export async function sair(formData?: FormData): Promise<void> {
+  await logoutAction(formData);
   redirect(ROUTES.login);
 }
 

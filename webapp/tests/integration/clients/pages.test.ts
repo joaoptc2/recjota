@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import EditClientPage from '@/app/painel/clientes/[ulid]/editar/page';
@@ -6,6 +7,8 @@ import NewClientPage from '@/app/painel/clientes/novo/page';
 import ClientsPage from '@/app/painel/clientes/page';
 import SettingsPage from '@/app/painel/configuracoes/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
+import { getDb } from '@/server/db/client';
+import { clients } from '@/server/db/schema';
 import { ClientStatus, RoleName } from '@/shared/enums';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -103,15 +106,21 @@ describe('telas de clientes', () => {
   });
 
   it('estados vazios: quem depende de vínculo pede vínculo; owner/admin é convidado a cadastrar (CLIENTES-137, CLIENTES-281)', async () => {
+    // TELAS-251 (`test_criador_nao_ve_cliente_ao_qual_nao_esta_vinculado`): o cliente existe, o
+    // criador sem vínculo não o vê.
+    const bonsai = await createClient({ name: 'Bonsai Studio' });
     const criador = await createUser({ role: RoleName.Criador });
     await signIn(criador.id);
     const empty = await html(ClientsPage({ searchParams: NO_SEARCH }));
     expect(empty).toContain('Nenhum cliente atribuído a você');
+    expect(empty).not.toContain('Bonsai Studio');
     expect(empty).toContain(
       'Peça a um administrador para vincular você a um cliente. O vínculo é o que define tudo o que você enxerga no sistema.',
     );
     expect(empty).not.toContain('Novo cliente');
 
+    // Sem cliente nenhum (o único arquivado): owner/admin é convidado a cadastrar.
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, bonsai.id));
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
     const ownerEmpty = await html(ClientsPage({ searchParams: NO_SEARCH }));

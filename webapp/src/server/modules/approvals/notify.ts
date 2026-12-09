@@ -1,14 +1,14 @@
 import 'server-only';
 import type { DbOrTx } from '@/server/db/client';
-import { MorphType, NotificationType, notifications } from '@/server/db/schema';
+import { NotificationType } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
-import { createLogger } from '@/server/lib/logger';
-import { sendMail } from '@/server/mail/send';
-import type { MailTemplateInput, MailTemplateName } from '@/server/mail/templates/definitions';
+import type { MailOutbox } from '@/server/modules/notifications/outbox';
+import { insertNotification as insertRow } from '@/server/modules/notifications/records';
 import { type ApprovalStatus, PostType } from '@/shared/enums';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { captionExcerpt, decisionVerb } from '@/shared/rules/approvals';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
+import { approvalRequestedPush, decisionPush } from '@/shared/rules/push';
 import type { Person } from './records';
 
 /**
@@ -23,52 +23,7 @@ import type { Person } from './records';
  * mesmo das linhas importadas.
  */
 
-const log = createLogger({ component: 'approvals' });
-
-export interface PendingMail<N extends MailTemplateName = MailTemplateName> {
-  template: N;
-  to: string;
-  data: MailTemplateInput<N>;
-}
-
-/** E-mails a enviar quando a transação confirmar. */
-export class MailOutbox {
-  private readonly items: PendingMail[] = [];
-
-  add<N extends MailTemplateName>(template: N, to: string, data: MailTemplateInput<N>): void {
-    this.items.push({ template, to, data } as PendingMail);
-  }
-
-  get size(): number {
-    return this.items.length;
-  }
-
-  /** Destinatários na ordem (para testes e retorno das telas). */
-  recipients(): string[] {
-    return this.items.map((item) => item.to);
-  }
-
-  /**
-   * Enfileira tudo (chamar só depois do commit). Redis fora do ar não desfaz
-   * o que já foi gravado: a falha vai para o log (sem o conteúdo, que tem o
-   * link com o token) e a linha em `notifications` continua lá.
-   */
-  async flush(): Promise<number> {
-    let sent = 0;
-    for (const item of this.items.splice(0)) {
-      try {
-        await sendMail(item.template, item.to, item.data as never);
-        sent += 1;
-      } catch (error) {
-        log.error(
-          { err: error, template: item.template },
-          'E-mail de aprovação não enfileirado (a ação já foi gravada).',
-        );
-      }
-    }
-    return sent;
-  }
-}
+export { MailOutbox, type PendingMail } from '@/server/modules/notifications/outbox';
 
 interface PostForMail {
   id: number;
@@ -84,25 +39,24 @@ interface ClientForMail {
   timezone: string;
 }
 
-async function insertNotification(
+function insertNotification(
   db: DbOrTx,
   type: NotificationType,
   person: Person,
   data: Record<string, unknown>,
 ): Promise<void> {
-  await db.insert(notifications).values({
-    type,
-    notifiableType: MorphType.User,
-    notifiableId: person.id,
-    data,
-  });
+  return insertRow(db, type, person.id, data);
 }
 
 function absolute(path: string): string {
   return `${getEnv().APP_URL}${path}`;
 }
 
-/** "Aprovação pendente" para um aprovador, com o link pessoal dele (APROVACAO-152 a 155). */
+/**
+ * "Aprovação pendente" para um aprovador, com o link pessoal dele (APROVACAO-152
+ * a 155), e o aviso no aparelho (Web Push, seção 23 da ARQUITETURA): leva ao
+ * cartão do post na fila do portal, nunca ao link com o token.
+ */
 export async function notifyApprovalRequested(
   db: DbOrTx,
   outbox: MailOutbox,
@@ -134,6 +88,16 @@ export async function notifyApprovalRequested(
     timezone: client.timezone,
     approvalUrl: input.url,
   });
+  outbox.push(
+    approver.id,
+    approvalRequestedPush({
+      clientName: client.name,
+      caption: post.caption,
+      typeLabel: PostType.label(post.type),
+      postUlid: post.ulid,
+      version: post.currentVersion,
+    }),
+  );
 }
 
 /**
@@ -161,7 +125,7 @@ export async function notifyDeadlineApproaching(
   });
 }
 
-/** Aviso da decisão para a equipe (APROVACAO-159 a 161). */
+/** Aviso da decisão para a equipe (APROVACAO-159 a 161), por e-mail e no aparelho. */
 export async function notifyDecision(
   db: DbOrTx,
   outbox: MailOutbox,
@@ -193,4 +157,16 @@ export async function notifyDecision(
     note: input.note,
     postUrl: absolute(POST_ROUTES.show(post.ulid)),
   });
+  outbox.push(
+    member.id,
+    decisionPush({
+      deciderName: input.decidedByName,
+      verb: decisionVerb(input.decision),
+      clientName: client.name,
+      caption: post.caption,
+      typeLabel: PostType.label(post.type),
+      postUlid: post.ulid,
+      version: input.postVersion,
+    }),
+  );
 }

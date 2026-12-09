@@ -10,12 +10,19 @@ const BRANDING: AgencyBranding = {
 };
 
 describe('templates de e-mail', () => {
-  it('catálogo tem redefinição de senha, convite e os três e-mails de aprovação', () => {
+  it('catálogo: redefinição de senha, convite, os três de aprovação e os sete operacionais (passo D3)', () => {
     expect(MAIL_TEMPLATE_NAMES.sort()).toEqual([
       'approval-deadline',
       'approval-decided',
       'approval-requested',
+      'cloud-connection-expired',
+      'monthly-report-ready',
       'password-reset',
+      'post-publish-failed',
+      'post-published',
+      'post-rescheduled-by-quota',
+      'social-account-expired',
+      'system-alert',
       'user-invited',
     ]);
   });

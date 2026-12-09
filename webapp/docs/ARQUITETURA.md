@@ -59,7 +59,7 @@ webapp/
       audit/                registro de atividade (equivalente ao spatie/activitylog)
       storage/              disco local (STORAGE_PATH), leitura em stream
       mail/                 transporte nodemailer, templates JSX renderizados no servidor
-      push/                 Web Push (VAPID) para o PWA
+      push/                 Web Push (VAPID) para o PWA: config, inscrições, fila, entrega (seção 23)
       jobs/                 filas, nomes de job, payloads (zod), registro de agendadores
       integrations/         instagram/, google/, microsoft/ — clientes HTTP atrás de interfaces
       modules/<dominio>/    actions/ (casos de uso), queries/, rules (lógica pura), schemas (zod)
@@ -75,8 +75,10 @@ Domínios em `src/server/modules/` (cada um é dono dos seus arquivos):
 máquina de estados), `calendar`, `calendar-events` (eventos do calendário,
 seção 20), `tasks`, `campaigns`, `briefs`, `approvals`
 (pedido, decisão, links mágicos, lembretes, fila — seções 21 e 22), `portal`
-("Seu painel", "Post para revisão" e relatórios do cliente, seção 22), `comments`, `notifications`
-(in-app, e-mail, push, WhatsApp wa.me), `instagram` (conexão, tokens, saúde),
+("Seu painel", "Post para revisão" e relatórios do cliente, seção 22), `dashboard`
+(painel inicial da agência, seção 23), `comments`, `notifications`
+(linhas in-app, e-mails e pushes das Fases C e D, destinatários, inscrição de
+push — seção 23), `instagram` (conexão, tokens, saúde),
 `publishing` (motor, cota, backoff, logs), `cloud` (Drive/OneDrive), `metrics`,
 `reports`, `settings` (agência, saúde do sistema), `lgpd`.
 
@@ -175,7 +177,8 @@ do Laravel, e por quê:
   `user_agent`, `last_seen_at`, `expires_at`); `password_reset_tokens` na forma
   do Laravel (`email` PK, `token` = SHA-256, `created_at`); `push_subscriptions`
   (`endpoint` único, `p256dh`, `auth`, `user_agent`, `expires_at`,
-  `last_used_at`); `activity_log` e `notifications` na forma do spatie/Laravel
+  `last_used_at` e, desde a migração `0004_push_subscriptions_session`,
+  `session_id` com cascade: a inscrição morre com a sessão, seção 23); `activity_log` e `notifications` na forma do spatie/Laravel
   (sem chave estrangeira, como lá). **`system_alerts` não foi criada:** o
   Laravel não guarda alertas — o intervalo de 12 h entre alertas iguais fica no
   cache (no webapp, Redis) e o alerta é entregue por e-mail e como linha em
@@ -224,7 +227,16 @@ Diferenças em relação ao Laravel, e por quê:
   conta foi desativada..." (EnsureUserIsActive). Resultado igual ao do
   Laravel e com a mesma segurança, porque toda requisição revalida no banco.
 - **Redefinir a senha encerra todas as sessões abertas** do usuário (o
-  Laravel só trocava o `remember_token`, AUTH-207).
+  Laravel só trocava o `remember_token`, AUTH-207), e com elas as inscrições
+  de avisos no aparelho (presas à sessão, seção 23): o celular perdido deixa
+  de receber avisos.
+- **Entrar encerra a sessão anterior deste navegador** (`replaceSessionCookie`,
+  no login, no aceite de convite e no primeiro acesso): se o cookie ainda
+  trazia a sessão de outra pessoa que não saiu (ou da mesma, por uma aba
+  antiga do login), ela é apagada — o cookie dela deixa de existir aqui e
+  ninguém mais a usaria. O Laravel regenerava o ID da sessão no login
+  (AUTH-006), com o mesmo efeito para o navegador. Sem isso, a inscrição de
+  avisos presa àquela sessão continuaria valendo no aparelho.
 - **Limites (Redis, janela deslizante):** a tarefa pediu janela deslizante; o
   `RateLimiter` do Laravel usa janela fixa (AUTH-004). Aqui cada tentativa sai
   da conta 1 minuto depois dela mesma (sorted set + Lua). Login: 5 falhas por
@@ -557,9 +569,13 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   (pedido de aprovação, decisão, prazo em 24 h, publicado, falhou, token
   expirando, convite, relatório mensal, conta de nuvem expirada, alerta de
   sistema).
-- Notificações in-app na tabela `notifications` (forma do Laravel).
-- Web Push (pacote `web-push`, chaves VAPID no `.env`) para o PWA: aprovador
-  recebe push de "post aguardando aprovação"; equipe recebe falhas.
+- Notificações in-app na tabela `notifications` (forma do Laravel), só
+  gravadas: o Laravel não tem tela que as mostre, e o webapp também não
+  (seção 23).
+- Web Push (pacote `web-push`, chaves VAPID opcionais no `.env`) para o PWA:
+  aprovador recebe push de "post aguardando aprovação"; a equipe, as decisões
+  e (Fase C) as falhas de publicação. Envio pelo job `send-push` na fila
+  `mail`; inscrição que responde 404/410 é apagada (seção 23).
 - Mensagem pronta de WhatsApp: link `wa.me` com texto pré-preenchido.
 
 ### 8.1 Como ficou (Fase A, passo 3)
@@ -581,7 +597,15 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   Laravel era o e-mail padrão em inglês) e `user-invited` (validade no fuso
   do cliente do convite ou da agência). O passo D1 acrescentou
   `approval-requested`, `approval-deadline` (os dois com segredo: o job some
-  do Redis ao terminar) e `approval-decided` (seção 21).
+  do Redis ao terminar) e `approval-decided` (seção 21). O passo D3
+  acrescentou os sete das Fases C e D (`post-published`,
+  `post-publish-failed`, `post-rescheduled-by-quota`, `social-account-expired`,
+  `cloud-connection-expired`, `monthly-report-ready` com o PDF anexo,
+  `system-alert`), as funções `notify*` que os disparam e o Web Push
+  (seção 23). O layout ganhou o rodapé "© {ano} {agência}." e o link para o
+  `APP_URL` (`MailFrameContext`, montado pelo `renderMail`); a mensagem
+  aceita anexos (`MailMessage.attachments`, caminho no `STORAGE_PATH`
+  conferido na entrega).
 
 ## 9. Relatórios
 
@@ -728,7 +752,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | sharp | 0.35 | Miniaturas e previews WebP de imagem |
 | file-type | 22.3 | Detecção do MIME real do upload pela assinatura do arquivo |
 | nodemailer | 10.6 | Envio de e-mail por SMTP (fila `mail`) |
-| web-push | 4.0 | Notificações Web Push (VAPID) do PWA |
+| web-push | 4.0 | Notificações Web Push (VAPID) do PWA: o worker monta a requisição cifrada (`generateRequestDetails`) e a manda pelo `fetch`; só o worker o carrega, empacotado em `dist/worker.js` (seção 23) |
 | date-fns, @date-fns/tz | 4.4 / 1.5 | Formatação em pt-BR e conversão de fuso (`TZDate`) em `src/server/lib/dates.ts` |
 | ulid | 3.0 | Chave pública das entidades (ULID monotônico) |
 | server-only | 0.0.1 | Impede que módulos de `src/server` entrem em componente cliente (no worker e nos testes vira módulo vazio) |
@@ -868,8 +892,9 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   em `public/icons` gerados por `node scripts/generate-icons.mjs`,
   `public/sw.js` com cache só do que é estático e versionado (páginas e dados
   nunca vêm do cache), página "Sem conexão" e Web Push (`{title, body, url,
-  tag}`; o clique abre a URL do próprio site). O SW é registrado só no build
-  de produção.
+  tag}`; o clique abre a URL do próprio site). O SW é registrado pela casca
+  só no build de produção; em desenvolvimento, o botão "Avisos neste
+  aparelho" o registra quando a pessoa pede os avisos (seção 23).
 - **E2E:** `npm run build && npm run e2e`. O webServer recria o banco
   `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
   **standalone** como a imagem Docker (`scripts/e2e-server.mjs`): copiado
@@ -2742,10 +2767,10 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   (Server Actions `revogarLink`/`reemitirLink`), `issueBatchLink` (sem tela
   que o chame, como no Laravel), `visibleComments` e os componentes
   `IssuedLinks`, `Conversation` e `PostCommentForm`.
-- **D3 (painel e push)**: "Aguardando cliente" e "Vence em 24h" contam o
-  pedido pendente da versão atual; o ponto do Web Push é `notify.ts`
-  (`notifyApprovalRequested`, `notifyDecision`), junto da linha em
-  `notifications`.
+- **D3 (painel e push)**: feito (seção 23). "Aguardando cliente" e "Vence
+  em 24h" contam o pedido pendente da versão atual; `notifyApprovalRequested`
+  e `notifyDecision` (`notify.ts`) mandam o push pelo mesmo `MailOutbox` dos
+  e-mails, junto da linha em `notifications`.
 - **Fase C (motor)**: aprovar grava `approved_version = current_version`; com
   publicação automática o post já vai para "Agendado"; o despachante usa
   `postScopes.due` (aprovado e agendado vencidos) e pula o post em que
@@ -2998,12 +3023,12 @@ Push são do D3. Onde mora cada coisa:
 
 ### Contratos para os próximos passos
 
-- **D3 (painel da agência e push):** "Aguardando cliente" e "Vence em 24h"
-  contam o pedido da versão atual, como `getPortalHome` faz no prazo
-  (`approvals.post_version = posts.current_version`); o indicador pode levar
-  à fila com `queueHref('agency', { cliente, filtro })`. Links de push e de
-  e-mail para um post do portal usam `PORTAL_ROUTES.approvals` com `?post=`
-  (abre o cartão) ou `PORTAL_ROUTES.post(ulid)`.
+- **D3 (painel da agência e push):** feito (seção 23). "Aguardando cliente"
+  e "Vence em 24h" contam o pedido da versão atual
+  (`approvals.post_version = posts.current_version`) e levam à fila com
+  `queueHref('agency', {})`; o push do aprovador abre o cartão
+  (`queueHref('portal', { post })`). O "Seu painel" ganhou o botão "Avisos
+  neste aparelho" para quem decide.
 - **Fase D (métricas):** `/portal/relatorios` troca os `Stat` sem valor pelo
   painel de métricas; `getPortalReports` já confere `reports.viewAny` e
   devolve o cliente.
@@ -3047,3 +3072,344 @@ Push são do D3. Onde mora cada coisa:
   white-label (logo; inicial amarela com letra preta); visualizador só vê
   (403/404, com o título da aba de cada um); nomes e legendas longos sem
   rolagem lateral; foco nunca no `<body>`.
+
+## 23. Fase B — painel inicial e notificações: como ficou e decisões
+
+Passo D3: o painel inicial da agência (`/painel`, que até aqui era
+provisório), os sete e-mails que faltavam ("Post publicado", "Post não
+publicado", "Post adiado por limite", "Reconecte o Instagram", "Reconecte a
+nuvem", "Relatório do mês", "Alerta do sistema") com as funções que as Fases
+C e D vão chamar, e o Web Push do PWA ("Avisos neste aparelho", no painel e
+no portal). Onde mora cada coisa:
+
+- **Código puro** (servidor e navegador): `src/shared/rules/dashboard.ts`
+  (limites, textos do Laravel, `dashboardCaption`, `dashboardErrorExcerpt`,
+  `stuckMetaLine`, `stuckDeadlineLine`, `tokenExpiryLabel`,
+  `myTaskDueLabel`), `src/shared/dashboard-view.ts` (o que a tela recebe),
+  `src/shared/rules/push.ts` (as mensagens de push, a lista de serviços de
+  push, `isAllowedPushEndpoint`, `PUSH_MESSAGES`, `PUSH_SUBSCRIPTION_EVENT`)
+  e `src/shared/schemas/push.ts` (`pushSubscriptionSchema`). Em
+  `src/shared/rules/datetime.ts`, `monthWindowAround(now)` e
+  `isInMonthOf(data, now, fuso)`: o "mês corrente" no fuso de cada cliente,
+  usado pelo painel e pelo "Seu painel" do portal.
+- **Servidor**: `src/server/modules/dashboard/queries.ts`
+  (`getAgencyDashboard`); `src/server/modules/notifications/` —
+  `outbox.ts` (`MailOutbox`, que agora leva também os pushes), `records.ts`
+  (`insertNotification`), `recipients.ts`, `publishing.ts`,
+  `integrations.ts`, `reports.ts`, `system.ts`, `actions/push-subscriptions.ts`
+  e `form-actions.ts`; `src/server/push/` — `config.ts` (VAPID do `.env`),
+  `subscriptions.ts`, `queue.ts`, `transport.ts` e `processor.ts` (job
+  `send-push` na fila `mail`, registrado em `src/worker/processors.ts`). Os
+  sete templates em `src/server/mail/templates/operational.ts` (dados, assunto
+  e texto puro) e `operational-mails.tsx` (JSX).
+- **Telas**: `src/app/painel/page.tsx`, o botão
+  `src/components/notifications/push-toggle.tsx` (no fim do painel e do "Seu
+  painel" do portal) e as Server Actions `ativarAvisos`, `desativarAvisos` e
+  `conferirAvisos` em `src/app/_actions/push.ts`. O "Sair"
+  (`logout-button.tsx`) passou a ser componente cliente.
+- **Banco**: `notifications.type` é texto livre (os sete tipos novos
+  entraram em `NotificationType`); `push_subscriptions` já existia desde a
+  Fase A (seção 3.1) e ganhou, na rodada 1 do passo, a coluna `session_id`
+  (migração `0004_push_subscriptions_session`: chave estrangeira para
+  `sessions` com cascade e índice; as inscrições anteriores, sem sessão a que
+  se prender, são apagadas — o botão mostra "desativado" e a pessoa ativa de
+  novo).
+- **Dependências**: nenhuma nova. `web-push` 4.0 já estava instalado (seção
+  14); é ESM com exportações nomeadas (`import { generateRequestDetails }
+  from 'web-push'` — o `import webpush from` dá `undefined`) e só o worker o
+  carrega: o esbuild o empacota em `dist/worker.js` (não está em
+  `EXTERNAL_PACKAGES`) e nenhuma rota do Next o importa, então o standalone
+  não precisa dele.
+
+### Painel inicial da agência
+
+- **Abrir:** qualquer usuário ativo da agência, sem policy, como no Laravel
+  (AUTH-318); o que cada um vê vem do escopo: toda consulta passa pelo
+  `tenantScope` (gestor e criador, os clientes vinculados; owner e admin,
+  todos — CLIENTES-129) e deixa de fora post excluído e cliente arquivado.
+- **Indicadores:** "Aguardando cliente", "Vence em 24h", "Publicações com
+  falha" e "Tokens expirando", com os textos e as cores do Laravel. Contam
+  **tudo**, não a lista cortada em 8 (no Laravel, com 9 posts parados o
+  número dizia 8, TELAS-222/CLIENTES-181). "Aguardando cliente" e "Vence em
+  24h" levam à fila da agência (`queueHref('agency', {})`); no Laravel não
+  eram links. "Vence em 24h" conta o pedido pendente **da versão atual**
+  (`approvals.post_version = posts.current_version`) de post ainda
+  `awaiting_client`, com prazo entre agora e agora + 24 h (pedido de versão
+  morta não conta, APROVACAO-192). "Tokens expirando": validade até agora + 7
+  dias, inclusive os já vencidos, de qualquer situação da conta
+  (CLIENTES-162).
+- **Seções** (até 8 itens cada, TELAS-413; o que importa primeiro):
+  "Travado com o cliente" (`scheduled_at ASC NULLS FIRST`, a ordem do
+  Laravel), "Publicações com falha" (mais recente primeiro, erro até 90
+  caracteres ou "Erro não registrado"), "Contas que vão parar de publicar"
+  ("expira dd/mm/aaaa" no fuso do cliente), "Minhas tarefas" (as atribuídas a
+  quem abriu, sem as concluídas, prazo mais próximo primeiro e **sem prazo
+  por último** — no Laravel, `ORDER BY due_at` punha as sem prazo primeiro no
+  MySQL; atrasada diz "atrasada · dd/mm/aaaa" em texto, não só pela cor,
+  TELAS-397), "Próximas publicações" (aprovados e agendados a partir de agora)
+  e "Volume publicado no mês" (por cliente, no **mês do fuso de cada
+  cliente**, como o "Seu painel" — no Laravel, mês UTC, TELAS-224; o
+  subtítulo diz o mês no fuso da agência e, perto da virada, a linha do
+  cliente em que o mês já é outro diz qual conta: "abril de 2026, no fuso do
+  cliente"). Legendas
+  em até 60 caracteres ou "Sem legenda" (TELAS-377). Cada linha de post leva
+  à página do post; a tarefa, ao quadro filtrado no cliente e em "Minhas"
+  (`tasksHref({ cliente, mine: true })`); o cliente do volume, à página do
+  cliente, para quem pode abrir Clientes.
+- **Prazo de decisão** (além do Laravel, CLIENTES-292): a linha de
+  "Travado com o cliente" diz "responder até {data}", "prazo vencido em
+  {data}" (em vermelho e em texto), "sem prazo de decisão" ou, quando o post
+  voltou ao cliente sem pedido da versão atual (editado depois de aprovado,
+  APROVACAO-285), "sem pedido aberto: reenvie o link pela fila de
+  aprovação".
+- **Atalhos** (além do Laravel): "Novo post" (só com cliente e permissão de
+  criar), "Calendário", "Aprovações" e "Tarefas", cada um só para quem abre a
+  área (`canOpenAgencyArea`, a mesma checagem do menu).
+- **"Próximas publicações"** (além do Laravel, que a tem só no "Seu painel"
+  do portal, TELAS-179): aprovados e agendados a partir de agora, até 8, o
+  mais próximo primeiro, cada linha levando ao post — o que vai sair é o que
+  a agência confere antes de sair.
+- **Vazios:** cada seção vazia diz o que vai aparecer ali e quando (no
+  Laravel, "Nada aqui" sem próximo passo). Sem cliente nenhum, nem
+  indicadores (não há o que contar; seria zero inventado, como no portal,
+  TELAS-404): owner e admin veem "Nenhum cliente cadastrado" com "Ir para
+  Clientes"; gestor e criador, "Nenhum cliente atribuído a você" e o que
+  fazer.
+- **Texto longo:** nome de cliente, legenda, erro, conta e título de tarefa
+  quebram em qualquer ponto (`min-w-0` + `[overflow-wrap:anywhere]`): a 390 px
+  a página não ganha rolagem lateral.
+- **Indicadores de métrica** (seguidores, alcance) não entram no painel da
+  agência: são da Fase D, e o painel do Laravel também não os tinha.
+
+### E-mails das Fases C e D (prontos para chamar)
+
+- **Como os outros** (seção 8.1): template JSX com o layout da agência
+  (nome, cor, rodapé "© {ano} {agência}." e o nome no cabeçalho levando ao
+  `APP_URL`), assunto e texto puro com as frases do Laravel, envio pela fila
+  `mail` depois do commit. O layout recebe `appUrl` e o ano por um contexto
+  React (`MailFrameContext`) que o `renderMail` monta. O "Relatório do mês"
+  anexa o PDF: o template declara `attachments(dados)` com o caminho relativo
+  ao `STORAGE_PATH`; o worker confere na entrega se o arquivo ainda existe e
+  manda sem anexo se não existir (o e-mail tem o link para baixar).
+- **Linha em `notifications`** para cada destinatário, gravada **dentro da
+  transação** de quem chamou, com os campos de dados do Laravel (datas no
+  ISO 8601 do Laravel, `toLaravelIso8601`). O e-mail e o push vão para o
+  `MailOutbox`, que o chamador esvazia depois do commit (`outbox.flush()`):
+  transação desfeita não manda nada.
+- **Notificações in-app não têm tela**: o Laravel só grava as linhas
+  (`database` nos `via()`), não há sino nem lista em nenhuma tela. O webapp
+  grava as mesmas linhas, na mesma forma, para a importação e para uma tela
+  futura, e não inventa uma tela.
+- **Destinatários** (`recipients.ts`, regras do Laravel, só usuários
+  ativos e **não excluídos**: no Laravel o `User` usa SoftDeletes e o
+  excluído some de `$client->users()`, `User::query()` e `$post->author`; um
+  importado excluído pode vir com `is_active` verdadeiro — o mesmo filtro
+  vale para os aprovadores e a equipe da decisão de `approvals/records.ts` e
+  para o worker do push): `publishingManagers(db, clientId)` — gestores da agência
+  vinculados ao cliente; sem nenhum, ou com o cliente arquivado ou sem
+  cliente, owners e admins ativos (nenhuma falha fica sem dono);
+  `publishingManagersAndAuthor` acrescenta quem criou o post, se ativo e sem
+  repetir; `reportRecipients(db, clientId)` — `client_admin` e gestores
+  vinculados; `activeOwners(db)` para o alerta do sistema.
+- **Contratos** (todas recebem `db` — a transação do chamador — e o
+  `MailOutbox`, e devolvem quantos destinatários):
+  - Fase C (motor de publicação): `notifyPostPublished(db, outbox, { postId })`;
+    `notifyPostPublishFailed(db, outbox, { postId, reason, stage })` (manda
+    também o push "Post não publicado" para a equipe);
+    `notifyPostRescheduledByQuota(db, outbox, { postId,
+    previousScheduledAt, quotaTotal })`.
+  - Fase C (tokens e nuvem): `notifySocialAccountExpired(db, outbox, {
+    socialAccountId, reason })`; `notifyCloudConnectionExpired(db, outbox, {
+    cloudConnectionId })` (sem cliente ou com o cliente arquivado, "um
+    cliente" e o link do painel).
+  - Fase D (relatórios): `notifyMonthlyReportReady(db, outbox, { reportId })`
+    — link do portal para o usuário do cliente, do painel (`?cliente=`) para
+    a agência; nome do anexo `relatorio-aaaa-mm-{cliente}.pdf`
+    (`reportFilename`, o `Report::filename` do Laravel; nome de cliente que
+    vira slug vazio sai "cliente", não `relatorio-aaaa-mm-.pdf`); sem
+    destinatário, registra aviso no log e devolve 0.
+  - Fase D (saúde): `notifySystemAlert(db, outbox, alerta, now)` com
+    `workerStoppedAlert(últimaExecução, now)`, `failedJobsAlert(n)` ou
+    `expiringTokensAlert(contas)` — textos adaptados à VPS (worker e fila, sem
+    hPanel nem cron da Hostinger); um alerta do mesmo tipo a cada 12 h
+    (`SET NX EX` no Redis, `{REDIS_PREFIX}:system-alert:{tipo}`), devolve
+    `{ sent: false, reason: 'cooldown' | 'no_owner' }` quando não manda.
+- **O que fica para as Fases C e D**: só o **gatilho** (o motor que publica,
+  a renovação de token, o job do relatório, a verificação de saúde). Até lá
+  nenhuma linha dessas é gravada em produção; os itens de paridade do gatilho
+  ficam abertos com nota.
+
+### Web Push ("Avisos neste aparelho")
+
+- **Chaves VAPID** em `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e
+  `VAPID_SUBJECT` (geradas com `npx web-push generate-vapid-keys`, em
+  qualquer máquina). São opcionais: sem elas, ou com uma delas fora do
+  formato (base64url, pública de 65 bytes começando em 0x04, privada de 32),
+  o sistema sobe normalmente, o push fica desligado, o worker e o `migrate`
+  registram no log o motivo e o que fazer (`pushConfigWarning`), e o botão
+  diz na agência que falta configurar as chaves e no portal só que os avisos
+  estão indisponíveis (nada técnico para o cliente). O e-mail continua sendo
+  o canal obrigatório.
+- **Quem recebe o quê:** `client_admin` vinculado recebe "Aprovação pendente
+  — {cliente}" quando um post é enviado para aprovação (vai para o cartão na
+  fila do portal, `/portal/aprovacoes?post=…`, **nunca** o link mágico); a
+  equipe que recebe o e-mail de decisão recebe "{quem} {aprovou|reprovou|pediu
+  ajustes em} um post — {cliente}" (vai para a página do post); na Fase C, a
+  falha de publicação. Os pushes saem dos mesmos pontos dos e-mails
+  (`notifyApprovalRequested`, `notifyDecision`, `notifyPostPublishFailed`),
+  pelo mesmo `MailOutbox`. Conteúdo mínimo: nome do cliente, começo da
+  legenda e um caminho do próprio site; nada de token, id inteiro, fila ou
+  API. `tag` = `{tipo}-{ulid}-v{versão}`: reenviar o mesmo pedido substitui o
+  aviso no aparelho em vez de empilhar.
+- **Envio:** `queuePushes` enfileira um job `send-push` por usuário (só de
+  quem tem inscrição numa sessão que ainda vale, e nada com o push
+  desligado). O worker (`sendPushToUser`) monta a requisição cifrada com o
+  `generateRequestDetails` do `web-push` (TTL 24 h, urgência normal) e manda
+  pelo `fetch` global, com 10 s de limite e sem seguir redirecionamento — é o
+  `fetch` que os testes interceptam com o `MockAgent`. Resposta 404 ou 410
+  apaga a inscrição; sucesso grava `last_used_at`; outro erro só vai para o
+  log, com o **host** do serviço (o endereço inteiro funciona como
+  credencial). Inscrição de sessão vencida é apagada sem envio; chave que
+  não serve para cifrar (o `generateRequestDetails` lança, ex.: ponto fora da
+  curva numa inscrição importada) também sai, com aviso no log — antes a
+  exceção derrubava o job inteiro, os outros aparelhos ficavam sem o aviso e
+  as limpezas já apuradas se perdiam; qualquer outra exceção num aparelho
+  conta como falha dele e não para os demais. Usuário desativado ou excluído
+  (soft delete): as inscrições dele são apagadas e nada é enviado.
+- **SSRF:** a inscrição só é aceita com endereço HTTPS, porta 443, sem
+  usuário e senha, sem espaço ou caractere de controle e num serviço de push
+  conhecido (`fcm.googleapis.com`, `android.googleapis.com`,
+  `push.services.mozilla.com`, `push.apple.com`, `notify.windows.com`, ou
+  subdomínio deles); o worker confere de novo antes de mandar (endereço fora
+  da lista é tratado como inscrição morta e apagado). O endereço é **ASCII
+  imprimível** de até 2.048 caracteres (o navegador entrega a URL
+  serializada, com %XX fora do ASCII): o limite em caracteres é o limite em
+  bytes, e um endereço de 2.000 caracteres CJK (6 KB) não chega mais ao
+  índice único do Postgres (que recusava a linha com erro 500 e levava ao log
+  a consulta com o endereço e a chave `auth`). Chaves no formato do navegador:
+  `auth` de 16 bytes e `p256dh` de 65 bytes que seja **um ponto da curva
+  P-256** (`isP256PublicKey`, código puro com BigInt: y² = x³ − 3x + b mod
+  p), não só "B" + 86 caracteres. Um endereço por linha (`endpoint` único):
+  o mesmo navegador com outra pessoa logada passa a ser dela. Até 20
+  inscrições por usuário (sai a usada há mais tempo).
+- **Botão** (`PushToggle`, no fim do painel inicial da agência e do "Seu
+  painel" do portal — só para quem decide aprovações no portal, o
+  visualizador não recebe push): estados "conferindo", "não suportado" (com
+  o caminho no iPhone: adicionar à Tela de Início e abrir por lá),
+  "bloqueado" (como liberar no navegador), "indisponível" (sem chaves),
+  "desativado" e "ativado". A inscrição vive no navegador (`public/sw.js`;
+  no build de desenvolvimento o botão registra o service worker na hora); ao
+  abrir, o botão confere com o servidor (`conferirAvisos`) se a inscrição
+  deste navegador é de quem está logado. O botão fica sempre montado e, sem
+  ação possível, indisponível por `aria-disabled` (seção 15: o foco de quem
+  clicou nunca cai no `<body>`), com o estado e o retorno numa região
+  `aria-live` ligada por `aria-describedby`.
+- **A inscrição vive com a sessão em que foi ativada** (`session_id`,
+  cascade; rodada 1 do passo, PUSH-SESSAO). Antes ela só morria no "Sair"
+  explícito da própria pessoa: a redefinição de senha (feita para expulsar
+  um aparelho perdido) encerrava as sessões mas o celular continuava
+  mostrando na tela de bloqueio "Aprovação pendente — {cliente}" e trechos de
+  legenda; num navegador compartilhado em que a sessão de A tinha vencido, B
+  entrava, o botão dizia "desativado" e o aparelho seguia recebendo os
+  avisos de A. Agora a inscrição sai junto com a sessão em todos os
+  caminhos: "Sair" (também sem JavaScript), redefinir a senha (todas as
+  sessões), a sessão vencida apagada na validação, e a sessão anterior do
+  navegador encerrada quando outra pessoa entra nele (`replaceSessionCookie`,
+  seção 4.1); a de sessão vencida ainda não apagada não conta nem recebe (o
+  worker a apaga). Inscrever exige uma sessão viva do próprio usuário,
+  travada (`FOR KEY SHARE`) até o fim da gravação: um "Sair" simultâneo
+  espera, em vez de a gravação cair na chave estrangeira; sem ela, "Sua
+  sessão neste aparelho terminou…" (409). Ao abrir, o botão confere se a
+  inscrição do navegador é de quem está logado: sendo de outra pessoa (ou
+  apagada com a sessão), ele a **cancela no próprio navegador**
+  (`subscription.unsubscribe()`: o próximo envio para ela volta 410) e
+  mostra "desativado"; sendo da mesma pessoa presa a outra sessão dela (o
+  cookie sumiu sem "Sair" e ela entrou de novo), passa para a sessão atual.
+  O "Sair" ainda manda o endereço da inscrição do navegador (lido ao montar e
+  atualizado pelo evento `PUSH_SUBSCRIPTION_EVENT`, que o `PushToggle`
+  dispara ao ativar e desativar) para apagar também a deste navegador presa
+  a outra sessão de quem sai. Descartado: apagar só na redefinição de senha
+  e confiar no botão para o resto — o visualizador do portal não tem o
+  botão, e o aparelho seguiria recebendo até alguém abrir o painel.
+
+### Decisões registradas
+
+- Os indicadores contam tudo e as listas mostram 8 (TELAS-222).
+- "Minhas tarefas" põe as sem prazo por último e diz "atrasada" em texto.
+- Mês do volume no fuso de cada cliente (o mesmo cálculo do portal).
+- Indicadores levam à fila; o painel ganhou atalhos e o prazo de decisão.
+- Notificação in-app só gravada, sem tela, como no Laravel.
+- Push sempre pela fila (`send-push` na fila `mail`), nunca na requisição,
+  com uma tentativa por job (`attempts: 1`, como todo job): push perdido não
+  é refeito — o e-mail é o canal garantido.
+- Push desligado não é erro de boot; é aviso no log e estado na tela.
+- O "indisponível" do `Stat` (painel, portal, relatórios) passou de
+  `text-slate-400` para `text-slate-500` no tema claro: 2,56:1 sobre branco
+  ficava abaixo dos 4,5:1 da WCAG AA (teste em
+  `tests/unit/ui/components.test.tsx`); o `slate-400` ficou só no escuro.
+- **Inscrição presa à sessão** (PUSH-SESSAO, acima): o aparelho só recebe
+  avisos enquanto está conectado à conta; entrar com outra conta no mesmo
+  navegador encerra a sessão anterior.
+- **"Próximas publicações" no painel da agência** (acréscimo; no Laravel só
+  no portal) e o mês por linha no "Volume publicado no mês" quando o do fuso
+  do cliente não é o do subtítulo.
+- **Nome do anexo do relatório** com slug vazio sai "cliente"
+  (`relatorio-aaaa-mm-cliente.pdf`), não `relatorio-aaaa-mm-.pdf` (METRICAS-170).
+- Destinatários de e-mail e push sem os usuários excluídos (soft delete),
+  mesmo com `is_active` verdadeiro.
+- e2e do push no Chromium completo em modo headless: o
+  chrome-headless-shell (o padrão do Playwright) não tem notificações —
+  `Notification.permission` é sempre "denied", mesmo com a permissão
+  concedida pelo contexto. `tests/e2e/avisos.spec.ts` usa o Chromium
+  completo (`launchOptions.executablePath`), que o `npx playwright install
+  chromium` do CI também instala.
+
+### Contratos para os próximos passos
+
+- **Fase C:** chamar as funções de `publishing.ts` e `integrations.ts`
+  dentro da transação que muda o post ou a conta e esvaziar o `MailOutbox`
+  depois do commit. O push de falha já vai junto de
+  `notifyPostPublishFailed`.
+- **Fase D:** `notifyMonthlyReportReady` quando o PDF estiver no disco;
+  `notifySystemAlert` na verificação de saúde (o resfriamento de 12 h já está
+  dentro); os indicadores de métrica do portal e de Relatórios trocam o
+  "indisponível" pelos números.
+- **Push em outro evento:** montar a mensagem em `src/shared/rules/push.ts`
+  (curta, sem nada técnico, caminho do próprio site) e chamar
+  `outbox.push(userId, mensagem)`.
+
+### Testes
+
+- Unitários: `tests/unit/dashboard/dashboard-rules.test.ts` (textos,
+  cortes, prazos, mês no fuso), `tests/unit/notifications/push-rules.test.ts`
+  (mensagens de push, limites, lista de serviços e SSRF, schema da
+  inscrição) e `tests/unit/mail/operational-templates.test.ts` (os sete
+  e-mails: assunto, texto, HTML com a marca da agência, anexo).
+- Integração (Postgres e Redis reais):
+  `tests/integration/dashboard/dashboard.test.ts` (escopo por papel,
+  contagem × lista, versão atual, prazos, falhas, tokens, minhas tarefas,
+  próximas, volume no fuso, sem cliente, atalhos) e `pages.test.ts` (página
+  renderizada e botão no portal); `tests/integration/notifications/`
+  `notify.test.ts` (cada função: destinatários, linhas, e-mails na fila,
+  cliente arquivado, anexo, resfriamento do alerta, nome do anexo com slug
+  vazio, destinatários sem os excluídos) e `push.test.ts` (configuração,
+  inscrever/desinscrever, SSRF, limite, sair, Server Actions, envio
+  interceptado pelo `MockAgent` com 201, 404/410 que apagam, 500, falha de
+  rede, usuário inativo e excluído, os pushes do fluxo de aprovação e, na
+  rodada 1: redefinir a senha apaga as inscrições e nada é enfileirado nem
+  enviado, sessão vencida não conta nem recebe e a validação que a derruba
+  leva a inscrição, "Sair" sem o endereço, entrar com outra conta no mesmo
+  navegador, conferir com outra pessoa e com outra sessão da mesma, inscrever
+  sem sessão viva, `p256dh` fora da curva recusado e, já gravado, apagado sem
+  derrubar o job, endereço CJK longo recusado no formato).
+- E2E (celular e desktop): `tests/e2e/painel.spec.ts` (painel com dados e
+  textos longos sem espaço, sem rolagem lateral; vazio sem cliente e com
+  cliente sem nada) e `tests/e2e/avisos.spec.ts` (ativar e desativar pelo
+  teclado com a permissão concedida pelo contexto, o foco no botão, a linha
+  no banco; "Sair" logo depois de ativar apaga a inscrição; "não suportado"
+  e "bloqueado"; aprovador no portal e visualizador sem botão; navegador
+  compartilhado: a sessão de quem ativou vence, a inscrição some do banco ao
+  abrir o navegador, outra pessoa entra, o botão diz "desativado", o
+  navegador deixa de estar inscrito e ela ativa para si pelo teclado). A inscrição
+  do navegador é imitada (`PushManager.prototype.subscribe`): nada sai para a
+  rede.

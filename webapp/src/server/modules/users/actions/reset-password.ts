@@ -20,7 +20,9 @@ import { currentPasswordPolicy, MESSAGES } from '../rules';
  * Redefinição de senha (AUTH-016, AUTH-017): token válido por 60 minutos e
  * de uso único. Grava a nova senha e um `remember_token` novo, consome o
  * token e **encerra todas as sessões abertas do usuário** (o Laravel não
- * fazia isso, AUTH-207; decisão em docs/ARQUITETURA.md, 4.1). Não entra
+ * fazia isso, AUTH-207; decisão em docs/ARQUITETURA.md, 4.1) — e com elas as
+ * inscrições de avisos no aparelho, presas à sessão (cascade, PUSH-SESSAO): o
+ * celular perdido deixa de mostrar avisos na tela de bloqueio. Não entra
  * automaticamente: a pessoa vai para o login.
  */
 export async function resetPassword(
@@ -50,6 +52,7 @@ export async function resetPassword(
       .update(users)
       .set({ password: passwordHash, rememberToken: generateToken(60) })
       .where(eq(users.id, user.id));
+    // As inscrições de Web Push saem junto (push_subscriptions.session_id em cascade).
     await deleteUserSessions(user.id, { db: tx });
   });
 

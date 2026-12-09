@@ -1,25 +1,368 @@
 import type { Metadata } from 'next';
-import { forbidden } from 'next/navigation';
-import { ComingSoon } from '@/components/layout/coming-soon';
+import NextLink from 'next/link';
+import type { ReactNode } from 'react';
 import { PageHeader } from '@/components/layout/page-header';
+import { PushToggle } from '@/components/notifications/push-toggle';
+import { LinkButton } from '@/components/ui/button';
+import { cn } from '@/components/ui/cn';
+import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
+import { getAgencyDashboard } from '@/server/modules/dashboard/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import type { DashboardPostRow } from '@/shared/dashboard-view';
+import { DASHBOARD_MESSAGES } from '@/shared/rules/dashboard';
 
 export const metadata: Metadata = { title: 'Painel' };
 
-/** Provisória: a tela real substitui esta na Fase B (docs/ARQUITETURA.md, seção 13). */
+/**
+ * `/painel` — painel inicial da agência (TELAS-112 a TELAS-117,
+ * CLIENTES-159 a CLIENTES-164): os quatro indicadores, "Travado com o
+ * cliente", "Publicações com falha", "Contas que vão parar de publicar",
+ * "Minhas tarefas", "Próximas publicações" e "Volume publicado no mês", mais
+ * os atalhos. Como no Laravel, não chama policy (AUTH-318, TELAS-419): toda
+ * consulta passa pelo escopo do usuário (`getAgencyDashboard`). Sem cliente
+ * nenhum, só o aviso com o próximo passo, sem indicadores zerados (não há
+ * dado para contar; a mesma decisão do portal, TELAS-404). Texto do usuário
+ * (legenda, nome do cliente, erro, título da tarefa, conta) quebra em
+ * qualquer ponto: a 390 px a página não ganha rolagem lateral.
+ */
 export default async function DashboardPage() {
   const ctx = await requireAgencyContext();
-  if (!canOpenAgencyArea(ctx, 'dashboard')) {
-    forbidden();
-  }
+  const dashboard = await getAgencyDashboard(ctx);
+
   return (
     <>
-      <PageHeader title="Painel" subtitle="O que exige ação agora" />
-      <ComingSoon module="O painel da agência" phase="B">
-        Os posts travados com o cliente, as publicações com falha e as contas que vão parar de
-        publicar aparecem aqui.
-      </ComingSoon>
+      <PageHeader title={DASHBOARD_MESSAGES.title} subtitle={DASHBOARD_MESSAGES.subtitle} />
+
+      {dashboard.shortcuts.length > 0 && (
+        <nav
+          aria-label={DASHBOARD_MESSAGES.shortcutsLabel}
+          className="mt-4 flex flex-wrap gap-2 lg:mt-6"
+          data-testid="dashboard-shortcuts"
+        >
+          {dashboard.shortcuts.map((shortcut) => (
+            <LinkButton
+              key={shortcut.href}
+              href={shortcut.href}
+              prefetch={false}
+              variant={shortcut.primary ? 'primary' : 'secondary'}
+              className="px-3 py-1.5 text-sm"
+            >
+              {shortcut.label}
+            </LinkButton>
+          ))}
+        </nav>
+      )}
+
+      {!dashboard.hasClients ? (
+        <Card className="mt-4" data-testid="dashboard-no-client">
+          {dashboard.seesEveryClient ? (
+            <EmptyState
+              title={DASHBOARD_MESSAGES.noClientsAgency}
+              action={
+                dashboard.clientsHref === null
+                  ? undefined
+                  : { label: 'Ir para Clientes', href: dashboard.clientsHref }
+              }
+            >
+              {DASHBOARD_MESSAGES.noClientsAgencyHint}
+            </EmptyState>
+          ) : (
+            <EmptyState title={DASHBOARD_MESSAGES.noClientsMember}>
+              {DASHBOARD_MESSAGES.noClientsMemberHint}
+            </EmptyState>
+          )}
+        </Card>
+      ) : (
+        <>
+          <div
+            className="mt-4 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
+            data-testid="dashboard-stats"
+          >
+            {dashboard.stats.map((stat) =>
+              stat.href === null ? (
+                <Stat
+                  key={stat.label}
+                  label={stat.label}
+                  value={stat.value}
+                  hint={stat.hint}
+                  tone={stat.tone}
+                  className="min-w-0 [overflow-wrap:anywhere]"
+                />
+              ) : (
+                <NextLink
+                  key={stat.label}
+                  href={stat.href}
+                  prefetch={false}
+                  className="block min-w-0 rounded-xl [overflow-wrap:anywhere] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                >
+                  <Stat label={stat.label} value={stat.value} hint={stat.hint} tone={stat.tone} />
+                </NextLink>
+              ),
+            )}
+          </div>
+
+          <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <DashboardSection
+              id="travado"
+              title={DASHBOARD_MESSAGES.stuckTitle}
+              testId="dashboard-stuck"
+              empty={
+                dashboard.stuck.length === 0 && (
+                  <EmptyState title={DASHBOARD_MESSAGES.stuckEmpty}>
+                    {DASHBOARD_MESSAGES.stuckEmptyHint}
+                  </EmptyState>
+                )
+              }
+            >
+              {dashboard.stuck.map((post) => (
+                <PostLine key={post.ulid} post={post} />
+              ))}
+            </DashboardSection>
+
+            <DashboardSection
+              id="falhas"
+              title={DASHBOARD_MESSAGES.failedTitle}
+              testId="dashboard-failed"
+              empty={
+                dashboard.failed.length === 0 && (
+                  <EmptyState title={DASHBOARD_MESSAGES.failedEmpty}>
+                    {DASHBOARD_MESSAGES.failedEmptyHint}
+                  </EmptyState>
+                )
+              }
+            >
+              {dashboard.failed.map((post) => (
+                <li key={post.ulid} className={ROW_BORDER}>
+                  <NextLink href={post.href} prefetch={false} className={ROW_LINK}>
+                    <span className="block min-w-0">
+                      <span className="block text-sm font-medium">{post.caption}</span>
+                      <span className="block text-xs text-slate-600 dark:text-slate-400">
+                        {post.clientName}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-rose-700 dark:text-rose-400">
+                        {post.error}
+                      </span>
+                    </span>
+                  </NextLink>
+                </li>
+              ))}
+            </DashboardSection>
+
+            <DashboardSection
+              id="tokens"
+              title={DASHBOARD_MESSAGES.tokensTitle}
+              testId="dashboard-tokens"
+              empty={
+                dashboard.expiringAccounts.length === 0 && (
+                  <EmptyState title={DASHBOARD_MESSAGES.tokensEmpty}>
+                    {DASHBOARD_MESSAGES.tokensEmptyHint}
+                  </EmptyState>
+                )
+              }
+            >
+              {dashboard.expiringAccounts.map((account) => (
+                <li
+                  key={account.ulid}
+                  className={cn(
+                    ROW_BORDER,
+                    'flex min-w-0 items-center justify-between gap-3 px-4 py-3',
+                  )}
+                >
+                  <span className="block min-w-0 [overflow-wrap:anywhere]">
+                    <span className="block text-sm font-medium">{account.handle}</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-400">
+                      {account.clientName}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-400">
+                    {account.expiryLabel}
+                  </span>
+                </li>
+              ))}
+            </DashboardSection>
+
+            <DashboardSection
+              id="minhas-tarefas"
+              title={DASHBOARD_MESSAGES.tasksTitle}
+              testId="dashboard-tasks"
+              empty={
+                dashboard.myTasks.length === 0 && (
+                  <EmptyState title={DASHBOARD_MESSAGES.tasksEmpty}>
+                    {DASHBOARD_MESSAGES.tasksEmptyHint}
+                  </EmptyState>
+                )
+              }
+            >
+              {dashboard.myTasks.map((task) => {
+                const content = (
+                  <>
+                    <span className="block min-w-0 [overflow-wrap:anywhere]">
+                      <span className="block text-sm font-medium">{task.title}</span>
+                      <span className="block text-xs text-slate-600 dark:text-slate-400">
+                        {task.clientName}
+                      </span>
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 text-xs',
+                        task.overdue
+                          ? 'font-semibold text-rose-700 dark:text-rose-400'
+                          : 'text-slate-600 dark:text-slate-400',
+                      )}
+                    >
+                      {task.dueLabel}
+                    </span>
+                  </>
+                );
+                return (
+                  <li key={task.ulid} className={ROW_BORDER}>
+                    {task.href === null ? (
+                      <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-3">
+                        {content}
+                      </div>
+                    ) : (
+                      <NextLink
+                        href={task.href}
+                        prefetch={false}
+                        className={cn(ROW_LINK, 'flex items-center justify-between gap-3')}
+                      >
+                        {content}
+                      </NextLink>
+                    )}
+                  </li>
+                );
+              })}
+            </DashboardSection>
+
+            <DashboardSection
+              id="proximas"
+              title={DASHBOARD_MESSAGES.upcomingTitle}
+              testId="dashboard-upcoming"
+              empty={
+                dashboard.upcoming.length === 0 && (
+                  <EmptyState title={DASHBOARD_MESSAGES.upcomingEmpty}>
+                    {DASHBOARD_MESSAGES.upcomingEmptyHint}
+                  </EmptyState>
+                )
+              }
+            >
+              {dashboard.upcoming.map((post) => (
+                <PostLine key={post.ulid} post={post} />
+              ))}
+            </DashboardSection>
+
+            <DashboardSection
+              id="volume"
+              title={DASHBOARD_MESSAGES.volumeTitle}
+              subtitle={dashboard.monthLabel}
+              testId="dashboard-volume"
+            >
+              {dashboard.volume.map((row) => (
+                <li
+                  key={row.clientUlid}
+                  className={cn(
+                    ROW_BORDER,
+                    'flex min-w-0 items-center justify-between gap-3 px-4 py-2.5',
+                  )}
+                >
+                  <div className="min-w-0">
+                    {row.href === null ? (
+                      <span className="block text-sm font-medium [overflow-wrap:anywhere]">
+                        {row.clientName}
+                      </span>
+                    ) : (
+                      <NextLink
+                        href={row.href}
+                        prefetch={false}
+                        className="text-sm font-medium [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-brand-600"
+                      >
+                        {row.clientName}
+                      </NextLink>
+                    )}
+                    {row.monthLabel !== null && (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {DASHBOARD_MESSAGES.volumeClientMonth(row.monthLabel)}
+                      </p>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                    {row.published}
+                  </span>
+                </li>
+              ))}
+            </DashboardSection>
+          </div>
+
+          <PushToggle publicKey={dashboard.pushPublicKey} area="agency" className="mt-4" />
+        </>
+      )}
     </>
+  );
+}
+
+const ROW_BORDER = 'border-b border-slate-100 last:border-0 dark:border-slate-800';
+const ROW_LINK =
+  'block min-w-0 px-4 py-3 [overflow-wrap:anywhere] hover:bg-slate-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 dark:hover:bg-slate-800/50';
+
+function DashboardSection({
+  id,
+  title,
+  subtitle,
+  testId,
+  empty,
+  children,
+}: {
+  id: string;
+  title: string;
+  subtitle?: string;
+  testId: string;
+  /** Estado vazio (com o próximo passo) no lugar da lista. */
+  empty?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="card min-w-0" aria-labelledby={id} data-testid={testId}>
+      <header className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <h2 id={id} className="text-sm font-semibold">
+          {title}
+        </h2>
+        {subtitle !== undefined && (
+          <p className="text-xs text-slate-600 dark:text-slate-400">{subtitle}</p>
+        )}
+      </header>
+      {empty ? empty : <ul>{children}</ul>}
+    </section>
+  );
+}
+
+function PostLine({ post }: { post: DashboardPostRow }) {
+  return (
+    <li className={ROW_BORDER}>
+      <NextLink
+        href={post.href}
+        prefetch={false}
+        className={cn(ROW_LINK, 'flex items-start justify-between gap-3')}
+      >
+        <span className="block min-w-0">
+          <span className="block text-sm font-medium">{post.caption}</span>
+          <span className="block text-xs text-slate-600 dark:text-slate-400">{post.metaLine}</span>
+          {post.deadline !== null && (
+            <span
+              className={cn(
+                'block text-xs',
+                post.deadline.overdue
+                  ? 'font-semibold text-rose-700 dark:text-rose-400'
+                  : 'text-slate-600 dark:text-slate-400',
+              )}
+            >
+              {post.deadline.text}
+            </span>
+          )}
+        </span>
+        <Badge classes={post.statusClasses} className="shrink-0">
+          {post.statusLabel}
+        </Badge>
+      </NextLink>
+    </li>
   );
 }

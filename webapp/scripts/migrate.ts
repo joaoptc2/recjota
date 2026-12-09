@@ -3,6 +3,7 @@ import { hasMigrations, MIGRATIONS_FOLDER, runMigrations } from '@/server/db/mig
 import { getEnv, productionWarnings } from '@/server/lib/env';
 import { logger } from '@/server/lib/logger';
 import { firstAccessUrl } from '@/server/modules/users/first-access-key';
+import { pushConfigWarning } from '@/server/push/config';
 
 /**
  * Aplica as migrations pendentes em DATABASE_URL.
@@ -90,6 +91,11 @@ async function main(): Promise<void> {
   if (!waitOnly) {
     for (const warning of productionWarnings(env)) {
       log.warn(warning);
+    }
+    // Web Push sem chaves VAPID não impede a subida: só avisa (o botão diz que não está disponível).
+    const pushWarning = pushConfigWarning(env);
+    if (pushWarning !== null) {
+      log.warn(pushWarning);
     }
   }
 

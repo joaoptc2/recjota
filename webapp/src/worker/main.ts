@@ -21,6 +21,7 @@ import { type SchedulerDefinition, schedulers, syncSchedulers } from '@/server/j
 import { getEnv, productionWarnings } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
+import { pushConfigWarning } from '@/server/push/config';
 import { type JobProcessor, type ProcessorRegistry, processors } from './processors';
 
 /**
@@ -523,6 +524,11 @@ async function closeWorkers(
 async function main(): Promise<void> {
   for (const warning of productionWarnings(getEnv())) {
     log.warn(warning);
+  }
+  // Web Push sem chaves VAPID não impede a subida: só avisa (o e-mail continua sendo enviado).
+  const pushWarning = pushConfigWarning(getEnv());
+  if (pushWarning !== null) {
+    log.warn(pushWarning);
   }
   const handle = await startWorker();
   let signals = 0;

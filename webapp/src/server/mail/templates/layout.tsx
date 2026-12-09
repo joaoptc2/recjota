@@ -1,11 +1,27 @@
 import 'server-only';
-import type { ReactNode } from 'react';
+import { createContext, type ReactNode, useContext } from 'react';
 import type { AgencyBranding } from '../branding';
+
+/**
+ * Moldura comum a todos os e-mails (APROVACAO-150): o endereço do sistema
+ * (o nome da agência no cabeçalho leva a ele, como o `APP_NAME` linkado do
+ * Laravel) e o ano do rodapé. `renderMail` a fornece; sem ela (testes de um
+ * componente solto), o cabeçalho fica sem link e o rodapé sem o ano.
+ */
+export interface MailFrame {
+  appUrl: string | null;
+  year: number | null;
+}
+
+export const MailFrameContext = createContext<MailFrame>({ appUrl: null, year: null });
 
 /**
  * Layout dos e-mails com o branding da agência (nome e cor primária),
  * em tabelas e estilos inline — o que os clientes de e-mail entendem.
- * Renderizado no servidor (worker) por `render.tsx`.
+ * Renderizado no servidor (worker) por `render.tsx`. Cabeçalho com o nome da
+ * agência (link para o sistema) e rodapé em pt-BR "© {ano} {agência}." com o
+ * e-mail de suporte (no Laravel, "All rights reserved." em inglês e o nome
+ * do `.env`, APROVACAO-150, CLIENTES-280).
  */
 
 const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
@@ -20,6 +36,7 @@ export function MailLayout({
   preview?: string;
   children: ReactNode;
 }) {
+  const frame = useContext(MailFrameContext);
   return (
     <html lang="pt-BR">
       {/* biome-ignore lint/style/noHeadElement: e-mail renderizado à parte, fora das páginas do Next */}
@@ -62,7 +79,16 @@ export function MailLayout({
                           color: branding.primaryColor,
                         }}
                       >
-                        {branding.name}
+                        {frame.appUrl === null ? (
+                          branding.name
+                        ) : (
+                          <a
+                            href={frame.appUrl}
+                            style={{ color: branding.primaryColor, textDecoration: 'none' }}
+                          >
+                            {branding.name}
+                          </a>
+                        )}
                       </td>
                     </tr>
                     <tr>
@@ -86,16 +112,16 @@ export function MailLayout({
                           padding: '16px 4px',
                           fontSize: 12,
                           lineHeight: '18px',
-                          color: '#71717a',
+                          color: '#52525b',
                         }}
                       >
-                        {branding.name}
+                        {frame.year === null ? branding.name : `© ${frame.year} ${branding.name}.`}
                         {branding.supportEmail ? (
                           <>
                             {' · Precisa de ajuda? '}
                             <a
                               href={`mailto:${branding.supportEmail}`}
-                              style={{ color: '#71717a' }}
+                              style={{ color: '#52525b' }}
                             >
                               {branding.supportEmail}
                             </a>

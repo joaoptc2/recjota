@@ -1,0 +1,233 @@
+import { queueHref } from '../approval-queue-view';
+import { POST_ROUTES } from '../posts-view';
+import { captionExcerpt } from './approvals';
+import { limitText } from './text';
+
+/**
+ * Web Push do PWA (acréscimo do webapp, adaptação 13 da paridade de
+ * aprovação; docs/ARQUITETURA.md §8 e seção 23): o aprovador (client_admin)
+ * recebe "post aguardando aprovação" e a equipe recebe "decidiu um post" (e,
+ * na Fase C, a falha de publicação). Código puro: o servidor monta as
+ * mensagens com estas funções e o navegador usa as mesmas regras de endereço.
+ *
+ * O conteúdo de um push passa pelo serviço do navegador (cifrado de ponta a
+ * ponta, mas é bom ser mínimo): só o nome do cliente, o começo da legenda e
+ * um caminho do próprio site. **Nunca** o link mágico (token), id inteiro,
+ * nem nada técnico (fila, API) — o portal não mostra nada técnico ao cliente.
+ */
+
+/** O que o service worker recebe (`public/sw.js`: `{ title, body, url, tag }`). */
+export interface PushMessage {
+  title: string;
+  body: string;
+  /** Caminho do próprio site (o service worker recusa outra origem). */
+  url: string;
+  /**
+   * Agrupa no aparelho: um push com a mesma `tag` substitui o anterior, então
+   * reenviar o mesmo pedido não empilha avisos repetidos.
+   */
+  tag: string;
+}
+
+export const PUSH_LIMITS = Object.freeze({ title: 120, body: 180, tag: 64 });
+
+function message(title: string, body: string, url: string, tag: string): PushMessage {
+  return {
+    title: limitText(title, PUSH_LIMITS.title),
+    body: limitText(body, PUSH_LIMITS.body),
+    url,
+    tag: tag.slice(0, PUSH_LIMITS.tag),
+  };
+}
+
+interface PostPushInput {
+  clientName: string;
+  caption: string | null;
+  /** Rótulo do tipo, usado quando não há legenda ("Reel"). */
+  typeLabel: string;
+  postUlid: string;
+  version: number;
+}
+
+/**
+ * "Aprovação pendente — {cliente}" para o aprovador: leva ao cartão do post
+ * na fila do portal (`/portal/aprovacoes?post=…#post-…`, contrato da seção
+ * 22), nunca ao link mágico.
+ */
+export function approvalRequestedPush(input: PostPushInput): PushMessage {
+  return message(
+    `Aprovação pendente — ${input.clientName}`,
+    `Um post espera o seu aval: ${captionExcerpt(input.caption, 90, input.typeLabel)}`,
+    queueHref('portal', { post: input.postUlid }),
+    `aprovacao-${input.postUlid}-v${input.version}`,
+  );
+}
+
+/** "{quem} {aprovou|reprovou|pediu ajustes em} um post — {cliente}" para a equipe. */
+export function decisionPush(
+  input: PostPushInput & { deciderName: string | null; verb: string },
+): PushMessage {
+  return message(
+    `${input.deciderName ?? 'O cliente'} ${input.verb} um post — ${input.clientName}`,
+    captionExcerpt(input.caption, 120, input.typeLabel),
+    POST_ROUTES.show(input.postUlid),
+    `decisao-${input.postUlid}-v${input.version}`,
+  );
+}
+
+/** "Post não publicado — {cliente}" para a equipe (Fase C, com o e-mail de falha). */
+export function publishFailedPush(input: PostPushInput): PushMessage {
+  return message(
+    `Post não publicado — ${input.clientName}`,
+    `${captionExcerpt(input.caption, 90, input.typeLabel)}: abra o post para ver o motivo e reagendar.`,
+    POST_ROUTES.show(input.postUlid),
+    `falha-${input.postUlid}-v${input.version}`,
+  );
+}
+
+/**
+ * Serviços de push dos navegadores (o endereço da inscrição é sempre de um
+ * deles): Chrome, Edge Android, Opera, Samsung e Brave usam o FCM; Firefox, o
+ * da Mozilla; Safari, o da Apple; Edge no Windows, o WNS. A lista impede que
+ * uma inscrição forjada faça o worker mandar requisições para qualquer
+ * endereço (SSRF): só HTTPS, porta padrão, sem usuário e senha na URL.
+ */
+export const PUSH_SERVICE_HOSTS = Object.freeze([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'push.services.mozilla.com',
+  'push.apple.com',
+  'notify.windows.com',
+]);
+
+export const PUSH_ENDPOINT_MAX = 2048;
+
+/**
+ * Evento da janela que o botão "Avisos neste aparelho" dispara ao ativar
+ * (detalhe: o endereço da inscrição) ou desativar (detalhe: `null`). O
+ * botão "Sair" escuta para mandar ao servidor o endereço atual — sem isso,
+ * quem ativava e saía sem recarregar a página continuava inscrito.
+ */
+export const PUSH_SUBSCRIPTION_EVENT = 'recjota:avisos-neste-aparelho';
+
+/**
+ * Só ASCII imprimível, sem espaço: o endereço que o navegador entrega é uma
+ * URL serializada (não ASCII sai em %XX), então nada se perde. Assim o
+ * limite em caracteres é também em bytes (o índice único btree do Postgres
+ * aceita até ~2,7 KB por linha: 2.000 caracteres CJK, 6 KB, passavam no Zod e
+ * derrubavam o INSERT com erro 500), e o `new URL` não descarta nada nas
+ * pontas (um NUL no fim virava erro de banco).
+ */
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+
+export function isAllowedPushEndpoint(value: string): boolean {
+  if (value.length === 0 || value.length > PUSH_ENDPOINT_MAX || !PRINTABLE_ASCII.test(value)) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    return false;
+  }
+  if (url.port !== '' && url.port !== '443') {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  return PUSH_SERVICE_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
+}
+
+/** Curva P-256 (secp256r1): y² = x³ − 3x + b (mod p). */
+const P256_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+const P256_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
+
+function base64UrlToBytes(value: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]*$/.test(value)) {
+    return null;
+  }
+  const padded = `${value}${'='.repeat((4 - (value.length % 4)) % 4)}`;
+  try {
+    const raw = atob(padded.replaceAll('-', '+').replaceAll('_', '/'));
+    return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let result = BigInt(0);
+  for (const byte of bytes) {
+    result = (result << BigInt(8)) | BigInt(byte);
+  }
+  return result;
+}
+
+/**
+ * A chave `p256dh` da inscrição é um ponto da curva P-256 (65 bytes, 0x04 +
+ * x + y, com y² = x³ − 3x + b)? O formato sozinho ("B" + 86 caracteres
+ * base64url) aceitava qualquer coisa — `B` + "A"×86 passava — e o
+ * `web-push` lançava "Public key is not valid for specified curve" ao cifrar
+ * no worker, derrubando o job inteiro (os outros aparelhos da pessoa ficavam
+ * sem o aviso). Código puro (BigInt), o mesmo no servidor e no navegador.
+ */
+export function isP256PublicKey(value: string): boolean {
+  const bytes = base64UrlToBytes(value);
+  if (bytes === null || bytes.length !== 65 || bytes[0] !== 0x04) {
+    return false;
+  }
+  const x = bytesToBigInt(bytes.subarray(1, 33));
+  const y = bytesToBigInt(bytes.subarray(33, 65));
+  if (x >= P256_P || y >= P256_P) {
+    return false;
+  }
+  const left = (y * y) % P256_P;
+  const right = (((x * x * x - BigInt(3) * x + P256_B) % P256_P) + P256_P) % P256_P;
+  return left === right;
+}
+
+/** Host do serviço (para log: o endereço inteiro funciona como credencial da inscrição). */
+export function pushEndpointHost(value: string): string {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return 'desconhecido';
+  }
+}
+
+/** Textos do botão "Avisos neste aparelho" (painel e portal). */
+export const PUSH_MESSAGES = Object.freeze({
+  title: 'Avisos neste aparelho',
+  agencyDescription:
+    'Receba aqui, além do e-mail, o aviso de quando um cliente decide um post que você acompanha.',
+  portalDescription:
+    'Receba aqui, além do e-mail, o aviso de quando um post precisar da sua aprovação.',
+  enable: 'Ativar avisos',
+  disable: 'Desativar avisos',
+  enabling: 'Ativando…',
+  disabling: 'Desativando…',
+  checking: 'Conferindo este aparelho…',
+  on: 'Avisos ativados neste aparelho.',
+  off: 'Avisos desativados neste aparelho.',
+  enabled: 'Pronto: os avisos chegam neste aparelho.',
+  disabled: 'Pronto: este aparelho não recebe mais avisos.',
+  unsupported:
+    'Este navegador não recebe avisos. No iPhone, adicione o sistema à Tela de Início (Compartilhar › Adicionar à Tela de Início) e abra por lá; no computador, use Chrome, Edge, Firefox ou Safari atualizados.',
+  blocked:
+    'Os avisos estão bloqueados para este site. Libere nas configurações do navegador (cadeado ao lado do endereço › Notificações › Permitir) e recarregue a página.',
+  dismissed:
+    'O navegador não deu permissão para os avisos. Clique de novo em "Ativar avisos" e escolha "Permitir".',
+  unavailableAgency:
+    'Os avisos no aparelho ainda não foram configurados neste servidor. Peça ao responsável pelo servidor para definir as chaves VAPID (VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY).',
+  unavailablePortal:
+    'Os avisos no aparelho estão indisponíveis no momento. Você continua recebendo tudo por e-mail.',
+  failed:
+    'Não foi possível ativar os avisos agora. Confira a conexão e tente de novo; o e-mail continua chegando normalmente.',
+  disableFailed: 'Não foi possível desativar os avisos agora. Confira a conexão e tente de novo.',
+  sessionEnded:
+    'Sua sessão neste aparelho terminou, por isso os avisos não foram ativados. Recarregue a página, entre de novo e ative os avisos.',
+  offline:
+    'Sem conexão com o servidor: não deu para confirmar a mudança. Confira a conexão e tente de novo.',
+});

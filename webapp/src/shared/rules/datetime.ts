@@ -184,3 +184,24 @@ export function sameMinute(a: Date | null, b: Date | null): boolean {
 export function toLaravelIso8601(date: Date): string {
   return `${date.toISOString().slice(0, 19)}+00:00`;
 }
+
+/**
+ * Faixa UTC que contém o mês corrente de `now` em **qualquer** fuso (de −12 h
+ * a +14 h): do início do mês UTC anterior ao início do mês UTC seguinte ao
+ * próximo. O mês local de `now` pode ser o anterior ou o seguinte ao mês UTC
+ * (às 23h de 31/01 em São Paulo já é fevereiro em UTC); a consulta pega esta
+ * faixa e cada registro é conferido no fuso do seu cliente com
+ * `isInMonthOf` ("Publicados no mês" do portal e "Volume publicado no mês"
+ * do painel; no Laravel, o mês UTC, TELAS-224).
+ */
+export function monthWindowAround(now: Date): { start: Date; end: Date } {
+  return {
+    start: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)),
+    end: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1)),
+  };
+}
+
+/** `date` cai no mesmo mês civil de `now`, ambos lidos no fuso `timeZone`. */
+export function isInMonthOf(date: Date, now: Date, timeZone: string): boolean {
+  return formatIn(date, 'yyyy-MM', timeZone) === formatIn(now, 'yyyy-MM', timeZone);
+}

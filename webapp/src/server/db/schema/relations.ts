@@ -30,8 +30,9 @@ export const usersRelations = relations(users, ({ many }) => ({
   assignedTasks: many(tasks, { relationName: 'taskAssignee' }),
 }));
 
-export const sessionsRelations = relations(sessions, ({ one }) => ({
+export const sessionsRelations = relations(sessions, ({ one, many }) => ({
   user: one(users, { fields: [sessions.userId], references: [users.id] }),
+  pushSubscriptions: many(pushSubscriptions),
 }));
 
 export const invitationsRelations = relations(invitations, ({ one }) => ({
@@ -231,4 +232,5 @@ export const settingsRelations = relations(settings, ({ one }) => ({
 
 export const pushSubscriptionsRelations = relations(pushSubscriptions, ({ one }) => ({
   user: one(users, { fields: [pushSubscriptions.userId], references: [users.id] }),
+  session: one(sessions, { fields: [pushSubscriptions.sessionId], references: [sessions.id] }),
 }));

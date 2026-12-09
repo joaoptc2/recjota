@@ -270,6 +270,8 @@ async function sendContextByClient(db: DbOrTx, clientIds: readonly number[]) {
         eq(clientUser.role, RoleName.ClientAdmin),
         eq(users.type, UserType.Client),
         eq(users.isActive, true),
+        // Os mesmos aprovadores de `approversOf` (sem os excluídos).
+        isNull(users.deletedAt),
       ),
     )
     .groupBy(clientUser.clientId);

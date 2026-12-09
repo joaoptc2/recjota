@@ -87,11 +87,13 @@ export const jobDefinitions = {
   },
   [JobName.SendPush]: {
     queue: QueueName.Mail,
+    // Aviso no aparelho (`src/server/push`): caminho do próprio site, nunca link com token.
     schema: z.object({
       userId: id,
-      title: z.string().min(1),
-      body: z.string(),
-      url: z.string().optional(),
+      title: z.string().min(1).max(200),
+      body: z.string().max(400),
+      url: z.string().regex(/^\/(?!\/)/, 'caminho do próprio site, começando com /'),
+      tag: z.string().min(1).max(64),
     }),
   },
 

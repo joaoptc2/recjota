@@ -12,6 +12,13 @@ import { createLogger } from '@/server/lib/logger';
  *   inspecionarem (`sentMail()`, `clearSentMail()`).
  */
 
+/** Anexo pronto para o envio: caminho absoluto já conferido dentro de `STORAGE_PATH`. */
+export interface MailAttachment {
+  filename: string;
+  path: string;
+  contentType: string;
+}
+
 export interface MailMessage {
   to: string[];
   subject: string;
@@ -19,6 +26,7 @@ export interface MailMessage {
   text: string;
   /** Nome do template (para log e para os testes). */
   template: string;
+  attachments?: MailAttachment[];
 }
 
 export interface SentMail extends MailMessage {
@@ -89,7 +97,12 @@ export function getMailTransport(): MailTransport {
         driver: 'log',
         async send(message) {
           log.info(
-            { template: message.template, to: message.to, subject: message.subject },
+            {
+              template: message.template,
+              to: message.to,
+              subject: message.subject,
+              attachments: message.attachments?.map((item) => item.filename) ?? [],
+            },
             'E-mail não enviado (MAIL_DRIVER=log): só registrado',
           );
         },
@@ -104,6 +117,11 @@ export function getMailTransport(): MailTransport {
             subject: message.subject,
             html: message.html,
             text: message.text,
+            attachments: message.attachments?.map((item) => ({
+              filename: item.filename,
+              path: item.path,
+              contentType: item.contentType,
+            })),
           });
         },
       };

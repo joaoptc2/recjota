@@ -12,6 +12,7 @@ import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { getPortalClient } from '@/server/modules/shell/queries';
+import { pushPublicKey } from '@/server/push/config';
 import {
   PORTAL_ROUTES,
   type PortalHomePage,
@@ -28,7 +29,12 @@ import {
   QUEUE_MESSAGES,
 } from '@/shared/rules/approval-queue';
 import { captionExcerpt } from '@/shared/rules/approvals';
-import { formatDateTimeIn, formatIn } from '@/shared/rules/datetime';
+import {
+  formatDateTimeIn,
+  formatIn,
+  isInMonthOf,
+  monthWindowAround,
+} from '@/shared/rules/datetime';
 import { accountHandle } from '@/shared/rules/posts';
 
 /**
@@ -125,6 +131,7 @@ export async function getPortalHome(
       publishedThisMonth: null,
       monthLabel,
       approvalsHref: null,
+      push: null,
     };
   }
 
@@ -176,12 +183,9 @@ export async function getPortalHome(
     )
     .orderBy(asc(posts.scheduledAt), asc(posts.id));
 
-  // Publicados no mês: o mês é o do fuso de cada cliente, e o mês local de `now` pode ser o
-  // anterior ou o seguinte ao mês UTC (às 23h de 31/01 em São Paulo já é fevereiro em UTC).
-  // A faixa da consulta cobre do início do mês UTC anterior ao fim do seguinte (os fusos vão de
-  // −12 h a +14 h) e o mês de cada post é conferido no fuso do cliente dele.
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1));
+  // Publicados no mês: o mês é o do fuso de cada cliente (a faixa da consulta cobre o mês
+  // corrente em qualquer fuso; `monthWindowAround`), conferido post a post no fuso dele.
+  const window = monthWindowAround(now);
   const publishedRows = await db
     .select({ publishedAt: posts.publishedAt, clientTimezone: clients.timezone })
     .from(posts)
@@ -190,17 +194,15 @@ export async function getPortalHome(
       and(
         visible,
         eq(posts.status, PostStatus.Published),
-        gte(posts.publishedAt, monthStart),
-        lt(posts.publishedAt, monthEnd),
+        gte(posts.publishedAt, window.start),
+        lt(posts.publishedAt, window.end),
       ),
     );
-  const publishedThisMonth = publishedRows.filter((row) => {
-    if (row.publishedAt === null) {
-      return false;
-    }
-    const zone = displayTimezone(row.clientTimezone);
-    return formatIn(row.publishedAt, 'yyyy-MM', zone) === formatIn(now, 'yyyy-MM', zone);
-  }).length;
+  const publishedThisMonth = publishedRows.filter(
+    (row) =>
+      row.publishedAt !== null &&
+      isInMonthOf(row.publishedAt, now, displayTimezone(row.clientTimezone)),
+  ).length;
 
   const dueAt = deadline?.dueAt ?? null;
   return {
@@ -224,6 +226,7 @@ export async function getPortalHome(
     publishedThisMonth,
     monthLabel,
     approvalsHref: can(ctx, postPolicy, 'viewAny') ? PORTAL_ROUTES.approvals : null,
+    push: canDecide ? { publicKey: pushPublicKey() } : null,
   };
 }
 

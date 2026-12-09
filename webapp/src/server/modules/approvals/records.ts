@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { isWellFormedToken } from '@/server/auth/tokens';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import {
@@ -158,7 +158,7 @@ export async function clientBasics(clientId: number, db: DbOrTx) {
 }
 
 /**
- * Aprovadores do cliente: usuários do tipo cliente, ativos, com o papel
+ * Aprovadores do cliente: usuários do tipo cliente, ativos e não excluídos, com o papel
  * `client_admin` **no vínculo** (`client_user.role`), por nome e id
  * (APROVACAO-021, APROVACAO-107; o papel em dois lugares, APROVACAO-294).
  */
@@ -173,13 +173,14 @@ export async function approversOf(clientId: number, db: DbOrTx): Promise<Person[
         eq(clientUser.role, RoleName.ClientAdmin),
         eq(users.type, UserType.Client),
         eq(users.isActive, true),
+        isNull(users.deletedAt),
       ),
     )
     .orderBy(byName(users.name), asc(users.id));
 }
 
 /**
- * Quem recebe o aviso da decisão: equipe da agência ativa com papel `gestor`
+ * Quem recebe o aviso da decisão: equipe da agência ativa (não excluída) com papel `gestor`
  * ou `criador` no vínculo com o cliente; sem ninguém, ninguém (sem reserva
  * para owner/admin, APROVACAO-042).
  */
@@ -194,6 +195,7 @@ export async function decisionTeamOf(clientId: number, db: DbOrTx): Promise<Pers
         inArray(clientUser.role, [RoleName.Gestor, RoleName.Criador]),
         eq(users.type, UserType.Agency),
         eq(users.isActive, true),
+        isNull(users.deletedAt),
       ),
     )
     .orderBy(byName(users.name), asc(users.id));

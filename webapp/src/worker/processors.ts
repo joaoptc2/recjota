@@ -5,6 +5,7 @@ import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
+import { processSendPush } from '@/server/push/processor';
 
 /**
  * Registro de processadores do worker: nome do job → função que o executa.
@@ -28,6 +29,7 @@ export type ProcessorRegistry = { [N in JobName]?: JobProcessor<N> };
 /** Cada módulo registra aqui os seus processadores. */
 export const processors: ProcessorRegistry = {
   [JobName.SendMail]: processSendMail,
+  [JobName.SendPush]: processSendPush,
   [JobName.GenerateMediaDerivatives]: (data, { logger }) =>
     generateMediaDerivatives(data.assetId, logger),
   [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),

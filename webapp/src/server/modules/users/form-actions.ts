@@ -5,7 +5,7 @@ import {
   clearSessionCookie,
   createSession,
   readSessionToken,
-  setSessionCookie,
+  replaceSessionCookie,
 } from '@/server/auth/session';
 import { getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formFields, formText } from '@/server/lib/action-result';
@@ -59,17 +59,19 @@ export async function loginAction(formData: FormData): Promise<ActionResult> {
       },
       meta,
     );
-    await setSessionCookie(result.token, result.session.expiresAt);
+    await replaceSessionCookie(result.token, result.session.expiresAt);
     return { ok: true, redirectTo: result.redirectTo };
   } catch (error) {
     return actionFailure(error, { values: emailValue(formData) });
   }
 }
 
-/** Sair (`/sair`): apaga a sessão e o cookie. */
-export async function logoutAction(): Promise<ActionResult> {
+/** Sair (`/sair`): apaga a sessão e o cookie (e a inscrição de avisos deste aparelho, se veio). */
+export async function logoutAction(formData?: FormData): Promise<ActionResult> {
   try {
-    const result = await logout(await readSessionToken());
+    const result = await logout(await readSessionToken(), {
+      pushEndpoint: formData === undefined ? undefined : formText(formData, 'pushEndpoint'),
+    });
     await clearSessionCookie();
     return { ok: true, redirectTo: result.redirectTo };
   } catch (error) {
@@ -117,7 +119,7 @@ export async function acceptInvitationAction(
       formFields(formData, ['name', 'password', 'passwordConfirmation']),
       meta,
     );
-    await setSessionCookie(result.token, result.session.expiresAt);
+    await replaceSessionCookie(result.token, result.session.expiresAt);
     return { ok: true, redirectTo: result.redirectTo };
   } catch (error) {
     return actionFailure(error, { values: name === undefined ? {} : { name: name.trim() } });
@@ -141,7 +143,7 @@ export async function createFirstOwnerAction(formData: FormData): Promise<Action
     }
     const result = await createFirstOwner(fields);
     const { token, session } = await createSession(result.user.id, meta);
-    await setSessionCookie(token, session.expiresAt);
+    await replaceSessionCookie(token, session.expiresAt);
     return { ok: true, redirectTo: ROUTES.agencyHome };
   } catch (error) {
     return actionFailure(error, {
