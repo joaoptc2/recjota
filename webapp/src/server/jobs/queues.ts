@@ -41,6 +41,7 @@ export const JobName = {
   RefreshSocialTokens: 'refresh-social-tokens',
   RefreshCloudTokens: 'refresh-cloud-tokens',
   CleanupTempMedia: 'cleanup-temp-media',
+  PurgeExpiredSessions: 'purge-expired-sessions',
   // mídia: miniatura, preview e quadro de capa (sharp/ffmpeg) de um arquivo enviado
   GenerateMediaDerivatives: 'generate-media-derivatives',
   SendMonthlyReports: 'send-monthly-reports',
@@ -105,6 +106,7 @@ export const jobDefinitions = {
   [JobName.RefreshSocialTokens]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.RefreshCloudTokens]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.CleanupTempMedia]: { queue: QueueName.Default, schema: tickPayload },
+  [JobName.PurgeExpiredSessions]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.GenerateMediaDerivatives]: {
     queue: QueueName.Default,
     schema: z.object({ assetId: id }),

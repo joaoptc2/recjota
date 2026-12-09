@@ -12,6 +12,7 @@ import {
   createSession,
   readSessionToken,
   SESSION_COOKIE,
+  SESSION_IDLE_TIMEOUT_MS,
   SESSION_TOUCH_INTERVAL_MS,
   sessionCookieName,
   sessionCookieOptions,
@@ -88,7 +89,7 @@ describe('usuário atual e guardas de área', () => {
     expect(await getDb().select().from(sessions)).toHaveLength(0);
   });
 
-  it('renova o cookie junto com a sessão; em Server Component (cookie só leitura) não quebra', async () => {
+  it('renova o cookie junto com a sessão, com a mesma validade no cookie e no banco', async () => {
     const gestor = await createUser({ role: RoleName.Gestor });
     const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
     const token = await signIn(gestor.id, old);
@@ -101,16 +102,27 @@ describe('usuário atual e guardas de área', () => {
       path: '/',
       secure: false,
     });
+    const [row] = await getDb().select().from(sessions).where(eq(sessions.userId, gestor.id));
+    expect(row?.expiresAt.getTime()).toBeGreaterThan(old.getTime() + SESSION_IDLE_TIMEOUT_MS);
+    expect((cookie?.options.expires as Date | undefined)?.getTime()).toBe(row?.expiresAt.getTime());
+  });
 
+  it('Server Component (cookie só leitura): não quebra e não renova o banco sem o cookie (PUSH-SESSAO-COOKIE)', async () => {
     const other = await createUser({ role: RoleName.Gestor });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
     resetFakeRequest({ cookiesReadOnly: true });
-    const otherToken = (await createSession(other.id, {}, { now: old })).token;
+    const { token: otherToken, session } = await createSession(other.id, {}, { now: old });
     fakeRequest.cookies.set(SESSION_COOKIE, {
       name: SESSION_COOKIE,
       value: otherToken,
       options: {},
     });
     expect((await getCurrentUser())?.id).toBe(other.id);
+    // O cookie do navegador continua com a validade antiga; o banco também — antes ele
+    // ganhava mais 30 dias e a sessão (e os avisos presos a ela) sobrevivia ao cookie.
+    const [row] = await getDb().select().from(sessions).where(eq(sessions.id, session.id));
+    expect(row?.expiresAt.getTime()).toBe(session.expiresAt.getTime());
+    expect(row?.lastSeenAt.getTime()).toBe(old.getTime());
   });
 
   it('cookie é secure em produção e usa o prefixo __Host-', async () => {

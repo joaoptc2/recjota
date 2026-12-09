@@ -4,6 +4,7 @@ import { calendarEventPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { NotFoundError } from '@/server/lib/errors';
+import { memoizePerRequest } from '@/server/lib/request-memo';
 import {
   type ClientOption,
   displayTimezone,
@@ -134,3 +135,6 @@ export async function getEventPage(ctx: RequestContext, ulid: string): Promise<E
     calendarHref: calendarHref({ cliente: client.ulid, anchor: parseDayKey(times.date) }),
   };
 }
+
+/** `getEventPage` uma vez por requisição (página e `generateMetadata`; mesma autorização). */
+export const loadEventPage = memoizePerRequest(getEventPage);

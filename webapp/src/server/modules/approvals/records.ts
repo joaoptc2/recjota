@@ -180,6 +180,56 @@ export async function approversOf(clientId: number, db: DbOrTx): Promise<Person[
 }
 
 /**
+ * Clientes em que o usuário recebe o e-mail "Aprovação pendente": os
+ * mesmos critérios de `approversOf` (papel `client_admin` **no vínculo**,
+ * usuário do cliente; APROVACAO-294), do lado do usuário. A fila e a página
+ * do post do portal só prometem "Você recebe um e-mail" a quem está aqui.
+ */
+export async function approvalEmailClientIds(userId: number, db: DbOrTx): Promise<Set<number>> {
+  const rows = await db
+    .select({ clientId: clientUser.clientId })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(
+      and(
+        eq(clientUser.userId, userId),
+        eq(clientUser.role, RoleName.ClientAdmin),
+        eq(users.type, UserType.Client),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+      ),
+    );
+  return new Set(rows.map((row) => row.clientId));
+}
+
+/**
+ * O usuário está na equipe que recebe a decisão (`decisionTeamOf`) de algum
+ * cliente não arquivado? É o único push que a agência recebe hoje (a falha
+ * de publicação, com o reserva owner/admin e o autor, é da Fase C): o botão
+ * "Avisos neste aparelho" do painel só aparece para quem está aqui (owner e
+ * admin, que enxergam todos os clientes sem vínculo, não recebem nada).
+ */
+export async function receivesAgencyPush(userId: number, db: DbOrTx): Promise<boolean> {
+  const [row] = await db
+    .select({ id: clientUser.id })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .innerJoin(clients, eq(clients.id, clientUser.clientId))
+    .where(
+      and(
+        eq(clientUser.userId, userId),
+        inArray(clientUser.role, [RoleName.Gestor, RoleName.Criador]),
+        eq(users.type, UserType.Agency),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+        isNull(clients.deletedAt),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
  * Quem recebe o aviso da decisão: equipe da agência ativa (não excluída) com papel `gestor`
  * ou `criador` no vínculo com o cliente; sem ninguém, ninguém (sem reserva
  * para owner/admin, APROVACAO-042).

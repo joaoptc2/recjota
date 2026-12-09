@@ -1,6 +1,6 @@
 import 'server-only';
 import type { RequestContext } from '@/server/authz/context';
-import { commentPolicy, postPolicy } from '@/server/authz/policies';
+import { commentPolicy } from '@/server/authz/policies';
 import { assertCan, can, isClient } from '@/server/authz/policy';
 import { withTransaction } from '@/server/db/client';
 import { comments, MorphType } from '@/server/db/schema';
@@ -10,6 +10,7 @@ import { findPostByUlid } from '@/server/modules/posts/records';
 import { isPostVisibleToClient, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { commentSchema } from '@/shared/schemas/approvals';
+import { assertPortalCan } from '../portal-access';
 
 /**
  * Comentário na conversa do post (`ApprovalQueue::comment`, APROVACAO-058):
@@ -32,7 +33,7 @@ export async function createPostComment(
   const data = parseInput(commentSchema, input);
   return withTransaction(async (tx) => {
     const post = await findPostByUlid(data.postUlid, tx);
-    assertCan(ctx, postPolicy, 'view', post);
+    await assertPortalCan(ctx, 'view', post, tx);
     if (isClient(ctx) && !isPostVisibleToClient(post.status)) {
       throw new NotFoundError(QUEUE_MESSAGES.portalPostInPreparation);
     }

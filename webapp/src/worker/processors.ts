@@ -1,5 +1,6 @@
 import 'server-only';
 import type { Job } from 'bullmq';
+import { runSessionCleanup } from '@/server/auth/session-cleanup';
 import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
@@ -35,4 +36,5 @@ export const processors: ProcessorRegistry = {
   [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),
   [JobName.RemindPendingApprovals]: (data, { logger }) =>
     remindPendingApprovals({ hours: data.hours, logger }),
+  [JobName.PurgeExpiredSessions]: (_data, { logger }) => runSessionCleanup(logger),
 };

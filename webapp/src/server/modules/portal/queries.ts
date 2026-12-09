@@ -8,7 +8,10 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
+import { memoizePerRequest } from '@/server/lib/request-memo';
+import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
+import { approvalEmailClientIds } from '@/server/modules/approvals/records';
 import { displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { getPortalClient } from '@/server/modules/shell/queries';
@@ -235,14 +238,17 @@ export async function getPortalHome(
  * TELAS-182): `view` no post (de outro cliente → 403; inexistente ou
  * excluído → 404). Rascunho e revisão interna → 404 com o motivo (o cliente
  * não vê o trabalho da equipe; no Laravel abria qualquer status,
- * APROVACAO-328); cliente arquivado → 404. Além do Laravel: as mídias, o
+ * APROVACAO-328). Cliente arquivado: o contexto já o tira dos clientes do
+ * usuário e a policy nega; para quem tinha vínculo com ele, a recusa vira
+ * 404 com "Este perfil não está mais ativo…" (`assertPortalCan`; no Laravel,
+ * 403), e para quem não tinha, continua 403. Além do Laravel: as mídias, o
  * formulário de comentário e, para quem decide um post aguardando com pedido
  * da versão atual, o caminho para decidir em Aprovações (APROVACAO-331).
  */
 export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<PortalPostPage> {
   const db = getDb();
   const post = await findPostByUlid(ulid, db);
-  assertCan(ctx, postPolicy, 'view', post);
+  await assertPortalCan(ctx, 'view', post, db);
   if (!isPostVisibleToClient(post.status)) {
     throw new NotFoundError(QUEUE_MESSAGES.portalPostInPreparation);
   }
@@ -252,6 +258,7 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
     .where(eq(clients.id, post.clientId))
     .limit(1);
   if (client === undefined || client.deletedAt !== null) {
+    // Só com um contexto montado antes do arquivamento (a policy já negou acima nos demais).
     throw new NotFoundError(QUEUE_MESSAGES.portalArchivedClient);
   }
   const timeZone = displayTimezone(client.timezone);
@@ -297,7 +304,12 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
     comments: conversation.get(post.id) ?? [],
     canComment: can(ctx, commentPolicy, 'create'),
     decideHref: decides ? queueHref('portal', { post: post.ulid }) : null,
-    waitingNote: awaiting && pending === undefined ? QUEUE_MESSAGES.waitingResendPortal : null,
+    waitingNote:
+      awaiting && pending === undefined
+        ? ctx.user !== null && (await approvalEmailClientIds(ctx.user.id, db)).has(post.clientId)
+          ? QUEUE_MESSAGES.waitingResendPortal
+          : QUEUE_MESSAGES.waitingResendPortalViewer
+        : null,
   };
 }
 
@@ -313,3 +325,10 @@ export async function getPortalReports(
   const client = ctx.user === null ? null : await getPortalClient(ctx.user.id);
   return { clientName: client?.name ?? null };
 }
+
+/**
+ * `getPortalPost` uma vez por requisição: a página "Post para revisão" e o
+ * `generateMetadata` dela usam a mesma leitura (`memoizePerRequest`, mesma
+ * autorização).
+ */
+export const loadPortalPostPage = memoizePerRequest(getPortalPost);

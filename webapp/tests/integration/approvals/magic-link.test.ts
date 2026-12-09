@@ -143,6 +143,79 @@ describe('link mágico: abrir', () => {
     expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 410 });
   });
 
+  it('cliente arquivado: a mídia assinada já entregue deixa de sair (404, como a logo e a tela)', async () => {
+    const s = await sentScenario();
+    const [ulid] = await mediaUlidsOf(s.post);
+    const relative = `clients/${s.client.id}/derivados/${ulid}-preview.webp`;
+    const absolute = path.join(process.env.STORAGE_PATH ?? '', relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, await webp(64, 64));
+    await getDb()
+      .update(mediaAssets)
+      .set({ localPreviewPath: relative })
+      .where(eq(mediaAssets.ulid, ulid ?? ''));
+    const view = expectPost(await openMagicLinkPost(s.token, { ip: IP, now: T0 }));
+    const signed = decodeURIComponent((view.media[0]?.previewUrl ?? '').split('/').at(-1) ?? '');
+    expect(await resolveApprovalMedia(signed, T0)).toMatchObject({ ok: true });
+    await getDb().update(clients).set({ deletedAt: T0 }).where(eq(clients.id, s.client.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 404 });
+    await expect(openMagicLinkPost(s.token, { ip: IP, now: T0 })).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+  });
+
+  it('link de lote: a mídia sai só enquanto o post dela aguarda o cliente; decidido → 410; cliente arquivado → 404', async () => {
+    const s = await approvalScenario();
+    const waiting = await readyPost(s.client.id, s.account.id, {
+      state: 'awaitingClient',
+      caption: 'Capa que aguarda',
+    });
+    const [ulid] = await mediaUlidsOf(waiting);
+    const relative = `clients/${s.client.id}/derivados/${ulid}-thumb.webp`;
+    const absolute = path.join(process.env.STORAGE_PATH ?? '', relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, await webp(32, 32));
+    await getDb()
+      .update(mediaAssets)
+      .set({ localThumbPath: relative })
+      .where(eq(mediaAssets.ulid, ulid ?? ''));
+    const issued = await getDb().transaction((tx) =>
+      issueBatchLink(tx, {
+        clientId: s.client.id,
+        recipient: null,
+        createdBy: null,
+        deadlineHours: 48,
+        now: T0,
+      }),
+    );
+    const view = await openMagicLinkBatch(tokenOf(issued.url), { ip: IP, now: T0 });
+    if (view.kind !== 'batch') throw new Error(`esperava o lote, veio ${view.kind}`);
+    const signed = decodeURIComponent(
+      (view.posts[0]?.cover?.thumbUrl ?? '').split('/').at(-1) ?? '',
+    );
+    expect(await resolveApprovalMedia(signed, T0)).toMatchObject({
+      ok: true,
+      relativePath: relative,
+    });
+    // Decidido (sai da tela do lote): a URL já entregue não serve mais a capa.
+    await getDb()
+      .update(posts)
+      .set({ status: PostStatus.Approved })
+      .where(eq(posts.id, waiting.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 410 });
+    // De volta ao cliente, sai de novo; excluído, não.
+    await getDb()
+      .update(posts)
+      .set({ status: PostStatus.AwaitingClient })
+      .where(eq(posts.id, waiting.id));
+    expect(await resolveApprovalMedia(signed, T0)).toMatchObject({ ok: true });
+    await getDb().update(posts).set({ deletedAt: T0 }).where(eq(posts.id, waiting.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 410 });
+    await getDb().update(posts).set({ deletedAt: null }).where(eq(posts.id, waiting.id));
+    await getDb().update(clients).set({ deletedAt: T0 }).where(eq(clients.id, s.client.id));
+    expect(await resolveApprovalMedia(signed, T0)).toEqual({ ok: false, status: 404 });
+  });
+
   it('a logo do cliente aparece também na tela "Link indisponível" (revogado ou vencido)', async () => {
     const s = await sentScenario();
     const relative = `clients/${s.client.id}/logo-teste.webp`;

@@ -293,7 +293,9 @@ export default async function DashboardPage() {
             </DashboardSection>
           </div>
 
-          <PushToggle publicKey={dashboard.pushPublicKey} area="agency" className="mt-4" />
+          {dashboard.push !== null && (
+            <PushToggle publicKey={dashboard.push.publicKey} area="agency" className="mt-4" />
+          )}
         </>
       )}
     </>

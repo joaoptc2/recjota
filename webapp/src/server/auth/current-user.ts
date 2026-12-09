@@ -7,7 +7,9 @@ import {
   clearSessionCookie,
   readSessionToken,
   type SessionValidation,
+  sessionExpiryFrom,
   setSessionCookie,
+  touchSession,
   validateSessionToken,
 } from './session';
 
@@ -28,17 +30,27 @@ export const getSessionState = cache(async (): Promise<SessionValidation> => {
   if (token === null) {
     return { status: 'none' };
   }
-  const result = await validateSessionToken(token);
-  if (result.status === 'active') {
-    if (result.renewed) {
-      // Renova o cookie junto com o banco; em Server Component o Next não
-      // deixa gravar cookie e a renovação fica para a próxima ação.
-      await setSessionCookie(token, result.session.expiresAt, { throwIfReadOnly: false });
-    }
-  } else {
+  const result = await validateSessionToken(token, { touch: false });
+  if (result.status !== 'active') {
     await clearSessionCookie();
+    return result;
   }
-  return result;
+  if (!result.renewalDue) {
+    return result;
+  }
+  // Cookie e banco andam juntos (seção 4.1): primeiro o cookie, com a validade
+  // nova; o banco só é renovado se o cookie foi gravado. Num Server Component
+  // o Next não deixa gravar cookie — e renovar só o banco deixaria a sessão
+  // valendo no servidor (e os avisos chegando ao aparelho, seção 23) depois
+  // de o cookie vencer no navegador. As páginas são renovadas pelo
+  // `src/proxy.ts`, que grava o cookie na resposta.
+  const now = new Date();
+  const expiresAt = sessionExpiryFrom(now);
+  if (!(await setSessionCookie(token, expiresAt, { throwIfReadOnly: false }))) {
+    return result;
+  }
+  const renewed = await touchSession(result.session.id, now);
+  return { ...result, session: renewed ?? result.session, renewed: true, renewalDue: false };
 });
 
 /** Usuário logado (ativo) ou `null`. */

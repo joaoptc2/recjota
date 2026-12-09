@@ -1,7 +1,10 @@
+import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { proxy } from '@/proxy';
-import { closeDb } from '@/server/db/client';
+import { createSession, SESSION_COOKIE, SESSION_TOUCH_INTERVAL_MS } from '@/server/auth/session';
+import { closeDb, getDb } from '@/server/db/client';
+import { sessions, users } from '@/server/db/schema';
 import { resetEnvCache } from '@/server/lib/env';
 import {
   resetFirstAccessGate,
@@ -10,6 +13,8 @@ import {
 import { RoleName } from '@/shared/enums';
 import { resetDb } from '../../helpers/db';
 import { createUser } from '../../helpers/factories';
+
+const DAY = 24 * 60 * 60 * 1000;
 
 function request(path: string, headers: Record<string, string> = {}): NextRequest {
   return new NextRequest(new URL(path, 'http://localhost:3000'), { headers });
@@ -94,5 +99,81 @@ describe('proxy.ts: primeiro acesso, CSP e cabeçalhos', () => {
       'max-age=31536000; includeSubDomains',
     );
     expect(response.headers.get('content-security-policy')).toContain('upgrade-insecure-requests');
+  });
+});
+
+describe('proxy.ts: renovação da sessão junto com o cookie (seção 4.1, PUSH-SESSAO-COOKIE)', () => {
+  beforeEach(async () => {
+    await resetDb();
+    resetFirstAccessGate();
+  });
+
+  async function sessionRow(id: number) {
+    const [row] = await getDb().select().from(sessions).where(eq(sessions.id, id));
+    return row;
+  }
+
+  it('GET de uma página com a renovação vencida: renova o banco e regrava o cookie com a mesma validade', async () => {
+    const user = await createUser({ role: RoleName.ClientViewer });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const { token, session } = await createSession(user.id, {}, { now: old });
+
+    const response = await proxy(
+      request('/portal', { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` }),
+    );
+    expect(response.status).toBe(200);
+    const row = await sessionRow(session.id);
+    expect(row?.expiresAt.getTime()).toBeGreaterThan(session.expiresAt.getTime());
+    const cookie = response.cookies.get(SESSION_COOKIE);
+    expect(cookie?.value).toBe(token);
+    expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' });
+    expect(new Date(cookie?.expires ?? 0).getTime()).toBe(row?.expiresAt.getTime());
+
+    // Dentro dos 15 minutos seguintes: nem banco nem cookie (no máximo uma escrita a cada 15 min).
+    const again = await proxy(
+      request('/portal/aprovacoes', { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` }),
+    );
+    expect(again.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    expect((await sessionRow(session.id))?.expiresAt.getTime()).toBe(row?.expiresAt.getTime());
+  });
+
+  it('POST (Server Action) fica com o getSessionState, que regrava o cookie ele mesmo: o proxy não toca', async () => {
+    const user = await createUser({ role: RoleName.Gestor });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const { token, session } = await createSession(user.id, {}, { now: old });
+    const response = await proxy(
+      new NextRequest(new URL('/painel', 'http://localhost:3000'), {
+        method: 'POST',
+        headers: { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` },
+      }),
+    );
+    expect(response.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    expect((await sessionRow(session.id))?.expiresAt.getTime()).toBe(session.expiresAt.getTime());
+  });
+
+  it('sessão vencida, de conta desativada ou de usuário excluído: nada renovado e nada apagado (o aviso fica para a página)', async () => {
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const inactive = await createUser({ role: RoleName.Gestor });
+    const deleted = await createUser({ role: RoleName.Gestor });
+    const expiredUser = await createUser({ role: RoleName.Gestor });
+    const a = await createSession(inactive.id, {}, { now: old });
+    const b = await createSession(deleted.id, {}, { now: old });
+    const c = await createSession(expiredUser.id, {}, { now: new Date(Date.now() - 40 * DAY) });
+    await getDb().update(users).set({ isActive: false }).where(eq(users.id, inactive.id));
+    await getDb().update(users).set({ deletedAt: new Date() }).where(eq(users.id, deleted.id));
+    for (const { token, session } of [a, b, c]) {
+      const response = await proxy(
+        request('/painel', { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` }),
+      );
+      expect(response.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      expect((await sessionRow(session.id))?.expiresAt.getTime()).toBe(session.expiresAt.getTime());
+    }
+    // Sem cookie, ou com lixo: nada.
+    expect((await proxy(request('/painel'))).cookies.get(SESSION_COOKIE)).toBeUndefined();
+    expect(
+      (await proxy(request('/painel', { cookie: `${SESSION_COOKIE}=lixo` }))).cookies.get(
+        SESSION_COOKIE,
+      ),
+    ).toBeUndefined();
   });
 });

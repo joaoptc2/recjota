@@ -10,8 +10,8 @@ import { ClientSettingsForm } from '@/components/clients/client-settings-form';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getClientForEdit } from '@/server/modules/clients/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadClientEditPage } from '@/server/modules/clients/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial, getShellBranding } from '@/server/modules/shell/queries';
 import {
@@ -29,8 +29,11 @@ type PageProps = Params & { searchParams: Promise<Record<string, string | string
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const data = await withPageErrors(() => getClientForEdit(ctx, ulid));
-  return { title: `Editar ${data.name}` };
+  // No 403, o título da página de acesso negado (não o do not-found raiz).
+  return titleOrHttpInterrupt(
+    () => loadClientEditPage(ctx, ulid),
+    (data) => `Editar ${data.name}`,
+  );
 }
 
 /**
@@ -43,7 +46,7 @@ export default async function EditClientPage({ params, searchParams }: PageProps
   const { ulid } = await params;
   const query = await searchParams;
   const ctx = await requireAgencyContext();
-  const data = await withPageErrors(() => getClientForEdit(ctx, ulid));
+  const data = await withPageErrors(() => loadClientEditPage(ctx, ulid));
   const branding = await getShellBranding();
 
   return (

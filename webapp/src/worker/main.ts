@@ -18,6 +18,7 @@ import {
   withTimeout,
 } from '@/server/jobs/queues';
 import { type SchedulerDefinition, schedulers, syncSchedulers } from '@/server/jobs/schedulers';
+import { scrubDatabaseErrors } from '@/server/lib/db-errors';
 import { getEnv, productionWarnings } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
@@ -246,7 +247,15 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
           const data = parseJobPayload(job.name, job.data);
           const startedAt = Date.now();
           jobLog.info('Job iniciado');
-          const result = await processor(data, { job, logger: jobLog });
+          let result: unknown;
+          try {
+            result = await processor(data, { job, logger: jobLog });
+          } catch (error) {
+            // O BullMQ grava a mensagem e o stack do erro no Redis (`failedReason`,
+            // `stacktrace`): o erro do banco sai sem os parâmetros da consulta.
+            scrubDatabaseErrors(error);
+            throw error;
+          }
           jobLog.info({ durationMs: Date.now() - startedAt }, 'Job concluído');
           return result;
         }),

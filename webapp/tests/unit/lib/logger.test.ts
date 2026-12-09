@@ -1,8 +1,14 @@
 import { Writable } from 'node:stream';
-import pino from 'pino';
+import { DrizzleQueryError } from 'drizzle-orm';
+import { DatabaseError } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
-  buildLoggerOptions,
+  postgresSafeMessage,
+  redactDatabaseErrorsInConsole,
+  scrubDatabaseErrors,
+} from '@/server/lib/db-errors';
+import {
+  buildLogger,
   isSensitiveEntry,
   isSensitiveKey,
   REDACTED,
@@ -20,7 +26,7 @@ function captureLogger() {
       callback();
     },
   });
-  const log = pino(buildLoggerOptions({ level: 'info' }), stream);
+  const log = buildLogger({ level: 'info' }, stream);
   return { log, lines };
 }
 
@@ -188,5 +194,127 @@ describe('logger', () => {
     expect(output).not.toContain('senha');
     expect(lines[0]).toMatchObject({ level: 'info', msg: 'chamada', app: 'recjota' });
     expect(lines[1]).toMatchObject({ level: 'error', err: { type: 'Error' } });
+  });
+});
+
+/**
+ * Erro do banco (pendência do D3): o `DrizzleQueryError` leva os parâmetros
+ * da consulta no `params`, na mensagem e no `stack`; o erro do pg leva o
+ * valor que violou a chave no `detail` e o literal recusado na mensagem.
+ * Nada disso pode chegar ao log, em nenhum caminho do logger.
+ */
+describe('erro do banco no log (DrizzleQueryError e erro do Postgres)', () => {
+  const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/ENDERECO-SECRETO-DO-APARELHO';
+  const AUTH = 'CHAVE-AUTH-SECRETA';
+
+  function databaseError() {
+    const cause = new DatabaseError(
+      'duplicate key value violates unique constraint "push_subscriptions_endpoint_unique"',
+      200,
+      'error',
+    );
+    Object.assign(cause, {
+      severity: 'ERROR',
+      code: '23505',
+      detail: `Key (endpoint)=(${ENDPOINT}) already exists.`,
+      schema: 'public',
+      table: 'push_subscriptions',
+      constraint: 'push_subscriptions_endpoint_unique',
+      routine: '_bt_check_unique',
+    });
+    return new DrizzleQueryError(
+      'insert into "push_subscriptions" ("endpoint", "auth") values ($1, $2)',
+      [ENDPOINT, AUTH],
+      cause,
+    );
+  }
+
+  it('a mensagem, o stack e os params do DrizzleQueryError trazem os valores (o problema)', () => {
+    const error = databaseError();
+    expect(error.message).toContain(ENDPOINT);
+    expect(error.stack).toContain(AUTH);
+  });
+
+  it('em todo caminho do logger sai mensagem, código e constraint — nunca os parâmetros nem o detail', () => {
+    const { log, lines } = captureLogger();
+    const error = databaseError();
+    log.error({ err: error }, 'Erro inesperado numa ação de formulário');
+    log.error(error);
+    log.warn({ falhas: [error], contexto: { erro: error } }, 'aninhado');
+    log.child({ ultimoErro: error }).info('filho');
+    log.error({ err: new Error('embrulho', { cause: error }) }, 'causa');
+    const output = JSON.stringify(lines);
+    expect(lines).toHaveLength(5);
+    expect(output).not.toContain('ENDERECO-SECRETO');
+    expect(output).not.toContain(AUTH);
+    expect(output).not.toContain('Key (endpoint)');
+    expect(lines[0]).toMatchObject({
+      err: {
+        type: 'DrizzleQueryError',
+        message:
+          'Failed query: insert into "push_subscriptions" ("endpoint", "auth") values ($1, $2)',
+        params: '[REDACTED] (2)',
+        cause: {
+          code: '23505',
+          severity: 'ERROR',
+          constraint: 'push_subscriptions_endpoint_unique',
+          table: 'push_subscriptions',
+          message:
+            'duplicate key value violates unique constraint "push_subscriptions_endpoint_unique"',
+        },
+      },
+    });
+    expect(lines[1]).toMatchObject({ msg: expect.stringMatching(/^Failed query: insert/) });
+    expect(String((lines[0]?.err as { stack?: string } | undefined)?.stack)).toMatch(
+      /^Error: Failed query: insert/,
+    );
+  });
+
+  it('o literal recusado na mensagem do Postgres sai redigido; o resto da mensagem fica', () => {
+    const pgError = new DatabaseError(
+      `invalid input syntax for type integer: "${AUTH}"`,
+      100,
+      'error',
+    );
+    Object.assign(pgError, { severity: 'ERROR', code: '22P02' });
+    expect(redactDeep(pgError)).toMatchObject({
+      message: 'invalid input syntax for type integer: [REDACTED]',
+      code: '22P02',
+    });
+    expect(JSON.stringify(redactDeep({ err: pgError }))).not.toContain(AUTH);
+    expect(postgresSafeMessage('relation "posts" does not exist')).toBe(
+      'relation "posts" does not exist',
+    );
+  });
+
+  it('fora do logger (página que o Next imprime, falha de job que o BullMQ grava): limpa no próprio objeto', () => {
+    const error = databaseError();
+    scrubDatabaseErrors(new Error('fora', { cause: error }));
+    expect(error.message).not.toContain(ENDPOINT);
+    expect(error.stack ?? '').not.toContain(ENDPOINT);
+    expect(error.stack ?? '').not.toContain(AUTH);
+    expect(error.params).toEqual([]);
+    const cause = error.cause as DatabaseError;
+    expect(cause.detail).toBeUndefined();
+    expect(cause.code).toBe('23505');
+    expect(cause.constraint).toBe('push_subscriptions_endpoint_unique');
+  });
+
+  it('o console que o Next usa para o erro que sobe de uma página imprime o erro já limpo', () => {
+    const printed: unknown[][] = [];
+    const fakeConsole = {
+      error: (...args: unknown[]) => printed.push(args),
+      warn: (...args: unknown[]) => printed.push(args),
+      log: (...args: unknown[]) => printed.push(args),
+    };
+    redactDatabaseErrorsInConsole(fakeConsole);
+    redactDatabaseErrorsInConsole(fakeConsole);
+    const error = databaseError();
+    fakeConsole.error('⨯', error);
+    expect(printed).toHaveLength(1);
+    const shown = printed[0]?.[1] as Error;
+    expect(`${shown.message}\n${shown.stack}`).not.toContain(ENDPOINT);
+    expect(`${shown.message}\n${shown.stack}`).not.toContain(AUTH);
+    expect((shown.cause as DatabaseError).detail).toBeUndefined();
   });
 });

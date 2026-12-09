@@ -93,6 +93,11 @@ export interface AgencyDashboard {
    * diz qual (`DashboardVolumeRow.monthLabel`).
    */
   monthLabel: string;
-  /** Chave pública do Web Push ("Avisos neste aparelho"); `null` = push desligado no servidor. */
-  pushPublicKey: string | null;
+  /**
+   * "Avisos neste aparelho" (Web Push): só para quem recebe algum push hoje
+   * — gestor ou criador vinculado a um cliente, que recebe a decisão do
+   * cliente (`decisionTeamOf`); `null` para o resto (owner e admin não
+   * recebem nada até a Fase C). `publicKey` nula = push desligado no servidor.
+   */
+  push: { publicKey: string | null } | null;
 }

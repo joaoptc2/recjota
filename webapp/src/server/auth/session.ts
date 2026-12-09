@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, lte, ne } from 'drizzle-orm';
+import { and, eq, exists, gt, isNull, lte, ne } from 'drizzle-orm';
 import { cookies } from 'next/headers';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { sessions, users } from '@/server/db/schema';
@@ -15,7 +15,12 @@ import { type AuthUser, authUserColumns } from './auth-user';
  *   sameSite=lax). No banco fica só o
  *   SHA-256 (`sessions.token_hash`): quem lê o banco não consegue entrar.
  * - Expira após 30 dias **sem uso**: cada uso renova `expires_at` (no máximo
- *   uma escrita a cada 15 minutos por sessão).
+ *   uma escrita a cada 15 minutos por sessão), **sempre junto com o cookie**:
+ *   o banco nunca passa a valer por mais tempo que o cookie do navegador
+ *   (senão o navegador já deslogado continuaria recebendo os avisos presos à
+ *   sessão, seção 23). Renova o `src/proxy.ts` (GET/HEAD, `renewSessionForProxy`)
+ *   e, onde o cookie pode ser gravado (Server Action, Route Handler), o
+ *   `getSessionState`; num Server Component fora do proxy (prefetch), não.
  * - Sair apaga a linha. Conta desativada ou excluída derruba a sessão na
  *   validação seguinte (EnsureUserIsActive do Laravel, AUTH-012).
  */
@@ -97,16 +102,30 @@ export type SessionValidation =
   | { status: 'none' }
   /** A conta foi desativada: a sessão foi apagada e o login mostra o aviso. */
   | { status: 'deactivated' }
-  | { status: 'active'; session: SessionRow; user: AuthUser; renewed: boolean };
+  | {
+      status: 'active';
+      session: SessionRow;
+      user: AuthUser;
+      renewed: boolean;
+      /** Passou do intervalo de renovação e `touch: false` deixou a renovação para quem chamou. */
+      renewalDue: boolean;
+    };
+
+/** Validade de uma sessão usada (ou renovada) em `now`. */
+export function sessionExpiryFrom(now: Date): Date {
+  return expiryFrom(now);
+}
 
 /**
  * Valida o token do cookie. Sessão vencida, de usuário excluído ou de conta
  * desativada é apagada na hora. Sessão válida é renovada (30 dias a partir
- * de agora) quando o último uso registrado passou de 15 minutos.
+ * de agora) quando o último uso registrado passou de 15 minutos — ou, com
+ * `touch: false`, devolvida com `renewalDue` para quem chamou renovar o
+ * cookie antes do banco (`getSessionState`).
  */
 export async function validateSessionToken(
   token: string | null | undefined,
-  options: Options = {},
+  options: Options & { touch?: boolean } = {},
 ): Promise<SessionValidation> {
   if (!token || token.length > MAX_TOKEN_LENGTH) {
     return { status: 'none' };
@@ -136,14 +155,73 @@ export async function validateSessionToken(
   }
   const { deletedAt: _deletedAt, ...authUser } = user;
   if (now.getTime() - session.lastSeenAt.getTime() < SESSION_TOUCH_INTERVAL_MS) {
-    return { status: 'active', session, user: authUser, renewed: false };
+    return { status: 'active', session, user: authUser, renewed: false, renewalDue: false };
   }
-  const [renewed] = await database
+  if (options.touch === false) {
+    return { status: 'active', session, user: authUser, renewed: false, renewalDue: true };
+  }
+  const renewed = await touchSession(session.id, now, { db: database });
+  return {
+    status: 'active',
+    session: renewed ?? session,
+    user: authUser,
+    renewed: true,
+    renewalDue: false,
+  };
+}
+
+/** Renova a sessão no banco (uso em `now`: mais 30 dias). Devolve a linha nova. */
+export async function touchSession(
+  sessionId: number,
+  now: Date,
+  options: Pick<Options, 'db'> = {},
+): Promise<SessionRow | null> {
+  const [renewed] = await (options.db ?? getDb())
     .update(sessions)
     .set({ lastSeenAt: now, expiresAt: expiryFrom(now) })
-    .where(eq(sessions.id, session.id))
+    .where(eq(sessions.id, sessionId))
     .returning();
-  return { status: 'active', session: renewed ?? session, user: authUser, renewed: true };
+  return renewed ?? null;
+}
+
+/**
+ * Renovação feita pelo `src/proxy.ts` (que pode gravar cookie na resposta de
+ * qualquer requisição, inclusive a de uma página): numa instrução só, renova
+ * a sessão do token **se** ela vale, é de usuário ativo e não excluído, e o
+ * último uso passou de 15 minutos; devolve a validade nova para o cookie
+ * (o mesmo valor que ficou no banco), ou `null` sem mudar nada. Nunca apaga:
+ * sessão vencida ou de conta desativada fica para a validação da página,
+ * que manda ao login com o aviso certo (AUTH-012). Duas requisições
+ * simultâneas renovam uma vez só (a segunda não passa no corte de 15 min).
+ */
+export async function renewSessionForProxy(
+  token: string | null | undefined,
+  options: Options = {},
+): Promise<Date | null> {
+  if (!token || token.length > MAX_TOKEN_LENGTH) {
+    return null;
+  }
+  const now = options.now ?? new Date();
+  const [renewed] = await (options.db ?? getDb())
+    .update(sessions)
+    .set({ lastSeenAt: now, expiresAt: expiryFrom(now) })
+    .where(
+      and(
+        eq(sessions.tokenHash, hashSessionToken(token)),
+        gt(sessions.expiresAt, now),
+        lte(sessions.lastSeenAt, new Date(now.getTime() - SESSION_TOUCH_INTERVAL_MS)),
+        exists(
+          (options.db ?? getDb())
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(eq(users.id, sessions.userId), eq(users.isActive, true), isNull(users.deletedAt)),
+            ),
+        ),
+      ),
+    )
+    .returning({ expiresAt: sessions.expiresAt });
+  return renewed?.expiresAt ?? null;
 }
 
 export async function deleteSession(sessionId: number, options: Options = {}): Promise<void> {
@@ -185,15 +263,9 @@ export async function deleteUserSessions(
   return deleted.length;
 }
 
-/** Remove sessões vencidas (para uma rotina de limpeza). Devolve quantas apagou. */
-export async function purgeExpiredSessions(options: Options = {}): Promise<number> {
-  const now = options.now ?? new Date();
-  const deleted = await (options.db ?? getDb())
-    .delete(sessions)
-    .where(lte(sessions.expiresAt, now))
-    .returning({ id: sessions.id });
-  return deleted.length;
-}
+// A limpeza das vencidas mora em `session-cleanup.ts` (o worker a agenda e não pode
+// carregar este módulo, que importa `next/headers`).
+export { purgeExpiredSessions } from './session-cleanup';
 
 // ---------------------------------------------------------------------------
 // Cookie (Server Actions e Route Handlers podem gravar; Server Components só leem)
@@ -223,22 +295,24 @@ export async function readSessionToken(): Promise<string | null> {
 
 /**
  * Grava o cookie da sessão. Em Server Component o Next não permite gravar
- * cookie: lá a chamada é ignorada (o cookie é renovado na próxima Server
- * Action ou rota que o grave), por isso `throwIfReadOnly` existe só para
- * quem precisa garantir a gravação (login).
+ * cookie: com `throwIfReadOnly: false` a chamada devolve `false` em vez de
+ * lançar (quem renova a sessão então não renova o banco, `getSessionState`);
+ * o padrão lança, para quem precisa garantir a gravação (login).
  */
 export async function setSessionCookie(
   token: string,
   expiresAt: Date,
   { throwIfReadOnly = true }: { throwIfReadOnly?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const store = await cookies();
   try {
     store.set({ name: sessionCookieName(), value: token, ...sessionCookieOptions(expiresAt) });
+    return true;
   } catch (error) {
     if (throwIfReadOnly) {
       throw error;
     }
+    return false;
   }
 }
 

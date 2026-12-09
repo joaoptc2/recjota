@@ -1,4 +1,6 @@
+import { agencyUser } from './dashboard-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import { withDatabase } from './planning-helpers';
 
 const AGENCY_AREAS = [
   'Painel',
@@ -125,4 +127,75 @@ test('sair encerra a sessão e volta para /entrar', async ({ page }) => {
   await expect(page).toHaveURL(/\/entrar$/);
   await page.goto('/painel');
   await expect(page).toHaveURL(/\/entrar\?voltar=%2Fpainel$/);
+});
+
+test('navegar pelas páginas renova o cookie junto com a sessão do banco: o navegador não perde a sessão antes do servidor (PUSH-SESSAO-COOKIE)', async ({
+  page,
+  context,
+  playwright,
+  baseURL,
+}) => {
+  const user = await agencyUser('gestor', []);
+  await login(page, user.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const sessionCookie = async () =>
+    (await context.cookies()).find((cookie) => cookie.name.endsWith('rj_session'));
+  const original = await sessionCookie();
+  if (original === undefined) throw new Error('sem o cookie de sessão depois do login');
+  const ageSession = () =>
+    withDatabase((db) =>
+      db.query(
+        `update sessions set last_seen_at = now() - interval '20 minutes',
+           expires_at = now() + interval '1 day' where user_id = $1`,
+        [user.id],
+      ),
+    );
+  const dbExpires = () =>
+    withDatabase(async (db) => {
+      const { rows } = await db.query<{ expires: string }>(
+        'select floor(extract(epoch from expires_at))::bigint as expires from sessions where user_id = $1',
+        [user.id],
+      );
+      return Number(rows[0]?.expires);
+    });
+
+  // A sessão envelhece: último uso há 20 minutos (a renovação de 15 min venceu). Um GET de
+  // página (Server Component, que não pode gravar cookie) com o cookie desta sessão: a
+  // resposta traz o `Set-Cookie` com a validade nova, a mesma que ficou no banco.
+  await ageSession();
+  const api = await playwright.request.newContext({
+    baseURL,
+    extraHTTPHeaders: { cookie: `${original.name}=${original.value}` },
+  });
+  try {
+    const response = await api.get('/painel', { maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    const setCookie = response
+      .headersArray()
+      .filter((header) => header.name.toLowerCase() === 'set-cookie')
+      .map((header) => header.value)
+      .find((value) => value.startsWith(`${original.name}=`));
+    expect(setCookie, 'a página regrava o cookie de sessão').toBeDefined();
+    expect(setCookie).toContain(`${original.name}=${original.value};`);
+    expect(setCookie).toMatch(/HttpOnly/i);
+    expect(setCookie).toMatch(/SameSite=Lax/i);
+    const expires = /Expires=([^;]+)/i.exec(setCookie ?? '')?.[1] ?? '';
+    const renewed = await dbExpires();
+    expect(renewed).toBeGreaterThan(Date.now() / 1000 + 29 * 24 * 60 * 60);
+    expect(Math.floor(new Date(expires).getTime() / 1000)).toBe(renewed);
+  } finally {
+    await api.dispose();
+  }
+
+  // No navegador: de novo vencida a renovação, uma navegação comum regrava o cookie com a
+  // validade do banco.
+  await ageSession();
+  await page.goto('/painel');
+  await expect(page).toHaveURL(/\/painel$/);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  const browserRenewed = await dbExpires();
+  expect(browserRenewed).toBeGreaterThan(Date.now() / 1000 + 29 * 24 * 60 * 60);
+  await expect
+    .poll(async () => Math.floor((await sessionCookie())?.expires ?? 0))
+    .toBe(browserRenewed);
 });

@@ -590,7 +590,7 @@ test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo
   await expect(page.getByRole('dialog')).toContainText(`Reemitir o link de Bruno ${tag}?`);
   await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
   await expect(bruno.getByTestId('reissue-feedback')).toContainText(
-    'Link novo emitido; o anterior deixou de valer.',
+    'Link novo emitido; os links anteriores desta pessoa para este post deixaram de valer.',
   );
   const url = bruno.getByTestId('issued-link-url');
   await expect(url).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
@@ -602,10 +602,30 @@ test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo
     { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
     { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
   ]);
+  const firstPath = new URL(await url.inputValue()).pathname;
 
-  // O link novo abre a tela de aprovação sem login.
+  // De novo pela linha antiga (já revogada): o diálogo diz que o link mais novo da pessoa
+  // também cai, e cai mesmo — nunca ficam dois links válidos para o Bruno.
+  await reissue.click();
+  await expect(page.getByRole('dialog')).toContainText(
+    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo.',
+  );
+  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+  await expect(links.locator('summary')).toHaveText('Links enviados (4)');
+  await expect(url).not.toHaveValue(new RegExp(`${firstPath}$`));
+  await expect(reissue).toBeFocused();
+  expect(await linksOfPost(post.id)).toEqual([
+    { recipient: `Rita ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
+  ]);
+
+  // O link da primeira reemissão não abre mais; o novo abre a tela de aprovação sem login.
   const path = new URL(await url.inputValue()).pathname;
   await page.context().clearCookies();
+  await page.goto(firstPath);
+  await expect(page.getByText('Este link foi revogado pela agência.')).toBeVisible();
   await page.goto(path);
   await expect(page.getByRole('heading', { name: 'Aprovar post' })).toBeVisible();
 });

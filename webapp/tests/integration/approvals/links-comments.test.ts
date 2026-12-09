@@ -1,13 +1,17 @@
+import { and, eq, isNull } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { getDb } from '@/server/db/client';
+import { approvalLinks } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { createPostComment } from '@/server/modules/approvals/actions/comment';
 import { approveAllPending, decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { reissueApprovalLink, revokeApprovalLink } from '@/server/modules/approvals/actions/links';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import { issueBatchLink } from '@/server/modules/approvals/links';
 import { openMagicLinkPost } from '@/server/modules/approvals/magic-link';
 import { getPostApprovalPanel } from '@/server/modules/approvals/queries';
 import { getPostDetail } from '@/server/modules/posts/queries';
-import { ApprovalStatus, PostStatus } from '@/shared/enums';
+import { ApprovalStatus, PostStatus, RoleName } from '@/shared/enums';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import {
   approvalScenario,
@@ -19,7 +23,8 @@ import {
   tokenOf,
 } from '../../helpers/approvals';
 import { resetDb, resetRedis } from '../../helpers/db';
-import { createClient, createPost } from '../../helpers/factories';
+import { createClient, createPost, createUser } from '../../helpers/factories';
+import { holdLock, settle, sqlState, waitForLockWaiters } from '../../helpers/locks';
 import { mailsTo, useInlineMail } from '../../helpers/mail';
 
 /**
@@ -227,6 +232,135 @@ describe('revogar e reemitir links', () => {
     await expect(
       reissueApprovalLink(s.ctx.gestor, { linkUlid: links[1]?.ulid }, NOW),
     ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('reemitir pela linha de um link já revogado revoga também o link mais novo da pessoa: nunca dois válidos (APROVACAO-034)', async () => {
+    const s = await approvalScenario({ approvers: 2 });
+    const post = await readyPost(s.client.id, s.account.id);
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    // O reenvio emite links novos e deixa os antigos valendo: a pessoa já tem dois válidos.
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    const before = await linksOf(post);
+    expect(before.map((link) => link.revokedAt)).toEqual([null, null, null, null]);
+    const marcos = before.filter((link) => link.recipientEmail === s.approver?.email);
+    expect(marcos).toHaveLength(2);
+
+    const first = await reissueApprovalLink(s.ctx.gestor, { linkUlid: marcos[0]?.ulid }, NOW);
+    // Os dois links da pessoa caíram (o da linha e o do reenvio); o outro aprovador não foi tocado.
+    const valid = async () =>
+      (await linksOf(post))
+        .filter((link) => link.revokedAt === null)
+        .map((link) => link.recipientEmail?.toLowerCase());
+    expect(await valid()).toEqual([
+      s.approvers[1]?.email,
+      s.approvers[1]?.email,
+      s.approver?.email,
+    ]);
+
+    // De novo pela linha antiga, já revogada: o link da primeira reemissão também cai.
+    const second = await reissueApprovalLink(s.ctx.gestor, { linkUlid: marcos[0]?.ulid }, NOW);
+    expect(await valid()).toEqual([
+      s.approvers[1]?.email,
+      s.approvers[1]?.email,
+      s.approver?.email,
+    ]);
+    expect(
+      await openMagicLinkPost(tokenOf(first.link.url), { ip: '203.0.113.20', now: NOW }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'Este link foi revogado pela agência.' });
+    expect(
+      await openMagicLinkPost(tokenOf(second.link.url), { ip: '203.0.113.21', now: NOW }),
+    ).toMatchObject({ kind: 'post' });
+    // E-mail em maiúsculas é a mesma pessoa.
+    await getDb()
+      .update(approvalLinks)
+      .set({ recipientEmail: (s.approver?.email ?? '').toUpperCase() })
+      .where(eq(approvalLinks.id, marcos[1]?.id ?? 0));
+    await reissueApprovalLink(s.ctx.gestor, { linkUlid: marcos[1]?.ulid }, NOW);
+    expect(await valid()).toEqual([
+      s.approvers[1]?.email,
+      s.approvers[1]?.email,
+      s.approver?.email,
+    ]);
+  });
+
+  it('duas reemissões simultâneas do mesmo link (duas abas): a segunda espera a primeira e revoga o link dela', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    const [old] = await linksOf(post);
+    // Segura o post: as duas reemissões param nele e seguem uma depois da outra.
+    const hold = await holdLock('select id from posts where id = $1 for update', [post.id]);
+    const one = settle(reissueApprovalLink(s.ctx.gestor, { linkUlid: old?.ulid }, NOW));
+    const two = settle(reissueApprovalLink(s.ctx.gestor, { linkUlid: old?.ulid }, NOW));
+    await waitForLockWaiters(2);
+    await hold.release();
+    const results = await Promise.all([one, two]);
+    for (const result of results) {
+      expect(result.ok, String(!result.ok && result.error)).toBe(true);
+    }
+    const links = await linksOf(post);
+    expect(links).toHaveLength(3);
+    expect(links.filter((link) => link.revokedAt === null)).toHaveLength(1);
+  });
+
+  it('link avulso: reemitir revoga os avulsos do post e não toca nos de quem tem destinatário', async () => {
+    const s = await approvalScenario({ approvers: 0 });
+    const post = await readyPost(s.client.id, s.account.id);
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    const named = await createUser({
+      email: `nova-${s.client.id}@acme.test`,
+      role: RoleName.ClientAdmin,
+      clients: [s.client],
+    });
+    await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
+    const before = await linksOf(post);
+    expect(before.map((link) => link.recipientEmail)).toEqual([null, null, named.email]);
+    const result = await reissueApprovalLink(s.ctx.gestor, { linkUlid: before[0]?.ulid }, NOW);
+    expect(result.link.recipientEmail).toBeNull();
+    const after = await linksOf(post);
+    expect(after.map((link) => [link.recipientEmail, link.revokedAt === null])).toEqual([
+      [null, false],
+      [null, false],
+      [named.email, true],
+      [null, true],
+    ]);
+  });
+
+  it('lote: duas reemissões simultâneas de links diferentes da mesma pessoa, sem impasse e com um link válido só', async () => {
+    const s = await approvalScenario();
+    const first = await issueBatchLink(getDb(), {
+      clientId: s.client.id,
+      recipient: { email: s.approver?.email ?? '', name: 'Marcos da Acme' },
+      createdBy: s.gestor.id,
+      deadlineHours: 48,
+      now: NOW,
+    });
+    const second = await issueBatchLink(getDb(), {
+      clientId: s.client.id,
+      recipient: { email: s.approver?.email ?? '', name: 'Marcos da Acme' },
+      createdBy: s.gestor.id,
+      deadlineHours: 48,
+      now: NOW,
+    });
+    const hold = await holdLock('select id from approval_links where id = any($1) for update', [
+      [first.link.id, second.link.id],
+    ]);
+    const one = settle(reissueApprovalLink(s.ctx.gestor, { linkUlid: first.link.ulid }, NOW));
+    const two = settle(reissueApprovalLink(s.ctx.gestor, { linkUlid: second.link.ulid }, NOW));
+    await waitForLockWaiters(2);
+    await hold.release();
+    const results = await Promise.all([one, two]);
+    for (const result of results) {
+      expect(sqlState(!result.ok ? result.error : null)).not.toBe('40P01');
+      expect(result.ok, String(!result.ok && result.error)).toBe(true);
+    }
+    const batch = await getDb()
+      .select()
+      .from(approvalLinks)
+      .where(and(eq(approvalLinks.clientId, s.client.id), isNull(approvalLinks.postId)));
+    expect(batch).toHaveLength(4);
+    expect(batch.filter((link) => link.revokedAt === null)).toHaveLength(1);
   });
 });
 

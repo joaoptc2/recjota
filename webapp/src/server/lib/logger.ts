@@ -1,5 +1,6 @@
 import 'server-only';
 import pino, { type Logger, type LoggerOptions } from 'pino';
+import { safeDatabaseErrorFields } from './db-errors';
 
 /**
  * Log estruturado (JSON) com mascaramento de segredos em qualquer
@@ -185,6 +186,17 @@ function redactEntries(
 }
 
 function redactError(error: Error, depth: number, seen: WeakSet<object>): Record<string, unknown> {
+  // Erro do banco (`DrizzleQueryError`, erro do pg): só os campos sem dado — os
+  // parâmetros da consulta e o `detail` do Postgres podem trazer token, endereço
+  // de push ou e-mail (`src/server/lib/db-errors.ts`). O resto das propriedades
+  // não entra; a causa (o erro do pg) passa pelo mesmo caminho.
+  const database = safeDatabaseErrorFields(error);
+  if (database !== null) {
+    if (error.cause !== undefined) {
+      database.cause = redactValue(error.cause, depth + 1, seen);
+    }
+    return database;
+  }
   const output: Record<string, unknown> = {
     type: error.name,
     message: sanitizeString(error.message),
@@ -236,9 +248,11 @@ export function buildLoggerOptions(overrides: LoggerOptions = {}): LoggerOptions
         const safeArgs: unknown[] = [];
         if (first instanceof Error) {
           // logger.error(err, 'msg?'): mantém o formato { err: {...} } do pino.
-          safeArgs.push({ err: redactDeep(first) });
+          const err = redactDeep(first) as { message?: unknown };
+          safeArgs.push({ err });
           if (rest.length === 0) {
-            safeArgs.push(sanitizeString(first.message));
+            // A mensagem já redigida (a do erro do banco sai sem os parâmetros).
+            safeArgs.push(typeof err.message === 'string' ? err.message : '');
           }
         } else {
           safeArgs.push(redactDeep(first));
@@ -253,8 +267,33 @@ export function buildLoggerOptions(overrides: LoggerOptions = {}): LoggerOptions
   };
 }
 
+/**
+ * O pino não passa os campos de `child(bindings)` pelo `formatters.bindings`
+ * (ele o troca por um que devolve os campos como vieram): sem isto, um
+ * segredo ou um erro do banco num `child({...})` iria cru para o log. Os
+ * filhos herdam o `child` trocado (cada filho é `Object.create(pai)`).
+ */
+function redactChildBindings(instance: Logger): Logger {
+  const original = instance.child;
+  instance.child = function child(this: Logger, bindings, options) {
+    return original.call(this, redactDeep(bindings) as typeof bindings, options);
+  } as Logger['child'];
+  return instance;
+}
+
+/** Monta um logger com as opções e o mascaramento (o raiz e os testes usam). */
+export function buildLogger(
+  overrides: LoggerOptions = {},
+  destination?: pino.DestinationStream,
+): Logger {
+  const options = buildLoggerOptions(overrides);
+  return redactChildBindings(
+    destination === undefined ? pino(options) : pino(options, destination),
+  );
+}
+
 /** Logger raiz da aplicação. */
-export const logger: Logger = pino(buildLoggerOptions());
+export const logger: Logger = buildLogger();
 
 /** Logger filho com contexto fixo (ex.: `{ module: 'publishing', postId }`). */
 export function createLogger(bindings: Record<string, unknown>): Logger {

@@ -9,6 +9,7 @@ import { type DbOrTx, getDb } from '@/server/db/client';
 import { clientSettings, clients, posts, socialAccounts } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { NotFoundError, ValidationError } from '@/server/lib/errors';
+import { memoizePerRequest } from '@/server/lib/request-memo';
 import { isUlid } from '@/server/lib/ulid';
 import type { ClientStatus } from '@/shared/enums';
 import { readLogoFile } from './logo-storage';
@@ -348,3 +349,9 @@ export async function resolveClientSelection(
   // Alcança, mas o filtro de cliente ativo a tirou da lista: segue o padrão do modo.
   return { options, selected: mode === 'required' ? (options[0] ?? null) : null };
 }
+
+/** `getClientDetail` uma vez por requisição (página e `generateMetadata`; mesma autorização). */
+export const loadClientDetailPage = memoizePerRequest(getClientDetail);
+
+/** `getClientForEdit` uma vez por requisição (página e `generateMetadata`; mesma autorização). */
+export const loadClientEditPage = memoizePerRequest(getClientForEdit);

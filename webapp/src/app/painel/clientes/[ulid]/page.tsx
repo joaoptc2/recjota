@@ -18,8 +18,8 @@ import { InviteForm } from '@/components/users/invite-form';
 import { LinkMemberForm } from '@/components/users/link-member-form';
 import { RoleForm } from '@/components/users/role-form';
 import { formatCalendarDate } from '@/server/lib/dates';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getClientDetail } from '@/server/modules/clients/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadClientDetailPage } from '@/server/modules/clients/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial } from '@/server/modules/shell/queries';
@@ -33,8 +33,11 @@ type Params = { params: Promise<{ ulid: string }> };
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const detail = await withPageErrors(() => getClientDetail(ctx, ulid));
-  return { title: detail.name };
+  // No 403, o título da página de acesso negado (não o do not-found raiz).
+  return titleOrHttpInterrupt(
+    () => loadClientDetailPage(ctx, ulid),
+    (detail) => detail.name,
+  );
 }
 
 const INACTIVE_BADGE = NEUTRAL_BADGE;
@@ -56,7 +59,7 @@ export default async function ClientPage({
 }: Params & { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const detail = await withPageErrors(() => getClientDetail(ctx, ulid));
+  const detail = await withPageErrors(() => loadClientDetailPage(ctx, ulid));
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
   const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
   const notice = panelNoticeText((await searchParams).aviso);

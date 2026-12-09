@@ -351,12 +351,23 @@ export const APPROVAL_MESSAGES = Object.freeze({
   linkRevoked: 'Link revogado. Quem tiver este link não consegue mais decidir por ele.',
   linkAlreadyRevoked: 'Este link já estava revogado.',
   linkNotFound: 'Este link não existe mais. Atualize a página para ver os links atuais deste post.',
+  /**
+   * Reemitir revoga o link da linha e os outros que ainda valem para a mesma
+   * pessoa (os de versão antiga já não valiam): "os links anteriores".
+   */
   linkReissued:
-    'Link novo emitido; o anterior deixou de valer. Copie o link abaixo ou mande por WhatsApp.',
+    'Link novo emitido; os links anteriores desta pessoa para este post deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+  linkReissuedAvulso:
+    'Link avulso novo emitido; os links avulsos anteriores deste post deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
   linkReissueConnectionLost:
     'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido. Confira a conexão e atualize a página antes de tentar de novo.',
   linkReissuedEmailed:
-    'Link novo emitido e enviado por e-mail; o anterior deixou de valer. Ele também está abaixo para copiar.',
+    'Link novo emitido e enviado por e-mail; os links anteriores desta pessoa para este post deixaram de valer. Ele também está abaixo para copiar.',
+  /** Diálogo do "Reemitir" (vale também na linha de um link já revogado). */
+  linkReissueConfirm:
+    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. O novo vai por e-mail se a pessoa ainda for aprovadora deste cliente, e aparece aqui para copiar ou mandar por WhatsApp.',
+  linkReissueConfirmAvulso:
+    'Todos os links avulsos deste post deixam de valer, inclusive os que já foram mandados a outras pessoas. O novo aparece aqui para copiar ou mandar por WhatsApp.',
   // Tela do link
   /** O que a página 404 do link diz (`/aprovar/not-found.tsx`), também na decisão. */
   magicLinkGone:

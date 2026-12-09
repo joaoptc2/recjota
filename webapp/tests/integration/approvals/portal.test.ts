@@ -1,9 +1,14 @@
+import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { getDb } from '@/server/db/client';
+import { clients } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { createPostComment } from '@/server/modules/approvals/actions/comment';
+import { decideFromPortal } from '@/server/modules/approvals/actions/decide';
 import { getPortalHome, getPortalPost, getPortalReports } from '@/server/modules/portal/queries';
 import { PostStatus, RoleName } from '@/shared/enums';
-import { approvalScenario, commentsOf } from '../../helpers/approvals';
+import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { approvalScenario, commentsOf, reloadPost } from '../../helpers/approvals';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -251,8 +256,12 @@ describe('Post para revisão (APROVACAO-136, APROVACAO-137, APROVACAO-242, APROV
     });
     // Aguardando sem pedido: explica que falta a equipe reenviar (APROVACAO-285).
     const noRequest = await createPost({ clientId: s.client.id, state: 'awaitingClient' });
-    expect((await getPortalPost(approver, noRequest.ulid)).waitingNote).toContain(
-      'ainda vai reenviar',
+    expect((await getPortalPost(approver, noRequest.ulid)).waitingNote).toBe(
+      QUEUE_MESSAGES.waitingResendPortal,
+    );
+    // O visualizador não recebe o e-mail do pedido: o texto não o promete.
+    expect((await getPortalPost(s.ctx.viewer, noRequest.ulid)).waitingNote).toBe(
+      QUEUE_MESSAGES.waitingResendPortalViewer,
     );
   });
 
@@ -276,6 +285,50 @@ describe('Post para revisão (APROVACAO-136, APROVACAO-137, APROVACAO-242, APROV
     const visible = await createPost({ clientId: s.client.id, status: PostStatus.Rejected });
     await createPostComment(s.ctx.viewer, { postUlid: visible.ulid, body: 'Concordo' });
     expect((await commentsOf(visible))[0]?.isInternal).toBe(false);
+  });
+});
+
+describe('cliente arquivado no portal (PORTAL-ARQUIVADO-404)', () => {
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  it('quem tinha vínculo lê "Este perfil não está mais ativo" (404) na página, na decisão e no comentário; quem não tinha continua com o 403', async () => {
+    const s = await approvalScenario();
+    const other = await approvalScenario({ client: { name: 'Bonsai Studio' } });
+    const post = await createPost({ clientId: s.client.id, state: 'awaitingClient' });
+    await createApproval({ post });
+    await getDb().update(clients).set({ deletedAt: NOW }).where(eq(clients.id, s.client.id));
+    // Contexto novo, montado depois do arquivamento: o cliente já saiu dos clientes do usuário.
+    const approver = await contextFor(s.approver ?? s.gestor);
+    const viewer = await contextFor(s.viewer);
+    expect(approver.accessibleClientIds).toEqual([]);
+
+    const archived = { message: QUEUE_MESSAGES.portalArchivedClient };
+    await expect(getPortalPost(approver, post.ulid)).rejects.toThrow(NotFoundError);
+    await expect(getPortalPost(approver, post.ulid)).rejects.toMatchObject(archived);
+    await expect(getPortalPost(viewer, post.ulid)).rejects.toMatchObject(archived);
+    await expect(
+      decideFromPortal(approver, { postUlid: post.ulid, decision: 'approved' }, NOW),
+    ).rejects.toMatchObject({ ...archived, status: 404 });
+    await expect(
+      createPostComment(approver, { postUlid: post.ulid, body: 'Ainda dá?' }),
+    ).rejects.toMatchObject({ ...archived, status: 404 });
+    expect((await reloadPost(post)).status).toBe(PostStatus.AwaitingClient);
+    expect(await commentsOf(post)).toEqual([]);
+
+    // Quem nunca foi do cliente arquivado não descobre nada: o 403 genérico da policy.
+    const outsider = other.ctx.approver;
+    if (outsider === null) throw new Error('sem aprovador');
+    await expect(getPortalPost(outsider, post.ulid)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      decideFromPortal(outsider, { postUlid: post.ulid, decision: 'approved' }, NOW),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    // A equipe da agência vinculada fica com o 403 (a frase manda falar com a agência).
+    await expect(
+      createPostComment(await contextFor(s.gestor), { postUlid: post.ulid, body: 'Nota' }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 

@@ -217,9 +217,25 @@ zod dos formulários (mensagens do Laravel) em `src/shared/schemas/auth.ts`;
 caminhos (`/entrar`, `/painel`, `/portal`...) em `src/shared/routes.ts`.
 Diferenças em relação ao Laravel, e por quê:
 
-- **Sessão:** um cookie `rj_session` persistente que vence em 30 dias sem uso
-  (renovado no banco no máximo a cada 15 min e no cookie quando a requisição
-  permite gravar — Server Action ou Route Handler). O "Manter conectado" do
+- **Sessão:** um cookie `rj_session` persistente que vence em 30 dias sem uso,
+  renovado no máximo a cada 15 min **sempre junto no banco e no cookie, com
+  a mesma validade**: o banco nunca vale por mais tempo que o cookie. Quem
+  renova: o `src/proxy.ts`, em todo GET/HEAD com o cookie
+  (`renewSessionForProxy`: uma instrução que só renova sessão válida de
+  usuário ativo e não excluído, nunca apaga; a resposta regrava o cookie),
+  e o `getSessionState` onde o cookie pode ser gravado (Server Action, Route
+  Handler, o envio de mídia que fica fora do proxy) — ele grava o cookie
+  primeiro e só então o banco. Num Server Component fora do proxy (prefetch
+  do `<Link>`) o cookie não pode ser gravado, e o banco não é renovado.
+  POST fica fora do proxy porque a própria ação regrava o cookie (e o login
+  troca por outro: dois `Set-Cookie` de mesmo nome dependeriam da ordem).
+  Antes, a página renovava só o banco: o cookie vencia no navegador semanas
+  antes da linha em `sessions`, a pessoa já deslogada continuava recebendo
+  os avisos presos à sessão (seção 23), e quem entrasse depois no mesmo
+  navegador não tinha cookie anterior para o `replaceSessionCookie`
+  encerrar (PUSH-SESSAO-COOKIE; testes em `tests/integration/shell/proxy.test.ts`,
+  `auth/current-user.test.ts`, `notifications/push.test.ts` e o e2e
+  `acesso.spec.ts`). O "Manter conectado" do
   Laravel some: toda sessão já dura 30 dias de inatividade. Sair apaga só a
   sessão atual (outros dispositivos continuam), como no Laravel.
 - **Conta desativada** não perde as sessões na hora: a validação seguinte
@@ -417,6 +433,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | renovar-tokens | diário 03:00 | renova tokens do Instagram que vencem em 10 dias |
 | renovar-tokens-nuvem | diário 03:20 | renova tokens Drive/OneDrive, avisa quando revogado |
 | limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido; na Fase C, downloads da nuvem) e reenfileira as miniaturas de mídia que ficaram `pending` |
+| limpar-sessoes | diário 02:40 | apaga as sessões vencidas (`purgeExpiredSessions`, em `src/server/auth/session-cleanup.ts`, que o worker carrega sem `next/headers`) e, em cascata, as inscrições de avisos presas a elas; idempotente (Fase B, bloco 3: a função existia desde a Fase A sem agendamento, e a sessão de quem não voltava ficava para sempre) |
 | coletar-metricas-contas | diário 04:10 | insights de conta (dia anterior) |
 | coletar-metricas-posts | diário 04:40 | insights dos posts dos últimos 30 dias |
 | relatorios-mensais | dia 1, 09:00 | gera PDF do mês anterior e envia |
@@ -624,6 +641,23 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - Webhook do Instagram valida assinatura HMAC (`X-Hub-Signature-256`).
 - LGPD: exportação em zip e exclusão definitiva por cliente, retenção de logs,
   consentimento registrado na conexão de contas.
+- **Erro do banco nunca leva os valores da consulta ao log** (Fase B, bloco
+  3, pendência do D3): o `DrizzleQueryError` traz os parâmetros em `params`,
+  na mensagem ("Failed query: …\nparams: …") e no `stack`, e o erro do pg traz
+  em `detail` o valor que violou a chave e, na mensagem, o literal recusado —
+  hash de token, endereço de push com a credencial, chave `auth`, e-mail.
+  `src/server/lib/db-errors.ts` reconhece os dois e deixa só mensagem (sem o
+  literal), código, gravidade, constraint, tabela, coluna, esquema, rotina e
+  o SQL com os marcadores `$1…`; os parâmetros viram `[REDACTED] (n)`. Vale
+  em todo caminho: o logger (`err`, erro como primeiro argumento, aninhado
+  em objeto, lista ou `cause`, e os campos de `child(...)`, que o pino não
+  passava pelo formatador), o stderr do Next (o `register()` de
+  `src/instrumentation.ts` limpa no próprio objeto os erros do banco que o
+  Next imprime com `console.error` quando uma página ou ação não trata o
+  erro) e o Redis do BullMQ (o worker limpa o erro antes de o BullMQ gravar
+  `failedReason` e `stacktrace`). Testes em `tests/unit/lib/logger.test.ts` e
+  `tests/integration/db/db-error-redaction.test.ts` (erro real de chave
+  duplicada).
 
 ## 11. Testes e CI
 
@@ -872,7 +906,25 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   "Detalhe" (o `forbidden()` não carrega mensagem; as das policies são
   genéricas). 419/429/503 ficam no catálogo `src/components/errors/error-content.ts`
   para as telas que precisarem; Server Actions mostram o 429 no formulário.
-  O 500 mostra o `digest`, que liga ao log. **Sem `loading.tsx` nas áreas
+  O 500 mostra o `digest`, que liga ao log. **Título da aba no 403** (Fase
+  B, bloco 3): uma interrupção HTTP lançada no `generateMetadata` é
+  resolvida pelo Next com a convenção do not-found, e o 403 saía com o
+  título "Página não encontrada". Toda página com `generateMetadata` que pode
+  negar (cliente, editar cliente, evento do calendário, "Post para revisão")
+  usa `titleOrHttpInterrupt` (`page-guards.ts`): na negativa da policy,
+  devolve o título da página de acesso negado; no 404, o `notFound()`
+  continua saindo do `generateMetadata` (só assim vale o `metadata` do
+  `not-found.tsx` mais próximo); a página em si segue com `withPageErrors`.
+  A leitura é feita **uma vez por requisição** para a página e o
+  `generateMetadata` (`memoizePerRequest` em `src/server/lib/request-memo.ts`,
+  chave = o contexto da requisição, que o `cache()` do React em
+  `requireAgencyContext`/`requireClientContext` torna o mesmo objeto nos
+  dois, mais o ULID; a primeira chamada roda a leitura com a policy e a
+  segunda recebe a mesma promessa, com o mesmo resultado ou o mesmo erro):
+  `loadClientDetailPage`, `loadClientEditPage`, `loadEventPage` e
+  `loadPortalPostPage`. Antes cada visita repetia a consulta inteira. E2e
+  com `toHaveTitle` no 200, no 403 e no 404 (`clientes.spec.ts`, e o portal
+  em `fila-portal.spec.ts`). **Sem `loading.tsx` nas áreas
   logadas:** com ele a resposta começa a ser enviada antes da checagem e um
   `forbidden()`/`notFound()` sai com status 200 (o Next só manda 403/404 antes
   do streaming). O `Skeleton` fica para trechos em `<Suspense>` que não
@@ -2563,8 +2615,18 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   vai para o alerta do topo, que recebe o foco, porque o botão some) e
   "Reemitir" (link da versão atual com pedido pendente dessa versão, também
   já revogado; diálogo de confirmação; policy `update`;
-  `reissueApprovalLink`): o link novo vai ao mesmo destinatário, por e-mail
-  se ele ainda for aprovador ativo, e aparece **na própria linha**
+  `reissueApprovalLink`): antes de emitir, revoga o link da linha **e todos
+  os outros que ainda valem para o mesmo destinatário** no post e na versão
+  atual (e-mail igual sem diferenciar maiúsculas; sem destinatário, os links
+  avulsos do post; no lote, os do cliente). Reemitir pela linha de um link já
+  revogado, ou duas reemissões simultâneas do mesmo link (duas abas, uma
+  esperando a outra na trava do post), deixa **um** link válido para a
+  pessoa, e o diálogo ("Os links desta pessoa para este post deixam de
+  valer, inclusive um mais novo que ainda esteja valendo") e o retorno ("os
+  links anteriores desta pessoa para este post deixaram de valer") dizem o
+  que acontece; antes só o link da linha era revogado e a reemissão pela
+  linha antiga deixava dois válidos. O link novo vai ao mesmo destinatário,
+  por e-mail se ele ainda for aprovador ativo, e aparece **na própria linha**
   (`IssuedLinks`) para copiar ou mandar por WhatsApp; o foco volta ao
   "Reemitir", que continua na tela, e o retorno é estado da linha (a tela
   relida acrescenta o link novo sem apagá-lo); sem conexão, a linha diz "Sem
@@ -2604,11 +2666,15 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   variante (o corpo da assinatura é JSON em base64url, legível por quem tem a
   URL: o id inteiro do link revelaria o contador de links de todos os
   clientes; o teste decodifica a URL e confere). Para a mídia, o handler
-  confere a cada pedido o link (revogado → 404, vencido → 410), que o asset é
-  do cliente do link e, no link de um post, que o post existe e continua na
-  versão do link (editado em "Aguardando cliente", o que não revoga o link,
-  ou excluído → 410: a URL já entregue não serve a mídia de uma versão que
-  morreu). A logo confere só o link e o cliente (não arquivado) e aparece
+  confere a cada pedido o link (revogado → 404, vencido → 410), que o
+  cliente do link não foi arquivado (→ 404, a mesma resposta da logo e da
+  tela; antes a URL já entregue servia a mídia por até 2 h depois do
+  arquivamento), que o asset é do cliente do link e, no link de um post, que
+  o post existe e continua na versão do link (editado em "Aguardando
+  cliente", o que não revoga o link, ou excluído → 410: a URL já entregue
+  não serve a mídia de uma versão que morreu). No link de lote, a mídia tem
+  de ser de um post do cliente que ainda aguarda o cliente (a tela do lote
+  só mostra esses): decidido, retirado ou excluído → 410. A logo confere só o link e o cliente (não arquivado) e aparece
   também na tela "Link indisponível" (antes ela quebrava no link revogado ou
   vencido). Entrega só miniatura/preview (ou o original de imagem),
   `Cache-Control: private, max-age=600`, `nosniff`, `X-Robots-Tag`. No
@@ -2646,7 +2712,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   revogar links; o envio trava o post antes do pedido e dos links novos; o
   **lembrete** lê o candidato sem trava e, na transação, trava o post e só
   então o pedido, conferindo tudo de novo; a **reemissão** carrega o link sem
-  trava, autoriza, trava o post e só então o link. (Antes o lembrete travava
+  trava, autoriza, trava o post e só então o link (e revoga os outros links
+  da pessoa com o post já travado; o link de lote, sem post, usa antes uma
+  trava consultiva por cliente, `approval-batch-links:{id}`). (Antes o lembrete travava
   o pedido e, pela chave estrangeira do link novo, esperava o post, e a
   reemissão travava o link e depois o post: com a decisão no meio, o Postgres
   abortava uma das duas com impasse — a do cliente via a mensagem genérica de
@@ -2791,9 +2859,12 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   token em log), `magic-link.test.ts` (abrir, mídia assinada, motivos, usos
   simultâneos, limite por IP, decisões, link + portal simultâneos, duplo
   envio, publicação automática, isolamento, 410, edição com o link aberto,
-  NUL, mídia por ULID e 410 da versão antiga, cliente arquivado),
+  NUL, mídia por ULID e 410 da versão antiga, cliente arquivado — na tela,
+  na decisão e na mídia —, mídia do lote só de post que aguarda o cliente),
   `reminders.test.ts`, `links-comments.test.ts` (aprovar todos, comentários,
-  revogar, reemitir, seção da página do post com `canReissue`),
+  revogar, reemitir — pela linha já revogada, duas simultâneas, avulso e
+  lote sem impasse, sempre um link válido por pessoa —, seção da página do
+  post com `canReissue`),
   `lock-order.test.ts` (corridas determinísticas lembrete × decisão,
   reemissão × decisão e lembrete × edição; falha isolada no lembrete),
   `parity.test.ts` (reenvio depois de ajustes sem editar, prazo só
@@ -2893,7 +2964,12 @@ Push são do D3. Onde mora cada coisa:
   de atrasados (só na agência) não olham pedido de versão morta. Post
   `awaiting_client` sem pedido da versão atual (devolvido ao cliente por
   edição, APROVACAO-285) não tem botão de decisão: o cartão explica que
-  falta reenviar (agência) ou que a equipe vai reenviar (portal).
+  falta reenviar (agência) ou que a equipe vai reenviar (portal). No portal
+  (fila e "Post para revisão"), "Você recebe um e-mail quando ele chegar" só
+  aparece para quem recebe o e-mail do pedido (`client_admin` no vínculo com
+  o cliente do post, `approvalEmailClientIds`, os critérios de
+  `approversOf`); o visualizador lê "Quem aprova pelo cliente recebe um
+  e-mail quando ele chegar…".
 - **Botões:** "Abrir"/"Fechar" (`aria-expanded`, um painel por vez); na
   agência, "Ver post" e o envio com o texto de `approvalSendLabel` (só
   `awaiting_client`, `in_review`, `changes_requested`, e só com
@@ -2941,7 +3017,18 @@ Push são do D3. Onde mora cada coisa:
   versão nova antes de decidir." sem gravar nada. No Laravel a fila decidia
   a versão nova sem que o cliente a tivesse visto. Decisão forjada fora das
   três saídas → 422 "Decisão inválida." (no Laravel, 500 ou erro no campo,
-  APROVACAO-296). Cliente arquivado → 404.
+  APROVACAO-296). Cliente arquivado → 404: owner e admin, que alcançam
+  todo cliente, recebem "O cliente deste post foi arquivado…"; o usuário do
+  cliente já não alcança o arquivado (o contexto o tira de
+  `accessibleClientIds`) e a policy nega, e `assertPortalCan`
+  (`approvals/portal-access.ts`) troca esse 403 genérico ("peça a um gestor
+  da agência para revisar o seu papel", que não ajuda) por 404 com "Este
+  perfil não está mais ativo no sistema. Se acha que é um engano, fale com a
+  agência." — só depois da negativa da policy e só para quem tem vínculo
+  com o cliente arquivado; quem nunca foi dele continua com o 403 (nada
+  revela que o post existe). O mesmo vale para a página "Post para revisão"
+  (404 do portal, que cita o perfil inativo) e para o comentário do
+  cliente. No Laravel, 403.
 - **"Aprovar todos"** (só no portal, papel global `client_admin`, filtro
   "Pendentes" e pelo menos um post decidível — no Laravel aparecia também
   sem nada decidível e respondia "Nada pendente", APROVACAO-296): confirma em
@@ -2967,7 +3054,9 @@ Push são do D3. Onde mora cada coisa:
   `/portal/posts/<ulid>` desses status responde 404 ("Post não disponível",
   com o caminho para o "Seu painel") e o comentário do cliente neles, 404
   (`createPostComment`). No Laravel o cliente via e comentava
-  (APROVACAO-201/328). Post de outro cliente continua 403 pela policy.
+  (APROVACAO-201/328). Post de outro cliente continua 403 pela policy; o de
+  um cliente arquivado com que a pessoa tinha vínculo, 404 com "Este perfil
+  não está mais ativo…" (acima, "Decisão pelo portal").
 - **Vários clientes:** a fila, o "Seu painel" e os relatórios usam a união
   dos clientes do usuário, e cada cartão/item diz de qual cliente é; o
   cabeçalho (nome, logo ou inicial, cor, título da aba) usa o primeiro
@@ -3005,7 +3094,8 @@ Push são do D3. Onde mora cada coisa:
   `notFound()` sai dele, e só assim o Next usa o `metadata` do `not-found.tsx`
   aninhado ("Post não disponível — {cliente}"; com um `metadata` fixo na
   página, o 404 ficava com o título da página); no 403, o título da página
-  de acesso negado.
+  de acesso negado (`titleOrHttpInterrupt`, seção 15). A página e o
+  `generateMetadata` fazem uma leitura só (`loadPortalPostPage`, seção 15).
 - **Relatórios:** `reports.viewAny`; sem cliente, "Nenhum perfil vinculado à
   sua conta"; com cliente, "Seguidores" e "Alcance no mês" como
   "indisponível" e o próximo passo (os números chegam com a Fase D). Nada de
@@ -3058,7 +3148,8 @@ Push são do D3. Onde mora cada coisa:
   corrida com o link), `portal.test.ts` (Seu painel, publicados no mês na
   virada em fuso negativo e positivo, prazo vencido e visualizador, sem
   cliente, dois clientes, Post para revisão, status escondidos, comentário
-  404 em rascunho e revisão interna, relatórios) e `queue-pages.test.ts`
+  404 em rascunho e revisão interna, cliente arquivado com e sem vínculo,
+  relatórios) e `queue-pages.test.ts`
   (páginas renderizadas, estado sem cliente, título da aba do post, casca
   sem nada técnico, redirecionamentos e as três Server Actions).
 - E2E (`tests/e2e/fila-portal.spec.ts`, celular e desktop): gestor envia da
@@ -3293,8 +3384,13 @@ no portal). Onde mora cada coisa:
   o mesmo navegador com outra pessoa logada passa a ser dela. Até 20
   inscrições por usuário (sai a usada há mais tempo).
 - **Botão** (`PushToggle`, no fim do painel inicial da agência e do "Seu
-  painel" do portal — só para quem decide aprovações no portal, o
-  visualizador não recebe push): estados "conferindo", "não suportado" (com
+  painel" do portal — só para quem recebe algum push: no portal, quem decide
+  aprovações, porque o visualizador não recebe push; na agência, gestor e
+  criador vinculados a um cliente não arquivado, a equipe que recebe a
+  decisão, `receivesAgencyPush` — owner e admin enxergam todos os clientes
+  sem vínculo, não estão em `decisionTeamOf` e não recebem push nenhum até a
+  Fase C; antes o botão aparecia para eles prometendo o aviso da decisão,
+  que nunca chegava): estados "conferindo", "não suportado" (com
   o caminho no iPhone: adicionar à Tela de Início e abrir por lá),
   "bloqueado" (como liberar no navegador), "indisponível" (sem chaves),
   "desativado" e "ativado". A inscrição vive no navegador (`public/sw.js`;
@@ -3316,7 +3412,10 @@ no portal). Onde mora cada coisa:
   sessões), a sessão vencida apagada na validação, e a sessão anterior do
   navegador encerrada quando outra pessoa entra nele (`replaceSessionCookie`,
   seção 4.1); a de sessão vencida ainda não apagada não conta nem recebe (o
-  worker a apaga). Inscrever exige uma sessão viva do próprio usuário,
+  worker a apaga, e a limpeza diária `limpar-sessoes` apaga a sessão
+  vencida e, em cascata, a inscrição). Isso só vale porque a sessão no banco
+  nunca dura mais que o cookie do navegador (seção 4.1, renovação no proxy):
+  quando o cookie vence, a sessão vence junto e o aparelho para de receber. Inscrever exige uma sessão viva do próprio usuário,
   travada (`FOR KEY SHARE`) até o fim da gravação: um "Sair" simultâneo
   espera, em vez de a gravação cair na chave estrangeira; sem ela, "Sua
   sessão neste aparelho terminou…" (409). Ao abrir, o botão confere se a
@@ -3369,7 +3468,11 @@ no portal). Onde mora cada coisa:
 - **Fase C:** chamar as funções de `publishing.ts` e `integrations.ts`
   dentro da transação que muda o post ou a conta e esvaziar o `MailOutbox`
   depois do commit. O push de falha já vai junto de
-  `notifyPostPublishFailed`.
+  `notifyPostPublishFailed`; ao ligar o gatilho, `receivesAgencyPush`
+  (`approvals/records.ts`) passa a incluir quem recebe a falha — owners e
+  admins ativos (o reserva de `publishingManagers`) e o autor do post — e o
+  texto do botão da agência (`PUSH_MESSAGES.agencyDescription`) ganha a
+  falha de publicação.
 - **Fase D:** `notifyMonthlyReportReady` quando o PDF estiver no disco;
   `notifySystemAlert` na verificação de saúde (o resfriamento de 12 h já está
   dentro); os indicadores de métrica do portal e de Relatórios trocam o

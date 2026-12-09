@@ -262,7 +262,9 @@ export async function reissueLinkAction(linkUlid: string): Promise<ActionResult<
       ok: true,
       message: result.emailed
         ? APPROVAL_MESSAGES.linkReissuedEmailed
-        : APPROVAL_MESSAGES.linkReissued,
+        : result.link.recipientEmail === null && result.link.recipientName === null
+          ? APPROVAL_MESSAGES.linkReissuedAvulso
+          : APPROVAL_MESSAGES.linkReissued,
       data: { links: [result.link] },
     };
   } catch (error) {

@@ -1,9 +1,9 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, or, type SQL, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { approvalLinkPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
-import { withTransaction } from '@/server/db/client';
+import { type DbOrTx, withTransaction } from '@/server/db/client';
 import { approvalLinks } from '@/server/db/schema';
 import { DomainError, NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
@@ -15,6 +15,7 @@ import { approvalLinkRefSchema } from '@/shared/schemas/approvals';
 import { issueBatchLink, issuePostLink, toIssuedLink } from '../links';
 import { MailOutbox, notifyApprovalRequested } from '../notify';
 import {
+  type ApprovalLinkRow,
   approversOf,
   clientBasics,
   findLinkByUlid,
@@ -48,14 +49,23 @@ export async function revokeApprovalLink(
 }
 
 /**
- * Reemite o link para o mesmo destinatário (o antigo é revogado): para quem
- * perdeu o e-mail ou recebeu um link vencido. Trava o post e só então o link
- * (a ordem da decisão; ARQUITETURA, seção 21) e confere tudo de novo com as
- * travas: uma decisão que chegou antes já está gravada e a reemissão recebe
- * 409, sem impasse. Link de post exige pedido
- * pendente da versão atual; o e-mail "Aprovação pendente" sai de novo só se
- * o destinatário ainda for aprovador ativo do cliente (quem perdeu o acesso
- * não recebe link novo por e-mail; o link volta para a agência mandar à mão).
+ * Reemite o link para o mesmo destinatário: para quem perdeu o e-mail,
+ * recebeu um link vencido ou teve o link encaminhado por engano. O link
+ * reemitido **e todos os outros que ainda valem para o mesmo destinatário**
+ * (mesmo post e versão atual; no lote, mesmo cliente) são revogados antes de
+ * o novo sair (`revokeRecipientLinks`): reemitir pela linha de um link já
+ * revogado, ou duas reemissões simultâneas do mesmo link (duas abas), deixam
+ * um link válido só, e o texto "os links anteriores desta pessoa deixaram de
+ * valer" é verdadeiro. Sem destinatário (link avulso), o grupo é o dos
+ * links avulsos do post. Trava o post e só então o link (a ordem da decisão;
+ * ARQUITETURA, seção 21) e confere tudo de novo com as travas: uma decisão
+ * que chegou antes já está gravada e a reemissão recebe 409, sem impasse; a
+ * segunda reemissão simultânea espera a primeira no post e revoga o link que
+ * ela emitiu. No lote (sem post), uma trava consultiva por cliente faz o
+ * mesmo papel. Link de post exige pedido pendente da versão atual; o e-mail
+ * "Aprovação pendente" sai de novo só se o destinatário ainda for aprovador
+ * ativo do cliente (quem perdeu o acesso não recebe link novo por e-mail; o
+ * link volta para a agência mandar à mão).
  */
 export async function reissueApprovalLink(
   ctx: RequestContext,
@@ -69,6 +79,15 @@ export async function reissueApprovalLink(
     assertCan(ctx, approvalLinkPolicy, 'update', found);
     // Ordem das travas do módulo, a mesma da decisão: post → link → pedido.
     // Travar o link antes do post fazia impasse com a decisão pelo mesmo link.
+    // A trava do post também enfileira duas reemissões do mesmo destinatário.
+    // O lote não tem post: a trava consultiva por cliente vem antes do link
+    // (depois dele, duas reemissões de links diferentes da mesma pessoa
+    // travariam cada uma o seu link e esperariam o da outra na revogação).
+    if (found.postId === null) {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`approval-batch-links:${found.clientId}`}, 0))`,
+      );
+    }
     const lockedPost = found.postId === null ? null : await lockPostById(found.postId, tx);
     const old = await lockLinkById(found.id, tx);
     const client = await clientBasics(old.clientId, tx);
@@ -82,11 +101,14 @@ export async function reissueApprovalLink(
       old.recipientEmail === null
         ? null
         : { email: old.recipientEmail, name: old.recipientName ?? old.recipientEmail };
-    if (old.revokedAt === null) {
-      await tx.update(approvalLinks).set({ revokedAt: now }).where(eq(approvalLinks.id, old.id));
-    }
 
     if (old.postId === null) {
+      await revokeRecipientLinks(
+        tx,
+        old,
+        and(eq(approvalLinks.clientId, old.clientId), isNull(approvalLinks.postId)),
+        now,
+      );
       const issued = await issueBatchLink(tx, {
         clientId: old.clientId,
         recipient,
@@ -111,6 +133,12 @@ export async function reissueApprovalLink(
         { code: 'approval_not_pending', status: 409 },
       );
     }
+    await revokeRecipientLinks(
+      tx,
+      old,
+      and(eq(approvalLinks.postId, post.id), eq(approvalLinks.boundVersion, post.currentVersion)),
+      now,
+    );
     const issued = await issuePostLink(tx, {
       post,
       recipient,
@@ -145,4 +173,38 @@ export async function reissueApprovalLink(
   });
   await outbox.flush();
   return result;
+}
+
+/**
+ * Revoga o link reemitido e os outros que ainda valem para o mesmo
+ * destinatário dentro de `scope` (post + versão atual, ou o lote do
+ * cliente): e-mail igual sem diferenciar maiúsculas; sem e-mail, o mesmo
+ * nome (ou nenhum: os links avulsos). Roda com o post (ou a trava do lote)
+ * já travado; o `UPDATE` relê as linhas confirmadas, então a reemissão que
+ * esperou outra na trava revoga o link que a primeira acabou de emitir.
+ */
+async function revokeRecipientLinks(
+  tx: DbOrTx,
+  old: ApprovalLinkRow,
+  scope: SQL | undefined,
+  now: Date,
+): Promise<void> {
+  const sameRecipient =
+    old.recipientEmail !== null
+      ? sql`lower(${approvalLinks.recipientEmail}) = lower(${old.recipientEmail})`
+      : and(
+          isNull(approvalLinks.recipientEmail),
+          old.recipientName === null
+            ? isNull(approvalLinks.recipientName)
+            : eq(approvalLinks.recipientName, old.recipientName),
+        );
+  await tx
+    .update(approvalLinks)
+    .set({ revokedAt: now })
+    .where(
+      and(
+        isNull(approvalLinks.revokedAt),
+        or(eq(approvalLinks.id, old.id), and(scope, sameRecipient)),
+      ),
+    );
 }

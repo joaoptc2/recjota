@@ -1,14 +1,12 @@
 import { ImageOff, Play } from 'lucide-react';
 import type { Metadata } from 'next';
 import { PostCommentForm } from '@/components/approvals/post-comment-form';
-import { ERROR_CONTENT } from '@/components/errors/error-content';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState } from '@/components/ui/display';
-import { ForbiddenError } from '@/server/lib/errors';
-import { throwAsHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
-import { getPortalPost } from '@/server/modules/portal/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadPortalPostPage } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
@@ -21,20 +19,16 @@ type Params = { params: Promise<{ ulid: string }> };
  * `not-found.tsx`, "Post não disponível"; de outro cliente (403), o da página
  * de acesso negado. O Next só usa o `metadata` do `not-found.tsx` aninhado
  * quando o `notFound()` sai daqui: com um `metadata` fixo na página, o 404
- * ficava com o título "Post para revisão".
+ * ficava com o título "Post para revisão". A leitura é a mesma da página
+ * (`loadPortalPostPage`, uma vez por requisição).
  */
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { ulid } = await params;
   const ctx = await requireClientContext();
-  try {
-    await getPortalPost(ctx, ulid);
-  } catch (error) {
-    if (error instanceof ForbiddenError) {
-      return { title: ERROR_CONTENT[403].title };
-    }
-    throwAsHttpInterrupt(error);
-  }
-  return { title: 'Post para revisão' };
+  return titleOrHttpInterrupt(
+    () => loadPortalPostPage(ctx, ulid),
+    () => 'Post para revisão',
+  );
 }
 
 /**
@@ -49,7 +43,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
 export default async function PortalPostPage({ params }: Params) {
   const { ulid } = await params;
   const ctx = await requireClientContext();
-  const post = await withPageErrors(() => getPortalPost(ctx, ulid));
+  const post = await withPageErrors(() => loadPortalPostPage(ctx, ulid));
 
   return (
     <>

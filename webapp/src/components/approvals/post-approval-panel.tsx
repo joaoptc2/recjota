@@ -167,7 +167,9 @@ export function ApprovalLinksDetails({ links }: { links: ApprovalLinkRowView[] }
  * Um link emitido, com "Revogar" e "Reemitir" (no Laravel não havia nenhum
  * dos dois, APROVACAO-034). Revogar confirma num diálogo e mostra o retorno
  * no topo da página (o botão some com o link revogado; o foco vai para o
- * retorno). Reemitir confirma, revoga o link e emite outro para o mesmo
+ * retorno). Reemitir confirma, revoga o link e os outros que ainda valem
+ * para a mesma pessoa (inclusive o que saiu de uma reemissão anterior, se a
+ * agência reemitir pela linha antiga) e emite outro para o mesmo
  * destinatário (por e-mail, se ainda for aprovador): o link novo aparece
  * **nesta linha**, para copiar ou mandar por WhatsApp (o token em claro só
  * existe agora), e o foco volta ao botão, que continua na tela (fica também
@@ -199,8 +201,8 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
                 }
                 description={
                   link.hasRecipient
-                    ? 'O link atual deixa de valer. O novo vai por e-mail se a pessoa ainda for aprovadora deste cliente, e aparece aqui para copiar ou mandar por WhatsApp.'
-                    : 'O link atual deixa de valer. O novo aparece aqui para copiar ou mandar por WhatsApp.'
+                    ? APPROVAL_MESSAGES.linkReissueConfirm
+                    : APPROVAL_MESSAGES.linkReissueConfirmAvulso
                 }
                 confirmLabel="Reemitir"
                 cancelLabel="Voltar"

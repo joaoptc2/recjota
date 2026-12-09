@@ -1,7 +1,13 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ativarAvisos, conferirAvisos, desativarAvisos } from '@/app/_actions/push';
-import { createSession, SESSION_COOKIE, validateSessionToken } from '@/server/auth/session';
+import { getSessionState } from '@/server/auth/current-user';
+import {
+  createSession,
+  SESSION_COOKIE,
+  SESSION_IDLE_TIMEOUT_MS,
+  validateSessionToken,
+} from '@/server/auth/session';
 import { clientRestrictedContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
 import { pushSubscriptions, sessions, users } from '@/server/db/schema';
@@ -510,6 +516,41 @@ describe('a inscrição vive com a sessão em que foi ativada (PUSH-SESSAO)', ()
     expect(await queuePushes([{ userId: user.id, message }])).toBe(0);
     expect((await validateSessionToken(alive.token)).status).toBe('none');
     expect(await rowsOf(user.id)).toEqual([]);
+  });
+
+  it('a sessão no banco nunca sobrevive ao cookie: páginas (cookie só leitura) não a renovam, e quando o cookie vence no navegador o aparelho para de receber (PUSH-SESSAO-COOKIE)', async () => {
+    const user = await createUser({ role: RoleName.ClientAdmin });
+    // Entrou há quase 30 dias: o cookie gravado no login vence em 10 minutos.
+    const loginAt = new Date(Date.now() - SESSION_IDLE_TIMEOUT_MS + 10 * 60_000);
+    const session = await createSession(user.id, {}, { now: loginAt });
+    const cookieExpires = session.session.expiresAt;
+    await subscribeDevice(user, undefined, { session });
+
+    // A pessoa navega pelas páginas (Server Component: o cookie não pode ser gravado),
+    // com a renovação de 15 minutos vencida.
+    resetFakeRequest({ cookiesReadOnly: true });
+    fakeRequest.cookies.set(SESSION_COOKIE, {
+      name: SESSION_COOKIE,
+      value: session.token,
+      options: {},
+    });
+    expect((await getSessionState()).status).toBe('active');
+    const [row] = await getDb().select().from(sessions).where(eq(sessions.id, session.session.id));
+    expect(row?.expiresAt.getTime()).toBeLessThanOrEqual(cookieExpires.getTime());
+
+    // 20 minutos depois (tudo andando para trás junto): o cookie venceu no navegador.
+    await getDb()
+      .update(sessions)
+      .set({
+        expiresAt: sql`${sessions.expiresAt} - interval '20 minutes'`,
+        lastSeenAt: sql`${sessions.lastSeenAt} - interval '20 minutes'`,
+      })
+      .where(eq(sessions.id, session.session.id));
+    // Antes, o banco tinha ganhado mais 30 dias na página: o push seguia para o aparelho
+    // deslogado (com nome de cliente e trecho de legenda na tela de bloqueio).
+    expect(await queuePushes([{ userId: user.id, message }])).toBe(0);
+    expect(await sendPushToUser({ userId: user.id, ...message }, log)).toMatchObject({ sent: 0 });
+    expect(http.calls()).toEqual([]);
   });
 
   it('"Sair" encerra a sessão e a inscrição dela mesmo sem o endereço (sem JavaScript); o outro aparelho continua', async () => {

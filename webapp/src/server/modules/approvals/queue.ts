@@ -53,6 +53,7 @@ import { captionExcerpt, isApprovalOverdue } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import { APPROVE_ALL_MAX_ITEMS } from '@/shared/schemas/approvals';
 import { LINKS_PER_POST, toLinkRows } from './queries';
+import { approvalEmailClientIds } from './records';
 
 /**
  * Fila de aprovação (`ApprovalQueue` do Laravel) nos dois lados:
@@ -370,6 +371,11 @@ export async function getApprovalQueue(
   ]);
 
   const viewerOnly = area === 'portal' && !allowsGlobally(ctx, Permission.ApprovalsDecide);
+  // "Você recebe um e-mail" só para quem recebe o pedido por e-mail (vínculo client_admin).
+  const emailedClients =
+    area === 'portal' && ctx.user !== null
+      ? await approvalEmailClientIds(ctx.user.id, db)
+      : new Set<number>();
   const multiClient = options.length > 1;
   const cards = rows.map((row): QueueCard => {
     const timeZone = displayTimezone(row.clientTimezone);
@@ -413,7 +419,9 @@ export async function getApprovalQueue(
       waitingNote:
         awaiting && request === null
           ? area === 'portal'
-            ? QUEUE_MESSAGES.waitingResendPortal
+            ? emailedClients.has(row.clientId)
+              ? QUEUE_MESSAGES.waitingResendPortal
+              : QUEUE_MESSAGES.waitingResendPortalViewer
             : QUEUE_MESSAGES.waitingResendAgency
           : awaiting && viewerOnly
             ? QUEUE_MESSAGES.viewerNote

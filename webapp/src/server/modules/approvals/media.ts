@@ -2,11 +2,12 @@ import 'server-only';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '@/server/db/client';
-import { approvalLinks, clients, mediaAssets, posts } from '@/server/db/schema';
+import { approvalLinks, clients, mediaAssets, postMedia, posts } from '@/server/db/schema';
 import { signPayload, verifySignedPayload } from '@/server/lib/signed-url';
 import { isUlid } from '@/server/lib/ulid';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import { APPROVAL_ROUTES } from '@/shared/approvals-view';
+import { PostStatus } from '@/shared/enums';
 import { isImageMime } from '@/shared/rules/media';
 
 /**
@@ -22,11 +23,15 @@ import { isImageMime } from '@/shared/rules/media';
  * log do Caddy apaga (ARQUITETURA, seção 12).
  *
  * A mídia confere, a cada pedido, que o link ainda vale (revogado → 404,
- * vencido → 410), que a mídia é do cliente do link e, no link de um post,
- * que o post existe e continua na versão do link (editado em "Aguardando
- * cliente", o que não revoga o link, ou excluído → 410): a URL já entregue
- * não serve a mídia de uma versão que morreu. A logo só confere o link e o
- * cliente (não arquivado): ela aparece também na tela "Link indisponível".
+ * vencido → 410), que o cliente do link não foi arquivado (→ 404, a mesma
+ * resposta da logo e da tela do link), que a mídia é desse cliente e, no
+ * link de um post, que o post existe e continua na versão do link (editado
+ * em "Aguardando cliente", o que não revoga o link, ou excluído → 410): a
+ * URL já entregue não serve a mídia de uma versão que morreu. No link de
+ * lote, a mídia tem de ser de um post do cliente que **ainda aguarda o
+ * cliente** (a tela do lote só mostra esses; decidido, retirado pela equipe
+ * ou excluído → 410). A logo só confere o link e o cliente (não arquivado):
+ * ela aparece também na tela "Link indisponível".
  */
 
 export const APPROVAL_MEDIA_PURPOSE = 'approval-media';
@@ -106,7 +111,34 @@ export async function resolveApprovalMedia(
     if (link.expiresAt.getTime() <= now.getTime()) {
       return { ok: false, status: 410 };
     }
-    if (link.postId !== null) {
+    const [client] = await db
+      .select({ id: clients.id })
+      .from(clients)
+      .where(and(eq(clients.id, link.clientId), isNull(clients.deletedAt)))
+      .limit(1);
+    if (client === undefined) {
+      return { ok: false, status: 404 };
+    }
+    if (link.postId === null) {
+      // Lote: só a mídia de um post do cliente que ainda aguarda a decisão dele.
+      const [awaiting] = await db
+        .select({ id: posts.id })
+        .from(postMedia)
+        .innerJoin(posts, eq(posts.id, postMedia.postId))
+        .innerJoin(mediaAssets, eq(mediaAssets.id, postMedia.mediaAssetId))
+        .where(
+          and(
+            eq(mediaAssets.ulid, payload.a),
+            eq(posts.clientId, link.clientId),
+            eq(posts.status, PostStatus.AwaitingClient),
+            isNull(posts.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (awaiting === undefined) {
+        return { ok: false, status: 410 };
+      }
+    } else {
       const [post] = await db
         .select({ version: posts.currentVersion, deletedAt: posts.deletedAt })
         .from(posts)

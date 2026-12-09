@@ -5,8 +5,8 @@ import { PageHeader } from '@/components/layout/page-header';
 import { DeleteEventButton } from '@/components/planning/delete-event-button';
 import { EventForm } from '@/components/planning/event-form';
 import { Badge, Card } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getEventPage } from '@/server/modules/calendar-events/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadEventPage } from '@/server/modules/calendar-events/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 
 type Params = { params: Promise<{ ulid: string }> };
@@ -14,8 +14,11 @@ type Params = { params: Promise<{ ulid: string }> };
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const event = await withPageErrors(() => getEventPage(ctx, ulid));
-  return { title: event.title };
+  // No 403, o título da página de acesso negado (não o do not-found raiz).
+  return titleOrHttpInterrupt(
+    () => loadEventPage(ctx, ulid),
+    (event) => event.title,
+  );
 }
 
 /**
@@ -26,7 +29,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
 export default async function EventPage({ params }: Params) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const event = await withPageErrors(() => getEventPage(ctx, ulid));
+  const event = await withPageErrors(() => loadEventPage(ctx, ulid));
   return (
     <>
       <BackLink href={event.calendarHref}>Calendário de {event.client.name}</BackLink>

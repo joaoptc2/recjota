@@ -1,0 +1,203 @@
+import 'server-only';
+
+/**
+ * Erros do banco sem os valores da consulta (regra do projeto: nunca token
+ * ou senha em log). O `DrizzleQueryError` do drizzle-orm leva os parâmetros
+ * da consulta em `params` **e no próprio texto** ("Failed query: …\nparams:
+ * …", repetido no `stack`), e o erro do `pg` (`cause`) leva em `detail` o
+ * valor que violou a chave ("Key (endpoint)=(https://…) already exists.") e
+ * na mensagem o literal recusado ('invalid input syntax for type integer:
+ * "…"'). Os parâmetros podem ser hash de token, endereço de push com a
+ * credencial, e-mail, chave `auth`. Sai só o que diagnostica sem dado:
+ * mensagem (sem o literal), código, gravidade, constraint, tabela, coluna,
+ * esquema, rotina e o SQL com os marcadores `$1…` (sem valor).
+ */
+
+export const DB_ERROR_REDACTED = '[REDACTED]';
+
+interface DrizzleQueryErrorLike extends Error {
+  query: string;
+  params: unknown[];
+}
+
+interface PgErrorLike extends Error {
+  code: string;
+  severity?: string;
+}
+
+/** O erro do drizzle que embrulha a falha de uma consulta (`DrizzleQueryError`). */
+export function isDrizzleQueryError(error: unknown): error is DrizzleQueryErrorLike {
+  return (
+    error instanceof Error &&
+    typeof (error as { query?: unknown }).query === 'string' &&
+    Array.isArray((error as { params?: unknown }).params)
+  );
+}
+
+/** Erro devolvido pelo servidor Postgres (`DatabaseError` do pg: `severity` + SQLSTATE). */
+export function isPostgresError(error: unknown): error is PgErrorLike {
+  return (
+    error instanceof Error &&
+    typeof (error as { code?: unknown }).code === 'string' &&
+    /^[0-9A-Z]{5}$/.test((error as unknown as { code: string }).code) &&
+    typeof (error as { severity?: unknown }).severity === 'string'
+  );
+}
+
+/** Texto do drizzle sem a linha dos parâmetros: "Failed query: <sql>". */
+export function drizzleSafeMessage(error: DrizzleQueryErrorLike): string {
+  return `Failed query: ${error.query}`;
+}
+
+/** Mensagem do Postgres sem o literal recusado no fim (`…: "valor"` → `…: [REDACTED]`). */
+export function postgresSafeMessage(message: string): string {
+  return message.replace(/:\s*"(?:[^"\\]|\\.)*"\s*$/s, `: ${DB_ERROR_REDACTED}`);
+}
+
+/** Campos do erro do Postgres que só descrevem o erro (sem valor de linha nem de parâmetro). */
+const POSTGRES_SAFE_FIELDS = [
+  'code',
+  'severity',
+  'constraint',
+  'table',
+  'column',
+  'schema',
+  'dataType',
+  'routine',
+] as const;
+
+/** Campos do erro do Postgres com valores de dado: `detail`, `where`, `internalQuery`, `hint`… */
+const POSTGRES_UNSAFE_FIELDS = [
+  'detail',
+  'hint',
+  'where',
+  'internalQuery',
+  'internalPosition',
+  'position',
+  'file',
+  'line',
+] as const;
+
+/** Nome da classe (`DrizzleQueryError`, `DatabaseError`): o `name` dos dois é "Error"/"error". */
+function errorType(error: Error): string {
+  const name = error.constructor?.name;
+  return typeof name === 'string' && name !== '' && name !== 'Error' ? name : error.name;
+}
+
+/** Troca a primeira linha do `stack` (o "Nome: mensagem") pela mensagem segura. */
+function safeStack(error: Error, original: string, safe: string): string | undefined {
+  const stack = error.stack;
+  if (stack === undefined) {
+    return undefined;
+  }
+  if (stack.includes(original)) {
+    return stack.replace(original, safe);
+  }
+  // A mensagem não está inteira no stack (formatada por outro caminho): só os quadros.
+  const frames = stack.indexOf('\n    at ');
+  return `${error.name}: ${safe}${frames === -1 ? '' : stack.slice(frames)}`;
+}
+
+/**
+ * Versão serializável e sem dado de um erro do banco, para o logger
+ * (`redactError`): `null` se não é erro do banco. `cause` fica para quem
+ * chama serializar (é o erro do pg, tratado aqui também).
+ */
+export function safeDatabaseErrorFields(error: unknown): Record<string, unknown> | null {
+  if (isDrizzleQueryError(error)) {
+    const message = drizzleSafeMessage(error);
+    const output: Record<string, unknown> = {
+      type: errorType(error),
+      message,
+      query: error.query,
+      params: `${DB_ERROR_REDACTED} (${error.params.length})`,
+    };
+    const stack = safeStack(error, error.message, message);
+    if (stack !== undefined) {
+      output.stack = stack;
+    }
+    return output;
+  }
+  if (isPostgresError(error)) {
+    const message = postgresSafeMessage(error.message);
+    const output: Record<string, unknown> = { type: errorType(error), message };
+    for (const field of POSTGRES_SAFE_FIELDS) {
+      const value = (error as unknown as Record<string, unknown>)[field];
+      if (value !== undefined) {
+        output[field] = value;
+      }
+    }
+    const stack = safeStack(error, error.message, message);
+    if (stack !== undefined) {
+      output.stack = stack;
+    }
+    return output;
+  }
+  return null;
+}
+
+/**
+ * Limpa **no próprio objeto** os erros do banco de uma cadeia (`cause`),
+ * para os caminhos que não passam pelo logger: o erro que sobe de uma página
+ * e o Next imprime no stderr, e o `failedReason`/`stacktrace` que o BullMQ
+ * grava no Redis quando um job falha. Nada no código lê `params`, `detail`
+ * nem o texto do erro do banco (as decisões usam `code`/`constraint`).
+ */
+export function scrubDatabaseErrors(error: unknown, depth = 0): void {
+  if (depth > 5 || !(error instanceof Error)) {
+    return;
+  }
+  if (isDrizzleQueryError(error)) {
+    const original = error.message;
+    const message = drizzleSafeMessage(error);
+    const stack = safeStack(error, original, message);
+    error.message = message;
+    if (stack !== undefined) {
+      error.stack = stack;
+    }
+    error.params = [];
+  } else if (isPostgresError(error)) {
+    const original = error.message;
+    const message = postgresSafeMessage(original);
+    const stack = safeStack(error, original, message);
+    error.message = message;
+    if (stack !== undefined) {
+      error.stack = stack;
+    }
+    for (const field of POSTGRES_UNSAFE_FIELDS) {
+      if (field in error) {
+        delete (error as unknown as Record<string, unknown>)[field];
+      }
+    }
+  }
+  scrubDatabaseErrors(error.cause, depth + 1);
+}
+
+const CONSOLE_PATCHED = Symbol.for('recjota.console.db-errors');
+
+/**
+ * O Next imprime no stderr, com `console.error`, o erro que sobe de uma
+ * página, de um `generateMetadata` ou de uma Server Action que não o tratou
+ * (o `DrizzleQueryError` de uma consulta que falhou, com os parâmetros no
+ * texto). Ligado uma vez no `register()` do `src/instrumentation.ts`: antes de
+ * imprimir, limpa no próprio objeto os erros do banco recebidos
+ * (`scrubDatabaseErrors`). Idempotente.
+ */
+export function redactDatabaseErrorsInConsole(
+  target: Pick<Console, 'error' | 'warn' | 'log'> = console,
+): void {
+  const flagged = target as typeof target & { [CONSOLE_PATCHED]?: true };
+  if (flagged[CONSOLE_PATCHED]) {
+    return;
+  }
+  flagged[CONSOLE_PATCHED] = true;
+  for (const method of ['error', 'warn', 'log'] as const) {
+    const original = target[method].bind(target);
+    target[method] = (...args: unknown[]) => {
+      for (const arg of args) {
+        scrubDatabaseErrors(arg);
+      }
+      original(...args);
+    };
+  }
+}

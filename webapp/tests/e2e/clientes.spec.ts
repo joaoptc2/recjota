@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Locator, Page, TestInfo } from '@playwright/test';
+import { ulid as newUlid } from 'ulid';
 import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import { planningClient, suffix, withDatabase } from './planning-helpers';
 
 /**
  * Fluxos de clientes e usuários (Fase B, passo 1), no celular (390 px) e no
@@ -193,6 +195,53 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   // Na lista, o cliente novo aparece com a situação e o fuso.
   await page.goto('/painel/clientes');
   await expect(page.getByText(name).filter({ visible: true }).first()).toBeVisible();
+});
+
+test('título da aba no 403 e no 404: cliente, editar cliente e evento (nunca o título do not-found no 403)', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const own = await planningClient(`Título próprio ${tag}`, [
+    { email: GESTOR_EMAIL, role: 'gestor' },
+  ]);
+  const foreign = await planningClient(`Título alheio ${tag}`, []);
+  const [ownEvent, foreignEvent] = await withDatabase(async (db) => {
+    const ids: string[] = [];
+    for (const [clientId, title] of [
+      [own.id, `Pauta ${tag}`],
+      [foreign.id, `Evento alheio ${tag}`],
+    ] as const) {
+      const ulid = newUlid();
+      await db.query(
+        `insert into calendar_events (ulid, client_id, title, type, starts_at)
+         values ($1, $2, $3, 'meeting', '2031-03-10T17:00:00Z')`,
+        [ulid, clientId, title],
+      );
+      ids.push(ulid);
+    }
+    return ids;
+  });
+  const missing = newUlid();
+
+  await login(page, GESTOR_EMAIL);
+  await expect(page).toHaveURL(/\/painel$/);
+  const cases: Array<[string, number, string]> = [
+    [`/painel/clientes/${own.ulid}`, 200, own.name],
+    [`/painel/clientes/${foreign.ulid}`, 403, 'Você não tem acesso a isto'],
+    [`/painel/clientes/${missing}`, 404, 'Página não encontrada'],
+    [`/painel/clientes/${own.ulid}/editar`, 200, `Editar ${own.name}`],
+    [`/painel/clientes/${foreign.ulid}/editar`, 403, 'Você não tem acesso a isto'],
+    [`/painel/clientes/${missing}/editar`, 404, 'Página não encontrada'],
+    [`/painel/calendario/eventos/${ownEvent}`, 200, `Pauta ${tag}`],
+    [`/painel/calendario/eventos/${foreignEvent}`, 403, 'Você não tem acesso a isto'],
+    [`/painel/calendario/eventos/${missing}`, 404, 'Página não encontrada'],
+  ];
+  for (const [path, status, title] of cases) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(status);
+    await expect(page, path).toHaveTitle(`${title} — Agência Demo`);
+  }
+  await expect(page.getByText(`Evento alheio ${tag}`)).toHaveCount(0);
 });
 
 test('gestor não vê cliente de que não participa e recebe 403 pelo endereço direto', async ({

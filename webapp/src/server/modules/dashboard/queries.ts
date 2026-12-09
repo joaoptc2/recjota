@@ -20,6 +20,7 @@ import { can, seesEveryClient } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts, tasks } from '@/server/db/schema';
+import { receivesAgencyPush } from '@/server/modules/approvals/records';
 import { byName, displayTimezone } from '@/server/modules/clients/queries';
 import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { pushPublicKey } from '@/server/push/config';
@@ -421,6 +422,9 @@ export async function getAgencyDashboard(
       };
     }),
     monthLabel: agencyMonth,
-    pushPublicKey: pushPublicKey(),
+    push:
+      ctx.user !== null && (await receivesAgencyPush(ctx.user.id, db))
+        ? { publicKey: pushPublicKey() }
+        : null,
   };
 }

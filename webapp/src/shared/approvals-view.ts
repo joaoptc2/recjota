@@ -119,10 +119,12 @@ export interface ApprovalLinkRowView {
   hasRecipient: boolean;
   canRevoke: boolean;
   /**
-   * "Reemitir" (link novo para o mesmo destinatário, o atual deixa de valer):
-   * link da versão atual, com pedido pendente dessa versão e a policy
-   * `update` de `ApprovalLink`. Fica também no link já revogado: a agência dá
-   * um link novo a quem revogou por engano, e o botão não some da tela.
+   * "Reemitir" (link novo para o mesmo destinatário; os links dele para o
+   * post que ainda valem deixam de valer): link da versão atual, com pedido
+   * pendente dessa versão e a policy `update` de `ApprovalLink`. Fica também
+   * no link já revogado: a agência dá um link novo a quem revogou por engano,
+   * o botão não some da tela, e reemitir por ali revoga também o link mais
+   * novo da pessoa (nunca ficam dois válidos).
    */
   canReissue: boolean;
 }

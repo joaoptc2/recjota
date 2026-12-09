@@ -50,6 +50,14 @@ export const schedulers: SchedulerDefinition[] = [
     description:
       'De hora em hora: apaga de STORAGE_PATH/tmp os temporários sem mudança há 6 h e reenfileira as mídias que ficaram sem miniatura.',
   }),
+  defineScheduler({
+    id: 'limpar-sessoes',
+    job: JobName.PurgeExpiredSessions,
+    payload: {},
+    pattern: '40 2 * * *',
+    description:
+      'Diário 02:40 UTC: apaga as sessões vencidas (e, em cascata, as inscrições de avisos presas a elas).',
+  }),
 ];
 
 export interface SyncResult {

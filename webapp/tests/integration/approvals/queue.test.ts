@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { clients, posts } from '@/server/db/schema';
+import { clients, clientUser, posts } from '@/server/db/schema';
 import { type DomainError, ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import {
   approveAllPending,
@@ -11,6 +11,7 @@ import {
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
 import { getApprovalQueue } from '@/server/modules/approvals/queue';
 import { ApprovalStatus, DecisionChannel, PostStatus, RoleName } from '@/shared/enums';
+import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import {
   approvalScenario,
@@ -354,8 +355,21 @@ describe('fila do portal: o que o cliente vê', () => {
     const page = await getApprovalQueue(approver, 'portal', {}, NOW);
     expect(page.cards).toHaveLength(1);
     expect(page.cards[0]?.canDecide).toBe(false);
-    expect(page.cards[0]?.waitingNote).toContain('ainda vai reenviar');
+    expect(page.cards[0]?.waitingNote).toBe(QUEUE_MESSAGES.waitingResendPortal);
     expect(page.approveAll).toBeNull();
+    // O visualizador nunca recebe o e-mail do pedido (vai só para client_admin no vínculo):
+    // o texto não promete o e-mail a ele.
+    const viewerPage = await getApprovalQueue(s.ctx.viewer, 'portal', {}, NOW);
+    expect(viewerPage.cards[0]?.waitingNote).toBe(QUEUE_MESSAGES.waitingResendPortalViewer);
+    expect(viewerPage.cards[0]?.waitingNote).not.toContain('Você recebe um e-mail');
+    // Papel global de aprovador com vínculo de visualizador (dado importado, APROVACAO-294):
+    // o e-mail segue o vínculo, e o texto também.
+    const globalOnly = await createUser({ role: RoleName.ClientAdmin });
+    await getDb()
+      .insert(clientUser)
+      .values({ clientId: s.client.id, userId: globalOnly.id, role: RoleName.ClientViewer });
+    const globalPage = await getApprovalQueue(await contextFor(globalOnly), 'portal', {}, NOW);
+    expect(globalPage.cards[0]?.waitingNote).toBe(QUEUE_MESSAGES.waitingResendPortalViewer);
 
     const lonely = await contextFor(await createUser({ role: RoleName.ClientAdmin }));
     const empty = await getApprovalQueue(lonely, 'portal', {}, NOW);

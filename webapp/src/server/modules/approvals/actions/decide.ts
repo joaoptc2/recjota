@@ -4,7 +4,7 @@ import { auditModelChange } from '@/server/audit';
 import { clientRestrictedContext, type RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
 import { postPolicy } from '@/server/authz/policies';
-import { allowsGlobally, assertCan, can } from '@/server/authz/policy';
+import { allowsGlobally, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb, type Transaction, withTransaction } from '@/server/db/client';
 import { approvals, clients, comments, MorphType, posts } from '@/server/db/schema';
@@ -35,6 +35,7 @@ import { visibleComments } from '../comments-view';
 import { consumeLinkUse } from '../links';
 import { MagicLinkUnavailableError } from '../magic-link-errors';
 import { MailOutbox, notifyDecision } from '../notify';
+import { assertPortalCan } from '../portal-access';
 import {
   type ApprovalRow,
   clientBasics,
@@ -407,7 +408,10 @@ function assertScreenVersion(post: PostRow, expectedVersion: number | null | und
  * preso à versão, e quem abriu a fila antes de a equipe editar e reenviar o
  * post aprovaria a versão nova sem tê-la visto (409, nada gravado). Post de
  * cliente arquivado → 404 (as telas não o mostram; como o reagendar,
- * ARQUITETURA seção 19).
+ * ARQUITETURA seção 19): para owner e admin, que alcançam todo cliente, pelo
+ * `assertClientNotArchived`; para o usuário do cliente, que já não alcança o
+ * arquivado, a policy nega e `assertPortalCan` troca o 403 genérico por
+ * "Este perfil não está mais ativo…" quando ele tinha vínculo com o cliente.
  */
 export async function decideFromPortal(
   ctx: RequestContext,
@@ -418,7 +422,7 @@ export async function decideFromPortal(
   const outbox = new MailOutbox();
   const result = await withTransaction(async (tx) => {
     const post = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
-    assertCan(ctx, postPolicy, 'decide', post);
+    await assertPortalCan(ctx, 'decide', post, tx);
     await assertClientNotArchived(post.clientId, tx);
     assertScreenVersion(post, data.expectedVersion);
     const approval = await findPendingApproval(post.id, post.currentVersion, tx, {

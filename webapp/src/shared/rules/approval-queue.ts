@@ -167,9 +167,16 @@ export const QUEUE_MESSAGES = Object.freeze({
       : count === 1
         ? 'O post desta lista que aguarda a sua decisão fica aprovado, e a equipe é avisada.'
         : `Os ${count} posts desta lista que aguardam a sua decisão ficam aprovados, e a equipe é avisada.`,
-  /** Aguardando o cliente sem pedido da versão atual (editado depois de aprovado, APROVACAO-285). */
+  /**
+   * Aguardando o cliente sem pedido da versão atual (editado depois de
+   * aprovado, APROVACAO-285), para quem recebe o e-mail do pedido
+   * (`client_admin` no vínculo com o cliente, `approversOf`).
+   */
   waitingResendPortal:
     'A equipe alterou este post e ainda vai reenviar o pedido de aprovação. Você recebe um e-mail quando ele chegar.',
+  /** O mesmo caso para quem não recebe o e-mail do pedido (o visualizador, `client_viewer`). */
+  waitingResendPortalViewer:
+    'A equipe alterou este post e ainda vai reenviar o pedido de aprovação. Quem aprova pelo cliente recebe um e-mail quando ele chegar; o post continua aqui para você acompanhar.',
   waitingResendAgency:
     'Este post voltou para o cliente sem pedido aberto (foi alterado depois de aprovado): use o botão de envio para mandar o link.',
   /** Visualizador do cliente (`client_viewer`): acompanha, não decide (APROVACAO-095). */

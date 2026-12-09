@@ -6,7 +6,7 @@ import DashboardPage from '@/app/painel/page';
 import PortalHomePage from '@/app/portal/(inicio)/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { users } from '@/server/db/schema';
+import { clients, users } from '@/server/db/schema';
 import { seedDemo } from '@/server/db/seed';
 import { RoleName } from '@/shared/enums';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -79,13 +79,44 @@ describe('painel inicial renderizado (TELAS-249 a TELAS-251, TELAS-112)', () => 
     // O seed tem um post com falha: o erro aparece e a linha leva ao post.
     expect(html).toContain('Token da conta expirado. Reconecte a conta para retomar a publicação.');
     expect(html).toMatch(/href="\/painel\/posts\/[0-9A-Z]{26}"/);
-    // Atalhos e o botão dos avisos no aparelho (com a chave pública do servidor).
+    // Atalhos; o botão dos avisos no aparelho, não: o owner não recebe push nenhum (a decisão
+    // vai só para gestor e criador vinculados, APROVACAO-042; a falha de publicação é da Fase C).
     expect(html).toContain('aria-label="Atalhos"');
     expect(html).toContain('href="/painel/posts/novo"');
-    expect(html).toContain('data-testid="push-toggle"');
-    expect(html).toContain('data-push-state="checking"');
-    expect(html).toContain('Avisos neste aparelho');
+    expect(html).not.toContain('data-testid="push-toggle"');
+    expect(html).not.toContain('Avisos neste aparelho');
+  });
+
+  it('o botão dos avisos aparece para quem recebe a decisão do cliente (gestor e criador vinculados), não para owner, admin nem quem só tem cliente arquivado', async () => {
+    await seedDemo();
+    // Gestor do seed: vinculado com papel gestor, recebe o aviso da decisão.
+    await signIn((await userByEmail('gestor@agencia.test')).id);
+    const gestor = markup(await DashboardPage());
+    expect(gestor).toContain('data-testid="push-toggle"');
+    expect(gestor).toContain('data-push-state="checking"');
+    expect(gestor).toContain('Avisos neste aparelho');
+    expect(gestor).toContain('quando um cliente decide um post que você acompanha');
     expect(TEST_VAPID.publicKey.length).toBeGreaterThan(80);
+
+    const acme = await createClient({ name: 'Cliente do Criador' });
+    const criador = await createUser({ role: RoleName.Criador, clients: [acme] });
+    await signIn(criador.id);
+    expect(markup(await DashboardPage())).toContain('data-testid="push-toggle"');
+
+    // Admin vinculado como admin (sem papel de equipe no vínculo): não recebe nada.
+    const admin = await createUser({ role: RoleName.Admin, clients: [acme] });
+    await signIn(admin.id);
+    const adminHtml = markup(await DashboardPage());
+    expect(adminHtml).toContain('Cliente do Criador');
+    expect(adminHtml).not.toContain('data-testid="push-toggle"');
+
+    // O único cliente do gestor foi arquivado: nenhuma decisão chega mais a ele.
+    const archived = await createClient({ name: 'Arquivado' });
+    const lonely = await createUser({ role: RoleName.Gestor, clients: [archived, acme] });
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, acme.id));
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, archived.id));
+    await signIn(lonely.id);
+    expect(markup(await DashboardPage())).not.toContain('data-testid="push-toggle"');
   });
 
   it('gestor do seed vê em /painel/clientes e no painel os dois clientes dele (test_lista_de_clientes_mostra_apenas_os_clientes_do_gestor)', async () => {

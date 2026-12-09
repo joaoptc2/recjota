@@ -1,4 +1,10 @@
 import { type NextRequest, NextResponse } from 'next/server';
+import {
+  renewSessionForProxy,
+  sessionCookieName,
+  sessionCookieOptions,
+} from '@/server/auth/session';
+import { logger } from '@/server/lib/logger';
 import { REQUEST_PATH_HEADER } from '@/server/lib/request-path';
 import {
   buildContentSecurityPolicy,
@@ -20,6 +26,16 @@ import { ROUTES } from '@/shared/routes';
  *    o nonce vai no cabeçalho da requisição (o Next o aplica nos próprios
  *    scripts e o layout raiz o põe no script de tema) e na resposta.
  * 3. Cabeçalhos de segurança do Laravel em toda resposta; HSTS só em HTTPS.
+ * 4. Renovação da sessão (seção 4.1): num GET/HEAD com o cookie de sessão,
+ *    `renewSessionForProxy` renova o banco (no máximo a cada 15 min) e a
+ *    resposta regrava o cookie com a **mesma** validade. Uma página (Server
+ *    Component) não pode gravar cookie; sem isto o banco era renovado pela
+ *    página e o cookie não, e o navegador perdia a sessão semanas antes do
+ *    servidor (que seguia mandando avisos ao aparelho, seção 23). POST
+ *    (Server Action, Route Handler que muda estado) fica de fora: ali o
+ *    próprio `getSessionState` regrava o cookie, e o login troca o cookie
+ *    por outro — dois `Set-Cookie` com o mesmo nome na mesma resposta
+ *    dependeriam da ordem. Falha do banco aqui não derruba a requisição.
  *
  * Autorização NÃO fica aqui: cada página, Server Action e Route Handler
  * confere sessão e policy por conta própria.
@@ -69,7 +85,28 @@ export async function proxy(request: NextRequest) {
   if (https) {
     response.headers.set('Strict-Transport-Security', HSTS_HEADER);
   }
+  await renewSessionCookie(request, response);
   return response;
+}
+
+async function renewSessionCookie(request: NextRequest, response: NextResponse): Promise<void> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return;
+  }
+  const name = sessionCookieName();
+  const token = request.cookies.get(name)?.value;
+  if (token === undefined || token === '') {
+    return;
+  }
+  try {
+    const expiresAt = await renewSessionForProxy(token);
+    if (expiresAt !== null) {
+      response.cookies.set({ name, value: token, ...sessionCookieOptions(expiresAt) });
+    }
+  } catch (error) {
+    // Sem o token no log: só o erro (o logger redige o resto).
+    logger.warn({ err: error }, 'Não foi possível renovar a sessão no proxy');
+  }
 }
 
 export const config = {
