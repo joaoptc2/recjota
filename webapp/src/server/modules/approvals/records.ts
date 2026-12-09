@@ -230,6 +230,34 @@ export async function receivesAgencyPush(userId: number, db: DbOrTx): Promise<bo
 }
 
 /**
+ * O usuário do cliente recebe o push "Aprovação pendente" de algum cliente
+ * não arquivado? Mesmo critério de `approversOf` (papel `client_admin` **no
+ * vínculo**, APROVACAO-294), do lado do usuário: o botão "Avisos neste
+ * aparelho" do portal só aparece para quem está aqui. O papel global não
+ * decide: com papel global client_admin e vínculo client_viewer (dado vindo
+ * do Laravel), a pessoa não recebe push nenhum.
+ */
+export async function receivesPortalPush(userId: number, db: DbOrTx): Promise<boolean> {
+  const [row] = await db
+    .select({ id: clientUser.id })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .innerJoin(clients, eq(clients.id, clientUser.clientId))
+    .where(
+      and(
+        eq(clientUser.userId, userId),
+        eq(clientUser.role, RoleName.ClientAdmin),
+        eq(users.type, UserType.Client),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+        isNull(clients.deletedAt),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
  * Quem recebe o aviso da decisão: equipe da agência ativa (não excluída) com papel `gestor`
  * ou `criador` no vínculo com o cliente; sem ninguém, ninguém (sem reserva
  * para owner/admin, APROVACAO-042).

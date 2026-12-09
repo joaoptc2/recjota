@@ -9,8 +9,9 @@ import 'server-only';
  * na mensagem o literal recusado ('invalid input syntax for type integer:
  * "…"'). Os parâmetros podem ser hash de token, endereço de push com a
  * credencial, e-mail, chave `auth`. Sai só o que diagnostica sem dado:
- * mensagem (sem o literal), código, gravidade, constraint, tabela, coluna,
- * esquema, rotina e o SQL com os marcadores `$1…` (sem valor).
+ * mensagem (sem trecho entre aspas, salvo os nomes do próprio erro), código,
+ * gravidade, constraint, tabela, coluna, esquema, rotina e o SQL com os
+ * marcadores `$1…` (sem valor).
  */
 
 export const DB_ERROR_REDACTED = '[REDACTED]';
@@ -49,9 +50,46 @@ export function drizzleSafeMessage(error: DrizzleQueryErrorLike): string {
   return `Failed query: ${error.query}`;
 }
 
-/** Mensagem do Postgres sem o literal recusado no fim (`…: "valor"` → `…: [REDACTED]`). */
-export function postgresSafeMessage(message: string): string {
-  return message.replace(/:\s*"(?:[^"\\]|\\.)*"\s*$/s, `: ${DB_ERROR_REDACTED}`);
+/**
+ * Mensagem do Postgres sem nenhum valor entre aspas. O Postgres põe o valor
+ * recusado no fim (`invalid input syntax for type integer: "…"`) ou no meio
+ * (`value "…" is out of range`, `relation "…" does not exist` de um cast
+ * para regclass, `time zone "…" not recognized`), e não escapa as aspas de
+ * dentro do valor (`"a"b"`). Ficam só os nomes do próprio erro (`keep`:
+ * constraint, tabela, coluna, esquema, tipo, que vêm do esquema e não do
+ * parâmetro); todo o resto, do primeiro ao último `"` que sobrar, vira
+ * `[REDACTED]` (redige demais quando há dois trechos, nunca de menos).
+ */
+export function postgresSafeMessage(message: string, keep: readonly string[] = []): string {
+  const kept: string[] = [];
+  let protectedText = message;
+  for (const name of keep) {
+    if (name === '' || name.includes('"')) {
+      continue;
+    }
+    const quoted = `"${name}"`;
+    if (protectedText.includes(quoted)) {
+      protectedText = protectedText.split(quoted).join(`\u0000${kept.length}\u0000`);
+      kept.push(quoted);
+    }
+  }
+  const first = protectedText.indexOf('"');
+  const last = protectedText.lastIndexOf('"');
+  if (first !== -1) {
+    protectedText =
+      last > first
+        ? `${protectedText.slice(0, first)}${DB_ERROR_REDACTED}${protectedText.slice(last + 1)}`
+        : `${protectedText.slice(0, first)}${DB_ERROR_REDACTED}`;
+  }
+  return protectedText.replace(/\u0000(\d+)\u0000/g, (_, index: string) => kept[Number(index)] ?? '');
+}
+
+/** Nomes que o próprio erro do Postgres declara (vêm do esquema, não do valor). */
+function postgresIdentifiers(error: PgErrorLike): string[] {
+  const record = error as unknown as Record<string, unknown>;
+  return ['constraint', 'table', 'column', 'schema', 'dataType']
+    .map((field) => record[field])
+    .filter((value): value is string => typeof value === 'string');
 }
 
 /** Campos do erro do Postgres que só descrevem o erro (sem valor de linha nem de parâmetro). */
@@ -119,7 +157,7 @@ export function safeDatabaseErrorFields(error: unknown): Record<string, unknown>
     return output;
   }
   if (isPostgresError(error)) {
-    const message = postgresSafeMessage(error.message);
+    const message = postgresSafeMessage(error.message, postgresIdentifiers(error));
     const output: Record<string, unknown> = { type: errorType(error), message };
     for (const field of POSTGRES_SAFE_FIELDS) {
       const value = (error as unknown as Record<string, unknown>)[field];
@@ -158,7 +196,7 @@ export function scrubDatabaseErrors(error: unknown, depth = 0): void {
     error.params = [];
   } else if (isPostgresError(error)) {
     const original = error.message;
-    const message = postgresSafeMessage(original);
+    const message = postgresSafeMessage(original, postgresIdentifiers(error));
     const stack = safeStack(error, original, message);
     error.message = message;
     if (stack !== undefined) {

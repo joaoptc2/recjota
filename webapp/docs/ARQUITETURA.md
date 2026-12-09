@@ -646,9 +646,14 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   na mensagem ("Failed query: …\nparams: …") e no `stack`, e o erro do pg traz
   em `detail` o valor que violou a chave e, na mensagem, o literal recusado —
   hash de token, endereço de push com a credencial, chave `auth`, e-mail.
-  `src/server/lib/db-errors.ts` reconhece os dois e deixa só mensagem (sem o
-  literal), código, gravidade, constraint, tabela, coluna, esquema, rotina e
-  o SQL com os marcadores `$1…`; os parâmetros viram `[REDACTED] (n)`. Vale
+  `src/server/lib/db-errors.ts` reconhece os dois e deixa só mensagem (sem
+  nenhum trecho entre aspas, salvo os nomes que o próprio erro declara —
+  constraint, tabela, coluna, esquema, tipo —: o Postgres põe o valor no fim,
+  no meio, como em `value "…" is out of range` e `relation "…" does not
+  exist` de um cast para regclass, e não escapa as aspas de dentro dele, então
+  sai tudo do primeiro ao último `"` que sobrar), código, gravidade,
+  constraint, tabela, coluna, esquema, rotina e o SQL com os marcadores
+  `$1…`; os parâmetros viram `[REDACTED] (n)`. Vale
   em todo caminho: o logger (`err`, erro como primeiro argumento, aninhado
   em objeto, lista ou `cause`, e os campos de `child(...)`, que o pino não
   passava pelo formatador), o stderr do Next (o `register()` de
@@ -3492,8 +3497,11 @@ no portal). Onde mora cada coisa:
   o mesmo navegador com outra pessoa logada passa a ser dela. Até 20
   inscrições por usuário (sai a usada há mais tempo).
 - **Botão** (`PushToggle`, no fim do painel inicial da agência e do "Seu
-  painel" do portal — só para quem recebe algum push: no portal, quem decide
-  aprovações, porque o visualizador não recebe push; na agência, gestor e
+  painel" do portal — só para quem recebe algum push: no portal, quem recebe
+  o pedido de aprovação (`receivesPortalPush`: `client_admin` **no vínculo**
+  com um cliente não arquivado, o critério de `approversOf`; o papel global
+  não decide, APROVACAO-294 — antes o botão seguia o papel global e aparecia
+  para quem tinha vínculo de visualizador, que não recebe nada); na agência, gestor e
   criador vinculados a um cliente não arquivado, a equipe que recebe a
   decisão, `receivesAgencyPush` — owner e admin enxergam todos os clientes
   sem vínculo, não estão em `decisionTeamOf` e não recebem push nenhum até a

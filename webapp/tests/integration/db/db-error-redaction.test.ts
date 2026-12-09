@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
 import { getDb } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { scrubDatabaseErrors } from '@/server/lib/db-errors';
@@ -50,5 +51,37 @@ describe('erro real do banco no log', () => {
     expect(`${scrubbed.message}${scrubbed.stack}`).not.toContain('HASH-SECRETO-DA-SENHA');
     expect(scrubbed.params).toEqual([]);
     expect(scrubbed.cause.detail).toBeUndefined();
+  });
+
+  it('valor do parâmetro no meio da mensagem do Postgres (cast para regclass, inteiro fora do intervalo): não sai', async () => {
+    const SECRET = 'S3CR3T-TOKEN-zzz-redacao';
+    const failures: unknown[] = [];
+    for (const query of [
+      sql`select ${SECRET}::regclass`,
+      sql`select ${'999999999999'}::int`,
+      sql`select now() at time zone ${SECRET}`,
+    ]) {
+      try {
+        await getDb().execute(query);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    expect(failures).toHaveLength(3);
+    // O problema: a mensagem do pg traz o valor no meio do texto.
+    const causes = failures.map((error) => String(((error as Error).cause as Error).message));
+    expect(causes.join('\n').toLowerCase()).toContain(SECRET.toLowerCase());
+    expect(causes.join('\n')).toContain('999999999999');
+
+    for (const error of failures) {
+      const logged = JSON.stringify(redactDeep({ err: error })).toLowerCase();
+      expect(logged).not.toContain(SECRET.toLowerCase());
+      expect(logged).not.toContain('999999999999');
+      scrubDatabaseErrors(error);
+      const cause = (error as Error).cause as Error;
+      const text = `${(error as Error).message}${(error as Error).stack}${cause.message}${cause.stack}`;
+      expect(text.toLowerCase()).not.toContain(SECRET.toLowerCase());
+      expect(text).not.toContain('999999999999');
+    }
   });
 });

@@ -137,6 +137,20 @@ describe('proxy.ts: renovação da sessão junto com o cookie (seção 4.1, PUSH
     expect((await sessionRow(session.id))?.expiresAt.getTime()).toBe(row?.expiresAt.getTime());
   });
 
+  it('arquivo de public/ (manifest, sw.js, ícone) e API: sem Set-Cookie e sem renovar (resposta com cache público)', async () => {
+    const user = await createUser({ role: RoleName.Gestor });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const { token, session } = await createSession(user.id, {}, { now: old });
+    for (const path of ['/manifest.webmanifest', '/sw.js', '/icons/icon-192.png', '/api/health']) {
+      const response = await proxy(
+        request(path, { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` }),
+      );
+      expect(response.cookies.get(SESSION_COOKIE), path).toBeUndefined();
+      expect(response.headers.get('set-cookie'), path).toBeNull();
+    }
+    expect((await sessionRow(session.id))?.expiresAt.getTime()).toBe(session.expiresAt.getTime());
+  });
+
   it('POST (Server Action) fica com o getSessionState, que regrava o cookie ele mesmo: o proxy não toca', async () => {
     const user = await createUser({ role: RoleName.Gestor });
     const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);

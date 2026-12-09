@@ -26,7 +26,8 @@ import { ROUTES } from '@/shared/routes';
  *    o nonce vai no cabeçalho da requisição (o Next o aplica nos próprios
  *    scripts e o layout raiz o põe no script de tema) e na resposta.
  * 3. Cabeçalhos de segurança do Laravel em toda resposta; HSTS só em HTTPS.
- * 4. Renovação da sessão (seção 4.1): num GET/HEAD com o cookie de sessão,
+ * 4. Renovação da sessão (seção 4.1): num GET/HEAD de página (não arquivo
+ *    de public/ nem API) com o cookie de sessão,
  *    `renewSessionForProxy` renova o banco (no máximo a cada 15 min) e a
  *    resposta regrava o cookie com a **mesma** validade. Uma página (Server
  *    Component) não pode gravar cookie; sem isto o banco era renovado pela
@@ -91,6 +92,13 @@ export async function proxy(request: NextRequest) {
 
 async function renewSessionCookie(request: NextRequest, response: NextResponse): Promise<void> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return;
+  }
+  // Só em página: arquivo de public/ (ícones, manifest, sw.js) sai com
+  // `Cache-Control: public`, e um `Set-Cookie` com o token nessa resposta
+  // poderia ser guardado por um cache compartilhado posto na frente e
+  // entregue a outra pessoa. Também poupa o UPDATE a cada ícone.
+  if (!isPagePath(request.nextUrl.pathname)) {
     return;
   }
   const name = sessionCookieName();

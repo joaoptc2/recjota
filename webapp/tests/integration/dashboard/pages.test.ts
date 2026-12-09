@@ -164,4 +164,29 @@ describe('"Avisos neste aparelho" no portal', () => {
     await signIn(viewer.id);
     expect(markup(await PortalHomePage())).not.toContain('data-testid="push-toggle"');
   });
+
+  it('o vínculo decide, não o papel global (APROVACAO-294), e cliente arquivado não conta', async () => {
+    const client = await createClient({ name: 'Acme Café' });
+    // Papel global de aprovador, vínculo de visualizador (dado importado): não recebe push.
+    const globalOnly = await createUser({
+      role: RoleName.ClientAdmin,
+      clients: [{ client, role: RoleName.ClientViewer }],
+    });
+    // O inverso: papel global de visualizador, vínculo de aprovador: recebe o push do pedido.
+    const byLink = await createUser({
+      role: RoleName.ClientViewer,
+      clients: [{ client, role: RoleName.ClientAdmin }],
+    });
+    await signIn(globalOnly.id);
+    expect(markup(await PortalHomePage())).not.toContain('data-testid="push-toggle"');
+    await signIn(byLink.id);
+    expect(markup(await PortalHomePage())).toContain('data-testid="push-toggle"');
+
+    // Aprovador só de um cliente arquivado: nenhum pedido chega, nada de botão.
+    const archived = await createClient({ name: 'Antiga Ltda' });
+    const archivedApprover = await createUser({ role: RoleName.ClientAdmin, clients: [archived] });
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, archived.id));
+    await signIn(archivedApprover.id);
+    expect(markup(await PortalHomePage())).not.toContain('data-testid="push-toggle"');
+  });
 });

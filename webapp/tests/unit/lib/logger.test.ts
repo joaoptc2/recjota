@@ -282,9 +282,40 @@ describe('erro do banco no log (DrizzleQueryError e erro do Postgres)', () => {
       code: '22P02',
     });
     expect(JSON.stringify(redactDeep({ err: pgError }))).not.toContain(AUTH);
-    expect(postgresSafeMessage('relation "posts" does not exist')).toBe(
+    // Nome do próprio erro (constraint, tabela…) fica; qualquer outro trecho entre aspas sai.
+    expect(postgresSafeMessage('relation "posts" does not exist', ['posts'])).toBe(
       'relation "posts" does not exist',
     );
+    expect(postgresSafeMessage('relation "posts" does not exist')).toBe(
+      'relation [REDACTED] does not exist',
+    );
+  });
+
+  it('valor no meio da mensagem, com aspas dentro, ou dois trechos: nada do valor sobra', () => {
+    expect(postgresSafeMessage(`value "${AUTH}" is out of range for type integer`)).toBe(
+      'value [REDACTED] is out of range for type integer',
+    );
+    expect(postgresSafeMessage(`time zone "${AUTH}" not recognized`)).toBe(
+      'time zone [REDACTED] not recognized',
+    );
+    expect(postgresSafeMessage(`invalid input syntax for type integer: "a"${AUTH}"`)).toBe(
+      'invalid input syntax for type integer: [REDACTED]',
+    );
+    expect(postgresSafeMessage(`invalid input syntax for type integer: "${AUTH}`)).toBe(
+      'invalid input syntax for type integer: [REDACTED]',
+    );
+    expect(
+      postgresSafeMessage(
+        'duplicate key value violates unique constraint "push_subscriptions_endpoint_unique"',
+        ['push_subscriptions_endpoint_unique', 'push_subscriptions'],
+      ),
+    ).toBe('duplicate key value violates unique constraint "push_subscriptions_endpoint_unique"');
+    // Um valor que contém o nome da constraint não salva o resto do valor.
+    expect(
+      postgresSafeMessage(`invalid input syntax for type uuid: "x"users_email_unique"${AUTH}"`, [
+        'users_email_unique',
+      ]),
+    ).toBe('invalid input syntax for type uuid: [REDACTED]');
   });
 
   it('fora do logger (página que o Next imprime, falha de job que o BullMQ grava): limpa no próprio objeto', () => {

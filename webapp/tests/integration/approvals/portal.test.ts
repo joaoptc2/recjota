@@ -327,7 +327,7 @@ describe('cliente arquivado no portal (PORTAL-ARQUIVADO-404)', () => {
     await resetRedis();
   });
 
-  it('quem tinha vínculo lê "Este perfil não está mais ativo" (404) na página, na decisão e no comentário; quem não tinha continua com o 403', async () => {
+  it('quem tinha vínculo recebe 404 (a página mostra o 404 do portal; a decisão e o comentário, "Este perfil não está mais ativo"); quem não tinha continua com o 403', async () => {
     const s = await approvalScenario();
     const other = await approvalScenario({ client: { name: 'Bonsai Studio' } });
     const post = await createPost({ clientId: s.client.id, state: 'awaitingClient' });

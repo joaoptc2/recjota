@@ -11,7 +11,7 @@ import { NotFoundError } from '@/server/lib/errors';
 import { memoizePerRequest } from '@/server/lib/request-memo';
 import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
-import { approvalEmailClientIds } from '@/server/modules/approvals/records';
+import { approvalEmailClientIds, receivesPortalPush } from '@/server/modules/approvals/records';
 import { byName, displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { getPortalClient } from '@/server/modules/shell/queries';
@@ -250,7 +250,11 @@ export async function getPortalHome(
       [...otherMonths].map(([month, clientNames]) => ({ monthLabel: month, clientNames })),
     ),
     approvalsHref: can(ctx, postPolicy, 'viewAny') ? PORTAL_ROUTES.approvals : null,
-    push: canDecide ? { publicKey: pushPublicKey() } : null,
+    // Quem recebe o push do pedido (o vínculo decide, não o papel global).
+    push:
+      ctx.user !== null && (await receivesPortalPush(ctx.user.id, db))
+        ? { publicKey: pushPublicKey() }
+        : null,
   };
 }
 
