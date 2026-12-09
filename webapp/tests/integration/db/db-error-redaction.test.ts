@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { scrubDatabaseErrors } from '@/server/lib/db-errors';

@@ -61,27 +61,34 @@ export function drizzleSafeMessage(error: DrizzleQueryErrorLike): string {
  * `[REDACTED]` (redige demais quando há dois trechos, nunca de menos).
  */
 export function postgresSafeMessage(message: string, keep: readonly string[] = []): string {
-  const kept: string[] = [];
-  let protectedText = message;
+  // Trechos `"nome"` dos nomes do próprio erro: as aspas deles não contam.
+  const kept: Array<readonly [number, number]> = [];
   for (const name of keep) {
     if (name === '' || name.includes('"')) {
       continue;
     }
     const quoted = `"${name}"`;
-    if (protectedText.includes(quoted)) {
-      protectedText = protectedText.split(quoted).join(`\u0000${kept.length}\u0000`);
-      kept.push(quoted);
+    for (let at = message.indexOf(quoted); at !== -1; at = message.indexOf(quoted, at + 1)) {
+      kept.push([at, at + quoted.length]);
     }
   }
-  const first = protectedText.indexOf('"');
-  const last = protectedText.lastIndexOf('"');
-  if (first !== -1) {
-    protectedText =
-      last > first
-        ? `${protectedText.slice(0, first)}${DB_ERROR_REDACTED}${protectedText.slice(last + 1)}`
-        : `${protectedText.slice(0, first)}${DB_ERROR_REDACTED}`;
+  const isKept = (index: number) => kept.some(([from, to]) => index >= from && index < to);
+  let first = -1;
+  let last = -1;
+  for (let index = 0; index < message.length; index++) {
+    if (message[index] === '"' && !isKept(index)) {
+      if (first === -1) {
+        first = index;
+      }
+      last = index;
+    }
   }
-  return protectedText.replace(/\u0000(\d+)\u0000/g, (_, index: string) => kept[Number(index)] ?? '');
+  if (first === -1) {
+    return message;
+  }
+  return last > first
+    ? `${message.slice(0, first)}${DB_ERROR_REDACTED}${message.slice(last + 1)}`
+    : `${message.slice(0, first)}${DB_ERROR_REDACTED}`;
 }
 
 /** Nomes que o próprio erro do Postgres declara (vêm do esquema, não do valor). */
