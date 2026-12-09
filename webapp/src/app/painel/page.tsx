@@ -23,7 +23,12 @@ export const metadata: Metadata = { title: 'Painel' };
  * nenhum, só o aviso com o próximo passo, sem indicadores zerados (não há
  * dado para contar; a mesma decisão do portal, TELAS-404). Texto do usuário
  * (legenda, nome do cliente, erro, título da tarefa, conta) quebra em
- * qualquer ponto: a 390 px a página não ganha rolagem lateral.
+ * qualquer ponto: a 390 px a página não ganha rolagem lateral. Disposição do
+ * Blade (TELAS-117): as quatro seções do Laravel numa grade de 2 colunas a
+ * partir de 1024 px e "Volume publicado no mês" em largura inteira abaixo
+ * dela; "Próximas publicações" (acréscimo) também em largura inteira, entre
+ * as duas. A linha de "Publicações com falha" é a do Blade: legenda e erro
+ * (TELAS-114, CLIENTES-161).
  */
 export default async function DashboardPage() {
   const ctx = await requireAgencyContext();
@@ -136,10 +141,7 @@ export default async function DashboardPage() {
                   <NextLink href={post.href} prefetch={false} className={ROW_LINK}>
                     <span className="block min-w-0">
                       <span className="block text-sm font-medium">{post.caption}</span>
-                      <span className="block text-xs text-slate-600 dark:text-slate-400">
-                        {post.clientName}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-rose-700 dark:text-rose-400">
+                      <span className="block text-xs text-rose-700 dark:text-rose-400">
                         {post.error}
                       </span>
                     </span>
@@ -233,7 +235,12 @@ export default async function DashboardPage() {
                 );
               })}
             </DashboardSection>
+          </div>
 
+          {/* Como no Blade, "Volume publicado no mês" é um cartão de largura inteira abaixo da
+              grade de 2 colunas; "Próximas publicações" (acréscimo do webapp, seção 23) também
+              fica abaixo dela, em largura inteira, antes do volume. */}
+          <div className="mt-4 space-y-4">
             <DashboardSection
               id="proximas"
               title={DASHBOARD_MESSAGES.upcomingTitle}

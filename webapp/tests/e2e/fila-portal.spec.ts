@@ -232,6 +232,97 @@ test('agência: o seletor mantém o filtro; enviar em "Com ajustes" tira o post 
   await expectNoHorizontalOverflow(page);
 });
 
+test('conversa da fila: a caixa "Interno" continua marcada ao fechar o painel e ao abrir outro post (TELAS-129); sem conexão, o texto e a marca ficam e o foco vai para o aviso', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Interno e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const first = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Primeiro ${tag}`,
+    status: 'awaiting_client',
+  });
+  const second = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Segundo ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, first.id);
+  await pendingApproval(client.id, second.id);
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/aprovacoes?cliente=${client.ulid}`);
+  const firstCard = await card(page, first.ulid);
+  const secondCard = await card(page, second.ulid);
+  const firstToggle = firstCard.getByTestId('queue-toggle');
+  await waitForHydration(firstToggle);
+
+  // Marca "Interno", fecha e reabre: a caixa continua marcada (como o `$comentarioInterno`).
+  await firstToggle.click();
+  const firstInternal = firstCard.getByLabel('Interno — o cliente não vê');
+  await firstInternal.check();
+  await firstToggle.click();
+  await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
+  await firstToggle.click();
+  await expect(firstInternal).toBeChecked();
+
+  // Abrir o outro post fecha este; a caixa do outro painel vem marcada.
+  await secondCard.getByTestId('queue-toggle').click();
+  await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
+  const conversation = secondCard.getByTestId('queue-conversation');
+  const internal = conversation.getByLabel('Interno — o cliente não vê');
+  const body = conversation.getByLabel('Novo comentário');
+  const submit = conversation.getByRole('button', { name: 'Comentar' });
+  await expect(internal).toBeChecked();
+  await waitForHydration(submit);
+
+  // Erro de validação (comentário vazio): a marca continua (APROVACAO-103) e o foco no botão.
+  await submit.click();
+  await expect(
+    conversation.getByText('Escreva o comentário antes de enviar.').first(),
+  ).toBeVisible();
+  await expect(internal).toBeChecked();
+  await expect(submit).toBeFocused();
+
+  // Sem conexão: o aviso junto do botão recebe o foco; o texto e a marca ficam.
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.route((url) => url.pathname === '/painel/aprovacoes', offline);
+  const text = `Só para a equipe ${tag}`;
+  await body.fill(text);
+  await submit.click();
+  const lost = conversation.getByTestId('action-connection-lost');
+  await expect(lost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
+  );
+  await expect(lost).toBeFocused();
+  await expect(body).toHaveValue(text);
+  await expect(internal).toBeChecked();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await submit.click();
+  await expect(
+    conversation.getByText('Comentário interno salvo — o cliente não vê.'),
+  ).toBeVisible();
+  await expect(lost).toHaveCount(0);
+  await expect(submit).toBeFocused();
+  // Depois de gravar, a caixa volta desmarcada (APROVACAO-206) — também no outro cartão.
+  await expect(body).toHaveValue('');
+  await expect(internal).not.toBeChecked();
+  await expect(conversation).toContainText(text);
+  await firstToggle.click();
+  await expect(firstCard.getByLabel('Interno — o cliente não vê')).not.toBeChecked();
+});
+
 test('cliente decide pelo portal e vê a conversa sem os comentários internos; a nota obrigatória fica junto do campo', async ({
   page,
 }) => {

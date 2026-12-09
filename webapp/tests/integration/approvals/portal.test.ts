@@ -151,6 +151,39 @@ describe('Seu painel (APROVACAO-067, APROVACAO-132 a APROVACAO-135)', () => {
     expect(earlyFebruary.publishedThisMonth).toBe(1);
   });
 
+  it('publicados no mês com clientes em fusos diferentes: cada cliente conta o próprio mês e a dica diz qual mês conta para quem', async () => {
+    const saoPaulo = await createClient({ name: 'Acme Café', timezone: 'America/Sao_Paulo' });
+    const tokyo = await createClient({ name: 'Tóquio', timezone: 'Asia/Tokyo' });
+    // O primeiro vínculo (São Paulo) dá o rótulo; Tóquio já está em fevereiro.
+    const both = await contextFor(
+      await createUser({ role: RoleName.ClientAdmin, clients: [saoPaulo, tokyo] }),
+    );
+    const onlySaoPaulo = await contextFor(
+      await createUser({ role: RoleName.ClientAdmin, clients: [saoPaulo] }),
+    );
+    // 31/01 20:00 em São Paulo; 01/02 08:00 em Tóquio.
+    const now = new Date('2027-01-31T23:00:00Z');
+    for (const [clientId, publishedAt] of [
+      [saoPaulo.id, '2027-01-20T15:00:00Z'], // janeiro em São Paulo: conta
+      [tokyo.id, '2027-01-31T15:00:00Z'], // 01/02 00:00 em Tóquio: fevereiro, conta
+      [tokyo.id, '2027-01-31T14:59:00Z'], // 31/01 23:59 em Tóquio: janeiro, já não conta
+    ] as const) {
+      await createPost({ clientId, state: 'published', publishedAt: new Date(publishedAt) });
+    }
+
+    const home = await getPortalHome(both, now);
+    expect(home.monthLabel).toBe('janeiro de 2027');
+    expect(home.publishedThisMonth).toBe(2);
+    expect(home.monthHint).toBe(
+      'janeiro de 2027; fevereiro de 2027 para Tóquio, no fuso do cliente',
+    );
+
+    // Um cliente só (ou todos no mesmo mês): a dica é só o mês.
+    const single = await getPortalHome(onlySaoPaulo, now);
+    expect(single.publishedThisMonth).toBe(1);
+    expect(single.monthHint).toBe('janeiro de 2027');
+  });
+
   it('prazo vencido diz que venceu; o visualizador lê a faixa sem "sua" (APROVACAO-195, APROVACAO-331)', async () => {
     const s = await approvalScenario();
     const post = await createPost({ clientId: s.client.id, state: 'awaitingClient' });

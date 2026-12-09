@@ -519,6 +519,150 @@ test('página do post: o comentário marcado "Interno" continua interno depois d
   await expect(page.getByText(secret)).toHaveCount(0);
 });
 
+test('página do post sem conexão: "Comentar", "Enviar para aprovação" e "Revogar" dizem o que aconteceu, o texto e a marca "Interno" ficam e o foco nunca cai no <body>', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Sem conexão e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+  const postPath = `/painel/posts/${post.ulid}`;
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(postPath);
+  const conversation = page.getByRole('region', { name: 'Conversa' });
+  const body = conversation.getByLabel('Novo comentário');
+  const internal = conversation.getByLabel('Interno — o cliente não vê');
+  const comment = conversation.getByRole('button', { name: 'Comentar' });
+  const panel = page.getByTestId('approval-panel');
+  const send = panel.getByTestId('approval-send');
+  await expect(send).toHaveText('Enviar para aprovação');
+  await waitForHydration(comment);
+  await waitForHydration(send);
+
+  // A Server Action não chega ao servidor (a rede caiu): nada de "Erro 500".
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.route(`**${postPath}`, offline);
+
+  const text = `Comentário escrito sem rede ${tag}`;
+  await body.fill(text);
+  await internal.check();
+  await comment.click();
+  const commentLost = conversation.getByTestId('action-connection-lost');
+  await expect(commentLost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
+  );
+  await expect(commentLost).toBeFocused();
+  await expect(body).toHaveValue(text);
+  await expect(internal).toBeChecked();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+
+  await send.click();
+  const sendLost = panel.getByTestId('action-connection-lost');
+  await expect(sendLost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado.',
+  );
+  await expect(sendLost).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  // O comentário continua na tela, com o texto e a marca.
+  await expect(body).toHaveValue(text);
+  await expect(internal).toBeChecked();
+  expect((await postState(post.ulid)).status).toBe('draft');
+  expect(await commentsOf(post.id)).toEqual([]);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  // Com a rede de volta: o mesmo botão envia, o aviso some e o comentário sai interno.
+  await comment.click();
+  await expect(
+    conversation.getByText('Comentário interno salvo — o cliente não vê.'),
+  ).toBeVisible();
+  await expect(commentLost).toHaveCount(0);
+  await expect(comment).toBeFocused();
+  await expect(body).toHaveValue('');
+  await expect(internal).not.toBeChecked();
+  expect(await commentsOf(post.id)).toEqual([{ body: text, internal: true }]);
+
+  await send.click();
+  await expect(panel.getByTestId('approval-feedback')).toContainText(
+    'Nenhum aprovador cadastrado para este cliente',
+  );
+  await expect(panel.getByTestId('issued-link-url')).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
+  await expect(sendLost).toHaveCount(0);
+  expect((await postState(post.ulid)).status).toBe('awaiting_client');
+
+  // "Revogar" sem conexão: o aviso vai para o topo, como as outras recusas.
+  const links = await openSummary(page, 'Links enviados (1)');
+  await page.route(`**${postPath}`, offline);
+  await links.getByRole('button', { name: 'Revogar' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revogar' }).click();
+  await expect(page.getByTestId('page-error')).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o link foi revogado.',
+  );
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expectFocusInside(page);
+  await page.unrouteAll({ behavior: 'wait' });
+  expect((await linksOfPost(post.id)).map((link) => link.revoked)).toEqual([false]);
+});
+
+test('composer sem conexão: "Enviar para aprovação" e "Salvar rascunho" dizem que não deu para confirmar, a legenda fica e o foco continua no botão', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Composer sem conexão e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+  const editPath = `/painel/posts/${post.ulid}/editar`;
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(editPath);
+  const caption = page.getByLabel('Legenda');
+  await waitForHydration(caption);
+  const send = page.getByTestId('send-for-approval');
+  const save = page.getByRole('button', { name: 'Salvar rascunho' });
+  await waitForHydration(send);
+
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.route(`**${editPath}`, offline);
+  const text = `Legenda escrita sem rede ${tag}`;
+  await caption.fill(text);
+
+  await send.click();
+  const feedback = page.getByTestId('save-feedback');
+  await expect(feedback).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado para aprovação.',
+  );
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(caption).toHaveValue(text);
+  await expect(send).toBeFocused();
+  await expectNoHorizontalOverflow(page);
+
+  await save.click();
+  await expect(feedback).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o rascunho foi salvo.',
+  );
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(caption).toHaveValue(text);
+  await expect(save).toBeFocused();
+  expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
+  await page.unrouteAll({ behavior: 'wait' });
+
+  // Com a rede de volta, o mesmo botão envia o que está na tela.
+  await send.click();
+  await expect(page).toHaveURL(new RegExp(`/painel/posts/${post.ulid}$`));
+  expect(await postState(post.ulid)).toMatchObject({ status: 'awaiting_client', version: 2 });
+});
+
 test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo; o foco nunca cai no <body>', async ({
   page,
 }) => {

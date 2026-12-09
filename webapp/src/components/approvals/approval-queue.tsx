@@ -49,7 +49,8 @@ import { PostCommentForm } from './post-comment-form';
  *   comentário. O "Aprovar" do cartão leva o comentário do **próprio**
  *   cartão quando o painel dele está aberto (no Laravel levava o texto do
  *   painel de outro post, APROVACAO-283); fechar o painel limpa o
- *   comentário (APROVACAO-128);
+ *   comentário (APROVACAO-128), e a caixa "Interno" da conversa continua
+ *   como estava (uma para a fila inteira, TELAS-129);
  * - retorno: o sucesso (e a recusa porque a situação mudou por fora, que
  *   relê a fila) vai para o alerta do topo — o cartão costuma sair da lista,
  *   e o foco vai para o alerta, nunca para o `<body>`; os demais erros ficam
@@ -72,9 +73,20 @@ const LinksContext = createContext<{
 } | null>(null);
 
 /**
+ * A caixa "Interno — o cliente não vê" da conversa, uma para a fila inteira
+ * (o `$comentarioInterno` do Laravel, TELAS-129): fechar o painel ou abrir
+ * outro post desmonta o formulário do comentário, mas a marca continua como
+ * estava. Depois de um comentário gravado ela volta desmarcada (APROVACAO-206).
+ */
+const CommentInternalContext = createContext<{
+  internal: boolean;
+  setInternal: (internal: boolean) => void;
+} | null>(null);
+
+/**
  * Guarda os links emitidos fora da `key` da fila: trocar de filtro ou de
  * cliente recria a fila (o retorno do topo some), mas os links continuam
- * até outro envio ou "Fechar".
+ * até outro envio ou "Fechar". Guarda também a caixa "Interno" da conversa.
  */
 export function QueueLinksProvider({ children }: { children: ReactNode }) {
   const [issued, setState] = useState<LinksState | null>(null);
@@ -84,7 +96,15 @@ export function QueueLinksProvider({ children }: { children: ReactNode }) {
     setState(links === null || links.length === 0 ? null : { links, key: counter.current });
   }, []);
   const value = useMemo(() => ({ issued, setIssued }), [issued, setIssued]);
-  return <LinksContext.Provider value={value}>{children}</LinksContext.Provider>;
+  const [internal, setInternal] = useState(false);
+  const internalValue = useMemo(() => ({ internal, setInternal }), [internal]);
+  return (
+    <LinksContext.Provider value={value}>
+      <CommentInternalContext.Provider value={internalValue}>
+        {children}
+      </CommentInternalContext.Provider>
+    </LinksContext.Provider>
+  );
 }
 
 function useIssuedLinks() {
@@ -632,6 +652,7 @@ function MediaStrip({ media }: { media: QueueMedia[] }) {
  * os não internos — o filtro é da consulta) e o formulário de comentário.
  */
 function QueueConversation({ card, page }: { card: QueueCard; page: ApprovalQueuePage }) {
+  const commentInternal = useContext(CommentInternalContext);
   return (
     <section className="mt-4" aria-label="Conversa" data-testid="queue-conversation">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
@@ -669,6 +690,8 @@ function QueueConversation({ card, page }: { card: QueueCard; page: ApprovalQueu
           postUlid={card.postUlid}
           canComment={page.canComment}
           canCommentInternally={page.canCommentInternally}
+          internal={commentInternal?.internal}
+          onInternalChange={commentInternal?.setInternal}
         />
       </div>
     </section>

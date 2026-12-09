@@ -3,7 +3,7 @@ import path from 'node:path';
 import { asc, eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { NotificationType, notifications, reports } from '@/server/db/schema';
+import { NotificationType, notifications, posts, reports, users } from '@/server/db/schema';
 import { getQueue, QueueName } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { getAgencyBranding } from '@/server/mail/branding';
@@ -533,5 +533,163 @@ describe('destinatários sem os usuários excluídos (RECIPIENTS-SOFTDELETE)', (
     expect((await activeOwners(db)).map((person) => person.id)).toEqual([owner.id]);
     expect(await approversOf(client.id, db)).toEqual([]);
     expect(await decisionTeamOf(client.id, db)).toEqual([]);
+  });
+});
+
+describe('regras de destinatário do Laravel (INSTAGRAM-191, MIDIA-213, METRICAS-074, METRICAS-271, AUTH-052, AUTH-069)', () => {
+  useInlineMail();
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  it('gestores + autor: sem gestor no cliente ativo, owners e admins; o autor gestor não se repete; o autor inativo fica fora (INSTAGRAM-191)', async () => {
+    const client = await createClient({ name: 'Acme Café' });
+    const owner = await createUser({ role: RoleName.Owner, name: 'Ana Owner' });
+    const admin = await createUser({ role: RoleName.Admin, name: 'Alice Admin' });
+    const criador = await createUser({ role: RoleName.Criador, name: 'Carla', clients: [client] });
+    const idle = await createUser({
+      role: RoleName.Criador,
+      name: 'Inês Inativa',
+      clients: [client],
+      isActive: false,
+    });
+    const db = getDb();
+    const ids = (people: { id: number }[]) => people.map((person) => person.id);
+
+    // Cliente ativo sem gestor vinculado: a reserva (owners e admins ativos).
+    expect(ids(await publishingManagers(db, client.id))).toEqual([admin.id, owner.id]);
+    // O autor ativo entra no fim; o inativo, não.
+    expect(ids(await publishingManagersAndAuthor(db, client.id, criador.id))).toEqual([
+      admin.id,
+      owner.id,
+      criador.id,
+    ]);
+    expect(ids(await publishingManagersAndAuthor(db, client.id, idle.id))).toEqual([
+      admin.id,
+      owner.id,
+    ]);
+    // Com gestor: só ele; o autor que já é gestor não aparece duas vezes.
+    const gestor = await createUser({ role: RoleName.Gestor, name: 'Gabriel', clients: [client] });
+    expect(ids(await publishingManagers(db, client.id))).toEqual([gestor.id]);
+    expect(ids(await publishingManagersAndAuthor(db, client.id, gestor.id))).toEqual([gestor.id]);
+  });
+
+  it('nuvem: conexão da agência (sem cliente) vai a owners e admins; sem ninguém ativo, nada é enviado (MIDIA-213)', async () => {
+    const owner = await createUser({ role: RoleName.Owner, name: 'Ana Owner' });
+    const connection = await createCloudConnection({
+      clientId: null,
+      userId: owner.id,
+      provider: CloudProvider.GoogleDrive,
+      accountEmail: 'agencia@acme.test',
+    });
+    const outbox = new MailOutbox();
+    expect(
+      await notifyCloudConnectionExpired(getDb(), outbox, { cloudConnectionId: connection.id }),
+    ).toBe(1);
+    expect(outbox.recipients()).toEqual([owner.email]);
+
+    await getDb().update(users).set({ isActive: false }).where(eq(users.id, owner.id));
+    const empty = new MailOutbox();
+    expect(
+      await notifyCloudConnectionExpired(getDb(), empty, { cloudConnectionId: connection.id }),
+    ).toBe(0);
+    expect(empty.size).toBe(0);
+    expect(await rowsOf(owner.id)).toHaveLength(1);
+  });
+
+  it('o papel do vínculo, junto com o tipo do usuário, escolhe quem recebe — não o papel global (AUTH-069, METRICAS-074, METRICAS-271)', async () => {
+    const client = await createClient({ name: 'Acme Café' });
+    // Owner vinculado como gestor: é gestor do cliente (motor, relatório e decisão).
+    const ownerAsGestor = await createUser({
+      role: RoleName.Owner,
+      name: 'Otávio Owner',
+      clients: [{ client, role: RoleName.Gestor }],
+    });
+    // Usuário da agência vinculado como client_admin (vínculo incoerente): não recebe nada.
+    const agencyAsApprover = await createUser({
+      role: RoleName.Gestor,
+      name: 'Gustavo Incoerente',
+      clients: [{ client, role: RoleName.ClientAdmin }],
+    });
+    // Usuário do cliente: aprovador no vínculo recebe; aprovador só no papel global, não.
+    const approverByLink = await createUser({
+      role: RoleName.ClientViewer,
+      name: 'Vânia do Vínculo',
+      clients: [{ client, role: RoleName.ClientAdmin }],
+    });
+    const approverByRole = await createUser({
+      role: RoleName.ClientAdmin,
+      name: 'Glória do Global',
+      clients: [{ client, role: RoleName.ClientViewer }],
+    });
+    // Criador vinculado como criador: equipe da decisão, mas não relatório nem motor.
+    const criador = await createUser({ role: RoleName.Criador, name: 'Carla', clients: [client] });
+    const db = getDb();
+    const ids = (people: { id: number }[]) => people.map((person) => person.id);
+
+    expect(ids(await approversOf(client.id, db))).toEqual([approverByLink.id]);
+    expect(ids(await publishingManagers(db, client.id))).toEqual([ownerAsGestor.id]);
+    expect(ids(await reportRecipients(db, client.id))).toEqual([
+      ownerAsGestor.id,
+      approverByLink.id,
+    ]);
+    expect(ids(await decisionTeamOf(client.id, db))).toEqual([criador.id, ownerAsGestor.id]);
+    for (const outsider of [agencyAsApprover.id, approverByRole.id]) {
+      expect(ids(await approversOf(client.id, db))).not.toContain(outsider);
+      expect(ids(await reportRecipients(db, client.id))).not.toContain(outsider);
+    }
+  });
+
+  it('inativo (is_active falso) some de todas as listas: aprovadores, equipe da decisão, gestores, autor, relatório e owners (AUTH-052)', async () => {
+    const client = await createClient({ name: 'Acme Café' });
+    const inactive = { isActive: false } as const;
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client], ...inactive });
+    const criador = await createUser({ role: RoleName.Criador, clients: [client], ...inactive });
+    await createUser({ role: RoleName.ClientAdmin, clients: [client], ...inactive });
+    await createUser({ role: RoleName.Owner, name: 'Zé Inativo', ...inactive });
+    const owner = await createUser({ role: RoleName.Owner, name: 'Ana Owner' });
+    const db = getDb();
+    const ids = (people: { id: number }[]) => people.map((person) => person.id);
+
+    expect(await approversOf(client.id, db)).toEqual([]);
+    expect(await decisionTeamOf(client.id, db)).toEqual([]);
+    expect(await reportRecipients(db, client.id)).toEqual([]);
+    // Gestor inativo não conta como gestor: cai na reserva, sem o owner inativo.
+    expect(ids(await publishingManagers(db, client.id))).toEqual([owner.id]);
+    expect(ids(await publishingManagersAndAuthor(db, client.id, criador.id))).toEqual([owner.id]);
+    expect(ids(await activeOwners(db))).toEqual([owner.id]);
+    expect(gestor.isActive).toBe(false);
+  });
+
+  it('o conteúdo do e-mail é o do momento do aviso: o post mudar entre o enfileiramento e a entrega não muda o texto (INSTAGRAM-393)', async () => {
+    const s = await scenario();
+    const post = await createPost({
+      clientId: s.client.id,
+      state: 'published',
+      socialAccountId: s.account.id,
+      createdBy: s.criador.id,
+      scheduledAt: new Date('2026-03-15T21:00:00.000Z'),
+      publishedAt: new Date('2026-03-15T21:01:30.500Z'),
+      externalPermalink: 'https://www.instagram.com/p/ABC/',
+    });
+    const outbox = new MailOutbox();
+    await notifyPostPublished(getDb(), outbox, { postId: post.id });
+    // Depois do aviso e antes da entrega: outra data e outro permalink.
+    await getDb()
+      .update(posts)
+      .set({
+        scheduledAt: new Date('2026-04-01T21:00:00.000Z'),
+        externalPermalink: 'https://www.instagram.com/p/OUTRO/',
+      })
+      .where(eq(posts.id, post.id));
+    await outbox.flush();
+    const [mail] = mailsTo(s.gestor.email);
+    expect(mail?.text).toContain('agendado para 15/03/2026 18:00 já está no ar.');
+    expect(mail?.text).toContain('https://www.instagram.com/p/ABC/');
+    expect(mail?.text).not.toContain('OUTRO');
+    expect((await rowsOf(s.gestor.id))[0]?.data).toMatchObject({
+      permalink: 'https://www.instagram.com/p/ABC/',
+    });
   });
 });

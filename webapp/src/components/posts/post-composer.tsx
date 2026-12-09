@@ -15,6 +15,7 @@ import {
 import { type ComposerSubmitState, enviarParaAprovacao } from '@/app/_actions/approvals';
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
+import { withConnectionFallback } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -181,6 +182,25 @@ function StatusLine({ post }: { post: ComposerPostState }) {
   );
 }
 
+/**
+ * As duas Server Actions do composer sem conexão (o `fetch` rejeita, comum no
+ * celular): viram uma recusa com o aviso de conexão junto dos botões, e a tela
+ * continua com o que foi escrito (os campos são controlados). Antes a
+ * rejeição derrubava o composer inteiro na página "Erro 500 … O ocorrido foi
+ * registrado", e o texto se perdia (ARQUITETURA, seção 18). O composer já
+ * depende de JavaScript (campos controlados, salvamento automático, mídias):
+ * por isso a função do `useActionState` pode ser esta, e não a Server Action
+ * direto.
+ */
+const saveDraftAction = withConnectionFallback<ComposerFormState, FormData>(
+  salvarRascunho,
+  COMPOSER_MESSAGES.saveConnectionLost,
+);
+const sendForApprovalAction = withConnectionFallback<ComposerSubmitState, FormData>(
+  enviarParaAprovacao,
+  COMPOSER_MESSAGES.sendConnectionLost,
+);
+
 export function PostComposer({
   data,
   clientPicker,
@@ -190,13 +210,13 @@ export function PostComposer({
   clientPicker?: ReactNode;
 }) {
   const [state, formAction, submitting] = useActionState<ComposerFormState, FormData>(
-    salvarRascunho,
+    saveDraftAction,
     null,
   );
   const guard = useFormSizeGuard(state);
   /** "Enviar para aprovação": salva e envia na mesma transação; no sucesso leva à página do post. */
   const [sendState, sendAction, sending] = useActionState<ComposerSubmitState, FormData>(
-    enviarParaAprovacao,
+    sendForApprovalAction,
     null,
   );
   const formRef = useRef<HTMLFormElement>(null);

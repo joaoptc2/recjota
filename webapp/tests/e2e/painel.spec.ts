@@ -1,7 +1,7 @@
 import { ulid as newUlid } from 'ulid';
 import { connectedAccount } from './approval-helpers';
 import { agencyUser } from './dashboard-helpers';
-import { expect, login, test } from './fixtures';
+import { expect, isMobile, login, test } from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
@@ -140,9 +140,11 @@ test('painel com dados: indicadores, seções, prazo de decisão, atalhos e text
   await expect(stuck.locator(`a[href="/painel/posts/${noRequest.ulid}"]`)).toBeVisible();
 
   const failedSection = page.getByTestId('dashboard-failed');
-  await expect(failedSection.locator(`a[href="/painel/posts/${failed.ulid}"]`)).toContainText(
-    `Erro${tag}`,
-  );
+  const failedRow = failedSection.locator(`a[href="/painel/posts/${failed.ulid}"]`);
+  await expect(failedRow).toContainText(`Erro${tag}`);
+  // A linha do Blade: legenda e erro, sem o nome do cliente (TELAS-114, CLIENTES-161).
+  await expect(failedRow).toContainText(`Falhou ${tag}`);
+  await expect(failedRow).not.toContainText(`Cliente${tag}`);
   await expect(page.getByTestId('dashboard-tokens')).toContainText(/expira \d{2}\/\d{2}\/\d{4}/);
   const tasks = page.getByTestId('dashboard-tasks');
   await expect(tasks.getByRole('link', { name: new RegExp(`Tarefa${tag}`) })).toHaveAttribute(
@@ -165,6 +167,33 @@ test('painel com dados: indicadores, seções, prazo de decisão, atalhos e text
     '/painel/posts/novo',
   );
   await expect(shortcuts.getByRole('link', { name: 'Aprovações' })).toBeVisible();
+
+  // Disposição do Blade (TELAS-117): as quatro seções do Laravel em 2 colunas a partir de
+  // 1024 px; "Próximas publicações" e "Volume publicado no mês" em largura inteira, abaixo.
+  const box = async (testId: string) => {
+    const found = await page.getByTestId(testId).boundingBox();
+    if (found === null) {
+      throw new Error(`${testId} sem caixa`);
+    }
+    return found;
+  };
+  const statsBox = await box('dashboard-stats');
+  const stuckBox = await box('dashboard-stuck');
+  const failedBox = await box('dashboard-failed');
+  const tasksBox = await box('dashboard-tasks');
+  const upcomingBox = await box('dashboard-upcoming');
+  const volumeBox = await box('dashboard-volume');
+  if (isMobile(page)) {
+    expect(Math.abs(stuckBox.width - statsBox.width)).toBeLessThan(2);
+  } else {
+    expect(Math.abs(failedBox.y - stuckBox.y)).toBeLessThan(2);
+    expect(stuckBox.width).toBeLessThan(statsBox.width * 0.6);
+  }
+  for (const wide of [upcomingBox, volumeBox]) {
+    expect(Math.abs(wide.width - statsBox.width)).toBeLessThan(2);
+    expect(wide.y).toBeGreaterThanOrEqual(tasksBox.y + tasksBox.height);
+  }
+  expect(volumeBox.y).toBeGreaterThan(upcomingBox.y);
 
   // Nome do cliente, legenda, erro, conta e título da tarefa sem espaço não alargam a tela.
   await expectNoHorizontalOverflow(page);

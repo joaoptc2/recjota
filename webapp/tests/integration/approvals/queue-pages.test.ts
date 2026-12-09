@@ -5,7 +5,7 @@ import AgencyApprovalsPage from '@/app/painel/aprovacoes/page';
 import PainelLayout from '@/app/painel/layout';
 import PortalHomePage from '@/app/portal/(inicio)/page';
 import PortalApprovalsPage from '@/app/portal/aprovacoes/page';
-import PortalLayout from '@/app/portal/layout';
+import PortalLayout, { generateMetadata as portalLayoutMetadata } from '@/app/portal/layout';
 import PortalPostNotFound, {
   metadata as portalPostNotFoundMetadata,
 } from '@/app/portal/posts/[ulid]/not-found';
@@ -274,6 +274,33 @@ describe('telas da fila e do portal', () => {
 
     const reports = markup(await PortalReportsPage());
     expect(reports).toContain('Nenhum perfil vinculado à sua conta');
+  });
+
+  it('casca do portal sem cliente vinculado: "Seu perfil", a inicial "?", a cor e o nome da agência na aba; com dois clientes, a marca do primeiro vínculo (AUTH-214, AUTH-215)', async () => {
+    const lonely = await createUser({ role: RoleName.ClientAdmin, name: 'Sílvia Sozinha' });
+    await signIn(lonely.id);
+    const shell = markup(await PortalLayout({ children: 'conteúdo' }));
+    expect(shell).toContain('Seu perfil');
+    expect(shell).toMatch(/data-testid="portal-initial"[^>]*>\?</);
+    expect(shell).toContain('--portal-primary:#4F46E5');
+    expect(await portalLayoutMetadata()).toEqual({
+      title: { default: 'Portal — Recjota', template: '%s — Recjota' },
+    });
+
+    // Dois clientes: a marca do primeiro vínculo (por `client_user.id`), sem escolher "cliente ativo".
+    const first = await approvalScenario({ client: { name: 'Acme Café' } });
+    const second = await approvalScenario({ client: { name: 'Bonsai Studio' } });
+    const both = await createUser({
+      role: RoleName.ClientAdmin,
+      clients: [{ client: second.client }, { client: first.client }],
+    });
+    await signIn(both.id);
+    const branded = markup(await PortalLayout({ children: 'conteúdo' }));
+    expect(branded).toContain('Bonsai Studio');
+    expect(branded).not.toContain('Acme Café');
+    expect(await portalLayoutMetadata()).toMatchObject({
+      title: { default: 'Portal — Bonsai Studio' },
+    });
   });
 
   it('Relatórios: "indisponível" e o próximo passo, sem número inventado nem exportação (APROVACAO-138, TELAS-181)', async () => {

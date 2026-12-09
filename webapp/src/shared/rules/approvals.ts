@@ -331,6 +331,12 @@ export const APPROVAL_MESSAGES = Object.freeze({
   commentSaved: 'Comentário enviado.',
   commentRequired: 'Escreva o comentário antes de enviar.',
   commentTooLong: `O comentário pode ter no máximo ${APPROVAL_LIMITS.commentMax.toLocaleString('pt-BR')} caracteres. Resuma e envie de novo.`,
+  /**
+   * "Comentar" sem conexão (o `fetch` da Server Action rejeitou): não dá para
+   * saber se o comentário chegou, e o texto continua no campo.
+   */
+  commentConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado. O texto continua no campo: confira a conexão e envie de novo; se ele já aparecer na conversa depois de atualizar a página, não precisa reenviar.',
   // Composer e página do post (APROVACAO-049, APROVACAO-050)
   sentToInternalReview: 'Enviado para revisão interna.',
   sentToClient: (emails: number) =>
@@ -345,11 +351,16 @@ export const APPROVAL_MESSAGES = Object.freeze({
     'Este post falhou na publicação depois de aprovado. Para publicá-lo, reagende-o no calendário; para pedir nova aprovação, altere o conteúdo.',
   notSendable: (statusLabel: string) =>
     `Um post "${statusLabel}" não vai para aprovação. Atualize a página para ver a situação atual.`,
+  /** O envio pela página do post sem conexão (o servidor confere a versão e a situação). */
+  sendConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado. Confira a conexão e atualize a página para ver a situação do post antes de tentar de novo.',
   statusChanged: (statusLabel: string) =>
     `A situação deste post mudou enquanto você trabalhava nele (agora está "${statusLabel}"). Atualize a página para ver o que aconteceu antes de enviar de novo.`,
   // Links
   linkRevoked: 'Link revogado. Quem tiver este link não consegue mais decidir por ele.',
   linkAlreadyRevoked: 'Este link já estava revogado.',
+  linkRevokeConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o link foi revogado. Confira a conexão e atualize a página antes de tentar de novo.',
   linkNotFound: 'Este link não existe mais. Atualize a página para ver os links atuais deste post.',
   /**
    * Reemitir revoga o link da linha e os outros que ainda valem para a mesma

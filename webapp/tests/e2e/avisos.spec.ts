@@ -68,7 +68,25 @@ test('avisos neste aparelho no painel: ativar pelo teclado com a permissão conc
   await expect(toggle).toContainText('quando um cliente decide um post que você acompanha');
   const enable = toggle.getByRole('button', { name: 'Ativar avisos' });
   await waitForHydration(enable);
+
+  // Sem conexão (a Server Action não chega ao servidor): o aviso de conexão junto do botão,
+  // nada de "Erro 500", o foco fica no botão e nada é gravado.
+  await page.route(
+    (url) => url.pathname === '/painel',
+    (route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue(),
+  );
   await enable.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle.getByTestId('push-feedback')).toHaveText(
+    'Sem conexão com o servidor: não deu para confirmar a mudança. Confira a conexão e tente de novo.',
+  );
+  await expect(toggle).toHaveAttribute('data-push-state', 'off');
+  await expect(enable).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'wait' });
+  expect(await subscriptionsOf(user.id)).toEqual([]);
+
   await page.keyboard.press('Enter');
   await expect(toggle).toHaveAttribute('data-push-state', 'on');
   await expect(toggle.getByTestId('push-feedback')).toHaveText(

@@ -12,7 +12,7 @@ import { memoizePerRequest } from '@/server/lib/request-memo';
 import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { approvalEmailClientIds } from '@/server/modules/approvals/records';
-import { displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
+import { byName, displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { getPortalClient } from '@/server/modules/shell/queries';
 import { pushPublicKey } from '@/server/push/config';
@@ -29,6 +29,7 @@ import {
   portalAwaitingTitle,
   portalDeadlineLine,
   portalMetaLine,
+  portalMonthHint,
   QUEUE_MESSAGES,
 } from '@/shared/rules/approval-queue';
 import { captionExcerpt } from '@/shared/rules/approvals';
@@ -133,6 +134,7 @@ export async function getPortalHome(
       upcomingCount: null,
       publishedThisMonth: null,
       monthLabel,
+      monthHint: monthLabel,
       approvalsHref: null,
       push: null,
     };
@@ -187,7 +189,22 @@ export async function getPortalHome(
     .orderBy(asc(posts.scheduledAt), asc(posts.id));
 
   // Publicados no mês: o mês é o do fuso de cada cliente (a faixa da consulta cobre o mês
-  // corrente em qualquer fuso; `monthWindowAround`), conferido post a post no fuso dele.
+  // corrente em qualquer fuso; `monthWindowAround`), conferido post a post no fuso dele. O
+  // rótulo é o mês no fuso do cliente do portal; os clientes em que o mês corrente é outro
+  // (perto da virada, em outro fuso) entram na dica com o mês que conta para eles — a mesma
+  // solução do "Volume publicado no mês" do painel.
+  const clientZones = await db
+    .select({ name: clients.name, timezone: clients.timezone })
+    .from(clients)
+    .where(and(tenantScope(ctx, clients.id), isNull(clients.deletedAt)))
+    .orderBy(byName(clients.name), asc(clients.id));
+  const otherMonths = new Map<string, string[]>();
+  for (const row of clientZones) {
+    const clientMonth = formatIn(now, "MMMM 'de' yyyy", displayTimezone(row.timezone));
+    if (clientMonth !== monthLabel) {
+      otherMonths.set(clientMonth, [...(otherMonths.get(clientMonth) ?? []), row.name]);
+    }
+  }
   const window = monthWindowAround(now);
   const publishedRows = await db
     .select({ publishedAt: posts.publishedAt, clientTimezone: clients.timezone })
@@ -228,6 +245,10 @@ export async function getPortalHome(
     upcomingCount: upcomingRows.length,
     publishedThisMonth,
     monthLabel,
+    monthHint: portalMonthHint(
+      monthLabel,
+      [...otherMonths].map(([month, clientNames]) => ({ monthLabel: month, clientNames })),
+    ),
     approvalsHref: can(ctx, postPolicy, 'viewAny') ? PORTAL_ROUTES.approvals : null,
     push: canDecide ? { publicKey: pushPublicKey() } : null,
   };

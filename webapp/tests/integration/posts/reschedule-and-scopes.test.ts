@@ -38,7 +38,9 @@ import {
 
 /**
  * Reagendar (ReschedulePost), a função de transição, os escopos e o lock do
- * motor de publicação e o contrato de "pronto para aprovação" do bloco 3.
+ * motor de publicação e o "pronto para aprovação" que o envio para aprovação
+ * (passo D1, `submitLockedPost`/`saveAndSubmitForApproval`) confere antes de
+ * transicionar.
  */
 
 const NOW = new Date('2026-06-10T12:00:00Z');
@@ -307,7 +309,7 @@ describe('escopos e lock do motor de publicação (POSTS-030, POSTS-033)', () =>
   });
 });
 
-describe('pronto para aprovação: contrato do bloco 3 (POSTS-065, POSTS-075, POSTS-133, POSTS-225)', () => {
+describe('pronto para aprovação: o que o envio do passo D1 (submitLockedPost) confere (POSTS-065, POSTS-075, POSTS-133, POSTS-225)', () => {
   it('post sem mídia nem conta: a lista do composer, calculada no servidor', async () => {
     const { client, ctx } = await gestorOf();
     const post = await createPost({ clientId: client.id, scheduledAt: null });

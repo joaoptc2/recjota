@@ -164,6 +164,12 @@ export interface PortalHomePage {
   publishedThisMonth: number | null;
   /** Mês do indicador, no fuso do cliente do portal ("dezembro de 2026"). */
   monthLabel: string;
+  /**
+   * A dica do indicador: o mês e, perto da virada, o mês que conta para os
+   * clientes em que ele é outro ("janeiro de 2027; fevereiro de 2027 para
+   * Tóquio, no fuso do cliente"; `portalMonthHint`).
+   */
+  monthHint: string;
   approvalsHref: string | null;
   /**
    * "Avisos neste aparelho" (Web Push): só para quem decide, com cliente

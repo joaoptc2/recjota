@@ -1074,6 +1074,48 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   `clientes.spec.ts` (o convite enviado e o cancelado, o acesso removido, os
   formulários de cliente, configuração e branding, o "Mudar papel");
   `tests/unit/ui/button.test.tsx` confere o `Button` e o `unavailableProps`.
+- **Sem conexão nos formulários** (decisão única para a classe, Fase B,
+  bloco 3, item B1 das pendências): quando a conexão cai, o `fetch` da Server
+  Action rejeita (`TypeError`), e o erro subia até `src/app/error.tsx` — a
+  página inteira virava "Erro 500 … O ocorrido foi registrado" (falsa nas
+  duas afirmações), o texto digitado se perdia e o foco caía no `<body>`. A
+  regra, por tipo de chamada:
+  - **Formulário com `useActionState` e a Server Action direto no `action`**
+    (envio nativo sem JavaScript continua funcionando: "Comentar",
+    "Enviar para aprovação" da página do post): `ActionConnectionBoundary`
+    (`src/components/feedback/action-connection.tsx`) em volta do
+    formulário. O `onSubmit` guarda o que está nos campos (`arm(rascunho)`);
+    na rejeição do `fetch` depois desse envio, a borda monta o formulário de
+    novo (o `useActionState` que lançou não volta a funcionar) com o
+    rascunho e o aviso de conexão junto do botão (`ConnectionLostAlert`, que
+    recebe o foco — o botão que o tinha foi recriado junto). Qualquer outro
+    erro (o redirecionamento de uma Server Action, um defeito) segue para a
+    borda de cima, como antes.
+  - **Formulário que já depende de JavaScript** (o composer: campos
+    controlados, salvamento automático): `withConnectionFallback` na função
+    do `useActionState` — a rejeição vira recusa com status 0 e a mensagem,
+    que aparece no retorno de sempre, junto dos botões; a tela e o foco
+    ficam onde estavam.
+  - **Chamada direta** (botões, diálogos): `try/catch` em volta da Server
+    Action, como no calendário (seção 19), na fila e no "Reemitir";
+    `ActionButton` (`page-feedback.tsx`) passou a fazer isso para todos os
+    botões de lista ("Revogar", desativar, cancelar convite…), com o aviso no
+    topo (`connectionLostMessage`, padrão "não deu para confirmar a
+    mudança").
+  - **Telas do link mágico:** `ConnectionBoundary` troca só o formulário pelo
+    aviso com "Tentar de novo" (seção 21), porque lá a decisão pode ter
+    chegado e a tela não relê.
+  O aviso diz o que aconteceu e o que fazer e nunca afirma que nada mudou
+  (não dá para saber se o pedido chegou). E2e com `page.route(…)` +
+  `route.abort('internetdisconnected')` e `unrouteAll({ behavior: 'wait' })`:
+  `aprovacao.spec.ts` (página do post: "Comentar", "Enviar para aprovação",
+  "Revogar"; composer: "Enviar para aprovação" e "Salvar rascunho"),
+  `fila-portal.spec.ts` (comentário da fila) e `avisos.spec.ts` ("Ativar
+  avisos"); `tests/unit/ui/action-connection.test.ts` confere a
+  classificação. Descartado: trocar a Server Action do `action` por uma
+  função do cliente em todo formulário (perderia o envio sem JavaScript) e
+  conferir `navigator.onLine` antes de enviar (não pega a conexão que cai no
+  meio do envio).
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 
@@ -1626,7 +1668,7 @@ composer com preview, biblioteca em modo seleção, posts irmãos, melhores
 horários, conjuntos de hashtags, reagendar (o caso de uso; o arrastar no
 calendário veio no passo C2, seção 19), página do post e os "Últimos posts" da página do
 cliente. O **pedido** de aprovação (revisão interna, link mágico, e-mails,
-comentários, fila, portal) é do bloco 3 (passos D1 a D3; o D1 na seção 21, o D2 na seção 22); a conexão de contas e a publicação,
+comentários, fila, portal, painel) veio no bloco 3 (passos D1 a D3: seções 21, 22 e 23); a conexão de contas e a publicação,
 da Fase C; métricas, da Fase D. Onde mora cada coisa:
 
 - Código puro (servidor e navegador): `src/shared/rules/posts.ts`
@@ -1647,8 +1689,8 @@ da Fase C; métricas, da Fase D. Onde mora cada coisa:
   (CreatePost, UpdatePost, SyncPostMedia e RecordPostVersion como peças
   internas, sempre dentro da transação do caso de uso), `actions/save-post.ts`
   (`savePostDraft`: "Salvar rascunho" e salvamento automático, com os posts
-  irmãos), `actions/reschedule-post.ts`, `approval-readiness.ts` (contrato do
-  bloco 3, usado pelo envio da seção 21), `scopes.ts` (escopos e lock do motor da Fase C), `queries.ts`
+  irmãos), `actions/reschedule-post.ts`, `approval-readiness.ts` (o "pronto
+  para aprovação" que o envio do passo D1 confere: `submitLockedPost`, seção 21), `scopes.ts` (escopos e lock do motor da Fase C), `queries.ts`
   (composer, página do post, últimos posts, melhores horários), `rules.ts`
   (textos) e `form-actions.ts`. `src/server/modules/media/picker.ts`: a
   biblioteca em modo seleção.
@@ -1715,7 +1757,15 @@ Decisões e diferenças em relação ao Laravel:
   no sucesso e no 409, que o foco não é roubado depois e, com o "Salvar
   rascunho" segurado por `page.route`, que quem escreve na legenda durante o
   envio continua nela, no mesmo lugar, com o texto digitado depois da
-  resposta, e sem outro envio do formulário. **Sem envio implícito:** o
+  resposta, e sem outro envio do formulário. **Sem conexão** (Fase B,
+  bloco 3, regra da seção 15): "Salvar rascunho" e "Enviar para aprovação"
+  passam por `withConnectionFallback`, e a rejeição do `fetch` vira o retorno
+  junto dos botões ("Sem conexão com o servidor: não deu para confirmar se o
+  rascunho foi salvo. O que você escreveu continua na tela: confira a conexão
+  e salve de novo." / "… se o post foi enviado para aprovação…"); os campos e
+  o foco ficam. Antes o composer inteiro virava o "Erro 500" e o texto se
+  perdia (o salvamento automático já tratava a falha, com "tentamos de novo
+  em 20 segundos"). E2e em `aprovacao.spec.ts`. **Sem envio implícito:** o
   composer é um `<form>`, e o Enter num campo de linha única fazia o
   "Salvar rascunho" (em "Agendar para" criava o post ou gravava uma versão;
   na caixa de "Publicar também em" criava também os irmãos, embora a nota
@@ -2759,9 +2809,23 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   caixa voltava desmarcada depois de "Escreva o comentário antes de enviar.";
   o texto corrigido saía público, para o cliente, na conversa do link. A
   Server Action devolve a marca em `values.internal` e o formulário a repõe
-  em `defaultChecked` (como o texto, em `defaultValue`). Depois de gravar, a
+  em `defaultChecked` (como o texto, em `defaultValue`); com JavaScript, a
+  marca vive fora do formulário (o `defaultChecked` a acompanha), e na fila
+  ela é uma para a fila inteira (seção 22, TELAS-129). Depois de gravar, a
   caixa volta desmarcada (decisão de APROVACAO-206). E2e: marcar, enviar
   vazio, escrever, enviar → `is_internal = true` e fora do link.
+- **Sem conexão** ("Comentar", "Enviar para aprovação" e "Revogar" da página
+  do post; o "Comentar" também na fila e no "Post para revisão"): a regra da
+  seção 15 ("Sem conexão nos formulários"). O comentário volta montado com o
+  texto e a marca, e "Sem conexão com o servidor: não deu para confirmar se o
+  comentário foi enviado. O texto continua no campo: confira a conexão e
+  envie de novo; se ele já aparecer na conversa depois de atualizar a
+  página, não precisa reenviar." junto do botão, com o foco; o envio diz que
+  não deu para confirmar se o post foi enviado e manda atualizar a página
+  (um segundo envio que já tinha chegado recebe o 409 da situação); o
+  "Revogar" diz o mesmo no alerta do topo. Antes os três derrubavam a página
+  no "Erro 500 … O ocorrido foi registrado" (e2e `aprovacao.spec.ts`, "página
+  do post sem conexão…").
 - **Lembrete** (`remindPendingApprovals`, job `RemindPendingApprovals`,
   agendador `lembrar-aprovacoes` `0 * * * *` com `{ hours: 24 }` validado por
   Zod): pedidos pendentes não lembrados com prazo nas próximas 24 h; cada um
@@ -2980,7 +3044,13 @@ Push são do D3. Onde mora cada coisa:
   (no Laravel ia, APROVACAO-283). Fechar o painel — inclusive ao abrir outro
   cartão — limpa a nota e o comentário da conversa, como o `focus()` do
   Laravel (APROVACAO-128/TELAS-129): reabrir mostra os campos vazios, e o
-  "Aprovar" nunca leva um texto esquecido num painel fechado. Decidir e
+  "Aprovar" nunca leva um texto esquecido num painel fechado. A caixa
+  "Interno" da conversa, ao contrário, continua como estava: como o
+  `$comentarioInterno` do Laravel, ela é uma para a fila inteira (no
+  `QueueLinksProvider`, fora do cartão e da `key` da lista); antes ela
+  morria com o formulário ao fechar o painel, e quem reabria e escrevia de
+  novo publicava para o cliente sem perceber. Depois de um comentário
+  gravado, volta desmarcada (APROVACAO-206). Decidir e
   "Aprovar todos" seguem o **papel global** (`approvals.decide`,
   `client_admin`), e o e-mail e o link do pedido, o papel no vínculo
   (`client_user.role`), como no Laravel (APROVACAO-294); a divergência só
@@ -3057,13 +3127,15 @@ Push são do D3. Onde mora cada coisa:
   (APROVACAO-201/328). Post de outro cliente continua 403 pela policy; o de
   um cliente arquivado com que a pessoa tinha vínculo, 404 com "Este perfil
   não está mais ativo…" (acima, "Decisão pelo portal").
-- **Vários clientes:** a fila, o "Seu painel" e os relatórios usam a união
-  dos clientes do usuário, e cada cartão/item diz de qual cliente é; o
-  cabeçalho (nome, logo ou inicial, cor, título da aba) usa o primeiro
-  vínculo por `client_user.id`. No Laravel a fila e os relatórios ficavam no
-  primeiro cliente (`clients()->first()`, sem ordem) e o post do outro abria
-  sem poder ser decidido (APROVACAO-068/211, TELAS-420). Datas no fuso do
-  cliente de cada post.
+- **Vários clientes:** a fila e o "Seu painel" usam a união dos clientes do
+  usuário, e cada cartão/item diz de qual cliente é; o cabeçalho (nome, logo
+  ou inicial, cor, título da aba) usa o primeiro vínculo por
+  `client_user.id`. No Laravel a fila ficava no primeiro cliente
+  (`clients()->first()`, sem ordem) e o post do outro abria sem poder ser
+  decidido (APROVACAO-068/211, TELAS-420). Datas no fuso do cliente de cada
+  post. **Relatórios ainda não:** sem métricas até a Fase D, a tela mostra o
+  nome do primeiro vínculo e "indisponível" (`getPortalReports` devolve só
+  esse nome); levar a união aos relatórios é contrato da Fase D (abaixo).
 - **Seu painel:** faixa "{n} post aguarda sua aprovação" para quem decide e
   "{n} post aguarda aprovação" para o visualizador (APROVACAO-331), com
   "Decidir em Aprovações"/"Ver em Aprovações"; o prazo é o do pedido da
@@ -3076,7 +3148,14 @@ Push são do D3. Onde mora cada coisa:
   ao próximo (cobre os fusos de −12 h a +14 h) e o mês de cada post é
   conferido no fuso do cliente dele. A janela antiga partia do mês UTC de
   `now`: às 23h de 31/01 em São Paulo (já fevereiro em UTC) ela deixava de
-  fora quase todo janeiro e o indicador mostrava 1 em vez de 3.
+  fora quase todo janeiro e o indicador mostrava 1 em vez de 3. O rótulo
+  (a dica do indicador) é o mês no fuso do primeiro vínculo; com clientes em
+  fusos diferentes, perto da virada, o mês corrente de algum deles já é outro
+  (ou ainda é o anterior), e a dica diz qual mês conta para quem: "janeiro de
+  2027; fevereiro de 2027 para Tóquio, no fuso do cliente" (`portalMonthHint`;
+  a mesma solução do "Volume publicado no mês" do painel, seção 23). Antes a
+  soma juntava meses locais diferentes sob o rótulo de um mês só
+  (`tests/integration/approvals/portal.test.ts`).
 - **Sem cliente vinculado** (TELAS-404): "Seu painel", Aprovações e
   Relatórios mostram "Nenhum perfil vinculado à sua conta" / "Peça à agência
   para vincular seu usuário ao cliente certo.", sem filtros, sem indicadores
@@ -3120,8 +3199,11 @@ Push são do D3. Onde mora cada coisa:
   (`queueHref('portal', { post })`). O "Seu painel" ganhou o botão "Avisos
   neste aparelho" para quem decide.
 - **Fase D (métricas):** `/portal/relatorios` troca os `Stat` sem valor pelo
-  painel de métricas; `getPortalReports` já confere `reports.viewAny` e
-  devolve o cliente.
+  painel de métricas; `getPortalReports` já confere `reports.viewAny` e hoje
+  devolve só o nome do primeiro vínculo. Com as métricas, os relatórios
+  passam a usar a união dos clientes do usuário, como a fila e o "Seu painel"
+  (um seletor de cliente ou o nome do cliente em cada bloco), com teste —
+  até lá TELAS-420, APROVACAO-068 e APROVACAO-211 dizem que não usam.
 - **Casos de uso:** `approveAllPending(ctx, { clientUlid?, items? }, now)` →
   `{ approved, skipped, message }`; `decideFromPortal(ctx, { postUlid,
   decision, note, expectedVersion }, now)`; `getApprovalQueue(ctx, área,
@@ -3246,7 +3328,19 @@ no portal). Onde mora cada coisa:
   em até 60 caracteres ou "Sem legenda" (TELAS-377). Cada linha de post leva
   à página do post; a tarefa, ao quadro filtrado no cliente e em "Minhas"
   (`tasksHref({ cliente, mine: true })`); o cliente do volume, à página do
-  cliente, para quem pode abrir Clientes.
+  cliente, para quem pode abrir Clientes. A linha de "Publicações com falha"
+  é a do Blade: legenda e erro, sem o nome do cliente (TELAS-114,
+  CLIENTES-161; a página do post, aonde ela leva, diz o cliente).
+- **Disposição** (a do Blade, TELAS-117): os quatro indicadores; as quatro
+  seções do Laravel ("Travado com o cliente", "Publicações com falha",
+  "Contas que vão parar de publicar", "Minhas tarefas") numa grade de 2
+  colunas a partir de 1024 px; abaixo dela, em largura inteira,
+  "Próximas publicações" (acréscimo, abaixo) e "Volume publicado no mês",
+  que no Blade é o cartão de largura inteira depois da grade; e "Avisos
+  neste aparelho" no fim. Antes o volume e "Próximas publicações" dividiam a
+  última linha da grade, em meia largura, e a linha de falha trazia o nome do
+  cliente a mais (e2e `painel.spec.ts`, com as caixas medidas nos dois
+  tamanhos).
 - **Prazo de decisão** (além do Laravel, CLIENTES-292): a linha de
   "Travado com o cliente" diz "responder até {data}", "prazo vencido em
   {data}" (em vermelho e em texto), "sem prazo de decisão" ou, quando o post
@@ -3287,6 +3381,15 @@ no portal). Onde mora cada coisa:
   ISO 8601 do Laravel, `toLaravelIso8601`). O e-mail e o push vão para o
   `MailOutbox`, que o chamador esvazia depois do commit (`outbox.flush()`):
   transação desfeita não manda nada.
+- **Conteúdo fixado no aviso** (INSTAGRAM-393, divergência intencional do
+  APROVACAO-292): a função de aviso lê o post (ou a conta, o pedido, o
+  relatório) na transação do evento, grava a linha em `notifications` e põe
+  no `MailOutbox` os dados já prontos (datas formatadas, permalink,
+  tentativas, conta); o worker só renderiza. No Laravel o worker recarregava
+  o model e montava o texto na entrega, e o post excluído no meio quebrava o
+  e-mail. Aqui o post mudar entre o aviso e a entrega não muda o texto
+  (`tests/integration/notifications/notify.test.ts`). Exceção: o anexo do
+  "Relatório do mês", conferido na entrega (o arquivo pode ter sumido).
 - **Notificações in-app não têm tela**: o Laravel só grava as linhas
   (`database` nos `via()`), não há sino nem lista em nenhuma tela. O webapp
   grava as mesmas linhas, na mesma forma, para a importação e para uma tela
@@ -3301,7 +3404,12 @@ no portal). Onde mora cada coisa:
   cliente, owners e admins ativos (nenhuma falha fica sem dono);
   `publishingManagersAndAuthor` acrescenta quem criou o post, se ativo e sem
   repetir; `reportRecipients(db, clientId)` — `client_admin` e gestores
-  vinculados; `activeOwners(db)` para o alerta do sistema.
+  vinculados; `activeOwners(db)` para o alerta do sistema. Em todas vale o
+  papel **do vínculo** (`client_user.role`) junto com `users.type`, não o
+  papel global, como no Laravel: owner vinculado como `gestor` é gestor do
+  cliente; usuário da agência vinculado como `client_admin` não recebe nada
+  (AUTH-052, AUTH-069, METRICAS-271; testes em `notify.test.ts`, "regras de
+  destinatário do Laravel").
 - **Contratos** (todas recebem `db` — a transação do chamador — e o
   `MailOutbox`, e devolvem quantos destinatários):
   - Fase C (motor de publicação): `notifyPostPublished(db, outbox, { postId })`;

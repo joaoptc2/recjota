@@ -29,11 +29,11 @@ export interface DashboardPostRow {
   deadline: { text: string; overdue: boolean } | null;
 }
 
+/** Linha de "Publicações com falha": a legenda e o erro, como no Blade (sem o cliente). */
 export interface DashboardFailedRow {
   ulid: string;
   href: string;
   caption: string;
-  clientName: string;
   error: string;
 }
 

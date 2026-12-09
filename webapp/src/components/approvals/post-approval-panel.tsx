@@ -7,6 +7,11 @@ import {
   reemitirLink,
   revogarLink,
 } from '@/app/_actions/approvals';
+import {
+  type ActionConnection,
+  ActionConnectionBoundary,
+  ConnectionLostAlert,
+} from '@/components/feedback/action-connection';
 import { ActionButton } from '@/components/feedback/page-feedback';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert, Badge } from '@/components/ui/display';
@@ -33,32 +38,13 @@ const OVERDUE_BADGE =
  * copiar ou mandar por WhatsApp (o token só existe nesse instante). O foco
  * fica no botão (indisponível por `aria-disabled` durante o envio); se a tela
  * relida tirou o botão (o post foi para uma situação sem envio), o foco vai
- * para o retorno, nunca para o `<body>`.
+ * para o retorno, nunca para o `<body>`. Sem conexão (o `fetch` da Server
+ * Action rejeita), só o envio é montado de novo, com o aviso "Sem conexão com
+ * o servidor…" no lugar do retorno, que recebe o foco (`ActionConnectionBoundary`;
+ * antes a página inteira virava o "Erro 500"). "Revogar" sem conexão diz o
+ * mesmo no topo da página.
  */
 export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
-  const [state, formAction] = useActionState<ApprovalPanelState, FormData>(enviarPelaPagina, null);
-  const feedbackRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (state === null) {
-      return;
-    }
-    const frame = requestAnimationFrame(() => {
-      const region = feedbackRef.current;
-      if (
-        region !== null &&
-        isFocusUnclaimed<Node>(document.activeElement, document.body, [region])
-      ) {
-        region.focus({ preventScroll: true });
-        region.scrollIntoView({ block: 'nearest' });
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [state]);
-
-  const blockers = state !== null && !state.ok ? (state.errors.blockers ?? []) : [];
-
   return (
     <section className="card min-w-0" aria-labelledby="aprovacao" data-testid="approval-panel">
       <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -98,45 +84,100 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
           </p>
         )}
 
-        {panel.sendLabel !== null && (
-          <form action={formAction} noValidate>
-            <input type="hidden" name={F.postUlid} value={panel.postUlid} />
-            <input type="hidden" name={F.expectedVersion} value={panel.version} />
-            <input type="hidden" name={F.expectedStatus} value={panel.status} />
-            <SubmitButton ref={buttonRef} pendingLabel="Enviando…" data-testid="approval-send">
-              {panel.sendLabel}
-            </SubmitButton>
-          </form>
-        )}
-        {panel.sendNote !== null && (
-          <p className="text-xs text-slate-600 dark:text-slate-400">{panel.sendNote}</p>
-        )}
-
-        <div
-          ref={feedbackRef}
-          tabIndex={-1}
-          aria-live="polite"
-          className="min-w-0 space-y-3 rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-brand-600"
-          data-testid="approval-feedback"
-        >
-          {state !== null && (
-            <Alert type={state.ok ? 'success' : 'error'} live={false}>
-              {state.message}
-              {blockers.length > 0 && (
-                <ul className="mt-1 list-disc pl-5">
-                  {blockers.map((blocker) => (
-                    <li key={blocker}>{blocker}</li>
-                  ))}
-                </ul>
-              )}
-            </Alert>
-          )}
-          {state?.ok && state.data && <IssuedLinks links={state.data.links} />}
-        </div>
+        {/* Sem conexão, só o envio é montado de novo (com o aviso): os links reemitidos nas
+            linhas abaixo continuam na tela. */}
+        <ActionConnectionBoundary<null>>
+          {(connection) => <SendForApproval panel={panel} connection={connection} />}
+        </ActionConnectionBoundary>
 
         {panel.canManageLinks && <ApprovalLinksDetails links={panel.links} />}
       </div>
     </section>
+  );
+}
+
+/** O envio que cabe na situação e o retorno dele, com os links recém-emitidos. */
+function SendForApproval({
+  panel,
+  connection,
+}: {
+  panel: PostApprovalPanel;
+  connection: ActionConnection<null>;
+}) {
+  const [state, formAction] = useActionState<ApprovalPanelState, FormData>(enviarPelaPagina, null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const { settle } = connection;
+
+  useEffect(() => {
+    if (state === null) {
+      return;
+    }
+    settle();
+    const frame = requestAnimationFrame(() => {
+      const region = feedbackRef.current;
+      if (
+        region !== null &&
+        isFocusUnclaimed<Node>(document.activeElement, document.body, [region])
+      ) {
+        region.focus({ preventScroll: true });
+        region.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [state, settle]);
+
+  const blockers = state !== null && !state.ok ? (state.errors.blockers ?? []) : [];
+
+  return (
+    <>
+      {panel.sendLabel !== null && (
+        <form
+          action={formAction}
+          onSubmit={(event) => {
+            if (!event.defaultPrevented) {
+              connection.arm(null);
+            }
+          }}
+          noValidate
+        >
+          <input type="hidden" name={F.postUlid} value={panel.postUlid} />
+          <input type="hidden" name={F.expectedVersion} value={panel.version} />
+          <input type="hidden" name={F.expectedStatus} value={panel.status} />
+          <SubmitButton ref={buttonRef} pendingLabel="Enviando…" data-testid="approval-send">
+            {panel.sendLabel}
+          </SubmitButton>
+        </form>
+      )}
+      {panel.sendNote !== null && (
+        <p className="text-xs text-slate-600 dark:text-slate-400">{panel.sendNote}</p>
+      )}
+
+      <div
+        ref={feedbackRef}
+        tabIndex={-1}
+        aria-live="polite"
+        className="min-w-0 space-y-3 rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-brand-600"
+        data-testid="approval-feedback"
+      >
+        {state !== null && (
+          <Alert type={state.ok ? 'success' : 'error'} live={false}>
+            {state.message}
+            {blockers.length > 0 && (
+              <ul className="mt-1 list-disc pl-5">
+                {blockers.map((blocker) => (
+                  <li key={blocker}>{blocker}</li>
+                ))}
+              </ul>
+            )}
+          </Alert>
+        )}
+        {state?.ok && state.data && <IssuedLinks links={state.data.links} />}
+        {connection.lost !== null && (
+          <ConnectionLostAlert>{APPROVAL_MESSAGES.sendConnectionLost}</ConnectionLostAlert>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -230,6 +271,7 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
             {link.canRevoke && (
               <ActionButton
                 action={revogarLink.bind(null, link.ulid)}
+                connectionLostMessage={APPROVAL_MESSAGES.linkRevokeConnectionLost}
                 confirm={`Revogar o link de ${link.recipientLabel}? Quem tiver este link não consegue mais decidir por ele.`}
                 confirmLabel="Revogar"
                 pendingLabel="Revogando…"

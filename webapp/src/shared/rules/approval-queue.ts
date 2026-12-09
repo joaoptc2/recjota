@@ -153,6 +153,34 @@ export function portalDeadlineLine(dueLabel: string, overdue: boolean): string {
     : `O prazo mais próximo é ${dueLabel}.`;
 }
 
+/**
+ * Dica de "Publicados no mês" do portal (TELAS-224, a mesma solução do
+ * "Volume publicado no mês" do painel): o rótulo é o mês no fuso do cliente
+ * do portal, e cada cliente conta o mês no **próprio** fuso. Perto da virada,
+ * com clientes em fusos diferentes, o mês de algum deles já é outro (ou ainda
+ * é o anterior): a dica diz qual mês conta para quem, para a soma não ficar
+ * sob o rótulo de um mês só. Sem diferença, só o mês.
+ */
+export function portalMonthHint(
+  monthLabel: string,
+  otherMonths: ReadonlyArray<{ monthLabel: string; clientNames: readonly string[] }>,
+): string {
+  if (otherMonths.length === 0) {
+    return monthLabel;
+  }
+  const others = otherMonths
+    .map((other) => `${other.monthLabel} para ${listInPortuguese(other.clientNames)}`)
+    .join('; ');
+  return `${monthLabel}; ${others}, no fuso do cliente`;
+}
+
+function listInPortuguese(names: readonly string[]): string {
+  if (names.length <= 1) {
+    return names[0] ?? '';
+  }
+  return `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`;
+}
+
 export const QUEUE_MESSAGES = Object.freeze({
   emptyTitle: 'Nada nesta lista',
   emptyPending:

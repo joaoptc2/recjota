@@ -10,6 +10,7 @@ import {
   portalAwaitingTitle,
   portalDeadlineLine,
   portalMetaLine,
+  portalMonthHint,
   QUEUE_FILTER_LABELS,
   QUEUE_FILTERS,
   QUEUE_MESSAGES,
@@ -149,6 +150,21 @@ describe('textos da fila e do portal', () => {
     expect(portalAwaitingTitle(3, true)).toBe('3 posts aguardam sua aprovação');
     expect(portalAwaitingTitle(1, false)).toBe('1 post aguarda aprovação');
     expect(portalAwaitingTitle(2, false)).toBe('2 posts aguardam aprovação');
+  });
+
+  it('dica de "Publicados no mês": só o mês; perto da virada, o mês que conta para cada cliente (TELAS-224)', () => {
+    expect(portalMonthHint('janeiro de 2027', [])).toBe('janeiro de 2027');
+    expect(
+      portalMonthHint('janeiro de 2027', [
+        { monthLabel: 'fevereiro de 2027', clientNames: ['Tóquio', 'Seul', 'Sydney'] },
+      ]),
+    ).toBe('janeiro de 2027; fevereiro de 2027 para Tóquio, Seul e Sydney, no fuso do cliente');
+    // O cliente do portal adiantado (Tóquio, já em fevereiro): os outros ainda contam janeiro.
+    expect(
+      portalMonthHint('fevereiro de 2027', [
+        { monthLabel: 'janeiro de 2027', clientNames: ['Honolulu', 'São Paulo'] },
+      ]),
+    ).toBe('fevereiro de 2027; janeiro de 2027 para Honolulu e São Paulo, no fuso do cliente');
   });
 
   it('prazo mais próximo; vencido diz que venceu (APROVACAO-195)', () => {

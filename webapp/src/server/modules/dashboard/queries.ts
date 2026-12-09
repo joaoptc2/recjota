@@ -172,7 +172,6 @@ export async function getAgencyDashboard(
       ulid: posts.ulid,
       caption: posts.caption,
       lastError: posts.lastError,
-      clientName: clients.name,
     })
     .from(posts)
     .innerJoin(clients, eq(clients.id, posts.clientId))
@@ -386,7 +385,6 @@ export async function getAgencyDashboard(
       ulid: row.ulid,
       href: POST_ROUTES.show(row.ulid),
       caption: dashboardCaption(row.caption),
-      clientName: row.clientName,
       error: dashboardErrorExcerpt(row.lastError),
     })),
     expiringAccounts: expiringRows.map((row) => ({

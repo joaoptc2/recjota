@@ -205,14 +205,12 @@ describe('painel inicial da agência (TELAS-112 a TELAS-117, CLIENTES-082 a CLIE
         ulid: recent.ulid,
         href: `/painel/posts/${recent.ulid}`,
         caption: 'Recente',
-        clientName: 'Acme Café',
         error: `Erro ${'x'.repeat(85)}...`,
       },
       {
         ulid: old.ulid,
         href: `/painel/posts/${old.ulid}`,
         caption: 'Antiga',
-        clientName: 'Acme Café',
         error: 'Erro não registrado',
       },
     ]);

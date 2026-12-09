@@ -256,6 +256,16 @@ export const COMPOSER_MESSAGES = Object.freeze({
     'O envio para aprovação fica liberado quando a lista "Resolva antes de enviar para aprovação" estiver vazia.',
   sendSavesFirst:
     'O envio para aprovação salva o que está na tela antes de enviar; não precisa salvar o rascunho antes.',
+  /**
+   * "Salvar rascunho" e "Enviar para aprovação" sem conexão (o `fetch` da Server
+   * Action rejeitou): não dá para saber se o pedido chegou; o que foi escrito
+   * continua na tela. Um envio repetido que já tinha chegado recebe a recusa
+   * de versão ou de situação (409), que diz o que aconteceu.
+   */
+  saveConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o rascunho foi salvo. O que você escreveu continua na tela: confira a conexão e salve de novo.',
+  sendConnectionLost:
+    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado para aprovação. O que você escreveu continua na tela: confira a conexão e envie de novo.',
 });
 
 /** Mídia escolhida, como o composer a conhece (a linha de `media_assets` serve). */

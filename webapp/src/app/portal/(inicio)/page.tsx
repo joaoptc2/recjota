@@ -101,10 +101,13 @@ export default async function PortalHomePage() {
           )}
 
           <div className="grid grid-cols-2 gap-3">
+            {/* A dica pode trazer nomes de cliente (perto da virada, com fusos diferentes): quebra
+                em qualquer ponto, sem alargar a grade a 390 px. */}
             <Stat
               label="Publicados no mês"
               value={home.publishedThisMonth}
-              hint={home.monthLabel}
+              hint={home.monthHint}
+              className="min-w-0 [overflow-wrap:anywhere]"
             />
             <Stat label="Próximas publicações" value={home.upcomingCount} />
           </div>

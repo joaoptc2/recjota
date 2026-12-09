@@ -68,6 +68,9 @@ describe('paridade do fluxo de aprovação (D1)', () => {
 
     const again = await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, later(2));
     expect(again.approvalCreated).toBe(true);
+    // O reenvio também emite um link novo para o aprovador (o antigo continua valendo).
+    expect(again.links).toHaveLength(1);
+    expect(tokenOf(again.links[0]?.url ?? '')).not.toBe(oldToken);
     const saved = await reloadPost(post);
     expect(saved).toMatchObject({
       status: PostStatus.AwaitingClient,

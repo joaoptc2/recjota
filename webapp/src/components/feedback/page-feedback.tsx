@@ -15,6 +15,7 @@ import { Button, type ButtonVariant } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert } from '@/components/ui/display';
 import { PANEL_ERROR_PARAM, PANEL_NOTICE_PARAM } from '@/shared/panel-notices';
+import { isConnectionFailure } from './action-connection';
 
 /**
  * Retorno das ações de lista (desativar, cancelar convite, remover acesso...)
@@ -201,11 +202,18 @@ export function usePageFeedback(): (outcome: ActionOutcome) => void {
   return show ?? NO_PAGE_FEEDBACK;
 }
 
+/** A Server Action não respondeu (rede caiu): não dá para saber se o pedido chegou ao servidor. */
+export const ACTION_CONNECTION_LOST_MESSAGE =
+  'Sem conexão com o servidor: não deu para confirmar a mudança. Confira a conexão e atualize a página antes de tentar de novo.';
+
 /**
  * Botão que roda uma Server Action já ligada ao registro (`acao.bind(null,
  * ulid)`) e mostra o retorno no topo. Com `confirm`, pede confirmação num
  * diálogo antes (substitui `wire:confirm`/`confirm()`, que quebrava com
- * apóstrofo no nome, CLIENTES-197).
+ * apóstrofo no nome, CLIENTES-197). Sem conexão (o `fetch` da Server Action
+ * rejeita), o aviso de conexão vai para o topo, como qualquer recusa; antes a
+ * rejeição derrubava a tela inteira na página "Erro 500 … O ocorrido foi
+ * registrado" (ARQUITETURA, seção 15). Outro erro segue para a borda de cima.
  */
 export function ActionButton({
   action,
@@ -216,6 +224,7 @@ export function ActionButton({
   variant = 'secondary',
   confirmVariant = 'danger',
   className = 'px-3 py-1.5 text-xs',
+  connectionLostMessage = ACTION_CONNECTION_LOST_MESSAGE,
 }: {
   action: () => Promise<ActionOutcome>;
   children: ReactNode;
@@ -225,12 +234,22 @@ export function ActionButton({
   variant?: ButtonVariant;
   confirmVariant?: ButtonVariant;
   className?: string;
+  /** O que dizer quando a Server Action não chega ao servidor. */
+  connectionLostMessage?: string;
 }) {
   const show = usePageFeedback();
   const [pending, startTransition] = useTransition();
 
   async function run() {
-    const outcome = await action();
+    let outcome: ActionOutcome;
+    try {
+      outcome = await action();
+    } catch (error) {
+      if (!isConnectionFailure(error)) {
+        throw error;
+      }
+      outcome = { ok: false, message: connectionLostMessage };
+    }
     show(outcome);
   }
 
