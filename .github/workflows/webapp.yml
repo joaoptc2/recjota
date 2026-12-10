@@ -31,7 +31,9 @@ defaults:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # Fixado em 24.04: na imagem ubuntu-latest (26.04, dez/2026) o apt do
+    # runner só traz o repositório da Microsoft e não acha o pacote ffmpeg.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     services:
