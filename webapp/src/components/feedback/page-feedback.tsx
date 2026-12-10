@@ -15,7 +15,8 @@ import { Button, type ButtonVariant } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert } from '@/components/ui/display';
 import { PANEL_ERROR_PARAM, PANEL_NOTICE_PARAM } from '@/shared/panel-notices';
-import { isConnectionFailure } from './action-connection';
+import { ACTION_CONNECTION_MESSAGES, type ConnectionMessages } from '@/shared/rules/connection';
+import { callActionSafely } from './action-connection';
 
 /**
  * Retorno das ações de lista (desativar, cancelar convite, remover acesso...)
@@ -131,6 +132,23 @@ export function PageFeedbackProvider({
   }, [watchFor]);
   const hadUrlNotice = Boolean(initial || initialError);
 
+  // O aviso que chegou pela URL (criar campanha, registrar briefing, criar/salvar/excluir
+  // evento, cadastrar cliente, o post novo salvo): a página nova entra com o foco perdido (o
+  // botão que o tinha ficou na página anterior; o Next não mexe no foco na navegação), e o
+  // alerta nasce dentro da região `aria-live` já com o texto, que o leitor de tela não
+  // anuncia. O mesmo resgate do `show()`: se o foco estiver no <body>, ele vai para o alerta
+  // (que o leitor lê); quem já está em outro controle continua onde está, e a próxima tecla
+  // ou toque desarma (B-22, ARQUITETURA §15). Só na montagem: é quando o aviso chega.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: só o aviso com que a página montou
+  useEffect(() => {
+    if (!hadUrlNotice) {
+      return;
+    }
+    rescueArmed.current = true;
+    watchFor(RESCUE_AFTER_FEEDBACK_MS);
+    requestAnimationFrame(() => anchor.current?.scrollIntoView({ block: 'nearest' }));
+  }, []);
+
   useEffect(() => {
     if (!consumeUrlNotice || !hadUrlNotice) {
       return;
@@ -203,17 +221,18 @@ export function usePageFeedback(): (outcome: ActionOutcome) => void {
 }
 
 /** A Server Action não respondeu (rede caiu): não dá para saber se o pedido chegou ao servidor. */
-export const ACTION_CONNECTION_LOST_MESSAGE =
-  'Sem conexão com o servidor: não deu para confirmar a mudança. Confira a conexão e atualize a página antes de tentar de novo.';
+export const ACTION_CONNECTION_LOST_MESSAGE = ACTION_CONNECTION_MESSAGES.offline;
 
 /**
  * Botão que roda uma Server Action já ligada ao registro (`acao.bind(null,
  * ulid)`) e mostra o retorno no topo. Com `confirm`, pede confirmação num
  * diálogo antes (substitui `wire:confirm`/`confirm()`, que quebrava com
  * apóstrofo no nome, CLIENTES-197). Sem conexão (o `fetch` da Server Action
- * rejeita), o aviso de conexão vai para o topo, como qualquer recusa; antes a
- * rejeição derrubava a tela inteira na página "Erro 500 … O ocorrido foi
- * registrado" (ARQUITETURA, seção 15). Outro erro segue para a borda de cima.
+ * rejeita) ou com uma resposta que não é a da ação (o 502 do proxy no
+ * deploy), o aviso vai para o topo, como qualquer recusa (`callActionSafely`);
+ * antes a falha derrubava a tela inteira na página "Erro 500 … O ocorrido foi
+ * registrado" (ARQUITETURA, seção 15). O erro do servidor segue para a borda
+ * de cima.
  */
 export function ActionButton({
   action,
@@ -224,7 +243,7 @@ export function ActionButton({
   variant = 'secondary',
   confirmVariant = 'danger',
   className = 'px-3 py-1.5 text-xs',
-  connectionLostMessage = ACTION_CONNECTION_LOST_MESSAGE,
+  connectionLostMessage = ACTION_CONNECTION_MESSAGES,
 }: {
   action: () => Promise<ActionOutcome>;
   children: ReactNode;
@@ -234,23 +253,17 @@ export function ActionButton({
   variant?: ButtonVariant;
   confirmVariant?: ButtonVariant;
   className?: string;
-  /** O que dizer quando a Server Action não chega ao servidor. */
-  connectionLostMessage?: string;
+  /**
+   * O que dizer quando a Server Action não chega ao servidor (um texto só vale para "sem
+   * conexão"; a resposta inesperada usa o texto padrão).
+   */
+  connectionLostMessage?: string | ConnectionMessages;
 }) {
   const show = usePageFeedback();
   const [pending, startTransition] = useTransition();
 
   async function run() {
-    let outcome: ActionOutcome;
-    try {
-      outcome = await action();
-    } catch (error) {
-      if (!isConnectionFailure(error)) {
-        throw error;
-      }
-      outcome = { ok: false, message: connectionLostMessage };
-    }
-    show(outcome);
+    show(await callActionSafely(action, connectionLostMessage));
   }
 
   if (confirm !== undefined) {

@@ -8,14 +8,29 @@ import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getCalendarPage } from '@/server/modules/calendar/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadCalendarPage } from '@/server/modules/calendar/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { calendarHref } from '@/shared/calendar-view';
 import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Calendário' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    async () => {
+      assertCanOpenAgencyArea(ctx, 'calendar');
+      return loadCalendarPage(ctx, query);
+    },
+    () => 'Calendário',
+  );
+}
 
 /**
  * `/painel/calendario` (POSTS-087 a POSTS-099, POSTS-187 a POSTS-195,
@@ -39,7 +54,7 @@ export default async function CalendarPage({
     forbidden();
   }
   const params = await searchParams;
-  const calendar = await withPageErrors(() => getCalendarPage(ctx, params));
+  const calendar = await withPageErrors(() => loadCalendarPage(ctx, params));
   const notice = panelNoticeText(params.aviso);
   const { query, client } = calendar;
   const aggregated = client === null;

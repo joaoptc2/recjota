@@ -41,6 +41,10 @@ export const MESSAGES = Object.freeze({
   invalidRole: 'Escolha um papel válido.',
   invitePendingByOther:
     'Este e-mail já tem um convite pendente que você não pode cancelar. Peça a um administrador da agência para cancelá-lo e convide de novo.',
+  inviteNotPossible:
+    'Não foi possível convidar este e-mail. Peça a um administrador da agência para conferir.',
+  inviteRateLimited: (wait: string) =>
+    `Muitos convites em pouco tempo. Aguarde ${wait} e convide de novo.`,
   inviteSent: (email: string) => `Convite enviado para ${email}. O link vale por 7 dias.`,
   inviteMailFailed:
     'O convite foi criado, mas o e-mail não pôde ser enviado agora. Envie o convite de novo em alguns minutos (o link anterior deixa de valer).',
@@ -55,6 +59,8 @@ export const MESSAGES = Object.freeze({
   userReactivated: (name: string) => `${name} reativado(a).`,
   userDeactivated: (name: string) =>
     `${name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`,
+  userDeactivatedLinksRevoked: (name: string) =>
+    `${name} desativado(a). Ele(a) não consegue mais entrar e os links de aprovação enviados a ele(a) deixaram de valer; nada foi apagado.`,
   userNotFound:
     'Não encontramos este usuário na equipe da agência. Atualize a página para ver a lista atual.',
   invitationResent: (email: string) =>
@@ -68,6 +74,8 @@ export const MESSAGES = Object.freeze({
       ? 'Escolha um papel da equipe da agência (proprietário, administrador, gestor ou criador). Para dar acesso a alguém do cliente, envie um convite.'
       : 'Escolha um papel do cliente (aprovador ou visualizador). Para alguém da agência, envie um convite da equipe.',
   roleChanged: (name: string, roleLabel: string) => `${name} agora é ${roleLabel}.`,
+  roleChangedLinksRevoked: (name: string, roleLabel: string) =>
+    `${name} agora é ${roleLabel}. Os links de aprovação enviados a essa pessoa deixaram de valer.`,
   roleUnchanged: (name: string, roleLabel: string) => `${name} já é ${roleLabel}. Nada mudou.`,
   memberNotLinkable:
     'Escolha alguém da equipe da agência com papel de gestor de contas ou criador de conteúdo (proprietário e administrador já enxergam todos os clientes).',
@@ -77,6 +85,8 @@ export const MESSAGES = Object.freeze({
     'Esta pessoa já não tem acesso a este cliente. Atualize a página para ver a lista atual.',
   cannotUnlinkSelf: 'Você não pode remover o seu próprio acesso. Peça a outro administrador.',
   memberUnlinked: (name: string, client: string) => `${name} não tem mais acesso a ${client}.`,
+  memberUnlinkedWithLinks: (name: string, client: string) =>
+    `${name} não tem mais acesso a ${client}. Os links de aprovação enviados a essa pessoa para este cliente deixaram de valer.`,
   firstOwnerUnavailable:
     'O primeiro acesso já foi feito: o proprietário da agência já existe. Entre pela tela de login.',
   firstAccessKeyInvalid:

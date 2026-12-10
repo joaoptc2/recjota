@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { RATE_LIMITS, rateLimitIp, throttle } from '@/server/auth/rate-limit';
 import { getDb } from '@/server/db/client';
 import { clients, mediaAssets, postMedia, posts } from '@/server/db/schema';
@@ -16,7 +16,7 @@ import type {
   MagicLinkMedia,
   MagicLinkPageView,
 } from '@/shared/approvals-view';
-import { ApprovalLinkScope, PostStatus, PostType } from '@/shared/enums';
+import { ApprovalLinkScope, MediaProcessingStatus, PostStatus, PostType } from '@/shared/enums';
 import {
   APPROVAL_MESSAGES,
   captionExcerpt,
@@ -24,7 +24,7 @@ import {
   magicLinkUnavailableReason,
 } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
-import { isVideoMime } from '@/shared/rules/media';
+import { isImageMime, isVideoMime } from '@/shared/rules/media';
 import { visibleComments } from './comments-view';
 import { consumeLinkUse } from './links';
 import { approvalLogoUrl, approvalMediaUrl } from './media';
@@ -116,25 +116,84 @@ async function throttled(ip: string): Promise<MagicLinkPageView | null> {
   }
 }
 
-async function mediaOf(linkUlid: string, postId: number, now: Date): Promise<MagicLinkMedia[]> {
+interface LinkMediaRow {
+  postId: number;
+  ulid: string;
+  mimeType: string | null;
+  altText: string | null;
+  localThumbPath: string | null;
+  localPreviewPath: string | null;
+  processingStatus: string;
+}
+
+/**
+ * As mídias (não excluídas, na ordem) de vários posts numa consulta só — no
+ * lote, antes, era uma consulta por post (B-11; o Laravel carregava tudo com
+ * `with()`, MagicLinkController.php:141).
+ */
+async function mediaRowsOfPosts(postIds: readonly number[]): Promise<Map<number, LinkMediaRow[]>> {
+  const map = new Map<number, LinkMediaRow[]>();
+  if (postIds.length === 0) {
+    return map;
+  }
   const rows = await getDb()
     .select({
+      postId: postMedia.postId,
       ulid: mediaAssets.ulid,
       mimeType: mediaAssets.mimeType,
       altText: postMedia.altText,
-      filename: mediaAssets.filename,
+      localThumbPath: mediaAssets.localThumbPath,
+      localPreviewPath: mediaAssets.localPreviewPath,
+      processingStatus: mediaAssets.processingStatus,
     })
     .from(postMedia)
     .innerJoin(mediaAssets, eq(mediaAssets.id, postMedia.mediaAssetId))
-    .where(and(eq(postMedia.postId, postId), isNull(mediaAssets.deletedAt)))
-    .orderBy(asc(postMedia.position), asc(postMedia.id));
-  return rows.map((row, index) => ({
+    .where(and(inArray(postMedia.postId, [...postIds]), isNull(mediaAssets.deletedAt)))
+    .orderBy(asc(postMedia.postId), asc(postMedia.position), asc(postMedia.id));
+  for (const row of rows) {
+    const list = map.get(row.postId) ?? [];
+    list.push(row);
+    map.set(row.postId, list);
+  }
+  return map;
+}
+
+/**
+ * Uma mídia da tela do link, com as URLs assinadas só das variantes que a
+ * rota serve (`resolveApprovalMedia`: o derivado, senão o original só de
+ * imagem). Vídeo sem quadro de capa (processando ou com falha) recebe `null`
+ * e o texto da reserva, como a fila e a biblioteca — antes a URL era
+ * assinada e a rota respondia 404: imagem quebrada na tira do carrossel e na
+ * capa do lote (B-12, TELAS-429, MIDIA-244).
+ */
+function toLinkMedia(
+  linkUlid: string,
+  row: LinkMediaRow,
+  index: number,
+  now: Date,
+): MagicLinkMedia {
+  const image = isImageMime(row.mimeType);
+  const thumbUrl =
+    row.localThumbPath !== null || image
+      ? approvalMediaUrl(linkUlid, row.ulid, 'miniatura', now)
+      : null;
+  const previewUrl =
+    row.localPreviewPath !== null || image
+      ? approvalMediaUrl(linkUlid, row.ulid, 'preview', now)
+      : null;
+  return {
     key: `m${index}`,
-    previewUrl: approvalMediaUrl(linkUlid, row.ulid, 'preview', now),
-    thumbUrl: approvalMediaUrl(linkUlid, row.ulid, 'miniatura', now),
+    previewUrl,
+    thumbUrl,
     altText: row.altText ?? '',
     isVideo: isVideoMime(row.mimeType),
-  }));
+    placeholder:
+      thumbUrl !== null && previewUrl !== null
+        ? null
+        : row.processingStatus === MediaProcessingStatus.Pending
+          ? 'Processando…'
+          : 'Sem miniatura',
+  };
 }
 
 /** `/aprovar/[token]`: a tela do post. */
@@ -187,7 +246,9 @@ export async function openMagicLinkPost(
     scheduledLabel:
       post.scheduledAt === null ? 'a combinar' : formatDateTimeIn(post.scheduledAt, brand.timeZone),
     typeLabel: PostType.label(post.type),
-    media: await mediaOf(link.ulid, post.id, now),
+    media: ((await mediaRowsOfPosts([post.id])).get(post.id) ?? []).map((row, index) =>
+      toLinkMedia(link.ulid, row, index, now),
+    ),
     pending:
       pending === null
         ? null
@@ -250,18 +311,20 @@ async function batchPosts(
       ),
     )
     .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
-  const items: MagicLinkBatchItem[] = [];
-  for (const post of rows) {
-    const media = await mediaOf(link.ulid, post.id, now);
-    items.push({
+  const media = await mediaRowsOfPosts(rows.map((post) => post.id));
+  return rows.map((post) => {
+    const list = media.get(post.id) ?? [];
+    const first = list[0];
+    return {
       postUlid: post.ulid,
+      version: post.currentVersion,
       captionExcerpt: captionExcerpt(post.caption, 280),
       metaLabel: `${PostType.label(post.type)} · ${
         post.scheduledAt === null ? 'data a combinar' : formatDateTimeIn(post.scheduledAt, timeZone)
       }`,
-      cover: media[0] ?? null,
-      mediaCount: media.length,
-    });
-  }
-  return items;
+      // O cartão do lote mostra só a capa: só ela ganha URL assinada.
+      cover: first === undefined ? null : toLinkMedia(link.ulid, first, 0, now),
+      mediaCount: list.length,
+    };
+  });
 }

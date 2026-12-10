@@ -54,6 +54,18 @@ describe('textos do painel inicial', () => {
     });
   });
 
+  it('sem pedido aberto para quem não envia para aprovação: avisar um gestor, não "reenviar" (B-18)', () => {
+    expect(stuckDeadlineLine(null, SP, NOW, false)).toEqual({
+      text: 'sem pedido aberto: avise um gestor para reenviar o link',
+      overdue: false,
+    });
+    expect(stuckDeadlineLine(null, SP, NOW, true).text).toBe(
+      'sem pedido aberto: reenvie o link pela fila de aprovação',
+    );
+    // Com pedido aberto, o papel não muda o prazo.
+    expect(stuckDeadlineLine({ dueAt: null }, SP, NOW, false).text).toBe('sem prazo de decisão');
+  });
+
   it('validade do token e prazo da tarefa no fuso do cliente; "atrasada" em texto; tom dos indicadores', () => {
     expect(tokenExpiryLabel(new Date('2026-03-17T02:00:00.000Z'), SP)).toBe('expira 16/03/2026');
     expect(tokenExpiryLabel(new Date('2026-03-17T02:00:00.000Z'), 'Asia/Tokyo')).toBe(

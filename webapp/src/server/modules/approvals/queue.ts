@@ -19,6 +19,7 @@ import {
   posts,
   users,
 } from '@/server/db/schema';
+import { memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   type ClientOption,
   displayTimezone,
@@ -422,7 +423,9 @@ export async function getApprovalQueue(
             ? emailedClients.has(row.clientId)
               ? QUEUE_MESSAGES.waitingResendPortal
               : QUEUE_MESSAGES.waitingResendPortalViewer
-            : QUEUE_MESSAGES.waitingResendAgency
+            : can(ctx, postPolicy, 'requestApproval', row)
+              ? QUEUE_MESSAGES.waitingResendAgency
+              : QUEUE_MESSAGES.waitingResendAgencyNoSend
           : awaiting && viewerOnly
             ? QUEUE_MESSAGES.viewerNote
             : null,
@@ -478,3 +481,11 @@ export async function getApprovalQueue(
     viewerOnly,
   };
 }
+
+/** A fila de cada lado uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadAgencyApprovalQueue = memoizePerRequestByQuery((ctx, query) =>
+  getApprovalQueue(ctx, 'agency', query),
+);
+export const loadPortalApprovalQueue = memoizePerRequestByQuery((ctx, query) =>
+  getApprovalQueue(ctx, 'portal', query),
+);

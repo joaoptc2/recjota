@@ -15,17 +15,24 @@ import { BrandingForm } from '@/components/settings/branding-form';
 import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
 import { InviteForm } from '@/components/users/invite-form';
 import { RoleForm } from '@/components/users/role-form';
-import { withPageErrors } from '@/server/lib/page-guards';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import {
   inviteFormOptions,
   listAgencyUsers,
   listPendingInvitations,
 } from '@/server/modules/users/queries';
 
-export const metadata: Metadata = { title: 'Configurações' };
+/** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    async () => assertCanOpenAgencyArea(ctx, 'settings'),
+    () => 'Configurações',
+  );
+}
 
 const ACTIVE_BADGE =
   'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/30';
@@ -55,7 +62,8 @@ export default async function SettingsPage() {
             <FutureSection
               title="Saúde do sistema"
               module="O painel de saúde do sistema"
-              phase="Fase D"
+              verb="chega"
+              phase="D"
             >
               O batimento do worker, os jobs falhados com "Tentar de novo", os tokens que vencem em
               7 dias, o tamanho da fila e os backups do banco aparecem aqui.

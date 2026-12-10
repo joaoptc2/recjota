@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Alert, EmptyState, Stat } from '@/components/ui/display';
 import { Field, Input } from '@/components/ui/form';
 import { Pagination } from '@/components/ui/pagination';
 import { mobileColumns, Table, type TableColumn } from '@/components/ui/table';
+import { PostStatus } from '@/shared/enums';
 
 interface Row {
   id: string;
@@ -89,6 +92,23 @@ describe('componentes de UI', () => {
     expect(classes).toContain('dark:text-slate-400');
     // slate-400 (#94a3b8) sobre branco dá 2,56:1, abaixo dos 4,5:1 da WCAG AA.
     expect(classes).not.toContain('text-slate-400');
+  });
+
+  it('selo "Cancelado" legível no claro: slate-600 sobre slate-100 (no Laravel, slate-500: 4,35:1; B-27)', () => {
+    const classes = PostStatus.badgeClasses(PostStatus.Canceled).split(/\s+/);
+    expect(classes).toContain('text-slate-600');
+    expect(classes).toContain('dark:text-slate-400');
+    expect(classes).not.toContain('text-slate-500');
+    expect(classes).not.toContain('text-slate-400');
+  });
+
+  it('placeholder dos campos legível: slate-500 no claro (4,76:1 sobre branco), slate-400 só no escuro (B-27)', () => {
+    const css = readFileSync(join(__dirname, '..', '..', '..', 'src/app/globals.css'), 'utf8');
+    const input = /\.input\s*\{\s*@apply ([^;]*);/.exec(css)?.[1]?.split(/\s+/) ?? [];
+    expect(input).toContain('placeholder:text-slate-500');
+    expect(input).toContain('dark:placeholder:text-slate-400');
+    // slate-400 sobre branco dá 2,56:1 (no Laravel, app.css:78).
+    expect(input).not.toContain('placeholder:text-slate-400');
   });
 
   it('alerta sempre com role="status" e o tom pedido', () => {

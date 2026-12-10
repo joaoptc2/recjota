@@ -1,5 +1,6 @@
 import 'server-only';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { consumeRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
 import {
   generateToken,
   hashToken,
@@ -8,12 +9,12 @@ import {
 } from '@/server/auth/tokens';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
 import { invitationPolicy } from '@/server/authz/policies';
-import { assertCan, can } from '@/server/authz/policy';
+import { assertCan, can, seesEveryClient } from '@/server/authz/policy';
 import { invitableRoles, RoleName, UserType } from '@/server/authz/roles';
 import { getDb, withTransaction } from '@/server/db/client';
 import { clients, invitations, users } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
-import { DomainError, ValidationError } from '@/server/lib/errors';
+import { DomainError, describeWait, RateLimitedError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
@@ -42,6 +43,16 @@ import { MESSAGES } from '../rules';
  *   um client_admin não derruba nem sequestra o convite de outro escopo
  *   (divergência de AUTH-025, docs/ARQUITETURA.md seção 5.1). Para owner/admin,
  *   que cancelam qualquer convite, o resultado é o do Laravel;
+ * - só a equipe da agência convida (InvitationPolicy `create`; o portal não
+ *   tem tela de convite: client_admin → 403, B-02);
+ * - quem não enxerga todos os clientes (gestor) não descobre se o e-mail tem
+ *   conta nem se há convite pendente de outro escopo: os dois casos recebem a
+ *   mesma mensagem neutra, com o próximo passo (`inviteNotPossible`), e nada
+ *   que cite a lista de usuários; owner/admin, que já veem todos os
+ *   usuários, continuam com as mensagens do Laravel (AUTH-118);
+ * - no máximo 30 convites por hora por usuário (`RATE_LIMITS.invite`, conta
+ *   todo pedido autorizado e válido, inclusive o recusado): no Laravel não
+ *   havia limite (AUTH-328);
  * - o token em claro só vai no e-mail (fila `mail`).
  */
 
@@ -103,13 +114,29 @@ export async function inviteUser(
     throw ValidationError.field('role', MESSAGES.invalidRole);
   }
 
+  // Limite por usuário antes de responder qualquer coisa sobre o e-mail: cada
+  // pedido autorizado conta, aceito ou recusado.
+  const limit = await consumeRateLimit(RATE_LIMITS.invite, `user:${actor.id}`);
+  if (limit.limited) {
+    throw new RateLimitedError(
+      limit.retryAfterSeconds,
+      MESSAGES.inviteRateLimited(describeWait(Math.max(1, Math.ceil(limit.retryAfterSeconds)))),
+    );
+  }
+  // Quem não vê todos os clientes recebe a mesma resposta para "já tem conta"
+  // e "convite pendente de outro escopo": nada revela quem tem conta.
+  const neutral = !seesEveryClient(ctx);
+
   const [existing] = await db
     .select({ id: users.id })
     .from(users)
     .where(sql`lower(${users.email}) = ${data.email}`)
     .limit(1);
   if (existing !== undefined) {
-    throw ValidationError.field('email', MESSAGES.inviteUserExists);
+    throw ValidationError.field(
+      'email',
+      neutral ? MESSAGES.inviteNotPossible : MESSAGES.inviteUserExists,
+    );
   }
 
   const plainToken = generateToken();
@@ -139,7 +166,10 @@ export async function inviteUser(
       (row) => !revocable.includes(row) && row.expiresAt.getTime() > now.getTime(),
     );
     if (blocking.length > 0) {
-      throw ValidationError.field('email', MESSAGES.invitePendingByOther);
+      throw ValidationError.field(
+        'email',
+        neutral ? MESSAGES.inviteNotPossible : MESSAGES.invitePendingByOther,
+      );
     }
     // Vencidos que o autor não pode cancelar ficam como estão: não bloqueiam e
     // não se grava em linha de outro escopo.

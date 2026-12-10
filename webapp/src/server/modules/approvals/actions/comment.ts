@@ -7,10 +7,12 @@ import { comments, MorphType } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { findPostByUlid } from '@/server/modules/posts/records';
+import { POST_MESSAGES } from '@/server/modules/posts/rules';
 import { isPostVisibleToClient, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { commentSchema } from '@/shared/schemas/approvals';
 import { assertPortalCan } from '../portal-access';
+import { clientBasics } from '../records';
 
 /**
  * Comentário na conversa do post (`ApprovalQueue::comment`, APROVACAO-058):
@@ -24,7 +26,10 @@ import { assertPortalCan } from '../portal-access';
  * filtram `is_internal` (APROVACAO-103). O usuário do cliente não comenta
  * em rascunho nem em revisão interna, que o portal não mostra (404, como a
  * página do post do portal; no Laravel comentava em qualquer post do
- * cliente pelo id, APROVACAO-328).
+ * cliente pelo id, APROVACAO-328). Post de cliente arquivado → 404
+ * (`clientArchivedEdit`), sem gravar: o usuário do cliente já recebe o 404
+ * do perfil inativo no `assertPortalCan`; owner/admin, que alcançam o
+ * arquivado, também não comentam (como a edição, seção 19).
  */
 export async function createPostComment(
   ctx: RequestContext,
@@ -38,6 +43,9 @@ export async function createPostComment(
       throw new NotFoundError(QUEUE_MESSAGES.portalPostInPreparation);
     }
     assertCan(ctx, commentPolicy, 'create');
+    if ((await clientBasics(post.clientId, tx)).deletedAt !== null) {
+      throw new NotFoundError(POST_MESSAGES.clientArchivedEdit);
+    }
     const internal = data.internal && can(ctx, commentPolicy, 'createInternal');
     await tx.insert(comments).values({
       clientId: post.clientId,

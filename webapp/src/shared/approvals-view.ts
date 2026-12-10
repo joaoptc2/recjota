@@ -19,10 +19,18 @@ export const APPROVAL_ROUTES = Object.freeze({
 /** Mídia na tela do link: URLs assinadas (o visitante não tem sessão). */
 export interface MagicLinkMedia {
   key: string;
+  /** `null`: sem preview a servir (vídeo sem quadro de capa); a tela mostra a reserva. */
   previewUrl: string | null;
+  /** `null`: sem miniatura a servir (vídeo sem quadro de capa); a tela mostra a reserva. */
   thumbUrl: string | null;
   altText: string;
   isVideo: boolean;
+  /**
+   * Texto da reserva quando falta miniatura ou preview: "Processando…" com o
+   * derivado ainda na fila, senão "Sem miniatura" (como a fila e a
+   * biblioteca); `null` com as duas.
+   */
+  placeholder: string | null;
 }
 
 export interface MagicLinkComment {
@@ -58,6 +66,8 @@ export interface MagicLinkPostView {
 
 export interface MagicLinkBatchItem {
   postUlid: string;
+  /** Versão que o cartão mostra: vai no "Aprovar este" e é conferida na decisão (409 se mudou). */
+  version: number;
   captionExcerpt: string;
   metaLabel: string;
   cover: MagicLinkMedia | null;

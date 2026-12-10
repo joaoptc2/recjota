@@ -4,7 +4,10 @@ import { getDb } from '@/server/db/client';
 import { activityLog, clientSettings, MorphType } from '@/server/db/schema';
 import { clearSentMail } from '@/server/mail/transport';
 import { decideByMagicLink, decideFromPortal } from '@/server/modules/approvals/actions/decide';
-import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import {
+  saveAndSubmitForApproval,
+  submitPostForApproval,
+} from '@/server/modules/approvals/actions/submit';
 import { openMagicLinkPost } from '@/server/modules/approvals/magic-link';
 import { getPostApprovalPanel } from '@/server/modules/approvals/queries';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
@@ -13,6 +16,7 @@ import {
   approvalScenario,
   approvalsOf,
   linksOf,
+  mediaUlidsOf,
   readyPost,
   reloadPost,
   tokenOf,
@@ -169,6 +173,51 @@ describe('paridade do fluxo de aprovação (D1)', () => {
       );
       expect((await reloadPost(other)).status, status).toBe(PostStatus.Scheduled);
     }
+  });
+
+  it('auditoria do "Enviar para aprovação" do composer com conteúdo alterado: exatamente duas linhas "updated", o salvamento e depois o envio, como no Laravel (APROVACAO-332, B-16)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id, {
+      caption: 'Antes',
+      scheduledAt: new Date('2026-03-15T21:00:00.000Z'),
+    });
+    await saveAndSubmitForApproval(
+      s.ctx.gestor,
+      {
+        postUlid: post.ulid,
+        expectedVersion: '1',
+        expectedStatus: PostStatus.Draft,
+        type: 'feed_image',
+        caption: 'Depois #cafe',
+        socialAccount: s.account.ulid,
+        // O mesmo instante já gravado (18:00 em São Paulo): só a legenda muda.
+        scheduledAt: '2026-03-15T18:00',
+        media: await mediaUlidsOf(post),
+      },
+      NOW,
+    );
+    expect(await postAudit(post.id)).toEqual([
+      // 1) O salvamento (`updatePostRecord`): o conteúdo e a versão nova.
+      {
+        event: 'updated',
+        causerType: MorphType.User,
+        causerId: s.gestor.id,
+        properties: {
+          attributes: { caption: 'Depois #cafe', current_version: 2 },
+          old: { caption: 'Antes', current_version: 1 },
+        },
+      },
+      // 2) O envio (`submitLockedPost`): a situação.
+      {
+        event: 'updated',
+        causerType: MorphType.User,
+        causerId: s.gestor.id,
+        properties: {
+          attributes: { status: PostStatus.AwaitingClient },
+          old: { status: PostStatus.Draft },
+        },
+      },
+    ]);
   });
 
   it('auditoria do post: uma linha por envio e por decisão; pelo link sem causador, pelo portal com quem decidiu; pedidos, links e comentários não são auditados (APROVACAO-332)', async () => {

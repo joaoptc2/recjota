@@ -7,6 +7,7 @@ import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { briefs, clients, users } from '@/server/db/schema';
+import { memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   type ClientOption,
   displayTimezone,
@@ -153,3 +154,7 @@ export async function getNewBriefPage(
       (selection.options.length === 1 ? (selection.options[0]?.ulid ?? null) : null),
   };
 }
+
+/** Leituras das páginas de briefing uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadBriefsPage = memoizePerRequestByQuery(getBriefsPage);
+export const loadNewBriefPage = memoizePerRequestByQuery(getNewBriefPage);

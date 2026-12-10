@@ -13,6 +13,7 @@ import {
   posts,
   socialAccounts,
 } from '@/server/db/schema';
+import { memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   type ClientOption,
   type ClientRow,
@@ -501,3 +502,8 @@ export async function getCalendarPage(
     filterKeep,
   };
 }
+
+/** O calendário uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadCalendarPage = memoizePerRequestByQuery((ctx, query) =>
+  getCalendarPage(ctx, query),
+);

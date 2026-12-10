@@ -302,10 +302,7 @@ function MediaBlock({ media }: { media: MagicLinkMedia[] }) {
               key={item.key}
               className="relative size-14 shrink-0 overflow-hidden rounded bg-slate-100 dark:bg-slate-800"
             >
-              {item.thumbUrl !== null && (
-                // biome-ignore lint/performance/noImgElement: miniatura por URL assinada de curta duração
-                <img src={item.thumbUrl} alt="" className="size-full object-cover" loading="lazy" />
-              )}
+              <StripThumb item={item} />
               {item.isVideo && (
                 <Play
                   aria-hidden="true"
@@ -321,13 +318,49 @@ function MediaBlock({ media }: { media: MagicLinkMedia[] }) {
   );
 }
 
+/**
+ * Miniatura da tira do carrossel: vídeo sem quadro de capa (o servidor manda
+ * `thumbUrl` nulo) ou imagem que não chega mostra a reserva — "Processando…"
+ * ou "Sem miniatura", como a fila e a biblioteca —, nunca a imagem quebrada
+ * (B-12, TELAS-429).
+ */
+function StripThumb({ item }: { item: MagicLinkMedia }) {
+  const [failed, setFailed] = useState(false);
+  if (item.thumbUrl === null || failed) {
+    return (
+      <span className="flex size-full flex-col items-center justify-center gap-0.5 p-0.5 text-center text-[9px] leading-tight text-slate-600 dark:text-slate-400">
+        <ImageOff aria-hidden="true" size={14} />
+        {item.placeholder ?? 'Sem miniatura'}
+      </span>
+    );
+  }
+  return (
+    // biome-ignore lint/performance/noImgElement: miniatura por URL assinada de curta duração
+    <img
+      src={item.thumbUrl}
+      alt=""
+      className="size-full object-cover"
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function Preview({ item }: { item: MagicLinkMedia }) {
   const [failed, setFailed] = useState(false);
   if (item.previewUrl === null || failed) {
     return (
-      <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-xs text-slate-600 dark:text-slate-400">
+      <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-2 text-center text-xs text-slate-600 dark:text-slate-400">
         <ImageOff aria-hidden="true" size={20} />
-        Prévia indisponível
+        {item.previewUrl === null && item.placeholder !== null
+          ? item.placeholder
+          : 'Prévia indisponível'}
+        {item.isVideo && (
+          <span className="flex items-center gap-1">
+            <Play aria-hidden="true" size={12} />
+            Vídeo
+          </span>
+        )}
       </span>
     );
   }

@@ -11,6 +11,7 @@ import { clientUser, MorphType, users } from '@/server/db/schema';
 import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
+import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { findClientByUlid } from '@/server/modules/clients/queries';
 import { clientMemberSchema } from '@/shared/schemas/users';
 import { MESSAGES } from '../rules';
@@ -28,7 +29,12 @@ import { MESSAGES } from '../rules';
  *   papel global, como no aceite do convite (AUTH-033). Usuário do cliente
  *   entra por convite.
  * - Remover: qualquer vinculado, menos a si mesmo. O acesso some na
- *   requisição seguinte (o contexto é montado a cada requisição).
+ *   requisição seguinte (o contexto é montado a cada requisição), e na mesma
+ *   transação os links de aprovação ainda válidos enviados ao e-mail da
+ *   pessoa **para este cliente** (post e lote) são revogados: quem foi
+ *   removido não abre nem decide pelo link do e-mail (divergência de
+ *   segurança do Laravel, APROVACAO-329). Os links do mesmo e-mail em outro
+ *   cliente continuam valendo.
  * - Os dois gravam na auditoria do cliente (`member_added`/`member_removed`):
  *   no Laravel o pivot não era auditado (AUTH-313); aqui é decisão de acesso.
  */
@@ -41,6 +47,7 @@ async function loadTarget(tx: DbOrTx, ulid: string) {
     .select({
       id: users.id,
       name: users.name,
+      email: users.email,
       type: users.type,
       role: users.role,
     })
@@ -102,7 +109,8 @@ export async function unlinkUserFromClient(
   ctx: RequestContext,
   clientUlid: string,
   userUlid: string,
-): Promise<{ message: string }> {
+  now: Date = new Date(),
+): Promise<{ message: string; revokedLinks: number }> {
   const actor = requireContextUser(ctx);
   return withTransaction(async (tx) => {
     const client = await findClientByUlid(clientUlid, tx);
@@ -128,6 +136,11 @@ export async function unlinkUserFromClient(
       throw new DomainError(MESSAGES.cannotUnlinkSelf, { code: 'cannot_unlink_self', status: 422 });
     }
     await tx.delete(clientUser).where(eq(clientUser.id, link.id));
+    const revokedLinks = await revokeValidLinksOfEmail(tx, {
+      email: target.email,
+      clientIds: [client.id],
+      now,
+    });
     await recordActivity(
       {
         logName: 'Client',
@@ -139,6 +152,12 @@ export async function unlinkUserFromClient(
       },
       tx,
     );
-    return { message: MESSAGES.memberUnlinked(target.name, client.name) };
+    return {
+      message:
+        target.type === 'client' || revokedLinks > 0
+          ? MESSAGES.memberUnlinkedWithLinks(target.name, client.name)
+          : MESSAGES.memberUnlinked(target.name, client.name),
+      revokedLinks,
+    };
   });
 }

@@ -28,6 +28,31 @@ function call(target: AnyEnum, method: string, ...args: unknown[]): unknown {
   return (member as (...a: unknown[]) => unknown)(...args);
 }
 
+/**
+ * Divergências intencionais do webapp, cada uma registrada na ARQUITETURA: o
+ * valor que o PHP devolve (conferido, para o teste acusar se o Laravel mudar)
+ * e o que o webapp devolve no lugar.
+ *
+ * - `PostStatus::badgeClasses()` de `canceled` (ARQUITETURA §15, contraste,
+ *   B-27): no claro, `text-slate-500` sobre `bg-slate-100` dá 4,35:1, abaixo
+ *   dos 4,5:1 da WCAG AA; o webapp usa `text-slate-600` (7:1). O escuro fica.
+ */
+const DIVERGENCES: Record<
+  string,
+  Record<string, Record<string, { laravel: unknown; webapp: unknown }>>
+> = {
+  PostStatus: {
+    badgeClasses: {
+      canceled: {
+        laravel:
+          'bg-slate-100 text-slate-500 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-400 dark:ring-slate-400/30',
+        webapp:
+          'bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-400 dark:ring-slate-400/30',
+      },
+    },
+  },
+};
+
 describe('paridade dos enums com o Laravel (tests/fixtures/laravel/enums.json)', () => {
   it('existem os mesmos 22 enums', () => {
     expect(Object.keys(laravelEnums)).toHaveLength(22);
@@ -61,9 +86,16 @@ describe('paridade dos enums com o Laravel (tests/fixtures/laravel/enums.json)',
     for (const [method, perCase] of Object.entries(php.methods)) {
       it(`${method}() responde igual ao PHP para cada caso`, () => {
         for (const [value, expected] of Object.entries(perCase)) {
-          expect(call(ts, method, value), `${name}::from('${value}')->${method}()`).toEqual(
-            expected,
-          );
+          const label = `${name}::from('${value}')->${method}()`;
+          const divergence = DIVERGENCES[name]?.[method]?.[value];
+          if (divergence !== undefined) {
+            expect(expected, `${label} no PHP (divergência registrada)`).toEqual(
+              divergence.laravel,
+            );
+            expect(call(ts, method, value), `${label} no webapp`).toEqual(divergence.webapp);
+            continue;
+          }
+          expect(call(ts, method, value), label).toEqual(expected);
         }
       });
     }

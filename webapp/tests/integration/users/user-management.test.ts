@@ -657,7 +657,9 @@ describe('gestão de usuários: acesso a clientes (client_user)', () => {
     });
 
     const result = await unlinkUserFromClient(await contextFor(gestor), acme.ulid, viewer.ulid);
-    expect(result.message).toBe('Júlia não tem mais acesso a Acme.');
+    expect(result.message).toBe(
+      'Júlia não tem mais acesso a Acme. Os links de aprovação enviados a essa pessoa para este cliente deixaram de valer.',
+    );
     expect((await contextFor(viewer)).accessibleClientIds).toEqual([]);
     const logs = await getDb()
       .select()

@@ -1,12 +1,19 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/layout/page-header';
 import { Card, EmptyState, Stat } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getPortalReports } from '@/server/modules/portal/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadPortalReports } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 
-export const metadata: Metadata = { title: 'Relatórios' };
+/** Título da aba: o da página, ou o do 403 quando a leitura nega (B-26). */
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = await requireClientContext();
+  return titleOrHttpInterrupt(
+    () => loadPortalReports(ctx),
+    () => 'Relatórios',
+  );
+}
 
 /**
  * `/portal/relatorios` (APROVACAO-138, TELAS-181): `viewAny` de Report
@@ -17,7 +24,7 @@ export const metadata: Metadata = { title: 'Relatórios' };
  */
 export default async function PortalReportsPage() {
   const ctx = await requireClientContext();
-  const reports = await withPageErrors(() => getPortalReports(ctx));
+  const reports = await withPageErrors(() => loadPortalReports(ctx));
   return (
     <>
       <PageHeader variant="portal" title="Relatórios" subtitle="Como o perfil está indo" />

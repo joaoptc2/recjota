@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { InstagramPreview } from '@/components/posts/instagram-preview';
 import { PostComposer } from '@/components/posts/post-composer';
 import type { ComposerData, ComposerMedia } from '@/shared/posts-view';
+import { PLATFORM_LIMITS } from '@/shared/rules/limits';
 
 /** Resposta do "Salvar rascunho" que o `useActionState` devolve na renderização (null = nenhuma). */
 const action = vi.hoisted(() => ({ state: null as unknown }));
@@ -138,6 +139,7 @@ describe('composer renderizado', () => {
             approvalLabel: 'Aprovado',
             approvalClasses: '',
             version: 4,
+            lockVersion: 9,
             scheduledAtIso: null,
           },
           accounts: [ACCOUNT, { ...ACCOUNT, ulid: '01JCONTA000000000000000001', handle: '@outra' }],
@@ -149,6 +151,8 @@ describe('composer renderizado', () => {
     expect(html).toContain('Este post já foi aprovado.');
     expect(html).not.toContain('Publicar também em');
     expect(html).toContain('name="expectedVersion" value="4"');
+    // O token de concorrência que a tela recebeu vai em cada salvamento (B-06 a B-08).
+    expect(html).toContain('name="expectedLockVersion" value="9"');
   });
 });
 
@@ -162,6 +166,7 @@ describe('retorno do "Salvar rascunho" junto dos botões (POSTS-073, POSTS-331, 
     approvalLabel: 'Pendente',
     approvalClasses: '',
     version: 2,
+    lockVersion: 5,
     scheduledAtIso: null,
   } as const;
 
@@ -252,6 +257,25 @@ describe('retorno do "Salvar rascunho" junto dos botões (POSTS-073, POSTS-331, 
 describe('preview "Como vai aparecer" (POSTS-180 a POSTS-183, POSTS-346)', () => {
   const caption = `${'a'.repeat(130)} fim`;
 
+  it('contadores acima do limite: rose-600 no claro e rose-400 no escuro (rose-600 sobre slate-900 dava 3,94:1; B-27)', () => {
+    const tags = Array.from(
+      { length: PLATFORM_LIMITS.hashtagsMax + 1 },
+      (_, index) => `#t${index}`,
+    ).join(' ');
+    const mentions = Array.from(
+      { length: PLATFORM_LIMITS.mentionsMax + 1 },
+      (_, index) => `@m${index}`,
+    ).join(' ');
+    const caption = `${tags} ${mentions} ${'a'.repeat(2300)}`;
+    const html = text(<PostComposer data={data({ initial: { ...data().initial, caption } })} />);
+    for (const label of ['caracteres', 'hashtags', 'menções']) {
+      const pattern = new RegExp(`<span class="([^"]*)">\\d+/\\d+ ${label}</span>`);
+      const classes = pattern.exec(html)?.[1]?.split(/\s+/) ?? [];
+      expect(classes, label).toContain('text-rose-600');
+      expect(classes, label).toContain('dark:text-rose-400');
+    }
+  });
+
   it('feed: usuário sem "@", primeira mídia, "1/3", corte em 125 com "… mais"', () => {
     const html = text(
       <InstagramPreview
@@ -267,6 +291,8 @@ describe('preview "Como vai aparecer" (POSTS-180 a POSTS-183, POSTS-346)', () =>
     expect(html).toContain('1/3');
     expect(html).toContain(` ${'a'.repeat(125)}<`);
     expect(html).toContain('… mais');
+    // "… mais" legível: slate-500 sobre o branco do preview no claro (slate-400 dava 2,63:1; B-27).
+    expect(html).toContain('<span class="text-slate-500 dark:text-slate-400"> … mais</span>');
     expect(html).toContain('aria-label="Próximo item do carrossel"');
   });
 
@@ -275,6 +301,8 @@ describe('preview "Como vai aparecer" (POSTS-180 a POSTS-183, POSTS-346)', () =>
       <InstagramPreview type="feed_image" account={null} media={[]} caption="Oi" />,
     );
     expect(html).toContain('sem mídia');
+    // Sobre o slate-100 da moldura: slate-600 no claro (slate-500 dava 4,35:1; B-27).
+    expect(html).toMatch(/text-slate-600 dark:text-slate-400">sem mídia</);
     expect(html).toContain('suaconta');
     expect(html).not.toContain('… mais');
   });
@@ -372,6 +400,7 @@ describe('"Enviar para aprovação" no composer (POSTS-075, POSTS-308)', () => {
             approvalLabel: 'Pendente',
             approvalClasses: '',
             version: 3,
+            lockVersion: 7,
             scheduledAtIso: null,
           },
         })}

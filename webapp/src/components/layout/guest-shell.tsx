@@ -25,7 +25,7 @@ export async function GuestShell({
 
         <Card className="p-6">{children}</Card>
 
-        <p className="mt-6 text-center text-xs text-slate-400 [overflow-wrap:anywhere]">
+        <p className="mt-6 text-center text-xs text-slate-500 dark:text-slate-400 [overflow-wrap:anywhere]">
           {branding.supportEmail ? (
             <>
               Precisa de ajuda?{' '}

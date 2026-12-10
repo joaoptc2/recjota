@@ -1,11 +1,17 @@
 'use client';
 
-import { Fragment, useActionState, useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { criarTarefa, type TaskFormState } from '@/app/_actions/tasks';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
+import { CREATE_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { TASK_TITLE_MAX } from '@/shared/rules/tasks';
 import { TASK_FORM_FIELDS } from '@/shared/schemas/tasks';
 import type { TaskAssigneeOption, TaskPriorityOption } from '@/shared/tasks-view';
@@ -20,9 +26,11 @@ const FIELDS = ['title', 'assignee', 'dueAt', 'priority'] as const;
  * criar, o quadro fecha o formulário e mostra o retorno; a prioridade
  * escolhida fica para a próxima, como no Laravel. Erros de campo abaixo de
  * cada campo, em pt-BR (no Laravel só o do título aparecia, em inglês,
- * POSTS-146).
+ * POSTS-146). Sem conexão (ou com a resposta inesperada do servidor), o
+ * formulário volta com o que estava nos campos e o aviso junto do botão
+ * (ARQUITETURA §15).
  */
-export function TaskCreateForm({
+export const TaskCreateForm = withActionConnection(function TaskCreateForm({
   id,
   clientUlid,
   clientName,
@@ -32,6 +40,7 @@ export function TaskCreateForm({
   priority,
   onPriorityChange,
   onCreated,
+  connection,
 }: {
   id: string;
   clientUlid: string;
@@ -42,14 +51,17 @@ export function TaskCreateForm({
   priority: string;
   onPriorityChange: (value: string) => void;
   onCreated: (message: string) => void;
-}) {
-  const [state, formAction] = useActionState<TaskFormState, FormData>(criarTarefa, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<TaskFormState>(connection, criarTarefa, null, {
+    messages: CREATE_CONNECTION_MESSAGES,
+  });
+  const { state, formAction, draft } = connected;
   const sizeGuard = useFormSizeGuard(state);
   const created = useRef(onCreated);
   created.current = onCreated;
   const errors = (name: (typeof FIELDS)[number]) => fieldErrors(state, name);
   const value = (name: (typeof FIELDS)[number], fallback: string) =>
-    fieldValue(state, name) ?? fallback;
+    fieldValue(state, name) ?? draft?.[TASK_FORM_FIELDS[name]] ?? fallback;
   // O React limpa o formulário depois de cada envio: remonta com o que foi digitado no erro.
   const formKey = JSON.stringify(state !== null && !state.ok ? state.values : null);
 
@@ -63,7 +75,10 @@ export function TaskCreateForm({
     <form
       id={id}
       action={formAction}
-      onSubmit={sizeGuard.onSubmit}
+      onSubmit={(event) => {
+        sizeGuard.onSubmit(event);
+        connected.onSubmit(event);
+      }}
       className="card mt-3 space-y-3 p-4"
       aria-label={`Nova tarefa para ${clientName}`}
       noValidate
@@ -136,7 +151,8 @@ export function TaskCreateForm({
           </Field>
         </div>
       </Fragment>
+      {connected.lostAlert}
       <SubmitButton pendingLabel="Criando…">Criar tarefa</SubmitButton>
     </form>
   );
-}
+});

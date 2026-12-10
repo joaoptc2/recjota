@@ -3,6 +3,7 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 import pg from 'pg';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
+import { textContrast } from './contrast-helpers';
 import {
   DEMO,
   E2E_POSTS,
@@ -454,9 +455,11 @@ async function createDraft(page: Page, caption: string): Promise<string> {
   await save.scrollIntoViewIfNeeded();
   await save.click();
   await expect(page).toHaveURL(new RegExp(`/painel/posts/${ULID}/editar`));
-  // Post novo: a edição abre no topo, com o aviso à vista.
+  // Post novo: a edição abre no topo, com o aviso à vista. O botão que tinha o foco ficou na
+  // página anterior: o aviso que chega pela URL recebe o foco, em vez do <body> (B-22).
   await expect(page.getByTestId('page-success')).toHaveText('Rascunho salvo.');
   await expectOnScreen(page, page.getByTestId('page-success'));
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
   return page.url().replace(/\?.*$/, '');
 }
 
@@ -526,6 +529,81 @@ test('edição simultânea: o "Salvar rascunho" da aba desatualizada é recusado
   await page.reload();
   await waitForHydration(page.getByLabel('Legenda'));
   await expect(page.getByLabel('Legenda')).toHaveValue(`Edição simultânea ${mark} (aba 1)`);
+});
+
+test('troca só de campanha em outra aba (sem versão nova): a aba antiga recebe 409 em vez de devolver a campanha anterior, e a aba que trocou segue salvando com o token da resposta (B-06)', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Campanhas do composer ${tag}`);
+  const { ulid, first, second } = await withDatabase(async (db) => {
+    const campaign = async (name: string) => {
+      const { rows } = await db.query<{ id: string; ulid: string }>(
+        'insert into campaigns (ulid, client_id, name) values ($1, $2, $3) returning id, ulid',
+        [newUlid(), client.id, name],
+      );
+      return { id: Number(rows[0]?.id), ulid: String(rows[0]?.ulid), name };
+    };
+    const c1 = await campaign(`Campanha de março ${tag}`);
+    const c2 = await campaign(`Campanha de abril ${tag}`);
+    const postUlid = newUlid();
+    await db.query(
+      `insert into posts (ulid, client_id, type, caption, status, approval_status, campaign_id)
+       values ($1, $2, 'feed_image', $3, 'draft', 'pending', $4)`,
+      [postUlid, client.id, `Post com campanha ${tag}`, c1.id],
+    );
+    return { ulid: postUlid, first: c1, second: c2 };
+  });
+  const editUrl = `/painel/posts/${ulid}/editar`;
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openComposer(page, editUrl);
+  const other = await context.newPage();
+  await openComposer(other, editUrl);
+  await expect(other.getByTestId('composer-status')).toContainText('versão 1');
+  await expect(other.getByLabel('Campanha', { exact: true })).toHaveValue(first.ulid);
+
+  // Aba 1 troca só a campanha: grava sem criar versão (continua "versão 1").
+  await waitForHydration(page.getByLabel('Campanha', { exact: true }));
+  await page.getByLabel('Campanha', { exact: true }).selectOption(second.ulid);
+  const save = page.getByRole('button', { name: 'Salvar rascunho' });
+  await save.scrollIntoViewIfNeeded();
+  await save.click();
+  await expect(page.getByTestId('save-feedback')).toHaveText('Rascunho salvo.');
+  await expect(page.getByTestId('composer-status')).toContainText('versão 1');
+
+  // Aba 2, com a mesma versão na tela, corrige a legenda: 409, a campanha nova fica.
+  await waitForHydration(other.getByLabel('Legenda'));
+  await other.getByLabel('Legenda').fill(`Post com campanha ${tag} (aba 2)`);
+  const otherSave = other.getByRole('button', { name: 'Salvar rascunho' });
+  await otherSave.scrollIntoViewIfNeeded();
+  await otherSave.click();
+  const conflict = other.getByTestId('save-feedback');
+  await expect(conflict).toContainText('foi alterado em outra janela ou por outra pessoa');
+  await expect(conflict).toContainText('agora está na versão 1, com a situação "Rascunho"');
+  await expectOnScreen(other, conflict);
+  await expect(other.getByTestId('autosave-status')).toContainText('Salvamento automático parado');
+  await expectNoHorizontalOverflow(other);
+  await other.close();
+
+  // Aba 1 continua: o salvamento seguinte sai com o token que a resposta devolveu.
+  await page.getByLabel('Legenda').fill(`Post com campanha ${tag} (aba 1)`);
+  await save.scrollIntoViewIfNeeded();
+  await save.click();
+  await expect(page.getByTestId('composer-status')).toContainText('versão 2');
+  await expect(page.getByTestId('save-feedback')).toHaveText('Rascunho salvo.');
+  const stored = await withDatabase(async (db) => {
+    const { rows } = await db.query<{ campaign_id: string; caption: string }>(
+      'select campaign_id, caption from posts where ulid = $1',
+      [ulid],
+    );
+    return rows[0];
+  });
+  expect(Number(stored?.campaign_id)).toBe(second.id);
+  expect(stored?.caption).toBe(`Post com campanha ${tag} (aba 1)`);
 });
 
 test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a resposta não tira o foco nem rola a tela, e o que se digita depois entra na legenda', async ({
@@ -892,6 +970,34 @@ test('Enter na busca da biblioteca do composer só busca: não salva nem cria o 
   await expect(page.getByTestId('composer-status')).toHaveCount(0);
 });
 
+test('biblioteca do composer sem conexão: a mensagem diz o que aconteceu e o que fazer, em pt-BR, sem o "Failed to fetch" do navegador; "Tentar de novo" carrega (B-20)', async ({
+  page,
+}) => {
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openComposer(page);
+  const picker = page.getByTestId('media-picker');
+  await page.route(
+    (url) => url.pathname === '/api/midia/selecao',
+    (route) => route.abort('internetdisconnected'),
+  );
+  await page.getByRole('button', { name: 'Escolher da biblioteca' }).click();
+  await expect(picker).toContainText(
+    'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
+  );
+  await expect(picker.getByText('Failed to fetch')).toHaveCount(0);
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await picker.getByRole('button', { name: 'Tentar de novo' }).click();
+  await expect(picker.getByText('Não foi possível carregar a biblioteca agora.')).toHaveCount(0);
+  await expect(
+    picker
+      .getByRole('list', { name: 'Mídias da biblioteca' })
+      .or(picker.getByText(/Nenhum arquivo na biblioteca/)),
+  ).toBeVisible();
+});
+
 test('mídia excluída da biblioteca com o composer aberto: o erro com o nome longo do arquivo quebra sem alargar a tela nem cobrir os botões', async ({
   page,
 }, testInfo) => {
@@ -1114,4 +1220,95 @@ test('teclado: as setas na ponta (mídias do post, preview do carrossel e págin
     await page.evaluate(() => document.activeElement === document.body),
     'o foco não caiu no <body>',
   ).toBe(false);
+});
+
+/**
+ * B-27: textos secundários com pelo menos 4,5:1 nos dois temas (WCAG 1.4.3).
+ * Antes: o selo "Cancelado" e o chip do post cancelado no calendário (4,35:1
+ * no claro), "sem mídia" (4,35:1) e "… mais" (2,63:1) do preview, o
+ * placeholder dos campos (2,63:1) e, no escuro, o contador acima do limite
+ * (3,94:1). As cores medidas são as computadas, com os fundos
+ * semitransparentes compostos (`textContrast`).
+ */
+test('textos secundários legíveis (4,5:1) no claro e no escuro: selo e chip "Cancelado", preview, placeholder e contador acima do limite (B-27)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Contraste B27 ${tag}`);
+  const anchor = `${FUTURE_YEAR}-03-10`;
+  const [draft, canceled] = await withDatabase(async (db) => {
+    const ulids: string[] = [];
+    for (const [status, caption] of [
+      ['draft', `Legenda longa ${tag} ${'a'.repeat(2300)}`],
+      ['canceled', `Cancelado ${tag}`],
+    ] as const) {
+      const ulid = newUlid();
+      await db.query(
+        `insert into posts (ulid, client_id, type, caption, scheduled_at, status, approval_status,
+           current_version)
+         values ($1, $2, 'feed_image', $3, $4, $5, 'pending', 1)`,
+        [ulid, client.id, caption, `${anchor}T21:00:00Z`, status],
+      );
+      ulids.push(ulid);
+    }
+    return ulids;
+  });
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  // Suave: a falha lista todos os textos abaixo de 4,5:1 de uma vez.
+  const expectReadable = async (label: string, ratio: number) => {
+    expect.soft(ratio, `${label}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  };
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+
+    await page.goto(`/painel/posts/${draft}/editar`);
+    const html = page.locator('html');
+    if (scheme === 'dark') {
+      await expect(html).toHaveClass(/\bdark\b/);
+    } else {
+      await expect(html).not.toHaveClass(/\bdark\b/);
+    }
+    const firstComment = page.getByLabel('Primeiro comentário');
+    await expect(firstComment).toHaveValue('');
+    await expectReadable(
+      `placeholder do primeiro comentário (${scheme})`,
+      await textContrast(firstComment, '::placeholder'),
+    );
+    const counter = page.getByTestId('caption-counters').getByText(/\/2200 caracteres$/);
+    await expect(counter).toHaveClass(/text-rose-600/);
+    await expectReadable(`contador acima do limite (${scheme})`, await textContrast(counter));
+    const preview = page.getByTestId('instagram-preview');
+    await expectReadable(
+      `"… mais" do preview (${scheme})`,
+      await textContrast(preview.getByText('… mais')),
+    );
+    await expectReadable(
+      `"sem mídia" do preview (${scheme})`,
+      await textContrast(preview.getByText('sem mídia', { exact: true })),
+    );
+
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    await expectReadable(
+      `selo "Cancelado" da página do cliente (${scheme})`,
+      await textContrast(page.getByText('Cancelado', { exact: true }).first()),
+    );
+
+    // Calendário: o chip do Mês no desktop; a Lista (selo) no celular, que mostra só pontos no Mês.
+    if (isMobile(page)) {
+      await page.goto(`/painel/calendario?cliente=${client.ulid}&view=lista&anchor=${anchor}`);
+      const item = page.locator(`[data-post="${canceled}"]`);
+      await expectReadable(
+        `selo do post cancelado na Lista (${scheme})`,
+        await textContrast(item.getByText('Cancelado', { exact: true })),
+      );
+    } else {
+      await page.goto(`/painel/calendario?cliente=${client.ulid}&anchor=${anchor}`);
+      const chip = page.getByTestId('calendar-wide').locator(`li[data-post="${canceled}"] > a`);
+      await expect(chip).toContainText(`Cancelado ${tag}`);
+      await expectReadable(`chip do post cancelado no Mês (${scheme})`, await textContrast(chip));
+    }
+  }
 });

@@ -141,6 +141,15 @@ do Laravel, e por quê:
   O importador preenche `now()` onde o MySQL tiver nulo.
 - **Ids:** `generated always as identity`. O importador insere com
   `OVERRIDING SYSTEM VALUE` e depois ajusta as sequências (`setval`).
+- **`posts.lock_version`** (não existe no Laravel; migrações
+  `0005_posts_lock_version` e `0006_posts_lock_version_trigger`, B-06 a
+  B-08): `integer not null default 0`, somado pelo trigger
+  `posts_bump_lock_version` (BEFORE UPDATE, linha a linha) em **todo**
+  UPDATE do post, venha de onde vier; o valor que o UPDATE tentar gravar é
+  ignorado. É o token de concorrência do composer (seção 18). **Para o
+  importador (Fase D):** a coluna não vem do MySQL e fica no padrão 0 (os
+  composers abertos antes da troca recarregam de qualquer jeito); um UPDATE
+  de ajuste depois da carga só soma, e não há o que corrigir.
 - **`users.role`** (novo, papel global) é anulável e com check: usuário sem papel
   não tem permissão nenhuma, como no Laravel sem papel no spatie.
   **E-mail único sem diferenciar maiúsculas:** índice único `users_email_unique`
@@ -266,7 +275,9 @@ Diferenças em relação ao Laravel, e por quê:
   **chave por rota** (no Laravel o `throttle` somava todas as rotas no mesmo
   contador, AUTH-095): login 20/min, esqueci a senha, redefinir, aceitar
   convite e primeiro acesso 5/min, link mágico 10/h (`RATE_LIMITS.magicLink`,
-  para o passo de aprovação). Estourar o teto devolve 429 com a mensagem da
+  para o passo de aprovação). Por usuário (não por IP): convites e reenvios
+  de convite, 30 por hora (`RATE_LIMITS.invite`, seção 5.1; no Laravel sem
+  limite, AUTH-328). Estourar o teto devolve 429 com a mensagem da
   página "Muitas tentativas em pouco tempo". **Redis fora do ar ou lento
   (mais de 2 s):** `ServiceUnavailableError` (503, "Não foi possível concluir
   agora porque um serviço interno está fora do ar..."). A falha é fechada:
@@ -378,10 +389,31 @@ Diferenças em relação ao Laravel, e por quê:
   convite de cliente para quem alcança o cliente), owner só por owner, e
   **papel de agência só por owner/admin da agência, mesmo com cliente no
   convite** (403): no Laravel só owner/admin chegavam à tela de convite
-  (AUTH-038, AUTH-147); aqui gestor e client_admin também convidam, então
-  `invitableRoles` só lhes oferece papéis de cliente e o caso de uso confere
-  pela policy (sem isso, um gestor criaria um admin passando o próprio
-  cliente, e um client_admin, um gestor).
+  (AUTH-038, AUTH-147); aqui o gestor também convida (pela página do
+  cliente), então `invitableRoles` só lhe oferece papéis de cliente e o caso
+  de uso confere pela policy (sem isso, um gestor criaria um admin passando
+  o próprio cliente).
+- **Só a equipe da agência convida (B-02, divergência de AUTH-147):** a
+  InvitationPolicy `create` exige usuário da agência além do `users.invite`.
+  O client_admin tem `users.invite` na matriz do Laravel, mas lá só
+  owner/admin chegavam à tela de convite, e o portal não tem tela de convite:
+  chamando a Server Action `convidar` à mão, o aprovador descobria quem tem
+  conta no sistema (de outro cliente ou da agência). Agora recebe 403, tenha
+  o e-mail conta ou não. Cancelar convite continua com a policy de antes.
+- **Convite sem revelar quem tem conta (B-02):** quem não enxerga todos os
+  clientes (o gestor) recebe a mesma resposta, no campo do e-mail, para "já
+  existe usuário com este e-mail" (de qualquer cliente ou da agência) e para
+  "há convite pendente de outro escopo": "Não foi possível convidar este
+  e-mail. Peça a um administrador da agência para conferir." — sem citar a
+  lista de usuários, que ele não gerencia. Owner/admin, que já veem todos os
+  usuários e convites, continuam com as mensagens do Laravel (AUTH-118) e com
+  "Este e-mail já tem um convite pendente que você não pode cancelar...". O
+  e-mail sem conta nem convite continua gerando o convite, e o limite de 30
+  convites por hora por usuário (`RATE_LIMITS.invite`, conta todo pedido
+  autorizado e válido, inclusive o recusado; reenviar também conta) torna a
+  sondagem lenta e ruidosa: cada e-mail sem conta vira um convite de verdade.
+  Estourado: "Muitos convites em pouco tempo. Aguarde {tempo} e convide de
+  novo." (429).
 - **InvitationPolicy olha o papel do convite (divergência de AUTH-147):**
   `view`/`update`/`delete`/`revoke` de convite de papel de agência exigem
   `seesEveryClient` também quando o convite tem cliente; só convite de papel
@@ -401,9 +433,10 @@ Diferenças em relação ao Laravel, e por quê:
   agência, de papel de agência com cliente ou de outro cliente) ainda
   utilizável; vencido de outro escopo não
   bloqueia e fica intocado. Para owner/admin o resultado é o do Laravel.
-  Sem isso, um client_admin de A cancelaria o convite da agência ou do
-  cliente B e, se o convidado aceitasse o link novo, ele entraria como
-  usuário de A (sequestro do convite).
+  Sem isso, um gestor de A cancelaria o convite da agência ou do cliente B
+  e, se o convidado aceitasse o link novo, ele entraria como usuário de A
+  (sequestro do convite). Para o gestor, a recusa usa a resposta neutra do
+  item acima.
 - Server Actions que recebem ULID carregam sem escopo e respondem 403 pela
   policy (regra deste projeto); no Laravel várias ações Livewire respondiam
   404 por carregar com escopo (AUTH-316).
@@ -454,7 +487,21 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   dois são reenviados na reconexão (o e-mail do convite sairia e a
   tentativa de login contaria mesmo com o 503). Exceção que não dá para
   evitar: Redis travado (não caído) que executa, ao destravar, o comando que
-  já estava no socket. Comando direto na conexão compartilhada tem de
+  já estava no socket. **E-mails e avisos depois do commit**
+  (`MailOutbox.flush`, B-14) não respondem 503 — a ação já foi gravada —, mas
+  também não esperam 2 s por job: vão juntos por `enqueueMany` (valida todos
+  os payloads, espera a fila e a conexão **uma vez**, no mesmo prazo de 2 s,
+  e manda um `addBulk` por fila; depois do primeiro 503 não tenta o resto).
+  Com o Redis fora, a Server Action responde em ~2 s por mais destinatários
+  e posts ("Aprovar todos" junta os avisos de todos os posts e envia uma vez,
+  no fim); antes eram 2 s por e-mail e por push (~8 s numa decisão com
+  equipe de quatro, ~24 s num "Aprovar todos" de três posts). O `flush`
+  devolve quantos e-mails e avisos entraram e quantos não, e quem chama usa o
+  número: as telas dizem que o e-mail não saiu (e o que fazer) em vez de "a
+  caminho" ou "a equipe foi avisada" (seção 21). O e-mail que não entrou não
+  volta sozinho: a linha em `notifications` fica, os links valem e
+  "Reemitir" manda de novo; um outbox transacional no Postgres (a
+  atomicidade da fila `database` do Laravel) fica como evolução. Comando direto na conexão compartilhada tem de
   esperar `whenRedisReady` antes (sem fila offline, é recusado na hora se
   ela não está pronta). Os Workers do BullMQ têm conexão própria
   (`createRedisConnection({ blocking: true })`, `maxRetriesPerRequest: null`,
@@ -607,7 +654,21 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   salvo em Configurações (`settings` da agência: `agency.name`,
   `agency.primary_color`, `agency.support_email`; senão o `.env`), monta o
   HTML com `react-dom/server` e entrega pelo `transport.ts` (`MAIL_DRIVER`
-  smtp | log | memory; o `log` nunca registra o corpo). `render.tsx` só roda
+  smtp | log | memory; o `log` nunca registra o corpo). **Prazos do SMTP**
+  (`SMTP_TIMEOUTS`, B-15): 10 s para conectar (o nodemailer 10 conta o DNS e
+  a saudação dentro desse prazo) e 30 s de silêncio do servidor no meio do
+  envio, em vez dos padrões do nodemailer (2 min e **10 min**): um SMTP lento,
+  mudo ou com a porta descartada por firewall prendia cada `send-mail` por
+  minutos, e cinco envios presos ocupavam as 5 vagas da fila `mail`, que leva
+  também os `send-push`. O pior caso (40 s) fica abaixo dos 48 s que o
+  encerramento do worker espera um job (seção 6): o envio falha antes de ser
+  abandonado e voltar como travado (e-mail repetido).
+  `SMTP_CONNECTION_TIMEOUT_MS` e `SMTP_SOCKET_TIMEOUT_MS` no `.env` encurtam
+  (os testes usam um SMTP falso mudo com prazos de milissegundos) ou alongam
+  até 15 s e 30 s (`SMTP_TIMEOUT_LIMITS`, que mantêm a soma abaixo dos 48 s);
+  acima disso o `.env` é recusado na leitura. Fila própria para o push fica
+  como evolução: com os prazos, um SMTP ruim atrasa os avisos em no máximo
+  ~40 s por vaga. `render.tsx` só roda
   no worker e nos testes: `react-dom/server` não funciona na camada de
   Server Components — página e Server Action só chamam `sendMail`.
 - Templates JSX com layout da agência (nome e cor): `password-reset` (no
@@ -871,7 +932,60 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   lista completa (no Laravel não havia como chegar às outras áreas,
   TELAS-207). O título da tela vai no cabeçalho e o subtítulo aparece também
   no celular (TELAS-208). "Clientes" fica ativo em `/painel/clientes/<ulid>`
-  (TELAS-209).
+  (TELAS-209). **Foco nunca atrás das barras fixas** (WCAG 2.2 2.4.11,
+  B-25): o navegador rola o elemento focado (Tab, `focus()`,
+  `scrollIntoView`) só até a borda da janela, e o controle perto do fim da
+  página ficava atrás da barra inferior ("Enviar convite", o campo do
+  e-mail do convite, os "Mover a tarefa…" do quadro, os cartões do portal) —
+  e, subindo com Shift+Tab, atrás do cabeçalho sticky do painel. O
+  `globals.css` dá ao `html` um `scroll-padding` só na faixa em que cada
+  barra existe, pela casca da página (`data-shell` em `AgencyShell` e
+  `PortalShell`, lido com `:has()`): no painel abaixo de 64rem,
+  `scroll-padding-top` = cabeçalho (`--spacing-topbar`, 3,5rem; 53 px
+  medidos) e `scroll-padding-bottom` = barra inferior (`--spacing-bottomnav`)
+  + `env(safe-area-inset-bottom)`, os dois com 0,25rem de folga para o
+  contorno do foco; no portal, só o de baixo e só abaixo de 40rem (o
+  cabeçalho do portal rola com a página, e entre 640 e 1024 px não há barra
+  inferior: nada de espaço sobrando ao rolar). O roteador do Next também lê o
+  `scroll-padding-top` ao levar a página nova ao topo. E2e
+  (`layout.spec.ts`, celular: "o foco pelo Tab nunca fica atrás da barra
+  inferior nem do cabeçalho…") dá Tab do topo em cada parada da página do
+  cliente, do quadro de tarefas com 30 tarefas (e Shift+Tab de volta) e de
+  `/portal` e `/portal/aprovacoes` com 8 posts aguardando, e confere que o
+  focado está inteiro entre o cabeçalho e a barra; a 800 px, o portal fica
+  sem `scroll-padding`. Descartado: rolar à mão no `focus` de cada
+  componente (não pega o Tab nem o foco que o próprio navegador move).
+- **Contraste mínimo de 4,5:1 nos textos** (WCAG 1.4.3; B-27, como o
+  "indisponível" do `Stat`, seção 23, e os dias de fora do mês, seção 19):
+  textos secundários que o Laravel deixava abaixo, trocados de classe nos
+  dois temas — o selo "Cancelado" (e o chip e o selo do post cancelado no
+  calendário, que herdam a classe): `text-slate-600` no claro (o
+  `text-slate-500` do Laravel, `PostStatus.php:147`, dá 4,35:1 sobre
+  `slate-100`; no claro ele fica com a cor do "Rascunho", e o que os separa é
+  o rótulo — a cor sozinha nunca carregou a informação, WCAG 1.4.1 —; no
+  escuro o tom mais apagado continua); "sem mídia" do preview do feed: `text-slate-600` (4,35:1);
+  "… mais" do preview: `text-slate-500` no claro (o `slate-400` dava
+  2,63:1 sobre branco), `slate-400` no escuro; o placeholder do `.input`:
+  `placeholder:text-slate-500` no claro e `slate-400` no escuro (o
+  `slate-400` do Laravel, `app.css:78`, dava 2,63:1 — e os placeholders
+  daqui dão instrução: "Escreva a legenda…", o primeiro comentário,
+  "Escrever um comentário", "#4F46E5"); os contadores acima do limite
+  (caracteres, hashtags, menções) ganham `dark:text-rose-400` (o `rose-600`
+  sobre `slate-900` dava 3,94:1); e o rodapé "Precisa de ajuda?" das telas
+  de acesso, `text-slate-500` no claro (o `slate-400` sobre `slate-50`).
+  Medido no e2e com as cores computadas e os fundos semitransparentes
+  compostos (`tests/e2e/contrast-helpers.ts`, `textContrast`, também com o
+  `::placeholder`; `posts.spec.ts`: "textos secundários legíveis (4,5:1) no
+  claro e no escuro…"), e nas classes por testes unitários
+  (`components.test.tsx`, `composer-ui.test.tsx`). A classe do selo vem de
+  `PostStatus.badgeClasses()`, cuja paridade com o PHP é conferida em
+  `tests/unit/enums/parity.test.ts`: o `canceled` é a divergência registrada
+  ali (o teste confere também o valor do PHP, para acusar se o Laravel
+  mudar). **Componentes só com ícone** (WCAG 1.4.11, 3:1): os botões de tema
+  e sair do cabeçalho do portal usam as classes padrão dos componentes
+  (`text-slate-500` no claro, `slate-400` no escuro), como o painel; o
+  `text-slate-400` do Laravel (`portal.blade.php:43-46`) dava 2,56:1 sobre
+  branco (integração da revisão geral; `client-components.test.tsx`).
 - **Usuário do cliente em `/painel/integracoes` ou `/painel/configuracoes`**
   vai para `/portal` (o `requireAgency()` do layout do painel), em vez de 403
   (TELAS-007, AUTH-090): ambos negam, sem tela técnica para o cliente.
@@ -911,25 +1025,56 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   "Detalhe" (o `forbidden()` não carrega mensagem; as das policies são
   genéricas). 419/429/503 ficam no catálogo `src/components/errors/error-content.ts`
   para as telas que precisarem; Server Actions mostram o 429 no formulário.
-  O 500 mostra o `digest`, que liga ao log. **Título da aba no 403** (Fase
-  B, bloco 3): uma interrupção HTTP lançada no `generateMetadata` é
-  resolvida pelo Next com a convenção do not-found, e o 403 saía com o
-  título "Página não encontrada". Toda página com `generateMetadata` que pode
-  negar (cliente, editar cliente, evento do calendário, "Post para revisão")
-  usa `titleOrHttpInterrupt` (`page-guards.ts`): na negativa da policy,
-  devolve o título da página de acesso negado; no 404, o `notFound()`
-  continua saindo do `generateMetadata` (só assim vale o `metadata` do
-  `not-found.tsx` mais próximo); a página em si segue com `withPageErrors`.
-  A leitura é feita **uma vez por requisição** para a página e o
-  `generateMetadata` (`memoizePerRequest` em `src/server/lib/request-memo.ts`,
-  chave = o contexto da requisição, que o `cache()` do React em
-  `requireAgencyContext`/`requireClientContext` torna o mesmo objeto nos
-  dois, mais o ULID; a primeira chamada roda a leitura com a policy e a
-  segunda recebe a mesma promessa, com o mesmo resultado ou o mesmo erro):
-  `loadClientDetailPage`, `loadClientEditPage`, `loadEventPage` e
-  `loadPortalPostPage`. Antes cada visita repetia a consulta inteira. E2e
-  com `toHaveTitle` no 200, no 403 e no 404 (`clientes.spec.ts`, e o portal
-  em `fila-portal.spec.ts`). **Sem `loading.tsx` nas áreas
+  O 500 mostra o `digest`, que liga ao log. **Título da aba no 403 e no
+  404** (Fase B, bloco 3, A9; estendido na revisão geral, B-26): uma
+  interrupção HTTP lançada no `generateMetadata` é resolvida pelo Next com a
+  convenção do not-found, e o 403 saía com o título "Página não encontrada".
+  E a página com `export const metadata` fixo que nega pela própria leitura
+  mandava o título certo no HTML do 403/404, mas o título fixo dela chegava
+  no payload do React e trocava a aba depois da hidratação ("Post — Agência
+  Demo" no 403 do post alheio, "Biblioteca" no `?cliente=` alheio,
+  "Configurações" para o criador). Regra: **toda página que pode negar**
+  (chama `withPageErrors`, `forbidden()` ou `notFound()`) tem
+  `generateMetadata`, nunca `metadata` fixo; nas áreas logadas ele passa por
+  `titleOrHttpInterrupt` (`page-guards.ts`): na negativa da policy, devolve
+  o título da página de acesso negado; no 404, o `notFound()` continua
+  saindo do `generateMetadata` (só assim vale o `metadata` do
+  `not-found.tsx` mais próximo); a página em si segue com `withPageErrors`
+  (ou o `forbidden()` direto). O `generateMetadata` repete a checagem da
+  página: a leitura (cliente, editar cliente, evento, "Post para revisão",
+  post, editar post, editar campanha, a lista de clientes, as páginas com
+  `?cliente=` — novo post, biblioteca, tarefas, calendário, aprovações,
+  campanhas, nova campanha, briefings, novo briefing, novo evento — e, no
+  portal, aprovações e relatórios) e, antes dela, a área do papel
+  (`assertCanOpenAgencyArea`, a versão que lança de `canOpenAgencyArea`;
+  Configurações, Integrações e Relatórios só têm essa checagem; "Novo
+  cliente", o `create` de `ClientPolicy`). A leitura é feita **uma vez por
+  requisição** para a página e o `generateMetadata`
+  (`src/server/lib/request-memo.ts`, chave = o contexto da requisição, que o
+  `cache()` do React em `requireAgencyContext`/`requireClientContext` torna o
+  mesmo objeto nos dois, mais o argumento: `memoizePerRequest` pelo ULID,
+  `memoizePerRequestByQuery` pela query string — `pageQueryKey`, estável na
+  ordem das chaves e sem as ausentes — e `memoizeOncePerRequest` sem
+  argumento; a primeira chamada roda a leitura com a policy e a segunda
+  recebe a mesma promessa, com o mesmo resultado ou o mesmo erro):
+  `loadClientDetailPage`, `loadClientEditPage`, `loadEventPage`,
+  `loadPortalPostPage`, `loadPostDetailPage`, `loadEditPostPage`,
+  `loadNewPostPage`, `loadEditCampaignPage`, `loadNewCampaignPage`,
+  `loadCampaignsPage`, `loadBriefsPage`, `loadNewBriefPage`,
+  `loadNewEventPage`, `loadCalendarPage`, `loadMediaLibrary`,
+  `loadTaskBoard`, `loadAgencyApprovalQueue`, `loadPortalApprovalQueue`,
+  `loadPortalReports` e `loadClientsPage`. Antes cada visita repetia a
+  consulta inteira. Ficam com título fixo só as páginas que não negam (o
+  painel inicial e "Seu painel", que só usam o escopo, e as telas públicas).
+  Cobertura: `tests/unit/ui/page-metadata-coverage.test.ts` varre
+  `src/app/**/page.tsx` e falha com página que nega e tem `metadata` fixo,
+  sem `generateMetadata` ou, nas áreas logadas, sem `titleOrHttpInterrupt`;
+  `tests/integration/shell/page-metadata.test.ts` confere o título de cada
+  uma no 200, no 403 e no 404 e a leitura única (também com a query em outra
+  ordem). E2e com `toHaveTitle` (o título final, depois da hidratação) no
+  200, no 403 e no 404 (`clientes.spec.ts`: cliente, editar cliente e
+  evento; e "título da aba no 403 e no 404 das páginas com leitura
+  própria…", B-26; o portal em `fila-portal.spec.ts`). **Sem `loading.tsx` nas áreas
   logadas:** com ele a resposta começa a ser enviada antes da checagem e um
   `forbidden()`/`notFound()` sai com status 200 (o Next só manda 403/404 antes
   do streaming). O `Skeleton` fica para trechos em `<Suspense>` que não
@@ -1039,12 +1184,22 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     continua depois de um resgate: o diálogo de confirmação que fecha devolve o
     foco ao gatilho, e a tela relida tira o gatilho logo depois (a ordem muda
     com a rede; achado no e2e do celular). Quem já está em outro
-    controle continua onde está. Nos quadros (calendário e tarefas), o menu
+    controle continua onde está. **O aviso que chega pela URL** (`?aviso=`
+    depois de criar ou salvar campanha, registrar briefing, criar, salvar ou
+    excluir evento, cadastrar cliente, salvar o post novo; B-22) arma o mesmo
+    resgate na montagem do provedor: a página nova entra com o foco perdido (o
+    botão que o tinha ficou na anterior, e o Next não mexe no foco na
+    navegação suave), e o alerta nasce dentro da região `aria-live` já com o
+    texto, que o leitor de tela não anunciaria; focado, ele é lido. Nos
+    quadros (calendário e tarefas), o menu
     fechado depois de uma recusa que tirou o puxador da tela (post publicado ou
     tarefa excluída por fora) leva o foco ao alerta do quadro, que repete a
     recusa; no composer, o ✕ de uma mídia leva o foco ao ✕ seguinte (ou a
     "Escolher da biblioteca"), e o retorno do "Salvar rascunho" ao botão ou à
-    mensagem (seção 18).
+    mensagem (seção 18). Diálogo aberto sem `DialogTrigger` (o detalhe da
+    mídia na biblioteca, B-23) devolve o foco a quem o abriu pelo
+    `onCloseAutoFocus` (o Radix, sem gatilho, largava no `<body>`); se a
+    mídia foi excluída pelo próprio diálogo, o resgate leva ao aviso.
   - **Recriar só os campos, nunca o botão.** Os formulários que voltam aos
     valores gravados ou enviados com uma `key` (o `defaultValue` só vale na
     montagem) põem a `key` num `Fragment` em volta dos campos (ou só na lista,
@@ -1062,7 +1217,14 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     "Período anterior"/"Próximo período" do calendário, na primeira/última
     página ou no fim da faixa (1900–9998), viram texto indisponível com o mesmo
     `id` (`role="link"`, `aria-disabled`, `tabIndex=-1`: focável pelo script,
-    fora da ordem do Tab), e o foco fica nele, no mesmo lugar.
+    fora da ordem do Tab), e o foco fica nele, no mesmo lugar. Na biblioteca
+    (B-24), os chips de pasta e os links da trilha levam ao item atual da
+    trilha (`#pasta-atual`, o `<span aria-current>` de "Todas as mídias" ou da
+    pasta aberta, `tabIndex=-1`). O link que é recriado pela `key` do trecho
+    da tela fica fora dela: os filtros da fila (D2-R1) e o "Todas as
+    tarefas"/"Só as minhas" do quadro de tarefas (B-24: a `key` do cliente e
+    do filtro ficou só no quadro, `TaskBoardBody`; o filtro e o "Nova tarefa"
+    continuam montados).
   Descartado: devolver o foco "ao `<body>` e deixar o leitor de tela se virar"
   (o que havia), e trocar todo `disabled` por `aria-disabled` (o botão que já
   nasce indisponível entraria na ordem do Tab sem motivo). Os e2e conferem
@@ -1075,52 +1237,126 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   a tarefa excluída por fora; o título, que recebe o foco, depois do título
   vazio recusado),
   `planejamento.spec.ts` (o "Mudar situação" e o briefing que sai do filtro; o
-  "Criar campanha" depois da recusa), `biblioteca.spec.ts` (a paginação) e
+  "Criar campanha" depois da recusa; o aviso que chega pela URL depois de
+  criar e salvar campanha, registrar briefing e criar, salvar e excluir
+  evento, B-22), `biblioteca.spec.ts` (a paginação; o detalhe fechado por Esc
+  e por "Fechar" e a exclusão pelo detalhe, B-23; o chip da pasta e "Todas as
+  mídias" pelo teclado, B-24), `tarefas.spec.ts` ("Só as minhas" e "Todas as
+  tarefas" pelo teclado, B-24), `posts.spec.ts` (o post novo salvo, B-22) e
   `clientes.spec.ts` (o convite enviado e o cancelado, o acesso removido, os
-  formulários de cliente, configuração e branding, o "Mudar papel");
+  formulários de cliente, configuração e branding, o "Mudar papel"; o cliente
+  cadastrado, B-22);
   `tests/unit/ui/button.test.tsx` confere o `Button` e o `unavailableProps`.
 - **Sem conexão nos formulários** (decisão única para a classe, Fase B,
-  bloco 3, item B1 das pendências): quando a conexão cai, o `fetch` da Server
-  Action rejeita (`TypeError`), e o erro subia até `src/app/error.tsx` — a
-  página inteira virava "Erro 500 … O ocorrido foi registrado" (falsa nas
-  duas afirmações), o texto digitado se perdia e o foco caía no `<body>`. A
-  regra, por tipo de chamada:
-  - **Formulário com `useActionState` e a Server Action direto no `action`**
-    (envio nativo sem JavaScript continua funcionando: "Comentar",
-    "Enviar para aprovação" da página do post): `ActionConnectionBoundary`
-    (`src/components/feedback/action-connection.tsx`) em volta do
-    formulário. O `onSubmit` guarda o que está nos campos (`arm(rascunho)`);
-    na rejeição do `fetch` depois desse envio, a borda monta o formulário de
-    novo (o `useActionState` que lançou não volta a funcionar) com o
-    rascunho e o aviso de conexão junto do botão (`ConnectionLostAlert`, que
-    recebe o foco — o botão que o tinha foi recriado junto). Qualquer outro
-    erro (o redirecionamento de uma Server Action, um defeito) segue para a
-    borda de cima, como antes.
+  bloco 3, item B1 das pendências; estendida a todos os blocos na revisão
+  geral, B-19 e B-21): quando a conexão cai, o `fetch` da Server Action
+  rejeita (`TypeError`); quando chega uma resposta que não é a da Server
+  Action (o 502/503 em HTML do Caddy com o app reiniciando no deploy, a ação
+  que o servidor atualizado não conhece mais), o cliente do Next lança um
+  `Error` comum ("An unexpected response was received from the server.", ou o
+  corpo de um `text/plain` com status de erro). Sem tratamento, o erro subia
+  até `src/app/error.tsx` — a página inteira virava "Erro 500 … O ocorrido
+  foi registrado" (falsa nas duas afirmações), o texto digitado se perdia, o
+  foco caía no `<body>` e a casca do painel (a barra inferior no celular)
+  sumia. A regra foi aplicada primeiro só no bloco 3; os formulários e as
+  chamadas dos blocos 1 e 2 ficaram de fora (B-19), e a classificação só
+  conhecia o `TypeError` (B-21). Como ficou
+  (`src/components/feedback/action-connection.tsx`, textos em
+  `src/shared/rules/connection.ts`):
+  - **Classificação** (`connectionFailureKind`): `TypeError` = "sem
+    conexão"; outro `Error` **sem `digest`** = "resposta inesperada"; o erro
+    que o servidor lançou chega com `digest` (o defeito, que liga ao log; o
+    `redirect()`, o `notFound()`, o `forbidden()`) e segue para a borda de
+    cima, como antes. Cada caso tem o seu texto (`ConnectionMessages`:
+    `offline` e `badResponse`); a resposta inesperada diz que o servidor não
+    respondeu direito ("ele pode estar sendo atualizado") e pede para
+    aguardar alguns instantes e tentar de novo. Nenhum dos dois afirma que
+    nada mudou (não dá para saber se o pedido chegou).
+  - **Formulário com a Server Action direto no `action`** (o envio nativo
+    sem JavaScript continua funcionando): `withActionConnection(Formulário)`
+    põe o componente dentro da `ActionConnectionBoundary`, e
+    `useConnectedActionState(connection, acao, inicial, { messages })` fica
+    no lugar do `useActionState`: o `onSubmit` dele guarda o rascunho do
+    envio (`formDraftOf`: os valores de texto pelo nome, **sem senha** e sem
+    arquivo), libera a borda quando o retorno chega e entrega `draft` (o
+    `defaultValue` antes do valor inicial, enquanto nenhum retorno novo
+    chegou) e `lostAlert` (o `ConnectionLostAlert`, junto do botão, que
+    recebe o foco — o botão que o tinha foi recriado junto). Na falha depois
+    de um envio, a borda monta o formulário de novo (o `useActionState` que
+    lançou não volta a funcionar) com o rascunho. Aplicado em todos os
+    formulários com `useActionState`: cliente (novo e edição), configuração
+    de aprovação, convite (agência e cliente), "Dar acesso", "Mudar papel"
+    (o aviso vai para o alerta do topo, `onLost`, como os botões de lista),
+    branding, campanha, briefing, evento, "Excluir evento" (a borda fica
+    dentro do diálogo, que continua aberto com o aviso), nova tarefa, as
+    telas de acesso (entrar, esqueci a senha, redefinir, convite, primeiro
+    acesso: o e-mail e o nome voltam, a senha nunca), "Comentar", o envio da
+    página do post e "Sair" (aviso passageiro e o foco de volta no botão;
+    a Server Action `sair` ganhou a assinatura do `useActionState`). Textos:
+    `FORM_CONNECTION_MESSAGES` (edição: "O que você preencheu continua aqui:
+    confira a conexão e envie de novo."), `CREATE_CONNECTION_MESSAGES`
+    (cadastro: manda conferir em outra aba se o cadastro já não entrou, para
+    não ficar em dobro), `AUTH_CONNECTION_MESSAGES` (digite a senha de novo)
+    e os próprios de "Comentar", do envio e de "Excluir evento".
   - **Formulário que já depende de JavaScript** (o composer: campos
-    controlados, salvamento automático): `withConnectionFallback` na função
-    do `useActionState` — a rejeição vira recusa com status 0 e a mensagem,
-    que aparece no retorno de sempre, junto dos botões; a tela e o foco
-    ficam onde estavam.
-  - **Chamada direta** (botões, diálogos): `try/catch` em volta da Server
-    Action, como no calendário (seção 19), na fila e no "Reemitir";
-    `ActionButton` (`page-feedback.tsx`) passou a fazer isso para todos os
-    botões de lista ("Revogar", desativar, cancelar convite…), com o aviso no
-    topo (`connectionLostMessage`, padrão "não deu para confirmar a
-    mudança").
+    controlados, salvamento automático): `useFallbackActionState` (o
+    `useActionState` com `withConnectionFallback`) — a falha vira recusa com
+    status 0 e o texto do caso, no retorno de sempre, junto dos botões; a
+    tela e o foco ficam onde estavam.
+  - **Chamada direta** (botões, diálogos, a biblioteca, a fila, o
+    calendário, o quadro de tarefas, "Reemitir", os avisos no aparelho, o
+    salvamento automático): `callActionSafely(() => acao(...), textos)`
+    devolve a recusa `{ ok: false, message, errors: {}, status: 0 }`, que o
+    chamador mostra como qualquer recusa; o erro com `digest` continua
+    lançando. O `ActionButton` (`page-feedback.tsx`) usa o helper para todo
+    botão de lista, com o aviso no topo; o `ConfirmButton` tem a rede de
+    segurança por padrão (se o `onConfirm` lançar a falha de comunicação, o
+    diálogo continua aberto com o aviso, que recebe o foco). Na biblioteca:
+    "Nova pasta"/"Renomear" (o diálogo continua aberto com o nome digitado,
+    o aviso e o foco no botão), "Excluir pasta", "Excluir" e "Mover" mídias
+    (o aviso no topo). Os `try/catch` que pegavam qualquer erro (fila,
+    calendário, tarefas, briefing, "Reemitir") passaram ao helper: o
+    redirecionamento de sessão vencida e o defeito do servidor seguem para a
+    borda de cima em vez de virar um "sem conexão" falso. Os avisos no
+    aparelho passam as três Server Actions pelo helper e mantêm o próprio
+    `try/catch` para as APIs do navegador (permissão, inscrição).
   - **Telas do link mágico:** `ConnectionBoundary` troca só o formulário pelo
     aviso com "Tentar de novo" (seção 21), porque lá a decisão pode ter
     chegado e a tela não relê.
-  O aviso diz o que aconteceu e o que fazer e nunca afirma que nada mudou
-  (não dá para saber se o pedido chegou). E2e com `page.route(…)` +
-  `route.abort('internetdisconnected')` e `unrouteAll({ behavior: 'wait' })`:
-  `aprovacao.spec.ts` (página do post: "Comentar", "Enviar para aprovação",
-  "Revogar"; composer: "Enviar para aprovação" e "Salvar rascunho"),
+  - **Cobertura:** `tests/unit/ui/action-connection-coverage.test.ts` (no
+    estilo do `policy-coverage.test.ts`) varre `src/components` e os
+    componentes cliente de `src/app`: `useActionState(` só no wrapper (o
+    link mágico é a exceção registrada, com a própria borda), quem usa
+    `useConnectedActionState` está dentro de `withActionConnection`, e toda
+    Server Action importada de `@/app/_actions/` só é usada por um caminho
+    protegido (dentro de `callActionSafely`, como argumento dos hooks ou
+    como `action` de um `ActionButton`); chamada solta, apelido ou
+    `<form action={acao}>` sem os hooks falham. Com os componentes de antes
+    da correção, o teste falha em 44 pontos de 23 arquivos (20
+    `useActionState` fora do wrapper e 24 usos de Server Action sem caminho
+    protegido; entre eles os do bloco 3, que tinham a borda no formato antigo
+    e passaram aos hooks).
+  Limite conhecido: a borda só sabe que houve um envio em andamento; um
+  defeito de renderização que estoure no mesmo quadro em que o retorno chega,
+  antes de a borda ser liberada, seria lido como falha de comunicação (como
+  já era com o `TypeError`). E2e com `page.route(…)` +
+  `route.abort('internetdisconnected')` (e `route.fulfill({ status: 502,
+  contentType: 'text/html' })` para a resposta inesperada) e
+  `unrouteAll({ behavior: 'wait' })`: `aprovacao.spec.ts` (página do post:
+  "Comentar", "Enviar para aprovação", "Revogar"; composer: "Enviar para
+  aprovação" e "Salvar rascunho"; o 502 no "Comentar" e no "Salvar
+  rascunho"), `clientes.spec.ts` ("Cadastrar cliente" e "Enviar convite"),
+  `planejamento.spec.ts` ("Criar campanha" e "Excluir evento"),
+  `tarefas.spec.ts` ("Criar tarefa"), `biblioteca.spec.ts` ("Nova pasta" e
+  "Excluir" mídias), `acesso.spec.ts` ("Entrar" e "Sair"),
   `fila-portal.spec.ts` (comentário da fila) e `avisos.spec.ts` ("Ativar
-  avisos"); `tests/unit/ui/action-connection.test.ts` confere a
-  classificação. Descartado: trocar a Server Action do `action` por uma
-  função do cliente em todo formulário (perderia o envio sem JavaScript) e
-  conferir `navigator.onLine` antes de enviar (não pega a conexão que cai no
-  meio do envio).
+  avisos"); cada um confere o texto preservado, a mensagem certa, que o
+  "Algo deu errado do nosso lado" não aparece e que o foco não está no
+  `<body>`. `tests/unit/ui/action-connection.test.ts` confere a
+  classificação, os textos e os helpers. Descartado: trocar a Server Action
+  do `action` por uma função do cliente em todo formulário (perderia o envio
+  sem JavaScript) e conferir `navigator.onLine` antes de enviar (não pega a
+  conexão que cai no meio do envio).
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 
@@ -1191,7 +1427,10 @@ Decisões e diferenças em relação ao Laravel:
   (contas do Instagram e nuvem: Fase C; LGPD: Fase D, só para quem tem
   `update`, CLIENTES-128; os "Últimos posts" saíram daqui no passo C1, seção
   18) aparecem
-  como `FutureSection`, dizendo o que virá e quando, **sem mostrar dado**
+  como `FutureSection`, dizendo o que virá e quando (o verbo concorda com o
+  módulo: `verb` = "chega" ou "chegam" em `FutureSection` e `ComingSoon`, por
+  `arrivalTitle`; um "chega" fixo dava "A exportação e a exclusão de dados
+  chega…" e "Os relatórios chega…", B-29), **sem mostrar dado**
   mesmo que o banco já tenha (o seed tem contas e posts): os links e ações
   desses blocos ainda não existem. "Pessoas com acesso" ordena por nome
   (CLIENTES-307), marca "Desativado" e tem estado vazio (AUTH-330). Telas de
@@ -1263,7 +1502,18 @@ Decisões e diferenças em relação ao Laravel:
   etapa falhar (log em nível de erro), a marca impede preencher o cache até
   vencer, e quem lê o banco depois disso já vê o commit. Leitura com o Redis fora (ou lento,
   250 ms) vai direto ao banco: a tela não espera o Redis por causa do nome
-  da agência. Salvar chama `refresh()`: o cabeçalho já mostra o nome novo na
+  da agência. **Banco fora do ar** (CLIENTES-044, decisão registrada na
+  integração da revisão geral): as telas leem o branding por
+  `getShellBranding`, que, como o middleware `ApplyAgencySettings` do
+  Laravel, segue com o `.env` (aviso no log) quando o cache está vazio e o
+  banco não responde; o título e o rodapé da página de erro saem com o nome
+  do `.env`. A leitura sem reserva (`getAgencyBranding`) fica para quem não
+  tem como seguir sem o banco: o formulário de Configurações (que grava no
+  banco) dá a página de erro, e o `send-mail` do worker falha (uma
+  tentativa, como uma falha de SMTP) em vez de mandar ao cliente um e-mail
+  com o nome do `.env`, que pode não ser o que a agência salvou
+  (white-label). Teste em `tests/integration/shell/shell-queries.test.ts`.
+  Salvar chama `refresh()`: o cabeçalho já mostra o nome novo na
   resposta (CLIENTES-043). **E-mail de suporte de reserva:** variável nova
   `AGENCY_SUPPORT_EMAIL` (vazia por padrão = sem rodapé; texto que não é
   e-mail recusa o start com a dica de correção, pela mesma regra `z.email()`
@@ -1301,10 +1551,23 @@ Decisões e diferenças em relação ao Laravel:
   acompanha o papel global (ele escolhe os destinatários, AUTH-069).
   Auditoria explícita `role_changed` (log `User`, `attributes`/`old` com o
   papel): no Laravel a atribuição de papel não era auditada (AUTH-313), mas
-  aqui é uma decisão de segurança feita pela tela.
-- **Ativar/desativar** continua só para a equipe da agência (AUTH-056).
-  Usuário do cliente perde o acesso por "Remover acesso" na página do
-  cliente.
+  aqui é uma decisão de segurança feita pela tela. **Aprovador que passa a
+  visualizador perde o link mágico** (B-01, divergência de segurança do
+  Laravel, APROVACAO-329, seção 21): na mesma transação, os links de
+  aprovação ainda válidos (não revogados e não vencidos; de post e de lote)
+  enviados ao e-mail dele, comparado sem diferenciar maiúsculas, são
+  revogados em todos os clientes a que ele está vinculado, e o retorno diz
+  "{nome} agora é Visualizador do cliente. Os links de aprovação enviados a
+  essa pessoa deixaram de valer." Voltar a aprovador não ressuscita nada.
+- **Ativar/desativar** continua só para a equipe da agência (AUTH-056;
+  usuário do cliente → 404 no caso de uso). Usuário do cliente perde o
+  acesso por "Remover acesso" na página do cliente, que também revoga os
+  links de aprovação dele (abaixo). Desativar revoga, na mesma transação, os
+  links ainda válidos enviados ao e-mail da pessoa em todos os clientes; como
+  o link só é emitido a aprovadores do cliente, isso só alcança link desse
+  e-mail vindo de outro caminho (dado importado do Laravel), e só então o
+  retorno acrescenta "os links de aprovação enviados a ele(a) deixaram de
+  valer" (sem link, o texto do Laravel, AUTH-122).
 - **Reenviar convite** (no Laravel, convidar de novo o mesmo e-mail): exige
   poder cancelar o convite (`revoke`, mesmo escopo), recusa aceito ou
   cancelado (409; vencido pode) e faz um convite novo pelo `inviteUser`, que
@@ -1319,7 +1582,25 @@ Decisões e diferenças em relação ao Laravel:
   vínculo é o papel global, como no aceite (AUTH-033). Ninguém remove o
   próprio acesso. Os dois gravam na auditoria do cliente
   (`member_added`/`member_removed`, com `user_id` e papel): o pivot não era
-  auditado no Laravel, mas é decisão de acesso.
+  auditado no Laravel, mas é decisão de acesso. **"Remover acesso" revoga o
+  link mágico** (B-01, APROVACAO-329, seção 21): na mesma transação, os links
+  de aprovação ainda válidos (de post e de lote) enviados ao e-mail da pessoa
+  **para este cliente** são revogados (`revokeValidLinksOfEmail`, e-mail sem
+  diferenciar maiúsculas); os do mesmo e-mail em outro cliente continuam
+  valendo. O link revogado mostra "Link indisponível" e a decisão por ele
+  recebe 410. Para usuário do cliente, o diálogo diz "A pessoa deixa de ver
+  este cliente na próxima página que abrir, e os links de aprovação enviados
+  a ela para este cliente deixam de valer." e o retorno, "{nome} não tem mais
+  acesso a {cliente}. Os links de aprovação enviados a essa pessoa para este
+  cliente deixaram de valer." Antes a tela prometia que a pessoa perdia o
+  acesso e ela continuava abrindo o link do e-mail e decidindo (com
+  publicação automática, o post ia para Agendado). **Corrida com o envio:**
+  quem emite links (envio, reemissão, lembrete) lê os aprovadores com `FOR
+  SHARE` nas linhas de `client_user` e `users` (`approversOf(..., { forLinks:
+  true })`): o envio que leu a pessoa termina antes de a remoção, a troca de
+  papel ou a desativação revogar (e o link dele é revogado junto), e o envio
+  que chega durante a remoção espera e já não a encontra (testes
+  determinísticos em `tests/integration/approvals/access-revocation.test.ts`).
 - **Convite pela página do cliente:** papéis de `invitableRoles` filtrados
   pela InvitationPolicy para aquele cliente (gestor: só papéis de cliente;
   owner/admin: também papéis de agência com cliente, seção 5.1), aprovador
@@ -1333,7 +1614,10 @@ Decisões e diferenças em relação ao Laravel:
   excluído (soft delete) aparece sem o nome do cliente, como a relação nula
   do Laravel (AUTH-188). `listAgencyUsers` filtra cada linha pelo `view` da
   UserPolicy (o `viewAny` também deixa passar o gestor, por `users.invite`).
-  Sem limite de convites por minuto, como no Laravel (AUTH-328).
+  Só a equipe da agência convida (o client_admin recebe 403: o portal não tem
+  tela de convite), e o gestor recebe a resposta neutra para e-mail com conta
+  ou com convite de outro escopo (seção 5.1, B-02). Limite de 30 convites por
+  hora por usuário (`RATE_LIMITS.invite`; no Laravel não havia, AUTH-328).
 - **Avisos depois de redirecionar** ("Cliente cadastrado...") vão na URL só
   como chave conhecida (`?aviso=cliente-criado`, `PANEL_NOTICES`), nunca como
   texto.
@@ -1584,7 +1868,10 @@ Decisões e diferenças em relação ao Laravel:
   de uma pasta, só as dela (sem as das subpastas). `path` guarda a cadeia de
   ULIDs desde a raiz (estável quando o nome muda). Nome de 1 a 80
   caracteres, único entre as irmãs sem diferenciar maiúsculas (trava por
-  cliente + pasta-mãe). MediaFolderPolicy (`media.upload` no cliente). Pastas
+  cliente + pasta-mãe). MediaFolderPolicy (`media.upload` no cliente). Pasta
+  de cliente arquivado não muda: renomear e excluir respondem 404 com a
+  mesma mensagem de "Nova pasta" nesse cliente (a policy de owner/admin
+  alcança qualquer cliente; B-03). Pastas
   não são auditadas, como as mídias (MIDIA-344). `tags`, `post_media.cover_path`
   e `cloud_connections.root_folder_id` continuam sem uso.
 - **Autorização no cliente** (MIDIA-339): o cliente e a pasta chegam do
@@ -1598,7 +1885,18 @@ Decisões e diferenças em relação ao Laravel:
   mídia não está na biblioteca deste cliente..."). Excluir em lote sem
   `media.delete` no cliente → 403 da ação inteira; com permissão, a recusa
   de uma mídia (em uso) não impede as outras e o alerta diz quantas saíram
-  e por quê. "Excluir" só aparece para quem tem `media.delete`, e o envio
+  e por quê. **Exclusão × salvamento do post ao mesmo tempo** (B-09): o
+  salvamento lê as mídias com `FOR KEY SHARE` dentro da transação
+  (`assertMediaForPost`) e a exclusão as trava com `FOR UPDATE` antes de
+  contar os posts que as usam. Quem chega depois espera: com o salvamento
+  primeiro, a exclusão vê o vínculo novo e responde "em uso" (409); com a
+  exclusão primeiro, o salvamento relê a linha já excluída e recusa no campo
+  Mídia ("A mídia "x" foi excluída da biblioteca..."). Antes as duas passavam
+  numa janela de milissegundos, e o post ficava apontando para uma mídia
+  excluída, com os arquivos apagados (o carrossel ia ao cliente com menos
+  itens). `KEY SHARE` não espera o worker que grava a miniatura (UPDATE sem
+  mudar a chave), e a ordem das travas (post → mídia no salvamento, só mídia
+  na exclusão) não forma impasse. "Excluir" só aparece para quem tem `media.delete`, e o envio
   para quem tem `media.upload` (no Laravel o botão aparecia para todos e dava
   403 ao criador, MIDIA-254, TELAS-237).
 - **Tela:** busca e tipo vão para a URL (no Laravel não, TELAS-056) e mudar
@@ -1644,6 +1942,13 @@ Decisões e diferenças em relação ao Laravel:
   miniatura abre o detalhe (no Laravel não fazia nada, MIDIA-342): preview
   ou player, tipo, dimensões, tamanho, duração ("indisponível" sem dado),
   pasta, data do envio no fuso do cliente, "Baixar original" e "Excluir".
+  Fechar o detalhe (Esc, "Fechar" ou fora) devolve o foco ao "Ver detalhes"
+  que o abriu; depois de excluir por ele, o foco vai para o aviso (B-23,
+  seção 15). Entrar numa pasta pelo chip ou voltar pela trilha leva o foco ao
+  item atual da trilha (`#pasta-atual`, B-24). Sem conexão (ou com a
+  resposta inesperada do servidor), "Nova pasta"/"Renomear" mantêm o
+  diálogo aberto com o nome e o aviso, e "Excluir pasta", "Excluir" e
+  "Mover" mídias mostram o aviso no topo (`callActionSafely`, B-19).
   Retorno das ações no alerta do topo (abrir outra pasta o limpa).
   Paginação em pt-BR (TELAS-238). Trocar de cliente mantém busca e tipo
   (TELAS-384) e sai da pasta.
@@ -1706,7 +2011,9 @@ da Fase C; métricas, da Fase D. Onde mora cada coisa:
   `InstagramPreview`, `PostClientPicker`). O `MediaUploader` ganhou
   `onStored` (o arquivo enviado dentro do composer entra já escolhido).
 - Nenhuma dependência nova e nenhuma mudança de schema (as tabelas já
-  estavam completas desde a Fase A; sem migration).
+  estavam completas desde a Fase A; sem migration). Depois, na revisão da
+  Fase B, `posts` ganhou `lock_version` com o trigger que a soma (seção 3.1;
+  edição simultânea, abaixo).
 
 Decisões e diferenças em relação ao Laravel:
 
@@ -1764,13 +2071,21 @@ Decisões e diferenças em relação ao Laravel:
   envio continua nela, no mesmo lugar, com o texto digitado depois da
   resposta, e sem outro envio do formulário. **Sem conexão** (Fase B,
   bloco 3, regra da seção 15): "Salvar rascunho" e "Enviar para aprovação"
-  passam por `withConnectionFallback`, e a rejeição do `fetch` vira o retorno
+  passam por `useFallbackActionState`, e a rejeição do `fetch` vira o retorno
   junto dos botões ("Sem conexão com o servidor: não deu para confirmar se o
   rascunho foi salvo. O que você escreveu continua na tela: confira a conexão
-  e salve de novo." / "… se o post foi enviado para aprovação…"); os campos e
-  o foco ficam. Antes o composer inteiro virava o "Erro 500" e o texto se
-  perdia (o salvamento automático já tratava a falha, com "tentamos de novo
-  em 20 segundos"). E2e em `aprovacao.spec.ts`. **Sem envio implícito:** o
+  e salve de novo." / "… se o post foi enviado para aprovação…"); a resposta
+  inesperada do servidor (o 502 do proxy no deploy, B-21) vira "O servidor
+  não respondeu direito…"; os campos e o foco ficam. Antes o composer
+  inteiro virava o "Erro 500" e o texto se perdia (o salvamento automático
+  já tratava a falha, com "tentamos de novo em 20 segundos", e agora
+  distingue os dois casos). A biblioteca do composer sem conexão diz "Não
+  foi possível carregar a biblioteca agora. Verifique a conexão e clique em
+  "Tentar de novo"." em vez do "Failed to fetch" do navegador (B-20: a tela
+  só mostra o texto que veio do servidor; qualquer outra falha usa o
+  padrão), e o arquivo enviado ali que não entra no post (a leitura dele
+  falhou) é avisado em vez de sumir em silêncio. E2e em `aprovacao.spec.ts` e
+  `posts.spec.ts`. **Sem envio implícito:** o
   composer é um `<form>`, e o Enter num campo de linha única fazia o
   "Salvar rascunho" (em "Agendar para" criava o post ou gravava uma versão;
   na caixa de "Publicar também em" criava também os irmãos, embora a nota
@@ -1816,8 +2131,8 @@ Decisões e diferenças em relação ao Laravel:
   salvamento automático em andamento — inclusive no mesmo instante em que o
   temporizador dispara, antes de a tela mudar, quando o botão ainda parecia
   disponível — é guardado (`saveQueued`; o botão mostra "Salvando…") e sai
-  depois da resposta dele, com a versão que ele gravou: os dois saíam com a
-  mesma `expectedVersion` e o segundo recebia um falso 409 ("alterado em outra
+  depois da resposta dele, com a versão e o token de concorrência que ele
+  gravou: os dois saíam com a mesma `expectedVersion` e o segundo recebia um falso 409 ("alterado em outra
   janela… o que você mudou aqui ainda não foi salvo", frase falsa) e parava o
   salvamento. Se o salvamento automático descobriu um bloqueio, nada sai e o
   motivo aparece junto do botão. O inverso também vale: o envio marca
@@ -1828,11 +2143,34 @@ Decisões e diferenças em relação ao Laravel:
   `overflow-wrap:anywhere` (o `FieldError` também): a mensagem de mídia
   excluída traz o nome do arquivo, e um nome de câmera sem espaço alargava a
   tela a 390 px e, no indicador, cobria os botões.
-- **Edição simultânea** (POSTS-331): o formulário leva a versão que estava na
-  tela (`expectedVersion`); diferente da gravada → 409 "Este post foi
-  alterado em outra janela ou por outra pessoa... (agora está na versão N).
-  Recarregue a página..." e nada é sobrescrito. O post é travado (`FOR
-  UPDATE`) durante o salvamento.
+- **Edição simultânea** (POSTS-331, B-06 a B-08): o formulário leva o token
+  de concorrência que a tela recebeu (`expectedLockVersion`, o
+  `posts.lock_version`, seção 3.1), além da versão (`expectedVersion`, que
+  fica como reserva para pedido sem o token). O trigger do banco soma 1 no
+  token em **todo** UPDATE do post, então a guarda cobre tudo o que grava o
+  post, não só o que cria versão: o salvamento de outra aba (inclusive a
+  troca só de campanha, que não cria versão, POSTS-217), o envio para
+  aprovação (também o reenvio da mesma versão, que grava a linha só para o
+  token subir), a decisão do cliente (a aprovação com publicação automática
+  que preenche `scheduled_at`), o reagendamento e o arrastar no calendário e
+  as transições do motor. Token diferente → 409 "Este post foi alterado em
+  outra janela ou por outra pessoa enquanto você editava (agora está na
+  versão N, com a situação "…"). Recarregue a página..." (a situação entra
+  porque a versão pode ser a mesma da tela), o salvamento automático para e
+  nada do formulário é gravado. Antes só `current_version` era conferida, e
+  a tela antiga devolvia a campanha anterior (B-06), apagava a data gravada
+  pela aprovação e devolvia o post ao cliente, ou dava ao criador erro num
+  campo que ele não mexeu (B-07), ou criava a versão 2 e tornava obsoletos os
+  links que acabavam de sair por e-mail (B-08). O post é travado (`FOR
+  UPDATE`) durante o salvamento, e a resposta leva o token lido **no fim da
+  transação** (um salvamento pode fazer mais de um UPDATE): o composer passa
+  a usar esse valor, inclusive no "Enviar para aprovação" que espera um
+  salvamento (o campo é montado à mão). O "Enviar para aprovação" do
+  composer confere o token uma vez, dentro do salvamento. O token é só
+  expectativa: nunca é gravado a partir do formulário. Fica fora da guarda o
+  que não grava o post: a reemissão de um link e o lembrete (emitem link da
+  versão atual sem mudar o post); o composer de um post "Aguardando cliente"
+  já avisa que a edição torna o link obsoleto (POSTS-308).
 - **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
   vazia tira as mídias (no Laravel a edição não limpava nada, POSTS-215); o
   autor (`created_by`) não muda (POSTS-216); a data é gravada no minuto e,
@@ -1988,17 +2326,39 @@ Decisões e diferenças em relação ao Laravel:
   `update` (alheio ou status que não se edita → 403, como no Laravel; o
   alerta "Este post está ... e não pode mais ser editado." continua
   inalcançável pela página, mas é a resposta do salvamento quando o post
-  deixa de ser editável com o composer aberto). **Página do post**: além do
+  deixa de ser editável com o composer aberto). **Cliente arquivado** (só
+  owner/admin o alcançam, pela URL; hoje ele só nasce da importação; B-03):
+  "Editar post" → 404 ("O cliente deste post foi arquivado, e o post não pode
+  mais ser editado nem comentado. Volte para a lista de clientes."), a mesma
+  mensagem no salvamento de um post existente (antes: "Escolha outro
+  cliente", e o composer de post existente não tem seletor) e no comentário
+  (404, sem gravar); a página do post abre só para leitura, sem "Editar
+  post", sem o formulário de comentário e sem o envio para aprovação (a nota
+  diz que os posts desse cliente não vão mais para aprovação) — como evento,
+  tarefa, campanha, briefing, decisão e envio (seção 19). **Página do post**: além do
   Laravel (POSTS-186), "Editar post" para quem pode editar, as mídias em
   ordem, campanha, autor e o histórico de versões (autor e data em linha
   própria: na mesma linha, o resumo era espremido até quebrar no meio da
-  palavra a 390 px); comentários com a versão
+  palavra a 390 px; **as 20 mais recentes**, `VERSIONS_PER_POST`, com
+  "Mostrando as 20 versões mais recentes de N." quando há mais, sem "ver
+  todas": o salvamento automático grava uma versão a cada 20 s com mudança,
+  e a lista crescia sem fim no celular; o histórico completo fica no banco,
+  B-05); comentários com a versão
   e as quebras de linha (POSTS-321) e o estado vazio dizendo onde nascem.
   **Página do cliente**: "Últimos posts" de verdade (10 por data
   decrescente, sem data por último, legenda em 70 com `Str::limit`, link
   para o post) e o botão "Novo post"; o estado vazio manda usar "Novo post"
   (o Laravel mandava ir em "Calendário › Novo post", que não existia).
   Nenhum item de menu fica ativo nas telas de post, como no Laravel.
+  **Sem lista geral de posts na Fase B** (TELAS-423, decisão registrada na
+  integração da revisão geral): como no Laravel, post sem data fica fora de
+  Mês, Semana e Lista do calendário (POSTS-238, seção 19), rascunho e
+  cancelado não entram em nenhuma aba da fila, e a porta de entrada do post
+  sem data é "Últimos posts" da página do cliente (10, sem data por último).
+  Risco aceito: um rascunho sem data some da interface quando o cliente tem
+  10 posts mais novos com data (continua no banco e abre pela URL). Criar
+  uma lista geral (filtro por situação, inclusive rascunhos sem data) é
+  tela nova sem par no Laravel e fica para a revisão de interface da Fase E.
 - **Mobile (390 px):** legenda, nomes de arquivo, de conta, de campanha e de
   cliente quebram em qualquer ponto (`min-w-0` + `overflow-wrap:anywhere`);
   o e2e (`tests/e2e/posts.spec.ts`) usa uma palavra de 180 caracteres sem
@@ -2031,6 +2391,9 @@ Decisões e diferenças em relação ao Laravel:
   salvamento automático (segurado por `page.route` até a conferência); o 409
   com a pessoa de volta na legenda confere, a 390 px e no desktop, o alerta do
   topo na tela, abaixo do cabeçalho, também depois de rolar até os botões.
+  Revisão geral (G2): duas abas do mesmo post, uma troca só a campanha (sem
+  versão nova) e a outra, ao salvar, recebe o 409 com a situação; a aba que
+  trocou segue salvando com o token da resposta (B-06).
 
 ## 19. Fase B — calendário: como ficou e decisões
 
@@ -2249,7 +2612,9 @@ Decisões e diferenças em relação ao Laravel:
   ou no alerta do menu, que continua aberto; antes, o erro dentro do `startTransition`
   trocava o calendário pela página "Erro 500 … O ocorrido foi registrado",
   falsa nas duas afirmações. O aviso não diz que nada mudou: não dá para
-  saber se o pedido chegou ao servidor.
+  saber se o pedido chegou ao servidor. A resposta inesperada do servidor (o
+  502 do proxy no deploy) usa o texto padrão "O servidor não respondeu
+  direito…" (`callActionSafely`, seção 15, B-21).
 - **Consulta** (POSTS-093, POSTS-161): `tenantScope` em tudo; posts de
   cliente arquivado não aparecem nem para quem vê todos os clientes (o
   seletor também os tira); conta excluída vira "conta a definir"; ordem por
@@ -2384,7 +2749,10 @@ Decisões e diferenças em relação ao Laravel:
   "Só as minhas", com `aria-current`) em vez da caixa que aplicava ao marcar:
   funcionam sem JavaScript, cada troca entra no histórico e o filtro de
   responsável é `assignee_id` = quem vê (POSTS-328). O seletor de cliente o
-  mantém (no Laravel o formulário GET o descartava, TELAS-384).
+  mantém (no Laravel o formulário GET o descartava, TELAS-384). O filtro e o
+  "Nova tarefa" ficam fora da `key` do cliente e do filtro (que recria só o
+  quadro, `TaskBoardBody`): o link escolhido pelo teclado continua com o
+  foco (B-24, seção 15).
 - **Nova tarefa** (POSTS-109, POSTS-146, POSTS-198, TELAS-078, TELAS-148):
   "Nova tarefa"/"Cancelar" (com `aria-expanded`) só com cliente escolhido e
   `tasks.manage` nele; na visão agregada, o texto "Para criar uma tarefa,
@@ -2468,7 +2836,10 @@ Decisões e diferenças em relação ao Laravel:
   corrompe (cada gravação é inteira) e, como no Laravel, não há versões nem
   auditoria desses registros: o conflito é raro e o custo de um campo de
   versão em cada formulário não se paga. O composer é diferente: o post tem
-  versões e aprovação, e lá a edição simultânea é recusada (409, seção 18).
+  versões e aprovação, e lá a edição simultânea é recusada (409, seção 18)
+  por um token que muda a cada gravação do post (`posts.lock_version`, com
+  trigger), não só a cada versão: a troca de campanha em outra aba, o envio,
+  a decisão e o reagendamento também invalidam o composer aberto.
 - **Briefings** (POSTS-114 a POSTS-117, POSTS-156): "Novo briefing" (cliente,
   título até 255, texto até 10.000 com as quebras de linha) para quem tem
   `briefs.create`; o briefing nasce **"Enviado"**, com quem registrou e
@@ -2639,6 +3010,24 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   perderia no redirecionamento — e o aviso aponta "Gerar link" da seção
   "Aprovação" (no Laravel apontava para a fila, onde o link não existia mais,
   APROVACAO-198).
+- **E-mail que não saiu** (B-14): o resultado do envio conta os e-mails que
+  entraram na fila (`emails`, contados no `flush` depois do commit) e os que
+  não entraram (`emailsFailed`, Redis fora do ar). Com algum que não entrou,
+  a página do post e a fila dizem "Pedido aberto, mas o e-mail para o
+  aprovador não saiu agora: um serviço interno está fora do ar. Os links já
+  valem e estão abaixo: copie ou mande por WhatsApp, ou use "Reemitir" em
+  alguns minutos para o e-mail sair de novo." ("Links novos emitidos, mas…"
+  no reenvio), e o composer leva à página do post com o aviso
+  `?aviso=enviado-sem-email`, que aponta "Links enviados", na seção
+  "Aprovação". Antes a tela dizia "N e-mail(s) a caminho" com nada na fila,
+  e a agência achava que o aprovador tinha recebido o pedido. O "Reemitir"
+  diz o mesmo quando o e-mail do link novo não sai.
+- **O envio invalida o composer aberto** (B-08): todo envio ao cliente grava
+  a linha do post — as transições já gravam; o reenvio da mesma versão e o
+  pedido aberto para um post que já aguardava o cliente gravam só para o
+  `lock_version` subir (seção 18). Um composer aberto antes do envio recebe
+  409 no salvamento seguinte, em vez de criar a versão seguinte e tornar
+  obsoletos os links que acabaram de sair.
 - **Composer** (`saveAndSubmitForApproval`): salvar e enviar **numa
   transação só** — trava o post, confere `approvals.request` e a situação que
   a tela mostrava (`expectedStatus`, validada pelo Zod com
@@ -2665,7 +3054,11 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   emitidos (`IssuedLinks`: campo só leitura que seleciona ao focar — handler
   registrado, a CSP não roda inline —, "Copiar" e "WhatsApp" com o texto do
   próprio post, APROVACAO-199). A lista "Links enviados" mostra
-  destinatário, validade, usos e situação de cada link (sem o token), com
+  destinatário, validade, usos e situação de cada link (sem o token); ela só
+  é **lida** para quem gere os links (ApprovalLinkPolicy `view`, AUTH-136),
+  como na fila: o painel inteiro vai ao componente cliente, e antes o
+  criador, que não vê a lista, recebia destinatário, datas e usos no payload
+  do navegador (B-04). A lista vem com
   "Revogar" (link válido; diálogo de confirmação; policy `revoke`; o retorno
   vai para o alerta do topo, que recebe o foco, porque o botão some) e
   "Reemitir" (link da versão atual com pedido pendente dessa versão, também
@@ -2686,8 +3079,13 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   "Reemitir", que continua na tela, e o retorno é estado da linha (a tela
   relida acrescenta o link novo sem apagá-lo); sem conexão, a linha diz "Sem
   conexão com o servidor: não deu para confirmar se o link foi reemitido…",
-  sem afirmar que nada mudou. No Laravel não havia nenhum
-  dos dois (APROVACAO-034). O token em claro só existe no e-mail e nesses
+  sem afirmar que nada mudou. Reemitir um link de **lote** (sem post; nenhuma
+  tela lista link de lote ainda) revoga os links de lote da pessoa (ou os
+  avulsos de lote) no cliente inteiro, e o retorno diz isso: "Link de lote
+  novo emitido; os links de lote anteriores desta pessoa neste cliente
+  deixaram de valer..." (ou a versão avulsa), nunca "deste post" (B-13); os
+  diálogos de confirmação do lote ficam para quando a fila oferecer o lote.
+  No Laravel não havia nenhum dos dois (APROVACAO-034). O token em claro só existe no e-mail e nesses
   retornos. Texto com dado do usuário (quem pediu, quem decidiu, a nota, o
   destinatário, o autor e o texto dos comentários) quebra em qualquer ponto:
   a 390 px e no desktop a página não ganha rolagem lateral (o "enviado por
@@ -2729,7 +3127,16 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   cliente", o que não revoga o link, ou excluído → 410: a URL já entregue
   não serve a mídia de uma versão que morreu). No link de lote, a mídia tem
   de ser de um post do cliente que ainda aguarda o cliente (a tela do lote
-  só mostra esses): decidido, retirado ou excluído → 410. A logo confere só o link e o cliente (não arquivado) e aparece
+  só mostra esses): decidido, retirado ou excluído → 410. **Vídeo sem quadro
+  de capa** (B-12, TELAS-429): a tela só recebe URL assinada da variante que a
+  rota serve (o derivado; sem ele, o original só de imagem, a regra de
+  `resolveApprovalMedia`); o vídeo processando ou com falha vem com
+  `thumbUrl`/`previewUrl` nulos e o texto da reserva ("Processando…" ou "Sem
+  miniatura", como a fila e a biblioteca). A tira do carrossel e a capa do
+  lote mostram a reserva (com o símbolo de play no vídeo; a capa do lote não
+  marcava vídeo nem no Laravel), também quando a imagem não chega
+  (`onError`); antes a URL era assinada, a rota respondia 404 e as duas
+  saíam com o ícone de imagem quebrada. A logo confere só o link e o cliente (não arquivado) e aparece
   também na tela "Link indisponível" (antes ela quebrava no link revogado ou
   vencido). Entrega só miniatura/preview (ou o original de imagem),
   `Cache-Control: private, max-age=600`, `nosniff`, `X-Robots-Tag`. No
@@ -2750,7 +3157,18 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   afirma que nada mudou) com "Tentar de novo", e os rascunhos voltam.
 - **Tela do lote**: posts aguardando o cliente por `scheduled_at ASC NULLS
   FIRST` (como o MySQL, APROVACAO-295), "Aprovar este" tira o cartão sem
-  recarregar. A contagem "{n} aguardando você" fica só abaixo do título e se
+  recarregar. As mídias de todos os posts saem de **uma consulta só** (antes,
+  uma por post; o Laravel carregava com `with()`, B-11), e só a capa de cada
+  cartão ganha URL assinada. **Versão do cartão** (B-10): o link de lote não
+  é preso à versão (o de post é, pelo `bound_version`), então "Aprovar este"
+  manda a versão que o cartão mostra (`expectedVersion`) e a decisão a confere
+  com o post travado: se a equipe editou e reenviou o post com a tela aberta,
+  a decisão é recusada (409, nada gravado) com "Este post foi alterado depois
+  que a tela abriu (agora está na versão N) e não foi aprovado. Atualize a
+  página para ver a versão nova antes de aprovar." — a mesma regra do
+  portal (seção 22); sem a versão no pedido, também recusa. No Laravel o
+  lote não conferia (APROVACAO-037 trata só da versão do pedido), mas lá
+  nada emitia link de lote. A contagem "{n} aguardando você" fica só abaixo do título e se
   atualiza; o subtítulo do cabeçalho é "Aprovação de conteúdo" (no
   cabeçalho, renderizado pelo servidor, a contagem ficava com o número da
   abertura e a tela mostrava dois números, APROVACAO-312).
@@ -2767,8 +3185,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   revogar links; o envio trava o post antes do pedido e dos links novos; o
   **lembrete** lê o candidato sem trava e, na transação, trava o post e só
   então o pedido, conferindo tudo de novo; a **reemissão** carrega o link sem
-  trava, autoriza, trava o post e só então o link (e revoga os outros links
-  da pessoa com o post já travado; o link de lote, sem post, usa antes uma
+  trava, autoriza, trava o post, lê os aprovadores com `FOR SHARE` (a ordem
+  da revogação por perda de acesso, em "Decisões registradas") e só então
+  trava o link (e revoga os outros links da pessoa com o post já travado; o link de lote, sem post, usa antes uma
   trava consultiva por cliente, `approval-batch-links:{id}`). (Antes o lembrete travava
   o pedido e, pela chave estrangeira do link novo, esperava o post, e a
   reemissão travava o link e depois o post: com a decisão no meio, o Postgres
@@ -2801,7 +3220,14 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
 - **Notificações**: a linha em `notifications` (forma do Laravel, com
   `post_ulid` também em `prazo_de_aprovacao`) é gravada na transação; o
   e-mail vai para a fila `mail` **depois do commit** (`MailOutbox.flush`):
-  decisão desfeita não manda e-mail (adaptação 1 da paridade).
+  decisão desfeita não manda e-mail (adaptação 1 da paridade). Os e-mails e
+  avisos saem juntos (`enqueueMany`, seção 6), e o resultado decide a
+  mensagem (B-14): pelo link, "A sua resposta ficou registrada, mas não
+  conseguimos avisar a equipe por e-mail agora: ela vê a resposta ao abrir a
+  fila de aprovação. Se for urgente, avise a equipe por outro canal." (sem
+  detalhe técnico, é a tela do cliente); pelo portal e pela fila, "Decisão
+  registrada, mas não conseguimos avisar a equipe por e-mail agora…", em vez
+  de "A equipe foi avisada.".
 
 ### Comentários, lembrete e e-mails
 
@@ -2830,7 +3256,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   (um segundo envio que já tinha chegado recebe o 409 da situação); o
   "Revogar" diz o mesmo no alerta do topo. Antes os três derrubavam a página
   no "Erro 500 … O ocorrido foi registrado" (e2e `aprovacao.spec.ts`, "página
-  do post sem conexão…").
+  do post sem conexão…"). Com a resposta inesperada do servidor (502 em HTML,
+  B-21), o aviso diz que o servidor não respondeu direito e pede para
+  aguardar alguns instantes (e2e "resposta inesperada do servidor…").
 - **Lembrete** (`remindPendingApprovals`, job `RemindPendingApprovals`,
   agendador `lembrar-aprovacoes` `0 * * * *` com `{ hours: 24 }` validado por
   Zod): pedidos pendentes não lembrados com prazo nas próximas 24 h; cada um
@@ -2862,9 +3290,42 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   do cliente pinta só o quadrado da inicial (sem logo); os botões ficam na
   paleta do sistema, que tem contraste garantido. O portal segue a mesma
   regra, e a letra da inicial é branca ou preta pelo contraste (seção 22).
-- **Aprovador desativado** (APROVACAO-329): mantém — o link vale até vencer
-  ou esgotar; a agência revoga pela página do post, e a reemissão só manda
-  e-mail se o destinatário ainda for aprovador ativo.
+- **Quem perde o acesso perde o link mágico** (APROVACAO-329; **divergência
+  de segurança do Laravel**, que nunca conferia `recipient_email`; antes a
+  decisão aqui era "mantém", B-01): "Remover acesso" revoga, na mesma
+  transação, os links ainda válidos (post e lote) do e-mail da pessoa
+  **naquele cliente** (os de outro cliente continuam); "Mudar papel" de
+  aprovador para visualizador revoga os do e-mail em todos os clientes
+  vinculados; desativar revoga os do e-mail em todos os clientes (só equipe
+  da agência é desativada; o link só vai a aprovadores do cliente, então isso
+  só alcança dado importado). E-mail comparado sem diferenciar maiúsculas
+  (`revokeValidLinksOfEmail`). O link revogado mostra "Link indisponível"
+  ("Este link foi revogado pela agência.") e a decisão recebe 410. Os textos
+  da tela (diálogo e retorno de "Remover acesso", retorno de "Mudar papel")
+  dizem que os links enviados à pessoa deixam de valer (seção 16). Motivo da
+  mudança: para um aprovador, "Remover acesso" e "Mudar papel" são as únicas
+  saídas pela tela (usuário do cliente não é desativado), não há lista dos
+  links de uma pessoa para revogar à mão, e a tela prometia que a pessoa
+  perdia o acesso enquanto ela continuava decidindo pelo link do e-mail (com
+  publicação automática, o post ia para Agendado). A reemissão continua
+  mandando e-mail só se o destinatário ainda for aprovador ativo. **Ordem
+  das travas com a revogação:** quem emite link para aprovadores (envio,
+  lembrete e reemissão) lê os aprovadores com `FOR SHARE` no vínculo e no
+  usuário (`approversOf(..., { forLinks: true })`) **antes** de travar ou
+  gravar links (no "Enviar para aprovação" do composer, antes do salvamento,
+  que revoga os links da versão anterior), e a remoção, a troca de papel e a desativação gravam o
+  vínculo ou o usuário antes de revogar os links: quem chega depois espera
+  no vínculo, sem segurar link. A reemissão lia os aprovadores só depois de
+  travar o link da linha, e "Remover acesso" da mesma pessoa ao mesmo tempo
+  formava um ciclo (cada uma segurando o que a outra esperava; o Postgres
+  abortava uma com 40P01 e quem clicou via o erro genérico), e o mesmo
+  acontecia com o composer num post aprovado (o salvamento revogava os links
+  e o envio esperava o vínculo); agora a ordem da reemissão é post (ou a
+  trava do lote) → aprovadores → link → pedido, e a do composer, post →
+  aprovadores → salvamento → envio
+  (`tests/integration/approvals/access-revocation.test.ts`: "remoção durante
+  a reemissão do link da mesma pessoa…" e "remoção durante o "Enviar para
+  aprovação" do composer…").
 - **Pedido da versão antiga** (APROVACAO-192): continua `pending`, como no
   Laravel (o histórico fica), mas o lembrete o pula; a fila e o "Seu
   painel" (seção 22) consideram só o pedido de `post_version =
@@ -2886,11 +3347,20 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
 - **Status do cliente** (APROVACAO-330): Pausado e Encerrado não mudam nada
   neste fluxo, e `notify_channels` não é lido, como no Laravel; só o cliente
   arquivado (soft delete) é recusado.
-- **Auditoria do post** (APROVACAO-332): uma linha `updated` por caso de uso
-  com todas as colunas auditáveis que mudaram (no Laravel, uma por `save()`:
-  o reenvio depois de ajustes e a aprovação com publicação automática davam
-  duas). O causador é quem está logado; pela decisão por link, nenhum (quem
-  decidiu fica em `approvals.decided_by_name`/`decided_via`).
+- **Auditoria do post** (APROVACAO-332): o envio pela página do post e pela
+  fila e a decisão gravam uma linha `updated` com todas as colunas auditáveis
+  que mudaram (no Laravel, uma por `save()`: o reenvio depois de ajustes e a
+  aprovação com publicação automática davam duas). O **"Enviar para
+  aprovação" do composer** com conteúdo alterado grava **duas**, como no
+  Laravel (`PostComposer::sendForApproval`: `persist()` e depois o envio):
+  a do salvamento (`updatePostRecord`: legenda, data etc. e
+  `current_version`) e a do envio (`submitLockedPost`: `status`, e
+  `approval_status` se mudou), na mesma transação; sem mudança de conteúdo,
+  só a do envio. Decisão mantida de propósito (B-16): as duas linhas contam
+  o que aconteceu (o conteúdo mudou, depois a situação) e casam com as
+  importadas do Laravel; teste em `parity.test.ts`. O causador é quem está
+  logado; pela decisão por link, nenhum (quem decidiu fica em
+  `approvals.decided_by_name`/`decided_via`).
 
 ### Contratos para os próximos passos
 
@@ -2904,8 +3374,10 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   (Server Actions `revogarLink`/`reemitirLink`), `issueBatchLink` (sem tela
   que o chame, como no Laravel), `visibleComments` e os componentes
   `IssuedLinks`, `Conversation` e `PostCommentForm`.
-- **D3 (painel e push)**: feito (seção 23). "Aguardando cliente" e "Vence
-  em 24h" contam o pedido pendente da versão atual; `notifyApprovalRequested`
+- **D3 (painel e push)**: feito (seção 23). "Aguardando cliente" conta os
+  posts nessa situação (como no Laravel, inclusive o devolvido ao cliente sem
+  pedido aberto); "Vence em 24h" e o prazo em "Travado com o cliente"
+  consideram só o pedido pendente da versão atual (B-17); `notifyApprovalRequested`
   e `notifyDecision` (`notify.ts`) mandam o push pelo mesmo `MailOutbox` dos
   e-mails, junto da linha em `notifications`.
 - **Fase C (motor)**: aprovar grava `approved_version = current_version`; com
@@ -2936,10 +3408,27 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   post com `canReissue`),
   `lock-order.test.ts` (corridas determinísticas lembrete × decisão,
   reemissão × decisão e lembrete × edição; falha isolada no lembrete),
+  `access-revocation.test.ts` (remover acesso, mudar papel e desativar
+  revogam os links do e-mail — e o de outro cliente continua —; corridas
+  determinísticas envio × remoção nas duas ordens),
+  `batch-link.test.ts` (versão do cartão do lote, mídias do lote numa
+  consulta só, vídeo sem quadro de capa na tela do post e na capa do lote),
   `parity.test.ts` (reenvio depois de ajustes sem editar, prazo só
   informativo, cliente Pausado/Encerrado, auditoria do post) e
   `pages-actions.test.ts` (as Server Actions e as páginas renderizadas, a
   marca "Interno" no erro, abrir + decidir = 2 usos e 2 requisições).
+  Revisão geral (G2): `redis-down-outbox.test.ts` (Redis numa porta fechada,
+  a fila de verdade: envio pela página e pelo composer, decisão pela fila
+  com equipe de quatro, "Aprovar todos" de três posts, decisão pelo link e
+  "Reemitir" respondem em até 3 s — medido 2,0–2,3 s; sem o envio único,
+  6 s ou mais com vários destinatários —, com a mensagem de e-mail que não
+  saiu e nada na fila depois que o Redis volta; `MailOutbox.flush` conta o
+  que entrou e o que não), `tests/integration/posts/concurrency-token.test.ts`
+  (o token do post nos três cenários de B-06 a B-08, o reenvio, o
+  reagendamento, o envio pelo composer e a Server Action),
+  `tests/integration/posts/media-delete-race.test.ts` (exclusão × salvamento
+  nas duas ordens, B-09) e `tests/integration/mail/smtp-timeouts.test.ts`
+  (SMTP falso mudo antes da saudação e depois do DATA, B-15).
 - E2E (`tests/e2e/aprovacao.spec.ts`, celular e desktop): enviar pelo
   composer, gerar o link na página do post e aprovar sem login (com a imagem
   assinada carregando); pedir ajustes e reprovar com o texto obrigatório e o
@@ -2953,7 +3442,11 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   retorno do topo e no "Reemitir", link novo na linha, abrindo sem login);
   página do post com quem pediu, destinatário, quem decidiu, nota e
   comentário de 120 a 410 caracteres sem espaço, e o lote com legenda longa,
-  sem rolagem lateral nos dois projetos; a contagem do lote num lugar só. Os dados de cada teste são de
+  sem rolagem lateral nos dois projetos; a contagem do lote num lugar só.
+  Revisão geral (G1): "Remover acesso" de um aprovador (diálogo e retorno
+  falando dos links; o link do e-mail dele vira "Link indisponível" e o de
+  outro cliente continua) e o vídeo sem quadro de capa na tira do carrossel e
+  na capa do lote (a reserva, nenhuma imagem quebrada). Os dados de cada teste são de
   um cliente próprio (sufixo aleatório) e de um ano futuro; tokens de link
   gravados direto no banco (o e-mail não sai no e2e).
 
@@ -3033,7 +3526,11 @@ Push são do D3. Onde mora cada coisa:
   de atrasados (só na agência) não olham pedido de versão morta. Post
   `awaiting_client` sem pedido da versão atual (devolvido ao cliente por
   edição, APROVACAO-285) não tem botão de decisão: o cartão explica que
-  falta reenviar (agência) ou que a equipe vai reenviar (portal). No portal
+  falta reenviar (agência) ou que a equipe vai reenviar (portal). Na
+  agência, o texto que manda usar o botão de envio vai só para quem tem o
+  botão (`requestApproval`); o criador lê "...Seu papel não envia para
+  aprovação: avise um gestor para reenviar o link." (B-18; no portal o
+  texto já era por papel). No portal
   (fila e "Post para revisão"), "Você recebe um e-mail quando ele chegar" só
   aparece para quem recebe o e-mail do pedido (`client_admin` no vínculo com
   o cliente do post, `approvalEmailClientIds`, os critérios de
@@ -3118,7 +3615,13 @@ Push são do D3. Onde mora cada coisa:
   decisão** — decididos pelo link ou por outro aprovador antes do clique ou
   no meio dele, retirados pela equipe, excluídos ou fora do alcance ("…já não
   aguardavam a sua decisão (decididos pelo link ou retirados pela equipe) e
-  ficaram de fora."). Nenhum aprovado → `ok: false`, 409, em vermelho. **Divergência:** no
+  ficaram de fora."). Os avisos à equipe de todos os posts aprovados saem
+  juntos, num envio só depois do último (cada transação confirmada passa os
+  seus para a caixa comum, `MailOutbox.absorb`; a desfeita não passa nada;
+  um erro inesperado no meio ainda envia os dos já aprovados): com o Redis
+  fora do ar, a resposta leva ~2 s, não 2 s por post e por pessoa da equipe,
+  e a mensagem ganha "Não conseguimos avisar a equipe por e-mail agora: ela
+  vê as aprovações ao abrir a fila de aprovação." (B-14). Nenhum aprovado → `ok: false`, 409, em vermelho. **Divergência:** no
   Laravel o botão aprovava todos os pendentes do momento do clique, inclusive
   os que chegaram depois que a tela abriu e que o cliente nunca viu.
 
@@ -3198,8 +3701,9 @@ Push são do D3. Onde mora cada coisa:
 ### Contratos para os próximos passos
 
 - **D3 (painel da agência e push):** feito (seção 23). "Aguardando cliente"
-  e "Vence em 24h" contam o pedido da versão atual
-  (`approvals.post_version = posts.current_version`) e levam à fila com
+  conta os posts nessa situação (como no Laravel); "Vence em 24h" conta o
+  pedido da versão atual (`approvals.post_version = posts.current_version`,
+  B-17); os dois levam à fila com
   `queueHref('agency', {})`; o push do aprovador abre o cartão
   (`queueHref('portal', { post })`). O "Seu painel" ganhou o botão "Avisos
   neste aparelho" para quem decide.
@@ -3351,7 +3855,11 @@ no portal). Onde mora cada coisa:
   {data}" (em vermelho e em texto), "sem prazo de decisão" ou, quando o post
   voltou ao cliente sem pedido da versão atual (editado depois de aprovado,
   APROVACAO-285), "sem pedido aberto: reenvie o link pela fila de
-  aprovação".
+  aprovação" — para quem envia para aprovação; o criador, que não tem o
+  botão, lê "sem pedido aberto: avise um gestor para reenviar o link" (B-18,
+  `requestApproval` no cliente do post, como a fila). "Aguardando cliente"
+  conta os posts nessa situação, com ou sem pedido aberto, como no Laravel;
+  só "Vence em 24h" e esse prazo olham o pedido da versão atual (B-17).
 - **Atalhos** (além do Laravel): "Novo post" (só com cliente e permissão de
   criar), "Calendário", "Aprovações" e "Tarefas", cada um só para quem abre a
   área (`canOpenAgencyArea`, a mesma checagem do menu).

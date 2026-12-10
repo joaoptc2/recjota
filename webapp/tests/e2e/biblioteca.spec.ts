@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import type { Page, TestInfo } from '@playwright/test';
+import type { Page, Route, TestInfo } from '@playwright/test';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
@@ -584,4 +584,171 @@ test('teclado: "Próxima" até a última página (e "Anterior" até a primeira) 
   await expect(pagination).toContainText('Mostrando 1–24 de 25');
   await expect(previous).toHaveAttribute('aria-disabled', 'true');
   await expect(previous).toBeFocused();
+});
+
+/** Cliente próprio com mídias (sem miniatura: `failed`) e, opcionalmente, uma pasta. */
+async function libraryClient(
+  label: string,
+  files: number,
+  folderName?: string,
+): Promise<{ ulid: string; id: number; files: string[]; folderUlid: string | null }> {
+  const tag = suffix();
+  const client = await planningClient(`${label} ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const names = Array.from({ length: files }, (_, index) => `${label}-${tag}-${index + 1}.png`);
+  const folderUlid = await withDatabase(async (db) => {
+    for (const name of names) {
+      await db.query(
+        `insert into media_assets (ulid, client_id, source, filename, mime_type, size_bytes,
+           width, height, checksum, processing_status)
+         values ($1, $2, 'upload', $3, 'image/png', 1000, 1080, 1080, $4, 'failed')`,
+        [newUlid(), client.id, name, randomBytes(32).toString('hex')],
+      );
+    }
+    if (folderName === undefined) {
+      return null;
+    }
+    const ulid = newUlid();
+    await db.query(
+      `insert into media_folders (ulid, client_id, parent_id, name, path) values ($1, $2, null, $3, $1)`,
+      [ulid, client.id, folderName],
+    );
+    return ulid;
+  });
+  return { ulid: client.ulid, id: client.id, files: names, folderUlid };
+}
+
+async function liveAssets(clientId: number): Promise<number> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ total: string }>(
+      'select count(*) as total from media_assets where client_id = $1 and deleted_at is null',
+      [clientId],
+    );
+    return Number(rows[0]?.total);
+  });
+}
+
+/** Server Action que não chega ao servidor (a rede caiu no meio). */
+const offline = (route: Route) =>
+  route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+
+test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para confirmar, o nome fica e o foco não cai no <body> (B-19)', async ({
+  page,
+}) => {
+  const library = await libraryClient('sem-rede', 2);
+  const path = '/painel/biblioteca';
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page, `${path}?cliente=${library.ulid}`);
+
+  // "Nova pasta": o diálogo continua aberto, com o nome digitado e o aviso; o foco no botão.
+  const folderName = `Pasta sem rede ${suffix()}`;
+  await page.getByRole('button', { name: 'Nova pasta' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Nome da pasta').fill(folderName);
+  await page.route((url) => url.pathname === path, offline);
+  const create = dialog.getByRole('button', { name: 'Criar pasta' });
+  await create.click();
+  await expect(dialog).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se a pasta foi salva. O nome continua no campo',
+  );
+  await expect(dialog.getByLabel('Nome da pasta')).toHaveValue(folderName);
+  await expect(create).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expectNoHorizontalScroll(page);
+  await page.unrouteAll({ behavior: 'wait' });
+  await create.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${folderName}" criada.`);
+
+  // "Excluir" mídias selecionadas sem conexão: o aviso vai para o topo, como as recusas.
+  await page.getByLabel(`Selecionar ${library.files[0]}`).check();
+  await page.route((url) => url.pathname === path, offline);
+  await page.getByRole('toolbar').getByRole('button', { name: 'Excluir' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click();
+  await expect(page.getByTestId('page-error')).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se as mídias foram excluídas.',
+  );
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+  expect(await liveAssets(library.id)).toBe(2);
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+test('detalhe da mídia: fechar por Esc ou por "Fechar" devolve o foco a "Ver detalhes"; depois de excluir, o foco vai para o aviso (B-23)', async ({
+  page,
+}) => {
+  const library = await libraryClient('detalhe', 2);
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page, `/painel/biblioteca?cliente=${library.ulid}`);
+  const [first, second] = library.files;
+  const open = page.getByRole('button', { name: `Ver detalhes de ${first}` });
+  await waitForHydration(open);
+
+  await open.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: first });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Fechar' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+
+  // Excluir pelo detalhe: o item sai da grade e o foco vai para o aviso do topo.
+  const openSecond = page.getByRole('button', { name: `Ver detalhes de ${second}` });
+  await openSecond.focus();
+  await page.keyboard.press('Enter');
+  const secondDialog = page.getByRole('dialog', { name: second });
+  await secondDialog.getByRole('button', { name: 'Excluir' }).click();
+  await secondDialog.getByRole('button', { name: 'Excluir' }).click();
+  await expect(page.getByTestId('page-success')).toBeVisible();
+  await expect(secondDialog).toHaveCount(0);
+  await expect(openSecond).toHaveCount(0);
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+  expect(await liveAssets(library.id)).toBe(1);
+});
+
+test('entrar numa pasta pelo chip e voltar por "Todas as mídias" pelo teclado: o foco vai para o item atual da trilha, não para o <body> (B-24)', async ({
+  page,
+}) => {
+  const folderName = `Pasta do foco ${suffix()}`;
+  const library = await libraryClient('trilha', 1, folderName);
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page, `/painel/biblioteca?cliente=${library.ulid}`);
+  const trail = page.getByRole('navigation', { name: 'Pastas' });
+  const chip = page.getByRole('link', { name: folderName, exact: true });
+  await waitForHydration(chip);
+
+  const focusLeftBody = () =>
+    expect
+      .poll(() => page.evaluate(() => document.activeElement !== document.body), {
+        message: 'o foco não ficou no <body>',
+      })
+      .toBe(true);
+  await chip.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`[?&]pasta=${library.folderUlid}`));
+  await expect(trail.locator('[aria-current="page"]')).toHaveText(folderName);
+  await focusLeftBody();
+  const current = page.locator('#pasta-atual');
+  await expect(current).toHaveText(folderName);
+  await expect(current).toBeFocused();
+
+  const allMedia = trail.getByRole('link', { name: 'Todas as mídias' });
+  await allMedia.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).not.toHaveURL(/[?&]pasta=/);
+  await expect(trail.locator('[aria-current="page"]')).toHaveText('Todas as mídias');
+  await focusLeftBody();
+  await expect(current).toHaveText('Todas as mídias');
+  await expect(current).toBeFocused();
 });

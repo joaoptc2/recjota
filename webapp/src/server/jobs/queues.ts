@@ -462,26 +462,16 @@ export interface EnqueueOptions {
 }
 
 /**
- * Enfileira um job com payload validado. Lança `JobPayloadError` se o payload
- * for inválido e `ServiceUnavailableError` (503) se o Redis não ficar pronto
- * em até 2 s ou não responder ao `add` em até 2 s (`commandTimeout`). Espera
- * a fila e a conexão ficarem prontas antes do `add`, e a conexão não guarda
- * nem reenvia comando (`createRedisConnection`): um enqueue que respondeu 503
- * não entra na fila quando o Redis volta.
+ * Espera a fila inicializar e a conexão compartilhada ficar pronta, até o
+ * `deadline` (uma espera só por requisição, inclusive quando ela enfileira
+ * vários jobs: `enqueueMany`). Inicializada uma vez, a fila não espera mais,
+ * mas a conexão pode ter caído depois: por isso a conferência dela vem sempre.
  */
-export async function enqueue<N extends JobName>(
-  name: N,
-  payload: JobPayload<N>,
-  options: EnqueueOptions = {},
-): Promise<Job> {
-  const data = parseJobPayload(name, payload);
-  const queueName = jobDefinitions[name].queue;
+async function readyQueue(queueName: QueueName, deadline: number): Promise<Queue> {
   const redis = getRedis();
   const queue = getQueue(queueName);
-  const deadline = Date.now() + REDIS_COMMAND_TIMEOUT_MS;
   try {
-    await withTimeout(queue.waitUntilReady(), REDIS_COMMAND_TIMEOUT_MS);
-    // Inicializada uma vez, a fila não espera mais: a conexão pode ter caído depois.
+    await withTimeout(queue.waitUntilReady(), Math.max(0, deadline - Date.now()));
     await whenRedisReady(redis, deadline - Date.now());
   } catch (error) {
     if (!(error instanceof ServiceUnavailableError)) {
@@ -495,6 +485,10 @@ export async function enqueue<N extends JobName>(
     }
     throw error;
   }
+  return queue;
+}
+
+function jobOptionsOf(options: EnqueueOptions = {}): JobsOptions {
   const jobOptions: JobsOptions = {};
   if (options.delay !== undefined) jobOptions.delay = options.delay;
   if (options.jobId !== undefined) jobOptions.jobId = options.jobId;
@@ -502,12 +496,79 @@ export async function enqueue<N extends JobName>(
   if (options.removeOnComplete !== undefined)
     jobOptions.removeOnComplete = options.removeOnComplete;
   if (options.removeOnFail !== undefined) jobOptions.removeOnFail = options.removeOnFail;
+  return jobOptions;
+}
+
+/**
+ * Enfileira um job com payload validado. Lança `JobPayloadError` se o payload
+ * for inválido e `ServiceUnavailableError` (503) se o Redis não ficar pronto
+ * em até 2 s ou não responder ao `add` em até 2 s (`commandTimeout`). Espera
+ * a fila e a conexão ficarem prontas antes do `add`, e a conexão não guarda
+ * nem reenvia comando (`createRedisConnection`): um enqueue que respondeu 503
+ * não entra na fila quando o Redis volta.
+ */
+export async function enqueue<N extends JobName>(
+  name: N,
+  payload: JobPayload<N>,
+  options: EnqueueOptions = {},
+): Promise<Job> {
+  const data = parseJobPayload(name, payload);
+  const queue = await readyQueue(jobDefinitions[name].queue, Date.now() + REDIS_COMMAND_TIMEOUT_MS);
   try {
-    return await queue.add(name, data, jobOptions);
+    return await queue.add(name, data, jobOptionsOf(options));
   } catch (error) {
     logger.error({ err: error, job: name }, 'Não foi possível enfileirar o job');
     throw new ServiceUnavailableError(undefined, { cause: error });
   }
+}
+
+/** Um job de `enqueueMany`: nome, payload e as opções de `enqueue`. */
+export interface EnqueueItem<N extends JobName = JobName> {
+  name: N;
+  payload: JobPayload<N>;
+  options?: EnqueueOptions;
+}
+
+/**
+ * Enfileira vários jobs de uma vez (os e-mails e avisos de um caso de uso,
+ * B-14): valida todos os payloads antes, espera a conexão **uma vez só** (o
+ * mesmo prazo de 2 s de `enqueue`) e manda um `addBulk` por fila (no BullMQ,
+ * um MULTI: entram todos ou nenhum). Com o Redis fora do ar, a requisição
+ * espera no máximo esses 2 s, não 2 s por job (um envio com equipe de quatro
+ * pessoas esperava ~8 s; "Aprovar todos", minutos). Lança `JobPayloadError`
+ * ou `ServiceUnavailableError` (503); depois do primeiro 503 não tenta o
+ * resto.
+ */
+export async function enqueueMany(items: readonly EnqueueItem[]): Promise<Job[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  const byQueue = new Map<QueueName, Array<{ name: JobName; data: unknown; opts: JobsOptions }>>();
+  for (const item of items) {
+    const data = parseJobPayload(item.name, item.payload);
+    const queueName = jobDefinitions[item.name].queue;
+    const list = byQueue.get(queueName) ?? [];
+    list.push({ name: item.name, data, opts: jobOptionsOf(item.options) });
+    byQueue.set(queueName, list);
+  }
+  const deadline = Date.now() + REDIS_COMMAND_TIMEOUT_MS;
+  const ready: Array<[Queue, Array<{ name: JobName; data: unknown; opts: JobsOptions }>]> = [];
+  for (const [queueName, list] of byQueue) {
+    ready.push([await readyQueue(queueName, deadline), list]);
+  }
+  const jobs: Job[] = [];
+  for (const [queue, list] of ready) {
+    try {
+      jobs.push(...(await queue.addBulk(list)));
+    } catch (error) {
+      logger.error(
+        { err: error, jobs: list.map((job) => job.name) },
+        'Não foi possível enfileirar os jobs',
+      );
+      throw new ServiceUnavailableError(undefined, { cause: error });
+    }
+  }
+  return jobs;
 }
 
 /** Fecha as filas e a conexão compartilhada (encerramento gracioso, fim dos testes). */

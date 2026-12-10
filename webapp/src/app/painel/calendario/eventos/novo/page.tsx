@@ -4,12 +4,24 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { EventForm } from '@/components/planning/event-form';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getNewEventPage } from '@/server/modules/calendar-events/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadNewEventPage } from '@/server/modules/calendar-events/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Novo evento' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    () => loadNewEventPage(ctx, query),
+    () => 'Novo evento',
+  );
+}
 
 /**
  * `/painel/calendario/eventos/novo?cliente=&dia=` (tela do webapp,
@@ -23,7 +35,7 @@ export default async function NewEventPage({
 }) {
   const ctx = await requireAgencyContext();
   const params = await searchParams;
-  const page = await withPageErrors(() => getNewEventPage(ctx, params));
+  const page = await withPageErrors(() => loadNewEventPage(ctx, params));
   return (
     <>
       <BackLink href={page.backHref}>Calendário</BackLink>

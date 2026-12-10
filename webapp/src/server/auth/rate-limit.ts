@@ -52,6 +52,13 @@ export const RATE_LIMITS = Object.freeze({
   firstAccess: { name: 'first-access-ip', max: 5, windowMs: MINUTE },
   /** Link mágico de aprovação: 10 requisições por hora por IP. */
   magicLink: { name: 'magic-link-ip', max: 10, windowMs: HOUR },
+  /**
+   * Convites (e reenvios) por usuário: 30 por hora. No Laravel não havia
+   * limite (AUTH-328), mas lá só owner/admin convidavam; aqui o gestor
+   * também convida, e cada convite manda um e-mail e responde se o endereço
+   * pode ser convidado (B-02, ARQUITETURA §5.1).
+   */
+  invite: { name: 'invite-user', max: 30, windowMs: HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

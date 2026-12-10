@@ -7,15 +7,28 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { getPostApprovalPanel } from '@/server/modules/approvals/queries';
-import { getPostDetail } from '@/server/modules/posts/queries';
+import { loadPostDetailPage } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CLIENT_ROUTES, postPageNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { PLATFORM_LIMITS } from '@/shared/rules/limits';
+import { versionsShownNote } from '@/shared/rules/posts';
 
-export const metadata: Metadata = { title: 'Post' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ ulid: string }>;
+}): Promise<Metadata> {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    () => loadPostDetailPage(ctx, ulid),
+    () => 'Post',
+  );
+}
 
 const INTERNAL_BADGE =
   'bg-violet-50 text-violet-700 ring-violet-600/20 dark:bg-violet-500/10 dark:text-violet-300 dark:ring-violet-400/30';
@@ -30,7 +43,8 @@ const INTERNAL_BADGE =
  * Além do Laravel (POSTS-186, TELAS-421): o caminho de volta para o
  * cliente, "Editar post" para quem pode editar, as mídias em ordem, a
  * campanha e o autor, e o histórico de versões (a prova do que mudou e
- * quando). Comentários mostram a versão a que se referem e mantêm as
+ * quando; as 20 mais recentes, com "Mostrando as 20 versões mais recentes
+ * de N." quando há mais). Comentários mostram a versão a que se referem e mantêm as
  * quebras de linha (POSTS-321).
  */
 export default async function PostPage({
@@ -42,11 +56,14 @@ export default async function PostPage({
 }) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const post = await withPageErrors(() => getPostDetail(ctx, ulid));
+  const post = await withPageErrors(() => loadPostDetailPage(ctx, ulid));
   const approval = await withPageErrors(() => getPostApprovalPanel(ctx, ulid));
   // Retorno do "Enviar para aprovação" do composer (POSTS-076, POSTS-077, TELAS-069).
   const notice = postPageNoticeText(await searchParams);
   const { state, counters } = post;
+  // As 20 mais recentes (VERSIONS_PER_POST), sem "ver todas": o histórico completo
+  // fica no banco (B-05; ARQUITETURA §18).
+  const versionsNote = versionsShownNote(post.versions.length, post.versionsTotal);
 
   return (
     <PageFeedbackProvider initial={notice} consumeUrlNotice>
@@ -210,6 +227,14 @@ export default async function PostPage({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Cada mudança no que o cliente vê gera uma versão; a aprovação vale para uma versão.
             </p>
+            {versionsNote !== null && (
+              <p
+                className="mt-1 text-xs text-slate-600 dark:text-slate-300"
+                data-testid="versions-note"
+              >
+                {versionsNote}
+              </p>
+            )}
           </header>
           {post.versions.length === 0 ? (
             <EmptyState title="Nenhuma versão registrada">

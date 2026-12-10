@@ -1,6 +1,7 @@
 import type { Locator, Page, Route } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import {
+  clientUser,
   connectedAccount,
   decisionOf,
   expectFocusInside,
@@ -663,6 +664,81 @@ test('composer sem conexão: "Enviar para aprovação" e "Salvar rascunho" dizem
   expect(await postState(post.ulid)).toMatchObject({ status: 'awaiting_client', version: 2 });
 });
 
+test('resposta inesperada do servidor (502 em HTML, app reiniciando no deploy): "Comentar" e "Salvar rascunho" dizem que o servidor não respondeu direito, o texto fica e nada de "Erro 500" (B-21)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Resposta 502 e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+  const postPath = `/painel/posts/${post.ulid}`;
+  const editPath = `${postPath}/editar`;
+  // O Caddy responde no lugar do app (reiniciando): HTML, sem o cabeçalho da Server Action.
+  const badGateway = (route: Route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 502,
+          contentType: 'text/html',
+          body: '<html><body><h1>502 Bad Gateway</h1></body></html>',
+        })
+      : route.continue();
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(postPath);
+  const conversation = page.getByRole('region', { name: 'Conversa' });
+  const body = conversation.getByLabel('Novo comentário');
+  const comment = conversation.getByRole('button', { name: 'Comentar' });
+  await waitForHydration(comment);
+
+  await page.route(`**${postPath}`, badGateway);
+  const text = `Comentário durante o deploy ${tag}`;
+  await body.fill(text);
+  await comment.click();
+  const commentLost = conversation.getByTestId('action-connection-lost');
+  await expect(commentLost).toContainText(
+    'O servidor não respondeu direito (ele pode estar sendo atualizado) e não deu para confirmar se o pedido chegou. Aguarde alguns instantes e tente de novo',
+  );
+  await expect(commentLost).toBeFocused();
+  await expect(body).toHaveValue(text);
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(/Algo deu errado/);
+  await expectNoHorizontalOverflow(page);
+  expect(await commentsOf(post.id)).toEqual([]);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  // O servidor voltou: o mesmo botão envia o texto que ficou.
+  await comment.click();
+  await expect(conversation.getByText('Comentário enviado.')).toBeVisible();
+  await expect(commentLost).toHaveCount(0);
+  expect(await commentsOf(post.id)).toEqual([{ body: text, internal: false }]);
+
+  // Composer: "Salvar rascunho" com o 502 vira a recusa junto dos botões, a legenda fica.
+  await page.goto(editPath);
+  const caption = page.getByLabel('Legenda');
+  await waitForHydration(caption);
+  const save = page.getByRole('button', { name: 'Salvar rascunho' });
+  await page.route(`**${editPath}`, badGateway);
+  const legend = `Legenda durante o deploy ${tag}`;
+  await caption.fill(legend);
+  await save.click();
+  const feedback = page.getByTestId('save-feedback');
+  await expect(feedback).toContainText('O servidor não respondeu direito');
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(caption).toHaveValue(legend);
+  await expect(save).toBeFocused();
+  expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await save.click();
+  await expect(page.getByTestId('composer-status')).toContainText('versão 2');
+  await expect(page.getByText('Rascunho salvo.', { exact: true }).last()).toBeVisible();
+  expect((await postState(post.ulid)).version).toBe(2);
+});
+
 test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo; o foco nunca cai no <body>', async ({
   page,
 }) => {
@@ -830,5 +906,199 @@ test('página do post: quem pediu, destinatário, quem decidiu, nota e comentár
   await expectNoHorizontalOverflow(page);
   const links = await openSummary(page, 'Links enviados (1)');
   await expect(links).toContainText(recipient);
+  await expectNoHorizontalOverflow(page);
+});
+
+test('"Remover acesso" de um aprovador: o diálogo e o retorno dizem que os links deixam de valer; o link do e-mail dele passa a "Link indisponível" e o de outro cliente continua', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Remover aprovador e2e ${tag}`, []);
+  const other = await planningClient(`Outro cliente e2e ${tag}`, []);
+  const approver = await clientUser({
+    clientId: client.id,
+    role: 'client_admin',
+    name: `Aprovador ${tag}`,
+    tag,
+  });
+  await withDatabase((db) =>
+    db.query("insert into client_user (client_id, user_id, role) values ($1, $2, 'client_admin')", [
+      other.id,
+      approver.id,
+    ]),
+  );
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const otherAccountId = await connectedAccount(other.id, `outra_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Post do aprovador ${tag}`,
+    status: 'awaiting_client',
+  });
+  const otherPost = await readyPost({
+    clientId: other.id,
+    accountId: otherAccountId,
+    caption: `Post do outro cliente ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, post.id);
+  await pendingApproval(other.id, otherPost.id);
+  const token = await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    recipientName: approver.name,
+    recipientEmail: approver.email.toUpperCase(),
+  });
+  const otherToken = await magicLink({
+    clientId: other.id,
+    postId: otherPost.id,
+    recipientName: approver.name,
+    recipientEmail: approver.email,
+  });
+
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/clientes/${client.ulid}`);
+  const row = page.getByRole('listitem').filter({ hasText: approver.email });
+  const remove = row.getByRole('button', { name: 'Remover acesso' });
+  await waitForHydration(remove);
+  await remove.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText(
+    `Remover o acesso de ${approver.name} a ${client.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação enviados a ela para este cliente deixam de valer.`,
+  );
+  await dialog.getByRole('button', { name: 'Remover acesso' }).click();
+  await expect(page.getByTestId('page-success')).toHaveText(
+    `${approver.name} não tem mais acesso a ${client.name}. Os links de aprovação enviados a essa pessoa para este cliente deixaram de valer.`,
+  );
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+  await expectNoHorizontalOverflow(page);
+
+  // O link que estava no e-mail dele não abre mais (sem sessão: o link não olha quem está logado).
+  await page.context().clearCookies();
+  await page.goto(`/aprovar/${token}`);
+  const unavailable = page.getByTestId('link-unavailable');
+  await expect(unavailable).toContainText('Este link foi revogado pela agência.');
+  await expect(unavailable).toContainText('Peça um link novo à equipe');
+  await expect(page.getByRole('button', { name: 'Aprovar', exact: true })).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  expect((await postState(post.ulid)).status).toBe('awaiting_client');
+
+  // No outro cliente ele continua aprovador: o link abre com o botão de aprovar.
+  await page.goto(`/aprovar/${otherToken}`);
+  await expect(page.getByText(`Post do outro cliente ${tag}`)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Aprovar', exact: true })).toBeVisible();
+});
+
+/** Vídeo sem quadro de capa (o worker falhou ou ainda não rodou) anexado ao post, na posição dada. */
+async function frameLessVideo(
+  clientId: number,
+  postId: number,
+  position: number,
+  status: 'failed' | 'pending',
+): Promise<void> {
+  await withDatabase(async (db) => {
+    const mediaUlid = newUlid();
+    const media = await db.query<{ id: string }>(
+      `insert into media_assets (ulid, client_id, source, filename, mime_type, size_bytes, width,
+         height, checksum, processing_status)
+       values ($1, $2, 'upload', $3, 'video/mp4', 5000000, 1080, 1920, $4, $5) returning id`,
+      [mediaUlid, clientId, `video-${mediaUlid}.mp4`, `${mediaUlid}${'0'.repeat(38)}`, status],
+    );
+    await db.query(
+      'insert into post_media (post_id, media_asset_id, position) values ($1, $2, $3)',
+      [postId, Number(media.rows[0]?.id), position],
+    );
+  });
+}
+
+/** Imagens que terminaram de carregar quebradas (naturalWidth 0) dentro do conteúdo. */
+async function brokenImages(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      Array.from(document.querySelectorAll('main img')).filter(
+        (img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth === 0,
+      ).length,
+  );
+}
+
+test('link mágico com vídeo sem quadro de capa: a tira do carrossel e a capa do lote mostram a reserva, nunca a imagem quebrada (TELAS-429)', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const tag = suffix();
+  const client = await planningClient(`Vídeo sem capa e2e ${tag}`, []);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const carousel = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Carrossel com vídeo ${tag}`,
+    status: 'awaiting_client',
+  });
+  await withDatabase((db) =>
+    db.query("update posts set type = 'carousel' where id = $1", [carousel.id]),
+  );
+  await frameLessVideo(client.id, carousel.id, 1, 'failed');
+  await frameLessVideo(client.id, carousel.id, 2, 'pending');
+  await pendingApproval(client.id, carousel.id);
+  const token = await magicLink({ clientId: client.id, postId: carousel.id });
+
+  await page.goto(`/aprovar/${token}`);
+  await expect(page.getByText(`Carrossel com vídeo ${tag}`)).toBeVisible();
+  const thumbs = page.getByRole('list', { name: 'Todas as mídias do post' }).getByRole('listitem');
+  await expect(thumbs).toHaveCount(3);
+  // A imagem carrega; os dois vídeos mostram a reserva, com o símbolo de play.
+  await expect
+    .poll(() =>
+      thumbs
+        .first()
+        .locator('img')
+        .evaluate(
+          (img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth,
+        ),
+    )
+    .toBeGreaterThan(0);
+  await expect(thumbs.nth(1)).toHaveText('Sem miniatura');
+  await expect(thumbs.nth(2)).toHaveText('Processando…');
+  await expect(thumbs.nth(1).locator('img')).toHaveCount(0);
+  await expect(thumbs.nth(1).locator('svg.lucide-play')).toHaveCount(1);
+  expect(await brokenImages(page)).toBe(0);
+  await expectNoHorizontalOverflow(page);
+
+  // Lote: um post só com o vídeo sem capa e outro com imagem.
+  const videoOnly = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Reel sem capa ${tag}`,
+    status: 'awaiting_client',
+  });
+  await withDatabase(async (db) => {
+    await db.query("update posts set type = 'reel' where id = $1", [videoOnly.id]);
+    await db.query('delete from post_media where post_id = $1', [videoOnly.id]);
+  });
+  await frameLessVideo(client.id, videoOnly.id, 0, 'failed');
+  await pendingApproval(client.id, videoOnly.id);
+  const batchToken = await magicLink({ clientId: client.id, postId: null });
+
+  await page.goto(`/aprovar/lote/${batchToken}`);
+  await expect(page.getByTestId('batch-post')).toHaveCount(2);
+  const reel = page.getByTestId('batch-post').filter({ hasText: `Reel sem capa ${tag}` });
+  await expect(reel.getByText('Sem miniatura', { exact: true })).toBeVisible();
+  await expect(reel.getByText('Vídeo', { exact: true })).toBeVisible();
+  await expect(reel.locator('img')).toHaveCount(0);
+  const withImage = page
+    .getByTestId('batch-post')
+    .filter({ hasText: `Carrossel com vídeo ${tag}` });
+  await withImage.locator('img').scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      withImage
+        .locator('img')
+        .evaluate(
+          (img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth,
+        ),
+    )
+    .toBeGreaterThan(0);
+  expect(await brokenImages(page)).toBe(0);
   await expectNoHorizontalOverflow(page);
 });

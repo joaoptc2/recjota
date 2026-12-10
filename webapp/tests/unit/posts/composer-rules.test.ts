@@ -39,6 +39,8 @@ import {
   previewUsername,
   scheduleHint,
   toggleMediaSelection,
+  VERSIONS_PER_POST,
+  versionsShownNote,
 } from '@/shared/rules/posts';
 import { displayWidth, limitText } from '@/shared/rules/text';
 
@@ -506,5 +508,16 @@ describe('composer vazio e cortes de texto', () => {
     expect(limitText('abcde fghij', 6)).toBe('abcde...');
     expect(displayWidth('日本語')).toBe(6);
     expect(limitText('日本語のテキスト', 5)).toBe('日本...');
+  });
+});
+
+describe('histórico de versões da página do post (B-05)', () => {
+  it('teto de 20 e a frase só quando há mais versões do que as mostradas', () => {
+    expect(VERSIONS_PER_POST).toBe(20);
+    expect(versionsShownNote(20, 61)).toBe('Mostrando as 20 versões mais recentes de 61.');
+    expect(versionsShownNote(20, 21)).toBe('Mostrando as 20 versões mais recentes de 21.');
+    expect(versionsShownNote(20, 20)).toBeNull();
+    expect(versionsShownNote(3, 3)).toBeNull();
+    expect(versionsShownNote(0, 0)).toBeNull();
   });
 });

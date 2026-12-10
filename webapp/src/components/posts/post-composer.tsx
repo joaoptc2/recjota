@@ -5,7 +5,6 @@ import {
   type FormEvent,
   type ReactNode,
   startTransition,
-  useActionState,
   useCallback,
   useEffect,
   useMemo,
@@ -15,7 +14,7 @@ import {
 import { type ComposerSubmitState, enviarParaAprovacao } from '@/app/_actions/approvals';
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
-import { withConnectionFallback } from '@/components/feedback/action-connection';
+import { callActionSafely, useFallbackActionState } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -182,24 +181,12 @@ function StatusLine({ post }: { post: ComposerPostState }) {
   );
 }
 
-/**
- * As duas Server Actions do composer sem conexão (o `fetch` rejeita, comum no
- * celular): viram uma recusa com o aviso de conexão junto dos botões, e a tela
- * continua com o que foi escrito (os campos são controlados). Antes a
- * rejeição derrubava o composer inteiro na página "Erro 500 … O ocorrido foi
- * registrado", e o texto se perdia (ARQUITETURA, seção 18). O composer já
- * depende de JavaScript (campos controlados, salvamento automático, mídias):
- * por isso a função do `useActionState` pode ser esta, e não a Server Action
- * direto.
- */
-const saveDraftAction = withConnectionFallback<ComposerFormState, FormData>(
-  salvarRascunho,
-  COMPOSER_MESSAGES.saveConnectionLost,
-);
-const sendForApprovalAction = withConnectionFallback<ComposerSubmitState, FormData>(
-  enviarParaAprovacao,
-  COMPOSER_MESSAGES.sendConnectionLost,
-);
+/** O salvamento automático sem resposta do servidor (o próximo tenta de novo sozinho). */
+const AUTOSAVE_CONNECTION_MESSAGES = Object.freeze({
+  offline: 'Sem conexão com o servidor. Continue escrevendo: tentamos de novo em 20 segundos.',
+  badResponse:
+    'O servidor não respondeu direito (ele pode estar sendo atualizado). Continue escrevendo: tentamos de novo em 20 segundos.',
+});
 
 export function PostComposer({
   data,
@@ -209,15 +196,24 @@ export function PostComposer({
   /** Seletor de cliente do post novo (some quando o post passa a existir). */
   clientPicker?: ReactNode;
 }) {
-  const [state, formAction, submitting] = useActionState<ComposerFormState, FormData>(
-    saveDraftAction,
+  // As duas Server Actions do composer sem conexão (o `fetch` rejeita, comum no celular) ou
+  // com a resposta inesperada do servidor (o 502 do proxy no deploy): viram uma recusa com o
+  // aviso junto dos botões, e a tela continua com o que foi escrito (os campos são
+  // controlados). Antes a falha derrubava o composer inteiro na página "Erro 500 … O ocorrido
+  // foi registrado", e o texto se perdia (ARQUITETURA, seções 15 e 18). O composer já depende
+  // de JavaScript (campos controlados, salvamento automático, mídias): por isso a função do
+  // `useActionState` pode envolver a Server Action.
+  const [state, formAction, submitting] = useFallbackActionState<ComposerFormState, FormData>(
+    salvarRascunho,
     null,
+    COMPOSER_MESSAGES.saveConnectionLost,
   );
   const guard = useFormSizeGuard(state);
   /** "Enviar para aprovação": salva e envia na mesma transação; no sucesso leva à página do post. */
-  const [sendState, sendAction, sending] = useActionState<ComposerSubmitState, FormData>(
-    sendForApprovalAction,
+  const [sendState, sendAction, sending] = useFallbackActionState<ComposerSubmitState, FormData>(
+    enviarParaAprovacao,
     null,
+    COMPOSER_MESSAGES.sendConnectionLost,
   );
   const formRef = useRef<HTMLFormElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -411,6 +407,10 @@ export function PostComposer({
     const saved = postRef.current;
     formData.set(POST_FORM_FIELDS.postUlid, saved?.ulid ?? '');
     formData.set(POST_FORM_FIELDS.expectedVersion, saved === null ? '' : String(saved.version));
+    formData.set(
+      POST_FORM_FIELDS.expectedLockVersion,
+      saved === null ? '' : String(saved.lockVersion),
+    );
     formData.set(APPROVAL_FORM_FIELDS.expectedStatus, saved?.status ?? '');
     if (exceedsServerActionBodyLimit(formData.entries(), sendStateRef.current)) {
       setLastResponse('send');
@@ -527,7 +527,7 @@ export function PostComposer({
       }
       busy.current = true;
       setAutosave({ kind: 'saving' });
-      autosalvarPost(formData)
+      callActionSafely(() => autosalvarPost(formData), AUTOSAVE_CONNECTION_MESSAGES)
         .then((result) => {
           // Livre antes de a tela mudar: um "Salvar rascunho" que esperava por este salvamento
           // (`saveQueued`) sai na renderização com a resposta e não pode encontrar `busy` ligado.
@@ -693,6 +693,9 @@ export function PostComposer({
         <input type="hidden" name={F.clientUlid} value={data.client.ulid} />
         <input type="hidden" name={F.postUlid} value={post?.ulid ?? ''} />
         <input type="hidden" name={F.expectedVersion} value={post?.version ?? ''} />
+        {/* Token de concorrência: qualquer gravação do post depois desta resposta (outra aba, o
+            envio, a decisão do cliente, o calendário) faz o salvamento seguinte receber 409. */}
+        <input type="hidden" name={F.expectedLockVersion} value={post?.lockVersion ?? ''} />
         {/* Situação que a tela mostra: um segundo envio (ou de uma aba antiga) recebe 409. */}
         <input
           type="hidden"
@@ -953,7 +956,7 @@ export function PostComposer({
               <span
                 className={
                   counters.lengthOver
-                    ? 'font-semibold text-rose-600'
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }
               >
@@ -962,7 +965,7 @@ export function PostComposer({
               <span
                 className={
                   counters.hashtagsOver
-                    ? 'font-semibold text-rose-600'
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }
               >
@@ -971,7 +974,7 @@ export function PostComposer({
               <span
                 className={
                   counters.mentionsOver
-                    ? 'font-semibold text-rose-600'
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }
               >

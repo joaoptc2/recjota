@@ -1,6 +1,11 @@
 'use client';
 
-import { useActionState, useEffect, useId } from 'react';
+import { useEffect, useId } from 'react';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Select } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
@@ -11,21 +16,29 @@ type State = ActionResult | null;
 /**
  * "Mudar papel" de uma pessoa (tela nova, AUTH-312): select compacto +
  * botão. O retorno (sucesso ou recusa, como "único proprietário ativo") vai
- * para o alerta do topo da página.
+ * para o alerta do topo da página. Sem conexão (ou com a resposta inesperada
+ * do servidor), o aviso também vai para o topo, que recebe o foco (a linha é
+ * montada de novo, com o papel que estava escolhido; ARQUITETURA §15).
  */
-export function RoleForm({
+export const RoleForm = withActionConnection(function RoleForm({
   action,
   roles,
   current,
   personName,
+  connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   roles: ReadonlyArray<{ value: string; label: string }>;
   current: string | null;
   personName: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
   const show = usePageFeedback();
+  const { state, formAction, onSubmit, draft } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { onLost: (message) => show({ ok: false, message }) },
+  );
   useEffect(() => {
     if (state !== null) {
       show({
@@ -38,7 +51,7 @@ export function RoleForm({
   // repetidos nem cortados; cada rótulo aponta para o próprio select.
   const selectId = useId();
   return (
-    <form action={formAction} className="flex items-center gap-2">
+    <form action={formAction} onSubmit={onSubmit} className="flex items-center gap-2">
       <label htmlFor={selectId} className="sr-only">
         Papel de {personName}
       </label>
@@ -48,7 +61,7 @@ export function RoleForm({
         key={current ?? 'sem-papel'}
         id={selectId}
         name="role"
-        defaultValue={current ?? ''}
+        defaultValue={draft?.role ?? current ?? ''}
         className="w-auto py-1.5 text-xs"
       >
         {current === null && <option value="">Sem papel</option>}
@@ -63,4 +76,4 @@ export function RoleForm({
       </SubmitButton>
     </form>
   );
-}
+});

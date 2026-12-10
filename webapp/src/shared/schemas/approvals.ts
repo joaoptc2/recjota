@@ -71,6 +71,13 @@ export const magicLinkDecisionSchema = z.object({
     .transform((value) => cleanSingleLineText(value ?? '').trim())
     .refine((value) => captionLength(value) <= APPROVAL_NAME_MAX, APPROVAL_MESSAGES.nameTooLong)
     .transform((value) => (value === '' ? null : value)),
+  /**
+   * Versão que o cartão do **lote** mostrava (o link de lote não é preso à
+   * versão): a decisão confere com o post travado e recusa (409) se a equipe
+   * editou e reenviou depois que a tela abriu. O link de um post já é preso à
+   * versão (`bound_version`) e ignora o campo. Ausente ou inválida = `null`.
+   */
+  expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
 });
 export type MagicLinkDecisionInput = z.input<typeof magicLinkDecisionSchema>;
 

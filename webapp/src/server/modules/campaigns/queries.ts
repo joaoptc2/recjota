@@ -7,6 +7,7 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { campaigns, clients, posts } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
+import { memoizePerRequest, memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   type ClientOption,
   displayTimezone,
@@ -214,3 +215,10 @@ export async function getEditCampaignPage(
     },
   };
 }
+
+/** Leituras das páginas de campanha uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadCampaignsPage = memoizePerRequestByQuery((ctx, query) =>
+  getCampaignsPage(ctx, query),
+);
+export const loadNewCampaignPage = memoizePerRequestByQuery(getNewCampaignPage);
+export const loadEditCampaignPage = memoizePerRequest(getEditCampaignPage);

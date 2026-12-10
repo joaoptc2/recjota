@@ -145,7 +145,7 @@ export function InstagramPreview({
         </div>
         <div className="relative aspect-square bg-slate-100 dark:bg-slate-800">
           {shown === undefined ? (
-            <div className="flex h-full items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex h-full items-center justify-center text-xs text-slate-600 dark:text-slate-400">
               sem mídia
             </div>
           ) : (
@@ -196,7 +196,7 @@ export function InstagramPreview({
         <div className="min-w-0 px-3 pb-3 pt-1 text-[13px] leading-snug [overflow-wrap:anywhere]">
           <span className="font-semibold">{username}</span>
           <span className="whitespace-pre-line" data-testid="preview-caption">{` ${short}`}</span>
-          {truncated && <span className="text-slate-400"> … mais</span>}
+          {truncated && <span className="text-slate-500 dark:text-slate-400"> … mais</span>}
         </div>
       </div>
     </div>

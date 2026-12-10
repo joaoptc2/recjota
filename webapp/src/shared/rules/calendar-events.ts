@@ -38,6 +38,13 @@ export const EVENT_MESSAGES = Object.freeze({
     'Este evento não existe mais (pode ter sido excluído). Volte para o calendário para ver como está agora.',
   clientArchived:
     'O cliente deste evento foi arquivado, e os eventos dele não mudam mais. Volte para o calendário.',
+  /** "Excluir evento" sem resposta do servidor: não dá para saber se a exclusão chegou. */
+  deleteConnectionLost: {
+    offline:
+      'Sem conexão com o servidor: não deu para confirmar se o evento foi excluído. Confira a conexão e tente de novo; se ele já não aparecer no calendário, não precisa.',
+    badResponse:
+      'O servidor não respondeu direito (ele pode estar sendo atualizado) e não deu para confirmar se o evento foi excluído. Aguarde alguns instantes e tente de novo; se ele já não aparecer no calendário, não precisa.',
+  },
 });
 
 export const EVENT_TYPE_CLASSES: Readonly<Record<CalendarEventType, string>> = Object.freeze({

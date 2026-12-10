@@ -1,7 +1,12 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { Checkbox, Field, fieldA11y, Input, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
@@ -26,29 +31,51 @@ const FIELDS = [
   'brandGuidelines',
 ] as const;
 
-/** Formulário "Configuração de aprovação" do cliente (client_settings). */
-export function ClientSettingsForm({
+/**
+ * Formulário "Configuração de aprovação" do cliente (client_settings). Sem
+ * conexão, volta com o que estava nos campos e o aviso junto do botão
+ * (ARQUITETURA §15).
+ */
+export const ClientSettingsForm = withActionConnection(function ClientSettingsForm({
   action,
   initial,
+  connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   initial: ClientSettingsValues;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<State>(connection, action, null);
+  const { state, formAction, draft } = connected;
   const failed = state !== null && !state.ok;
   const checked = (
     name: 'approvalRequired' | 'internalReviewRequired' | 'autoPublishOnApproval',
-  ) => (failed ? fieldValue(state, name) === 'on' : initial[name]);
+  ) => {
+    if (failed) {
+      return fieldValue(state, name) === 'on';
+    }
+    return draft !== null ? draft[name] === 'on' : initial[name];
+  };
   const deadline =
-    fieldValue(state, 'approvalDeadlineHours') ?? String(initial.approvalDeadlineHours);
-  const guidelines = fieldValue(state, 'brandGuidelines') ?? initial.brandGuidelines;
+    fieldValue(state, 'approvalDeadlineHours') ??
+    draft?.approvalDeadlineHours ??
+    String(initial.approvalDeadlineHours);
+  const guidelines =
+    fieldValue(state, 'brandGuidelines') ?? draft?.brandGuidelines ?? initial.brandGuidelines;
   const formKey = JSON.stringify(failed ? state.values : initial);
   const sizeGuard = useFormSizeGuard(state);
 
   return (
     <>
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
-      <form action={formAction} onSubmit={sizeGuard.onSubmit} className="space-y-4" noValidate>
+      <form
+        action={formAction}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
+        className="space-y-4"
+        noValidate
+      >
         {/* Só os campos são recriados quando o resultado muda (o `defaultValue` passa a
             ser o gravado ou o enviado): o botão de envio continua montado, e o foco de quem
             enviou fica nele em vez de cair no <body> (ARQUITETURA §15). */}
@@ -108,10 +135,11 @@ export function ClientSettingsForm({
             />
           </Field>
         </Fragment>
+        {connected.lostAlert}
         <div className="flex justify-end">
           <SubmitButton pendingLabel="Salvando…">Salvar configuração de aprovação</SubmitButton>
         </div>
       </form>
     </>
   );
-}
+});

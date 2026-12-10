@@ -24,6 +24,7 @@ function composerInput(formData: FormData) {
     clientUlid: formText(formData, F.clientUlid),
     postUlid: formText(formData, F.postUlid),
     expectedVersion: formText(formData, F.expectedVersion),
+    expectedLockVersion: formText(formData, F.expectedLockVersion),
     type: formText(formData, F.type),
     caption: formText(formData, F.caption),
     firstComment: formText(formData, F.firstComment),

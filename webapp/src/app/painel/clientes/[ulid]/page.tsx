@@ -223,7 +223,8 @@ export default async function ClientPage({
             <FutureSection
               title="Contas conectadas"
               module="A conexão com o Instagram"
-              phase="Fase C"
+              verb="chega"
+              phase="C"
               className="lg:col-span-2"
             >
               As contas do Instagram deste cliente aparecem aqui, com a validade do acesso e os
@@ -233,7 +234,8 @@ export default async function ClientPage({
             <FutureSection
               title="Arquivos na nuvem"
               module="A conexão com Google Drive e OneDrive"
-              phase="Fase C"
+              verb="chega"
+              phase="C"
             >
               As conexões com o Google Drive e o OneDrive do cliente aparecem aqui, com os arquivos
               importados de cada uma.
@@ -294,7 +296,8 @@ export default async function ClientPage({
               <FutureSection
                 title="Dados do cliente (LGPD)"
                 module="A exportação e a exclusão de dados"
-                phase="Fase D"
+                verb="chegam"
+                phase="D"
                 className="lg:col-span-3"
               >
                 Exportar tudo o que o sistema guarda sobre este cliente, ou apagar de vez.
@@ -351,7 +354,11 @@ export default async function ClientPage({
                         {member.canUnlink && (
                           <ActionButton
                             action={removerAcesso.bind(null, detail.ulid, member.ulid)}
-                            confirm={`Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir.`}
+                            confirm={
+                              member.isAgency
+                                ? `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir.`
+                                : `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação enviados a ela para este cliente deixam de valer.`
+                            }
                             confirmLabel="Remover acesso"
                           >
                             Remover acesso

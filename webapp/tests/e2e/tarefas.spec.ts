@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
@@ -348,4 +348,86 @@ test('título e nome de cliente longos sem espaço não alargam a tela (quadro e
   await page.getByRole('button', { name: 'Nova tarefa' }).click();
   await expect(page.getByRole('form', { name: /^Nova tarefa para Zz_/ })).toBeVisible();
   await expectNoHorizontalOverflow(page);
+});
+
+test('sem conexão: "Criar tarefa" volta com o que foi preenchido e o aviso junto do botão, com o foco; com a rede de volta, cria (B-19)', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Tarefas sem rede e2e ${tag}`);
+  const year = futureYear();
+  const title = `Tarefa sem rede ${tag}`;
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
+  const toggle = page.getByRole('button', { name: 'Nova tarefa' });
+  await waitForHydration(toggle);
+  await toggle.click();
+  await page.getByLabel('Título').fill(title);
+  await page.getByLabel('Prazo').fill(`${year}-03-12T18:30`);
+  await page.getByLabel('Prioridade').selectOption('high');
+
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.route((url) => url.pathname === '/painel/tarefas', offline);
+  await page.getByRole('button', { name: 'Criar tarefa' }).click();
+  const lost = page.getByTestId('action-connection-lost');
+  await expect(lost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
+  );
+  await expect(lost).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(page.getByLabel('Título')).toHaveValue(title);
+  await expect(page.getByLabel('Prazo')).toHaveValue(`${year}-03-12T18:30`);
+  await expect(page.getByLabel('Prioridade')).toHaveValue('high');
+  await expectNoHorizontalOverflow(page);
+  expect(
+    await withDatabase(async (db) => {
+      const { rows } = await db.query('select 1 from tasks where title = $1', [title]);
+      return rows.length;
+    }),
+  ).toBe(0);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await page.getByRole('button', { name: 'Criar tarefa' }).click();
+  await expect(page.getByTestId('task-success')).toHaveText(`Tarefa “${title}” criada em A fazer.`);
+  await expect(page.getByRole('button', { name: 'Nova tarefa' })).toBeFocused();
+  expect((await savedTask({ title })).priority).toBe('high');
+});
+
+test('"Todas as tarefas"/"Só as minhas" pelo teclado: o link escolhido continua com o foco (o filtro fica fora do trecho recriado, B-24)', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Tarefas filtro e2e ${tag}`);
+  const gestorId = await userId(DEMO.gestor.email);
+  const mine = await insertTask({
+    clientId: client.id,
+    title: `Minha ${tag}`,
+    assigneeId: gestorId,
+  });
+  const theirs = await insertTask({ clientId: client.id, title: `Da equipe ${tag}` });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
+  const filter = page.getByRole('navigation', { name: 'Filtro das tarefas' });
+  const onlyMine = filter.getByRole('link', { name: 'Só as minhas' });
+  const all = filter.getByRole('link', { name: 'Todas as tarefas' });
+  await waitForHydration(onlyMine);
+  await expect(card(page, theirs)).toBeVisible();
+
+  await onlyMine.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/mine=1/);
+  await expect(onlyMine).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, theirs)).toHaveCount(0);
+  await expect(card(page, mine)).toBeVisible();
+  await expect(onlyMine).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+  await all.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).not.toHaveURL(/mine=1/);
+  await expect(card(page, theirs)).toBeVisible();
+  await expect(all).toHaveAttribute('aria-current', 'page');
+  await expect(all).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 });

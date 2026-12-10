@@ -213,7 +213,8 @@ describe('telas de clientes', () => {
     expect(page).toContain('Últimos posts');
     expect(page).toContain('Nenhum post ainda');
     expect(page).toContain('/painel/posts/novo?cliente=');
-    expect(page).toContain('A exportação e a exclusão de dados chega na Fase D da nova versão');
+    expect(page).toContain('A exportação e a exclusão de dados chegam na Fase D da nova versão');
+    expect(page).not.toContain('dados chega na');
     expect(page).not.toContain('acme_ig');
     expect(page).toContain('Pessoas com acesso');
     expect(page).toContain('Aprovador do cliente');

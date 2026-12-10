@@ -404,11 +404,14 @@ describe('seção "Aprovação" da página do post', () => {
       canRevoke: false,
       canReissue: true,
     });
-    // O criador não gere links: nem revoga nem reemite.
-    expect((await getPostApprovalPanel(s.ctx.criador, post.ulid, NOW)).links[0]).toMatchObject({
-      canRevoke: false,
-      canReissue: false,
-    });
+    // O criador não gere links (sem approvals.request, ApprovalLinkPolicy `view`): o painel
+    // nem os carrega — o painel vai inteiro ao componente cliente, e o destinatário, as
+    // datas e os usos ficavam no payload do navegador dele (B-04, AUTH-136).
+    const creatorPanel = await getPostApprovalPanel(s.ctx.criador, post.ulid, NOW);
+    expect(creatorPanel.canManageLinks).toBe(false);
+    expect(creatorPanel.links).toEqual([]);
+    expect(JSON.stringify(creatorPanel)).not.toContain('Marcos da Acme');
+    expect(JSON.stringify(creatorPanel)).not.toContain(panel.links[0]?.ulid ?? 'sem-ulid');
     await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, NOW);
     const resent = await linksOf(post);
     const decisionToken = tokenOf(sent.links[0]?.url ?? '');

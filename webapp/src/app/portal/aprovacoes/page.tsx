@@ -3,12 +3,24 @@ import { ApprovalQueueBoard, ApprovalQueueFilters } from '@/components/approvals
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getApprovalQueue } from '@/server/modules/approvals/queue';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadPortalApprovalQueue } from '@/server/modules/approvals/queue';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 
-export const metadata: Metadata = { title: 'Aprovações' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireClientContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    () => loadPortalApprovalQueue(ctx, query),
+    () => 'Aprovações',
+  );
+}
 
 /**
  * `/portal/aprovacoes` (APROVACAO-121, TELAS-180): `viewAny` de Post
@@ -28,7 +40,7 @@ export default async function PortalApprovalsPage({
 }) {
   const ctx = await requireClientContext();
   const params = await searchParams;
-  const page = await withPageErrors(() => getApprovalQueue(ctx, 'portal', params));
+  const page = await withPageErrors(() => loadPortalApprovalQueue(ctx, params));
   return (
     <>
       <PageHeader variant="portal" title="Aprovações" subtitle="O que precisa da sua decisão" />

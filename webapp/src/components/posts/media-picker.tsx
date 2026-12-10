@@ -43,14 +43,33 @@ export const PICKER_MESSAGES = Object.freeze({
     'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
   emptyLibrary:
     'Nenhum arquivo na biblioteca deste cliente ainda. Envie imagens e vídeos aqui mesmo, ou pela tela Biblioteca.',
+  /** O arquivo foi enviado, mas a leitura que o põe no post não chegou (sem conexão, B-20). */
+  storedNotAdded:
+    'O arquivo foi enviado para a biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão e escolha o arquivo na lista abaixo.',
 });
 
+/**
+ * A recusa que a tela mostra como veio: o texto do servidor (`body.message`)
+ * ou o padrão. Qualquer outro erro (a rejeição do `fetch` sem rede, que traz o
+ * texto técnico do navegador em inglês, "Failed to fetch") vira o texto
+ * padrão, em pt-BR (B-20).
+ */
+class PickerLoadError extends Error {}
+
 async function fetchPicker(query: URLSearchParams, signal: AbortSignal): Promise<MediaPickerPage> {
-  const response = await fetch(`${POST_ROUTES.picker}?${query.toString()}`, {
-    headers: { Accept: 'application/json' },
-    signal,
-    cache: 'no-store',
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${POST_ROUTES.picker}?${query.toString()}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal.aborted) {
+      throw error;
+    }
+    throw new PickerLoadError(PICKER_MESSAGES.failed);
+  }
   const body = (await response.json().catch(() => null)) as {
     ok: boolean;
     message?: string;
@@ -59,7 +78,12 @@ async function fetchPicker(query: URLSearchParams, signal: AbortSignal): Promise
   if (body?.ok && body.data) {
     return body.data;
   }
-  throw new Error(body?.message ?? PICKER_MESSAGES.failed);
+  throw new PickerLoadError(body?.message ?? PICKER_MESSAGES.failed);
+}
+
+/** O texto da falha para a tela: só o que veio do servidor; o resto, o padrão. */
+function pickerFailureMessage(error: unknown): string {
+  return error instanceof PickerLoadError ? error.message : PICKER_MESSAGES.failed;
 }
 
 export function MediaPicker({
@@ -82,6 +106,8 @@ export function MediaPicker({
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
   const [state, setState] = useState<LoadState>({ kind: 'loading', previous: null });
+  /** O arquivo enviado aqui que não entrou no post (a leitura dele falhou). */
+  const [storedNotice, setStoredNotice] = useState<string | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const queryRef = useRef(query);
@@ -121,10 +147,7 @@ export function MediaPicker({
       .then((data) => setState({ kind: 'ready', page: data }))
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
-          setState({
-            kind: 'error',
-            message: error instanceof Error ? error.message : PICKER_MESSAGES.failed,
-          });
+          setState({ kind: 'error', message: pickerFailureMessage(error) });
         }
       });
     return () => controller.abort();
@@ -135,6 +158,7 @@ export function MediaPicker({
     (ulids: string[]) => {
       setPage(1);
       setReload((value) => value + 1);
+      setStoredNotice(null);
       const missing = ulids.filter((ulid) => !selectedRef.current.includes(ulid));
       if (missing.length === 0) {
         return;
@@ -149,7 +173,8 @@ export function MediaPicker({
             }
           }
         })
-        .catch(() => undefined);
+        // Antes a falha era engolida: o arquivo enviado não entrava no post e nada avisava.
+        .catch(() => setStoredNotice(PICKER_MESSAGES.storedNotAdded));
     },
     [clientUlid, onToggle],
   );
@@ -219,6 +244,15 @@ export function MediaPicker({
         </div>
       </div>
 
+      {storedNotice !== null && (
+        <p
+          className="text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300"
+          role="alert"
+          data-testid="picker-stored-notice"
+        >
+          {storedNotice}
+        </p>
+      )}
       <div aria-live="polite" aria-busy={state.kind === 'loading' || undefined}>
         {state.kind === 'loading' && (
           <p

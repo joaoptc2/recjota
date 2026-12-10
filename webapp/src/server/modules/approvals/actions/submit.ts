@@ -23,7 +23,7 @@ import {
 } from '@/shared/rules/approvals';
 import { composerSubmitSchema, submitApprovalSchema } from '@/shared/schemas/approvals';
 import { issuePostLink, toIssuedLink } from '../links';
-import { MailOutbox, notifyApprovalRequested } from '../notify';
+import { type FlushResult, MailOutbox, notifyApprovalRequested } from '../notify';
 import {
   type ApprovalRow,
   approversOf,
@@ -67,8 +67,16 @@ export interface SubmitResult {
   approvalCreated: boolean;
   /** Links emitidos agora (o token em claro só existe aqui). */
   links: IssuedLink[];
-  /** Quantos e-mails "Aprovação pendente" foram enfileirados. */
+  /**
+   * Quantos e-mails "Aprovação pendente" entraram na fila (contados no `flush`, depois do
+   * commit; dentro da transação, quantos aprovadores receberão).
+   */
   emails: number;
+  /**
+   * Quantos não entraram (Redis fora do ar, B-14): o pedido e os links valem, mas o
+   * aprovador não recebeu o e-mail — a tela diz isso em vez de "a caminho".
+   */
+  emailsFailed: number;
   /** O cliente não tem aprovador (`client_admin` ativo do tipo cliente). */
   withoutApprover: boolean;
 }
@@ -147,6 +155,7 @@ export async function submitLockedPost(
     approvalCreated: false,
     links: [],
     emails: 0,
+    emailsFailed: 0,
     withoutApprover: false,
   };
 
@@ -217,10 +226,23 @@ export async function submitLockedPost(
     );
   }
 
+  if (post === locked) {
+    // Reenvio da mesma versão (ou pedido aberto para um post que já aguardava o cliente):
+    // nenhuma coluna do post muda, mas a linha é gravada para o `lock_version` subir. Um
+    // composer aberto antes do envio recebe 409 em vez de criar a versão seguinte e tornar
+    // obsoletos os links que saem agora (B-08; ARQUITETURA §18).
+    const [touched] = await tx
+      .update(posts)
+      .set({ updatedAt: now })
+      .where(eq(posts.id, post.id))
+      .returning();
+    post = touched ?? post;
+  }
+
   // Um link por aprovador, com o e-mail dele (APROVACAO-021, APROVACAO-022).
   const timeZone = displayTimezone(client.timezone);
   const linkContext = { clientName: client.name, scheduledAt: post.scheduledAt, timeZone };
-  const approvers = await approversOf(post.clientId, tx);
+  const approvers = await approversOf(post.clientId, tx, { forLinks: true });
   for (const approver of approvers) {
     const issued = await issuePostLink(tx, {
       post,
@@ -272,8 +294,12 @@ export async function submitPostForApproval(
     assertSameAsScreen(post, { version: data.expectedVersion, status: data.expectedStatus });
     return submitLockedPost(tx, ctx, post, { now, outbox, issueAnonymousLink: true });
   });
-  await outbox.flush();
-  return result;
+  return withMailResult(result, await outbox.flush());
+}
+
+/** O resultado com a contagem real dos e-mails que entraram na fila (B-14). */
+function withMailResult<T extends SubmitResult>(result: T, flushed: FlushResult): T {
+  return { ...result, emails: flushed.mails.queued, emailsFailed: flushed.mails.failed };
 }
 
 export interface ComposerSubmitResult extends SubmitResult {
@@ -302,6 +328,11 @@ export async function saveAndSubmitForApproval(
       const current = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
       assertCan(ctx, postPolicy, 'requestApproval', current);
       assertSameAsScreen(current, { status: expectedStatus });
+      // Os aprovadores (FOR SHARE) antes do salvamento, que revoga os links
+      // da versão anterior: a ordem de "Remover acesso" (vínculo → links). Lidos
+      // só no envio, o composer segurava esses links e esperava o vínculo
+      // enquanto a remoção segurava o vínculo e esperava os links (40P01).
+      await approversOf(current.clientId, tx, { forLinks: true });
     }
     const saved = await savePostDraftInTransaction(tx, ctx, data, { mode: 'save' });
     const locked = await lockPostById(saved.post.id, tx);
@@ -312,6 +343,5 @@ export async function saveAndSubmitForApproval(
     });
     return { ...submitted, created: saved.created };
   });
-  await outbox.flush();
-  return result;
+  return withMailResult(result, await outbox.flush());
 }

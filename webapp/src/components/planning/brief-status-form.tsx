@@ -2,6 +2,7 @@
 
 import { type FormEvent, useId, useTransition } from 'react';
 import { mudarSituacaoBriefing } from '@/app/_actions/briefs';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/form';
@@ -33,11 +34,12 @@ export function BriefStatusForm({
     event.preventDefault();
     const value = String(new FormData(event.currentTarget).get('status') ?? '');
     startTransition(async () => {
-      try {
-        show(await mudarSituacaoBriefing(briefUlid, value));
-      } catch {
-        show({ ok: false, message: UNEXPECTED_CONNECTION_MESSAGE });
-      }
+      show(
+        await callActionSafely(
+          () => mudarSituacaoBriefing(briefUlid, value),
+          UNEXPECTED_CONNECTION_MESSAGE,
+        ),
+      );
     });
   }
 

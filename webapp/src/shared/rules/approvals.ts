@@ -231,7 +231,12 @@ export function decisionVerb(decision: ApprovalStatus): string {
 }
 
 /** Mensagem de sucesso da decisão pelo link mágico (APROVACAO-080). */
-export function decisionSuccessMessage(decision: ApprovalStatus): string {
+export function decisionSuccessMessage(decision: ApprovalStatus, teamNotified = true): string {
+  if (!teamNotified) {
+    // O e-mail para a equipe não entrou na fila (B-14): a decisão está gravada, mas "a
+    // equipe já foi avisada" seria falso.
+    return APPROVAL_MESSAGES.decidedByLinkTeamNotNotified(decision);
+  }
   switch (decision) {
     case ApprovalStatus.Approved:
       return APPROVAL_MESSAGES.approvedByLink;
@@ -307,6 +312,9 @@ export const APPROVAL_MESSAGES = Object.freeze({
   // Decisão (DecideApproval, APROVACAO-036, APROVACAO-073 a APROVACAO-078)
   invalidDecision: 'Decisão inválida.',
   alreadyDecided: 'Este post já foi decidido.',
+  /** Lote: a equipe editou e reenviou o post depois que a tela do lote abriu (B-10). */
+  batchVersionChanged: (version: number) =>
+    `Este post foi alterado depois que a tela abriu (agora está na versão ${version}) e não foi aprovado. Atualize a página para ver a versão nova antes de aprovar.`,
   rejectNeedsReason: 'Diga o motivo da reprovação: sem isso a equipe não sabe o que corrigir.',
   changesNeedNote: 'Descreva o ajuste desejado.',
   versionChanged:
@@ -320,8 +328,20 @@ export const APPROVAL_MESSAGES = Object.freeze({
   approvedByLink: 'Aprovado. A equipe já foi avisada.',
   rejectedByLink: 'Reprovado. A equipe recebeu o seu motivo.',
   changesByLink: 'Ajuste solicitado. A equipe recebeu o seu recado.',
+  /**
+   * Decisão gravada, mas o e-mail para a equipe não entrou na fila (serviço interno fora do
+   * ar, B-14). Tela do cliente: sem detalhe técnico, com o que fazer.
+   */
+  decidedByLinkTeamNotNotified: (decision: ApprovalStatus) =>
+    `${decision === ApprovalStatus.Approved ? 'Aprovado' : decision === ApprovalStatus.Rejected ? 'Reprovado' : 'Ajuste solicitado'}. A sua resposta ficou registrada, mas não conseguimos avisar a equipe por e-mail agora: ela vê a resposta ao abrir a fila de aprovação. Se for urgente, avise a equipe por outro canal.`,
   // Fila/portal (APROVACAO-082 a APROVACAO-085), para o passo D2
   decisionRecorded: 'Decisão registrada. A equipe foi avisada.',
+  /** A decisão pelo portal ou pela fila, com o e-mail à equipe que não saiu (B-14). */
+  decisionRecordedTeamNotNotified:
+    'Decisão registrada, mas não conseguimos avisar a equipe por e-mail agora: ela vê a decisão ao abrir a fila de aprovação. Se for urgente, avise a equipe por outro canal.',
+  /** "Aprovar todos" com o e-mail à equipe que não saiu (B-14): vai depois da contagem. */
+  approvedManyTeamNotNotified:
+    'Não conseguimos avisar a equipe por e-mail agora: ela vê as aprovações ao abrir a fila de aprovação.',
   nothingToApprove: 'Nada pendente para aprovar.',
   approvedMany: (count: number) => `${count} post(s) aprovado(s).`,
   linksSent: (count: number) => `Link enviado para ${count} pessoa(s).`,
@@ -344,6 +364,16 @@ export const APPROVAL_MESSAGES = Object.freeze({
   sentWithoutApprover:
     'Pedido aberto. Nenhum aprovador cadastrado neste cliente: use "Gerar link" na seção "Aprovação" abaixo para copiar o link ou mandar por WhatsApp.',
   resent: (emails: number) => `Links novos enviados — ${emails} e-mail(s) a caminho.`,
+  /**
+   * O pedido foi aberto (ou os links reemitidos), mas o e-mail "Aprovação pendente" não
+   * entrou na fila (serviço interno fora do ar, B-14). Os links valem e aparecem logo abaixo
+   * do retorno (página do post e fila); "Reemitir" manda o e-mail de novo.
+   */
+  emailNotSent: (failed: number, resent: boolean) =>
+    `${resent ? 'Links novos emitidos' : 'Pedido aberto'}, mas ${failed === 1 ? 'o e-mail para o aprovador não saiu' : `${failed} e-mails para os aprovadores não saíram`} agora: um serviço interno está fora do ar. Os links já valem e estão abaixo: copie ou mande por WhatsApp, ou use "Reemitir" em alguns minutos para o e-mail sair de novo.`,
+  /** O mesmo, no aviso da página do post depois do envio pelo composer (os links ficam em "Links enviados"). */
+  emailNotSentFromComposer:
+    'Pedido aberto, mas o e-mail para o aprovador não saiu agora: um serviço interno está fora do ar. Os links já valem: copie-os em "Links enviados", na seção "Aprovação" abaixo, ou use "Reemitir" em alguns minutos para o e-mail sair de novo.',
   // Recusas do envio
   alreadyApproved:
     'Este post já está aprovado. Para mandar de novo ao cliente, altere o conteúdo: a alteração cria uma versão nova e devolve o post para aprovação.',
@@ -370,10 +400,23 @@ export const APPROVAL_MESSAGES = Object.freeze({
     'Link novo emitido; os links anteriores desta pessoa para este post deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
   linkReissuedAvulso:
     'Link avulso novo emitido; os links avulsos anteriores deste post deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+  /**
+   * Reemitir um link de lote (sem post): a revogação alcança os links de lote
+   * da pessoa (ou os avulsos de lote) **no cliente inteiro**, não "deste post"
+   * (B-13). Nenhuma tela lista link de lote ainda; o texto fica certo para
+   * quando a fila oferecer o lote.
+   */
+  linkReissuedBatch:
+    'Link de lote novo emitido; os links de lote anteriores desta pessoa neste cliente deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+  linkReissuedBatchAvulso:
+    'Link de lote avulso novo emitido; os links de lote avulsos anteriores deste cliente deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
   linkReissueConnectionLost:
     'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido. Confira a conexão e atualize a página antes de tentar de novo.',
   linkReissuedEmailed:
     'Link novo emitido e enviado por e-mail; os links anteriores desta pessoa para este post deixaram de valer. Ele também está abaixo para copiar.',
+  /** Reemitido, mas o e-mail não entrou na fila (serviço interno fora do ar, B-14). */
+  linkReissuedEmailFailed:
+    'Link novo emitido, mas o e-mail não saiu agora: um serviço interno está fora do ar. Os links anteriores desta pessoa para este post deixaram de valer; copie o link abaixo ou mande por WhatsApp, ou use "Reemitir" de novo em alguns minutos.',
   /** Diálogo do "Reemitir" (vale também na linha de um link já revogado). */
   linkReissueConfirm:
     'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. O novo vai por e-mail se a pessoa ainda for aprovadora deste cliente, e aparece aqui para copiar ou mandar por WhatsApp.',

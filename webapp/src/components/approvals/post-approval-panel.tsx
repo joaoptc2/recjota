@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   type ApprovalPanelState,
   enviarPelaPagina,
@@ -8,9 +8,10 @@ import {
   revogarLink,
 } from '@/app/_actions/approvals';
 import {
-  type ActionConnection,
-  ActionConnectionBoundary,
-  ConnectionLostAlert,
+  type ConnectionProp,
+  callActionSafely,
+  useConnectedActionState,
+  withActionConnection,
 } from '@/components/feedback/action-connection';
 import { ActionButton } from '@/components/feedback/page-feedback';
 import { ConfirmButton } from '@/components/ui/confirm-button';
@@ -39,10 +40,10 @@ const OVERDUE_BADGE =
  * fica no botão (indisponível por `aria-disabled` durante o envio); se a tela
  * relida tirou o botão (o post foi para uma situação sem envio), o foco vai
  * para o retorno, nunca para o `<body>`. Sem conexão (o `fetch` da Server
- * Action rejeita), só o envio é montado de novo, com o aviso "Sem conexão com
- * o servidor…" no lugar do retorno, que recebe o foco (`ActionConnectionBoundary`;
- * antes a página inteira virava o "Erro 500"). "Revogar" sem conexão diz o
- * mesmo no topo da página.
+ * Action rejeita) ou com a resposta inesperada do servidor (o 502 do proxy no
+ * deploy), só o envio é montado de novo, com o aviso no lugar do retorno, que
+ * recebe o foco (`withActionConnection`; antes a página inteira virava o
+ * "Erro 500"). "Revogar" sem conexão diz o mesmo no topo da página.
  */
 export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
   return (
@@ -86,9 +87,7 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
 
         {/* Sem conexão, só o envio é montado de novo (com o aviso): os links reemitidos nas
             linhas abaixo continuam na tela. */}
-        <ActionConnectionBoundary<null>>
-          {(connection) => <SendForApproval panel={panel} connection={connection} />}
-        </ActionConnectionBoundary>
+        <SendForApproval panel={panel} />
 
         {panel.canManageLinks && <ApprovalLinksDetails links={panel.links} />}
       </div>
@@ -97,23 +96,23 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
 }
 
 /** O envio que cabe na situação e o retorno dele, com os links recém-emitidos. */
-function SendForApproval({
+const SendForApproval = withActionConnection(function SendForApproval({
   panel,
   connection,
-}: {
-  panel: PostApprovalPanel;
-  connection: ActionConnection<null>;
-}) {
-  const [state, formAction] = useActionState<ApprovalPanelState, FormData>(enviarPelaPagina, null);
+}: { panel: PostApprovalPanel } & ConnectionProp) {
+  const { state, formAction, onSubmit, lostAlert } = useConnectedActionState<ApprovalPanelState>(
+    connection,
+    enviarPelaPagina,
+    null,
+    { messages: APPROVAL_MESSAGES.sendConnectionLost },
+  );
   const feedbackRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const { settle } = connection;
 
   useEffect(() => {
     if (state === null) {
       return;
     }
-    settle();
     const frame = requestAnimationFrame(() => {
       const region = feedbackRef.current;
       if (
@@ -125,22 +124,14 @@ function SendForApproval({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [state, settle]);
+  }, [state]);
 
   const blockers = state !== null && !state.ok ? (state.errors.blockers ?? []) : [];
 
   return (
     <>
       {panel.sendLabel !== null && (
-        <form
-          action={formAction}
-          onSubmit={(event) => {
-            if (!event.defaultPrevented) {
-              connection.arm(null);
-            }
-          }}
-          noValidate
-        >
+        <form action={formAction} onSubmit={onSubmit} noValidate>
           <input type="hidden" name={F.postUlid} value={panel.postUlid} />
           <input type="hidden" name={F.expectedVersion} value={panel.version} />
           <input type="hidden" name={F.expectedStatus} value={panel.status} />
@@ -173,13 +164,11 @@ function SendForApproval({
           </Alert>
         )}
         {state?.ok && state.data && <IssuedLinks links={state.data.links} />}
-        {connection.lost !== null && (
-          <ConnectionLostAlert>{APPROVAL_MESSAGES.sendConnectionLost}</ConnectionLostAlert>
-        )}
+        {lostAlert}
       </div>
     </>
   );
-}
+});
 
 /**
  * "Links enviados ({n})": a lista dos links emitidos para o post, com
@@ -251,18 +240,14 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
                 confirmVariant="primary"
                 className="px-3 py-1.5 text-xs"
                 onConfirm={async () => {
-                  try {
-                    setReissued(await reemitirLink(link.ulid));
-                  } catch {
-                    // O `fetch` da Server Action rejeita sem rede: aviso na linha, sem afirmar
-                    // que nada mudou (não dá para saber se o pedido chegou ao servidor).
-                    setReissued({
-                      ok: false,
-                      message: APPROVAL_MESSAGES.linkReissueConnectionLost,
-                      errors: {},
-                      status: 0,
-                    });
-                  }
+                  // Sem rede (ou com a resposta inesperada do servidor): aviso na linha, sem
+                  // afirmar que nada mudou (não dá para saber se o pedido chegou ao servidor).
+                  setReissued(
+                    await callActionSafely(
+                      () => reemitirLink(link.ulid),
+                      APPROVAL_MESSAGES.linkReissueConnectionLost,
+                    ),
+                  );
                 }}
               >
                 Reemitir

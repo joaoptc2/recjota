@@ -114,6 +114,11 @@ export function useToast(): ToastApi {
   return api;
 }
 
+/** Como `useToast`, mas `null` fora do `<ToastProvider>` (componente usado também fora dele). */
+export function useOptionalToast(): ToastApi | null {
+  return useContext(ToastContext);
+}
+
 /** Mostra um aviso do servidor uma única vez, ao montar. */
 export function FlashToast({ message, type = 'success' }: { message: string; type?: AlertType }) {
   const { show } = useToast();

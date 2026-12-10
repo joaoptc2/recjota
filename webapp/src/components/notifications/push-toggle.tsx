@@ -3,6 +3,7 @@
 import { BellRing } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ativarAvisos, conferirAvisos, desativarAvisos } from '@/app/_actions/push';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { PUSH_MESSAGES, PUSH_SUBSCRIPTION_EVENT } from '@/shared/rules/push';
@@ -110,7 +111,10 @@ export function PushToggle({
         const registration = await navigator.serviceWorker.getRegistration('/');
         const subscription = registration ? await registration.pushManager.getSubscription() : null;
         if (subscription === null) return settle('off');
-        const result = await conferirAvisos({ endpoint: subscription.endpoint });
+        const result = await callActionSafely(
+          () => conferirAvisos({ endpoint: subscription.endpoint }),
+          PUSH_MESSAGES.offline,
+        );
         if (result.ok && result.data?.subscribed) return settle('on');
         if (result.ok) {
           // O navegador está inscrito, mas não para quem está logado: de outra pessoa que usou
@@ -163,12 +167,16 @@ export function PushToggle({
       }
     }
     const json = subscription.toJSON();
-    const result = await ativarAvisos({
-      endpoint: json.endpoint ?? subscription.endpoint,
-      p256dh: json.keys?.p256dh,
-      auth: json.keys?.auth,
-      expirationTime: json.expirationTime ?? null,
-    });
+    const result = await callActionSafely(
+      () =>
+        ativarAvisos({
+          endpoint: json.endpoint ?? subscription.endpoint,
+          p256dh: json.keys?.p256dh,
+          auth: json.keys?.auth,
+          expirationTime: json.expirationTime ?? null,
+        }),
+      PUSH_MESSAGES.offline,
+    );
     if (result.ok) {
       announceSubscription(subscription.endpoint);
       setState('on');
@@ -182,7 +190,10 @@ export function PushToggle({
     const registration = await navigator.serviceWorker.getRegistration('/');
     const subscription = registration ? await registration.pushManager.getSubscription() : null;
     if (subscription !== null) {
-      const result = await desativarAvisos({ endpoint: subscription.endpoint });
+      const result = await callActionSafely(
+        () => desativarAvisos({ endpoint: subscription.endpoint }),
+        PUSH_MESSAGES.offline,
+      );
       if (!result.ok) {
         setFeedback({ type: 'error', text: result.message });
         return;

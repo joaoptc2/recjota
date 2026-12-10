@@ -21,6 +21,8 @@ import {
   users,
 } from '@/server/db/schema';
 import { formatInTimeZone } from '@/server/lib/dates';
+import { NotFoundError } from '@/server/lib/errors';
+import { memoizePerRequest, memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   byName,
   type ClientOption,
@@ -46,9 +48,15 @@ import {
   type MeasuredPost,
 } from '@/shared/rules/best-hours';
 import { formatDateTimeIn, formatLocalWithUtcIn, toLocalInputIn } from '@/shared/rules/datetime';
-import { accountHandle, accountOptionLabel, captionCounters } from '@/shared/rules/posts';
+import {
+  accountHandle,
+  accountOptionLabel,
+  captionCounters,
+  VERSIONS_PER_POST,
+} from '@/shared/rules/posts';
 import { limitText } from '@/shared/rules/text';
 import { findPostByUlid, type PostRow } from './records';
+import { POST_MESSAGES } from './rules';
 
 /**
  * Leituras do módulo de posts para as telas. Post por ULID carregado sem
@@ -86,6 +94,7 @@ export function toPostState(post: PostRow): ComposerPostState {
     approvalLabel: ApprovalStatus.label(post.approvalStatus),
     approvalClasses: ApprovalStatus.badgeClasses(post.approvalStatus),
     version: post.currentVersion,
+    lockVersion: post.lockVersion,
     scheduledAtIso: post.scheduledAt === null ? null : post.scheduledAt.toISOString(),
   };
 }
@@ -337,13 +346,18 @@ export async function getNewPostPage(
 /**
  * `/painel/posts/<ulid>/editar` (POSTS-149, POSTS-168): `update` no post
  * (posts.update no cliente **e** status editável; post de outro cliente ou
- * não editável → 403, como no Laravel).
+ * não editável → 403, como no Laravel). Post de cliente arquivado → 404
+ * (`clientArchivedEdit`), como evento, tarefa, campanha e briefing (seção 19):
+ * o composer abriria e todo salvamento seria recusado.
  */
 export async function getEditPostPage(ctx: RequestContext, ulid: string): Promise<ComposerData> {
   const db = getDb();
   const post = await findPostByUlid(ulid, db);
   assertCan(ctx, postPolicy, 'update', post);
   const client = await clientOf(post, db);
+  if (client.deletedAt !== null) {
+    throw new NotFoundError(POST_MESSAGES.clientArchivedEdit);
+  }
   return composerDataFor(ctx, client, post, db);
 }
 
@@ -372,12 +386,15 @@ export interface PostDetail {
   scheduleLabel: string;
   counters: ReturnType<typeof captionCounters>;
   media: ComposerMedia[];
+  /** As `VERSIONS_PER_POST` versões mais recentes (da maior para a menor). */
   versions: Array<{
     version: number;
     summary: string | null;
     authorName: string | null;
     createdAtLabel: string;
   }>;
+  /** Quantas versões o post tem ao todo (para "Mostrando as 20 … de N"). */
+  versionsTotal: number;
   comments: Array<{
     id: string;
     authorName: string;
@@ -398,13 +415,16 @@ export interface PostDetail {
 /**
  * `/painel/posts/<ulid>` (POSTS-184): `view` no post. Comentários pelo
  * `visibleTo`: usuário do cliente não vê os internos (POSTS-165); mais
- * recentes primeiro (POSTS-321).
+ * recentes primeiro (POSTS-321). Post de cliente arquivado (só owner/admin
+ * o alcançam) abre para leitura: sem "Editar post" e sem o formulário de
+ * comentário, que o servidor recusaria (404).
  */
 export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<PostDetail> {
   const db = getDb();
   const post = await findPostByUlid(ulid, db);
   assertCan(ctx, postPolicy, 'view', post);
   const client = await clientOf(post, db);
+  const active = client.deletedAt === null;
   const timeZone = displayTimezone(client.timezone);
 
   const [account] =
@@ -449,7 +469,15 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
     .from(postVersions)
     .leftJoin(users, eq(users.id, postVersions.createdBy))
     .where(eq(postVersions.postId, post.id))
-    .orderBy(desc(postVersions.version));
+    .orderBy(desc(postVersions.version))
+    .limit(VERSIONS_PER_POST);
+  const [{ versionsTotal } = { versionsTotal: 0 }] =
+    versionRows.length < VERSIONS_PER_POST
+      ? [{ versionsTotal: versionRows.length }]
+      : await db
+          .select({ versionsTotal: sql<number>`count(*)::int` })
+          .from(postVersions)
+          .where(eq(postVersions.postId, post.id));
 
   const commentConditions = [
     eq(comments.commentableType, MorphType.Post),
@@ -493,6 +521,7 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       authorName: row.authorName,
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
     })),
+    versionsTotal,
     comments: commentRows.map((row, index) => ({
       // Chave da lista: posição (o id inteiro não sai do servidor).
       id: `c${index}`,
@@ -503,9 +532,9 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
     })),
     permissions: {
-      canEdit: can(ctx, postPolicy, 'update', post),
-      canComment: can(ctx, commentPolicy, 'create'),
-      canCommentInternally: can(ctx, commentPolicy, 'createInternal'),
+      canEdit: active && can(ctx, postPolicy, 'update', post),
+      canComment: active && can(ctx, commentPolicy, 'create'),
+      canCommentInternally: active && can(ctx, commentPolicy, 'createInternal'),
     },
   };
 }
@@ -589,3 +618,12 @@ export async function getClientRecentPosts(
 export function savedAtLabel(timeZone: string | null, now: Date = new Date()): string {
   return formatInTimeZone(now, 'HH:mm:ss', displayTimezone(timeZone));
 }
+
+/**
+ * Leituras das páginas de post uma vez por requisição: a página e o
+ * `generateMetadata` dela usam a mesma (mesma autorização; o 403 vira o
+ * título da página de acesso negado, B-26).
+ */
+export const loadPostDetailPage = memoizePerRequest(getPostDetail);
+export const loadEditPostPage = memoizePerRequest(getEditPostPage);
+export const loadNewPostPage = memoizePerRequestByQuery(getNewPostPage);

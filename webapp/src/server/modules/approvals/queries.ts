@@ -31,6 +31,9 @@ import { approvalsOfPost, approversOf, clientBasics, settingsOfClient } from './
 const NO_PERMISSION_NOTE =
   'Seu papel não envia posts para aprovação: quando estiver pronto, avise um gestor.';
 
+const CLIENT_ARCHIVED_NOTE =
+  'O cliente deste post foi arquivado, e os posts dele não vão mais para aprovação.';
+
 /** Quantos links a lista "Links enviados" mostra por post (os mais recentes). */
 export const LINKS_PER_POST = 30;
 
@@ -103,16 +106,24 @@ export async function getPostApprovalPanel(
   const hasApprovers = (await approversOf(post.clientId, db)).length > 0;
   const internalReview = settings?.internalReviewRequired === true;
 
-  const linkRows = await db
-    .select()
-    .from(approvalLinks)
-    .where(eq(approvalLinks.postId, post.id))
-    .orderBy(desc(approvalLinks.createdAt), desc(approvalLinks.id))
-    .limit(LINKS_PER_POST);
+  const clientArchived = client.deletedAt !== null;
+  // Os links emitidos (destinatário, datas, usos) só são lidos para quem os
+  // gere (ApprovalLinkPolicy `view`, AUTH-136), como na fila da agência: o
+  // painel inteiro vai ao componente cliente, e esconder só na tela deixava
+  // os dados no payload do navegador do criador (B-04).
+  const canManageLinks = can(ctx, approvalLinkPolicy, 'view', { clientId: post.clientId });
+  const linkRows = canManageLinks
+    ? await db
+        .select()
+        .from(approvalLinks)
+        .where(eq(approvalLinks.postId, post.id))
+        .orderBy(desc(approvalLinks.createdAt), desc(approvalLinks.id))
+        .limit(LINKS_PER_POST)
+    : [];
   const links = toLinkRows(ctx, linkRows, {
     currentVersion: post.currentVersion,
     hasPending: pending !== null,
-    clientArchived: client.deletedAt !== null,
+    clientArchived,
     timeZone,
     now,
   });
@@ -147,12 +158,13 @@ export async function getPostApprovalPanel(
             note: decided.decisionNote,
           },
     internalReviewRequired: internalReview,
-    sendLabel: canRequest
-      ? approvalSendLabel(post.status, internalReview, pending !== null, hasApprovers)
-      : null,
-    sendNote: canRequest ? null : NO_PERMISSION_NOTE,
+    sendLabel:
+      canRequest && !clientArchived
+        ? approvalSendLabel(post.status, internalReview, pending !== null, hasApprovers)
+        : null,
+    sendNote: !canRequest ? NO_PERMISSION_NOTE : clientArchived ? CLIENT_ARCHIVED_NOTE : null,
     links,
-    canManageLinks: can(ctx, approvalLinkPolicy, 'view', { clientId: post.clientId }),
+    canManageLinks,
     hasApprovers,
   };
 }

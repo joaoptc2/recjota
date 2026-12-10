@@ -5,16 +5,18 @@ import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useId, useState, useTransition } from 'react';
 import { criarPasta, excluirPasta, renomearPasta } from '@/app/_actions/media';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { DialogClose, DialogContent, DialogRoot, DialogTrigger } from '@/components/ui/dialog';
 import { Alert } from '@/components/ui/display';
+import { focusAfterNavigation } from '@/components/ui/focus-after-navigation-attribute';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
 import type { ActionResult } from '@/server/lib/action-result';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
 import { exceedsServerActionBodyLimit, FORM_TOO_LARGE_MESSAGE } from '@/shared/rules/form-size';
-import { MEDIA_FOLDER_NAME_MAX } from '@/shared/rules/media';
+import { MEDIA_FOLDER_NAME_MAX, MEDIA_LIBRARY_CONNECTION_MESSAGES } from '@/shared/rules/media';
 
 interface FolderLink {
   ulid: string;
@@ -24,9 +26,22 @@ interface FolderLink {
 type Filters = { busca: string; tipo: string };
 
 /**
+ * O item atual da trilha ("Todas as mídias" ou a pasta aberta): recebe o foco
+ * quando o chip ou o link da trilha que levou até ele some com a navegação
+ * (B-24; `FocusAfterNavigation`, ARQUITETURA §15). Focável pelo script, fora
+ * da ordem do Tab.
+ */
+const CURRENT_FOLDER_ID = 'pasta-atual';
+const CURRENT_FOLDER_CLASSES =
+  'rounded outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600';
+
+/**
  * Formulário de nome de pasta num diálogo ("Nova pasta", "Renomear pasta"):
  * o erro aparece sob o campo; no sucesso o diálogo fecha e o retorno vai
- * para o alerta do topo da página.
+ * para o alerta do topo da página. Sem conexão (ou com a resposta inesperada
+ * do servidor), o diálogo continua aberto com o nome digitado, o aviso e o
+ * foco no botão (`callActionSafely` no `submit`; antes a página inteira virava
+ * o "Erro 500", ARQUITETURA §15).
  */
 function FolderNameDialog({
   trigger,
@@ -152,13 +167,19 @@ export function FolderBar({
         <ol className="flex flex-wrap items-center gap-1 text-sm">
           <li className="min-w-0 max-w-full">
             {current === null ? (
-              <span aria-current="page" className="font-medium">
+              <span
+                id={CURRENT_FOLDER_ID}
+                tabIndex={-1}
+                aria-current="page"
+                className={`font-medium ${CURRENT_FOLDER_CLASSES}`}
+              >
                 Todas as mídias
               </span>
             ) : (
               <NextLink
                 href={href(null)}
                 onClick={clearFeedback}
+                {...focusAfterNavigation(CURRENT_FOLDER_ID)}
                 className="text-brand-700 hover:underline dark:text-brand-300"
               >
                 Todas as mídias
@@ -171,13 +192,19 @@ export function FolderBar({
                 /
               </span>
               {index === breadcrumb.length - 1 ? (
-                <span aria-current="page" className="min-w-0 font-medium [overflow-wrap:anywhere]">
+                <span
+                  id={CURRENT_FOLDER_ID}
+                  tabIndex={-1}
+                  aria-current="page"
+                  className={`min-w-0 font-medium [overflow-wrap:anywhere] ${CURRENT_FOLDER_CLASSES}`}
+                >
                   {item.name}
                 </span>
               ) : (
                 <NextLink
                   href={href(item.ulid)}
                   onClick={clearFeedback}
+                  {...focusAfterNavigation(CURRENT_FOLDER_ID)}
                   className="min-w-0 text-brand-700 [overflow-wrap:anywhere] hover:underline dark:text-brand-300"
                 >
                   {item.name}
@@ -194,6 +221,7 @@ export function FolderBar({
             key={folder.ulid}
             href={href(folder.ulid)}
             onClick={clearFeedback}
+            {...focusAfterNavigation(CURRENT_FOLDER_ID)}
             title={folder.name}
             className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm hover:border-brand-300 hover:bg-brand-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
           >
@@ -211,7 +239,12 @@ export function FolderBar({
             title={current === null ? 'Nova pasta' : `Nova pasta em "${current.name}"`}
             submitLabel="Criar pasta"
             defaultName=""
-            submit={(formData) => criarPasta(clientUlid, current?.ulid ?? null, null, formData)}
+            submit={(formData) =>
+              callActionSafely(
+                () => criarPasta(clientUlid, current?.ulid ?? null, null, formData),
+                MEDIA_LIBRARY_CONNECTION_MESSAGES.folder,
+              )
+            }
             trigger={
               <Button variant="secondary" className="gap-1.5 px-3 py-1.5 text-sm">
                 <FolderPlus aria-hidden="true" size={16} strokeWidth={1.7} />
@@ -226,7 +259,12 @@ export function FolderBar({
               title="Renomear pasta"
               submitLabel="Salvar nome"
               defaultName={current.name}
-              submit={(formData) => renomearPasta(current.ulid, null, formData)}
+              submit={(formData) =>
+                callActionSafely(
+                  () => renomearPasta(current.ulid, null, formData),
+                  MEDIA_LIBRARY_CONNECTION_MESSAGES.folder,
+                )
+              }
               trigger={
                 <Button variant="ghost" className="gap-1.5 px-3 py-1.5 text-sm">
                   <Pencil aria-hidden="true" size={15} strokeWidth={1.7} />
@@ -243,7 +281,10 @@ export function FolderBar({
               variant="ghost"
               className="px-3 py-1.5 text-sm text-rose-700 dark:text-rose-300"
               onConfirm={async () => {
-                const result = await excluirPasta(current.ulid);
+                const result = await callActionSafely(
+                  () => excluirPasta(current.ulid),
+                  MEDIA_LIBRARY_CONNECTION_MESSAGES.folderDelete,
+                );
                 if (result.ok) {
                   router.replace(href(parent?.ulid ?? null), { scroll: false });
                 }

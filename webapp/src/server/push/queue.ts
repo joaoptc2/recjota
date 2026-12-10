@@ -1,5 +1,5 @@
 import 'server-only';
-import { enqueue, JobName } from '@/server/jobs/queues';
+import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
 import { createLogger } from '@/server/lib/logger';
 import type { PushMessage } from '@/shared/rules/push';
 import { getPushConfig } from './config';
@@ -19,9 +19,17 @@ export interface QueuedPush {
   message: PushMessage;
 }
 
-export async function queuePushes(items: readonly QueuedPush[]): Promise<number> {
+/**
+ * Os jobs `send-push` dos pedidos (só de quem tem aparelho inscrito), para o
+ * `MailOutbox` enfileirar junto com os e-mails (B-14). Com o push desligado,
+ * nenhum; sem conseguir conferir as inscrições, nenhum, e todos contam como
+ * não enviados.
+ */
+export async function preparePushes(
+  items: readonly QueuedPush[],
+): Promise<{ items: EnqueueItem<typeof JobName.SendPush>[]; failed: number }> {
   if (items.length === 0 || !getPushConfig().enabled) {
-    return 0;
+    return { items: [], failed: 0 };
   }
   let subscribed: Set<number>;
   try {
@@ -31,22 +39,33 @@ export async function queuePushes(items: readonly QueuedPush[]): Promise<number>
       { err: error },
       'Não foi possível conferir os aparelhos inscritos; push não enviado.',
     );
+    return { items: [], failed: items.length };
+  }
+  return {
+    items: items
+      .filter((item) => subscribed.has(item.userId))
+      .map((item) => ({
+        name: JobName.SendPush,
+        payload: { userId: item.userId, ...item.message },
+      })),
+    failed: 0,
+  };
+}
+
+/** Enfileira os pushes de uma vez; devolve quantos entraram (falha do Redis vai para o log). */
+export async function queuePushes(items: readonly QueuedPush[]): Promise<number> {
+  const prepared = await preparePushes(items);
+  if (prepared.items.length === 0) {
     return 0;
   }
-  let queued = 0;
-  for (const item of items) {
-    if (!subscribed.has(item.userId)) {
-      continue;
-    }
-    try {
-      await enqueue(JobName.SendPush, { userId: item.userId, ...item.message });
-      queued += 1;
-    } catch (error) {
-      log.error(
-        { err: error, tag: item.message.tag },
-        'Push não enfileirado (a ação já foi gravada).',
-      );
-    }
+  try {
+    await enqueueMany(prepared.items);
+    return prepared.items.length;
+  } catch (error) {
+    log.error(
+      { err: error, tags: prepared.items.map((item) => item.payload.tag) },
+      'Push não enfileirado (a ação já foi gravada).',
+    );
+    return 0;
   }
-  return queued;
 }

@@ -1,12 +1,17 @@
 'use client';
 
 import NextLink from 'next/link';
-import { useActionState } from 'react';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { LinkButton } from '@/components/ui/button';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import { ROUTES } from '@/shared/routes';
+import { AUTH_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH } from '@/shared/schemas/auth';
 import { FormAlerts, fieldErrors, fieldValue } from './form-state';
 
@@ -14,19 +19,43 @@ import { FormAlerts, fieldErrors, fieldValue } from './form-state';
  * Formulários das telas de acesso (textos e campos do Laravel,
  * `resources/views/auth/*.blade.php`). Funcionam também sem JavaScript: a
  * Server Action é o `action` do formulário. A senha nunca volta preenchida.
+ *
+ * Sem conexão (ou com a resposta inesperada do servidor, como o 502 do proxy
+ * no deploy), o formulário volta com o que estava nos campos (menos a senha)
+ * e o aviso junto do botão, com o foco, em vez de a tela virar o "Erro 500"
+ * (ARQUITETURA §15).
  */
 
 type State = ActionResult | null;
 type FormAction = (state: State, formData: FormData) => Promise<State>;
 
-export function LoginForm({ action, returnTo }: { action: FormAction; returnTo?: string | null }) {
-  const [state, formAction] = useActionState(action, null);
+/** O que estava no campo no envio sem resposta (o `fieldValue` do erro vem antes). */
+function typedValue(
+  state: State,
+  draft: Readonly<Record<string, string>> | null,
+  field: string,
+): string | undefined {
+  return fieldValue(state, field) ?? draft?.[field];
+}
+
+export const LoginForm = withActionConnection(function LoginForm({
+  action,
+  returnTo,
+  connection,
+}: { action: FormAction; returnTo?: string | null } & ConnectionProp) {
+  const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { messages: AUTH_CONNECTION_MESSAGES },
+  );
   const email = fieldErrors(state, 'email');
   const password = fieldErrors(state, 'password');
+  const typedEmail = typedValue(state, draft, 'email');
   return (
     <>
       <FormAlerts state={state} fields={['email', 'password']} />
-      <form action={formAction} className="space-y-4" noValidate>
+      <form action={formAction} onSubmit={onSubmit} className="space-y-4" noValidate>
         {returnTo ? <input type="hidden" name="returnTo" value={returnTo} /> : null}
         <Field id="email" label="E-mail" errors={email}>
           <Input
@@ -38,8 +67,8 @@ export function LoginForm({ action, returnTo }: { action: FormAction; returnTo?:
             autoComplete="username"
             required
             autoFocus
-            defaultValue={fieldValue(state, 'email')}
-            key={`email-${fieldValue(state, 'email') ?? ''}`}
+            defaultValue={typedEmail}
+            key={`email-${typedEmail ?? ''}`}
           />
         </Field>
         <Field id="password" label="Senha" errors={password}>
@@ -60,21 +89,31 @@ export function LoginForm({ action, returnTo }: { action: FormAction; returnTo?:
             Esqueci a senha
           </NextLink>
         </div>
+        {lostAlert}
         <SubmitButton block pendingLabel="Entrando…">
           Entrar
         </SubmitButton>
       </form>
     </>
   );
-}
+});
 
-export function ForgotPasswordForm({ action }: { action: FormAction }) {
-  const [state, formAction] = useActionState(action, null);
+export const ForgotPasswordForm = withActionConnection(function ForgotPasswordForm({
+  action,
+  connection,
+}: { action: FormAction } & ConnectionProp) {
+  const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { messages: FORM_CONNECTION_MESSAGES },
+  );
   const email = fieldErrors(state, 'email');
+  const typedEmail = typedValue(state, draft, 'email');
   return (
     <>
       <FormAlerts state={state} fields={['email']} />
-      <form action={formAction} className="space-y-4" noValidate>
+      <form action={formAction} onSubmit={onSubmit} className="space-y-4" noValidate>
         <Field id="email" label="E-mail" errors={email}>
           <Input
             {...fieldA11y('email', email)}
@@ -85,10 +124,11 @@ export function ForgotPasswordForm({ action }: { action: FormAction }) {
             autoComplete="username"
             required
             autoFocus
-            defaultValue={fieldValue(state, 'email')}
-            key={`email-${fieldValue(state, 'email') ?? ''}`}
+            defaultValue={typedEmail}
+            key={`email-${typedEmail ?? ''}`}
           />
         </Field>
+        {lostAlert}
         <SubmitButton block>Enviar link</SubmitButton>
         <LinkButton href={ROUTES.login} variant="secondary" block>
           Voltar ao login
@@ -96,25 +136,31 @@ export function ForgotPasswordForm({ action }: { action: FormAction }) {
       </form>
     </>
   );
-}
+});
 
-export function ResetPasswordForm({
+export const ResetPasswordForm = withActionConnection(function ResetPasswordForm({
   action,
   token,
   email,
+  connection,
 }: {
   action: FormAction;
   token: string;
   email: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { messages: AUTH_CONNECTION_MESSAGES },
+  );
   const emailErrors = fieldErrors(state, 'email');
   const password = fieldErrors(state, 'password');
-  const typedEmail = fieldValue(state, 'email') ?? email;
+  const typedEmail = typedValue(state, draft, 'email') ?? email;
   return (
     <>
       <FormAlerts state={state} fields={['email', 'password', 'passwordConfirmation', 'token']} />
-      <form action={formAction} className="space-y-4" noValidate>
+      <form action={formAction} onSubmit={onSubmit} className="space-y-4" noValidate>
         <input type="hidden" name="token" value={token} />
         <Field id="email" label="E-mail" errors={emailErrors ?? fieldErrors(state, 'token')}>
           <Input
@@ -150,29 +196,36 @@ export function ResetPasswordForm({
             required
           />
         </Field>
+        {lostAlert}
         <SubmitButton block>Redefinir senha</SubmitButton>
       </form>
     </>
   );
-}
+});
 
-export function InvitationForm({
+export const InvitationForm = withActionConnection(function InvitationForm({
   action,
   email,
   name,
+  connection,
 }: {
   action: FormAction;
   email: string;
   name: string | null;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { messages: AUTH_CONNECTION_MESSAGES },
+  );
   const nameErrors = fieldErrors(state, 'name');
   const password = fieldErrors(state, 'password');
-  const typedName = fieldValue(state, 'name') ?? name ?? '';
+  const typedName = typedValue(state, draft, 'name') ?? name ?? '';
   return (
     <>
       <FormAlerts state={state} fields={['name', 'password', 'passwordConfirmation']} />
-      <form action={formAction} className="space-y-4" noValidate>
+      <form action={formAction} onSubmit={onSubmit} className="space-y-4" noValidate>
         <Field id="invitation-email" label="E-mail">
           <Input id="invitation-email" type="email" value={email} disabled readOnly />
         </Field>
@@ -209,24 +262,34 @@ export function InvitationForm({
             required
           />
         </Field>
+        {lostAlert}
         <SubmitButton block>Ativar meu acesso</SubmitButton>
       </form>
     </>
   );
-}
+});
 
 /** `accessKey`: chave de instalação do link (`?chave=`), reenviada à Server Action. */
-export function FirstOwnerForm({ action, accessKey }: { action: FormAction; accessKey: string }) {
-  const [state, formAction] = useActionState(action, null);
+export const FirstOwnerForm = withActionConnection(function FirstOwnerForm({
+  action,
+  accessKey,
+  connection,
+}: { action: FormAction; accessKey: string } & ConnectionProp) {
+  const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<State>(
+    connection,
+    action,
+    null,
+    { messages: AUTH_CONNECTION_MESSAGES },
+  );
   const nameErrors = fieldErrors(state, 'name');
   const emailErrors = fieldErrors(state, 'email');
   const password = fieldErrors(state, 'password');
-  const typedName = fieldValue(state, 'name') ?? '';
-  const typedEmail = fieldValue(state, 'email') ?? '';
+  const typedName = typedValue(state, draft, 'name') ?? '';
+  const typedEmail = typedValue(state, draft, 'email') ?? '';
   return (
     <>
       <FormAlerts state={state} fields={['name', 'email', 'password', 'passwordConfirmation']} />
-      <form action={formAction} className="space-y-4" noValidate>
+      <form action={formAction} onSubmit={onSubmit} className="space-y-4" noValidate>
         <input type="hidden" name="chave" value={accessKey} />
         <Field id="name" label="Seu nome" errors={nameErrors}>
           <Input
@@ -274,8 +337,9 @@ export function FirstOwnerForm({ action, accessKey }: { action: FormAction; acce
             required
           />
         </Field>
+        {lostAlert}
         <SubmitButton block>Concluir instalação</SubmitButton>
       </form>
     </>
   );
-}
+});

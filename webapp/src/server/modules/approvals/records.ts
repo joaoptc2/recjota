@@ -161,9 +161,21 @@ export async function clientBasics(clientId: number, db: DbOrTx) {
  * Aprovadores do cliente: usuários do tipo cliente, ativos e não excluídos, com o papel
  * `client_admin` **no vínculo** (`client_user.role`), por nome e id
  * (APROVACAO-021, APROVACAO-107; o papel em dois lugares, APROVACAO-294).
+ *
+ * `forLinks: true` (quem emite links para essas pessoas, dentro da transação):
+ * `FOR SHARE` nas linhas de `client_user` e `users`. "Remover acesso", "Mudar
+ * papel" e a desativação mexem nessas linhas e revogam os links do e-mail na
+ * mesma transação (`revokeValidLinksOfEmail`): com a trava, o envio que leu a
+ * pessoa como aprovadora termina antes de a remoção revogar (e o link dele é
+ * revogado junto), e o envio que chega durante a remoção espera e já não a
+ * encontra. Sem ela, um link emitido no meio da remoção ficaria valendo.
  */
-export async function approversOf(clientId: number, db: DbOrTx): Promise<Person[]> {
-  return db
+export async function approversOf(
+  clientId: number,
+  db: DbOrTx,
+  options: { forLinks?: boolean } = {},
+): Promise<Person[]> {
+  const query = db
     .select({ id: users.id, name: users.name, email: users.email })
     .from(clientUser)
     .innerJoin(users, eq(users.id, clientUser.userId))
@@ -177,6 +189,7 @@ export async function approversOf(clientId: number, db: DbOrTx): Promise<Person[
       ),
     )
     .orderBy(byName(users.name), asc(users.id));
+  return options.forLinks === true ? query.for('share', { of: [clientUser, users] }) : query;
 }
 
 /**

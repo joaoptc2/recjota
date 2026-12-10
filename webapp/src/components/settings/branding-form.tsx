@@ -1,7 +1,12 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
@@ -18,22 +23,28 @@ const FIELDS = ['agencyName', 'supportEmail', 'primaryColor'] as const;
 /**
  * "Dados e branding da agência" (CLIENTES-157): nome (máx. 80), e-mail de
  * suporte e cor primária (seletor + texto). Depois de salvar, os campos
- * mostram o valor gravado (e-mail em minúsculas, cor em maiúsculas).
+ * mostram o valor gravado (e-mail em minúsculas, cor em maiúsculas). Sem
+ * conexão, volta com o que estava nos campos e o aviso junto do botão
+ * (ARQUITETURA §15).
  */
-export function BrandingForm({
+export const BrandingForm = withActionConnection(function BrandingForm({
   action,
   initial,
+  connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   initial: Values;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<State>(connection, action, null);
+  const { state, formAction, draft } = connected;
   const failed = state !== null && !state.ok;
   const saved = state?.ok ? (state.data as Values | undefined) : undefined;
+  const pick = (name: keyof Values) =>
+    fieldValue(state, name) ?? saved?.[name] ?? draft?.[name] ?? initial[name];
   const current: Values = {
-    agencyName: fieldValue(state, 'agencyName') ?? saved?.agencyName ?? initial.agencyName,
-    supportEmail: fieldValue(state, 'supportEmail') ?? saved?.supportEmail ?? initial.supportEmail,
-    primaryColor: fieldValue(state, 'primaryColor') ?? saved?.primaryColor ?? initial.primaryColor,
+    agencyName: pick('agencyName'),
+    supportEmail: pick('supportEmail'),
+    primaryColor: pick('primaryColor'),
   };
   const formKey = JSON.stringify({ failed, ...current });
   const sizeGuard = useFormSizeGuard(state);
@@ -42,7 +53,10 @@ export function BrandingForm({
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
         action={formAction}
-        onSubmit={sizeGuard.onSubmit}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
         className="grid gap-4 sm:grid-cols-2"
         noValidate
       >
@@ -86,10 +100,11 @@ export function BrandingForm({
             errors={fieldErrors(state, 'primaryColor')}
           />
         </Fragment>
+        {connected.lostAlert !== null && <div className="sm:col-span-2">{connected.lostAlert}</div>}
         <div className="sm:col-span-2">
           <SubmitButton pendingLabel="Salvando…">Salvar dados da agência</SubmitButton>
         </div>
       </form>
     </>
   );
-}
+});

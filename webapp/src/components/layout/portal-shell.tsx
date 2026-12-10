@@ -46,7 +46,12 @@ export function PortalShell({
     '--portal-on-primary': readableTextColor(primaryColor),
   } as CSSProperties;
   return (
-    <div className="min-h-dvh bg-white pb-bottomnav sm:pb-0 dark:bg-slate-950" style={style}>
+    // `data-shell`: o `scroll-padding` do globals.css (foco acima da barra inferior, B-25).
+    <div
+      data-shell="portal"
+      className="min-h-dvh bg-white pb-bottomnav sm:pb-0 dark:bg-slate-950"
+      style={style}
+    >
       <SkipLink />
       <header className="border-b border-slate-200 dark:border-slate-800">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
@@ -79,8 +84,10 @@ export function PortalShell({
           </NextLink>
 
           <div className="flex items-center gap-1">
-            <ThemeToggle className="text-slate-400" />
-            <LogoutButton variant="icon" className="text-slate-400" />
+            {/* As classes padrão (slate-500 no claro): o text-slate-400 do Laravel dá 2,56:1
+                sobre branco, abaixo dos 3:1 de componente (WCAG 1.4.11; ARQUITETURA §15). */}
+            <ThemeToggle />
+            <LogoutButton variant="icon" />
           </div>
         </div>
         <PortalTopNav keys={navKeys} />

@@ -29,7 +29,8 @@ export async function entrar(_previous: FormState, formData: FormData): Promise<
   return result;
 }
 
-export async function sair(formData?: FormData): Promise<void> {
+/** "Sair" (assinatura de `useActionState`: o botão volta com aviso se a conexão cair). */
+export async function sair(_previous: null, formData?: FormData): Promise<null> {
   await logoutAction(formData);
   redirect(ROUTES.login);
 }

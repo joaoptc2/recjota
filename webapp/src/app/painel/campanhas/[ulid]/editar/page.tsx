@@ -4,14 +4,26 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { CampaignForm } from '@/components/planning/campaign-form';
 import { Card } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getEditCampaignPage } from '@/server/modules/campaigns/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadEditCampaignPage } from '@/server/modules/campaigns/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CAMPAIGN_ROUTES } from '@/shared/planning-view';
 
 type Params = { params: Promise<{ ulid: string }> };
 
-export const metadata: Metadata = { title: 'Editar campanha' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ ulid: string }>;
+}): Promise<Metadata> {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    () => loadEditCampaignPage(ctx, ulid),
+    () => 'Editar campanha',
+  );
+}
 
 /**
  * `/painel/campanhas/<ulid>/editar` (tela do webapp): `campaigns.manage` no
@@ -21,7 +33,7 @@ export const metadata: Metadata = { title: 'Editar campanha' };
 export default async function EditCampaignPage({ params }: Params) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const page = await withPageErrors(() => getEditCampaignPage(ctx, ulid));
+  const page = await withPageErrors(() => loadEditCampaignPage(ctx, ulid));
   const back = CAMPAIGN_ROUTES.list(page.client.ulid);
   return (
     <>

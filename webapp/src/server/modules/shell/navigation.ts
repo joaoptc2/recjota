@@ -12,6 +12,7 @@ import {
   taskPolicy,
 } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
+import { ForbiddenError } from '@/server/lib/errors';
 import { AGENCY_NAV, type AgencyNavKey, PORTAL_NAV, type PortalNavKey } from '@/shared/navigation';
 
 /**
@@ -36,6 +37,17 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
 
 export function canOpenAgencyArea(ctx: RequestContext, key: AgencyNavKey): boolean {
   return CAN_OPEN[key](ctx);
+}
+
+/**
+ * A mesma checagem, lançando `ForbiddenError`: para o `generateMetadata`
+ * das páginas que negam pela área (`titleOrHttpInterrupt` devolve o título
+ * da página de acesso negado; B-26) e para quem lê com `withPageErrors`.
+ */
+export function assertCanOpenAgencyArea(ctx: RequestContext, key: AgencyNavKey): void {
+  if (!canOpenAgencyArea(ctx, key)) {
+    throw new ForbiddenError();
+  }
 }
 
 /** Chaves dos itens do menu do painel que o usuário pode abrir, na ordem do Laravel. */

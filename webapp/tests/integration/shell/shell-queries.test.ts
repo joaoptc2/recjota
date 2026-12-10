@@ -1,8 +1,9 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { getDb } from '@/server/db/client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeDb, getDb } from '@/server/db/client';
 import { clients, settings } from '@/server/db/schema';
-import { invalidateAgencySettingsCache } from '@/server/modules/settings/agency';
+import { resetEnvCache } from '@/server/lib/env';
+import { getAgencyBranding, invalidateAgencySettingsCache } from '@/server/modules/settings/agency';
 import { getPortalClient, getShellBranding } from '@/server/modules/shell/queries';
 import { RoleName } from '@/shared/enums';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -28,6 +29,25 @@ describe('leituras das cascas (layouts)', () => {
       name: 'Agência Nova',
       supportEmail: 'ajuda@agencia.test',
     });
+  });
+
+  it('branding com o banco fora do ar e o cache vazio: as telas seguem com o .env, como o middleware do Laravel; a leitura sem reserva (Configurações, e-mail no worker) falha (CLIENTES-044)', async () => {
+    await getDb()
+      .insert(settings)
+      .values([{ key: 'agency.name', value: 'Agência Nova', clientId: null }]);
+    await invalidateAgencySettingsCache();
+    vi.stubEnv('DATABASE_URL', 'postgres://postgres@127.0.0.1:1/nao_existe');
+    resetEnvCache();
+    await closeDb();
+    try {
+      expect(await getShellBranding()).toMatchObject({ name: 'Recjota', primaryColor: '#4F46E5' });
+      await expect(getAgencyBranding()).rejects.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+      await closeDb();
+    }
+    expect((await getShellBranding()).name).toBe('Agência Nova');
   });
 
   it('portal: primeiro cliente vinculado, com a cor dele (ou a da agência) e a inicial', async () => {

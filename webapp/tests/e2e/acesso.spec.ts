@@ -1,3 +1,4 @@
+import type { Route } from '@playwright/test';
 import { agencyUser } from './dashboard-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { withDatabase } from './planning-helpers';
@@ -198,4 +199,41 @@ test('navegar pelas páginas renova o cookie junto com a sessão do banco: o nav
   await expect
     .poll(async () => Math.floor((await sessionCookie())?.expires ?? 0))
     .toBe(browserRenewed);
+});
+
+test('sem conexão: "Entrar" volta com o e-mail (a senha nunca), e "Sair" avisa que não saiu, com o foco no botão, sem o "Erro 500" (B-19)', async ({
+  page,
+}) => {
+  const offline = (route: Route) =>
+    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+  await page.goto('/entrar');
+  const email = page.getByLabel('E-mail');
+  await waitForHydration(email);
+  await email.fill(DEMO.owner.email);
+  await page.getByLabel('Senha').fill('senha-que-nao-chegou');
+  await page.route((url) => url.pathname === '/entrar', offline);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  const lost = page.getByTestId('action-connection-lost');
+  await expect(lost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o envio chegou. Confira a conexão, digite a senha de novo (por segurança, ela não fica guardada) e envie.',
+  );
+  await expect(lost).toBeFocused();
+  await expect(page.getByLabel('E-mail')).toHaveValue(DEMO.owner.email);
+  await expect(page.getByLabel('Senha')).toHaveValue('');
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const logout = page.getByRole('button', { name: 'Sair' }).filter({ visible: true }).first();
+  await waitForHydration(logout);
+  await page.route((url) => url.pathname === '/painel', offline);
+  await logout.click();
+  await expect(page.getByText('Sem conexão com o servidor: não deu para sair.')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Sair' }).filter({ visible: true }).first(),
+  ).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.unrouteAll({ behavior: 'wait' });
 });

@@ -2,8 +2,9 @@
 
 import { Download, ImageOff, LoaderCircle, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { type FormEvent, useEffect, useId, useMemo, useState, useTransition } from 'react';
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState, useTransition } from 'react';
 import { excluirMidias, moverMidias } from '@/app/_actions/media';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, buttonClasses } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -11,6 +12,7 @@ import { ConfirmButton } from '@/components/ui/confirm-button';
 import { DialogContent, DialogRoot } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/display';
 import { Select } from '@/components/ui/form';
+import { MEDIA_LIBRARY_CONNECTION_MESSAGES } from '@/shared/rules/media';
 
 /** O que a grade recebe de cada mídia (a `MediaAssetView` do servidor; sem id inteiro nem caminho). */
 export interface MediaGridItem {
@@ -92,17 +94,24 @@ function Thumb({ item, large = false }: { item: MediaGridItem; large?: boolean }
  * Detalhe da mídia (no Laravel, clicar na miniatura não fazia nada,
  * MIDIA-342): preview grande (vídeo no player, pela rota autenticada com
  * `Range`), dados, "Baixar original" e "Excluir" com confirmação.
+ *
+ * Fechar ("Fechar", Esc ou fora) devolve o foco a quem abriu (`onCloseAutoFocus`):
+ * o diálogo é montado sem `DialogTrigger`, e o Radix largava o foco no `<body>`
+ * (B-23). Depois de excluir, o item sai da grade: o foco vai para o alerta do
+ * topo com o retorno (o resgate do `PageFeedbackProvider`).
  */
 function MediaDetails({
   item,
   canDelete,
   onClose,
   onDelete,
+  onCloseAutoFocus,
 }: {
   item: MediaGridItem;
   canDelete: boolean;
   onClose: () => void;
   onDelete: (item: MediaGridItem) => Promise<boolean>;
+  onCloseAutoFocus: (event: Event) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -110,7 +119,11 @@ function MediaDetails({
 
   return (
     <DialogRoot open onOpenChange={(open) => !open && !pending && onClose()}>
-      <DialogContent title={item.filename} className="sm:max-w-2xl">
+      <DialogContent
+        title={item.filename}
+        className="sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <div className="mt-4 aspect-video overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
           {item.isVideo && item.originalUrl !== null ? (
             // biome-ignore lint/a11y/useMediaCaption: vídeo do cliente, sem legenda disponível
@@ -249,6 +262,10 @@ export function MediaGrid({
   const moveSelectId = useId();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [openUlid, setOpenUlid] = useState<string | null>(null);
+  /** O botão "Ver detalhes" que abriu o detalhe (o foco volta para ele ao fechar). */
+  const opener = useRef<HTMLElement | null>(null);
+  /** A mídia do detalhe foi excluída: o botão que o abriu sai da grade junto. */
+  const openedRemoved = useRef(false);
   const [moving, startMove] = useTransition();
   const selectable = canDelete || canMove;
 
@@ -294,7 +311,12 @@ export function MediaGrid({
   }
 
   async function remove(targets: readonly MediaGridItem[]): Promise<boolean> {
-    const result = await excluirMidias(clientUlid, formDataFor(targets.map((item) => item.ulid)));
+    // Sem conexão (ou com a resposta inesperada do servidor): o aviso no topo, como qualquer
+    // recusa, sem afirmar que nada mudou (antes a página inteira virava o "Erro 500").
+    const result = await callActionSafely(
+      () => excluirMidias(clientUlid, formDataFor(targets.map((item) => item.ulid))),
+      MEDIA_LIBRARY_CONNECTION_MESSAGES.delete,
+    );
     show(result);
     const removed = result.ok ? targets.map((item) => item.ulid) : [];
     if (removed.length > 0) {
@@ -308,7 +330,10 @@ export function MediaGrid({
     const folder = String(new FormData(event.currentTarget).get('pasta') ?? '');
     const ulids = chosen.map((item) => item.ulid);
     startMove(async () => {
-      const result = await moverMidias(clientUlid, formDataFor(ulids, { pasta: folder }));
+      const result = await callActionSafely(
+        () => moverMidias(clientUlid, formDataFor(ulids, { pasta: folder })),
+        MEDIA_LIBRARY_CONNECTION_MESSAGES.move,
+      );
       show(result);
       if (result.ok) {
         setSelected(new Set());
@@ -401,7 +426,11 @@ export function MediaGrid({
               <button
                 type="button"
                 className="group block w-full min-w-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-                onClick={() => setOpenUlid(item.ulid)}
+                onClick={(event) => {
+                  opener.current = event.currentTarget;
+                  openedRemoved.current = false;
+                  setOpenUlid(item.ulid);
+                }}
                 aria-label={`Ver detalhes de ${item.filename}`}
               >
                 <div
@@ -446,7 +475,20 @@ export function MediaGrid({
           item={openItem}
           canDelete={canDelete}
           onClose={() => setOpenUlid(null)}
-          onDelete={(item) => remove([item])}
+          onDelete={async (item) => {
+            const removed = await remove([item]);
+            openedRemoved.current = removed;
+            return removed;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const target = opener.current;
+            opener.current = null;
+            // Excluída, a mídia sai da grade: o resgate do alerta do topo leva o foco ao retorno.
+            if (!openedRemoved.current && target?.isConnected) {
+              target.focus({ preventScroll: true });
+            }
+          }}
         />
       )}
     </div>

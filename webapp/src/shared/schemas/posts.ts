@@ -57,13 +57,9 @@ const refList = z
   .optional()
   .transform((list) => (list ?? []).map((item) => item.trim()).filter((item) => item !== ''));
 
-export const postComposerSchema = z.object({
-  /** Cliente do post novo (no post existente vale o do post). */
-  clientUlid: optionalRef,
-  /** Post em edição ('' = post novo). */
-  postUlid: optionalRef,
-  /** `current_version` que estava na tela (controle de edição simultânea, POSTS-331). */
-  expectedVersion: z
+/** Número que a tela recebeu ('' = nenhum): inteiro a partir de `min`, senão erro geral de versão. */
+function screenNumber(min: number) {
+  return z
     .string()
     .optional()
     .nullable()
@@ -73,12 +69,28 @@ export const postComposerSchema = z.object({
         return null;
       }
       const number = Number(trimmed);
-      if (!Number.isInteger(number) || number < 1) {
+      if (!Number.isSafeInteger(number) || number < min) {
         context.addIssue({ code: 'custom', message: POST_FORM_MESSAGES.version });
         return z.NEVER;
       }
       return number;
-    }),
+    });
+}
+
+export const postComposerSchema = z.object({
+  /** Cliente do post novo (no post existente vale o do post). */
+  clientUlid: optionalRef,
+  /** Post em edição ('' = post novo). */
+  postUlid: optionalRef,
+  /** `current_version` que estava na tela (mostrada no composer e na mensagem do conflito). */
+  expectedVersion: screenNumber(1),
+  /**
+   * `lock_version` que a tela recebeu: o token de concorrência do post (POSTS-331, B-06 a
+   * B-08). Qualquer UPDATE no post depois que a tela abriu (outra aba, o envio, a decisão,
+   * o reagendamento) muda o valor gravado, e o salvamento é recusado com 409. Só
+   * expectativa: o valor nunca é gravado.
+   */
+  expectedLockVersion: screenNumber(0),
   type: z.enum(PostType.values, { error: POST_FORM_MESSAGES.type }),
   caption: longText(POST_CAPTION_MAX, POST_FORM_MESSAGES.captionTooLong),
   firstComment: longText(POST_FIRST_COMMENT_MAX, POST_FORM_MESSAGES.firstCommentTooLong),
@@ -105,6 +117,7 @@ export const POST_FORM_FIELDS = Object.freeze({
   clientUlid: 'clientUlid',
   postUlid: 'postUlid',
   expectedVersion: 'expectedVersion',
+  expectedLockVersion: 'expectedLockVersion',
   type: 'type',
   caption: 'caption',
   firstComment: 'firstComment',

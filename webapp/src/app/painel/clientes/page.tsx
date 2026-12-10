@@ -3,13 +3,20 @@ import NextLink from 'next/link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Alert, Badge, Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { listClients } from '@/server/modules/clients/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadClientsPage } from '@/server/modules/clients/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Clientes' };
+/** Título da aba: o da página, ou o do 403 quando a leitura nega (B-26). */
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    () => loadClientsPage(ctx),
+    () => 'Clientes',
+  );
+}
 
 /**
  * `/painel/clientes` (CLIENTES-021, CLIENTES-134 a CLIENTES-137, TELAS-118):
@@ -22,7 +29,7 @@ export default async function ClientsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const ctx = await requireAgencyContext();
-  const page = await withPageErrors(() => listClients(ctx));
+  const page = await withPageErrors(() => loadClientsPage(ctx));
   const query = await searchParams;
   const notice = panelNoticeText(query.aviso);
   // Vindo de uma tela por cliente sem cliente atribuído (ex.: Biblioteca, MIDIA-128).

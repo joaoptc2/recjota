@@ -13,6 +13,7 @@ import { type DbOrTx, getDb } from '@/server/db/client';
 import { mediaAssets, mediaFolders } from '@/server/db/schema';
 import { formatDateTime } from '@/server/lib/dates';
 import { NotFoundError } from '@/server/lib/errors';
+import { memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import { isUlid } from '@/server/lib/ulid';
 import {
   byName,
@@ -424,3 +425,6 @@ export async function listStalePendingAssets(
 export function canViewAsset(ctx: RequestContext, asset: MediaAssetRow): boolean {
   return can(ctx, mediaAssetPolicy, 'view', asset);
 }
+
+/** A biblioteca uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadMediaLibrary = memoizePerRequestByQuery(getMediaLibrary);

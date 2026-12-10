@@ -3,13 +3,25 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { BriefForm } from '@/components/planning/brief-form';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getNewBriefPage } from '@/server/modules/briefs/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadNewBriefPage } from '@/server/modules/briefs/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { BRIEF_ROUTES } from '@/shared/planning-view';
 
-export const metadata: Metadata = { title: 'Novo briefing' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    () => loadNewBriefPage(ctx, query),
+    () => 'Novo briefing',
+  );
+}
 
 /**
  * `/painel/briefings/novo?cliente=` (tela do webapp): `briefs.create` (sem a
@@ -23,7 +35,7 @@ export default async function NewBriefPage({
 }) {
   const ctx = await requireAgencyContext();
   const params = await searchParams;
-  const page = await withPageErrors(() => getNewBriefPage(ctx, params));
+  const page = await withPageErrors(() => loadNewBriefPage(ctx, params));
   const back = BRIEF_ROUTES.list({ cliente: page.selectedUlid });
   return (
     <>

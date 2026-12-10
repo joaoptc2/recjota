@@ -122,7 +122,7 @@ export function isDomainError(error: unknown): error is DomainError {
   return error instanceof DomainError;
 }
 
-function describeWait(seconds: number): string {
+export function describeWait(seconds: number): string {
   if (seconds < 60) {
     return seconds === 1 ? '1 segundo' : `${seconds} segundos`;
   }

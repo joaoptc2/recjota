@@ -68,8 +68,10 @@ import { TASKS_PATH, tasksHref } from '@/shared/tasks-view';
  * calendário e a fila, seção 19 da ARQUITETURA).
  *
  * Os indicadores contam tudo (no Laravel contavam a lista já cortada em 8,
- * TELAS-222); "Aguardando cliente" e "Vence em 24h" consideram só o pedido
- * pendente da **versão atual** do post (APROVACAO-192, contrato da seção 22).
+ * TELAS-222). "Aguardando cliente" conta os posts nessa situação, como no
+ * Laravel (inclusive o devolvido ao cliente sem pedido aberto, APROVACAO-285);
+ * "Vence em 24h" e o prazo em "Travado com o cliente" consideram só o pedido
+ * pendente da **versão atual** do post (APROVACAO-192; seção 23).
  * Além do Laravel: o prazo de decisão em "Travado com o cliente"
  * (CLIENTES-292), "Próximas publicações" e os atalhos (seção 23).
  */
@@ -101,6 +103,7 @@ export async function getAgencyDashboard(
     .select({
       id: posts.id,
       ulid: posts.ulid,
+      clientId: posts.clientId,
       status: posts.status,
       caption: posts.caption,
       scheduledAt: posts.scheduledAt,
@@ -378,6 +381,7 @@ export async function getAgencyDashboard(
           pendingByPost.get(row.id) ?? null,
           displayTimezone(row.clientTimezone),
           now,
+          can(ctx, postPolicy, 'requestApproval', { clientId: row.clientId, status: row.status }),
         ),
       ),
     ),

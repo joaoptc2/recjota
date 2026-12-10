@@ -33,6 +33,7 @@ import {
   useTransition,
 } from 'react';
 import { moverPostParaDia } from '@/app/_actions/calendar';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { DialogContent, DialogRoot } from '@/components/ui/dialog';
@@ -84,18 +85,18 @@ type MoveResult =
   | { ok: false; message: string; status: number; errors: Record<string, string[]> };
 
 /**
- * Chama a Server Action sem deixar a falha de rede derrubar a tela: o `fetch` da Server
- * Action rejeita quando a conexão cai (comum no celular), e o erro dentro do
- * `startTransition` trocava o calendário pela página "Erro 500 — Algo deu errado do nosso
- * lado… O ocorrido foi registrado", falsa nas duas afirmações. Vira uma recusa com o aviso
- * de conexão (status 0: não se sabe se o servidor recebeu o pedido).
+ * Chama a Server Action sem deixar a falha de comunicação derrubar a tela: o `fetch` da
+ * Server Action rejeita quando a conexão cai (comum no celular), o 502 do proxy no deploy
+ * chega como resposta inesperada, e o erro dentro do `startTransition` trocava o calendário
+ * pela página "Erro 500 — Algo deu errado do nosso lado… O ocorrido foi registrado", falsa
+ * nas duas afirmações. Vira uma recusa com o aviso (status 0: não se sabe se o servidor
+ * recebeu o pedido).
  */
-async function requestMove(postUlid: string, dayKey: string): Promise<MoveResult> {
-  try {
-    return await moverPostParaDia(postUlid, dayKey);
-  } catch {
-    return { ok: false, message: CALENDAR_MESSAGES.offline, status: 0, errors: {} };
-  }
+function requestMove(postUlid: string, dayKey: string): Promise<MoveResult> {
+  return callActionSafely<MoveResult>(
+    () => moverPostParaDia(postUlid, dayKey),
+    CALENDAR_MESSAGES.offline,
+  );
 }
 
 interface BoardApi {

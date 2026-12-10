@@ -204,6 +204,21 @@ export const MEDIA_UPLOAD_MESSAGES = Object.freeze({
 });
 
 /**
+ * A biblioteca sem resposta do servidor (sem conexão; a resposta inesperada,
+ * como o 502 do proxy no deploy, usa o texto padrão). Não dá para saber se o
+ * pedido chegou: nenhum texto afirma que nada mudou (ARQUITETURA §15).
+ */
+export const MEDIA_LIBRARY_CONNECTION_MESSAGES = Object.freeze({
+  folder:
+    'Sem conexão com o servidor: não deu para confirmar se a pasta foi salva. O nome continua no campo: confira a conexão e tente de novo; se a pasta já aparecer ao atualizar a página, não precisa.',
+  folderDelete:
+    'Sem conexão com o servidor: não deu para confirmar se a pasta foi excluída. Confira a conexão e atualize a página antes de tentar de novo.',
+  delete:
+    'Sem conexão com o servidor: não deu para confirmar se as mídias foram excluídas. Confira a conexão e atualize a página antes de tentar de novo.',
+  move: 'Sem conexão com o servidor: não deu para confirmar se as mídias foram movidas. Confira a conexão e atualize a página antes de tentar de novo.',
+});
+
+/**
  * Conferência no navegador antes de enviar (o servidor confere tudo de novo,
  * o tipo pela assinatura do arquivo): arquivo grande nem sai do aparelho.
  * O tipo informado pelo navegador vem da extensão; vazio não recusa aqui.

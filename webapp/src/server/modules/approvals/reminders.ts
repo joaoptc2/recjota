@@ -144,7 +144,7 @@ async function remindOne(
   }
   const deadlineHours = deadlineHoursOf(await settingsOfClient(post.clientId, tx));
   const timeZone = displayTimezone(client.timezone);
-  const approvers = await approversOf(post.clientId, tx);
+  const approvers = await approversOf(post.clientId, tx, { forLinks: true });
   for (const approver of approvers) {
     const issued = await issuePostLink(tx, {
       post,

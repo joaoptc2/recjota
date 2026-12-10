@@ -6,6 +6,7 @@ import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { clients, clientUser, tasks, users } from '@/server/db/schema';
+import { memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   byName,
   type ClientOption,
@@ -191,3 +192,6 @@ export async function getTaskBoard(
     clientSelectorKeep: mine ? { mine: '1' } : {},
   };
 }
+
+/** O quadro de tarefas uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadTaskBoard = memoizePerRequestByQuery((ctx, query) => getTaskBoard(ctx, query));

@@ -1,7 +1,12 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { Field, fieldA11y, Input, Select } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
@@ -15,27 +20,32 @@ type State = ActionResult<{ role: string }> | null;
  * "Enviar convite"; erros abaixo de cada campo, inclusive o do nome
  * (AUTH-327). Depois de enviar, nome e e-mail ficam limpos e o papel
  * escolhido continua (AUTH-041). Na página do cliente, o cliente vai num
- * campo oculto.
+ * campo oculto. Sem conexão (ou com a resposta inesperada do servidor), o
+ * formulário volta com o que estava nos campos e o aviso junto do botão
+ * (ARQUITETURA §15).
  */
-export function InviteForm({
+export const InviteForm = withActionConnection(function InviteForm({
   action,
   roles,
   defaultRole,
   clientUlid,
+  connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   roles: ReadonlyArray<{ value: string; label: string }>;
   defaultRole: string | null;
   clientUlid?: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<State>(connection, action, null);
+  const { state, formAction, draft } = connected;
   const failed = state !== null && !state.ok;
   const role =
     (failed ? fieldValue(state, 'role') : state?.ok ? state.data?.role : undefined) ??
+    draft?.role ??
     defaultRole ??
     '';
-  const name = failed ? (fieldValue(state, 'name') ?? '') : '';
-  const email = failed ? (fieldValue(state, 'email') ?? '') : '';
+  const name = failed ? (fieldValue(state, 'name') ?? '') : (draft?.name ?? '');
+  const email = failed ? (fieldValue(state, 'email') ?? '') : (draft?.email ?? '');
   const formKey = `${state === null ? 'novo' : state.ok ? `ok-${state.message}` : 'erro'}-${role}-${name}-${email}`;
   const idPrefix = clientUlid === undefined ? 'invite' : 'client-invite';
   const sizeGuard = useFormSizeGuard(state);
@@ -51,7 +61,10 @@ export function InviteForm({
       />
       <form
         action={formAction}
-        onSubmit={sizeGuard.onSubmit}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
         className="grid gap-3 sm:grid-cols-4"
         noValidate
         data-testid={`${idPrefix}-form`}
@@ -100,6 +113,7 @@ export function InviteForm({
             </Select>
           </Field>
         </Fragment>
+        {connected.lostAlert !== null && <div className="sm:col-span-4">{connected.lostAlert}</div>}
         <div className="flex items-end">
           <SubmitButton block pendingLabel="Enviando…">
             Enviar convite
@@ -108,4 +122,4 @@ export function InviteForm({
       </form>
     </>
   );
-}
+});

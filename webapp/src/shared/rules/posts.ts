@@ -178,6 +178,22 @@ export function applyHashtagSet(caption: string, hashtags: readonly string[]): s
 // ---------------------------------------------------------------------------
 // Contas (POSTS-171, POSTS-180, POSTS-312)
 
+/**
+ * Quantas versões o "Histórico de versões" da página do post mostra (as mais
+ * recentes). O histórico é um acréscimo do webapp (POSTS-186) e o
+ * salvamento automático grava uma versão a cada 20 s com mudança: sem teto,
+ * a página crescia sem fim no celular (B-05; ARQUITETURA §18).
+ */
+export const VERSIONS_PER_POST = 20;
+
+/** "Mostrando as 20 versões mais recentes de 61." — ou `null` quando todas aparecem. */
+export function versionsShownNote(shown: number, total: number): string | null {
+  if (total <= shown) {
+    return null;
+  }
+  return `Mostrando as ${shown} versões mais recentes de ${total}.`;
+}
+
 export interface AccountLike {
   username: string | null;
   displayName: string | null;

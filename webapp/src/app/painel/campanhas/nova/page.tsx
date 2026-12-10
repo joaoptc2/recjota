@@ -4,13 +4,25 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { CampaignForm } from '@/components/planning/campaign-form';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getNewCampaignPage } from '@/server/modules/campaigns/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadNewCampaignPage } from '@/server/modules/campaigns/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { CAMPAIGN_ROUTES } from '@/shared/planning-view';
 
-export const metadata: Metadata = { title: 'Nova campanha' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    () => loadNewCampaignPage(ctx, query),
+    () => 'Nova campanha',
+  );
+}
 
 /**
  * `/painel/campanhas/nova?cliente=` (tela do webapp): `campaigns.manage`
@@ -24,7 +36,7 @@ export default async function NewCampaignPage({
 }) {
   const ctx = await requireAgencyContext();
   const params = await searchParams;
-  const page = await withPageErrors(() => getNewCampaignPage(ctx, params));
+  const page = await withPageErrors(() => loadNewCampaignPage(ctx, params));
   const back = CAMPAIGN_ROUTES.list(page.selectedUlid);
   return (
     <>

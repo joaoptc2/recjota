@@ -9,13 +9,28 @@ import { ClientSelector } from '@/components/clients/client-selector';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
 import { Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getApprovalQueue } from '@/server/modules/approvals/queue';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadAgencyApprovalQueue } from '@/server/modules/approvals/queue';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Aprovações' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    async () => {
+      assertCanOpenAgencyArea(ctx, 'approvals');
+      return loadAgencyApprovalQueue(ctx, query);
+    },
+    () => 'Aprovações',
+  );
+}
 
 /**
  * `/painel/aprovacoes` (APROVACAO-102, APROVACAO-120, TELAS-126 a TELAS-131):
@@ -37,7 +52,7 @@ export default async function ApprovalsPage({
     forbidden();
   }
   const params = await searchParams;
-  const page = await withPageErrors(() => getApprovalQueue(ctx, 'agency', params));
+  const page = await withPageErrors(() => loadAgencyApprovalQueue(ctx, params));
   const stateKey = `${page.client?.ulid ?? ''}|${page.filter}`;
 
   return (

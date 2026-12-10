@@ -23,13 +23,22 @@ export interface HeldLock {
 
 /**
  * Abre uma transação numa conexão própria, roda `statement` (um `SELECT …
- * FOR UPDATE`, um `LOCK TABLE`…) e devolve quem a solta.
+ * FOR UPDATE`, um `LOCK TABLE`…) e devolve quem a solta. Uma lista de
+ * `[comando, parâmetros]` roda em ordem na mesma transação (travar e já
+ * gravar, sem confirmar: o que outra transação faria no meio do caminho).
  */
-export async function holdLock(statement: string, params: unknown[] = []): Promise<HeldLock> {
+export async function holdLock(
+  statement: string | ReadonlyArray<readonly [string, unknown[]]>,
+  params: unknown[] = [],
+): Promise<HeldLock> {
   const client = new pg.Client({ connectionString: connectionString() });
   await client.connect();
   await client.query('begin');
-  await client.query(statement, params);
+  for (const [text, values] of typeof statement === 'string'
+    ? [[statement, params] as const]
+    : statement) {
+    await client.query(text, values);
+  }
   let released = false;
   return {
     async release() {

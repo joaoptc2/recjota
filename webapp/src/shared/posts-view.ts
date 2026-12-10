@@ -79,6 +79,12 @@ export interface ComposerPostState {
   approvalClasses: string;
   version: number;
   /**
+   * Token de concorrência (`lock_version`): o composer o manda em cada salvamento
+   * (`expectedLockVersion`) e passa a usar o que a resposta devolve. Muda a cada gravação
+   * do post, inclusive as que não criam versão (POSTS-331).
+   */
+  lockVersion: number;
+  /**
    * Data gravada, em ISO (UTC). O composer a usa quando o campo continua com
    * o texto que mostrou para ela (horário repetido do fim do horário de
    * verão, `resolveLocalInput`).

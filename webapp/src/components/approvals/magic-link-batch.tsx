@@ -1,11 +1,16 @@
 'use client';
 
+import { ImageOff, Play } from 'lucide-react';
 import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import type { MagicLinkDecisionState } from '@/app/_actions/approvals';
 import { generalError } from '@/components/auth/form-state';
 import { Alert, EmptyState } from '@/components/ui/display';
 import { SubmitButton } from '@/components/ui/submit-button';
-import type { MagicLinkBatchItem, MagicLinkDecisionData } from '@/shared/approvals-view';
+import type {
+  MagicLinkBatchItem,
+  MagicLinkDecisionData,
+  MagicLinkMedia,
+} from '@/shared/approvals-view';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
@@ -75,15 +80,9 @@ export function MagicLinkBatchScreen({
         <ul className="space-y-4">
           {items.map((item) => (
             <li key={item.postUlid} className="card overflow-hidden" data-testid="batch-post">
-              {item.cover !== null && item.cover.previewUrl !== null && (
+              {item.cover !== null && (
                 <div className="relative aspect-square bg-slate-100 dark:bg-slate-800">
-                  {/* biome-ignore lint/performance/noImgElement: capa por URL assinada de curta duração */}
-                  <img
-                    src={item.cover.previewUrl}
-                    alt=""
-                    className="absolute inset-0 size-full object-cover"
-                    loading="lazy"
-                  />
+                  <Cover cover={item.cover} />
                   {item.mediaCount > 1 && (
                     <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
                       {item.mediaCount} itens
@@ -97,7 +96,12 @@ export function MagicLinkBatchScreen({
                 </p>
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{item.metaLabel}</p>
                 <ConnectionBoundary>
-                  <ApproveOne action={action} postUlid={item.postUlid} onApproved={onApproved} />
+                  <ApproveOne
+                    action={action}
+                    postUlid={item.postUlid}
+                    version={item.version}
+                    onApproved={onApproved}
+                  />
                 </ConnectionBoundary>
               </div>
             </li>
@@ -108,13 +112,53 @@ export function MagicLinkBatchScreen({
   );
 }
 
+/**
+ * Capa do cartão: o vídeo sem quadro de capa (o servidor manda `previewUrl`
+ * nulo) ou a imagem que não chega mostra a reserva no lugar da capa
+ * ("Processando…"/"Sem miniatura", senão "Prévia indisponível"), e o vídeo
+ * leva o símbolo de play (no Laravel a capa do lote nunca marcava vídeo;
+ * B-12, TELAS-429).
+ */
+function Cover({ cover }: { cover: MagicLinkMedia }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      {cover.previewUrl === null || failed ? (
+        <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-2 text-center text-xs text-slate-600 dark:text-slate-400">
+          <ImageOff aria-hidden="true" size={20} />
+          {cover.previewUrl === null && cover.placeholder !== null
+            ? cover.placeholder
+            : 'Prévia indisponível'}
+        </span>
+      ) : (
+        // biome-ignore lint/performance/noImgElement: capa por URL assinada de curta duração
+        <img
+          src={cover.previewUrl}
+          alt=""
+          className="absolute inset-0 size-full object-cover"
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      )}
+      {cover.isVideo && (
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
+          <Play aria-hidden="true" size={12} />
+          Vídeo
+        </span>
+      )}
+    </>
+  );
+}
+
 function ApproveOne({
   action,
   postUlid,
+  version,
   onApproved,
 }: {
   action: DecisionAction;
   postUlid: string;
+  version: number;
   onApproved: (data: MagicLinkDecisionData, message: string | undefined) => void;
 }) {
   const [state, formAction] = useActionState<MagicLinkDecisionState, FormData>(action, null);
@@ -134,6 +178,9 @@ function ApproveOne({
     <form action={formAction} className="mt-3" noValidate>
       <input type="hidden" name={F.postUlid} value={postUlid} />
       <input type="hidden" name={F.decision} value={ApprovalStatus.Approved} />
+      {/* A versão que o cartão mostra: se a equipe editou e reenviou o post com a tela
+          aberta, a decisão é recusada (409) em vez de aprovar o que não foi visto. */}
+      <input type="hidden" name={F.expectedVersion} value={version} />
       {error !== null && (
         <Alert type="error" className="mb-3" data-testid="decision-error">
           {error}

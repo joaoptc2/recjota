@@ -1,14 +1,20 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import type { CampaignFormState } from '@/app/_actions/campaigns';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { LinkButton } from '@/components/ui/button';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import { CAMPAIGN_NAME_MAX, CAMPAIGN_OBJECTIVE_MAX } from '@/shared/rules/campaigns';
+import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { CAMPAIGN_FORM_FIELDS } from '@/shared/schemas/campaigns';
 import { ClientField } from './client-field';
 
@@ -27,9 +33,10 @@ export interface CampaignFormInitial {
  * nome, objetivo, início e fim (dias no fuso do cliente) e cor. Na campanha
  * nova, o cliente; na edição ele não muda. Funciona sem JavaScript (a Server
  * Action é o `action`); depois de um erro, os campos voltam com o que foi
- * digitado.
+ * digitado. Sem conexão (ou com a resposta inesperada do servidor), volta
+ * com o que estava nos campos e o aviso junto do botão (ARQUITETURA §15).
  */
-export function CampaignForm({
+export const CampaignForm = withActionConnection(function CampaignForm({
   action,
   initial,
   clients,
@@ -37,6 +44,7 @@ export function CampaignForm({
   timeZoneLabel,
   submitLabel,
   cancelHref,
+  connection,
 }: {
   action: (state: CampaignFormState, formData: FormData) => Promise<CampaignFormState>;
   initial: CampaignFormInitial;
@@ -47,12 +55,16 @@ export function CampaignForm({
   timeZoneLabel?: string;
   submitLabel: string;
   cancelHref: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<CampaignFormState>(connection, action, null, {
+    // A campanha nova chega com a lista de clientes; a edição, sem ela.
+    messages: clients !== undefined ? CREATE_CONNECTION_MESSAGES : FORM_CONNECTION_MESSAGES,
+  });
+  const { state, formAction, draft } = connected;
   const sizeGuard = useFormSizeGuard(state);
   const errors = (name: (typeof FIELDS)[number]) => fieldErrors(state, name);
   const value = (name: Exclude<(typeof FIELDS)[number], 'clientUlid'>) =>
-    fieldValue(state, name) ?? initial[name];
+    fieldValue(state, name) ?? draft?.[CAMPAIGN_FORM_FIELDS[name]] ?? initial[name];
   const formKey = JSON.stringify(state !== null && !state.ok ? state.values : initial);
   const datesHint =
     timeZoneLabel === undefined
@@ -64,7 +76,10 @@ export function CampaignForm({
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
         action={formAction}
-        onSubmit={sizeGuard.onSubmit}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
         className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         noValidate
       >
@@ -78,7 +93,12 @@ export function CampaignForm({
                 id="campanha-cliente"
                 name={CAMPAIGN_FORM_FIELDS.clientUlid}
                 options={clients}
-                defaultValue={fieldValue(state, 'clientUlid') ?? selectedClient ?? ''}
+                defaultValue={
+                  fieldValue(state, 'clientUlid') ??
+                  draft?.[CAMPAIGN_FORM_FIELDS.clientUlid] ??
+                  selectedClient ??
+                  ''
+                }
                 errors={errors('clientUlid')}
               />
             </div>
@@ -143,6 +163,9 @@ export function CampaignForm({
             optional
           />
         </Fragment>
+        {connected.lostAlert !== null && (
+          <div className="min-w-0 sm:col-span-2">{connected.lostAlert}</div>
+        )}
         <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
           <LinkButton href={cancelHref} variant="secondary">
             Cancelar
@@ -152,4 +175,4 @@ export function CampaignForm({
       </form>
     </>
   );
-}
+});

@@ -32,7 +32,8 @@ export function AgencyShell({
   children,
 }: AgencyShellProps) {
   return (
-    <div className="min-h-dvh pb-bottomnav lg:pb-0">
+    // `data-shell`: o `scroll-padding` do globals.css (foco acima das barras fixas, B-25).
+    <div data-shell="agency" className="min-h-dvh pb-bottomnav lg:pb-0">
       <SkipLink />
       {/* Foco dos links que somem com a navegação ("Limpar filtros", "Próxima" na última página). */}
       <FocusAfterNavigation />

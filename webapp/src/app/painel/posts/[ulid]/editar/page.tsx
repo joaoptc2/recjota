@@ -3,13 +3,25 @@ import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { PostComposer } from '@/components/posts/post-composer';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getEditPostPage } from '@/server/modules/posts/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadEditPostPage } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { PANEL_NOTICE_PARAM, panelNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 
-export const metadata: Metadata = { title: 'Editar post' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ ulid: string }>;
+}): Promise<Metadata> {
+  const { ulid } = await params;
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    () => loadEditPostPage(ctx, ulid),
+    () => 'Editar post',
+  );
+}
 
 /**
  * `/painel/posts/<ulid>/editar` (POSTS-149, POSTS-168, TELAS-156): `update`
@@ -29,7 +41,7 @@ export default async function EditPostPage({
 }) {
   const { ulid } = await params;
   const ctx = await requireAgencyContext();
-  const data = await withPageErrors(() => getEditPostPage(ctx, ulid));
+  const data = await withPageErrors(() => loadEditPostPage(ctx, ulid));
   const notice = panelNoticeText((await searchParams)[PANEL_NOTICE_PARAM]);
   const post = data.post;
   return (

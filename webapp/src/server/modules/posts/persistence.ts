@@ -67,6 +67,18 @@ function causerId(ctx: RequestContext): number | null {
  * Diferença (POSTS-325): a checagem de cliente também vê as excluídas e as
  * inexistentes, recusadas com mensagem (no Laravel, a excluída de outro
  * cliente passava e a inexistente virava erro de banco).
+ *
+ * As mídias são lidas com `FOR KEY SHARE` (B-09): a exclusão na Biblioteca
+ * trava a mídia com `FOR UPDATE`, conta os posts que a usam e só então faz o
+ * soft delete e apaga os arquivos. Sem a trava, uma exclusão confirmada entre
+ * esta leitura e o INSERT em `post_media` contava 0 vínculos, apagava os
+ * arquivos, e o post ficava apontando para uma mídia excluída e sem arquivo.
+ * Com ela, quem chega depois espera: se o salvamento travou primeiro, a
+ * exclusão vê o vínculo novo e responde "em uso" (409); se a exclusão travou
+ * primeiro, esta leitura devolve a linha já excluída (`deleted_at`, relida
+ * depois da espera no READ COMMITTED) e o salvamento recusa no campo. `KEY
+ * SHARE` não espera o worker que grava a miniatura (UPDATE sem mudar a
+ * chave) e não se cruza com a exclusão (post → mídia aqui, só mídia lá).
  */
 export async function assertMediaForPost(
   db: DbOrTx,
@@ -92,7 +104,8 @@ export async function assertMediaForPost(
       deletedAt: mediaAssets.deletedAt,
     })
     .from(mediaAssets)
-    .where(inArray(mediaAssets.id, ids));
+    .where(inArray(mediaAssets.id, ids))
+    .for('key share');
   if (found.some((asset) => asset.clientId !== post.clientId)) {
     throw ValidationError.field('media', POST_MESSAGES.mediaOtherClient);
   }

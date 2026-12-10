@@ -52,6 +52,8 @@ export async function decideByMagicLinkAction(
         decision: formText(formData, F.decision),
         note: formText(formData, F.note),
         name: formText(formData, F.name),
+        // Só o lote manda (a versão do cartão); o link de um post é preso à versão.
+        expectedVersion: formText(formData, F.expectedVersion),
       },
       now,
     );
@@ -69,6 +71,7 @@ function composerInput(formData: FormData) {
     clientUlid: formText(formData, F2.clientUlid),
     postUlid: formText(formData, F2.postUlid),
     expectedVersion: formText(formData, F2.expectedVersion),
+    expectedLockVersion: formText(formData, F2.expectedLockVersion),
     expectedStatus: formText(formData, F.expectedStatus),
     type: formText(formData, F2.type),
     caption: formText(formData, F2.caption),
@@ -99,6 +102,7 @@ export async function submitFromComposerAction(
         outcome: result.outcome,
         emails: result.emails,
         withoutApprover: result.withoutApprover,
+        emailsFailed: result.emailsFailed,
       }),
     };
   } catch (error) {
@@ -156,6 +160,9 @@ async function submitFromPostPage(
     message = APPROVAL_MESSAGES.sentToInternalReview;
   } else if (result.withoutApprover) {
     message = APPROVAL_MESSAGES.linkWithoutApprover;
+  } else if (result.emailsFailed > 0) {
+    // O e-mail não entrou na fila (B-14): nada de "a caminho"; os links estão abaixo.
+    message = APPROVAL_MESSAGES.emailNotSent(result.emailsFailed, !result.approvalCreated);
   } else if (channel === 'queue') {
     // Os textos da fila do Laravel (APROVACAO-082): quantas pessoas receberam o link.
     message = APPROVAL_MESSAGES.linksSent(result.links.length);
@@ -258,15 +265,21 @@ export async function reissueLinkAction(linkUlid: string): Promise<ActionResult<
   try {
     const ctx = await getRequestContext();
     const result = await reissueApprovalLink(ctx, { linkUlid });
-    return {
-      ok: true,
-      message: result.emailed
-        ? APPROVAL_MESSAGES.linkReissuedEmailed
-        : result.link.recipientEmail === null && result.link.recipientName === null
-          ? APPROVAL_MESSAGES.linkReissuedAvulso
-          : APPROVAL_MESSAGES.linkReissued,
-      data: { links: [result.link] },
-    };
+    const avulso = result.link.recipientEmail === null && result.link.recipientName === null;
+    // O lote revoga os links de lote da pessoa no cliente inteiro: o texto não fala
+    // em "este post" (B-13).
+    const message = result.batch
+      ? avulso
+        ? APPROVAL_MESSAGES.linkReissuedBatchAvulso
+        : APPROVAL_MESSAGES.linkReissuedBatch
+      : result.emailFailed
+        ? APPROVAL_MESSAGES.linkReissuedEmailFailed
+        : result.emailed
+          ? APPROVAL_MESSAGES.linkReissuedEmailed
+          : avulso
+            ? APPROVAL_MESSAGES.linkReissuedAvulso
+            : APPROVAL_MESSAGES.linkReissued;
+    return { ok: true, message, data: { links: [result.link] } };
   } catch (error) {
     return actionFailure(error);
   }

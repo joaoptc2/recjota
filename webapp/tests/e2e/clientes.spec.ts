@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { Locator, Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, Route, TestInfo } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { planningClient, suffix, withDatabase } from './planning-helpers';
@@ -34,6 +34,8 @@ async function createClientAsOwner(page: Page, name: string): Promise<string> {
   await page.getByRole('textbox', { name: 'Cor do cliente (opcional)' }).fill('#0f766e');
   await page.getByRole('button', { name: 'Cadastrar cliente' }).click();
   await expect(page).toHaveURL(/\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/);
+  // O aviso que chega pela URL recebe o foco (o botão ficou na página anterior, B-22).
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
   const match = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url());
   if (match?.[1] === undefined) {
     throw new Error(`ULID não encontrado na URL ${page.url()}`);
@@ -244,6 +246,101 @@ test('título da aba no 403 e no 404: cliente, editar cliente e evento (nunca o 
   await expect(page.getByText(`Evento alheio ${tag}`)).toHaveCount(0);
 });
 
+/**
+ * B-26: as páginas que tinham `metadata` fixo e negam pela própria página
+ * (post, editar post, editar campanha, o `?cliente=` alheio, as áreas que o
+ * papel não abre) mandavam o título certo no HTML, mas o título fixo da
+ * página chegava no payload do React e trocava a aba depois da hidratação
+ * ("Post — Agência Demo" no 403). O `toHaveTitle` espera o título final.
+ */
+test('título da aba no 403 e no 404 das páginas com leitura própria: post, editar post e campanha, ?cliente= alheio, áreas do papel (B-26)', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const tag = suffix();
+  const own = await planningClient(`Título B26 próprio ${tag}`, [
+    { email: GESTOR_EMAIL, role: 'gestor' },
+  ]);
+  const foreign = await planningClient(`Título B26 alheio ${tag}`, []);
+  const [ownPost, foreignPost, ownCampaign, foreignCampaign] = await withDatabase(async (db) => {
+    const ulids: string[] = [];
+    for (const clientId of [own.id, foreign.id]) {
+      const ulid = newUlid();
+      await db.query(
+        `insert into posts (ulid, client_id, type, caption, status, approval_status, current_version)
+         values ($1, $2, 'feed_image', $3, 'draft', 'pending', 1)`,
+        [ulid, clientId, `Post B26 ${tag}`],
+      );
+      ulids.push(ulid);
+    }
+    for (const clientId of [own.id, foreign.id]) {
+      const ulid = newUlid();
+      await db.query(
+        `insert into campaigns (ulid, client_id, name, color) values ($1, $2, $3, '#6366F1')`,
+        [ulid, clientId, `Campanha B26 ${tag}`],
+      );
+      ulids.push(ulid);
+    }
+    return ulids;
+  });
+  const missing = newUlid();
+  const denied = 'Você não tem acesso a isto';
+  const absent = 'Página não encontrada';
+
+  await login(page, GESTOR_EMAIL);
+  await expect(page).toHaveURL(/\/painel$/);
+  const withClient = (path: string, ulid: string) => `${path}?cliente=${ulid}`;
+  const cases: Array<[string, number, string]> = [
+    [`/painel/posts/${ownPost}`, 200, 'Post'],
+    [`/painel/posts/${foreignPost}`, 403, denied],
+    [`/painel/posts/${missing}`, 404, absent],
+    [`/painel/posts/${ownPost}/editar`, 200, 'Editar post'],
+    [`/painel/posts/${foreignPost}/editar`, 403, denied],
+    [`/painel/posts/${missing}/editar`, 404, absent],
+    [`/painel/campanhas/${ownCampaign}/editar`, 200, 'Editar campanha'],
+    [`/painel/campanhas/${foreignCampaign}/editar`, 403, denied],
+    [`/painel/campanhas/${missing}/editar`, 404, absent],
+    [withClient('/painel/posts/novo', own.ulid), 200, 'Novo post'],
+    [withClient('/painel/posts/novo', missing), 404, absent],
+    [withClient('/painel/biblioteca', own.ulid), 200, 'Biblioteca'],
+    [withClient('/painel/tarefas', missing), 404, absent],
+    // A gestora não cadastra cliente nem abre Configurações (papel).
+    ['/painel/clientes/novo', 403, denied],
+    ['/painel/configuracoes', 403, denied],
+  ];
+  for (const path of [
+    '/painel/posts/novo',
+    '/painel/biblioteca',
+    '/painel/tarefas',
+    '/painel/calendario',
+    '/painel/aprovacoes',
+    '/painel/campanhas',
+    '/painel/campanhas/nova',
+    '/painel/briefings',
+    '/painel/briefings/novo',
+    '/painel/calendario/eventos/novo',
+  ]) {
+    cases.push([withClient(path, foreign.ulid), 403, denied]);
+  }
+  for (const [path, status, title] of cases) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(status);
+    // Suave: a falha lista todas as páginas com o título errado de uma vez.
+    await expect.soft(page, path).toHaveTitle(`${title} — Agência Demo`);
+  }
+  await expect(page.getByText(foreign.name)).toHaveCount(0);
+
+  // A criadora sem cliente: as áreas que dependem de um cliente vinculado negam.
+  await page.context().clearCookies();
+  await login(page, E2E_USERS.noClient.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  for (const path of ['/painel/integracoes', '/painel/configuracoes', `/painel/posts/${ownPost}`]) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(403);
+    await expect.soft(page, path).toHaveTitle(`${denied} — Agência Demo`);
+  }
+});
+
 test('gestor não vê cliente de que não participa e recebe 403 pelo endereço direto', async ({
   page,
 }, testInfo) => {
@@ -342,7 +439,7 @@ test('owner troca o papel de uma pessoa do cliente e o retorno aparece no topo',
   await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_viewer');
   await julia.getByRole('button', { name: 'Mudar papel' }).click();
   await expect(page.getByTestId('page-success')).toHaveText(
-    'Júlia do Bonsai agora é Visualizador do cliente.',
+    'Júlia do Bonsai agora é Visualizador do cliente. Os links de aprovação enviados a essa pessoa deixaram de valer.',
   );
 });
 
@@ -558,4 +655,84 @@ test('nomes, e-mails e endereços longos sem espaço não alargam as telas de cl
     await expectFits(page.locator('aside'));
   }
   await expectNoHorizontalScroll(page);
+});
+
+/** Server Action que não chega ao servidor (a rede caiu no meio). */
+const offline = (route: Route) =>
+  route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+
+test('sem conexão: "Cadastrar cliente" e "Enviar convite" guardam o que foi preenchido, dizem o que aconteceu e o foco fica no aviso; o aviso do cliente cadastrado recebe o foco (B-19, B-22)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const name = unique(testInfo, 'Cliente sem rede');
+  const email = `sem-rede-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
+
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/clientes/novo');
+  const nameField = page.getByLabel('Nome do cliente');
+  await waitForHydration(nameField);
+  await nameField.fill(name);
+  await page.getByLabel('Razão social (opcional)').fill(`${name} LTDA`);
+  await page.getByLabel('Fuso horário').selectOption('America/Manaus');
+  await page.getByLabel('Observações (opcional)').fill('Texto digitado sem rede.');
+
+  await page.route((url) => url.pathname === '/painel/clientes/novo', offline);
+  const submit = page.getByRole('button', { name: 'Cadastrar cliente' });
+  await submit.click();
+  const lost = page.getByTestId('action-connection-lost');
+  await expect(lost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
+  );
+  await expect(lost).toBeFocused();
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  // O formulário foi montado de novo com o que estava nos campos.
+  await expect(page.getByLabel('Nome do cliente')).toHaveValue(name);
+  await expect(page.getByLabel('Razão social (opcional)')).toHaveValue(`${name} LTDA`);
+  await expect(page.getByLabel('Fuso horário')).toHaveValue('America/Manaus');
+  await expect(page.getByLabel('Observações (opcional)')).toHaveValue('Texto digitado sem rede.');
+  await expectNoHorizontalScroll(page);
+  const before = await withDatabase(async (db) => {
+    const { rows } = await db.query('select 1 from clients where name = $1', [name]);
+    return rows.length;
+  });
+  expect(before).toBe(0);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  // Com a rede de volta, pelo teclado: a página do cliente chega com o aviso, que recebe o foco.
+  await submit.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/);
+  await expect(page.getByTestId('page-success')).toContainText('Cliente cadastrado.');
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  const ulid = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url())?.[1] ?? '';
+
+  // Convite do cliente sem conexão: os campos e o papel ficam, o aviso fica junto do botão.
+  const invite = page.getByTestId('client-invite-form');
+  await waitForHydration(invite.getByLabel('E-mail'));
+  await invite.getByLabel('Nome (opcional)').fill('Rita Sem Rede');
+  await invite.getByLabel('E-mail').fill(email);
+  await invite.getByLabel('Papel').selectOption('client_viewer');
+  await page.route((url) => url.pathname === `/painel/clientes/${ulid}`, offline);
+  await invite.getByRole('button', { name: 'Enviar convite' }).click();
+  const inviteLost = invite.getByTestId('action-connection-lost');
+  await expect(inviteLost).toContainText(
+    'Sem conexão com o servidor: não deu para confirmar se o formulário foi enviado. O que você preencheu continua aqui: confira a conexão e envie de novo.',
+  );
+  await expect(inviteLost).toBeFocused();
+  await expect(invite.getByLabel('Nome (opcional)')).toHaveValue('Rita Sem Rede');
+  await expect(invite.getByLabel('E-mail')).toHaveValue(email);
+  await expect(invite.getByLabel('Papel')).toHaveValue('client_viewer');
+  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+  await expectNoHorizontalScroll(page);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  await invite.getByRole('button', { name: 'Enviar convite' }).click();
+  await expect(
+    page.getByText(`Convite enviado para ${email}. O link vale por 7 dias.`),
+  ).toBeVisible();
+  await expect(inviteLost).toHaveCount(0);
+  await expect(invite.getByRole('button', { name: 'Enviar convite' })).toBeFocused();
 });

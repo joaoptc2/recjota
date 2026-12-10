@@ -10,6 +10,7 @@ import { clientUser, MorphType, users } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
+import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { changeUserRoleSchema } from '@/shared/schemas/users';
 import { canChangeRoleOf } from '../role-change';
 import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
@@ -29,6 +30,11 @@ import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
  *   trava de transação da desativação);
  * - o papel dos vínculos em `client_user` acompanha o papel global (ele
  *   escolhe os destinatários: aprovadores, gestores, AUTH-069);
+ * - o aprovador (`client_admin`) que passa a outro papel perde, na mesma
+ *   transação, os links de aprovação ainda válidos enviados ao e-mail dele em
+ *   todos os clientes a que está vinculado (post e lote): o visualizador não
+ *   decide, nem pelo link que já recebeu (divergência de segurança do Laravel,
+ *   APROVACAO-329);
  * - grava na auditoria um registro explícito `role_changed` com o papel
  *   antes e depois (no Laravel a atribuição de papel não era auditada,
  *   AUTH-313; aqui a troca é decisão de segurança e fica registrada).
@@ -37,6 +43,7 @@ export async function changeUserRole(
   ctx: RequestContext,
   targetUlid: string,
   input: unknown,
+  now: Date = new Date(),
 ): Promise<{ message: string; changed: boolean }> {
   const actor = requireContextUser(ctx);
   if (!isUlid(targetUlid)) {
@@ -110,7 +117,20 @@ export async function changeUserRole(
     await tx.update(users).set({ role: data.role }).where(eq(users.id, target.id));
     // Quem chega aqui enxerga todos os clientes (canChangeRoleOf): trocar o
     // papel de todos os vínculos do alvo não alcança cliente alheio.
-    await tx.update(clientUser).set({ role: data.role }).where(eq(clientUser.userId, target.id));
+    const links = await tx
+      .update(clientUser)
+      .set({ role: data.role })
+      .where(eq(clientUser.userId, target.id))
+      .returning({ clientId: clientUser.clientId });
+    const leavesApprover =
+      target.role === RoleName.ClientAdmin && data.role !== RoleName.ClientAdmin;
+    if (leavesApprover) {
+      await revokeValidLinksOfEmail(tx, {
+        email: target.email,
+        clientIds: links.map((link) => link.clientId),
+        now,
+      });
+    }
     await recordActivity(
       {
         logName: 'User',
@@ -123,7 +143,9 @@ export async function changeUserRole(
       tx,
     );
     return {
-      message: MESSAGES.roleChanged(target.name, RoleName.label(data.role)),
+      message: leavesApprover
+        ? MESSAGES.roleChangedLinksRevoked(target.name, RoleName.label(data.role))
+        : MESSAGES.roleChanged(target.name, RoleName.label(data.role)),
       changed: true,
     };
   });

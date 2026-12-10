@@ -6,14 +6,22 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { Card } from '@/components/ui/display';
 import { clientPolicy } from '@/server/authz/policies';
-import { can } from '@/server/authz/policy';
+import { assertCan, can } from '@/server/authz/policy';
+import { titleOrHttpInterrupt } from '@/server/lib/page-guards';
 import { newClientFormDefaults } from '@/server/modules/clients/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { getShellBranding } from '@/server/modules/shell/queries';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { BRAZIL_TIMEZONES, otherTimeZones } from '@/shared/rules/timezones';
 
-export const metadata: Metadata = { title: 'Novo cliente' };
+/** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    async () => assertCan(ctx, clientPolicy, 'create'),
+    () => 'Novo cliente',
+  );
+}
 
 /**
  * Cadastro de cliente (tela nova: o Laravel não a tinha, CLIENTES-186;
@@ -42,6 +50,7 @@ export default async function NewClientPage() {
           agencyColor={branding.primaryColor}
           submitLabel="Cadastrar cliente"
           cancelHref={CLIENT_ROUTES.list}
+          creating
         />
       </Card>
     </>

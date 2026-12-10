@@ -158,6 +158,28 @@ describe('painel inicial da agência (TELAS-112 a TELAS-117, CLIENTES-082 a CLIE
     // Só o pedido da versão atual com prazo em 20 h conta em "Vence em 24h": o da versão antiga
     // (prazo em 5 h) e o vencido ficam fora.
     expect(page.stats[1]?.value).toBe(1);
+    // "Aguardando cliente" conta os posts na situação, como no Laravel: os três, inclusive o
+    // "Editado", que não tem pedido da versão atual (B-17; ARQUITETURA §23).
+    expect(page.stats[0]).toMatchObject({ label: 'Aguardando cliente', value: 3 });
+  });
+
+  it('Travado com o cliente sem pedido aberto: o criador vinculado é mandado avisar um gestor; gestor e owner, reenviar (B-18)', async () => {
+    const client = await createClient({ name: 'Acme Café', timezone: 'America/Sao_Paulo' });
+    await createPost({ clientId: client.id, state: 'awaitingClient', caption: 'Sem pedido' });
+    const deadlineFor = async (role: RoleName) => {
+      const { ctx } = await agencyWith(role, role === RoleName.Owner ? [] : [client]);
+      return (await getAgencyDashboard(ctx, NOW)).stuck[0]?.deadline;
+    };
+    expect(await deadlineFor(RoleName.Criador)).toEqual({
+      text: 'sem pedido aberto: avise um gestor para reenviar o link',
+      overdue: false,
+    });
+    for (const role of [RoleName.Gestor, RoleName.Owner]) {
+      expect(await deadlineFor(role), role).toEqual({
+        text: 'sem pedido aberto: reenvie o link pela fila de aprovação',
+        overdue: false,
+      });
+    }
   });
 
   it('Vence em 24h: pendente da versão atual com prazo entre agora e +24 h; vencido, depois de 24 h, decidido e de outro cliente ficam fora (CLIENTES-084)', async () => {

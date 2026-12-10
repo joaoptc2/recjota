@@ -207,6 +207,9 @@ export const QUEUE_MESSAGES = Object.freeze({
     'A equipe alterou este post e ainda vai reenviar o pedido de aprovação. Quem aprova pelo cliente recebe um e-mail quando ele chegar; o post continua aqui para você acompanhar.',
   waitingResendAgency:
     'Este post voltou para o cliente sem pedido aberto (foi alterado depois de aprovado): use o botão de envio para mandar o link.',
+  /** O mesmo caso para quem não envia para aprovação (o criador, sem `approvals.request`, B-18). */
+  waitingResendAgencyNoSend:
+    'Este post voltou para o cliente sem pedido aberto (foi alterado depois de aprovado). Seu papel não envia para aprovação: avise um gestor para reenviar o link.',
   /** Visualizador do cliente (`client_viewer`): acompanha, não decide (APROVACAO-095). */
   viewerNote: 'Quem aprova pelo cliente decide este post; você acompanha por aqui.',
   decisionNotePlaceholder: 'Obrigatório para reprovar ou pedir ajustes.',

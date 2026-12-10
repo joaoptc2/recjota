@@ -31,6 +31,8 @@ export const PANEL_NOTICES = Object.freeze({
   // Envio para aprovação pelo composer (POSTS-135, APROVACAO-049, APROVACAO-050).
   'enviado-revisao-interna': APPROVAL_MESSAGES.sentToInternalReview,
   'pedido-sem-aprovador': APPROVAL_MESSAGES.sentWithoutApprover,
+  // O pedido foi aberto, mas o e-mail não entrou na fila (serviço interno fora do ar, B-14).
+  'enviado-sem-email': APPROVAL_MESSAGES.emailNotSentFromComposer,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -74,18 +76,28 @@ const APPROVAL_SENT_NOTICE = 'enviado-cliente';
 
 /**
  * Destino do composer depois de "Enviar para aprovação": a página do post
- * com o aviso pela chave (revisão interna, sem aprovador) ou, no envio ao
- * cliente, a chave e o número de e-mails (só um número; o texto vem daqui).
+ * com o aviso pela chave (revisão interna, sem aprovador, e-mail que não
+ * saiu) ou, no envio ao cliente, a chave e o número de e-mails enfileirados
+ * (só um número; o texto vem daqui).
  */
 export function approvalSentNoticeUrl(
   path: string,
-  result: { outcome: 'internal_review' | 'client'; emails: number; withoutApprover: boolean },
+  result: {
+    outcome: 'internal_review' | 'client';
+    emails: number;
+    withoutApprover: boolean;
+    /** E-mails que não entraram na fila (B-14): o aviso não diz "a caminho". */
+    emailsFailed?: number;
+  },
 ): string {
   if (result.outcome === 'internal_review') {
     return withPanelNotice(path, 'enviado-revisao-interna');
   }
   if (result.withoutApprover) {
     return withPanelNotice(path, 'pedido-sem-aprovador');
+  }
+  if ((result.emailsFailed ?? 0) > 0 || result.emails === 0) {
+    return withPanelNotice(path, 'enviado-sem-email');
   }
   const separator = path.includes('?') ? '&' : '?';
   return `${path}${separator}${PANEL_NOTICE_PARAM}=${APPROVAL_SENT_NOTICE}&${APPROVAL_EMAILS_PARAM}=${result.emails}`;

@@ -32,6 +32,7 @@ import {
   useTransition,
 } from 'react';
 import { moverTarefa } from '@/app/_actions/tasks';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { DialogContent, DialogRoot } from '@/components/ui/dialog';
@@ -76,16 +77,13 @@ type MoveResult =
   | { ok: false; message: string; status: number; errors: Record<string, string[]> };
 
 /**
- * Chama a Server Action sem deixar a falha de rede derrubar a tela (o `fetch`
- * da Server Action rejeita quando a conexão cai): vira uma recusa com o aviso
- * de conexão (status 0: não se sabe se o servidor recebeu o pedido).
+ * Chama a Server Action sem deixar a falha de comunicação derrubar a tela (o
+ * `fetch` da Server Action rejeita quando a conexão cai; o 502 do proxy no
+ * deploy chega como resposta inesperada): vira uma recusa com o aviso (status
+ * 0: não se sabe se o servidor recebeu o pedido).
  */
-async function requestMove(taskUlid: string, status: TaskStatus): Promise<MoveResult> {
-  try {
-    return await moverTarefa(taskUlid, status);
-  } catch {
-    return { ok: false, message: TASK_MESSAGES.offline, status: 0, errors: {} };
-  }
+function requestMove(taskUlid: string, status: TaskStatus): Promise<MoveResult> {
+  return callActionSafely<MoveResult>(() => moverTarefa(taskUlid, status), TASK_MESSAGES.offline);
 }
 
 interface BoardApi {
@@ -126,9 +124,77 @@ export interface TaskBoardProps {
   } | null;
   /** Sem "Nova tarefa": por quê (escolher um cliente, ou o papel não cria). */
   createHint: string | null;
+  /**
+   * O estado da tela (cliente e filtro): trocar recomeça o quadro, o retorno e
+   * o formulário. A `key` fica só nessa parte: o filtro "Todas as
+   * tarefas"/"Só as minhas" e o "Nova tarefa" continuam montados, e o link
+   * escolhido pelo teclado fica com o foco (antes o quadro inteiro era
+   * recriado e o foco caía no `<body>`, B-24; como a fila, D2-R1).
+   */
+  stateKey: string;
 }
 
-export function TaskBoard({ columns, mine, hrefs, create, createHint }: TaskBoardProps) {
+export function TaskBoard({ columns, mine, hrefs, create, createHint, stateKey }: TaskBoardProps) {
+  const [formOpen, setFormOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  // Outro cliente ou filtro: o formulário da tela anterior fecha (o quadro recomeça).
+  const [formFor, setFormFor] = useState(stateKey);
+  if (formFor !== stateKey) {
+    setFormFor(stateKey);
+    setFormOpen(false);
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Filtro das tarefas" className="flex flex-wrap gap-1">
+          <FilterLink href={hrefs.all} current={!mine}>
+            Todas as tarefas
+          </FilterLink>
+          <FilterLink href={hrefs.mine} current={mine}>
+            Só as minhas
+          </FilterLink>
+        </nav>
+        {create !== null && (
+          <Button
+            ref={toggleRef}
+            variant={formOpen ? 'secondary' : 'primary'}
+            className="py-2"
+            aria-expanded={formOpen}
+            aria-controls="nova-tarefa"
+            onClick={() => setFormOpen((open) => !open)}
+          >
+            {formOpen ? 'Cancelar' : 'Nova tarefa'}
+          </Button>
+        )}
+      </div>
+      <TaskBoardBody
+        key={stateKey}
+        columns={columns}
+        mine={mine}
+        create={create}
+        createHint={createHint}
+        formOpen={formOpen}
+        onFormClose={() => setFormOpen(false)}
+        toggleRef={toggleRef}
+      />
+    </>
+  );
+}
+
+/** O quadro em si, com o retorno e o formulário: recriado a cada cliente ou filtro. */
+function TaskBoardBody({
+  columns,
+  mine,
+  create,
+  createHint,
+  formOpen,
+  onFormClose,
+  toggleRef,
+}: Pick<TaskBoardProps, 'columns' | 'mine' | 'create' | 'createHint'> & {
+  formOpen: boolean;
+  onFormClose: () => void;
+  toggleRef: RefObject<HTMLButtonElement | null>;
+}) {
   const initial = useMemo(() => columns.flatMap((column) => column.tasks), [columns]);
   const [items, applyMove] = useOptimistic<BoardTask[], { ulid: string; status: TaskStatus }>(
     initial as BoardTask[],
@@ -140,11 +206,9 @@ export function TaskBoard({ columns, mine, hrefs, create, createHint }: TaskBoar
   const [, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [menuTask, setMenuTask] = useState<BoardTask | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
   const [priority, setPriority] = useState<string>('normal');
   const menuOpener = useRef<HTMLElement | null>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
-  const toggleRef = useRef<HTMLButtonElement>(null);
   const counter = useRef(0);
   /**
    * O clique que fecha um arrastar (soltar sobre o próprio puxador) não abre o menu. Esse
@@ -226,28 +290,6 @@ export function TaskBoard({ columns, mine, hrefs, create, createHint }: TaskBoar
 
   return (
     <BoardContext.Provider value={api}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <nav aria-label="Filtro das tarefas" className="flex flex-wrap gap-1">
-          <FilterLink href={hrefs.all} current={!mine}>
-            Todas as tarefas
-          </FilterLink>
-          <FilterLink href={hrefs.mine} current={mine}>
-            Só as minhas
-          </FilterLink>
-        </nav>
-        {create !== null && (
-          <Button
-            ref={toggleRef}
-            variant={formOpen ? 'secondary' : 'primary'}
-            className="py-2"
-            aria-expanded={formOpen}
-            aria-controls="nova-tarefa"
-            onClick={() => setFormOpen((open) => !open)}
-          >
-            {formOpen ? 'Cancelar' : 'Nova tarefa'}
-          </Button>
-        )}
-      </div>
       {create === null && createHint !== null && (
         <p
           className="mt-2 text-sm text-slate-600 dark:text-slate-300"
@@ -268,7 +310,7 @@ export function TaskBoard({ columns, mine, hrefs, create, createHint }: TaskBoar
           priority={priority}
           onPriorityChange={setPriority}
           onCreated={(message) => {
-            setFormOpen(false);
+            onFormClose();
             showResult({ ok: true, message });
             // O formulário sumiu com o foco: volta para "Nova tarefa".
             requestAnimationFrame(() => toggleRef.current?.focus());

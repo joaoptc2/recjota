@@ -36,7 +36,7 @@ import { users } from './users';
  * 2026_09_18_120000_create_hashtag_sets_table.php e ../app/Models/Post.php.
  *
  * `status` só muda por `transitionPost()` (máquina de estados de PostStatus).
- * `current_version`/`approved_version` são internas: nunca vêm de formulário.
+ * `current_version`/`approved_version`/`lock_version` são internas: nunca vêm de formulário.
  */
 export const posts = pgTable(
   'posts',
@@ -83,6 +83,16 @@ export const posts = pgTable(
     lockedBy: bigintRef('locked_by').references(() => users.id, { onDelete: 'set null' }),
     currentVersion: integer('current_version').notNull().default(1),
     approvedVersion: integer('approved_version'),
+    /**
+     * Token de concorrência (não existe no Laravel): o trigger
+     * `posts_bump_lock_version` (migração `0006_posts_lock_version_trigger`)
+     * soma 1 em **todo** UPDATE da linha — salvar, enviar, decidir, reagendar,
+     * transições do motor. O composer manda o valor que recebeu
+     * (`expectedLockVersion`) e o salvamento recusa com 409 quando ele
+     * mudou (ARQUITETURA §18). Interna: nunca vem de formulário como valor
+     * gravado, só como expectativa; o importador deixa o padrão 0.
+     */
+    lockVersion: integer('lock_version').notNull().default(0),
     ...timestamps(),
     ...softDeletes(),
   },

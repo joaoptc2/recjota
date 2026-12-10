@@ -23,7 +23,11 @@ import type { Person } from './records';
  * mesmo das linhas importadas.
  */
 
-export { MailOutbox, type PendingMail } from '@/server/modules/notifications/outbox';
+export {
+  type FlushResult,
+  MailOutbox,
+  type PendingMail,
+} from '@/server/modules/notifications/outbox';
 
 interface PostForMail {
   id: number;

@@ -1,7 +1,12 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { LinkButton } from '@/components/ui/button';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
@@ -9,6 +14,7 @@ import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import { ClientStatus } from '@/shared/enums/client-status';
+import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { CLIENT_TEXT_MAX, DOCUMENT_MAX, NOTES_MAX } from '@/shared/schemas/clients';
 
 type State = ActionResult | null;
@@ -38,9 +44,11 @@ const FIELDS = [
 /**
  * Cadastro e edição dos dados do cliente (tela nova, CLIENTES-186). Funciona
  * sem JavaScript (a Server Action é o `action`). Depois de um erro, os
- * campos voltam com o que foi digitado (`values`).
+ * campos voltam com o que foi digitado (`values`). Sem conexão (ou com a
+ * resposta inesperada do servidor), o formulário volta com o que estava nos
+ * campos e o aviso junto do botão (ARQUITETURA §15).
  */
-export function ClientForm({
+export const ClientForm = withActionConnection(function ClientForm({
   action,
   initial,
   brazilTimezones,
@@ -48,6 +56,8 @@ export function ClientForm({
   agencyColor,
   submitLabel,
   cancelHref,
+  creating = false,
+  connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   initial: ClientFormValues;
@@ -56,9 +66,15 @@ export function ClientForm({
   agencyColor: string;
   submitLabel: string;
   cancelHref: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
-  const value = (name: (typeof FIELDS)[number]) => fieldValue(state, name) ?? initial[name];
+  /** Cadastro novo: o aviso de conexão lembra de conferir antes de enviar de novo. */
+  creating?: boolean;
+} & ConnectionProp) {
+  const connected = useConnectedActionState<State>(connection, action, null, {
+    messages: creating ? CREATE_CONNECTION_MESSAGES : FORM_CONNECTION_MESSAGES,
+  });
+  const { state, formAction, draft } = connected;
+  const value = (name: (typeof FIELDS)[number]) =>
+    fieldValue(state, name) ?? draft?.[name] ?? initial[name];
   const errors = (name: (typeof FIELDS)[number]) => fieldErrors(state, name);
   const formKey = JSON.stringify(state !== null && !state.ok ? state.values : initial);
   const sizeGuard = useFormSizeGuard(state);
@@ -68,7 +84,10 @@ export function ClientForm({
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
         action={formAction}
-        onSubmit={sizeGuard.onSubmit}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
         className="grid gap-4 sm:grid-cols-2"
         noValidate
       >
@@ -184,6 +203,7 @@ export function ClientForm({
             />
           </Field>
         </Fragment>
+        {connected.lostAlert !== null && <div className="sm:col-span-2">{connected.lostAlert}</div>}
         <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
           <LinkButton href={cancelHref} variant="secondary">
             Cancelar
@@ -193,4 +213,4 @@ export function ClientForm({
       </form>
     </>
   );
-}
+});

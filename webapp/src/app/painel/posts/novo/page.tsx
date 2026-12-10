@@ -4,12 +4,24 @@ import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { PostClientPicker } from '@/components/posts/post-client-picker';
 import { PostComposer } from '@/components/posts/post-composer';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getNewPostPage } from '@/server/modules/posts/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadNewPostPage } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { CLIENT_ROUTES, withPanelError } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Novo post' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    () => loadNewPostPage(ctx, query),
+    () => 'Novo post',
+  );
+}
 
 /**
  * `/painel/posts/novo` (POSTS-142, POSTS-164, POSTS-167, TELAS-055,
@@ -25,7 +37,7 @@ export default async function NewPostPage({
 }) {
   const ctx = await requireAgencyContext();
   const query = await searchParams;
-  const result = await withPageErrors(() => getNewPostPage(ctx, query));
+  const result = await withPageErrors(() => loadNewPostPage(ctx, query));
   if (result.kind === 'no-client') {
     redirect(withPanelError(CLIENT_ROUTES.list, 'sem-cliente-posts'));
   }

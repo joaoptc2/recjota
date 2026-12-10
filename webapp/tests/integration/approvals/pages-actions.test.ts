@@ -6,6 +6,7 @@ import {
   decidirPorLink,
   enviarParaAprovacao,
   enviarPelaPagina,
+  reemitirLink,
 } from '@/app/_actions/approvals';
 import MagicLinkPage from '@/app/aprovar/[token]/page';
 import MagicLinkBatchPage from '@/app/aprovar/lote/[token]/page';
@@ -459,5 +460,41 @@ describe('telas e ações da aprovação', () => {
     expect(html).toContain('Segundo do lote');
     expect(html).not.toContain('Rascunho fora do lote');
     expect(html.split('Aprovar este')).toHaveLength(3);
+    // Cada "Aprovar este" leva a versão que o cartão mostra (B-10).
+    expect(html.match(/name="expectedVersion" value="1"/g)).toHaveLength(2);
+  });
+
+  it('reemitir link de lote: o retorno fala dos links de lote no cliente, não "deste post" (B-13)', async () => {
+    const s = await approvalScenario();
+    const named = await issueBatchLink(getDb(), {
+      clientId: s.client.id,
+      recipient: { email: s.approver?.email ?? '', name: 'Marcos da Acme' },
+      createdBy: s.gestor.id,
+      deadlineHours: 48,
+      now: new Date(),
+    });
+    const avulso = await issueBatchLink(getDb(), {
+      clientId: s.client.id,
+      recipient: null,
+      createdBy: s.gestor.id,
+      deadlineHours: 48,
+      now: new Date(),
+    });
+    await signIn(s.gestor.id);
+    const first = await reemitirLink(named.link.ulid);
+    expect(first).toMatchObject({
+      ok: true,
+      message:
+        'Link de lote novo emitido; os links de lote anteriores desta pessoa neste cliente deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+    });
+    const second = await reemitirLink(avulso.link.ulid);
+    expect(second).toMatchObject({
+      ok: true,
+      message:
+        'Link de lote avulso novo emitido; os links de lote avulsos anteriores deste cliente deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+    });
+    for (const result of [first, second]) {
+      expect(result.ok && result.message).not.toContain('post');
+    }
   });
 });

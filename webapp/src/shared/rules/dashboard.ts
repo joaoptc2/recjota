@@ -65,6 +65,8 @@ export const DASHBOARD_MESSAGES = Object.freeze({
     'Peça a um administrador para vincular você a um cliente. O vínculo é o que define tudo o que você enxerga no sistema.',
   /** Post aguardando o cliente sem pedido da versão atual (editado depois de aprovado, APROVACAO-285). */
   stuckNoRequest: 'sem pedido aberto: reenvie o link pela fila de aprovação',
+  /** O mesmo para quem não envia para aprovação (o criador, sem `approvals.request`, B-18). */
+  stuckNoRequestNoSend: 'sem pedido aberto: avise um gestor para reenviar o link',
 });
 
 /** Legenda das listas do painel: até 60 caracteres, ou "Sem legenda" (`Str::limit`, TELAS-377). */
@@ -102,9 +104,16 @@ export function stuckDeadlineLine(
   pending: { dueAt: Date | null } | null,
   timeZone: string,
   now: Date,
+  canRequest = true,
 ): { text: string; overdue: boolean } {
   if (pending === null) {
-    return { text: DASHBOARD_MESSAGES.stuckNoRequest, overdue: false };
+    // Quem não envia para aprovação não é mandado reenviar (B-18).
+    return {
+      text: canRequest
+        ? DASHBOARD_MESSAGES.stuckNoRequest
+        : DASHBOARD_MESSAGES.stuckNoRequestNoSend,
+      overdue: false,
+    };
   }
   if (pending.dueAt === null) {
     return { text: 'sem prazo de decisão', overdue: false };

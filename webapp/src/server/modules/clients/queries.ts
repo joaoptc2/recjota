@@ -9,7 +9,7 @@ import { type DbOrTx, getDb } from '@/server/db/client';
 import { clientSettings, clients, posts, socialAccounts } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { NotFoundError, ValidationError } from '@/server/lib/errors';
-import { memoizePerRequest } from '@/server/lib/request-memo';
+import { memoizeOncePerRequest, memoizePerRequest } from '@/server/lib/request-memo';
 import { isUlid } from '@/server/lib/ulid';
 import type { ClientStatus } from '@/shared/enums';
 import { readLogoFile } from './logo-storage';
@@ -355,3 +355,6 @@ export const loadClientDetailPage = memoizePerRequest(getClientDetail);
 
 /** `getClientForEdit` uma vez por requisição (página e `generateMetadata`; mesma autorização). */
 export const loadClientEditPage = memoizePerRequest(getClientForEdit);
+
+/** A lista de clientes uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadClientsPage = memoizeOncePerRequest(listClients);

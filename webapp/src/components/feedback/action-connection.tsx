@@ -1,78 +1,102 @@
 'use client';
 
-import { Component, type ReactNode, useEffect, useRef } from 'react';
+import {
+  Component,
+  type FormEvent,
+  type ReactNode,
+  useActionState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { Alert } from '@/components/ui/display';
+import {
+  ACTION_CONNECTION_MESSAGES,
+  type ConnectionMessages,
+  connectionMessages,
+  FORM_CONNECTION_MESSAGES,
+} from '@/shared/rules/connection';
 
 /**
- * Formulário de `useActionState` com a Server Action direto no `action` (o
- * envio nativo continua funcionando sem JavaScript) quando a conexão cai.
+ * Server Action que não chega ao servidor, ou cuja resposta não é a dela
+ * (ARQUITETURA, seção 15, "Sem conexão nos formulários").
  *
- * O `fetch` da Server Action rejeita (comum no celular), o `useActionState`
- * lança o erro na renderização e, sem esta borda, a tela inteira virava a
- * página "Erro 500 — Algo deu errado do nosso lado… O ocorrido foi
- * registrado" (falsa nas duas afirmações), o texto digitado se perdia e o
- * foco caía no `<body>`. É a mesma classe de falha do calendário (seção 19)
- * e do link mágico (`ConnectionBoundary`), com uma diferença: aqui o
- * formulário **continua na tela**, montado de novo (o `useActionState` que
- * lançou não volta a funcionar), com o que estava nos campos no instante do
- * envio (`arm(rascunho)`) e o aviso de conexão junto do botão, que recebe o
- * foco (o botão que tinha o foco foi recriado). O aviso não afirma que nada
- * mudou: não dá para saber se o pedido chegou ao servidor.
+ * O `fetch` da Server Action rejeita quando a conexão cai (comum no celular),
+ * e o cliente do Next lança um erro comum quando a resposta não é da Server
+ * Action (o 502/503 em HTML do Caddy com o app reiniciando no deploy, a ação
+ * que o servidor atualizado não conhece mais). Sem tratamento, o erro subia
+ * até `src/app/error.tsx` e a tela inteira virava a página "Erro 500 — Algo
+ * deu errado do nosso lado… O ocorrido foi registrado" (falsa nas duas
+ * afirmações), o texto digitado se perdia, o foco caía no `<body>` e a casca
+ * do painel sumia.
  *
- * Só vira aviso de conexão a rejeição do `fetch` (`TypeError`) que chega
- * **depois de um envio** deste formulário; qualquer outro erro (o
- * redirecionamento de uma Server Action, um defeito de renderização) segue
- * para a borda de cima, como antes. ARQUITETURA, seções 15 e 21.
+ * Por tipo de chamada (o teste `tests/unit/ui/action-connection-coverage.test.ts`
+ * confere que nenhum componente fica de fora):
+ *
+ * - **Formulário com a Server Action direto no `action`** (o envio nativo
+ *   continua funcionando sem JavaScript): `withActionConnection` em volta do
+ *   componente e `useConnectedActionState` no lugar do `useActionState`. O
+ *   envio guarda o que está nos campos (sem senha nem arquivo); na falha, o
+ *   formulário é montado de novo (o `useActionState` que lançou não volta a
+ *   funcionar) com esse rascunho e o aviso junto do botão, que recebe o foco
+ *   (o botão que o tinha foi recriado junto).
+ * - **Formulário que já depende de JavaScript** (o composer):
+ *   `useFallbackActionState` — a falha vira uma recusa com status 0 e o aviso,
+ *   no retorno de sempre.
+ * - **Chamada direta** (botões, diálogos, a biblioteca): `callActionSafely`,
+ *   que devolve a mesma recusa; o `ActionButton` e o `ConfirmButton` já fazem
+ *   isso por padrão.
+ *
+ * Só a falha **de comunicação** vira aviso: o erro do servidor (defeito,
+ * redirecionamento, 404/403) chega com `digest` e segue para a borda de cima,
+ * como antes. O aviso nunca afirma que nada mudou: não dá para saber se o
+ * pedido chegou ao servidor.
  */
 
-/** O `fetch` da Server Action sem resposta (sem rede, conexão cortada) rejeita com `TypeError`. */
-export function isConnectionFailure(error: unknown): boolean {
-  return error instanceof TypeError;
+/** Por que a Server Action não respondeu. */
+export type ConnectionFailureKind = 'offline' | 'bad-response';
+
+function hasDigest(error: Error): boolean {
+  return typeof (error as { digest?: unknown }).digest === 'string';
 }
 
 /**
- * Decide o que fazer com o erro que chegou à borda: aviso de conexão (com o
- * rascunho do envio) ou repassar para cima.
+ * - `offline`: o `fetch` rejeitou (`TypeError`: sem rede, conexão cortada);
+ * - `bad-response`: outro `Error` **sem `digest`** — o que o cliente do Next
+ *   lança quando a resposta não é da Server Action ("An unexpected response
+ *   was received from the server.", o texto de um `text/plain` com status de
+ *   erro, a ação desconhecida depois de um deploy);
+ * - `null`: não é falha de comunicação. O erro que o servidor lançou chega
+ *   com `digest` (o defeito, que liga ao log; o `redirect()`, o `notFound()`,
+ *   o `forbidden()`) e segue como antes.
  */
-export function connectionOutcome<D>(
-  error: unknown,
-  pending: { draft: D } | null,
-): { lost: true; draft: D } | { lost: false } {
-  if (pending !== null && isConnectionFailure(error)) {
-    return { lost: true, draft: pending.draft };
+export function connectionFailureKind(error: unknown): ConnectionFailureKind | null {
+  if (!(error instanceof Error) || hasDigest(error)) {
+    return null;
   }
-  return { lost: false };
+  return error instanceof TypeError ? 'offline' : 'bad-response';
 }
 
-/**
- * Para o formulário que já depende de JavaScript (campos controlados, como o
- * composer): a Server Action do `useActionState` passa por esta função, e a
- * rejeição do `fetch` vira uma recusa com o aviso de conexão (status 0: não se
- * sabe se o servidor recebeu o pedido), como no calendário e na fila. A tela
- * continua com o que foi escrito e mostra o aviso no lugar do retorno.
- * Qualquer outro erro (o redirecionamento do Next) segue como antes.
- */
-export function withConnectionFallback<S, P>(
-  action: (state: S, payload: P) => Promise<S>,
-  message: string,
-): (state: S, payload: P) => Promise<S | ConnectionFailure> {
-  return async (state, payload) => {
-    try {
-      return await action(state, payload);
-    } catch (error) {
-      if (!isConnectionFailure(error)) {
-        throw error;
-      }
-      return connectionFailure(message);
-    }
-  };
+export function isConnectionFailure(error: unknown): boolean {
+  return connectionFailureKind(error) !== null;
 }
 
-/** A recusa que a falha de conexão vira (o formato de `ActionFailure`). */
+/** O texto do aviso para o tipo de falha. */
+export function connectionLostText(
+  kind: ConnectionFailureKind,
+  messages: string | ConnectionMessages,
+): string {
+  const resolved = connectionMessages(messages);
+  return kind === 'offline' ? resolved.offline : resolved.badResponse;
+}
+
+/** A recusa que a falha de comunicação vira (o formato de `ActionFailure`). */
 export interface ConnectionFailure {
   ok: false;
   message: string;
   errors: Record<string, string[]>;
+  /** 0: não se sabe se o servidor recebeu o pedido. */
   status: 0;
 }
 
@@ -80,12 +104,94 @@ export function connectionFailure(message: string): ConnectionFailure {
   return { ok: false, message, errors: {}, status: 0 };
 }
 
+/**
+ * Chamada direta de uma Server Action (botão, diálogo, a biblioteca): a falha
+ * de comunicação vira a recusa com o aviso, que o chamador mostra como
+ * qualquer recusa; o erro do servidor (com `digest`) continua lançando.
+ * Use sempre com a chamada dentro da função: `callActionSafely(() =>
+ * excluirPasta(ulid), MENSAGEM)`.
+ */
+export async function callActionSafely<T>(
+  call: () => Promise<T>,
+  messages: string | ConnectionMessages = ACTION_CONNECTION_MESSAGES,
+): Promise<T | ConnectionFailure> {
+  try {
+    return await call();
+  } catch (error) {
+    const kind = connectionFailureKind(error);
+    if (kind === null) {
+      throw error;
+    }
+    return connectionFailure(connectionLostText(kind, messages));
+  }
+}
+
+/**
+ * Para a função de um `useActionState` que já depende de JavaScript: a falha
+ * de comunicação vira a recusa com o aviso (status 0). Prefira
+ * `useFallbackActionState`.
+ */
+export function withConnectionFallback<S, P>(
+  action: (state: S, payload: P) => Promise<S>,
+  messages: string | ConnectionMessages,
+): (state: S, payload: P) => Promise<S | ConnectionFailure> {
+  return (state, payload) => callActionSafely(() => action(state, payload), messages);
+}
+
+/**
+ * `useActionState` de um formulário que já depende de JavaScript (campos
+ * controlados, como o composer): a Server Action passa por
+ * `withConnectionFallback`, e a falha aparece no retorno de sempre, com a
+ * tela e o foco onde estavam.
+ */
+export function useFallbackActionState<S, P>(
+  action: (state: S, payload: P) => Promise<S>,
+  initialState: S,
+  messages: string | ConnectionMessages,
+): [S | ConnectionFailure, (payload: P) => void, boolean] {
+  const { offline, badResponse } = connectionMessages(messages);
+  const wrapped = useMemo(
+    // As Server Actions do projeto ignoram o estado anterior: a recusa de conexão pode ser ele.
+    () =>
+      withConnectionFallback(action, { offline, badResponse }) as (
+        state: Awaited<S | ConnectionFailure>,
+        payload: P,
+      ) => Promise<S | ConnectionFailure>,
+    [action, offline, badResponse],
+  );
+  return useActionState<S | ConnectionFailure, P>(
+    wrapped,
+    initialState as Awaited<S | ConnectionFailure>,
+  ) as [S | ConnectionFailure, (payload: P) => void, boolean];
+}
+
+/**
+ * Decide o que fazer com o erro que chegou à borda: aviso (com o rascunho do
+ * envio) ou repassar para cima. Só vira aviso a falha de comunicação que chega
+ * **depois de um envio** deste formulário.
+ */
+export function connectionOutcome<D>(
+  error: unknown,
+  pending: { draft: D } | null,
+): { lost: true; draft: D; kind: ConnectionFailureKind } | { lost: false } {
+  const kind = connectionFailureKind(error);
+  if (pending !== null && kind !== null) {
+    return { lost: true, draft: pending.draft, kind };
+  }
+  return { lost: false };
+}
+
+export interface LostSubmission<D> {
+  draft: D;
+  kind: ConnectionFailureKind;
+}
+
 export interface ActionConnection<D> {
   /**
-   * O rascunho do envio que não chegou (o formulário foi montado de novo com ele e mostra o
-   * aviso de conexão), ou `null`.
+   * O envio que não se confirmou (o formulário foi montado de novo com o
+   * rascunho dele e mostra o aviso), ou `null`.
    */
-  lost: { draft: D } | null;
+  lost: LostSubmission<D> | null;
   /** Chame no `onSubmit` (sem `preventDefault`) com o que está nos campos. */
   arm: (draft: D) => void;
   /** Chame quando o `useActionState` devolver um estado (o envio terminou). */
@@ -98,7 +204,7 @@ interface Props<D> {
 
 interface State<D> {
   caught: { error: unknown } | null;
-  lost: { draft: D } | null;
+  lost: LostSubmission<D> | null;
 }
 
 export class ActionConnectionBoundary<D> extends Component<Props<D>, State<D>> {
@@ -127,7 +233,7 @@ export class ActionConnectionBoundary<D> extends Component<Props<D>, State<D>> {
     if (outcome.lost) {
       // A renderização do erro já montou o formulário de novo com o rascunho; agora só sai do
       // estado de erro (uma atualização comum: nada é recriado outra vez).
-      this.setState({ caught: null, lost: { draft: outcome.draft } });
+      this.setState({ caught: null, lost: { draft: outcome.draft, kind: outcome.kind } });
     }
   }
 
@@ -137,20 +243,149 @@ export class ActionConnectionBoundary<D> extends Component<Props<D>, State<D>> {
     if (caught !== null) {
       const outcome = connectionOutcome(caught.error, this.pending);
       if (!outcome.lost) {
-        // Não é a conexão: segue para a borda de cima (o redirecionamento do Next, o Erro 500).
+        // Não é a comunicação: segue para a borda de cima (o redirecionamento do Next, o Erro 500).
         throw caught.error;
       }
       // O React recria a subárvore que lançou: o `useActionState` volta novo.
-      lost = { draft: outcome.draft };
+      lost = { draft: outcome.draft, kind: outcome.kind };
     }
     return this.props.children({ lost, arm: this.arm, settle: this.settle });
   }
 }
 
+/** O que estava nos campos no instante do envio, por nome (o primeiro valor). */
+export type FormDraft = Readonly<Record<string, string>>;
+
 /**
- * O aviso de conexão do formulário montado de novo: recebe o foco ao aparecer
- * (o botão que tinha o foco foi recriado junto; sem isso o foco ficava no
- * `<body>`).
+ * O rascunho de um formulário: os valores de texto pelo nome, **sem senha**
+ * (a senha nunca volta preenchida) e sem arquivo.
+ */
+export function formDraftOf(form: HTMLFormElement): FormDraft {
+  const draft: Record<string, string> = {};
+  for (const [name, value] of new FormData(form).entries()) {
+    if (typeof value !== 'string' || Object.hasOwn(draft, name)) {
+      continue;
+    }
+    const field = form.elements.namedItem(name);
+    if (field instanceof HTMLInputElement && field.type === 'password') {
+      continue;
+    }
+    draft[name] = value;
+  }
+  return draft;
+}
+
+/** As props que `withActionConnection` acrescenta. */
+export interface ConnectionProp {
+  connection: ActionConnection<FormDraft>;
+}
+
+/**
+ * Põe o formulário dentro da borda de conexão: na falha de comunicação depois
+ * de um envio, ele é montado de novo com o rascunho (`useConnectedActionState`).
+ */
+export function withActionConnection<P extends object>(
+  Form: (props: P & ConnectionProp) => ReactNode,
+): (props: P) => ReactNode {
+  function Connected(props: P) {
+    return (
+      <ActionConnectionBoundary<FormDraft>>
+        {(connection) => <Form {...props} connection={connection} />}
+      </ActionConnectionBoundary>
+    );
+  }
+  return Connected;
+}
+
+export interface ConnectedActionOptions {
+  /** Os textos do aviso (padrão: os do formulário de edição). Um texto só vale para "sem conexão". */
+  messages?: string | ConnectionMessages;
+  /**
+   * Mostra o aviso em outro lugar (o alerta do topo, para um formulário de
+   * uma linha da lista, como "Mudar papel"); sem isto, `lostAlert` traz o
+   * aviso para pôr junto do botão.
+   */
+  onLost?: (message: string) => void;
+}
+
+export interface ConnectedActionState<S> {
+  state: S;
+  formAction: (payload: FormData) => void;
+  pending: boolean;
+  /**
+   * Ponha no `onSubmit` do formulário, depois das outras guardas: guarda o
+   * rascunho do envio (nada acontece se uma guarda deu `preventDefault`).
+   */
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  /**
+   * O que estava nos campos no envio que não se confirmou, enquanto nenhum
+   * retorno novo chegou (use como `defaultValue` antes do valor inicial), ou
+   * `null`.
+   */
+  draft: FormDraft | null;
+  /** O aviso para pôr junto do botão (com o foco ao aparecer), ou `null`. */
+  lostAlert: ReactNode;
+}
+
+/**
+ * O `useActionState` de um formulário com a Server Action direto no `action`,
+ * dentro de `withActionConnection`: guarda o rascunho no envio, libera a borda
+ * quando o retorno chega e entrega o aviso da falha de comunicação.
+ */
+export function useConnectedActionState<S>(
+  connection: ActionConnection<FormDraft>,
+  action: (state: Awaited<S>, payload: FormData) => S | Promise<S>,
+  initialState: Awaited<S>,
+  options: ConnectedActionOptions = {},
+): ConnectedActionState<Awaited<S>> {
+  const [state, formAction, pending] = useActionState(action, initialState);
+  const { lost, arm, settle } = connection;
+  // O rascunho desta montagem: a borda monta o formulário de novo a cada falha.
+  const mountedDraft = useRef(lost?.draft ?? null);
+  const message =
+    lost === null
+      ? null
+      : connectionLostText(lost.kind, options.messages ?? FORM_CONNECTION_MESSAGES);
+  const onLost = useRef(options.onLost);
+  onLost.current = options.onLost;
+
+  useEffect(() => {
+    if (state !== initialState) {
+      settle();
+    }
+  }, [state, initialState, settle]);
+
+  useEffect(() => {
+    if (message !== null) {
+      onLost.current?.(message);
+    }
+  }, [message]);
+
+  const onSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      if (!event.defaultPrevented) {
+        arm(formDraftOf(event.currentTarget));
+      }
+    },
+    [arm],
+  );
+
+  return {
+    state,
+    formAction,
+    pending,
+    onSubmit,
+    draft: state === initialState ? mountedDraft.current : null,
+    lostAlert:
+      message === null || options.onLost !== undefined ? null : (
+        <ConnectionLostAlert>{message}</ConnectionLostAlert>
+      ),
+  };
+}
+
+/**
+ * O aviso do formulário montado de novo: recebe o foco ao aparecer (o botão
+ * que tinha o foco foi recriado junto; sem isso o foco ficava no `<body>`).
  */
 export function ConnectionLostAlert({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -162,7 +397,7 @@ export function ConnectionLostAlert({ children }: { children: ReactNode }) {
     <div
       ref={ref}
       tabIndex={-1}
-      className="min-w-0 rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-brand-600"
+      className="min-w-0 rounded-lg outline-none [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-brand-600"
       data-testid="action-connection-lost"
     >
       <Alert type="error" live={false}>

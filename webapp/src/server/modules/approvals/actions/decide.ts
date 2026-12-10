@@ -289,7 +289,9 @@ async function awaitingCount(tx: Transaction, clientId: number): Promise<number>
  * (410) com o motivo, antes de validar o formulário (como o Laravel); cliente
  * arquivado → 404 com o texto da página do link (a tela já respondia 404, e o
  * envio, o lembrete e a reemissão recusam esse cliente); link de
- * post único decidindo outro post do cliente → 403 (APROVACAO-099). A
+ * post único decidindo outro post do cliente → 403 (APROVACAO-099); link de
+ * lote com a versão do cartão diferente da atual (ou sem ela) → 409, nada
+ * gravado (o link de post é preso à versão pelo `bound_version`). A
  * decisão conta um uso do link, na mesma transação e só se ainda couber.
  */
 export async function decideByMagicLink(
@@ -319,6 +321,15 @@ export async function decideByMagicLink(
       throw new ForbiddenError(
         'Este link decide só o post para o qual foi enviado. Abra o link que veio no e-mail daquele post.',
       );
+    }
+    // Lote: o link não é preso à versão; a do cartão vem no formulário (que sempre a
+    // manda) e tem de ser a atual — a equipe pode ter editado e reenviado o post com a
+    // tela do lote aberta (como `decideFromPortal`, B-10). Sem ela, também recusa.
+    if (link.postId === null && data.expectedVersion !== post.currentVersion) {
+      throw new DomainError(APPROVAL_MESSAGES.batchVersionChanged(post.currentVersion), {
+        code: 'approval_version_changed',
+        status: 409,
+      });
     }
     // Revalida com o link travado: revogado, vencido ou esgotado no meio.
     const locked = await lockLinkById(link.id, tx);
@@ -357,7 +368,7 @@ export async function decideByMagicLink(
     const client = await clientBasics(post.clientId, tx);
     const commentList: MagicLinkComment[] = await visibleComments(tx, post.id, client.timezone);
     return {
-      message: decisionSuccessMessage(data.decision),
+      decision: data.decision,
       data: {
         postUlid: post.ulid,
         decision: data.decision,
@@ -367,8 +378,10 @@ export async function decideByMagicLink(
       },
     };
   });
-  await outbox.flush();
-  return result;
+  // "A equipe já foi avisada" só quando o e-mail entrou na fila (B-14).
+  const flushed = await outbox.flush();
+  const { decision, ...rest } = result;
+  return { ...rest, message: decisionSuccessMessage(decision, flushed.mails.failed === 0) };
 }
 
 // ---------------------------------------------------------------------------
@@ -450,8 +463,14 @@ export async function decideFromPortal(
       outbox,
     );
   });
-  await outbox.flush();
-  return { ...result, message: APPROVAL_MESSAGES.decisionRecorded };
+  const flushed = await outbox.flush();
+  return {
+    ...result,
+    message:
+      flushed.mails.failed === 0
+        ? APPROVAL_MESSAGES.decisionRecorded
+        : APPROVAL_MESSAGES.decisionRecordedTeamNotNotified,
+  };
 }
 
 /**
@@ -515,11 +534,14 @@ export async function approveAllPending(
 
   let approved = 0;
   let skipped = 0;
+  // Os avisos de todos os posts saem juntos, no fim (B-14): com o Redis fora do ar, a
+  // espera é uma só (~2 s), não uma por post e por pessoa da equipe.
+  const outbox = new MailOutbox();
   for (const candidate of candidates) {
     if (!can(ctx, postPolicy, 'decide', candidate)) {
       continue;
     }
-    const outbox = new MailOutbox();
+    const postOutbox = new MailOutbox();
     try {
       await withTransaction(async (tx) => {
         const post = await findPostByUlid(candidate.ulid, tx, { forUpdate: true });
@@ -546,10 +568,11 @@ export async function approveAllPending(
             deciderName: ctx.user?.name ?? null,
             now,
           },
-          outbox,
+          postOutbox,
         );
       });
-      await outbox.flush();
+      // Só o que veio de uma transação confirmada entra na caixa do envio final.
+      outbox.absorb(postOutbox);
       approved += 1;
     } catch (error) {
       if (error instanceof ChangedPost) {
@@ -557,6 +580,9 @@ export async function approveAllPending(
         continue;
       }
       if (!(error instanceof SkipPost) && !(error instanceof DomainError)) {
+        // Erro inesperado: os posts já aprovados (transações confirmadas) avisam a equipe
+        // mesmo assim, antes de o erro seguir.
+        await outbox.flush();
         throw error;
       }
       if (error instanceof DomainError) {
@@ -564,6 +590,7 @@ export async function approveAllPending(
       }
     }
   }
+  const flushed = await outbox.flush();
   // Da tela, o que não foi aprovado nem mudou de versão já não aguardava a decisão: saiu da
   // consulta (decidido pelo link antes dela, excluído) ou foi pulado com o post travado.
   const leftOut = expected === null ? 0 : Math.max(0, versions.size - approved - skipped);
@@ -572,6 +599,7 @@ export async function approveAllPending(
   const notes = [
     skipped === 0 ? null : QUEUE_MESSAGES.approveAllSkipped(skipped),
     leftOut === 0 ? null : QUEUE_MESSAGES.approveAllLeftOut(leftOut),
+    flushed.mails.failed === 0 ? null : APPROVAL_MESSAGES.approvedManyTeamNotNotified,
   ].filter((note): note is string => note !== null);
   return {
     approved,

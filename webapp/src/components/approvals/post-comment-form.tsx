@@ -1,20 +1,12 @@
 'use client';
 
-import {
-  type FormEvent,
-  Fragment,
-  useActionState,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react';
+import { type FormEvent, Fragment, useEffect, useId, useRef, useState } from 'react';
 import { type CommentState, comentarNoPost } from '@/app/_actions/approvals';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
 import {
-  type ActionConnection,
-  ActionConnectionBoundary,
-  ConnectionLostAlert,
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
 } from '@/components/feedback/action-connection';
 import { Alert } from '@/components/ui/display';
 import { Checkbox, FieldError, fieldA11y, Label, Textarea } from '@/components/ui/form';
@@ -46,10 +38,11 @@ import { COMMENT_BODY_MAX, APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/ap
  * desmarca. Na página do post e no portal, ela vive aqui, fora da borda de
  * conexão.
  *
- * **Sem conexão** (`ActionConnectionBoundary`): o formulário é montado de
- * novo com o texto que estava no campo e a marca, e o aviso "Sem conexão com
- * o servidor…" aparece junto do botão, com o foco; antes a página inteira
- * virava o "Erro 500".
+ * **Sem conexão** (`withActionConnection`): o formulário é montado de novo
+ * com o texto que estava no campo e a marca, e o aviso "Sem conexão com o
+ * servidor…" (ou, com a resposta inesperada do servidor, "O servidor não
+ * respondeu direito…") aparece junto do botão, com o foco; antes a página
+ * inteira virava o "Erro 500".
  */
 export function PostCommentForm({
   postUlid,
@@ -70,25 +63,16 @@ export function PostCommentForm({
     return null;
   }
   return (
-    <ActionConnectionBoundary<CommentDraft>>
-      {(connection) => (
-        <CommentForm
-          postUlid={postUlid}
-          canCommentInternally={canCommentInternally}
-          internal={internal ?? ownInternal}
-          onInternalChange={onInternalChange ?? setOwnInternal}
-          connection={connection}
-        />
-      )}
-    </ActionConnectionBoundary>
+    <CommentForm
+      postUlid={postUlid}
+      canCommentInternally={canCommentInternally}
+      internal={internal ?? ownInternal}
+      onInternalChange={onInternalChange ?? setOwnInternal}
+    />
   );
 }
 
-interface CommentDraft {
-  body: string;
-}
-
-function CommentForm({
+const CommentForm = withActionConnection(function CommentForm({
   postUlid,
   canCommentInternally,
   internal,
@@ -99,14 +83,15 @@ function CommentForm({
   canCommentInternally: boolean;
   internal: boolean;
   onInternalChange: (internal: boolean) => void;
-  connection: ActionConnection<CommentDraft>;
-}) {
-  const [state, formAction] = useActionState<CommentState, FormData>(comentarNoPost, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<CommentState>(connection, comentarNoPost, null, {
+    messages: APPROVAL_MESSAGES.commentConnectionLost,
+  });
+  const { state, formAction, draft } = connected;
   const guard = useFormSizeGuard(state);
   // Ids próprios: na fila há um formulário por painel aberto (e a página do post tem o seu).
   const fieldId = `${useId()}-novo-comentario`;
   const [round, setRound] = useState(0);
-  const { settle } = connection;
   /** O último retorno já tratado (o efeito também roda quando a função da marca muda). */
   const handled = useRef<CommentState>(null);
   useEffect(() => {
@@ -114,19 +99,15 @@ function CommentForm({
       return;
     }
     handled.current = state;
-    settle();
     if (state.ok) {
       setRound((value) => value + 1);
       onInternalChange(false);
     }
-  }, [state, settle, onInternalChange]);
+  }, [state, onInternalChange]);
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     guard.onSubmit(event);
-    if (event.defaultPrevented) {
-      return;
-    }
-    connection.arm({ body: String(new FormData(event.currentTarget).get(F.body) ?? '') });
+    connected.onSubmit(event);
   }
 
   const errors = fieldErrors(state, F.body);
@@ -147,7 +128,7 @@ function CommentForm({
           name={F.body}
           rows={3}
           maxLength={COMMENT_BODY_MAX}
-          defaultValue={failed?.values?.body ?? connection.lost?.draft.body ?? ''}
+          defaultValue={failed?.values?.body ?? draft?.[F.body] ?? ''}
           placeholder="Escrever um comentário"
         />
         <FieldError id={fieldId} messages={errors} />
@@ -175,14 +156,10 @@ function CommentForm({
           </Alert>
         )}
       </div>
-      {connection.lost !== null && (
-        <div className="mt-2">
-          <ConnectionLostAlert>{APPROVAL_MESSAGES.commentConnectionLost}</ConnectionLostAlert>
-        </div>
-      )}
+      {connected.lostAlert !== null && <div className="mt-2">{connected.lostAlert}</div>}
       <SubmitButton className="mt-3" pendingLabel="Enviando…">
         Comentar
       </SubmitButton>
     </form>
   );
-}
+});

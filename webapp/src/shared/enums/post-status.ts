@@ -128,7 +128,7 @@ const BADGES: Readonly<Record<PostStatus, string>> = Object.freeze({
   failed:
     'bg-red-100 text-red-800 ring-red-600/30 dark:bg-red-500/15 dark:text-red-300 dark:ring-red-400/30',
   canceled:
-    'bg-slate-100 text-slate-500 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-400 dark:ring-slate-400/30',
+    'bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-400 dark:ring-slate-400/30',
 });
 
 export const PostStatus = Object.freeze({

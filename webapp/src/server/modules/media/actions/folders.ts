@@ -9,6 +9,7 @@ import { NotFoundError, ValidationError } from '@/server/lib/errors';
 import { newUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { findClientByUlid } from '@/server/modules/clients/queries';
+import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
 import { mediaFolderNameSchema } from '@/shared/schemas/media';
 import { assertAgencyLibrary, assertCanManageFoldersInClient } from '../access';
 import { findFolderInClient, findMediaFolderByUlid, type MediaFolderRow } from '../queries';
@@ -60,6 +61,24 @@ async function assertNameFree(
     .limit(1);
   if (taken !== undefined) {
     throw ValidationError.field('name', MEDIA_MESSAGES.folderNameTaken);
+  }
+}
+
+/**
+ * Pasta de cliente arquivado não muda (renomear e excluir): a mesma resposta
+ * de "Nova pasta" nesse cliente (404 de cliente não encontrado). A policy
+ * de owner/admin alcança qualquer cliente; o gestor já não alcança o
+ * arquivado (o contexto o tira) e recebe 403 antes daqui.
+ */
+async function assertFolderClientActive(tx: Transaction, folder: MediaFolderRow): Promise<void> {
+  const [client] = await tx
+    .select({ id: clients.id })
+    .from(clients)
+    .where(and(eq(clients.id, folder.clientId), isNull(clients.deletedAt)))
+    .for('share')
+    .limit(1);
+  if (client === undefined) {
+    throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
   }
 }
 
@@ -121,6 +140,7 @@ export async function renameMediaFolder(
   const { name } = parseInput(mediaFolderNameSchema, { name: input.name });
 
   const updated = await withTransaction(async (tx) => {
+    await assertFolderClientActive(tx, folder);
     await lockSiblings(tx, folder.clientId, folder.parentId);
     await assertNameFree(tx, {
       clientId: folder.clientId,
@@ -151,6 +171,7 @@ export async function deleteMediaFolder(
   assertCan(ctx, mediaFolderPolicy, 'delete', folder);
 
   const result = await withTransaction(async (tx) => {
+    await assertFolderClientActive(tx, folder);
     const [locked] = await tx
       .select()
       .from(mediaFolders)

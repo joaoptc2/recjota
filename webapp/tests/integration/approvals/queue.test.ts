@@ -208,6 +208,25 @@ describe('fila da agência: papel, cliente, filtros e ordem', () => {
     expect(ownerPage.approveAll).toBeNull();
   });
 
+  it('post aguardando o cliente sem pedido aberto: o texto manda reenviar só quem tem o botão; o criador é mandado avisar um gestor (B-18, APROVACAO-285)', async () => {
+    const s = await approvalScenario();
+    await createPost({ clientId: s.client.id, state: 'awaitingClient' });
+
+    const criador = await getApprovalQueue(s.ctx.criador, 'agency', {}, NOW);
+    expect(criador.cards[0]).toMatchObject({
+      sendLabel: null,
+      waitingNote: QUEUE_MESSAGES.waitingResendAgencyNoSend,
+    });
+    expect(criador.cards[0]?.waitingNote).toBe(
+      'Este post voltou para o cliente sem pedido aberto (foi alterado depois de aprovado). Seu papel não envia para aprovação: avise um gestor para reenviar o link.',
+    );
+    const gestor = await getApprovalQueue(s.ctx.gestor, 'agency', {}, NOW);
+    expect(gestor.cards[0]).toMatchObject({
+      sendLabel: 'Enviar para aprovação',
+      waitingNote: QUEUE_MESSAGES.waitingResendAgency,
+    });
+  });
+
   it('links emitidos no painel da agência, com Revogar e Reemitir, só para quem gere os links (APROVACAO-034, APROVACAO-092)', async () => {
     const s = await approvalScenario();
     const post = await readyPost(s.client.id, s.account.id);

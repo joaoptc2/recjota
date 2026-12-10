@@ -9,8 +9,10 @@ import PostPage from '@/app/painel/posts/[ulid]/page';
 import NewPostPage from '@/app/painel/posts/novo/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { posts } from '@/server/db/schema';
+import { posts, postVersions } from '@/server/db/schema';
+import { getPostDetail } from '@/server/modules/posts/queries';
 import { AccountType, ClientStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
+import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
   attachMediaToPost,
@@ -387,6 +389,54 @@ describe('Página do post (/painel/posts/<ulid>, POSTS-184 a POSTS-186)', () => 
     // Publicado não se edita: sem o botão.
     expect(html).not.toContain('Editar post');
     expect(html).toContain('Nenhuma versão registrada');
+  });
+
+  it('histórico de versões: as 20 mais recentes, com "Mostrando as 20 versões mais recentes de N." quando há mais (B-05)', async () => {
+    const client = await createClient();
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    const post = await createPost({ clientId: client.id, currentVersion: 25 });
+    const base = Date.UTC(2026, 2, 10, 15, 0, 0);
+    await getDb()
+      .insert(postVersions)
+      .values(
+        Array.from({ length: 25 }, (_, index) => ({
+          postId: post.id,
+          version: index + 1,
+          snapshot: { caption: `v${index + 1}` },
+          changeSummary: `Mudança ${index + 1}`,
+          createdBy: gestor.id,
+          createdAt: new Date(base + index * 20_000),
+        })),
+      );
+    const short = await createPost({ clientId: client.id, currentVersion: 3 });
+    await getDb()
+      .insert(postVersions)
+      .values(
+        [1, 2, 3].map((version) => ({
+          postId: short.id,
+          version,
+          snapshot: {},
+          changeSummary: `Curta ${version}`,
+          createdAt: new Date(base),
+        })),
+      );
+    const ctx = await contextFor(gestor);
+
+    const detail = await getPostDetail(ctx, post.ulid);
+    expect(detail.versions.map((row) => row.version)).toEqual(
+      Array.from({ length: 20 }, (_, index) => 25 - index),
+    );
+    expect(detail.versionsTotal).toBe(25);
+    const shortDetail = await getPostDetail(ctx, short.ulid);
+    expect(shortDetail.versions.map((row) => row.version)).toEqual([3, 2, 1]);
+    expect(shortDetail.versionsTotal).toBe(3);
+
+    await signIn(gestor.id);
+    const html = await postPage(post.ulid);
+    expect(html).toContain('Mostrando as 20 versões mais recentes de 25.');
+    expect(html).toContain('versão 6');
+    expect(html).not.toContain('versão 5<');
+    expect(await postPage(short.ulid)).not.toContain('Mostrando as');
   });
 
   it('post de outro cliente → 403; inexistente → 404 (POSTS-148, POSTS-351)', async () => {

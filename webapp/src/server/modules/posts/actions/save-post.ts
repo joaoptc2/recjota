@@ -22,7 +22,7 @@ import {
   postComposerSchema,
 } from '@/shared/schemas/posts';
 import { createPostRecord, type PostInput, updatePostRecord } from '../persistence';
-import { countSiblings, findPostByUlid, type PostRow } from '../records';
+import { countSiblings, findPostByUlid, lockPostById, type PostRow } from '../records';
 import { POST_MESSAGES } from '../rules';
 
 export type SaveMode = 'autosave' | 'save';
@@ -58,14 +58,18 @@ export function assertCanEditPost(ctx: RequestContext, post: PostRow): void {
   }
 }
 
-async function clientById(db: DbOrTx, id: number): Promise<ClientRow> {
+async function clientById(
+  db: DbOrTx,
+  id: number,
+  missingMessage: string = POST_MESSAGES.clientNotFound,
+): Promise<ClientRow> {
   const [client] = await db
     .select()
     .from(clients)
     .where(and(eq(clients.id, id), isNull(clients.deletedAt)))
     .limit(1);
   if (client === undefined) {
-    throw new NotFoundError(POST_MESSAGES.clientNotFound);
+    throw new NotFoundError(missingMessage);
   }
   return client;
 }
@@ -160,13 +164,40 @@ async function resolveMedia(db: DbOrTx, ulids: readonly string[]): Promise<numbe
 }
 
 /**
+ * Edição simultânea (POSTS-331, B-06 a B-08): o post mudou desde que o composer abriu? O
+ * token é o `lock_version`, que o trigger do banco soma em **todo** UPDATE do post: a troca
+ * só de campanha (que não cria versão, POSTS-217), o envio para aprovação, a aprovação que
+ * agenda (preenche `scheduled_at`), o reagendamento pelo calendário e as transições do motor.
+ * Conferir só `current_version` deixava esses casos passarem: a tela antiga devolvia a
+ * campanha anterior, apagava a data gravada pela aprovação ou criava a versão 2 e matava os
+ * links que acabavam de sair. `expectedVersion` fica como reserva para quem não manda o
+ * token (pedido montado à mão); com os dois, o token já cobre a versão. Diferente → 409
+ * com a frase do conflito (o salvamento automático para).
+ */
+function assertUnchangedSinceScreen(existing: PostRow, data: PostComposerData): void {
+  const changed =
+    data.expectedLockVersion !== null
+      ? existing.lockVersion !== data.expectedLockVersion
+      : data.expectedVersion !== null && existing.currentVersion !== data.expectedVersion;
+  if (changed) {
+    throw new DomainError(POST_MESSAGES.versionConflict(existing), {
+      code: 'post_version_conflict',
+      status: 409,
+    });
+  }
+}
+
+/**
  * Salvar pelo composer (`PostComposer::persist`, POSTS-071, POSTS-072):
  * "Salvar rascunho" (`mode: 'save'`) e o salvamento automático
  * (`'autosave'`). Post novo: `view` no cliente e `create` (posts.create);
- * post existente: `update` (posts.update no cliente e status editável) e a
- * versão que estava na tela (`expectedVersion`) igual à gravada — senão a
- * gravação é recusada com a explicação, em vez de sobrescrever o que outra
- * janela salvou (no Laravel vencia o último salvamento, POSTS-331).
+ * post existente: `update` (posts.update no cliente e status editável) e o
+ * post sem nenhuma gravação desde que a tela abriu (`expectedLockVersion`,
+ * `assertUnchangedSinceScreen`) — senão a gravação é recusada com a
+ * explicação, em vez de sobrescrever o que outra janela, o envio ou a
+ * decisão gravaram (no Laravel vencia o último salvamento, POSTS-331). O
+ * resultado traz o `lock_version` lido no fim da transação: a resposta leva
+ * à tela o token do que ficou gravado.
  *
  * Diferenças do Laravel (ARQUITETURA, seção 18):
  * - pôr ou mudar a data exige `posts.schedule` no cliente, a mesma
@@ -206,13 +237,10 @@ export async function savePostDraftInTransaction(
   if (data.postUlid !== null) {
     existing = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
     assertCanEditPost(ctx, existing);
-    if (data.expectedVersion !== null && existing.currentVersion !== data.expectedVersion) {
-      throw new DomainError(POST_MESSAGES.versionConflict(existing.currentVersion), {
-        code: 'post_version_conflict',
-        status: 409,
-      });
-    }
-    client = await clientById(tx, existing.clientId);
+    assertUnchangedSinceScreen(existing, data);
+    // Post de cliente arquivado: a mensagem não manda escolher outro cliente
+    // (o composer de um post existente não tem seletor de cliente).
+    client = await clientById(tx, existing.clientId, POST_MESSAGES.clientArchivedEdit);
   } else {
     if (data.clientUlid === null) {
       throw new NotFoundError(POST_MESSAGES.clientNotFound);
@@ -305,6 +333,10 @@ export async function savePostDraftInTransaction(
       }
     }
   }
+
+  // O token que a tela recebe é o do fim da transação: um mesmo salvamento pode fazer
+  // mais de um UPDATE no post (e o envio pelo composer faz outros depois deste).
+  post = await lockPostById(post.id, tx);
 
   return {
     post,

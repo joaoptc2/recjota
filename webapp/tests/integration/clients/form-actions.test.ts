@@ -9,6 +9,7 @@ import {
 import { saveAgencyBrandingAction } from '@/server/modules/settings/form-actions';
 import {
   changeUserRoleAction,
+  inviteUserAction,
   linkUserToClientAction,
   resendInvitationAction,
   unlinkUserFromClientAction,
@@ -41,6 +42,19 @@ describe('funções para Server Actions (clientes, configurações e equipe)', (
     await resetDb();
     await resetRedis();
     resetFakeRequest();
+  });
+
+  it('convite pela Server Action: client_admin recebe 403 com ou sem conta no e-mail (o portal não tem tela de convite, B-02)', async () => {
+    const client = await createClient({ name: 'Acme' });
+    const approver = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
+    await createUser({ role: RoleName.Owner, email: 'owner@agencia.test' });
+    await signIn(approver.id);
+    for (const email of ['owner@agencia.test', 'ninguem@nada.test']) {
+      expect(
+        await inviteUserAction(form({ email, role: 'client_viewer', clientUlid: client.ulid })),
+        email,
+      ).toMatchObject({ ok: false, status: 403 });
+    }
   });
 
   it('sem sessão, todas mandam para o login', async () => {

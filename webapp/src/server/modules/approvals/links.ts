@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { generateToken } from '@/server/auth/tokens';
 import type { DbOrTx } from '@/server/db/client';
 import { approvalLinks } from '@/server/db/schema';
@@ -124,6 +124,42 @@ export async function consumeLinkUse(db: DbOrTx, linkId: number, now: Date): Pro
     )
     .returning({ id: approvalLinks.id });
   return rows.length > 0;
+}
+
+/**
+ * Revoga os links mágicos ainda válidos (não revogados e não vencidos), de
+ * post e de lote, enviados a um e-mail — comparado sem diferenciar
+ * maiúsculas —, nos clientes dados (`'all'`: em todos). Chamado na mesma
+ * transação de "Remover acesso" (o cliente da página), de "Mudar papel" de
+ * aprovador para outro papel (os clientes vinculados) e da desativação (todos):
+ * quem perde o acesso deixa de abrir e de decidir pelo link que já recebeu
+ * (divergência de segurança do Laravel, APROVACAO-329; ARQUITETURA §16 e
+ * §21). Trava só as linhas de link: a decisão (post → link) que chegar depois
+ * espera esta transação e recusa o link revogado com 410. Devolve quantos
+ * links foram revogados.
+ */
+export async function revokeValidLinksOfEmail(
+  db: DbOrTx,
+  input: { email: string; clientIds: readonly number[] | 'all'; now: Date },
+): Promise<number> {
+  if (input.clientIds !== 'all' && input.clientIds.length === 0) {
+    return 0;
+  }
+  const rows = await db
+    .update(approvalLinks)
+    .set({ revokedAt: input.now })
+    .where(
+      and(
+        input.clientIds === 'all'
+          ? undefined
+          : inArray(approvalLinks.clientId, [...input.clientIds]),
+        isNull(approvalLinks.revokedAt),
+        gt(approvalLinks.expiresAt, input.now),
+        sql`lower(${approvalLinks.recipientEmail}) = lower(${input.email})`,
+      ),
+    )
+    .returning({ id: approvalLinks.id });
+  return rows.length;
 }
 
 /** Forma que a tela recebe (com o WhatsApp pronto). */

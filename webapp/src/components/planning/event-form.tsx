@@ -1,8 +1,13 @@
 'use client';
 
-import { Fragment, useActionState } from 'react';
+import { Fragment } from 'react';
 import type { EventFormState } from '@/app/_actions/calendar-events';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
+import {
+  type ConnectionProp,
+  useConnectedActionState,
+  withActionConnection,
+} from '@/components/feedback/action-connection';
 import { LinkButton } from '@/components/ui/button';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
@@ -13,6 +18,7 @@ import {
   EVENT_TITLE_MAX,
   EVENT_TYPE_OPTIONS,
 } from '@/shared/rules/calendar-events';
+import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { EVENT_FORM_FIELDS } from '@/shared/schemas/calendar-events';
 import { ClientField } from './client-field';
 
@@ -42,9 +48,10 @@ export interface EventFormInitial {
  * título, tipo, dia, hora de início e de término (vazias = o dia inteiro),
  * local e descrição. No evento novo, o cliente; na edição ele não muda.
  * Funciona sem JavaScript; depois de um erro, os campos voltam com o que foi
- * digitado.
+ * digitado. Sem conexão (ou com a resposta inesperada do servidor), volta
+ * com o que estava nos campos e o aviso junto do botão (ARQUITETURA §15).
  */
-export function EventForm({
+export const EventForm = withActionConnection(function EventForm({
   action,
   initial,
   clients,
@@ -52,6 +59,7 @@ export function EventForm({
   timeZoneLabel,
   submitLabel,
   cancelHref,
+  connection,
 }: {
   action: (state: EventFormState, formData: FormData) => Promise<EventFormState>;
   initial: EventFormInitial;
@@ -60,12 +68,16 @@ export function EventForm({
   timeZoneLabel?: string;
   submitLabel: string;
   cancelHref: string;
-}) {
-  const [state, formAction] = useActionState(action, null);
+} & ConnectionProp) {
+  const connected = useConnectedActionState<EventFormState>(connection, action, null, {
+    // O evento novo chega com a lista de clientes; a edição, sem ela.
+    messages: clients !== undefined ? CREATE_CONNECTION_MESSAGES : FORM_CONNECTION_MESSAGES,
+  });
+  const { state, formAction, draft } = connected;
   const sizeGuard = useFormSizeGuard(state);
   const errors = (name: (typeof FIELDS)[number]) => fieldErrors(state, name);
   const value = (name: Exclude<(typeof FIELDS)[number], 'clientUlid'>) =>
-    fieldValue(state, name) ?? initial[name];
+    fieldValue(state, name) ?? draft?.[EVENT_FORM_FIELDS[name]] ?? initial[name];
   const formKey = JSON.stringify(state !== null && !state.ok ? state.values : initial);
   const zone =
     timeZoneLabel === undefined ? 'no fuso do cliente' : `no fuso do cliente (${timeZoneLabel})`;
@@ -75,7 +87,10 @@ export function EventForm({
       <FormAlerts state={state} fields={FIELDS} localError={sizeGuard.error} />
       <form
         action={formAction}
-        onSubmit={sizeGuard.onSubmit}
+        onSubmit={(event) => {
+          sizeGuard.onSubmit(event);
+          connected.onSubmit(event);
+        }}
         className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         noValidate
       >
@@ -89,7 +104,12 @@ export function EventForm({
                 id="evento-cliente"
                 name={EVENT_FORM_FIELDS.clientUlid}
                 options={clients}
-                defaultValue={fieldValue(state, 'clientUlid') ?? selectedClient ?? ''}
+                defaultValue={
+                  fieldValue(state, 'clientUlid') ??
+                  draft?.[EVENT_FORM_FIELDS.clientUlid] ??
+                  selectedClient ??
+                  ''
+                }
                 errors={errors('clientUlid')}
                 hint="O evento aparece no calendário deste cliente, no fuso dele."
               />
@@ -184,6 +204,9 @@ export function EventForm({
             />
           </Field>
         </Fragment>
+        {connected.lostAlert !== null && (
+          <div className="min-w-0 sm:col-span-2">{connected.lostAlert}</div>
+        )}
         <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
           <LinkButton href={cancelHref} variant="secondary">
             Cancelar
@@ -193,4 +216,4 @@ export function EventForm({
       </form>
     </>
   );
-}
+});

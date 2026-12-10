@@ -71,7 +71,7 @@ export async function reissueApprovalLink(
   ctx: RequestContext,
   input: unknown,
   now: Date = new Date(),
-): Promise<{ link: IssuedLink; emailed: boolean }> {
+): Promise<{ link: IssuedLink; emailed: boolean; emailFailed: boolean; batch: boolean }> {
   const data = parseInput(approvalLinkRefSchema, input);
   const outbox = new MailOutbox();
   const result = await withTransaction(async (tx) => {
@@ -89,6 +89,16 @@ export async function reissueApprovalLink(
       );
     }
     const lockedPost = found.postId === null ? null : await lockPostById(found.postId, tx);
+    // Os aprovadores (FOR SHARE no vínculo e no usuário) antes do link: é a
+    // ordem de "Remover acesso", "Mudar papel" e da desativação (vínculo ou
+    // usuário → links do e-mail). Lidos depois do link, a reemissão segurava
+    // o link e esperava o vínculo enquanto a remoção segurava o vínculo e
+    // esperava o link (impasse, 40P01). O destinatário do link não muda, então
+    // o da leitura sem trava basta para decidir se há a quem procurar.
+    const approvers =
+      found.recipientEmail === null
+        ? []
+        : await approversOf(found.clientId, tx, { forLinks: true });
     const old = await lockLinkById(found.id, tx);
     const client = await clientBasics(old.clientId, tx);
     if (client.deletedAt !== null) {
@@ -119,6 +129,7 @@ export async function reissueApprovalLink(
       return {
         link: toIssuedLink(issued, { clientName: client.name, scheduledAt: null, timeZone }),
         emailed: false,
+        batch: true,
       };
     }
 
@@ -149,9 +160,7 @@ export async function reissueApprovalLink(
     const approver =
       recipient === null
         ? undefined
-        : (await approversOf(post.clientId, tx)).find(
-            (person) => person.email.toLowerCase() === recipient.email.toLowerCase(),
-          );
+        : approvers.find((person) => person.email.toLowerCase() === recipient.email.toLowerCase());
     if (approver !== undefined) {
       await notifyApprovalRequested(tx, outbox, {
         approver,
@@ -169,10 +178,13 @@ export async function reissueApprovalLink(
         timeZone,
       }),
       emailed: approver !== undefined,
+      batch: false,
     };
   });
-  await outbox.flush();
-  return result;
+  // O e-mail que não entrou na fila (Redis fora do ar, B-14) não conta como enviado.
+  const flushed = await outbox.flush();
+  const emailFailed = flushed.mails.failed > 0;
+  return { ...result, emailed: result.emailed && !emailFailed, emailFailed };
 }
 
 /**

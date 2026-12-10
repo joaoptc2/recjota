@@ -8,13 +8,28 @@ import { BriefStatusForm } from '@/components/planning/brief-status-form';
 import { LinkButton } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Badge, Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getBriefsPage } from '@/server/modules/briefs/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadBriefsPage } from '@/server/modules/briefs/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Briefings' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    async () => {
+      assertCanOpenAgencyArea(ctx, 'briefs');
+      return loadBriefsPage(ctx, query);
+    },
+    () => 'Briefings',
+  );
+}
 
 const EMPTY_BY_FILTER = {
   abertos: 'Nenhum briefing aberto',
@@ -40,7 +55,7 @@ export default async function BriefsPage({
     forbidden();
   }
   const params = await searchParams;
-  const page = await withPageErrors(() => getBriefsPage(ctx, params));
+  const page = await withPageErrors(() => loadBriefsPage(ctx, params));
   const notice = panelNoticeText(params.aviso);
   const aggregated = page.client === null;
 

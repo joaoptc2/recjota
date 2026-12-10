@@ -49,6 +49,13 @@ const HINTS: Record<string, string> = {
 };
 
 /** Trata `VAR=` (vazio no .env) como ausente, para valer o padrão. */
+/**
+ * Tetos dos prazos do SMTP vindos do `.env` (B-15): conectar + silêncio = 45 s no pior caso,
+ * abaixo dos 48 s (`jobsTimeoutMs`) que o encerramento do worker espera cada job; um envio
+ * preso por mais que isso seria abandonado e voltaria como travado (e-mail repetido).
+ */
+export const SMTP_TIMEOUT_LIMITS = Object.freeze({ connectionMaxMs: 15_000, socketMaxMs: 30_000 });
+
 function fromEnv<T extends z.ZodType>(schema: T) {
   return z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
@@ -108,6 +115,15 @@ const envShape = {
   SMTP_USER: optionalText(),
   SMTP_PASS: optionalText(),
   SMTP_SECURE: fromEnv(z.stringbool().default(false)),
+  // Prazos do SMTP em ms (B-15). Vazios = os padrões de `SMTP_TIMEOUTS` (mail/transport.ts):
+  // 10 s para conectar (DNS e saudação inclusos) e 30 s de silêncio no meio da conversa. Os
+  // tetos mantêm a soma abaixo dos 48 s que o worker espera um job no encerramento.
+  SMTP_CONNECTION_TIMEOUT_MS: fromEnv(
+    z.coerce.number().int().min(100).max(SMTP_TIMEOUT_LIMITS.connectionMaxMs).optional(),
+  ),
+  SMTP_SOCKET_TIMEOUT_MS: fromEnv(
+    z.coerce.number().int().min(100).max(SMTP_TIMEOUT_LIMITS.socketMaxMs).optional(),
+  ),
   MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
 
   AGENCY_NAME: fromEnv(z.string().default('Recjota')),

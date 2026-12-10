@@ -11,6 +11,7 @@ import { withTransaction } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { DomainError, NotFoundError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
+import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
 
 /**
@@ -22,12 +23,19 @@ import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
  * - autoriza `update` no alvo (UserPolicy) e audita com antes/depois.
  *
  * A sessão aberta do desativado cai na requisição seguinte, com o aviso
- * "Sua conta foi desativada" (AUTH-012, AUTH-208).
+ * "Sua conta foi desativada" (AUTH-012, AUTH-208). Desativar também revoga,
+ * na mesma transação, os links de aprovação ainda válidos enviados ao e-mail
+ * da pessoa, em todos os clientes (como "Remover acesso" e "Mudar papel";
+ * APROVACAO-329). Só a equipe da agência é desativada por aqui (usuário do
+ * cliente → 404; ele perde o acesso por "Remover acesso"), e o link mágico só
+ * é emitido a aprovadores do cliente: a revogação alcança o link enviado a
+ * esse e-mail por outro caminho (dado importado do Laravel).
  */
 
 export async function toggleUserActive(
   ctx: RequestContext,
   targetUlid: string,
+  now: Date = new Date(),
 ): Promise<{ user: AuthUser; message: string }> {
   const actor = requireContextUser(ctx);
   if (!isUlid(targetUlid)) {
@@ -87,6 +95,9 @@ export async function toggleUserActive(
     if (updated === undefined) {
       throw new NotFoundError(MESSAGES.userNotFound);
     }
+    const revokedLinks = updated.isActive
+      ? 0
+      : await revokeValidLinksOfEmail(tx, { email: updated.email, clientIds: 'all', now });
     await auditModelChange(
       {
         model: 'User',
@@ -103,7 +114,9 @@ export async function toggleUserActive(
       user: toAuthUser(updated),
       message: updated.isActive
         ? MESSAGES.userReactivated(updated.name)
-        : MESSAGES.userDeactivated(updated.name),
+        : revokedLinks > 0
+          ? MESSAGES.userDeactivatedLinksRevoked(updated.name)
+          : MESSAGES.userDeactivated(updated.name),
     };
   });
 }

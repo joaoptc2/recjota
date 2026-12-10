@@ -11,6 +11,12 @@ export const POST_MESSAGES = Object.freeze({
     'Este post não existe ou foi excluído. Volte para a página do cliente e abra o post de novo.',
   clientNotFound:
     'Este cliente não existe ou foi arquivado. Escolha outro cliente e tente de novo.',
+  /**
+   * Editar, salvar ou comentar post de cliente arquivado (só owner/admin
+   * chegam a ele, pela URL; o cliente arquivado hoje só nasce da importação).
+   */
+  clientArchivedEdit:
+    'O cliente deste post foi arquivado, e o post não pode mais ser editado nem comentado. Volte para a lista de clientes.',
   /** Reagendar post de cliente arquivado (o calendário não o mostra; o ULID veio à mão). */
   clientArchived:
     'O cliente deste post foi arquivado, e os posts dele não mudam mais de data. Atualize a página para ver o calendário atual.',
@@ -31,8 +37,13 @@ export const POST_MESSAGES = Object.freeze({
     'Seu papel não define nem muda a data de publicação: deixe "Agendar para" como estava e peça a um gestor para agendar o post.',
   notEditable: (status: PostStatus) =>
     `Este post está ${PostStatus.label(status).toLowerCase()} e não pode mais ser editado.`,
-  versionConflict: (version: number) =>
-    `Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão ${version}). Recarregue a página para ver a versão atual; o que você mudou aqui ainda não foi salvo.`,
+  /**
+   * Edição simultânea (POSTS-331): o token de concorrência (`lock_version`) mudou desde que
+   * o composer abriu. A versão pode ser a mesma da tela (troca só de campanha, envio,
+   * aprovação que agendou): por isso a frase diz também a situação atual.
+   */
+  versionConflict: (post: { currentVersion: number; status: PostStatus }) =>
+    `Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão ${post.currentVersion}, com a situação "${PostStatus.label(post.status)}"). Recarregue a página para ver a versão atual; o que você mudou aqui ainda não foi salvo.`,
   siblingsAlreadyCreated:
     'Os posts das outras contas deste post já foram criados. Abra cada um deles para editar.',
   siblingsOnlyForDraft:

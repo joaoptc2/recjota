@@ -1,5 +1,5 @@
 import 'server-only';
-import { enqueue, JobName } from '@/server/jobs/queues';
+import { type EnqueueItem, enqueue, JobName } from '@/server/jobs/queues';
 import {
   type MailTemplateData,
   type MailTemplateInput,
@@ -39,29 +39,54 @@ export interface SendMailOptions {
   delay?: number;
 }
 
+/**
+ * O job de um e-mail, validado (o zod do catálogo lança aqui, na requisição)
+ * e pronto para `enqueueMany`; `null` sem destinatário. O `MailOutbox` junta
+ * os de um caso de uso e os enfileira de uma vez (B-14).
+ */
+export function prepareMail<N extends MailTemplateName>(
+  template: N,
+  to: string | readonly string[],
+  data: MailTemplateInput<N>,
+  options: SendMailOptions = {},
+): { job: MailJob; item: EnqueueItem<typeof JobName.SendMail> } | null {
+  const definition = mailTemplates[template];
+  const parsed = definition.schema.parse(data) as MailTemplateData<N>;
+  const recipients = typeof to === 'string' ? [to] : [...to];
+  if (recipients.length === 0) {
+    return null;
+  }
+  return {
+    job: { template, to: recipients, data: parsed } as MailJob,
+    item: {
+      name: JobName.SendMail,
+      payload: { template, to: recipients, data: parsed as Record<string, unknown> },
+      options: {
+        delay: options.delay,
+        ...(definition.sensitive ? { removeOnComplete: true, removeOnFail: true } : {}),
+      },
+    },
+  };
+}
+
+/** O despacho trocado pelos testes (entrega na hora), ou `null` (fila). */
+export function currentMailDispatcher(): MailDispatcher | null {
+  return dispatcher;
+}
+
 export async function sendMail<N extends MailTemplateName>(
   template: N,
   to: string | readonly string[],
   data: MailTemplateInput<N>,
   options: SendMailOptions = {},
 ): Promise<void> {
-  const definition = mailTemplates[template];
-  const parsed = definition.schema.parse(data) as MailTemplateData<N>;
-  const recipients = typeof to === 'string' ? [to] : [...to];
-  if (recipients.length === 0) {
+  const prepared = prepareMail(template, to, data, options);
+  if (prepared === null) {
     return;
   }
-  const job: MailJob<N> = { template, to: recipients, data: parsed };
   if (dispatcher !== null) {
-    await dispatcher(job as MailJob);
+    await dispatcher(prepared.job);
     return;
   }
-  await enqueue(
-    JobName.SendMail,
-    { template, to: recipients, data: parsed as Record<string, unknown> },
-    {
-      delay: options.delay,
-      ...(definition.sensitive ? { removeOnComplete: true, removeOnFail: true } : {}),
-    },
-  );
+  await enqueue(prepared.item.name, prepared.item.payload, prepared.item.options);
 }

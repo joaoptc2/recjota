@@ -10,15 +10,30 @@ import { MediaGrid, type MediaGridItem } from '@/components/media/media-grid';
 import { MediaUploader } from '@/components/media/media-uploader';
 import { Card, EmptyState } from '@/components/ui/display';
 import { Pagination } from '@/components/ui/pagination';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getMediaLibrary, type MediaLibraryPage } from '@/server/modules/media/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadMediaLibrary, type MediaLibraryPage } from '@/server/modules/media/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
 import { CLIENT_ROUTES, withPanelError } from '@/shared/panel-notices';
 import { emptySearchMessage } from '@/shared/rules/media';
 
-export const metadata: Metadata = { title: 'Biblioteca' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    async () => {
+      assertCanOpenAgencyArea(ctx, 'media');
+      return loadMediaLibrary(ctx, query);
+    },
+    () => 'Biblioteca',
+  );
+}
 
 /** Estado vazio da grade: biblioteca vazia, pasta vazia ou busca sem resultado (MIDIA-193, MIDIA-341). */
 function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
@@ -78,7 +93,7 @@ export default async function MediaPage({
     forbidden();
   }
   const query = await searchParams;
-  const result = await withPageErrors(() => getMediaLibrary(ctx, query));
+  const result = await withPageErrors(() => loadMediaLibrary(ctx, query));
   if (result.kind === 'no-client') {
     redirect(withPanelError(CLIENT_ROUTES.list, 'sem-cliente-biblioteca'));
   }

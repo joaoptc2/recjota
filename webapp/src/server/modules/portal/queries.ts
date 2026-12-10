@@ -8,7 +8,7 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
-import { memoizePerRequest } from '@/server/lib/request-memo';
+import { memoizeOncePerRequest, memoizePerRequest } from '@/server/lib/request-memo';
 import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { approvalEmailClientIds, receivesPortalPush } from '@/server/modules/approvals/records';
@@ -357,3 +357,6 @@ export async function getPortalReports(
  * autorização).
  */
 export const loadPortalPostPage = memoizePerRequest(getPortalPost);
+
+/** Relatórios do portal uma vez por requisição (página e `generateMetadata`, B-26). */
+export const loadPortalReports = memoizeOncePerRequest(getPortalReports);

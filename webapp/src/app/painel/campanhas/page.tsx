@@ -6,13 +6,28 @@ import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState } from '@/components/ui/display';
-import { withPageErrors } from '@/server/lib/page-guards';
-import { getCampaignsPage } from '@/server/modules/campaigns/queries';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadCampaignsPage } from '@/server/modules/campaigns/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
 
-export const metadata: Metadata = { title: 'Campanhas' };
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  const query = await searchParams;
+  return titleOrHttpInterrupt(
+    async () => {
+      assertCanOpenAgencyArea(ctx, 'campaigns');
+      return loadCampaignsPage(ctx, query);
+    },
+    () => 'Campanhas',
+  );
+}
 
 /**
  * `/painel/campanhas` (tela do webapp: no Laravel campanhas só apareciam no
@@ -30,7 +45,7 @@ export default async function CampaignsPage({
     forbidden();
   }
   const params = await searchParams;
-  const page = await withPageErrors(() => getCampaignsPage(ctx, params));
+  const page = await withPageErrors(() => loadCampaignsPage(ctx, params));
   const notice = panelNoticeText(params.aviso);
   const aggregated = page.client === null;
 

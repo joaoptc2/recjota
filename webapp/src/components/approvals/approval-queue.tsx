@@ -15,6 +15,7 @@ import {
   useTransition,
 } from 'react';
 import { aprovarTodos, decidirNaFila, enviarPelaFila } from '@/app/_actions/approvals';
+import { callActionSafely } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, LinkButton } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -59,8 +60,6 @@ import { PostCommentForm } from './post-comment-form';
  *   (também ao trocar de filtro, como no Laravel, APROVACAO-313): o token
  *   em claro só existe agora.
  */
-
-type Outcome = Awaited<ReturnType<typeof decidirNaFila>>;
 
 interface LinksState {
   links: IssuedLink[];
@@ -135,13 +134,6 @@ function IssuedLinksPanel({ onClose }: { onClose: () => void }) {
     </div>
   );
 }
-
-const CONNECTION_FAILURE: Outcome = {
-  ok: false,
-  message: QUEUE_MESSAGES.connectionLost,
-  errors: {},
-  status: 0,
-};
 
 const OVERDUE_BADGE =
   'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-400/30';
@@ -269,13 +261,9 @@ function ApproveAllButton({
         for (const item of items) {
           data.append(F.item, `${item.postUlid}:${item.version}`);
         }
-        let outcome: Outcome;
-        try {
-          outcome = await aprovarTodos(null, data);
-        } catch {
-          outcome = CONNECTION_FAILURE;
-        }
-        show(outcome);
+        // Sem conexão (ou com a resposta inesperada do servidor): o aviso no topo, sem afirmar
+        // que nada mudou.
+        show(await callActionSafely(() => aprovarTodos(null, data), QUEUE_MESSAGES.connectionLost));
       }}
     >
       Aprovar todos
@@ -345,13 +333,10 @@ function QueueCardItem({
     setBusy(kind);
     setError(null);
     startTransition(async () => {
-      let outcome: Awaited<ReturnType<typeof enviarPelaFila>>;
-      try {
-        outcome =
-          kind === 'send' ? await enviarPelaFila(null, data) : await decidirNaFila(null, data);
-      } catch {
-        outcome = CONNECTION_FAILURE;
-      }
+      const outcome = await callActionSafely<Awaited<ReturnType<typeof enviarPelaFila>>>(
+        () => (kind === 'send' ? enviarPelaFila(null, data) : decidirNaFila(null, data)),
+        QUEUE_MESSAGES.connectionLost,
+      );
       inFlight.current = false;
       setBusy(null);
       if (outcome.ok) {

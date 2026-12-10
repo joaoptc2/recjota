@@ -71,6 +71,8 @@ describe('schema dos posts (POSTS-001 a POSTS-005, POSTS-084)', () => {
       ['locked_by', 'bigint', 'YES', null],
       ['current_version', 'integer', 'NO', /^1$/],
       ['approved_version', 'integer', 'YES', null],
+      // Token de concorrência (não existe no Laravel; o trigger o soma a cada UPDATE, B-06).
+      ['lock_version', 'integer', 'NO', /^0$/],
       ['created_at', 'timestamp with time zone', 'NO', null],
       ['updated_at', 'timestamp with time zone', 'NO', null],
       ['deleted_at', 'timestamp with time zone', 'YES', null],
@@ -85,6 +87,16 @@ describe('schema dos posts (POSTS-001 a POSTS-005, POSTS-084)', () => {
       }
     }
     expect(cols.size).toBe(expectations.length);
+  });
+
+  it('posts: o trigger posts_bump_lock_version roda antes de cada UPDATE, linha a linha (B-06 a B-08)', async () => {
+    const result = await getDb().execute<{ tgname: string; definition: string }>(sql`
+      select t.tgname, pg_get_triggerdef(t.oid) as definition
+      from pg_trigger t
+      join pg_class c on c.oid = t.tgrelid
+      where c.relname = 'posts' and not t.tgisinternal`);
+    expect(result.rows.map((row) => row.tgname)).toEqual(['posts_bump_lock_version']);
+    expect(result.rows[0]?.definition).toContain('BEFORE UPDATE ON public.posts FOR EACH ROW');
   });
 
   it('posts: índices do Laravel, cada par só uma vez, e as chaves estrangeiras (POSTS-003)', async () => {
