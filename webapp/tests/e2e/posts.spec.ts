@@ -515,7 +515,7 @@ test('edição simultânea: o "Salvar rascunho" da aba desatualizada é recusado
   const otherSave = other.getByRole('button', { name: 'Salvar rascunho' });
   await otherSave.scrollIntoViewIfNeeded();
   await otherSave.click();
-  const conflict = other.getByText(/foi alterado em outra janela ou por outra pessoa/);
+  const conflict = other.getByText(/Este post mudou depois que esta tela abriu/);
   await expect(conflict).toContainText('agora está na versão 2');
   await expectOnScreen(other, conflict.last());
   await expect(conflict).toHaveCount(1);
@@ -582,7 +582,7 @@ test('troca só de campanha em outra aba (sem versão nova): a aba antiga recebe
   await otherSave.scrollIntoViewIfNeeded();
   await otherSave.click();
   const conflict = other.getByTestId('save-feedback');
-  await expect(conflict).toContainText('foi alterado em outra janela ou por outra pessoa');
+  await expect(conflict).toContainText('Este post mudou depois que esta tela abriu');
   await expect(conflict).toContainText('agora está na versão 1, com a situação "Rascunho"');
   await expectOnScreen(other, conflict);
   await expect(other.getByTestId('autosave-status')).toContainText('Salvamento automático parado');
@@ -873,7 +873,7 @@ test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do sal
     // botões ficou fora dela): o alerta do topo acompanha a rolagem, abaixo do cabeçalho.
     await expect(legend).toBeFocused();
     const notice = page.getByTestId('autosave-blocked');
-    await expect(notice).toContainText('foi alterado em outra janela ou por outra pessoa');
+    await expect(notice).toContainText('Este post mudou depois que esta tela abriu');
     await expect(notice).toContainText('agora está na versão 2');
     await expectOnScreen(page, notice);
     const header = page.locator('header').first();

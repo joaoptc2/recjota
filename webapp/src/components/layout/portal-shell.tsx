@@ -6,6 +6,7 @@ import { ROUTES } from '@/shared/routes';
 import { readableTextColor } from '@/shared/rules/color';
 import { LogoutButton } from './logout-button';
 import { PortalBottomNav, PortalTopNav } from './portal-nav';
+import { RevealFocusedField } from './reveal-focused-field';
 import { SkipLink } from './skip-link';
 
 /**
@@ -53,6 +54,8 @@ export function PortalShell({
       style={style}
     >
       <SkipLink />
+      {/* Campo de várias linhas focado inteiro acima da barra inferior no celular (T-02). */}
+      <RevealFocusedField />
       <header className="border-b border-slate-200 dark:border-slate-800">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
           <NextLink href={ROUTES.clientHome} className="flex min-w-0 items-center gap-3">

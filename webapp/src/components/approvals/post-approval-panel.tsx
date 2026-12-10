@@ -200,11 +200,13 @@ export function ApprovalLinksDetails({ links }: { links: ApprovalLinkRowView[] }
  * retorno). Reemitir confirma, revoga o link e os outros que ainda valem
  * para a mesma pessoa (inclusive o que saiu de uma reemissão anterior, se a
  * agência reemitir pela linha antiga) e emite outro para o mesmo
- * destinatário (por e-mail, se ainda for aprovador): o link novo aparece
+ * destinatário (por e-mail, quando o link tem e-mail): o link novo aparece
  * **nesta linha**, para copiar ou mandar por WhatsApp (o token em claro só
  * existe agora), e o foco volta ao botão, que continua na tela (fica também
  * no link revogado). O retorno é estado desta linha (a `key` é o ULID): a
  * tela relida (`refresh()`) acrescenta o link novo à lista sem apagá-lo.
+ * Na linha de quem não é mais aprovador do cliente não há "Reemitir": um
+ * texto curto diz por quê (VS-02; o servidor também recusaria).
  */
 function LinkRow({ link }: { link: ApprovalLinkRowView }) {
   const [reissued, setReissued] = useState<ApprovalPanelState>(null);
@@ -220,8 +222,16 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
             {link.unavailableReason ?? 'Válido'}
           </p>
         </div>
-        {(link.canReissue || link.canRevoke) && (
-          <div className="flex flex-wrap gap-2">
+        {(link.canReissue || link.canRevoke || link.notApproverNote !== null) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {link.notApproverNote !== null && (
+              <p
+                className="min-w-0 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400"
+                data-testid="link-not-approver"
+              >
+                {link.notApproverNote}
+              </p>
+            )}
             {link.canReissue && (
               <ConfirmButton
                 title={
@@ -230,9 +240,11 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
                     : 'Reemitir este link avulso?'
                 }
                 description={
-                  link.hasRecipient
-                    ? APPROVAL_MESSAGES.linkReissueConfirm
-                    : APPROVAL_MESSAGES.linkReissueConfirmAvulso
+                  !link.hasRecipient
+                    ? APPROVAL_MESSAGES.linkReissueConfirmAvulso
+                    : link.reissueEmails
+                      ? APPROVAL_MESSAGES.linkReissueConfirm
+                      : APPROVAL_MESSAGES.linkReissueConfirmNoEmail
                 }
                 confirmLabel="Reemitir"
                 cancelLabel="Voltar"

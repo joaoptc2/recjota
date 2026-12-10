@@ -78,10 +78,12 @@ async function conflict(promise: Promise<unknown>): Promise<DomainError> {
   );
   expect(error).toBeInstanceOf(DomainError);
   expect(error).toMatchObject({ status: 409, code: 'post_version_conflict' });
+  // Neutra quanto à causa (VS-03): também a própria aba (envio e o Voltar do navegador).
   expect((error as DomainError).message).toContain(
-    'foi alterado em outra janela ou por outra pessoa enquanto você editava',
+    'Este post mudou depois que esta tela abriu, em outra aba, por outra pessoa, por um envio para aprovação ou por uma decisão do cliente',
   );
   expect((error as DomainError).message).toContain('Recarregue a página');
+  expect((error as DomainError).message).toContain('continua na tela para você copiar');
   return error as DomainError;
 }
 

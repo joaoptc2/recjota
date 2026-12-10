@@ -183,7 +183,7 @@ describe('retorno do "Salvar rascunho" junto dos botões (POSTS-073, POSTS-331, 
     action.state = {
       ok: false,
       message:
-        'Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão 3). Recarregue a página.',
+        'Este post mudou depois que esta tela abriu, em outra aba, por outra pessoa, por um envio para aprovação ou por uma decisão do cliente (agora está na versão 3). Recarregue a página.',
       errors: {},
       status: 409,
     };
@@ -192,10 +192,10 @@ describe('retorno do "Salvar rascunho" junto dos botões (POSTS-073, POSTS-331, 
       const at = positions(html);
       expect(at.feedback).toBeGreaterThan(at.lastField);
       expect(at.button).toBeGreaterThan(at.feedback);
-      expect(html.indexOf('foi alterado em outra janela')).toBeGreaterThan(at.feedback);
-      expect(html.indexOf('foi alterado em outra janela')).toBeLessThan(at.button);
+      expect(html.indexOf('mudou depois que esta tela abriu')).toBeGreaterThan(at.feedback);
+      expect(html.indexOf('mudou depois que esta tela abriu')).toBeLessThan(at.button);
       // Uma vez só (não há mais o alerta no topo do formulário).
-      expect(html.split('foi alterado em outra janela')).toHaveLength(2);
+      expect(html.split('mudou depois que esta tela abriu')).toHaveLength(2);
       expect(html).toContain('id="post-save-feedback"');
       expect(html).toMatch(/id="post-save-feedback" tabindex="-1" aria-live="polite"/);
     } finally {

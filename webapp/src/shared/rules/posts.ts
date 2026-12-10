@@ -282,7 +282,38 @@ export const COMPOSER_MESSAGES = Object.freeze({
     'Sem conexão com o servidor: não deu para confirmar se o rascunho foi salvo. O que você escreveu continua na tela: confira a conexão e salve de novo.',
   sendConnectionLost:
     'Sem conexão com o servidor: não deu para confirmar se o post foi enviado para aprovação. O que você escreveu continua na tela: confira a conexão e envie de novo.',
+  /**
+   * O composer voltou pelo histórico do navegador com o post de antes do que esta aba já
+   * gravou (VS-03): a tela relê o post antes de mostrar o formulário.
+   */
+  reloadingRestored: 'Carregando a versão atual do post…',
 });
+
+/**
+ * O composer restaurado pelo Voltar do navegador traz os dados que o roteador guardou ao
+ * abrir a tela (VS-03). Se esta aba já gravou o post depois disso (`savedHere`, o último
+ * token de concorrência que um salvamento daqui devolveu), os dados estão velhos e o
+ * salvamento seguinte levaria 409 por causa da própria aba: a tela relê o post antes.
+ * `shown` = o token dos dados da tela (`null` no post novo, que não tem o que reler).
+ */
+export function composerDataBehindSavedHere(
+  savedHere: number | undefined,
+  shown: number | null,
+): boolean {
+  return savedHere !== undefined && shown !== null && savedHere > shown;
+}
+
+/**
+ * O composer de **post novo** montou num endereço de edição (`/painel/posts/<ulid>/editar`).
+ * Só acontece pelo Voltar do navegador: o salvamento automático do post novo cria o post e
+ * troca o endereço com `history.replaceState` (ARQUITETURA §18), sem trocar a tela; saindo dali e
+ * voltando, o roteador devolve a tela guardada do "Novo post", vazia, no endereço do post já
+ * criado — e escrever nela criaria um segundo post. A tela relê o post antes de mostrar o
+ * formulário (VS-03). `pathname` = `location.pathname` na montagem (`null` no servidor).
+ */
+export function newComposerOverSavedPost(pathname: string | null): boolean {
+  return pathname !== null && /^\/painel\/posts\/[^/]+\/editar\/?$/.test(pathname);
+}
 
 /** Mídia escolhida, como o composer a conhece (a linha de `media_assets` serve). */
 export type ComposerMediaInput = PlatformMediaInput;

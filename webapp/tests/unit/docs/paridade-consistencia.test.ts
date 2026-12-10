@@ -7,19 +7,32 @@ import { describe, expect, it } from 'vitest';
  * Consistência das listas de paridade (docs/paridade/*.md). Só lê arquivos.
  *
  * Formato das listas: cada item é uma linha `- [ ] ID — texto — fonte: ...`
- * ou `- [x] ...`; as notas vêm logo abaixo, indentadas, como
+ * ou `- [x] ...`, sem recuo; as notas vêm logo abaixo, indentadas, como
  * `  - **No webapp:** ...` (ou `**No webapp (ARQUITETURA §N):**`). Linha em
  * branco ou sem indentação encerra o item.
  *
  * Checagens:
+ * 0. Toda linha com cara de item (`- [?] ID`, com qualquer marcador, recuo
+ *    ou `*`) é lida como item: `[X]`, `[-]` ou um item recuado sumiriam das
+ *    checagens abaixo sem aviso. E nenhuma nota "No webapp" fica solta (uma
+ *    linha em branco entre o item e a nota a desligaria do item).
  * 1. Itens que citam o mesmo teste do Laravel (`Classe::test_*`, ou o
  *    `test_*` com a classe tirada do arquivo em "fonte") não ficam um [x] e
  *    outro [ ] sem nota "No webapp".
  * 2. ID de paridade citado em tests/**\/*.ts(x) não fica [ ] sem nota.
- * 3. Nota que deixa algo "no passo dela/deles" diz a fase (C, D ou E).
+ * 3. Nota que deixa algo para depois sem dizer quando ("no passo dela/deles",
+ *    "nos passos", "do próximo passo", "no passo seguinte"...) diz a fase
+ *    (C, D ou E). A frase de tela "diz o próximo passo" (regra dos estados
+ *    vazios) não é adiamento e não conta.
  * 4. Nenhum item tem duas notas "No webapp".
  * 5. Toda nota de item usa o rótulo "No webapp" (outro rótulo escaparia das
  *    checagens 1, 2 e 4).
+ * 6. Nenhuma nota "No webapp" fica vazia. Nas checagens 1 e 2, nota vazia
+ *    também não conta como nota.
+ *
+ * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
+ * listas reais (nenhum problema) e em texto montado com o defeito (o
+ * problema aparece, com a linha citada).
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -36,26 +49,42 @@ type Item = {
   notes: string[];
 };
 
+type ParsedList = { items: Item[]; problems: string[] };
+
 const ITEM = /^- \[( |x)\] ([A-Z][A-Z0-9]*-\d+)\b(.*)$/;
+/** Qualquer linha que pareça item, com qualquer marcador, recuo ou `*`. */
+const ITEM_LIKE = /^\s*[-*] \[.\] [A-Z][A-Z0-9]*-\d+/;
 const SUB_BULLET = /^\s+- /;
 const CONTINUATION = /^\s+\S/;
 const WEBAPP_NOTE = /^\s+- \*\*No webapp\b/;
+/** Rótulo completo da nota e o texto depois dele. */
+const WEBAPP_NOTE_TEXT = /^\s+- \*\*No webapp(?: \([^)]*\))?:\*\*(.*)$/;
 
-function parseList(file: string, content: string): Item[] {
+function parseList(file: string, content: string): ParsedList {
   const items: Item[] = [];
+  const problems: string[] = [];
   let current: Item | null = null;
   content.split('\n').forEach((raw, index) => {
+    const line = index + 1;
     const match = ITEM.exec(raw);
     if (match) {
       current = {
         id: match[2] ?? '',
         file,
-        line: index + 1,
+        line,
         checked: match[1] === 'x',
         text: match[3] ?? '',
         notes: [],
       };
       items.push(current);
+      return;
+    }
+    if (ITEM_LIKE.test(raw)) {
+      // Recuada, ela viraria nota do item de cima; com outro marcador, sumiria.
+      problems.push(
+        `${file}:${line}: linha com cara de item que não é lida como item (use "- [ ] ID" ou "- [x] ID", sem recuo): ${raw.trim().slice(0, 100)}`,
+      );
+      current = null;
       return;
     }
     if (current && SUB_BULLET.test(raw)) {
@@ -67,20 +96,40 @@ function parseList(file: string, content: string): Item[] {
       current.notes[last] = `${current.notes[last]} ${raw.trim()}`;
       return;
     }
+    if (WEBAPP_NOTE.test(raw)) {
+      problems.push(
+        `${file}:${line}: nota "No webapp" solta, fora de item (linha em branco ou texto entre o item e a nota?): ${raw.trim().slice(0, 100)}`,
+      );
+    }
     current = null;
   });
-  return items;
+  return { items, problems };
 }
 
-function loadItems(): Item[] {
-  return readdirSync(docsDir)
+function loadLists(): ParsedList {
+  const parsed = readdirSync(docsDir)
     .filter((name) => name.endsWith('.md'))
     .sort()
-    .flatMap((name) => parseList(name, readFileSync(path.join(docsDir, name), 'utf8')));
+    .map((name) => parseList(name, readFileSync(path.join(docsDir, name), 'utf8')));
+  return {
+    items: parsed.flatMap((list) => list.items),
+    problems: parsed.flatMap((list) => list.problems),
+  };
 }
 
 function webappNotes(item: Item): string[] {
   return item.notes.filter((note) => WEBAPP_NOTE.test(note));
+}
+
+/** Nota com texto depois do rótulo (letra ou número). */
+function noteHasText(note: string): boolean {
+  const text = WEBAPP_NOTE_TEXT.exec(note)?.[1] ?? '';
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
+/** Para as checagens 1 e 2: só conta nota "No webapp" que diz alguma coisa. */
+function hasWebappNote(item: Item): boolean {
+  return webappNotes(item).some(noteHasText);
 }
 
 function where(item: Item): string {
@@ -111,6 +160,99 @@ function laravelTests(item: Item): string[] {
   return [...found];
 }
 
+function groupByLaravelTest(items: Item[]): Map<string, Item[]> {
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    for (const key of laravelTests(item)) {
+      groups.set(key, [...(groups.get(key) ?? []), item]);
+    }
+  }
+  return groups;
+}
+
+/** Checagem 1. */
+function sameLaravelTestProblems(groups: Map<string, Item[]>): string[] {
+  const problems: string[] = [];
+  for (const [key, group] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const marked = group.filter((item) => item.checked);
+    if (marked.length === 0) continue;
+    for (const item of group) {
+      if (!item.checked && !hasWebappNote(item)) {
+        problems.push(`${key}: ${where(item)} sem nota, mas ${marked.map(where).join(', ')}`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** Checagem 2. `citedBy`: ID → arquivos de teste que o citam. */
+function citedIdProblems(items: Item[], citedBy: Map<string, Set<string>>): string[] {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const problems: string[] = [];
+  for (const [id, files] of [...citedBy.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const item = byId.get(id);
+    if (item && !item.checked && !hasWebappNote(item)) {
+      problems.push(`${where(item)} citado em ${[...files].sort().join(', ')}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Adiamento sem dizer quando. "do/no/pelo próximo passo", "para o próximo
+ * passo", "no passo seguinte" (e o mesmo com etapa/fase) são adiamento; "diz
+ * o próximo passo", "o aviso com o próximo passo" e "e o próximo passo" são a
+ * frase da regra dos estados vazios (o texto da tela diz o que fazer) e não
+ * casam: o adiamento sempre vem depois de preposição (no, do, pelo, para o,
+ * até o).
+ */
+const DEFERRED = new RegExp(
+  [
+    String.raw`passos? del[ae]s?\b`,
+    String.raw`\bnos passos\b`,
+    String.raw`\b(?:n|d|pel)[oa]s? próxim[oa]s? (?:passos?|etapas?|fases?)\b`,
+    String.raw`\b(?:para|até) [oa]s? próxim[oa]s? (?:passos?|etapas?|fases?)\b`,
+    String.raw`\b(?:n|d|pel)[oa]s? (?:passos?|etapas?|fases?) seguintes?\b`,
+    String.raw`\b(?:para|até) [oa]s? (?:passos?|etapas?|fases?) seguintes?\b`,
+  ].join('|'),
+  'i',
+);
+const PHASE = /Fase [CDE]\b/;
+
+/** Checagem 3. */
+function deferredWithoutPhaseProblems(items: Item[]): string[] {
+  return items.flatMap((item) =>
+    webappNotes(item)
+      .filter((note) => DEFERRED.test(note) && !PHASE.test(note))
+      .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
+  );
+}
+
+/** Checagem 4. */
+function duplicateNoteProblems(items: Item[]): string[] {
+  return items
+    .filter((item) => webappNotes(item).length > 1)
+    .map((item) => `${where(item)}: ${webappNotes(item).length} notas`);
+}
+
+/** Checagem 5. */
+function foreignLabelProblems(items: Item[]): string[] {
+  return items.flatMap((item) =>
+    item.notes
+      .filter((note) => !WEBAPP_NOTE.test(note))
+      .map((note) => `${where(item)}: ${note.trim().slice(0, 80)}`),
+  );
+}
+
+/** Checagem 6. */
+function emptyNoteProblems(items: Item[]): string[] {
+  return items.flatMap((item) =>
+    webappNotes(item)
+      .filter((note) => !noteHasText(note))
+      .map((note) => `${where(item)}: nota vazia "${note.trim()}"`),
+  );
+}
+
 function listTestFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -121,40 +263,25 @@ function listTestFiles(dir: string): string[] {
   });
 }
 
-const items = loadItems();
-const itemsById = new Map(items.map((item) => [item.id, item]));
+const lists = loadLists();
+const items = lists.items;
 
 describe('listas de paridade', () => {
-  it('são lidas (o parser encontrou os itens e as notas)', () => {
+  it('são lidas (o parser encontrou os itens e as notas) e toda linha com cara de item é item', () => {
     expect(items.length).toBeGreaterThan(2000);
     expect(items.filter((item) => webappNotes(item).length > 0).length).toBeGreaterThan(500);
     expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
+    expect(lists.problems).toEqual([]);
   });
 
   it('o mesmo teste do Laravel não está [x] numa lista e [ ] sem nota "No webapp" em outra', () => {
-    const groups = new Map<string, Item[]>();
-    for (const item of items) {
-      for (const key of laravelTests(item)) {
-        groups.set(key, [...(groups.get(key) ?? []), item]);
-      }
-    }
+    const groups = groupByLaravelTest(items);
     // Garante que a extração continua achando os espelhos entre listas.
     const shared = [...groups.values()].filter(
       (group) => new Set(group.map((i) => i.file)).size > 1,
     );
     expect(shared.length).toBeGreaterThan(100);
-
-    const problems: string[] = [];
-    for (const [key, group] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const marked = group.filter((item) => item.checked);
-      if (marked.length === 0) continue;
-      for (const item of group) {
-        if (!item.checked && webappNotes(item).length === 0) {
-          problems.push(`${key}: ${where(item)} sem nota, mas ${marked.map(where).join(', ')}`);
-        }
-      }
-    }
-    expect(problems).toEqual([]);
+    expect(sameLaravelTestProblems(groups)).toEqual([]);
   });
 
   it('ID de paridade citado em tests/ não está [ ] sem nota "No webapp"', () => {
@@ -169,41 +296,114 @@ describe('listas de paridade', () => {
       }
     }
     expect(citedBy.size).toBeGreaterThan(100);
-
-    const problems: string[] = [];
-    for (const [id, files] of [...citedBy.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const item = itemsById.get(id);
-      if (item && !item.checked && webappNotes(item).length === 0) {
-        problems.push(`${where(item)} citado em ${[...files].sort().join(', ')}`);
-      }
-    }
-    expect(problems).toEqual([]);
+    expect(citedIdProblems(items, citedBy)).toEqual([]);
   });
 
-  it('nota que deixa algo "no passo dela/deles" diz a fase de destino', () => {
-    const deferred = /passos? del[ae]s?\b|nos passos\b/i;
-    const phase = /Fase [CDE]\b/;
-    const problems = items.flatMap((item) =>
-      webappNotes(item)
-        .filter((note) => deferred.test(note) && !phase.test(note))
-        .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
-    );
-    expect(problems).toEqual([]);
+  it('nota que deixa algo para depois ("no passo dela", "do próximo passo"...) diz a fase de destino', () => {
+    expect(deferredWithoutPhaseProblems(items)).toEqual([]);
   });
 
   it('nenhum item tem duas notas "No webapp"', () => {
-    const problems = items
-      .filter((item) => webappNotes(item).length > 1)
-      .map((item) => `${where(item)}: ${webappNotes(item).length} notas`);
-    expect(problems).toEqual([]);
+    expect(duplicateNoteProblems(items)).toEqual([]);
   });
 
   it('toda nota de item usa o rótulo "No webapp" (as checagens acima só enxergam esse rótulo)', () => {
-    const problems = items.flatMap((item) =>
-      item.notes
-        .filter((note) => !WEBAPP_NOTE.test(note))
-        .map((note) => `${where(item)}: ${note.trim().slice(0, 80)}`),
-    );
+    expect(foreignLabelProblems(items)).toEqual([]);
+  });
+
+  it('nenhuma nota "No webapp" está vazia', () => {
+    expect(emptyNoteProblems(items)).toEqual([]);
+  });
+});
+
+/**
+ * Texto montado com cada defeito: prova que as checagens o pegam. IDs
+ * fictícios (`TESTE-*`); este arquivo fica fora da checagem 2.
+ */
+describe('as checagens pegam o defeito (texto montado)', () => {
+  const parse = (lines: string[]) => parseList('montado.md', lines.join('\n'));
+
+  it('linha com cara de item e marcador "[X]", "[-]", recuo ou "*" é citada com a linha', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item normal',
+      '- [X] TESTE-002 — marcador maiúsculo',
+      '  - [ ] TESTE-003 — recuado (viraria nota do TESTE-001)',
+      '- [-] TESTE-004 — outro marcador',
+      '* [x] TESTE-005 — asterisco',
+      ' - [ ] TESTE-006 — um espaço de recuo',
+    ]);
+    expect(parsed.map((item) => item.id)).toEqual(['TESTE-001']);
+    expect(parsed[0]?.notes).toEqual([]);
+    expect(problems).toHaveLength(5);
+    expect(problems[0]).toMatch(/^montado\.md:2: .*- \[X\] TESTE-002/);
+    expect(problems[1]).toMatch(/^montado\.md:3: .*- \[ \] TESTE-003/);
+    expect(problems[2]).toMatch(/^montado\.md:4: .*- \[-\] TESTE-004/);
+    expect(problems[3]).toMatch(/^montado\.md:5: .*\* \[x\] TESTE-005/);
+    expect(problems[4]).toMatch(/^montado\.md:6: .*- \[ \] TESTE-006/);
+  });
+
+  it('nota "No webapp" separada do item por linha em branco é citada como solta', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item',
+      '',
+      '  - **No webapp:** ficou solta.',
+    ]);
+    expect(parsed[0]?.notes).toEqual([]);
+    expect(problems).toEqual([
+      'montado.md:3: nota "No webapp" solta, fora de item (linha em branco ou texto entre o item e a nota?): - **No webapp:** ficou solta.',
+    ]);
+  });
+
+  it('nota "No webapp" vazia não conta nas checagens 1 e 2 e é citada pela 6', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — `TesteTest::test_um_caso` — fonte: tests/Feature/TesteTest.php:1',
+      '- [ ] TESTE-002 — `TesteTest::test_um_caso` — fonte: tests/Feature/TesteTest.php:1',
+      '  - **No webapp:**',
+      '- [ ] TESTE-003 — citado num teste do webapp',
+      '  - **No webapp (ARQUITETURA §5):**   ',
+      '- [ ] TESTE-004 — com nota de verdade',
+      '  - **No webapp:** fica para a Fase C.',
+    ]);
     expect(problems).toEqual([]);
+    expect(sameLaravelTestProblems(groupByLaravelTest(parsed))).toEqual([
+      'TesteTest::test_um_caso: TESTE-002 [ ] (montado.md:2) sem nota, mas TESTE-001 [x] (montado.md:1)',
+    ]);
+    const cited = new Map([
+      ['TESTE-003', new Set(['tests/x.test.ts'])],
+      ['TESTE-004', new Set(['tests/x.test.ts'])],
+    ]);
+    expect(citedIdProblems(parsed, cited)).toEqual([
+      'TESTE-003 [ ] (montado.md:4) citado em tests/x.test.ts',
+    ]);
+    expect(emptyNoteProblems(parsed)).toHaveLength(2);
+  });
+
+  it('checagem 3: adiamento sem fase é pego; com a fase passa; a frase de tela não conta', () => {
+    const note = (text: string) => `  - **No webapp:** ${text}`;
+    const deferred = [
+      '`validatePostMediaForPlatform` para o composer do próximo passo.',
+      'o restante fica no próximo passo.',
+      'o resto fica para o próximo passo.',
+      'chega no passo seguinte.',
+      'as telas ficam nos próximos passos.',
+      'o restante fica no passo dela.',
+      'as demais telas nos passos deles.',
+      'o seletor chega na próxima etapa.',
+    ];
+    const screenPhrase = [
+      'sem vínculo, estado vazio que diz o próximo passo (seção 16).',
+      'o painel mostra o aviso com o próximo passo no lugar das seções.',
+      'os estados vazios dizem o próximo passo, como manda a regra.',
+      'os indicadores como "indisponível" e o próximo passo (D2).',
+    ];
+    const { items: parsed } = parse(
+      [...deferred, ...screenPhrase, 'o resto fica para o próximo passo (Fase D).'].flatMap(
+        (text, index) => [`- [ ] TESTE-${String(index + 1).padStart(3, '0')} — item`, note(text)],
+      ),
+    );
+    const flagged = deferredWithoutPhaseProblems(parsed).map((problem) => problem.split(' ')[0]);
+    expect(flagged).toEqual(
+      deferred.map((_, index) => `TESTE-${String(index + 1).padStart(3, '0')}`),
+    );
   });
 });

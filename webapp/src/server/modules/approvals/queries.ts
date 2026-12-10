@@ -11,10 +11,12 @@ import type { ApprovalLinkRowView, PostApprovalPanel } from '@/shared/approvals-
 import { ApprovalStatus, DecisionChannel } from '@/shared/enums';
 import { approvalSendLabel } from '@/shared/rules/approval-queue';
 import {
+  APPROVAL_MESSAGES,
   decisionVerb,
   isApprovalOverdue,
   MAGIC_LINK_REASONS,
   magicLinkUnavailableReason,
+  recipientStillApproves,
 } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import { approvalsOfPost, approversOf, clientBasics, settingsOfClient } from './records';
@@ -42,7 +44,9 @@ export const LINKS_PER_POST = 30;
  * destinatário, validade, usos e situação — **sem o token** —, com
  * "Revogar" (link válido, policy `revoke`) e "Reemitir" (link da versão
  * atual com pedido pendente dessa versão, policy `update`; cliente
- * arquivado, não).
+ * arquivado, não). O link com e-mail de quem não é mais aprovador do
+ * cliente (`approverEmails`, os de `approversOf` em minúsculas) não oferece
+ * "Reemitir": a linha diz por quê, e o servidor recusaria (VS-02).
  */
 export function toLinkRows(
   ctx: RequestContext,
@@ -51,12 +55,19 @@ export function toLinkRows(
     currentVersion: number;
     hasPending: boolean;
     clientArchived: boolean;
+    approverEmails: ReadonlySet<string>;
     timeZone: string;
     now: Date;
   },
 ): ApprovalLinkRowView[] {
   return rows.map((link) => {
     const reason = magicLinkUnavailableReason(link, state.currentVersion, state.now);
+    const reissuable =
+      state.hasPending &&
+      !state.clientArchived &&
+      link.boundVersion === state.currentVersion &&
+      can(ctx, approvalLinkPolicy, 'update', link);
+    const stillApproves = recipientStillApproves(link.recipientEmail, state.approverEmails);
     return {
       ulid: link.ulid,
       recipientLabel: link.recipientName ?? link.recipientEmail ?? 'Link avulso',
@@ -66,11 +77,10 @@ export function toLinkRows(
       unavailableReason: reason === null ? null : MAGIC_LINK_REASONS[reason],
       hasRecipient: link.recipientName !== null || link.recipientEmail !== null,
       canRevoke: reason === null && can(ctx, approvalLinkPolicy, 'revoke', link),
-      canReissue:
-        state.hasPending &&
-        !state.clientArchived &&
-        link.boundVersion === state.currentVersion &&
-        can(ctx, approvalLinkPolicy, 'update', link),
+      canReissue: reissuable && stillApproves,
+      reissueEmails: link.recipientEmail !== null,
+      notApproverNote:
+        reissuable && !stillApproves ? APPROVAL_MESSAGES.linkRecipientNotApprover : null,
     };
   });
 }
@@ -103,7 +113,8 @@ export async function getPostApprovalPanel(
             .limit(1)
         )[0]?.name ?? null);
   const canRequest = can(ctx, postPolicy, 'requestApproval', post);
-  const hasApprovers = (await approversOf(post.clientId, db)).length > 0;
+  const approvers = await approversOf(post.clientId, db);
+  const hasApprovers = approvers.length > 0;
   const internalReview = settings?.internalReviewRequired === true;
 
   const clientArchived = client.deletedAt !== null;
@@ -124,6 +135,7 @@ export async function getPostApprovalPanel(
     currentVersion: post.currentVersion,
     hasPending: pending !== null,
     clientArchived,
+    approverEmails: new Set(approvers.map((person) => person.email.toLowerCase())),
     timeZone,
     now,
   });

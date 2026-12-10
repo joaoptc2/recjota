@@ -1,6 +1,6 @@
 'use server';
 
-import { refresh } from 'next/cache';
+import { refresh, revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/server/lib/action-result';
 import {
@@ -44,6 +44,7 @@ export async function enviarParaAprovacao(
 ): Promise<ActionResult> {
   const result = await submitFromComposerAction(formData);
   if (result.ok && result.redirectTo) {
+    revalidatePath('/painel/posts/[ulid]/editar', 'page');
     redirect(result.redirectTo);
   }
   return result;

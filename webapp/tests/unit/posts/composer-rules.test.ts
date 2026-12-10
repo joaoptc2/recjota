@@ -25,6 +25,7 @@ import {
   captionCounters,
   captionLength,
   composerBlockingIssues,
+  composerDataBehindSavedHere,
   composerWarnings,
   feedCaption,
   hashtagCount,
@@ -34,6 +35,7 @@ import {
   mediaLimitMessage,
   mentionCount,
   moveMediaItem,
+  newComposerOverSavedPost,
   normalizeHashtags,
   previewInitial,
   previewUsername,
@@ -519,5 +521,33 @@ describe('histórico de versões da página do post (B-05)', () => {
     expect(versionsShownNote(20, 20)).toBeNull();
     expect(versionsShownNote(3, 3)).toBeNull();
     expect(versionsShownNote(0, 0)).toBeNull();
+  });
+});
+
+describe('composer restaurado pelo histórico (VS-03)', () => {
+  it('relê quando esta aba já gravou um token mais novo que o dos dados da tela', () => {
+    expect(composerDataBehindSavedHere(5, 3)).toBe(true);
+  });
+
+  it('não relê com dados iguais ou mais novos, sem gravação nesta aba, ou no post novo', () => {
+    expect(composerDataBehindSavedHere(3, 3)).toBe(false);
+    // Outra pessoa gravou depois: os dados já vêm mais novos que o que esta aba gravou.
+    expect(composerDataBehindSavedHere(3, 4)).toBe(false);
+    expect(composerDataBehindSavedHere(undefined, 3)).toBe(false);
+    expect(composerDataBehindSavedHere(3, null)).toBe(false);
+  });
+
+  it('o "Novo post" montado no endereço de edição (salvamento automático + Voltar) relê', () => {
+    expect(newComposerOverSavedPost('/painel/posts/01JABCDEFGHJKMNPQRSTVWXYZ0/editar')).toBe(true);
+    expect(newComposerOverSavedPost('/painel/posts/01JABCDEFGHJKMNPQRSTVWXYZ0/editar/')).toBe(true);
+  });
+
+  it('no endereço do post novo, de outra tela ou no servidor, não relê', () => {
+    expect(newComposerOverSavedPost('/painel/posts/novo')).toBe(false);
+    expect(newComposerOverSavedPost('/painel/posts/01JABCDEFGHJKMNPQRSTVWXYZ0')).toBe(false);
+    expect(newComposerOverSavedPost('/painel/clientes/01JABCDEFGHJKMNPQRSTVWXYZ0/editar')).toBe(
+      false,
+    );
+    expect(newComposerOverSavedPost(null)).toBe(false);
   });
 });

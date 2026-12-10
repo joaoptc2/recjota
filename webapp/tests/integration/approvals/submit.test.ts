@@ -317,12 +317,19 @@ describe('enviar para aprovação', () => {
     expect((await reloadPost(post)).approvalStatus).toBe(ApprovalStatus.Pending);
   });
 
-  it('versão ou situação diferente da tela → 409 sem enviar', async () => {
+  it('versão ou situação diferente da tela → 409 sem enviar; a frase da versão não culpa outra janela nem outra pessoa (pode ter sido esta aba)', async () => {
     const s = await approvalScenario();
     const post = await readyPost(s.client.id, s.account.id);
-    await expect(
-      submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid, expectedVersion: '2' }, NOW),
-    ).rejects.toMatchObject({ status: 409 });
+    const versionError = await submitPostForApproval(
+      s.ctx.gestor,
+      { postUlid: post.ulid, expectedVersion: '2' },
+      NOW,
+    ).catch((error: unknown) => error);
+    expect(versionError).toMatchObject({ status: 409, code: 'post_version_conflict' });
+    expect((versionError as DomainError).message).toBe(
+      'Este post mudou depois que esta tela abriu (agora está na versão 1). Atualize a página para ver a versão atual antes de enviar.',
+    );
+    expect((versionError as DomainError).message).not.toMatch(/outra janela|outra pessoa/);
     await expect(
       submitPostForApproval(
         s.ctx.gestor,

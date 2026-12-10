@@ -34,7 +34,7 @@ beforeEach(async () => {
 });
 
 describe('policies dos posts', () => {
-  it('PostPolicy por papel: editar exige status editável; excluir, não publicado; agendar só gestor+ (POSTS-150, POSTS-159, POSTS-303)', async () => {
+  it('PostPolicy por papel: editar exige status editável; excluir, não publicado; agendar e revisar internamente só gestor+ (POSTS-150, POSTS-159, POSTS-303, AUTH-154)', async () => {
     const client = await createClient();
     const draft = await createPost({ clientId: client.id });
     const published = await createPost({ clientId: client.id, state: 'published' });
@@ -58,8 +58,10 @@ describe('policies dos posts', () => {
         updatePublished: can(ctx, postPolicy, 'update', published),
         delete: can(ctx, postPolicy, 'delete', draft),
         deletePublished: can(ctx, postPolicy, 'delete', published),
+        schedule: can(ctx, postPolicy, 'schedule', draft),
         reschedule: can(ctx, postPolicy, 'reschedule', draft),
         publish: can(ctx, postPolicy, 'publish', draft),
+        reviewInternally: can(ctx, postPolicy, 'reviewInternally', draft),
         requestApproval: can(ctx, postPolicy, 'requestApproval', draft),
         decide: can(ctx, postPolicy, 'decide', draft),
       };
@@ -72,8 +74,10 @@ describe('policies dos posts', () => {
       updatePublished: false,
       delete: true,
       deletePublished: false,
+      schedule: true,
       reschedule: true,
       publish: true,
+      reviewInternally: true,
       requestApproval: true,
       decide: false,
     });
@@ -82,8 +86,10 @@ describe('policies dos posts', () => {
       create: true,
       update: true,
       delete: false,
+      schedule: false,
       reschedule: false,
       publish: false,
+      reviewInternally: false,
       requestApproval: false,
       decide: false,
     });
@@ -91,17 +97,29 @@ describe('policies dos posts', () => {
       view: true,
       create: false,
       update: false,
+      reviewInternally: false,
       decide: true,
     });
-    expect(table.client_viewer).toMatchObject({ view: true, create: false, decide: false });
+    expect(table.client_viewer).toMatchObject({
+      view: true,
+      create: false,
+      reviewInternally: false,
+      decide: false,
+    });
     for (const role of [RoleName.Owner, RoleName.Admin]) {
-      expect(table[role]).toMatchObject({ update: true, reschedule: true, delete: true });
+      expect(table[role]).toMatchObject({
+        update: true,
+        reschedule: true,
+        delete: true,
+        reviewInternally: true,
+      });
     }
     // Post de cliente que o gestor não alcança: nada.
     const other = await createPost({ clientId: (await createClient()).id });
     const gestor = await contextFor(await createUser({ role: RoleName.Gestor, clients: [client] }));
     expect(can(gestor, postPolicy, 'view', other)).toBe(false);
     expect(can(gestor, postPolicy, 'update', other)).toBe(false);
+    expect(can(gestor, postPolicy, 'reviewInternally', other)).toBe(false);
   });
 
   it('versões são imutáveis; mídia do post segue o post; conjuntos de hashtags (POSTS-152, POSTS-153, POSTS-158)', async () => {

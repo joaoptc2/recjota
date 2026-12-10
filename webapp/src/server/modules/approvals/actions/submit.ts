@@ -93,17 +93,21 @@ export interface SubmitOptions {
   issueAnonymousLink: boolean;
 }
 
-/** Confere a versão e a situação que estavam na tela (clique repetido, outra janela). */
+/**
+ * Confere a versão e a situação que estavam na tela (clique repetido, outra aba, outra pessoa,
+ * ou esta mesma aba que editou o post e voltou pelo histórico). A frase não culpa ninguém
+ * (`APPROVAL_MESSAGES.screenVersionChanged`, como a do composer, VS-03).
+ */
 export function assertSameAsScreen(
   post: PostRow,
   expected: { version?: number | null; status?: string | null },
 ): void {
   if (expected.version !== null && expected.version !== undefined) {
     if (post.currentVersion !== expected.version) {
-      throw new DomainError(
-        `Este post foi alterado em outra janela ou por outra pessoa (agora está na versão ${post.currentVersion}). Atualize a página para ver a versão atual antes de enviar.`,
-        { code: 'post_version_conflict', status: 409 },
-      );
+      throw new DomainError(APPROVAL_MESSAGES.screenVersionChanged(post.currentVersion), {
+        code: 'post_version_conflict',
+        status: 409,
+      });
     }
   }
   if (expected.status !== null && expected.status !== undefined && expected.status !== '') {

@@ -193,6 +193,40 @@ export async function approversOf(
 }
 
 /**
+ * E-mails (em minúsculas) dos aprovadores de cada cliente, com os critérios de
+ * `approversOf`: a fila da agência diz, na linha do link de quem não é mais
+ * aprovador, por que não há "Reemitir" (VS-02). Sem trava (só leitura da tela).
+ */
+export async function approverEmailsByClient(
+  clientIds: readonly number[],
+  db: DbOrTx,
+): Promise<Map<number, Set<string>>> {
+  const map = new Map<number, Set<string>>();
+  if (clientIds.length === 0) {
+    return map;
+  }
+  const rows = await db
+    .select({ clientId: clientUser.clientId, email: users.email })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(
+      and(
+        inArray(clientUser.clientId, [...clientIds]),
+        eq(clientUser.role, RoleName.ClientAdmin),
+        eq(users.type, UserType.Client),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+      ),
+    );
+  for (const row of rows) {
+    const emails = map.get(row.clientId) ?? new Set<string>();
+    emails.add(row.email.toLowerCase());
+    map.set(row.clientId, emails);
+  }
+  return map;
+}
+
+/**
  * Clientes em que o usuário recebe o e-mail "Aprovação pendente": os
  * mesmos critérios de `approversOf` (papel `client_admin` **no vínculo**,
  * usuário do cliente; APROVACAO-294), do lado do usuário. A fila e a página

@@ -1,8 +1,8 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { approvalLinks, clientUser } from '@/server/db/schema';
-import { NotFoundError } from '@/server/lib/errors';
+import { approvalLinks, clientUser, notifications } from '@/server/db/schema';
+import { DomainError, NotFoundError } from '@/server/lib/errors';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { reissueApprovalLink } from '@/server/modules/approvals/actions/links';
 import {
@@ -12,10 +12,13 @@ import {
 import { issueBatchLink } from '@/server/modules/approvals/links';
 import { openMagicLinkBatch, openMagicLinkPost } from '@/server/modules/approvals/magic-link';
 import { MagicLinkUnavailableError } from '@/server/modules/approvals/magic-link-errors';
+import { getPostApprovalPanel } from '@/server/modules/approvals/queries';
+import { getApprovalQueue } from '@/server/modules/approvals/queue';
 import { changeUserRole } from '@/server/modules/users/actions/change-user-role';
 import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
 import { PostStatus, RoleName } from '@/shared/enums';
+import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import {
   approvalScenario,
   linksOf,
@@ -33,7 +36,7 @@ import {
   createUser,
 } from '../../helpers/factories';
 import { holdLock, settle, sqlState, waitForLockWaiters } from '../../helpers/locks';
-import { useInlineMail } from '../../helpers/mail';
+import { mailsTo, useInlineMail } from '../../helpers/mail';
 
 /**
  * Quem perde o acesso perde o link mágico (B-01; divergência de segurança do
@@ -120,6 +123,50 @@ async function twoClientsScenario() {
   };
 }
 
+/** Tudo o que uma reemissão grava: os links e as notificações (o e-mail sai pelo outbox). */
+async function writtenState() {
+  const db = getDb();
+  return {
+    links: await db.select().from(approvalLinks).orderBy(asc(approvalLinks.id)),
+    notifications: (await db.select({ id: notifications.id }).from(notifications)).length,
+  };
+}
+
+/** O link (de post ou de lote) do e-mail no cliente, o mais antigo primeiro. */
+async function linkOf(
+  email: string,
+  scope: { postId: number } | { batchOfClient: number },
+): Promise<typeof approvalLinks.$inferSelect> {
+  const [row] = await getDb()
+    .select()
+    .from(approvalLinks)
+    .where(
+      and(
+        'postId' in scope
+          ? eq(approvalLinks.postId, scope.postId)
+          : and(eq(approvalLinks.clientId, scope.batchOfClient), isNull(approvalLinks.postId)),
+        sql`lower(${approvalLinks.recipientEmail}) = lower(${email})`,
+      ),
+    )
+    .orderBy(asc(approvalLinks.id))
+    .limit(1);
+  if (row === undefined) {
+    throw new Error(`sem link para ${email}`);
+  }
+  return row;
+}
+
+/** A reemissão é recusada com 409 e a mensagem que diz o que aconteceu e o que fazer. */
+async function expectReissueRefused(
+  ctx: Parameters<typeof reissueApprovalLink>[0],
+  linkUlid: string,
+  message: string,
+): Promise<void> {
+  const refused = await rejection(reissueApprovalLink(ctx, { linkUlid }, T2));
+  expect(refused).toBeInstanceOf(DomainError);
+  expect(refused).toMatchObject({ status: 409, code: 'recipient_not_approver', message });
+}
+
 async function expectRevoked(token: string, postUlid: string): Promise<void> {
   const view = await openMagicLinkPost(token, { ip: nextIp(), now: T2 });
   expect(view.kind).toBe('unavailable');
@@ -202,6 +249,99 @@ describe('link mágico de quem perde o acesso', () => {
     );
     expect(back.message).toBe('Marcos da Acme agora é Aprovador do cliente.');
     await expectRevoked(s.acmeToken, s.acmePost.ulid);
+  });
+
+  it('"Reemitir" depois de "Remover acesso": a linha do ex-aprovador não oferece o botão (diz por quê) e o caso de uso recusa com 409 sem gravar nada, no post e no lote; o colega e o outro cliente seguem (VS-02)', async () => {
+    const s = await twoClientsScenario();
+    await unlinkUserFromClient(s.ownerCtx, s.client.ulid, s.approver.ulid, T1);
+
+    // Página do post (e painel da fila): sem "Reemitir" na linha dele, com o motivo no lugar.
+    const panel = await getPostApprovalPanel(s.ctx.gestor, s.acmePost.ulid, T2);
+    expect(panel.links.find((link) => link.recipientLabel === s.approver.name)).toMatchObject({
+      unavailableReason: 'Este link foi revogado pela agência.',
+      canRevoke: false,
+      canReissue: false,
+      notApproverNote: 'Não é mais aprovador deste cliente',
+    });
+    expect(panel.links.find((link) => link.recipientLabel === s.colleague.name)).toMatchObject({
+      canReissue: true,
+      reissueEmails: true,
+      notApproverNote: null,
+    });
+    const queue = await getApprovalQueue(s.ctx.gestor, 'agency', { cliente: s.client.ulid }, T2);
+    const card = queue.cards.find((item) => item.postUlid === s.acmePost.ulid);
+    expect(card?.links.find((link) => link.recipientLabel === s.approver.name)).toMatchObject({
+      canReissue: false,
+      notApproverNote: 'Não é mais aprovador deste cliente',
+    });
+
+    // O caso de uso recusa (a remoção pode chegar entre a tela e o clique), sem gravar nada:
+    // nenhum link novo, nenhuma revogação, nenhuma notificação, nenhum e-mail.
+    const before = await writtenState();
+    const mailsBefore = mailsTo(s.approver.email).length;
+    const postLink = await linkOf(s.approver.email, { postId: s.acmePost.id });
+    await expectReissueRefused(
+      s.ctx.gestor,
+      postLink.ulid,
+      APPROVAL_MESSAGES.linkReissueNotApprover,
+    );
+    const batchLink = await linkOf(s.approver.email, { batchOfClient: s.client.id });
+    await expectReissueRefused(
+      s.ctx.gestor,
+      batchLink.ulid,
+      APPROVAL_MESSAGES.linkReissueNotApproverBatch,
+    );
+    expect(await writtenState()).toEqual(before);
+    expect(mailsTo(s.approver.email)).toHaveLength(mailsBefore);
+
+    // O colega da Acme continua recebendo link novo por e-mail.
+    const colleagueLink = await linkOf(s.colleague.email, { postId: s.acmePost.id });
+    const colleague = await reissueApprovalLink(s.ctx.gestor, { linkUlid: colleagueLink.ulid }, T2);
+    expect(colleague).toMatchObject({ emailed: true, batch: false });
+    // Na Bonsai a pessoa continua aprovadora: lá a reemissão sai, por e-mail.
+    const bonsaiLink = await linkOf(s.approver.email, { postId: s.bonsaiPost.id });
+    const bonsai = await reissueApprovalLink(s.ownerCtx, { linkUlid: bonsaiLink.ulid }, T2);
+    expect(bonsai).toMatchObject({ emailed: true, batch: false });
+    await expectValid(tokenOf(bonsai.link.url));
+  });
+
+  it('"Reemitir" depois de "Mudar papel" para visualizador: recusado com 409 nos dois clientes; de volta a aprovador, a reemissão sai de novo (e-mail do link em maiúsculas inclusive) (VS-02)', async () => {
+    const s = await twoClientsScenario();
+    await changeUserRole(s.ownerCtx, s.approver.ulid, { role: RoleName.ClientViewer }, T1);
+
+    const panel = await getPostApprovalPanel(s.ownerCtx, s.bonsaiPost.ulid, T2);
+    expect(panel.links.find((link) => link.recipientLabel === s.approver.name)).toMatchObject({
+      canReissue: false,
+      notApproverNote: 'Não é mais aprovador deste cliente',
+    });
+    const before = await writtenState();
+    for (const post of [s.acmePost, s.bonsaiPost]) {
+      const link = await linkOf(s.approver.email, { postId: post.id });
+      await expectReissueRefused(s.ownerCtx, link.ulid, APPROVAL_MESSAGES.linkReissueNotApprover);
+    }
+    const batchLink = await linkOf(s.approver.email, { batchOfClient: s.client.id });
+    await expectReissueRefused(
+      s.ownerCtx,
+      batchLink.ulid,
+      APPROVAL_MESSAGES.linkReissueNotApproverBatch,
+    );
+    expect(await writtenState()).toEqual(before);
+
+    // A regra é quem aprova agora: de volta a aprovador, a linha oferece "Reemitir" e ela sai.
+    await changeUserRole(s.ownerCtx, s.approver.ulid, { role: RoleName.ClientAdmin }, T1);
+    const back = await getPostApprovalPanel(s.ownerCtx, s.acmePost.ulid, T2);
+    expect(back.links.find((link) => link.recipientLabel === s.approver.name)).toMatchObject({
+      canReissue: true,
+      notApproverNote: null,
+    });
+    const acmeLink = await linkOf(s.approver.email, { postId: s.acmePost.id });
+    const reissued = await reissueApprovalLink(s.ownerCtx, { linkUlid: acmeLink.ulid }, T2);
+    expect(reissued).toMatchObject({ emailed: true, batch: false });
+    await expectValid(tokenOf(reissued.link.url));
+    // O link de lote foi gravado com o e-mail em maiúsculas: a comparação não diferencia.
+    expect(batchLink.recipientEmail).toBe(s.approver.email.toUpperCase());
+    const batch = await reissueApprovalLink(s.ownerCtx, { linkUlid: batchLink.ulid }, T2);
+    expect(batch).toMatchObject({ batch: true });
   });
 
   it('desativar revoga os links válidos do e-mail em todos os clientes; usuário do cliente não é desativado por aqui (404)', async () => {

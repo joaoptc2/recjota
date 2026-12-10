@@ -54,7 +54,7 @@ import { captionExcerpt, isApprovalOverdue } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import { APPROVE_ALL_MAX_ITEMS } from '@/shared/schemas/approvals';
 import { LINKS_PER_POST, toLinkRows } from './queries';
-import { approvalEmailClientIds } from './records';
+import { approvalEmailClientIds, approverEmailsByClient } from './records';
 
 /**
  * Fila de aprovação (`ApprovalQueue` do Laravel) nos dois lados:
@@ -355,20 +355,23 @@ export async function getApprovalQueue(
 
   const ids = rows.map((row) => row.id);
   // Links emitidos (Revogar/Reemitir) só na agência, para quem gere os links.
-  const linkIds =
+  const linkRows =
     area === 'agency'
-      ? rows
-          .filter((row) => can(ctx, approvalLinkPolicy, 'view', { clientId: row.clientId }))
-          .map((row) => row.id)
+      ? rows.filter((row) => can(ctx, approvalLinkPolicy, 'view', { clientId: row.clientId }))
       : [];
-  const [pending, media, conversation, sendContext, issued] = await Promise.all([
+  const [pending, media, conversation, sendContext, issued, approverEmails] = await Promise.all([
     pendingByPost(db, rows),
     mediaByPost(db, ids),
     commentsByPost(db, ctx, rows),
     area === 'agency'
       ? sendContextByClient(db, [...new Set(rows.map((row) => row.clientId))])
       : Promise.resolve(null),
-    linksByPost(db, linkIds),
+    linksByPost(
+      db,
+      linkRows.map((row) => row.id),
+    ),
+    // Quem ainda aprova em cada cliente: a linha do link de quem saiu não oferece "Reemitir".
+    approverEmailsByClient([...new Set(linkRows.map((row) => row.clientId))], db),
   ]);
 
   const viewerOnly = area === 'portal' && !allowsGlobally(ctx, Permission.ApprovalsDecide);
@@ -434,6 +437,7 @@ export async function getApprovalQueue(
         currentVersion: row.currentVersion,
         hasPending: request !== null,
         clientArchived: false,
+        approverEmails: approverEmails.get(row.clientId) ?? new Set<string>(),
         timeZone,
         now,
       }),

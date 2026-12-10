@@ -7,6 +7,7 @@ import { fieldErrors, generalError } from '@/components/auth/form-state';
 import { Alert } from '@/components/ui/display';
 import { FieldError, fieldA11y, Input, Label, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
+import { useImageFallback } from '@/components/ui/image-fallback';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type {
   MagicLinkComment,
@@ -322,10 +323,11 @@ function MediaBlock({ media }: { media: MagicLinkMedia[] }) {
  * Miniatura da tira do carrossel: vídeo sem quadro de capa (o servidor manda
  * `thumbUrl` nulo) ou imagem que não chega mostra a reserva — "Processando…"
  * ou "Sem miniatura", como a fila e a biblioteca —, nunca a imagem quebrada
- * (B-12, TELAS-429).
+ * (B-12, TELAS-429), também quando o erro chega antes da hidratação
+ * (`useImageFallback`, T-01).
  */
 function StripThumb({ item }: { item: MagicLinkMedia }) {
-  const [failed, setFailed] = useState(false);
+  const { failed, imgRef, onError } = useImageFallback();
   if (item.thumbUrl === null || failed) {
     return (
       <span className="flex size-full flex-col items-center justify-center gap-0.5 p-0.5 text-center text-[9px] leading-tight text-slate-600 dark:text-slate-400">
@@ -337,17 +339,23 @@ function StripThumb({ item }: { item: MagicLinkMedia }) {
   return (
     // biome-ignore lint/performance/noImgElement: miniatura por URL assinada de curta duração
     <img
+      ref={imgRef}
       src={item.thumbUrl}
       alt=""
       className="size-full object-cover"
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={onError}
     />
   );
 }
 
+/**
+ * Prévia principal: sem URL (vídeo sem quadro) mostra o texto da reserva do
+ * servidor; a imagem que não chega — antes ou depois da hidratação
+ * (`useImageFallback`, T-01) — mostra "Prévia indisponível".
+ */
 function Preview({ item }: { item: MagicLinkMedia }) {
-  const [failed, setFailed] = useState(false);
+  const { failed, imgRef, onError } = useImageFallback();
   if (item.previewUrl === null || failed) {
     return (
       <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-2 text-center text-xs text-slate-600 dark:text-slate-400">
@@ -368,10 +376,11 @@ function Preview({ item }: { item: MagicLinkMedia }) {
     <>
       {/* biome-ignore lint/performance/noImgElement: preview por URL assinada de curta duração */}
       <img
+        ref={imgRef}
         src={item.previewUrl}
         alt={item.altText}
         className="absolute inset-0 size-full object-cover"
-        onError={() => setFailed(true)}
+        onError={onError}
       />
       {item.isVideo && (
         <span className="absolute inset-0 flex items-center justify-center">

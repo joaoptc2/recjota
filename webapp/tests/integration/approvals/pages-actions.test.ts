@@ -36,9 +36,14 @@ import { mailsTo, useInlineMail } from '../../helpers/mail';
 import { expectRedirect, fakeRequest, resetFakeRequest } from '../../helpers/next';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+/** Telas que as Server Actions mandaram reler (`revalidatePath`), na ordem. */
+const revalidated = vi.hoisted(() => [] as Array<[string, string | undefined]>);
 vi.mock('next/cache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/cache')>()),
   refresh: () => undefined,
+  revalidatePath: (path: string, type?: string) => {
+    revalidated.push([path, type]);
+  },
 }));
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -138,10 +143,14 @@ describe('telas e ações da aprovação', () => {
     await signIn(s.gestor.id);
     const fields = await composerFields(s, post);
 
+    revalidated.length = 0;
     await expectRedirect(
       enviarParaAprovacao(null, fields),
       `/painel/posts/${post.ulid}?aviso=enviado-cliente&emails=1`,
     );
+    // A tela de edição guardada pelo roteador é invalidada: o Voltar do navegador relê o post
+    // em vez de mostrar o composer de antes do envio (VS-03; e2e composer-voltar.spec.ts).
+    expect(revalidated).toEqual([['/painel/posts/[ulid]/editar', 'page']]);
     const saved = await reloadPost(post);
     expect(saved.caption).toBe('Legenda revisada no composer');
     expect(saved.currentVersion).toBe(2);
@@ -155,6 +164,8 @@ describe('telas e ações da aprovação', () => {
     if (!again.ok) {
       expect(again.status).toBe(409);
     }
+    // A recusa não leva a lugar nenhum nem invalida tela.
+    expect(revalidated).toHaveLength(1);
     expect(await approvalsOf(post)).toHaveLength(1);
     expect(mailsTo(s.approver?.email ?? '')).toHaveLength(1);
 

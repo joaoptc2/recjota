@@ -10,7 +10,11 @@ import { parseInput } from '@/server/lib/validation';
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { lockPostById } from '@/server/modules/posts/records';
 import type { IssuedLink } from '@/shared/approvals-view';
-import { APPROVAL_MESSAGES, deadlineHoursOf } from '@/shared/rules/approvals';
+import {
+  APPROVAL_MESSAGES,
+  deadlineHoursOf,
+  recipientStillApproves,
+} from '@/shared/rules/approvals';
 import { approvalLinkRefSchema } from '@/shared/schemas/approvals';
 import { issueBatchLink, issuePostLink, toIssuedLink } from '../links';
 import { MailOutbox, notifyApprovalRequested } from '../notify';
@@ -63,9 +67,14 @@ export async function revokeApprovalLink(
  * segunda reemissão simultânea espera a primeira no post e revoga o link que
  * ela emitiu. No lote (sem post), uma trava consultiva por cliente faz o
  * mesmo papel. Link de post exige pedido pendente da versão atual; o e-mail
- * "Aprovação pendente" sai de novo só se o destinatário ainda for aprovador
- * ativo do cliente (quem perdeu o acesso não recebe link novo por e-mail; o
- * link volta para a agência mandar à mão).
+ * "Aprovação pendente" sai de novo para o destinatário, aprovador ativo do
+ * cliente. Link com e-mail de quem **não é mais aprovador** ("Remover acesso",
+ * "Mudar papel") é recusado com 409, sem gravar nada (VS-02): quem perde o
+ * acesso perde o link (B-01), e um link novo na tela, para copiar ou mandar
+ * por WhatsApp, devolveria a essa pessoa o poder de decidir o post. A tela
+ * nem oferece o botão nessa linha (`toLinkRows`); a recusa cobre a remoção
+ * que chega entre a tela e o clique. Link sem e-mail (avulso, ou só com nome)
+ * segue sem depender de aprovador.
  */
 export async function reissueApprovalLink(
   ctx: RequestContext,
@@ -112,7 +121,20 @@ export async function reissueApprovalLink(
         ? null
         : { email: old.recipientEmail, name: old.recipientName ?? old.recipientEmail };
 
+    // Os aprovadores lidos com FOR SHARE: a remoção confirmada antes já não a mostra, e a que
+    // chega depois espera esta transação (e revoga o link novo junto).
+    const stillApproves = recipientStillApproves(
+      old.recipientEmail,
+      new Set(approvers.map((person) => person.email.toLowerCase())),
+    );
+
     if (old.postId === null) {
+      if (!stillApproves) {
+        throw new DomainError(APPROVAL_MESSAGES.linkReissueNotApproverBatch, {
+          code: 'recipient_not_approver',
+          status: 409,
+        });
+      }
       await revokeRecipientLinks(
         tx,
         old,
@@ -143,6 +165,12 @@ export async function reissueApprovalLink(
         `${APPROVAL_MESSAGES.notAwaiting} Envie o post para aprovação de novo para gerar links.`,
         { code: 'approval_not_pending', status: 409 },
       );
+    }
+    if (!stillApproves) {
+      throw new DomainError(APPROVAL_MESSAGES.linkReissueNotApprover, {
+        code: 'recipient_not_approver',
+        status: 409,
+      });
     }
     await revokeRecipientLinks(
       tx,

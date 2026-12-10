@@ -130,6 +130,7 @@ pela rota de download, que checa a policy: usuário de outro cliente recebe
 - [ ] METRICAS-048 — Com menos de **30** posts assim (`MIN_POSTS_FOR_BEST_HOURS`), devolve lista vazia ("sem base para sugerir"). — fonte: app/Services/Metrics/MetricsSummary.php:30, 101-103
 - [ ] METRICAS-049 — Agrupa pela hora local de publicação (0–23), calcula o engajamento médio (2 casas) e a quantidade de posts por hora, descarta horas com menos de **2** posts, ordena por engajamento decrescente e devolve as 3 primeiras como `{hour, engagement, posts}`. — fonte: app/Services/Metrics/MetricsSummary.php:105-116
 - [ ] METRICAS-050 — Composer: os horários sugeridos só são calculados quando há conta selecionada; a conta é buscada com o escopo de tenant (conta inacessível ou inexistente → nenhuma sugestão). — fonte: app/Livewire/Posts/PostComposer.php:160-176
+  - **No webapp:** ver POSTS-081: as sugestões são calculadas no servidor para as contas do cliente do post (nunca de outro cliente) e o composer mostra só as da conta escolhida, nada sem conta (`tests/integration/posts/pages.test.ts`: "melhores horários com 30+ posts medidos, no fuso do cliente…"). Falta um teste do composer sem conta escolhida (Fase E).
 
 ### Relatório mensal em PDF (`MonthlyReportBuilder`)
 
@@ -279,6 +280,7 @@ pela rota de download, que checa a policy: usuário de outro cliente recebe
 - [ ] METRICAS-138 — "Relatórios em PDF": uma linha por relatório com "{Mês/AAAA}", "gerado {dd/mm/AAAA HH:mm}" no fuso do cliente e, se enviado, " · enviado por e-mail"; botão "Baixar PDF". — fonte: resources/views/livewire/reports/metrics-dashboard.blade.php:170-184
 - [ ] METRICAS-139 — Sem relatório: estado vazio "Nenhum relatório gerado ainda"; portal: "O relatório do mês chega por e-mail no dia 1 e fica guardado aqui."; agência: "Escolha o mês acima e clique em \"Gerar PDF\". No dia 1 de cada mês o sistema gera e envia sozinho.". — fonte: resources/views/livewire/reports/metrics-dashboard.blade.php:185-193
 - [ ] METRICAS-140 — Estados vazios seguem o componente padrão: título + texto com o próximo passo, centralizados. — fonte: resources/views/components/empty-state.blade.php:1-11
+  - **No webapp:** o componente é o `EmptyState` de TELAS-049 (`tests/unit/ui/components.test.tsx`: "estado vazio só mostra o botão com rótulo e destino (TELAS-049)"); o painel de métricas → Fase D.
 
 ### Melhores horários no composer
 

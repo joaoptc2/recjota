@@ -1,20 +1,26 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QueueName } from '@/server/jobs/queues';
 import { getEnv, resetEnvCache, SMTP_TIMEOUT_LIMITS } from '@/server/lib/env';
+import { sendMail } from '@/server/mail/send';
 import {
   closeMailTransport,
   getMailTransport,
   SMTP_TIMEOUTS,
+  SmtpDeadlineError,
+  smtpSendDeadlineMs,
   smtpTransportOptions,
 } from '@/server/mail/transport';
-import { DEFAULT_SHUTDOWN_TIMINGS } from '@/worker/main';
+import { DEFAULT_SHUTDOWN_TIMINGS, startWorker, type WorkerHandle } from '@/worker/main';
+import { resetDb, resetRedis } from '../../helpers/db';
 
 /**
- * Prazos do SMTP (B-15; ARQUITETURA §6 e §8.1): sem eles, um servidor que aceita a conexão e
- * fica mudo prendia o job `send-mail` por até 10 min (o padrão do nodemailer), ocupando uma
- * das 5 vagas da fila `mail` — a mesma dos avisos no aparelho. Os servidores falsos daqui
- * aceitam a conexão e ficam calados (antes da saudação, ou depois do DATA); o `.env` encurta
- * os prazos para o teste ser rápido, pelo mesmo caminho que a produção usa.
+ * Prazos do SMTP (B-15 e VS-01; ARQUITETURA §6 e §8.1): sem eles, um servidor que aceita a
+ * conexão e fica mudo prendia o job `send-mail` por até 10 min (o padrão do nodemailer),
+ * ocupando uma das 5 vagas da fila `mail` — a mesma dos avisos no aparelho. Os servidores
+ * falsos daqui aceitam a conexão e ficam calados (antes da saudação, ou depois do DATA), ou
+ * respondem cada passo devagar, sem nunca ficar calados até o prazo de silêncio (VS-01); o
+ * `.env` encurta os prazos para o teste ser rápido, pelo mesmo caminho que a produção usa.
  */
 
 const MESSAGE = {
@@ -29,27 +35,51 @@ interface FakeSmtp {
   port: number;
   /** Quantas mensagens chegaram inteiras (o "." final do DATA). */
   dataSeen(): number;
+  /** Quando (performance.now()) a última conexão do cliente terminou; `null` se ainda aberta. */
+  lastClosedAt(): number | null;
   close(): Promise<void>;
 }
 
 /**
- * SMTP falso: `greet = false` aceita a conexão e nunca manda a saudação; `greet = true`
- * conversa até o fim do DATA e então fica mudo (o servidor recebeu a mensagem, mas não
- * responde o 250).
+ * SMTP falso:
+ * - `mute-greeting`: aceita a conexão e nunca manda a saudação;
+ * - `mute-after-data`: conversa até o fim do DATA e então fica mudo (o servidor recebeu a
+ *   mensagem, mas não responde o 250);
+ * - `slow`: responde cada passo (saudação, EHLO, MAIL, RCPT, DATA, fim da mensagem) depois de
+ *   `delayMs`, sem nunca ficar calado por mais tempo que isso.
  */
-async function fakeSmtp(greet: boolean): Promise<FakeSmtp> {
+async function fakeSmtp(
+  mode: 'mute-greeting' | 'mute-after-data' | 'slow',
+  delayMs = 0,
+): Promise<FakeSmtp> {
   const sockets = new Set<Socket>();
   let seen = 0;
+  let closedAt: number | null = null;
   const server: Server = createServer((socket) => {
     sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
+    closedAt = null;
+    socket.on('close', () => {
+      sockets.delete(socket);
+      closedAt = performance.now();
+    });
     socket.on('error', () => undefined);
-    if (!greet) {
+    if (mode === 'mute-greeting') {
       return;
     }
+    const reply = (text: string) => {
+      if (mode !== 'slow') {
+        socket.write(text);
+        return;
+      }
+      setTimeout(() => {
+        if (!socket.destroyed && socket.writable) {
+          socket.write(text);
+        }
+      }, delayMs);
+    };
     let inData = false;
     let buffer = '';
-    socket.write('220 smtp.falso.test ESMTP\r\n');
+    reply('220 smtp.falso.test ESMTP\r\n');
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       if (inData) {
@@ -57,7 +87,10 @@ async function fakeSmtp(greet: boolean): Promise<FakeSmtp> {
           inData = false;
           seen += 1;
           buffer = '';
-          // Mudo: sem o "250 OK".
+          if (mode === 'slow') {
+            reply('250 OK\r\n');
+          }
+          // mute-after-data: sem o "250 OK".
         }
         return;
       }
@@ -67,12 +100,12 @@ async function fakeSmtp(greet: boolean): Promise<FakeSmtp> {
         buffer = buffer.slice(index + 2);
         const command = line.slice(0, 4).toUpperCase();
         if (command === 'EHLO' || command === 'HELO') {
-          socket.write('250-smtp.falso.test\r\n250 8BITMIME\r\n');
+          reply('250-smtp.falso.test\r\n250 8BITMIME\r\n');
         } else if (command === 'MAIL' || command === 'RCPT') {
-          socket.write('250 OK\r\n');
+          reply('250 OK\r\n');
         } else if (command === 'DATA') {
           inData = true;
-          socket.write('354 Pode mandar\r\n');
+          reply('354 Pode mandar\r\n');
           break;
         } else if (command === 'QUIT') {
           socket.end('221 Tchau\r\n');
@@ -89,6 +122,7 @@ async function fakeSmtp(greet: boolean): Promise<FakeSmtp> {
   return {
     port: address.port,
     dataSeen: () => seen,
+    lastClosedAt: () => closedAt,
     close: () =>
       new Promise<void>((resolve) => {
         for (const socket of sockets) {
@@ -99,7 +133,10 @@ async function fakeSmtp(greet: boolean): Promise<FakeSmtp> {
   };
 }
 
-function useSmtp(port: number, timeouts: { connection: number; socket: number }): void {
+function useSmtp(
+  port: number,
+  timeouts: { connection: number; socket: number; deadline?: number },
+): void {
   vi.stubEnv('MAIL_DRIVER', 'smtp');
   vi.stubEnv('SMTP_HOST', '127.0.0.1');
   vi.stubEnv('SMTP_PORT', String(port));
@@ -107,6 +144,10 @@ function useSmtp(port: number, timeouts: { connection: number; socket: number })
   vi.stubEnv('SMTP_USER', '');
   vi.stubEnv('SMTP_CONNECTION_TIMEOUT_MS', String(timeouts.connection));
   vi.stubEnv('SMTP_SOCKET_TIMEOUT_MS', String(timeouts.socket));
+  vi.stubEnv(
+    'SMTP_SEND_DEADLINE_MS',
+    timeouts.deadline === undefined ? '' : String(timeouts.deadline),
+  );
   resetEnvCache();
 }
 
@@ -140,9 +181,10 @@ describe('prazos do SMTP (B-15)', () => {
     resetEnvCache();
   });
 
-  it('os padrões existem e somados ficam abaixo do prazo do encerramento do worker (48 s), como os tetos do .env', () => {
+  it('os padrões existem; o prazo total do envio (padrão e teto do .env) fica abaixo do prazo do encerramento do worker (48 s)', () => {
     vi.stubEnv('SMTP_CONNECTION_TIMEOUT_MS', '');
     vi.stubEnv('SMTP_SOCKET_TIMEOUT_MS', '');
+    vi.stubEnv('SMTP_SEND_DEADLINE_MS', '');
     resetEnvCache();
     const options = smtpTransportOptions(getEnv());
     expect(options).toMatchObject({
@@ -151,20 +193,25 @@ describe('prazos do SMTP (B-15)', () => {
       dnsTimeout: 10_000,
       socketTimeout: 30_000,
     });
-    expect(SMTP_TIMEOUTS.connectionTimeout + SMTP_TIMEOUTS.socketTimeout).toBeLessThan(
-      DEFAULT_SHUTDOWN_TIMINGS.jobsTimeoutMs,
-    );
-    expect(SMTP_TIMEOUT_LIMITS.connectionMaxMs + SMTP_TIMEOUT_LIMITS.socketMaxMs).toBeLessThan(
+    // O prazo de silêncio vale para cada pausa do servidor, não para a conversa inteira: quem
+    // garante o teto é o prazo total (VS-01), e ele fica abaixo dos 48 s, mesmo no teto do .env.
+    expect(smtpSendDeadlineMs(getEnv())).toBe(40_000);
+    expect(SMTP_TIMEOUTS.sendDeadline).toBeLessThan(DEFAULT_SHUTDOWN_TIMINGS.jobsTimeoutMs);
+    expect(SMTP_TIMEOUT_LIMITS.sendDeadlineMaxMs).toBeLessThan(
       DEFAULT_SHUTDOWN_TIMINGS.jobsTimeoutMs,
     );
     // Acima do teto o .env é recusado na leitura, com a variável no erro.
     vi.stubEnv('SMTP_SOCKET_TIMEOUT_MS', '600000');
     resetEnvCache();
     expect(() => getEnv()).toThrow(/SMTP_SOCKET_TIMEOUT_MS/);
+    vi.stubEnv('SMTP_SOCKET_TIMEOUT_MS', '');
+    vi.stubEnv('SMTP_SEND_DEADLINE_MS', '50000');
+    resetEnvCache();
+    expect(() => getEnv()).toThrow(/SMTP_SEND_DEADLINE_MS/);
   });
 
   it('servidor mudo depois do DATA: o envio falha no prazo de silêncio, em vez de ficar pendente', async () => {
-    server = await fakeSmtp(true);
+    server = await fakeSmtp('mute-after-data');
     useSmtp(server.port, { connection: 2_000, socket: 400 });
     const { outcome, elapsed } = await sendWithin(8_000);
     expect(outcome).not.toBe('pendente');
@@ -176,12 +223,96 @@ describe('prazos do SMTP (B-15)', () => {
   });
 
   it('servidor que aceita a conexão e não manda a saudação: falha no prazo de conexão', async () => {
-    server = await fakeSmtp(false);
+    server = await fakeSmtp('mute-greeting');
     useSmtp(server.port, { connection: 500, socket: 30_000 });
     const { outcome, elapsed } = await sendWithin(8_000);
     expect(outcome).not.toBe('pendente');
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as { code?: string }).code).toBe('ETIMEDOUT');
     expect(elapsed).toBeLessThan(3_000);
+  });
+  it('servidor lento que responde cada passo antes do prazo de silêncio: o prazo total encerra a conexão e o envio falha nele (VS-01)', async () => {
+    // Cada resposta leva 300 ms, abaixo dos 400 ms de silêncio: sem o prazo total, a conversa
+    // (saudação, EHLO, MAIL, RCPT, DATA, fim da mensagem) terminaria "enviada" em ~1,8 s,
+    // muito além de conectar + silêncio (800 ms).
+    server = await fakeSmtp('slow', 300);
+    useSmtp(server.port, { connection: 400, socket: 400, deadline: 700 });
+    const start = performance.now();
+    const { outcome, elapsed } = await sendWithin(8_000);
+    expect(outcome).toBeInstanceOf(SmtpDeadlineError);
+    expect(outcome).toMatchObject({ code: 'ETIMEDOUT', deadlineMs: 700 });
+    expect((outcome as Error).message).toContain('prazo total de 700 ms');
+    expect(elapsed).toBeGreaterThanOrEqual(650);
+    expect(elapsed).toBeLessThan(1_300);
+    // A conexão foi encerrada no corte, não ficou aberta até o servidor terminar.
+    const deadlineFor = Date.now() + 2_000;
+    while (server.lastClosedAt() === null && Date.now() < deadlineFor) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const closedAt = server.lastClosedAt();
+    expect(closedAt).not.toBeNull();
+    expect((closedAt ?? Number.POSITIVE_INFINITY) - start).toBeLessThan(1_500);
+    expect(server.dataSeen()).toBe(0);
+  });
+
+  it('servidor lento com folga no prazo total: o envio sai normalmente (o prazo não corta conversa que cabe nele)', async () => {
+    server = await fakeSmtp('slow', 50);
+    useSmtp(server.port, { connection: 2_000, socket: 2_000, deadline: 5_000 });
+    const { outcome } = await sendWithin(8_000);
+    expect(outcome).toBe('enviado');
+    expect(server.dataSeen()).toBe(1);
+  });
+
+  describe('no worker (fila mail)', () => {
+    let handle: WorkerHandle | undefined;
+
+    afterEach(async () => {
+      await handle?.stop();
+      handle = undefined;
+    });
+
+    it('o job send-mail com SMTP lento falha no prazo total, bem antes do prazo do encerramento, sem nova tentativa (VS-01)', async () => {
+      await resetDb();
+      await resetRedis();
+      server = await fakeSmtp('slow', 300);
+      useSmtp(server.port, { connection: 400, socket: 400, deadline: 700 });
+      handle = await startWorker({ schedulers: [], queues: [QueueName.Mail] });
+      const [worker] = handle.workers;
+      const failed = new Promise<{ attemptsMade: number; error: Error; at: number }>((resolve) => {
+        worker?.on('failed', (job, error) => {
+          resolve({ attemptsMade: job?.attemptsMade ?? -1, error, at: performance.now() });
+        });
+      });
+      const completed = new Promise<'completed'>((resolve) => {
+        worker?.on('completed', () => resolve('completed'));
+      });
+      const start = performance.now();
+      await sendMail('user-invited', 'novo@agencia.test', {
+        acceptUrl: 'http://localhost:3000/convite/abc123',
+        inviterName: 'Dona Ana',
+        roleLabel: 'Gestor de contas',
+        clientName: null,
+        expiresAt: '2026-12-08T15:30:00.000Z',
+        timezone: 'America/Sao_Paulo',
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        failed,
+        completed,
+        new Promise<'pendente'>((resolve) => {
+          timer = setTimeout(() => resolve('pendente'), 8_000);
+        }),
+      ]);
+      clearTimeout(timer);
+      expect(result).not.toBe('pendente');
+      expect(result).not.toBe('completed');
+      const { attemptsMade, error, at } = result as Exclude<typeof result, string>;
+      expect(error).toBeInstanceOf(SmtpDeadlineError);
+      expect(error.message).toContain('prazo total de 700 ms');
+      // Uma tentativa só (padrão das filas): a falha não volta para a fila sozinha.
+      expect(attemptsMade).toBe(1);
+      expect(at - start).toBeLessThan(2_500);
+      expect(server.dataSeen()).toBe(0);
+    });
   });
 });

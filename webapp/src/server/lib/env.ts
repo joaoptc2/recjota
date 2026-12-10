@@ -48,14 +48,20 @@ const HINTS: Record<string, string> = {
   PLAYWRIGHT_CHROMIUM_PATH: 'informe o caminho do executável do Chromium, ex.: /usr/bin/chromium',
 };
 
-/** Trata `VAR=` (vazio no .env) como ausente, para valer o padrão. */
 /**
- * Tetos dos prazos do SMTP vindos do `.env` (B-15): conectar + silêncio = 45 s no pior caso,
- * abaixo dos 48 s (`jobsTimeoutMs`) que o encerramento do worker espera cada job; um envio
- * preso por mais que isso seria abandonado e voltaria como travado (e-mail repetido).
+ * Tetos dos prazos do SMTP vindos do `.env` (B-15, VS-01). O de conexão e o de silêncio
+ * limitam cada espera (o de silêncio vale para cada pausa do servidor, não para a conversa
+ * inteira); quem garante o teto do envio é o prazo total (`sendDeadlineMaxMs`), abaixo dos
+ * 48 s (`jobsTimeoutMs`) que o encerramento do worker espera cada job: um envio preso por mais
+ * que isso seria abandonado e voltaria como travado (e-mail repetido).
  */
-export const SMTP_TIMEOUT_LIMITS = Object.freeze({ connectionMaxMs: 15_000, socketMaxMs: 30_000 });
+export const SMTP_TIMEOUT_LIMITS = Object.freeze({
+  connectionMaxMs: 15_000,
+  socketMaxMs: 30_000,
+  sendDeadlineMaxMs: 40_000,
+});
 
+/** Trata `VAR=` (vazio no .env) como ausente, para valer o padrão. */
 function fromEnv<T extends z.ZodType>(schema: T) {
   return z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
@@ -115,14 +121,18 @@ const envShape = {
   SMTP_USER: optionalText(),
   SMTP_PASS: optionalText(),
   SMTP_SECURE: fromEnv(z.stringbool().default(false)),
-  // Prazos do SMTP em ms (B-15). Vazios = os padrões de `SMTP_TIMEOUTS` (mail/transport.ts):
-  // 10 s para conectar (DNS e saudação inclusos) e 30 s de silêncio no meio da conversa. Os
-  // tetos mantêm a soma abaixo dos 48 s que o worker espera um job no encerramento.
+  // Prazos do SMTP em ms (B-15, VS-01). Vazios = os padrões de `SMTP_TIMEOUTS`
+  // (mail/transport.ts): 10 s para conectar (DNS e saudação inclusos), 30 s para cada silêncio
+  // do servidor no meio da conversa e 40 s para o envio inteiro. O prazo total fica abaixo dos
+  // 48 s que o worker espera um job no encerramento (o `.env` só pode encurtá-lo).
   SMTP_CONNECTION_TIMEOUT_MS: fromEnv(
     z.coerce.number().int().min(100).max(SMTP_TIMEOUT_LIMITS.connectionMaxMs).optional(),
   ),
   SMTP_SOCKET_TIMEOUT_MS: fromEnv(
     z.coerce.number().int().min(100).max(SMTP_TIMEOUT_LIMITS.socketMaxMs).optional(),
+  ),
+  SMTP_SEND_DEADLINE_MS: fromEnv(
+    z.coerce.number().int().min(100).max(SMTP_TIMEOUT_LIMITS.sendDeadlineMaxMs).optional(),
   ),
   MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
 

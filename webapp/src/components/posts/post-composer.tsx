@@ -1,6 +1,7 @@
 'use client';
 
 import { ArrowLeft, ArrowRight, ImageOff, LoaderCircle, X } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import {
   type FormEvent,
   type ReactNode,
@@ -10,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import { type ComposerSubmitState, enviarParaAprovacao } from '@/app/_actions/approvals';
 import { autosalvarPost, type ComposerFormState, salvarRascunho } from '@/app/_actions/posts';
@@ -32,10 +34,12 @@ import {
   COMPOSER_MESSAGES,
   captionCounters,
   composerBlockingIssues,
+  composerDataBehindSavedHere,
   composerWarnings,
   isComposerEmpty,
   mediaLimitMessage,
   moveMediaItem,
+  newComposerOverSavedPost,
   scheduleHint,
 } from '@/shared/rules/posts';
 import { APPROVAL_FORM_FIELDS } from '@/shared/schemas/approvals';
@@ -188,14 +192,99 @@ const AUTOSAVE_CONNECTION_MESSAGES = Object.freeze({
     'O servidor não respondeu direito (ele pode estar sendo atualizado). Continue escrevendo: tentamos de novo em 20 segundos.',
 });
 
-export function PostComposer({
-  data,
-  clientPicker,
-}: {
+/**
+ * Último token de concorrência (`lock_version`) que um salvamento **desta aba** devolveu, por
+ * post (vive com o JavaScript da página, entre as navegações dela). O Voltar do navegador
+ * remonta o composer com os dados que o roteador guardou ao abrir a tela; se esta aba gravou
+ * o post depois (salvou, ou o salvamento automático gravou, e saiu pela página do post), os
+ * dados estão velhos e o salvamento seguinte levaria 409 por causa da própria aba (VS-03).
+ */
+const lockVersionsSavedHere = new Map<string, number>();
+
+function rememberSavedHere(post: ComposerPostState): void {
+  const previous = lockVersionsSavedHere.get(post.ulid);
+  if (previous === undefined || post.lockVersion > previous) {
+    lockVersionsSavedHere.set(post.ulid, post.lockVersion);
+  }
+}
+
+/** Sem resposta da releitura em tanto tempo, o formulário aparece com o que veio (VS-03). */
+const RELOAD_GIVE_UP_MS = 8_000;
+
+/**
+ * Releitura do composer restaurado pelo histórico com dados velhos (VS-03): pede ao servidor
+ * a versão atual (`router.refresh()`) e, enquanto ela não chega, mostra só o aviso, sem o
+ * formulário velho (nada digitado ali se perderia na troca). Com os dados novos a página
+ * remonta o composer (a `key` leva versão e token). Se a releitura terminar sem dados mais
+ * novos (ou não terminar em 8 s), `onSettled` mostra o formulário com o que veio: o
+ * salvamento recebe então a recusa de edição simultânea, que diz o que fazer.
+ */
+function ComposerReload({ onSettled }: { onSettled: () => void }) {
+  const router = useRouter();
+  const [pending, startReload] = useTransition();
+  const started = useRef(false);
+  const sawPending = useRef(false);
+  if (pending) {
+    sawPending.current = true;
+  }
+  useEffect(() => {
+    if (started.current) {
+      return;
+    }
+    started.current = true;
+    startReload(() => {
+      router.refresh();
+    });
+  }, [router]);
+  useEffect(() => {
+    if (sawPending.current && !pending) {
+      onSettled();
+    }
+  }, [pending, onSettled]);
+  useEffect(() => {
+    const timer = setTimeout(onSettled, RELOAD_GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [onSettled]);
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400"
+      data-testid="composer-reloading"
+    >
+      <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />
+      {COMPOSER_MESSAGES.reloadingRestored}
+    </p>
+  );
+}
+
+export function PostComposer(props: {
   data: ComposerData;
   /** Seletor de cliente do post novo (some quando o post passa a existir). */
   clientPicker?: ReactNode;
 }) {
+  const [reloadSettled, setReloadSettled] = useState(false);
+  const settle = useCallback(() => setReloadSettled(true), []);
+  const post = props.data.post;
+  // Lido só na montagem (o endereço muda com o salvamento automático do post novo, e o
+  // formulário em uso nunca pode sumir): o "Novo post" restaurado pelo Voltar no endereço do
+  // post que ele já criou relê a tela, em vez de mostrar o formulário vazio (VS-03).
+  const [newOverSaved] = useState(
+    () =>
+      post === null &&
+      newComposerOverSavedPost(typeof window === 'undefined' ? null : window.location.pathname),
+  );
+  if (
+    !reloadSettled &&
+    (newOverSaved ||
+      (post !== null &&
+        composerDataBehindSavedHere(lockVersionsSavedHere.get(post.ulid), post.lockVersion)))
+  ) {
+    return <ComposerReload onSettled={settle} />;
+  }
+  return <ComposerForm {...props} />;
+}
+
+function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker?: ReactNode }) {
   // As duas Server Actions do composer sem conexão (o `fetch` rejeita, comum no celular) ou
   // com a resposta inesperada do servidor (o 502 do proxy no deploy): viram uma recusa com o
   // aviso junto dos botões, e a tela continua com o que foi escrito (os campos são
@@ -297,6 +386,7 @@ export function PostComposer({
     saveInFlight.current = false;
     if (state.ok && state.data) {
       const saved = state.data;
+      rememberSavedHere(saved.post);
       setPost(saved.post);
       postRef.current = saved.post;
       if (submitKey.current !== null) {
@@ -537,6 +627,7 @@ export function PostComposer({
           }
           if (result.ok && result.data) {
             const saved = result.data;
+            rememberSavedHere(saved.post);
             savedKey.current = key;
             setPost(saved.post);
             lastSavedAt.current = saved.savedAtLabel;

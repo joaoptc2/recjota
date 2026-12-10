@@ -5,6 +5,7 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import type { MagicLinkDecisionState } from '@/app/_actions/approvals';
 import { generalError } from '@/components/auth/form-state';
 import { Alert, EmptyState } from '@/components/ui/display';
+import { useImageFallback } from '@/components/ui/image-fallback';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type {
   MagicLinkBatchItem,
@@ -114,13 +115,14 @@ export function MagicLinkBatchScreen({
 
 /**
  * Capa do cartão: o vídeo sem quadro de capa (o servidor manda `previewUrl`
- * nulo) ou a imagem que não chega mostra a reserva no lugar da capa
+ * nulo) ou a imagem que não chega — antes ou depois da hidratação
+ * (`useImageFallback`, T-01) — mostra a reserva no lugar da capa
  * ("Processando…"/"Sem miniatura", senão "Prévia indisponível"), e o vídeo
  * leva o símbolo de play (no Laravel a capa do lote nunca marcava vídeo;
  * B-12, TELAS-429).
  */
 function Cover({ cover }: { cover: MagicLinkMedia }) {
-  const [failed, setFailed] = useState(false);
+  const { failed, imgRef, onError } = useImageFallback();
   return (
     <>
       {cover.previewUrl === null || failed ? (
@@ -133,11 +135,12 @@ function Cover({ cover }: { cover: MagicLinkMedia }) {
       ) : (
         // biome-ignore lint/performance/noImgElement: capa por URL assinada de curta duração
         <img
+          ref={imgRef}
           src={cover.previewUrl}
           alt=""
           className="absolute inset-0 size-full object-cover"
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={onError}
         />
       )}
       {cover.isVideo && (

@@ -210,7 +210,10 @@ export function validateMediaForPlatform(
 /**
  * O post inteiro (`forPost`, MIDIA-054): sem mídia → erro único; mais itens
  * que o máximo do tipo; Story em conta que não publica Stories; depois cada
- * mídia. O composer do próximo passo usa esta função.
+ * mídia. Como o `forPost()` do Laravel, ninguém a chama: o composer refaz as
+ * checagens do post inteiro com textos próprios em `composerBlockingIssues`
+ * (shared/rules/posts.ts), que chama `validateMediaForPlatform` em cada
+ * mídia, e o envio recalcula a lista no servidor (`getApprovalReadiness`).
  */
 export function validatePostMediaForPlatform(post: {
   type: PostType;

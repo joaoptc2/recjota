@@ -562,9 +562,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
     Redis que voltasse 3–4 s antes do fim da janela, depois de uns 6 s de
     queda, era perdido;
   - 48 s no total (`jobsTimeoutMs`, abaixo do tempo limite de 60 s): o que
-    ainda roda é abandonado e volta da mesma forma. Cobre também o Redis
-    travado (conexão "pronta" que não responde; aí não há tentativa de
-    reconexão a esperar).
+    ainda roda é abandonado e volta da mesma forma (o `send-mail` tem prazo
+    total de 40 s no SMTP, seção 8.1, para terminar antes disso). Cobre
+    também o Redis travado (conexão "pronta" que não responde; aí não há
+    tentativa de reconexão a esperar).
   Depois disso: até 2 s para os Workers soltarem, a conexão do Worker
   fechada com `QUIT` limitado a 2 s (pulado se já foi derrubada), as demais
   com `QUIT` limitado a 2 s quando prontas e `disconnect()` quando não
@@ -655,20 +656,38 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   `agency.primary_color`, `agency.support_email`; senão o `.env`), monta o
   HTML com `react-dom/server` e entrega pelo `transport.ts` (`MAIL_DRIVER`
   smtp | log | memory; o `log` nunca registra o corpo). **Prazos do SMTP**
-  (`SMTP_TIMEOUTS`, B-15): 10 s para conectar (o nodemailer 10 conta o DNS e
-  a saudação dentro desse prazo) e 30 s de silêncio do servidor no meio do
-  envio, em vez dos padrões do nodemailer (2 min e **10 min**): um SMTP lento,
+  (`SMTP_TIMEOUTS`, B-15 e VS-01): 10 s para conectar (o nodemailer 10 conta
+  o DNS e a saudação dentro desse prazo), 30 s para **cada** silêncio do
+  servidor no meio do envio e **40 s para o envio inteiro**, em vez dos
+  padrões do nodemailer (2 min e **10 min**, sem prazo total): um SMTP lento,
   mudo ou com a porta descartada por firewall prendia cada `send-mail` por
   minutos, e cinco envios presos ocupavam as 5 vagas da fila `mail`, que leva
-  também os `send-push`. O pior caso (40 s) fica abaixo dos 48 s que o
-  encerramento do worker espera um job (seção 6): o envio falha antes de ser
-  abandonado e voltar como travado (e-mail repetido).
-  `SMTP_CONNECTION_TIMEOUT_MS` e `SMTP_SOCKET_TIMEOUT_MS` no `.env` encurtam
-  (os testes usam um SMTP falso mudo com prazos de milissegundos) ou alongam
-  até 15 s e 30 s (`SMTP_TIMEOUT_LIMITS`, que mantêm a soma abaixo dos 48 s);
-  acima disso o `.env` é recusado na leitura. Fila própria para o push fica
-  como evolução: com os prazos, um SMTP ruim atrasa os avisos em no máximo
-  ~40 s por vaga. `render.tsx` só roda
+  também os `send-push`. O prazo de silêncio (`socketTimeout`) é de
+  inatividade: limita cada pausa, não a conversa. Um servidor lento que
+  responde cada passo (saudação, EHLO, MAIL, RCPT, DATA, fim da mensagem)
+  pouco antes dos 30 s passaria de 3 min só com ele. Quem garante o teto é o
+  **prazo total** (`SMTP_SEND_DEADLINE_MS`, VS-01): o transporte passa ao
+  `sendMail` um `AbortSignal.timeout(40 s)`; ao estourar, o nodemailer
+  encerra a conexão daquele envio e o envio falha com `SmtpDeadlineError`
+  (código `ETIMEDOUT`, mensagem com o prazo e o que conferir). É um erro
+  comum, não `UnrecoverableError`: o job `send-mail` falha pela regra das
+  filas (`attempts: 1`, seção 6), sem nova tentativa automática, como uma
+  falha de conexão. Os 40 s ficam abaixo dos 48 s que o encerramento do
+  worker espera um job (seção 6): o envio termina (enviado ou falho) antes de
+  ser abandonado e voltar como travado, que repetiria o e-mail. **Risco
+  residual:** se o corte cai depois de o servidor receber o fim da mensagem e
+  antes da resposta, o servidor pode ter aceitado o e-mail e o job fica
+  falho mesmo assim (o nodemailer avisa que abortar não prova que o servidor
+  não aceitou). Sem nova tentativa automática, o destinatário só recebe duas
+  vezes se alguém mandar de novo à mão ("Reemitir", reenviar convite). É
+  raro: exige um servidor que passe dos 40 s e responda o fim da mensagem
+  justo depois do corte. `SMTP_CONNECTION_TIMEOUT_MS`,
+  `SMTP_SOCKET_TIMEOUT_MS` e `SMTP_SEND_DEADLINE_MS` no `.env` encurtam (os
+  testes usam SMTPs falsos, mudos ou lentos a cada passo, com prazos de
+  milissegundos); os dois primeiros alongam até 15 s e 30 s e o total não
+  passa de 40 s (`SMTP_TIMEOUT_LIMITS`); acima disso o `.env` é recusado na
+  leitura. Fila própria para o push fica como evolução: com os prazos, um
+  SMTP ruim atrasa os avisos em no máximo ~40 s por vaga. `render.tsx` só roda
   no worker e nos testes: `react-dom/server` não funciona na camada de
   Server Components — página e Server Action só chamam `sendMail`.
 - Templates JSX com layout da agência (nome e cor): `password-reset` (no
@@ -954,7 +973,36 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   `/portal` e `/portal/aprovacoes` com 8 posts aguardando, e confere que o
   focado está inteiro entre o cabeçalho e a barra; a 800 px, o portal fica
   sem `scroll-padding`. Descartado: rolar à mão no `focus` de cada
-  componente (não pega o Tab nem o foco que o próprio navegador move).
+  componente (não pega o Tab nem o foco que o próprio navegador move); o
+  tratamento do campo de várias linhas, abaixo, é um só, no `document`, e
+  pega os dois. **Campo de várias linhas** (T-02): para o `<textarea>` o
+  Chromium rola só até a linha do cursor aparecer (respeitando o
+  `scroll-padding`), não até a caixa inteira, e o "Novo comentário" da
+  página do post, perto do fim da página, ficava com mais da metade atrás
+  da barra (de 740 a 836 px, com a barra em 783; o "Post para revisão" do
+  portal, de 702 a 798). As duas cascas montam `RevealFocusedField`
+  (`src/components/layout/reveal-focused-field.tsx`; regras puras em
+  `src/components/ui/focus-reveal.ts`): um `focusin` no `document` que,
+  quando a caixa de um `<textarea>` cabe na área livre mas tem parte fora
+  dela, chama `scrollIntoView({ block: 'nearest' })`, que respeita o mesmo
+  `scroll-padding` e traz a caixa inteira. A área livre é a que o
+  `scroll-padding` do `html` define, lida dele: só existe na faixa em que as
+  barras existem (fora dela o valor é `auto` e nada rola). Não rola com a
+  caixa já inteira na área, com o campo maior que a área (fica a linha do
+  cursor, como o navegador deixou), dentro de diálogo e quando o foco veio
+  de um clique ou toque no próprio campo: o foco chega no `mousedown`, e
+  rolar com o botão apertado leva o cursor para onde o ponteiro ficou ao
+  soltar — sonda num rascunho de três linhas: clique na 1ª, a página rolou
+  21 px, o cursor foi para a 2ª e o texto digitado entrou lá. O clique no
+  rótulo, que só move o foco, rola se preciso. Roda antes ou depois da
+  rolagem do próprio navegador: se ela vem depois, encontra a caixa à vista
+  e não mexe. E2e (`layout.spec.ts`, celular: "o campo de várias linhas
+  focado pelo Tab fica inteiro acima da barra inferior…"): Tab do topo até
+  "Novo comentário" na página do post e no "Post para revisão" do portal
+  (legenda de 40 linhas), com a caixa inteira entre o cabeçalho e a barra;
+  o foco de novo, com a caixa à vista, não rola; clique (botão apertado por
+  dois quadros) e toque num campo meio encoberto não rolam, e o texto entra
+  na linha clicada. Unitário: `tests/unit/ui/focus-reveal.test.ts`.
 - **Contraste mínimo de 4,5:1 nos textos** (WCAG 1.4.3; B-27, como o
   "indisponível" do `Stat`, seção 23, e os dias de fora do mês, seção 19):
   textos secundários que o Laravel deixava abaixo, trocados de classe nos
@@ -1958,8 +2006,13 @@ Decisões e diferenças em relação ao Laravel:
   funciona (no Laravel, "Conectar {provedor}" no seletor, TELAS-144). O
   estado vazio não cita Drive/OneDrive até lá (MIDIA-193).
 - **Validador da plataforma** (`validateMediaForPlatform` = `forAsset`,
-  `validatePostMediaForPlatform` = `forPost`): lógica pura para o composer
-  do próximo passo, no servidor e no navegador. Diferenças de texto
+  `validatePostMediaForPlatform` = `forPost`): lógica pura, no servidor e no
+  navegador. O composer (passo C1, seção 18) usa `validateMediaForPlatform`
+  em cada mídia escolhida, dentro de `composerBlockingIssues` e
+  `composerWarnings`, que refazem as checagens do post inteiro com textos
+  próprios, e o envio para aprovação recalcula a lista no servidor
+  (`getApprovalReadiness`). Como o `forPost()` do Laravel,
+  `validatePostMediaForPlatform` fica testada e sem uso (MIDIA-054). Diferenças de texto
   (MIDIA-347): proporção reprovada perto do limite sai com duas casas
   ("0,79:1", não "4:5"); duração fracionária com uma casa, arredondada para
   fora do limite ("90,5s", não "90s"). Vídeo continua sem largura mínima e
@@ -2153,11 +2206,16 @@ Decisões e diferenças em relação ao Laravel:
   aprovação (também o reenvio da mesma versão, que grava a linha só para o
   token subir), a decisão do cliente (a aprovação com publicação automática
   que preenche `scheduled_at`), o reagendamento e o arrastar no calendário e
-  as transições do motor. Token diferente → 409 "Este post foi alterado em
-  outra janela ou por outra pessoa enquanto você editava (agora está na
-  versão N, com a situação "…"). Recarregue a página..." (a situação entra
-  porque a versão pode ser a mesma da tela), o salvamento automático para e
-  nada do formulário é gravado. Antes só `current_version` era conferida, e
+  as transições do motor. Token diferente → 409 "Este post mudou depois que
+  esta tela abriu, em outra aba, por outra pessoa, por um envio para
+  aprovação ou por uma decisão do cliente (agora está na versão N, com a
+  situação "…"). Recarregue a página para ver a versão atual; o que você
+  mudou aqui ainda não foi salvo e continua na tela para você copiar." (a
+  situação entra porque a versão pode ser a mesma da tela; os campos são
+  controlados, então o texto fica), o salvamento automático para e nada do
+  formulário é gravado. A frase não culpa ninguém (VS-03): antes dizia
+  "alterado em outra janela ou por outra pessoa", e a causa podia ser a
+  própria aba (o envio e depois o Voltar do navegador). Antes só `current_version` era conferida, e
   a tela antiga devolvia a campanha anterior (B-06), apagava a data gravada
   pela aprovação e devolvia o post ao cliente, ou dava ao criador erro num
   campo que ele não mexeu (B-07), ou criava a versão 2 e tornava obsoletos os
@@ -2171,6 +2229,39 @@ Decisões e diferenças em relação ao Laravel:
   que não grava o post: a reemissão de um link e o lembrete (emitem link da
   versão atual sem mudar o post); o composer de um post "Aguardando cliente"
   já avisa que a edição torna o link obsoleto (POSTS-308).
+- **Composer e o Voltar do navegador** (VS-03): o roteador do Next guarda a
+  tela de cada entrada do histórico e a devolve no Voltar sem pedir de novo
+  ao servidor (sem `cacheComponents`, o componente remonta com os dados de
+  quando a tela abriu). Depois de "Enviar para aprovação" (que leva à página
+  do post) ou de salvar e sair pela página do post, o Voltar mostrava o
+  composer com o post de antes ("Rascunho … versão 1") e o salvamento
+  seguinte recebia 409 por causa da própria aba. Duas defesas: o "Enviar
+  para aprovação" do composer invalida a tela de edição guardada
+  (`revalidatePath('/painel/posts/[ulid]/editar', 'page')` na Server Action,
+  antes do `redirect`), e o Voltar a busca de novo, já com o post enviado,
+  sem mostrar a velha nem por um quadro (medido no e2e); e o composer guarda,
+  por aba, o último token que um salvamento daqui devolveu para cada post
+  (`lockVersionsSavedHere`): restaurado com dados mais velhos que isso
+  (`composerDataBehindSavedHere`), mostra só "Carregando a versão atual do
+  post…" (`role="status"`, sem o formulário velho, então nada digitado se
+  perde na troca) e pede a tela de novo (`router.refresh()`); com os dados
+  novos a página remonta o composer (a `key` leva versão **e** token, para
+  remontar também quando só o token mudou). Se a releitura não trouxer nada
+  mais novo (ou não responder em 8 s), o formulário aparece com o que veio e
+  o salvamento recebe a recusa acima, que diz o que fazer. Não cobre a
+  gravação feita por outra aba ou outra pessoa (aí a recusa é a resposta
+  certa). **Post novo** (integração da rodada): o salvamento automático do
+  post novo cria o post e troca o endereço por `history.replaceState`, sem
+  trocar a tela ("Salvamento automático", acima); saindo dali e voltando, o roteador devolvia o
+  "Novo post" guardado, vazio, no endereço `/painel/posts/<ulid>/editar` do
+  post já criado, e escrever nele criava um segundo post. O composer de post
+  novo que monta num endereço de edição (`newComposerOverSavedPost`, lido só
+  na montagem, para o formulário em uso nunca sumir quando o endereço muda)
+  faz a mesma releitura e a página de edição do post aparece com o que foi
+  escrito (unitário em `tests/unit/posts/composer-rules.test.ts`). O `revalidatePath` numa Server Action
+  também faz o Next pedir de novo as outras telas já visitadas na próxima
+  visita (comportamento atual dele): custo de uma releitura, só no envio
+  (`tests/e2e/composer-voltar.spec.ts`, celular e desktop).
 - **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
   vazia tira as mídias (no Laravel a edição não limpava nada, POSTS-215); o
   autor (`created_by`) não muda (POSTS-216); a data é gravada no minuto e,
@@ -3028,6 +3119,14 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   `lock_version` subir (seção 18). Um composer aberto antes do envio recebe
   409 no salvamento seguinte, em vez de criar a versão seguinte e tornar
   obsoletos os links que acabaram de sair.
+- **Versão e situação da tela** (`assertSameAsScreen`): a página do post e a
+  fila mandam a versão e a situação que mostram; diferente do gravado → 409
+  sem enviar. A frase da versão não culpa ninguém, como a do composer
+  (VS-03, seção 18): "Este post mudou depois que esta tela abriu (agora está
+  na versão N). Atualize a página para ver a versão atual antes de enviar."
+  (`APPROVAL_MESSAGES.screenVersionChanged`). Antes dizia "alterado em outra janela
+  ou por outra pessoa", e a causa podia ser esta mesma aba (editou o post no
+  composer e voltou pelo histórico do navegador à página do post).
 - **Composer** (`saveAndSubmitForApproval`): salvar e enviar **numa
   transação só** — trava o post, confere `approvals.request` e a situação que
   a tela mostrava (`expectedStatus`, validada pelo Zod com
@@ -3073,8 +3172,13 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   valer, inclusive um mais novo que ainda esteja valendo") e o retorno ("os
   links anteriores desta pessoa para este post deixaram de valer") dizem o
   que acontece; antes só o link da linha era revogado e a reemissão pela
-  linha antiga deixava dois válidos. O link novo vai ao mesmo destinatário,
-  por e-mail se ele ainda for aprovador ativo, e aparece **na própria linha**
+  linha antiga deixava dois válidos. Link com e-mail de quem **não é mais
+  aprovador** do cliente não é reemitido (VS-02, junto do B-01 em "Decisões
+  registradas"): a linha mostra "Não é mais aprovador deste cliente" no
+  lugar do botão, e a recusa do servidor (409) cobre a remoção que chega com
+  a tela aberta. O link novo vai ao mesmo destinatário, por e-mail quando o
+  link tem e-mail (o diálogo diz isso: "O novo vai por e-mail para ela e
+  também aparece aqui…"; sem e-mail, só aparece na tela), e aparece **na própria linha**
   (`IssuedLinks`) para copiar ou mandar por WhatsApp; o foco volta ao
   "Reemitir", que continua na tela, e o retorno é estado da linha (a tela
   relida acrescenta o link novo sem apagá-lo); sem conexão, a linha diz "Sem
@@ -3134,9 +3238,22 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   `thumbUrl`/`previewUrl` nulos e o texto da reserva ("Processando…" ou "Sem
   miniatura", como a fila e a biblioteca). A tira do carrossel e a capa do
   lote mostram a reserva (com o símbolo de play no vídeo; a capa do lote não
-  marcava vídeo nem no Laravel), também quando a imagem não chega
-  (`onError`); antes a URL era assinada, a rota respondia 404 e as duas
-  saíam com o ícone de imagem quebrada. A logo confere só o link e o cliente (não arquivado) e aparece
+  marcava vídeo nem no Laravel); antes a URL era assinada, a rota respondia
+  404 e as duas saíam com o ícone de imagem quebrada. **Imagem que não
+  chega** (T-01): a prévia principal, a tira e a capa do lote também mostram
+  a reserva ("Prévia indisponível" ou "Sem miniatura") quando a URL existe
+  mas a imagem falha (o derivado sumiu do disco: a rota responde 404). Só o
+  `onError` não bastava: a imagem vem no HTML do servidor, a resposta 404
+  costuma chegar antes do JavaScript, e o React, ainda sem ouvir o evento
+  `error`, o perdia — as três imagens do carrossel e as capas do lote
+  ficavam quebradas. `useImageFallback` (`src/components/ui/image-fallback.ts`)
+  confere no `ref`, na montagem, se a imagem já terminou quebrada
+  (`complete` com `naturalWidth` 0, como o `next/image`); o que falha depois
+  chega pelo `onError`, e não há intervalo entre os dois (o `ref` roda no
+  commit que liga o elemento). A imagem `loading="lazy"` que o navegador
+  ainda não pediu tem `complete` falso (conferido no Chromium) e não vira
+  reserva. Um teste unitário exige que todo `<img>` com `onError` em
+  `src/components` e `src/app` use esse `ref`. A logo confere só o link e o cliente (não arquivado) e aparece
   também na tela "Link indisponível" (antes ela quebrava no link revogado ou
   vencido). Entrega só miniatura/preview (ou o original de imagem),
   `Cache-Control: private, max-age=600`, `nosniff`, `X-Robots-Tag`. No
@@ -3307,8 +3424,28 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   saídas pela tela (usuário do cliente não é desativado), não há lista dos
   links de uma pessoa para revogar à mão, e a tela prometia que a pessoa
   perdia o acesso enquanto ela continuava decidindo pelo link do e-mail (com
-  publicação automática, o post ia para Agendado). A reemissão continua
-  mandando e-mail só se o destinatário ainda for aprovador ativo. **Ordem
+  publicação automática, o post ia para Agendado). **A reemissão também
+  segue a regra** (VS-02): "Reemitir" de um link com `recipient_email` que
+  não está entre os aprovadores atuais do cliente (`approversOf(...,
+  { forLinks: true })`, e-mail sem diferenciar maiúsculas,
+  `recipientStillApproves`) é recusado com 409, sem gravar nada (nem link,
+  nem revogação, nem notificação, nem e-mail): "Esta pessoa não é mais
+  aprovadora deste cliente, então o link não foi reemitido. Para pedir a
+  aprovação a outra pessoa, envie o post para aprovação de novo." (no lote,
+  "o link de lote… envie os posts…"). Antes a reemissão pela linha revogada
+  de quem saiu emitia um link válido para o e-mail dele, sem e-mail mas na
+  tela, para copiar ou mandar por WhatsApp, com o retorno normal: a agência
+  podia devolver, sem saber, o poder de decidir o post a quem acabou de
+  perder o acesso. A página do post e o painel da fila não oferecem
+  "Reemitir" nessa linha (`toLinkRows` recebe os e-mails dos aprovadores;
+  `notApproverNote`: "Não é mais aprovador deste cliente"), e o diálogo dos
+  demais diz que o novo vai por e-mail (a tela já sabe que a pessoa
+  aprova). Link sem destinatário (avulso, copiado ou WhatsApp genérico) e
+  link só com nome seguem a regra de antes. Voltar a aprovador ("Mudar
+  papel") devolve o botão e a reemissão (`access-revocation.test.ts`:
+  "Reemitir" depois de "Remover acesso" e de "Mudar papel"; e2e
+  `aprovacao.spec.ts`: "Reemitir" na linha de quem não é mais aprovador).
+  **Ordem
   das travas com a revogação:** quem emite link para aprovadores (envio,
   lembrete e reemissão) lê os aprovadores com `FOR SHARE` no vínculo e no
   usuário (`approversOf(..., { forLinks: true })`) **antes** de travar ou
@@ -3391,9 +3528,11 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
 - Unitários: `tests/unit/approvals/approval-rules.test.ts` (validade, prazo
   e janela no fuso, motivos e precedência, caminho do envio, WhatsApp,
   schemas), `tests/unit/mail/templates.test.ts` (os três e-mails),
-  `tests/unit/shared/panel-notices.test.ts` (aviso do envio) e
+  `tests/unit/shared/panel-notices.test.ts` (aviso do envio),
   `tests/unit/posts/composer-ui.test.tsx` (botão, notas e aviso do post
-  aguardando o cliente).
+  aguardando o cliente) e `tests/unit/ui/image-fallback.test.ts` (imagem
+  quebrada na montagem e a regra do `ref` em todo `<img>` com `onError`,
+  T-01).
 - Integração (Postgres e Redis reais): `tests/integration/approvals/`
   `submit.test.ts` (envio, revisão interna, reenvio, simultâneos, índice
   parcial, criador, bloqueios, situação da tela, irmãos, fila de e-mail sem
@@ -3410,7 +3549,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   reemissão × decisão e lembrete × edição; falha isolada no lembrete),
   `access-revocation.test.ts` (remover acesso, mudar papel e desativar
   revogam os links do e-mail — e o de outro cliente continua —; corridas
-  determinísticas envio × remoção nas duas ordens),
+  determinísticas envio × remoção nas duas ordens; "Reemitir" de quem não é
+  mais aprovador recusado com 409 sem gravar nada, post e lote, e a linha
+  sem o botão, VS-02),
   `batch-link.test.ts` (versão do cartão do lote, mídias do lote numa
   consulta só, vídeo sem quadro de capa na tela do post e na capa do lote),
   `parity.test.ts` (reenvio depois de ajustes sem editar, prazo só
@@ -3428,7 +3569,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   reagendamento, o envio pelo composer e a Server Action),
   `tests/integration/posts/media-delete-race.test.ts` (exclusão × salvamento
   nas duas ordens, B-09) e `tests/integration/mail/smtp-timeouts.test.ts`
-  (SMTP falso mudo antes da saudação e depois do DATA, B-15).
+  (SMTP falso mudo antes da saudação e depois do DATA, B-15; lento a cada
+  passo, sem nunca ficar mudo até o prazo de silêncio: o prazo total encerra
+  a conexão no transporte e no job `send-mail` do worker, VS-01).
 - E2E (`tests/e2e/aprovacao.spec.ts`, celular e desktop): enviar pelo
   composer, gerar o link na página do post e aprovar sem login (com a imagem
   assinada carregando); pedir ajustes e reprovar com o texto obrigatório e o
@@ -3446,7 +3589,17 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   Revisão geral (G1): "Remover acesso" de um aprovador (diálogo e retorno
   falando dos links; o link do e-mail dele vira "Link indisponível" e o de
   outro cliente continua) e o vídeo sem quadro de capa na tira do carrossel e
-  na capa do lote (a reserva, nenhuma imagem quebrada). Os dados de cada teste são de
+  na capa do lote (a reserva, nenhuma imagem quebrada). VS-02: depois de
+  "Remover acesso", a linha do ex-aprovador diz "Não é mais aprovador deste
+  cliente" sem "Reemitir" (nome de 120 caracteres sem espaço, sem rolagem
+  lateral), e a remoção que chega com a tela aberta faz o servidor recusar
+  na linha, com o foco no botão. T-01: com o derivado ausente no disco (o
+  banco aponta para um arquivo que não existe) e os scripts da página
+  segurados até os 404 da mídia chegarem (o erro antes da hidratação, sem
+  depender da velocidade da máquina; sem o service worker, que serviria os
+  scripts por fora do `page.route`), a prévia, as miniaturas e as capas do
+  lote mostram a reserva, nenhuma imagem fica quebrada e as que carregam
+  continuam imagem. Os dados de cada teste são de
   um cliente próprio (sufixo aleatório) e de um ano futuro; tokens de link
   gravados direto no banco (o e-mail não sai no e2e).
 

@@ -144,6 +144,19 @@ export function isMagicLinkUsable(
   return magicLinkUnavailableReason(link, currentVersion, now) === null;
 }
 
+/**
+ * O destinatário do link ainda é aprovador do cliente (VS-02)? `approverEmails` são os
+ * e-mails dos aprovadores atuais (`approversOf`), em minúsculas; a comparação não diferencia
+ * maiúsculas, como a revogação por e-mail (`revokeValidLinksOfEmail`). Link sem e-mail
+ * (avulso, ou só com nome) não depende de aprovador: `true`.
+ */
+export function recipientStillApproves(
+  recipientEmail: string | null,
+  approverEmails: ReadonlySet<string>,
+): boolean {
+  return recipientEmail === null || approverEmails.has(recipientEmail.toLowerCase());
+}
+
 // ---------------------------------------------------------------------------
 // Para onde vai o envio (composer, página do post e, no passo D2, a fila)
 
@@ -384,6 +397,13 @@ export const APPROVAL_MESSAGES = Object.freeze({
   /** O envio pela página do post sem conexão (o servidor confere a versão e a situação). */
   sendConnectionLost:
     'Sem conexão com o servidor: não deu para confirmar se o post foi enviado. Confira a conexão e atualize a página para ver a situação do post antes de tentar de novo.',
+  /**
+   * A versão do post mudou depois que a tela abriu (página do post, fila). Neutra quanto à
+   * causa, como a recusa do composer (VS-03): pode ter sido outra aba, outra pessoa ou esta
+   * mesma aba, que editou o post e voltou pelo histórico do navegador.
+   */
+  screenVersionChanged: (version: number) =>
+    `Este post mudou depois que esta tela abriu (agora está na versão ${version}). Atualize a página para ver a versão atual antes de enviar.`,
   statusChanged: (statusLabel: string) =>
     `A situação deste post mudou enquanto você trabalhava nele (agora está "${statusLabel}"). Atualize a página para ver o que aconteceu antes de enviar de novo.`,
   // Links
@@ -417,9 +437,28 @@ export const APPROVAL_MESSAGES = Object.freeze({
   /** Reemitido, mas o e-mail não entrou na fila (serviço interno fora do ar, B-14). */
   linkReissuedEmailFailed:
     'Link novo emitido, mas o e-mail não saiu agora: um serviço interno está fora do ar. Os links anteriores desta pessoa para este post deixaram de valer; copie o link abaixo ou mande por WhatsApp, ou use "Reemitir" de novo em alguns minutos.',
-  /** Diálogo do "Reemitir" (vale também na linha de um link já revogado). */
+  /**
+   * Diálogo do "Reemitir" (vale também na linha de um link já revogado). A linha só oferece
+   * "Reemitir" a quem ainda é aprovador do cliente (VS-02): o novo vai por e-mail.
+   */
   linkReissueConfirm:
-    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. O novo vai por e-mail se a pessoa ainda for aprovadora deste cliente, e aparece aqui para copiar ou mandar por WhatsApp.',
+    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. O novo vai por e-mail para ela e também aparece aqui para copiar ou mandar por WhatsApp.',
+  /** O mesmo, num link com nome e sem e-mail (dado importado do Laravel): nada vai por e-mail. */
+  linkReissueConfirmNoEmail:
+    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. Este link não tem e-mail: o novo aparece aqui para copiar ou mandar por WhatsApp.',
+  /**
+   * Na linha do link de quem não é mais aprovador do cliente ("Remover acesso", "Mudar
+   * papel"), no lugar do "Reemitir" (VS-02).
+   */
+  linkRecipientNotApprover: 'Não é mais aprovador deste cliente',
+  /**
+   * "Reemitir" recusado (409, nada gravado): o link tem e-mail e a pessoa não está mais
+   * entre os aprovadores do cliente (VS-02; quem perde o acesso perde o link, B-01).
+   */
+  linkReissueNotApprover:
+    'Esta pessoa não é mais aprovadora deste cliente, então o link não foi reemitido. Para pedir a aprovação a outra pessoa, envie o post para aprovação de novo.',
+  linkReissueNotApproverBatch:
+    'Esta pessoa não é mais aprovadora deste cliente, então o link de lote não foi reemitido. Para pedir a aprovação a outra pessoa, envie os posts para aprovação de novo.',
   linkReissueConfirmAvulso:
     'Todos os links avulsos deste post deixam de valer, inclusive os que já foram mandados a outras pessoas. O novo aparece aqui para copiar ou mandar por WhatsApp.',
   // Tela do link

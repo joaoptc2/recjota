@@ -134,9 +134,21 @@ export interface ApprovalLinkRowView {
    * pendente dessa versão e a policy `update` de `ApprovalLink`. Fica também
    * no link já revogado: a agência dá um link novo a quem revogou por engano,
    * o botão não some da tela, e reemitir por ali revoga também o link mais
-   * novo da pessoa (nunca ficam dois válidos).
+   * novo da pessoa (nunca ficam dois válidos). Nunca no link com e-mail de
+   * quem não é mais aprovador do cliente (VS-02): ver `notApproverNote`.
    */
   canReissue: boolean;
+  /**
+   * O link tem e-mail: reemitido, o novo vai por e-mail (a linha só oferece
+   * "Reemitir" a quem ainda é aprovador). Sem e-mail, só aparece na tela.
+   */
+  reissueEmails: boolean;
+  /**
+   * No lugar do "Reemitir", quando a pessoa do link não é mais aprovadora do
+   * cliente ("Remover acesso", "Mudar papel"): o texto curto que a linha
+   * mostra. `null` nos demais casos.
+   */
+  notApproverNote: string | null;
 }
 
 /** Seção "Aprovação" da página do post. */

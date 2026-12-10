@@ -61,21 +61,31 @@ export function clearSentMail(): void {
 }
 
 /**
- * Prazos do SMTP (B-15). Sem eles valiam os do nodemailer: 2 min para conectar e **10 min**
- * de silêncio do servidor, e um SMTP lento, mudo ou com a porta descartada por firewall
- * prendia cada job `send-mail` por minutos. A fila `mail` tem 5 vagas e leva também os
+ * Prazos do SMTP (B-15, VS-01). Sem eles valiam os do nodemailer: 2 min para conectar e
+ * **10 min** de silêncio do servidor, e um SMTP lento, mudo ou com a porta descartada por
+ * firewall prendia cada job `send-mail` por minutos. A fila `mail` tem 5 vagas e leva também os
  * `send-push`: cinco envios presos paravam e-mails e avisos no aparelho, e no encerramento o
  * job era abandonado aos 48 s (`jobsTimeoutMs`) e voltava como travado (e-mail repetido).
- * Agora o pior caso é conectar (10 s, DNS e saudação inclusos: o nodemailer 10 limita os
- * dois pelo que resta do `connectionTimeout`) mais 30 s de silêncio no meio da conversa, 40 s
- * no total, abaixo dos 48 s. O `.env` pode encurtar (os testes usam isso) ou alongar até os
- * tetos de `SMTP_TIMEOUT_LIMITS` (env.ts), que mantêm a soma abaixo dos 48 s.
+ *
+ * - `connectionTimeout` (10 s): conectar, com o DNS e a saudação inclusos (o nodemailer 10
+ *   limita os dois pelo que resta dele).
+ * - `socketTimeout` (30 s): limita **cada silêncio** do servidor no meio da conversa, não a
+ *   conversa inteira. Um servidor que responde cada comando pouco antes dos 30 s (EHLO, MAIL,
+ *   RCPT, DATA, o fim da mensagem…) passaria de 3 min só com ele.
+ * - `sendDeadline` (40 s): o **prazo total** do envio, do início da conexão à resposta do
+ *   fim da mensagem. É ele que garante o teto: estourou, a conexão é encerrada (o `signal` do
+ *   nodemailer fecha o socket) e o envio falha com `SmtpDeadlineError`, abaixo dos 48 s que o
+ *   encerramento do worker espera um job.
+ *
+ * O `.env` pode encurtar os três (os testes usam isso) ou alongar os dois primeiros até os tetos
+ * de `SMTP_TIMEOUT_LIMITS` (env.ts); o prazo total só encurta.
  */
 export const SMTP_TIMEOUTS = Object.freeze({
   connectionTimeout: 10_000,
   greetingTimeout: 10_000,
   dnsTimeout: 10_000,
   socketTimeout: 30_000,
+  sendDeadline: 40_000,
 });
 
 /** Opções do transporte SMTP para o `.env` dado (com os prazos de `SMTP_TIMEOUTS`). */
@@ -91,6 +101,34 @@ export function smtpTransportOptions(env: Env) {
     dnsTimeout: Math.min(SMTP_TIMEOUTS.dnsTimeout, connection),
     socketTimeout: env.SMTP_SOCKET_TIMEOUT_MS ?? SMTP_TIMEOUTS.socketTimeout,
   };
+}
+
+/** Prazo total de um envio pelo SMTP, em ms (`SMTP_SEND_DEADLINE_MS` ou o padrão). */
+export function smtpSendDeadlineMs(env: Env): number {
+  return env.SMTP_SEND_DEADLINE_MS ?? SMTP_TIMEOUTS.sendDeadline;
+}
+
+/**
+ * O envio pelo SMTP passou do prazo total e a conexão foi encerrada (VS-01). Erro comum (não
+ * `UnrecoverableError`): o job `send-mail` falha pela regra da fila (`attempts: 1`, sem nova
+ * tentativa automática), como uma falha de conexão. O servidor pode ter aceitado a mensagem
+ * pouco antes do corte (o fim do DATA chegou e a resposta não): aí o e-mail sai mesmo com o
+ * job marcado como falho.
+ */
+export class SmtpDeadlineError extends Error {
+  override readonly name = 'SmtpDeadlineError';
+  readonly code = 'ETIMEDOUT';
+
+  constructor(
+    readonly deadlineMs: number,
+    options?: { cause?: unknown },
+  ) {
+    super(
+      `O envio pelo SMTP passou do prazo total de ${deadlineMs} ms e a conexão foi encerrada. ` +
+        'Confira se o servidor de e-mail (SMTP_HOST) está respondendo; o envio não é repetido sozinho.',
+      options,
+    );
+  }
 }
 
 let smtp: { transporter: Transporter; key: string } | undefined;
@@ -144,18 +182,29 @@ export function getMailTransport(): MailTransport {
       return {
         driver: 'smtp',
         async send(message) {
-          await smtpTransporter().sendMail({
-            from,
-            to: message.to,
-            subject: message.subject,
-            html: message.html,
-            text: message.text,
-            attachments: message.attachments?.map((item) => ({
-              filename: item.filename,
-              path: item.path,
-              contentType: item.contentType,
-            })),
-          });
+          const deadlineMs = smtpSendDeadlineMs(env);
+          // Prazo total (VS-01): ao estourar, o nodemailer encerra a conexão deste envio.
+          const deadline = AbortSignal.timeout(deadlineMs);
+          try {
+            await smtpTransporter().sendMail({
+              from,
+              to: message.to,
+              subject: message.subject,
+              html: message.html,
+              text: message.text,
+              attachments: message.attachments?.map((item) => ({
+                filename: item.filename,
+                path: item.path,
+                contentType: item.contentType,
+              })),
+              signal: deadline,
+            });
+          } catch (error) {
+            if (deadline.aborted && (error as { code?: unknown }).code === 'EABORT') {
+              throw new SmtpDeadlineError(deadlineMs, { cause: error });
+            }
+            throw error;
+          }
         },
       };
   }

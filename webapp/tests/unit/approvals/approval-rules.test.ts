@@ -17,6 +17,7 @@ import {
   magicLinkUnavailableReason,
   postStatusAfterDecision,
   rawUrlEncode,
+  recipientStillApproves,
   whatsAppApprovalText,
   whatsAppApprovalUrl,
 } from '@/shared/rules/approvals';
@@ -125,6 +126,25 @@ describe('link utilizável e motivo (APROVACAO-029 a APROVACAO-031)', () => {
   it('link de lote (sem versão) e post inexistente não ficam obsoletos (APROVACAO-030)', () => {
     expect(magicLinkUnavailableReason(link({ boundVersion: null }), 9, NOW)).toBeNull();
     expect(magicLinkUnavailableReason(link(), null, NOW)).toBeNull();
+  });
+});
+
+describe('reemitir: o destinatário ainda aprova? (VS-02)', () => {
+  const approvers = new Set(['marcos@acme.test', 'rita@acme.test']);
+
+  it('e-mail entre os aprovadores atuais, sem diferenciar maiúsculas', () => {
+    expect(recipientStillApproves('marcos@acme.test', approvers)).toBe(true);
+    expect(recipientStillApproves('MARCOS@Acme.TEST', approvers)).toBe(true);
+  });
+
+  it('e-mail de quem saiu (ou de outro cliente) não aprova mais', () => {
+    expect(recipientStillApproves('ex-aprovador@acme.test', approvers)).toBe(false);
+    expect(recipientStillApproves('marcos@acme.test', new Set())).toBe(false);
+  });
+
+  it('link sem e-mail (avulso ou só com nome) não depende de aprovador', () => {
+    expect(recipientStillApproves(null, approvers)).toBe(true);
+    expect(recipientStillApproves(null, new Set())).toBe(true);
   });
 });
 

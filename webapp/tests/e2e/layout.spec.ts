@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { clientUser, connectedAccount, pendingApproval, readyPost } from './approval-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { insertTask, planningClient, suffix } from './planning-helpers';
+import { insertTask, planningClient, suffix, withDatabase } from './planning-helpers';
 
 test('celular mostra a barra inferior; desktop mostra a barra lateral', async ({ page }) => {
   await login(page, DEMO.owner.email);
@@ -270,4 +270,147 @@ test('celular: o foco pelo Tab nunca fica atrás da barra inferior nem do cabeç
   expect(
     await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
   ).toBe('auto');
+});
+
+/** Caixa do elemento e os limites da área livre (abaixo do cabeçalho sticky, acima da barra). */
+async function boxAndLimits(
+  page: Page,
+  selector: string,
+): Promise<{ top: number; bottom: number; limitTop: number; limitBottom: number }> {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target);
+    const rect = element?.getBoundingClientRect();
+    const nav = document.querySelector('[data-testid="bottom-nav"]')?.getBoundingClientRect();
+    const header = document.querySelector('header');
+    const sticky = header !== null && getComputedStyle(header).position === 'sticky';
+    return {
+      top: rect?.top ?? Number.NaN,
+      bottom: rect?.bottom ?? Number.NaN,
+      limitTop: sticky ? (header?.getBoundingClientRect().bottom ?? 0) : 0,
+      limitBottom: nav !== undefined && nav.height > 0 ? nav.top : window.innerHeight,
+    };
+  }, selector);
+}
+
+/**
+ * T-02: o navegador rola o `<textarea>` focado só até a linha do cursor aparecer (respeitando
+ * o `scroll-padding`), não até a caixa inteira; perto do fim da página o campo "Novo
+ * comentário" ficava 55% atrás da barra inferior. As cascas trazem a caixa inteira para a
+ * área livre quando o foco não veio de um clique ou toque no próprio campo.
+ */
+test('celular: o campo de várias linhas focado pelo Tab fica inteiro acima da barra inferior; o toque no campo não rola a página (página do post e portal; T-02)', async ({
+  page,
+}) => {
+  test.skip(!isMobile(page), 'a barra inferior só existe no celular');
+  test.setTimeout(120_000);
+  const tag = suffix();
+  const client = await planningClient(`Campo T02 ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const account = await connectedAccount(client.id, `campo_t02_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId: account,
+    caption: `Post do campo ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, post.id);
+
+  // Página do post (agência): Tab do topo até "Novo comentário".
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/${post.ulid}`);
+  const comment = page.getByLabel('Novo comentário');
+  await waitForHydration(comment);
+  const toComment = await coveredFocusStops(page, 80, 'Novo comentário');
+  expect(toComment.reached, 'o Tab chegou a "Novo comentário"').toBe(true);
+  expect(toComment.covered, 'paradas encobertas na página do post').toEqual([]);
+  await expect(comment).toBeFocused();
+  const commentId = await comment.getAttribute('id');
+  const selector = `[id="${commentId}"]`;
+  const box = await boxAndLimits(page, selector);
+  expect(box.bottom, 'a caixa inteira acima da barra').toBeLessThanOrEqual(box.limitBottom);
+  expect(box.top, 'e abaixo do cabeçalho').toBeGreaterThanOrEqual(box.limitTop);
+
+  // Já inteira na tela: o foco de novo não rola a página.
+  const scrolled = await page.evaluate(() => window.scrollY);
+  await comment.evaluate((field) => {
+    (field as HTMLTextAreaElement).blur();
+    (field as HTMLTextAreaElement).focus();
+  });
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+
+  // Clique ou toque na parte visível de um campo meio encoberto: a página fica onde está.
+  // O foco chega no `mousedown`; rolar com o botão apertado levaria o cursor para onde o
+  // ponteiro ficou ao soltar (outra linha), e a digitação entraria no lugar errado.
+  const halfCovered = async (): Promise<{ x: number; y: number; scrollY: number }> => {
+    await comment.evaluate((field) => (field as HTMLTextAreaElement).blur());
+    await page.evaluate((target) => {
+      const field = document.querySelector(target) as HTMLElement;
+      const nav = document.querySelector('[data-testid="bottom-nav"]') as HTMLElement;
+      const { top } = field.getBoundingClientRect();
+      window.scrollBy(0, top - (nav.getBoundingClientRect().top - 40));
+    }, selector);
+    const partial = await boxAndLimits(page, selector);
+    expect(partial.bottom, 'o campo começa meio encoberto').toBeGreaterThan(partial.limitBottom);
+    const fieldBox = await comment.boundingBox();
+    return {
+      x: (fieldBox?.x ?? 0) + 40,
+      y: partial.top + 18,
+      scrollY: await page.evaluate(() => window.scrollY),
+    };
+  };
+  await comment.fill(`primeira ${tag}\nsegunda ${tag}\nterceira ${tag}`);
+  const forMouse = await halfCovered();
+  await page.mouse.move(forMouse.x, forMouse.y);
+  await page.mouse.down();
+  // O botão fica apertado por dois quadros, como num clique de verdade.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await page.mouse.move(forMouse.x + 1, forMouse.y);
+  await page.mouse.up();
+  await expect(comment).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(forMouse.scrollY);
+  await page.keyboard.type('X');
+  expect((await comment.inputValue()).split('\n')[0], 'o texto entra na linha clicada').toContain(
+    'X',
+  );
+
+  const forTouch = await halfCovered();
+  await page.touchscreen.tap(forTouch.x, forTouch.y);
+  await expect(comment).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(forTouch.scrollY);
+  await page.keyboard.type('Y');
+  expect((await comment.inputValue()).split('\n')[0], 'o texto entra na linha tocada').toContain(
+    'Y',
+  );
+
+  // Portal: "Post para revisão" com legenda longa; o campo de comentário no fim.
+  const approver = await clientUser({
+    clientId: client.id,
+    role: 'client_admin',
+    name: `Aprovadora T02 ${tag}`,
+    tag,
+  });
+  await withDatabase((db) =>
+    db.query('update posts set caption = $2 where id = $1', [
+      post.id,
+      Array.from({ length: 40 }, (_, index) => `Linha ${index + 1} da legenda ${tag}`).join('\n'),
+    ]),
+  );
+  await page.context().clearCookies();
+  await login(page, approver.email);
+  await expect(page).toHaveURL(/\/portal$/);
+  await page.goto(`/portal/posts/${post.ulid}`);
+  const portalComment = page.getByLabel('Novo comentário');
+  await waitForHydration(portalComment);
+  const portal = await coveredFocusStops(page, 40, 'Novo comentário');
+  expect(portal.reached, 'o Tab chegou a "Novo comentário" no portal').toBe(true);
+  expect(portal.covered, 'paradas encobertas no "Post para revisão"').toEqual([]);
+  await expect(portalComment).toBeFocused();
+  const portalBox = await boxAndLimits(page, `[id="${await portalComment.getAttribute('id')}"]`);
+  expect(portalBox.bottom, 'a caixa inteira acima da barra do portal').toBeLessThanOrEqual(
+    portalBox.limitBottom,
+  );
 });

@@ -30,7 +30,9 @@ export async function generateMetadata({
  * salvo." chega por `?aviso=` (chave conhecida) e sai do endereço depois
  * de mostrado (recarregar não repete o aviso); o próximo salvamento tira o
  * aviso do topo e mostra o próprio retorno junto dos botões. O composer
- * remonta a cada versão nova vinda do servidor.
+ * remonta a cada versão ou token de concorrência novo vindo do servidor: a
+ * releitura do composer restaurado pelo Voltar do navegador (VS-03) traz o
+ * post como está, mesmo quando só o token mudou (troca só de campanha, envio).
  */
 export default async function EditPostPage({
   params,
@@ -50,7 +52,10 @@ export default async function EditPostPage({
       <PageHeader titleOnMobile title="Editar post" subtitle={data.client.name} />
       <div className="mt-4 lg:mt-6">
         <PageFeedbackProvider initial={notice} consumeUrlNotice>
-          <PostComposer key={`${ulid}:${post?.version ?? 0}`} data={data} />
+          <PostComposer
+            key={`${ulid}:${post?.version ?? 0}:${post?.lockVersion ?? 0}`}
+            data={data}
+          />
         </PageFeedbackProvider>
       </div>
     </>

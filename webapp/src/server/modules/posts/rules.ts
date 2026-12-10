@@ -40,10 +40,13 @@ export const POST_MESSAGES = Object.freeze({
   /**
    * Edição simultânea (POSTS-331): o token de concorrência (`lock_version`) mudou desde que
    * o composer abriu. A versão pode ser a mesma da tela (troca só de campanha, envio,
-   * aprovação que agendou): por isso a frase diz também a situação atual.
+   * aprovação que agendou): por isso a frase diz também a situação atual. Neutra quanto à
+   * causa (VS-03): pode ter sido esta mesma aba (o envio para aprovação e depois o Voltar
+   * do navegador), não só outra pessoa. Os campos do composer são controlados: o que foi
+   * digitado continua na tela depois da recusa.
    */
   versionConflict: (post: { currentVersion: number; status: PostStatus }) =>
-    `Este post foi alterado em outra janela ou por outra pessoa enquanto você editava (agora está na versão ${post.currentVersion}, com a situação "${PostStatus.label(post.status)}"). Recarregue a página para ver a versão atual; o que você mudou aqui ainda não foi salvo.`,
+    `Este post mudou depois que esta tela abriu, em outra aba, por outra pessoa, por um envio para aprovação ou por uma decisão do cliente (agora está na versão ${post.currentVersion}, com a situação "${PostStatus.label(post.status)}"). Recarregue a página para ver a versão atual; o que você mudou aqui ainda não foi salvo e continua na tela para você copiar.`,
   siblingsAlreadyCreated:
     'Os posts das outras contas deste post já foram criados. Abra cada um deles para editar.',
   siblingsOnlyForDraft:
