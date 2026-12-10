@@ -9,6 +9,7 @@ import {
   removerAcesso,
 } from '@/app/_actions/users';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { InstagramAccountsSection } from '@/components/integrations/instagram-accounts-section';
 import { BackLink } from '@/components/layout/back-link';
 import { FutureSection } from '@/components/layout/future-section';
 import { PageHeader } from '@/components/layout/page-header';
@@ -18,14 +19,16 @@ import { InviteForm } from '@/components/users/invite-form';
 import { LinkMemberForm } from '@/components/users/link-member-form';
 import { RoleForm } from '@/components/users/role-form';
 import { formatCalendarDate } from '@/server/lib/dates';
+import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
+import { getClientInstagramSection } from '@/server/modules/instagram/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial } from '@/server/modules/shell/queries';
 import { getClientPeople } from '@/server/modules/users/queries';
 import { ClientStatus } from '@/shared/enums/client-status';
-import { CLIENT_ROUTES, panelNoticeText } from '@/shared/panel-notices';
+import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 
 type Params = { params: Promise<{ ulid: string }> };
@@ -49,8 +52,9 @@ function YesNo({ value }: { value: boolean }) {
 /**
  * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-138 a CLIENTES-149,
  * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio). Os
- * blocos de módulos futuros (Instagram, nuvem, LGPD) dizem o que vem e
- * quando, sem inventar dado. "Últimos posts" (CLIENTES-145, TELAS-123): os
+ * blocos de módulos futuros (nuvem, LGPD) dizem o que vem e quando, sem
+ * inventar dado. "Contas conectadas" (Instagram) é o bloco real desde a Fase C
+ * (seção 24), com o retorno do OAuth no alerta do topo (`?retorno=`). "Últimos posts" (CLIENTES-145, TELAS-123): os
  * 10 últimos por data decrescente, os sem data por último, com "Novo post".
  */
 export default async function ClientPage({
@@ -62,7 +66,12 @@ export default async function ClientPage({
   const detail = await withPageErrors(() => loadClientDetailPage(ctx, ulid));
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
   const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
-  const notice = panelNoticeText((await searchParams).aviso);
+  const instagram = await withPageErrors(() => getClientInstagramSection(ctx, ulid));
+  const query = await searchParams;
+  // Retorno do OAuth do Instagram: aviso de leitura única do usuário (`?retorno=`, seção 24).
+  const flash = ctx.user === null ? null : await takeFlash(ctx.user.id, query[FLASH_PARAM]);
+  const notice = flash?.tone === 'success' ? flash.message : panelNoticeText(query.aviso);
+  const errorNotice = flash?.tone === 'error' ? flash.message : panelErrorText(query.erro);
   const { approval } = detail;
 
   return (
@@ -81,7 +90,7 @@ export default async function ClientPage({
         }
       />
       <div className="mt-4 lg:mt-6">
-        <PageFeedbackProvider initial={notice}>
+        <PageFeedbackProvider initial={notice} initialError={errorNotice}>
           {/* grid-cols-1 (minmax(0, 1fr)) também no celular: sem trilha definida, a
               coluna implícita crescia até o min-content do maior texto (um nome
               com truncate, um e-mail longo) e alargava todos os cartões. Textos com
@@ -220,16 +229,7 @@ export default async function ClientPage({
               </div>
             </section>
 
-            <FutureSection
-              title="Contas conectadas"
-              module="A conexão com o Instagram"
-              verb="chega"
-              phase="C"
-              className="lg:col-span-2"
-            >
-              As contas do Instagram deste cliente aparecem aqui, com a validade do acesso e os
-              botões para conectar e reconectar.
-            </FutureSection>
+            <InstagramAccountsSection section={instagram} clientName={detail.name} />
 
             <FutureSection
               title="Arquivos na nuvem"

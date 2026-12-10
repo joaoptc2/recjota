@@ -180,7 +180,7 @@ describe('telas de clientes', () => {
       type: 'client',
       clientId: client.id,
     });
-    // Conta e post existem no banco, mas os blocos ainda não os mostram (Fase C / próxima etapa).
+    // Desde a Fase C (passo C1) a conta do Instagram aparece no bloco "Contas conectadas".
     await createSocialAccount({ clientId: client.id, username: 'acme_ig' });
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
@@ -207,7 +207,10 @@ describe('telas de clientes', () => {
     expect(page).toContain('24 h');
     expect(page).toContain('Editar configuração');
     expect(page).toContain('Editar cliente');
-    expect(page).toContain('A conexão com o Instagram chega na Fase C da nova versão');
+    expect(page).not.toContain('A conexão com o Instagram chega');
+    expect(page).toContain('Contas conectadas');
+    expect(page).toContain('@acme_ig');
+    expect(page).toContain('Conectar Instagram');
     expect(page).toContain('A conexão com Google Drive e OneDrive chega na Fase C da nova versão');
     // Desde o passo de posts: os últimos posts de verdade (aqui, nenhum) e o "Novo post".
     expect(page).toContain('Últimos posts');
@@ -215,7 +218,6 @@ describe('telas de clientes', () => {
     expect(page).toContain('/painel/posts/novo?cliente=');
     expect(page).toContain('A exportação e a exclusão de dados chegam na Fase D da nova versão');
     expect(page).not.toContain('dados chega na');
-    expect(page).not.toContain('acme_ig');
     expect(page).toContain('Pessoas com acesso');
     expect(page).toContain('Aprovador do cliente');
     expect(page).toContain('Visualizador do cliente');

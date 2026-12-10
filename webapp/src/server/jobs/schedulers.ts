@@ -51,6 +51,14 @@ export const schedulers: SchedulerDefinition[] = [
       'De hora em hora: apaga de STORAGE_PATH/tmp os temporários sem mudança há 6 h e reenfileira as mídias que ficaram sem miniatura.',
   }),
   defineScheduler({
+    id: 'renovar-tokens',
+    job: JobName.RefreshSocialTokens,
+    payload: {},
+    pattern: '0 3 * * *',
+    description:
+      'Diário 03:00 UTC: renova os tokens do Instagram que vencem em até 10 dias (com ao menos 24 h de idade); erro permanente marca a conta como expirada e avisa os gestores.',
+  }),
+  defineScheduler({
     id: 'limpar-sessoes',
     job: JobName.PurgeExpiredSessions,
     payload: {},

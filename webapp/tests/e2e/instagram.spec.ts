@@ -1,0 +1,337 @@
+import { randomInt } from 'node:crypto';
+import type { Page, Route } from '@playwright/test';
+import { ulid as newUlid } from 'ulid';
+import { expectFocusInside } from './approval-helpers';
+import { textContrast } from './contrast-helpers';
+import { agencyUser } from './dashboard-helpers';
+import { expect, login, test, waitForHydration } from './fixtures';
+import {
+  expectNoHorizontalOverflow,
+  planningClient,
+  suffix,
+  withDatabase,
+} from './planning-helpers';
+
+/**
+ * Conexão do Instagram, retorno do OAuth, desconectar/reconectar e "Saúde das integrações"
+ * (Fase C, passo C1; ARQUITETURA, seção 24), no celular e no desktop, com o servidor falso das
+ * APIs (scripts/e2e-fake-apis.mjs). O redirecionamento para a tela de autorização do
+ * Instagram é interceptado com `page.route`: o teste pede a página "Conectar" ao servidor sem
+ * seguir o redirecionamento, lê o `state` da URL do Instagram e devolve ao navegador o
+ * callback com o `code` do cenário (nenhuma chamada sai para a internet).
+ */
+
+type Scenario = { id: string; u: string; fail?: '190'; perms?: string };
+
+function codeFor(scenario: Scenario): string {
+  return `e2e.${Buffer.from(JSON.stringify(scenario)).toString('base64url')}`;
+}
+
+function externalId(): string {
+  return `1784${randomInt(100_000_000, 999_999_999)}${randomInt(10, 99)}`;
+}
+
+async function insertAccount(seed: {
+  clientId: number;
+  username: string;
+  externalId?: string;
+  status?: 'connected' | 'expired';
+  expiresInDays?: number | null;
+  lastError?: string | null;
+}): Promise<string> {
+  const ulid = newUlid();
+  await withDatabase((db) =>
+    db.query(
+      `insert into social_accounts (ulid, client_id, platform, external_id, username, display_name,
+         account_type, connection_status, token_expires_at, token_refreshed_at, last_error)
+       values ($1, $2, 'instagram', $3, $4, $4, 'business', $5,
+         case when $6::int is null then null else now() + make_interval(days => $6::int) end,
+         now() - interval '2 days', $7)`,
+      [
+        ulid,
+        seed.clientId,
+        seed.externalId ?? externalId(),
+        seed.username,
+        seed.status ?? 'connected',
+        seed.expiresInDays === undefined ? 40 : seed.expiresInDays,
+        seed.lastError ?? null,
+      ],
+    ),
+  );
+  return ulid;
+}
+
+/**
+ * Intercepta a página "Conectar"/"Reconectar": busca no servidor sem seguir o redirecionamento
+ * (a resposta aponta para www.instagram.com com o `state`) e devolve ao navegador o callback.
+ */
+async function interceptAuthorization(page: Page, query: (state: string) => string): Promise<void> {
+  await page.route('**/painel/integracoes/instagram/conectar/**', async (route: Route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    const location = response.headers().location ?? '';
+    const authorize = new URL(location);
+    expect(`${authorize.origin}${authorize.pathname}`).toBe(
+      'https://www.instagram.com/oauth/authorize',
+    );
+    const state = authorize.searchParams.get('state') ?? '';
+    expect(state).toMatch(/^[A-Za-z0-9]{40}$/);
+    await route.fulfill({
+      status: 302,
+      headers: {
+        location: new URL(
+          `/api/oauth/instagram/callback?${query(state)}`,
+          route.request().url(),
+        ).toString(),
+      },
+    });
+  });
+}
+
+test.describe('Instagram: conexão pelo detalhe do cliente', () => {
+  // Sem o service worker: o `page.route` que troca a ida ao Instagram pelo callback não pode ser
+  // contornado por ele (a navegação atendida pelo SW não passa pelo roteamento do Playwright).
+  test.use({ serviceWorkers: 'block' });
+
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('conectar até a conta aparecer conectada, com o aviso no topo e o foco fora do <body>', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const username = `ig_${suffix()}`;
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await expect(page.getByText('Nenhuma conta conectada')).toBeVisible();
+    await interceptAuthorization(
+      page,
+      (state) => `code=${codeFor({ id: externalId(), u: username })}&state=${state}`,
+    );
+    await connect.click();
+    await page.waitForURL(new RegExp(`/painel/clientes/${client.ulid}\\?retorno=`));
+    const alert = page.getByText(`Conta @${username} conectada ao cliente ${client.name}.`);
+    await expect(alert).toBeVisible();
+    await expect(
+      page.getByText('O acesso é renovado automaticamente; validade atual até'),
+    ).toBeVisible();
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText(`@${username}`)).toBeVisible();
+    await expect(accounts.getByText('Conectada')).toBeVisible();
+    await expect(accounts.getByText(/acesso válido até \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
+    await expectFocusInside(page);
+    expect(await textContrast(alert)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('autorização cancelada no Instagram volta com a mensagem que diz o que fazer', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG cancelado ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await interceptAuthorization(
+      page,
+      (state) =>
+        `error=access_denied&error_description=${encodeURIComponent('The user denied your request.')}&state=${state}`,
+    );
+    await connect.click();
+    const message = page.getByText(
+      'A autorização não foi concluída no Instagram (The user denied your request.). Clique em "Conectar Instagram" e aceite todas as permissões.',
+    );
+    await expect(message).toBeVisible();
+    await expectFocusInside(page);
+    expect(await textContrast(message)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByText('Nenhuma conta conectada')).toBeVisible();
+  });
+
+  test('código recusado pelo Instagram (190) vira a mensagem acionável, sem conta nova', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG 190 ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await interceptAuthorization(
+      page,
+      (state) => `code=${codeFor({ id: externalId(), u: 'x', fail: '190' })}&state=${state}`,
+    );
+    await connect.click();
+    await expect(
+      page.getByText(
+        'O Instagram não reconhece mais o acesso desta conta. Clique em "Reconectar" e autorize novamente.',
+      ),
+    ).toBeVisible();
+    await expect(page.getByText('Nenhuma conta conectada')).toBeVisible();
+  });
+
+  test('reconectar a conta expirada e depois desconectar, com o foco sempre fora do <body>', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG reconecta ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const id = externalId();
+    const username = `expirada_${suffix()}`;
+    await insertAccount({
+      clientId: client.id,
+      username,
+      externalId: id,
+      status: 'expired',
+      expiresInDays: -2,
+      lastError:
+        'O Instagram não reconhece mais o acesso desta conta. Clique em "Reconectar" e autorize novamente.',
+    });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText('Token expirado')).toBeVisible();
+    const reconnect = accounts.getByRole('link', { name: 'Reconectar' });
+    await waitForHydration(reconnect);
+    expect(await textContrast(reconnect)).toBeGreaterThanOrEqual(4.5);
+    await interceptAuthorization(
+      page,
+      (state) => `code=${codeFor({ id, u: username })}&state=${state}`,
+    );
+    await reconnect.click();
+    await expect(
+      page.getByText(`Conta @${username} conectada ao cliente ${client.name}.`),
+    ).toBeVisible();
+    await expect(accounts.getByText('Conectada')).toBeVisible();
+    await expect(accounts.getByRole('link', { name: 'Reconectar' })).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    const disconnect = accounts.getByRole('button', { name: 'Desconectar' });
+    await waitForHydration(disconnect);
+    await disconnect.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText(`Desconectar @${username} de ${client.name}?`);
+    await dialog.getByRole('button', { name: 'Desconectar' }).click();
+    await expect(
+      page.getByText(`Conta @${username} desconectada de ${client.name}.`),
+    ).toBeVisible();
+    await expect(page.getByText('Nenhuma conta conectada')).toBeVisible();
+    await expectFocusInside(page);
+  });
+
+  test('callback com state inválido mostra a página 403 com a orientação', async ({ page }) => {
+    const client = await planningClient(`Cliente IG 403 ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    const response = await page.goto(
+      `/api/oauth/instagram/callback?code=codigo-qualquer&state=${'Z'.repeat(40)}`,
+    );
+    expect(response?.status()).toBe(403);
+    const message = page.getByText(
+      'A autorização do Instagram não corresponde a um pedido iniciado aqui ou expirou.',
+      { exact: false },
+    );
+    await expect(message).toBeVisible();
+    expect(await textContrast(message)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByRole('link', { name: 'Ir para Clientes' })).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('codigo-qualquer');
+    await expectNoHorizontalOverflow(page);
+  });
+});
+
+test.describe('Instagram: Saúde das integrações', () => {
+  test('conta saudável, expirando e expirada; histórico abre e fecha com o foco no botão', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Saúde ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const tag = suffix();
+    await insertAccount({ clientId: client.id, username: `saudavel_${tag}`, expiresInDays: 40 });
+    await insertAccount({ clientId: client.id, username: `expirando_${tag}`, expiresInDays: 3 });
+    await insertAccount({
+      clientId: client.id,
+      username: `expirada_${tag}`,
+      status: 'expired',
+      expiresInDays: -2,
+      lastError: 'O Instagram não reconhece mais o acesso desta conta.',
+    });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto('/painel/integracoes');
+    await expect(page.getByRole('heading', { name: 'Integrações' })).toBeVisible();
+    const list = page.getByTestId('saude-contas');
+    await expect(list.getByText(`@saudavel_${tag}`)).toBeVisible();
+    await expect(list.getByText('40 dia(s)')).toBeVisible();
+    const warn = list.getByText('3 dia(s)');
+    await expect(warn).toBeVisible();
+    expect(await textContrast(warn)).toBeGreaterThanOrEqual(4.5);
+    const expired = list.getByText('vencido há 2 dia(s)');
+    await expect(expired).toBeVisible();
+    expect(await textContrast(expired)).toBeGreaterThanOrEqual(4.5);
+    const lastError = list.getByText(
+      'Último erro: O Instagram não reconhece mais o acesso desta conta.',
+    );
+    expect(await textContrast(lastError)).toBeGreaterThanOrEqual(4.5);
+    await expect(list.getByText('indisponível').first()).toBeVisible();
+    await expect(page.getByText('Precisam reconectar')).toBeVisible();
+
+    const history = list.getByRole('button', { name: 'Histórico de publicação' }).first();
+    await waitForHydration(history);
+    await history.click();
+    await expect(
+      list.getByText(
+        'Nenhuma chamada registrada para esta conta ainda. O histórico começa no primeiro post agendado.',
+      ),
+    ).toBeVisible();
+    const close = list.getByRole('button', { name: 'Fechar histórico' });
+    await expect(close).toBeFocused();
+    await expect(close).toHaveAttribute('aria-expanded', 'true');
+    await close.click();
+    await expect(list.getByRole('button', { name: 'Fechar histórico' })).toHaveCount(0);
+    await expectFocusInside(page);
+  });
+
+  test('@usuário e erro longos sem espaço não alargam a tela (saúde e página do cliente)', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Longo ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const username = `conta_${'x'.repeat(110)}_${suffix()}`;
+    await insertAccount({
+      clientId: client.id,
+      username,
+      status: 'expired',
+      expiresInDays: -1,
+      lastError: `Erro_${'y'.repeat(300)}`,
+    });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto('/painel/integracoes');
+    await expect(page.getByText(`@${username}`)).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    await expect(page.getByTestId('contas-instagram').getByText(`@${username}`)).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+  });
+
+  test('o portal do cliente não mostra nada disso: /painel/integracoes leva ao portal', async ({
+    page,
+  }) => {
+    await login(page, 'aprovador@acme.test');
+    await page.waitForURL('**/portal');
+    await page.goto('/painel/integracoes');
+    await page.waitForURL('**/portal');
+    await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    // O conteúdo da página (os scripts do Next ficam fora do <main>).
+    const text = (await page.getByRole('main').textContent()) ?? '';
+    expect(text).not.toContain('Integrações');
+    expect(text).not.toContain('Conectar Instagram');
+    expect(text.toLowerCase()).not.toContain('token');
+  });
+});

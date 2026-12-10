@@ -1,6 +1,7 @@
 import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
+import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LOGO_MESSAGES } from './schemas/clients';
 
 /**
@@ -33,6 +34,8 @@ export const PANEL_NOTICES = Object.freeze({
   'pedido-sem-aprovador': APPROVAL_MESSAGES.sentWithoutApprover,
   // O pedido foi aberto, mas o e-mail não entrou na fila (serviço interno fora do ar, B-14).
   'enviado-sem-email': APPROVAL_MESSAGES.emailNotSentFromComposer,
+  // Retorno do OAuth do Instagram quando o aviso com texto (`?retorno=`) não pôde ser guardado.
+  'instagram-conectado': INSTAGRAM_CONNECTION_MESSAGES.connectedGeneric,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -60,6 +63,12 @@ export const PANEL_ERRORS = Object.freeze({
   'sem-cliente-biblioteca': 'Você precisa de ao menos um cliente atribuído para usar a biblioteca.',
   // Novo post sem nenhum cliente acessível (POSTS-142, TELAS-054).
   'sem-cliente-posts': 'Você precisa de ao menos um cliente atribuído para criar posts.',
+  // Conexão do Instagram (seção 24): sem as credenciais no .env, sem o Redis para guardar o
+  // pedido, ou o retorno com texto que não pôde ser guardado.
+  'instagram-nao-configurado': INSTAGRAM_CONNECTION_MESSAGES.notConfigured,
+  'instagram-indisponivel':
+    'Não foi possível começar a conexão com o Instagram agora porque um serviço interno está fora do ar. Tente de novo em instantes.',
+  'instagram-falhou': INSTAGRAM_CONNECTION_MESSAGES.failedGeneric,
 });
 export type PanelError = keyof typeof PANEL_ERRORS;
 

@@ -32,7 +32,7 @@ describe('páginas "em breve" do painel', () => {
     await resetRedis();
   });
 
-  it('Relatórios: sujeito plural leva "chegam"; Integrações: singular leva "chega" (B-29)', async () => {
+  it('Relatórios: sujeito plural leva "chegam" (B-29); Integrações deixou de ser "em breve" (Fase C)', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
 
@@ -42,6 +42,7 @@ describe('páginas "em breve" do painel', () => {
     expect(reports).toContain('Enquanto isso, faça esta tarefa no sistema atual');
 
     const integrations = await html(IntegrationsPage());
-    expect(integrations).toContain('A tela de integrações chega na Fase C da nova versão');
+    expect(integrations).not.toContain('A tela de integrações chega');
+    expect(integrations).toContain('Nenhuma conta conectada');
   });
 });

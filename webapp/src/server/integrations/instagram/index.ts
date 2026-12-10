@@ -1,0 +1,53 @@
+import 'server-only';
+import { getEnv } from '@/server/lib/env';
+import { createLogger, type Logger } from '@/server/lib/logger';
+import { apiOrigin, INTEGRATION_ORIGINS } from '../endpoints';
+import { InstagramClient, type InstagramClientConfig } from './client';
+import type { InstagramApi } from './types';
+
+export { InstagramClient } from './client';
+export * from './errors';
+export type * from './types';
+
+/** Escopos pedidos na autorização (`config/services.php`, INSTAGRAM-022), nesta ordem. */
+export const INSTAGRAM_SCOPES = Object.freeze([
+  'instagram_business_basic',
+  'instagram_business_content_publish',
+  'instagram_business_manage_comments',
+] as const);
+
+/** Prazo de cada chamada (`services.instagram.timeout`, 8 s). */
+export const INSTAGRAM_TIMEOUT_MS = 8_000;
+/** Validade de um token longo sem `expires_in` (`token_ttl_days`). */
+export const INSTAGRAM_TOKEN_TTL_DAYS = 60;
+
+/** Configuração lida do `.env` (os testes sobrescrevem campos). */
+export function instagramConfigFromEnv(
+  overrides: Partial<InstagramClientConfig> = {},
+): InstagramClientConfig {
+  const env = getEnv();
+  return {
+    appId: env.IG_APP_ID,
+    appSecret: env.IG_APP_SECRET,
+    redirectUri: env.IG_REDIRECT_URI,
+    apiVersion: env.IG_API_VERSION,
+    webhookVerifyToken: env.IG_WEBHOOK_VERIFY_TOKEN,
+    scopes: INSTAGRAM_SCOPES,
+    timeoutMs: INSTAGRAM_TIMEOUT_MS,
+    tokenTtlDays: INSTAGRAM_TOKEN_TTL_DAYS,
+    graphOrigin: apiOrigin(INTEGRATION_ORIGINS.instagramGraph),
+    oauthOrigin: apiOrigin(INTEGRATION_ORIGINS.instagramOauth),
+    authorizeUrl: `${INTEGRATION_ORIGINS.instagramAuthorize}/oauth/authorize`,
+    appUrl: env.APP_URL,
+    logger: createLogger({ integration: 'instagram' }),
+    now: () => new Date(),
+    ...overrides,
+  };
+}
+
+/** O cliente da integração, com a configuração do `.env`. */
+export function getInstagramClient(
+  overrides: { logger?: Logger; now?: () => Date } = {},
+): InstagramApi {
+  return new InstagramClient(instagramConfigFromEnv(overrides));
+}

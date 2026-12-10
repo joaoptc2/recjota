@@ -2,7 +2,13 @@ import { createECDH, createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
-import { E2E_DATABASE_URL, E2E_PORT, E2E_RUN_NAME, E2E_STORAGE_PATH } from './tests/e2e/run-env';
+import {
+  E2E_DATABASE_URL,
+  E2E_FAKE_APIS_PORT,
+  E2E_PORT,
+  E2E_RUN_NAME,
+  E2E_STORAGE_PATH,
+} from './tests/e2e/run-env';
 
 /**
  * E2E (Playwright) dos fluxos críticos, em celular (390 px) e desktop.
@@ -120,29 +126,47 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command:
-      'npx tsx --import ./scripts/server-only-hook.mjs scripts/e2e-db.ts && node scripts/e2e-server.mjs',
-    url: `${baseURL}/api/health`,
-    reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
-    timeout: 180_000,
-    // SIGTERM (e não o SIGKILL padrão): o scripts/e2e-server.mjs encerra o servidor e o
-    // worker e apaga a cópia do standalone em $TMPDIR (~80 MB por porta).
-    gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
-    env: {
-      PORT: String(PORT),
-      APP_URL: baseURL,
-      APP_KEY: E2E_APP_KEY,
-      DATABASE_URL,
-      REDIS_URL,
-      REDIS_PREFIX: RUN_NAME,
-      STORAGE_PATH,
-      MAIL_DRIVER: 'log',
-      LOG_LEVEL: 'warn',
-      AGENCY_NAME: 'Agência Demo',
-      VAPID_PUBLIC_KEY: E2E_VAPID.publicKey,
-      VAPID_PRIVATE_KEY: E2E_VAPID.privateKey,
-      VAPID_SUBJECT: 'mailto:e2e@recjota.test',
+  webServer: [
+    {
+      // APIs externas falsas (Instagram), com as fixtures reais: o servidor do Next e o worker
+      // chamam aqui em vez de graph.instagram.com / api.instagram.com (seção 24).
+      command: 'node scripts/e2e-fake-apis.mjs',
+      url: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}/__health`,
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
+      timeout: 30_000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5_000 },
+      env: { PORT: String(E2E_FAKE_APIS_PORT) },
     },
-  },
+    {
+      command:
+        'npx tsx --import ./scripts/server-only-hook.mjs scripts/e2e-db.ts && node scripts/e2e-server.mjs',
+      url: `${baseURL}/api/health`,
+      reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
+      timeout: 180_000,
+      // SIGTERM (e não o SIGKILL padrão): o scripts/e2e-server.mjs encerra o servidor e o
+      // worker e apaga a cópia do standalone em $TMPDIR (~80 MB por porta).
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
+      env: {
+        PORT: String(PORT),
+        APP_URL: baseURL,
+        APP_KEY: E2E_APP_KEY,
+        DATABASE_URL,
+        REDIS_URL,
+        REDIS_PREFIX: RUN_NAME,
+        STORAGE_PATH,
+        MAIL_DRIVER: 'log',
+        LOG_LEVEL: 'warn',
+        AGENCY_NAME: 'Agência Demo',
+        VAPID_PUBLIC_KEY: E2E_VAPID.publicKey,
+        VAPID_PRIVATE_KEY: E2E_VAPID.privateKey,
+        VAPID_SUBJECT: 'mailto:e2e@recjota.test',
+        // Instagram do e2e: credenciais falsas e as APIs no servidor falso (só loopback; em
+        // produção de verdade o env.ts recusa a troca).
+        IG_APP_ID: 'e2e-app-id',
+        IG_APP_SECRET: 'e2e-segredo-do-app',
+        IG_WEBHOOK_VERIFY_TOKEN: 'e2e-verificacao',
+        INTEGRATIONS_FAKE_BASE_URL: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}`,
+      },
+    },
+  ],
 });

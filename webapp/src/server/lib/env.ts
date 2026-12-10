@@ -46,6 +46,8 @@ const HINTS: Record<string, string> = {
   MS_REDIRECT_URI: 'informe a URL completa do callback da Microsoft',
   VAPID_SUBJECT: 'use mailto:email@dominio ou uma URL https',
   PLAYWRIGHT_CHROMIUM_PATH: 'informe o caminho do executável do Chromium, ex.: /usr/bin/chromium',
+  INTEGRATIONS_FAKE_BASE_URL:
+    'só para testes: deixe vazio em produção (o sistema fala direto com graph.instagram.com e os demais provedores); fora dela, use um endereço local, ex.: http://127.0.0.1:4100',
 };
 
 /**
@@ -184,6 +186,12 @@ const envShape = {
   ),
 
   PLAYWRIGHT_CHROMIUM_PATH: fromEnv(z.string().optional()),
+
+  // Só testes (e2e): troca os hosts das APIs externas (graph.instagram.com, api.instagram.com,
+  // oauth2.googleapis.com, graph.microsoft.com...) por um servidor falso local, em
+  // `<base>/<host>/<caminho>` (src/server/integrations/endpoints.ts). Recusada em produção de
+  // verdade e fora do loopback: quem recebe estas chamadas recebe o client_secret e os tokens.
+  INTEGRATIONS_FAKE_BASE_URL: fromEnv(z.url({ protocol: /^https?$/ }).optional()),
 };
 
 /** Nomes de todas as variáveis reconhecidas (documentadas no .env.example). */
@@ -198,6 +206,26 @@ export function isLoopbackUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Por que a troca dos hosts das APIs externas é recusada (ou `null` quando vale). Só um
+ * endereço de loopback (o servidor falso do e2e, na mesma máquina) e nunca em produção de
+ * verdade: o build de produção só a aceita com `APP_URL` de loopback, que é o servidor local
+ * do e2e (em produção o `APP_URL` é o domínio https). Decisão registrada na ARQUITETURA
+ * (seção 24).
+ */
+export function fakeIntegrationsProblem(
+  url: string,
+  value: { NODE_ENV: string; APP_URL: string },
+): string | null {
+  if (!isLoopbackUrl(url)) {
+    return 'só aceita um endereço local (localhost, 127.0.0.1 ou ::1): as chamadas levam o segredo do app e os tokens';
+  }
+  if (value.NODE_ENV === 'production' && !isLoopbackUrl(value.APP_URL)) {
+    return 'não pode ser usada em produção: os provedores (Instagram, Google, Microsoft) têm endereço fixo';
+  }
+  return null;
 }
 
 const envSchema = z
@@ -219,6 +247,12 @@ const envSchema = z
           path: ['APP_URL'],
           message: 'precisa usar https em produção',
         });
+      }
+    }
+    if (value.INTEGRATIONS_FAKE_BASE_URL !== undefined) {
+      const problem = fakeIntegrationsProblem(value.INTEGRATIONS_FAKE_BASE_URL, value);
+      if (problem !== null) {
+        ctx.addIssue({ code: 'custom', path: ['INTEGRATIONS_FAKE_BASE_URL'], message: problem });
       }
     }
     if (value.APP_KEY === undefined) {
@@ -254,6 +288,7 @@ const envSchema = z
       IG_REDIRECT_URI: value.IG_REDIRECT_URI ?? `${appUrl}/api/oauth/instagram/callback`,
       GOOGLE_REDIRECT_URI: value.GOOGLE_REDIRECT_URI ?? `${appUrl}/api/oauth/google/callback`,
       MS_REDIRECT_URI: value.MS_REDIRECT_URI ?? `${appUrl}/api/oauth/microsoft/callback`,
+      INTEGRATIONS_FAKE_BASE_URL: value.INTEGRATIONS_FAKE_BASE_URL?.replace(/\/+$/, ''),
     };
   });
 

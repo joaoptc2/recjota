@@ -23,3 +23,10 @@ export const E2E_DATABASE_URL =
  * aqui.
  */
 export const E2E_STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${E2E_PORT}`);
+
+/**
+ * Porta do servidor falso das APIs externas (scripts/e2e-fake-apis.mjs): a do app + 1000. O
+ * servidor do Next e o worker do e2e falam com ele por `INTEGRATIONS_FAKE_BASE_URL`
+ * (ARQUITETURA, seção 24).
+ */
+export const E2E_FAKE_APIS_PORT = Number(process.env.E2E_FAKE_APIS_PORT ?? E2E_PORT + 1000);

@@ -59,6 +59,13 @@ export const RATE_LIMITS = Object.freeze({
    * pode ser convidado (B-02, ARQUITETURA §5.1).
    */
   invite: { name: 'invite-user', max: 30, windowMs: HOUR },
+  /**
+   * Webhook do Instagram: só as tentativas **recusadas** (token de verificação ou assinatura
+   * inválidos) contam, por IP. Entrega com assinatura válida nunca é barrada (§10; no Laravel
+   * não havia limite, INSTAGRAM-370): acima do teto, a recusa vira 429 e o log para de
+   * repetir o aviso.
+   */
+  webhookRejected: { name: 'webhook-rejected-ip', max: 30, windowMs: MINUTE },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

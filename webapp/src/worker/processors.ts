@@ -5,6 +5,8 @@ import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
+import { refreshInstagramTokens } from '@/server/modules/instagram/token-refresh';
+import { processInstagramWebhook } from '@/server/modules/instagram/webhook';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
 import { processSendPush } from '@/server/push/processor';
 
@@ -37,4 +39,16 @@ export const processors: ProcessorRegistry = {
   [JobName.RemindPendingApprovals]: (data, { logger }) =>
     remindPendingApprovals({ hours: data.hours, logger }),
   [JobName.PurgeExpiredSessions]: (_data, { logger }) => runSessionCleanup(logger),
+  // Instagram (Fase C, passo C1; ARQUITETURA, seção 24).
+  [JobName.RefreshSocialTokens]: async (_data, { logger }) => {
+    const result = await refreshInstagramTokens({ now: new Date(), logger });
+    return {
+      refreshed: result.refreshed,
+      expired: result.expired,
+      deferred: result.deferred,
+      superseded: result.superseded,
+    };
+  },
+  [JobName.ProcessInstagramWebhook]: (data, { logger }) =>
+    processInstagramWebhook(data.payload, logger),
 };
