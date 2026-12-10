@@ -1,0 +1,67 @@
+# Pendências conhecidas
+
+Itens já identificados e aceitos, com a fase em que serão tratados. Quem
+revisar não precisa relatar de novo o que está aqui, a não ser que haja fato
+novo. Ao resolver um item, apague-o daqui no mesmo commit.
+
+## Fase C — Integrações
+
+- Conferir, na integração real com a Meta, que ela aceita `/m/<token>` (a
+  resposta do Caddy chega sem `Content-Length` em alguns casos; ver §7 e
+  MIDIA-054).
+- Gatilhos das notificações cujas funções já existem (falha de publicação,
+  token expirando etc.; §23 "E-mails das Fases C e D").
+- Push da falha de publicação para owner/admin e para o autor (contrato no
+  §23).
+
+## Fase D — Operação
+
+- LGPD: mídia de cliente excluído (definitivo ou soft-deleted) ainda é
+  servida em alguns caminhos.
+- Importador do Laravel: aceitar hashes bcrypt; recusar tabela de usuários não
+  vazia; importar só o pedido de aprovação pendente mais recente por
+  (`post_id`, `post_version`) por causa do índice da migration 0003;
+  `lock_version` começa em 0.
+- Relatórios do portal com a união dos clientes do usuário (hoje só o
+  primeiro vínculo; contrato no §22).
+- METRICAS-166: o job do relatório grava `sent_at` só quando o aviso saiu.
+- Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md`.
+
+## Fase E — Revisão
+
+- SEC-04: tempo de resposta do "esqueci a senha" (diferença entre e-mail
+  existente e inexistente).
+- e2e do Web Push precisa de Chromium completo (o headless shell não tem
+  serviço de push).
+- Triar os cerca de 180 itens da Fase A sem nota em
+  `paridade/auth-usuarios-permissoes.md` e `paridade/telas.md`.
+- `withTransaction` não repete a transação em impasse (`40P01`/`40001`).
+  Decisão registrada no §21 (a ordem única de travas evita o ciclo);
+  reavaliar se aparecer em produção.
+- O push não tem fila própria: o job `send-push` usa a fila `mail` (§8.1,
+  "fila própria fica como evolução").
+- `--spacing-topbar` é um valor fixo (3,5rem, §15); se a altura do cabeçalho
+  do painel mudar, o `scroll-padding-top` fica errado.
+
+### Menores da última verificação da Fase B (aprovada)
+
+- **VC-01:** enquanto a releitura do composer restaurado pelo Voltar não
+  responde, nenhuma navegação dentro do app acontece (o link "Post", o menu,
+  o Avançar do navegador ficam esperando a resposta). O "Recarregar" é a
+  saída, mas a tela não diz isso. Registrar no §18 como risco residual ou
+  fazer os links dessa tela por navegação completa (com e2e que segura a
+  releitura e clica num link).
+- **VC-02:** no estado `failed` do `ComposerReload` (a releitura terminou
+  sem dados mais novos), a tela ainda diz "Carregando…" e "Está demorando".
+  Trocar por um texto próprio, por exemplo "Não deu para carregar a versão
+  atual do post. Recarregue a página para continuar.", e ajustar o e2e e o
+  §18.
+- **VP-01:** itens `[ ]` sem nota que repetem itens `[x]`: METRICAS-047
+  (POSTS-082), AUTH-228 e TELAS-265 (TELAS-016/AUTH-007), METRICAS-205
+  (METRICAS-048/049), TELAS-057 (CLIENTES-006, com a divergência de fuso),
+  AUTH-205 (AUTH-054).
+- **VP-02:** itens de Fase C/D sem nota de fase: POSTS-212, APROVACAO-184,
+  AUTH-091, 175, 212, 281–283, 291–299, 301; TELAS-011, 012, 202–204,
+  315–334, 341–348, 351, 362, 365–367, 394–396, 405–407, 411. Itens de
+  assunto da Fase B sem nota: TELAS-051 (selos de aprovação e de status do
+  cliente) e TELAS-418 (navegação do composer depois de salvar ou enviar).

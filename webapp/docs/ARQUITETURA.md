@@ -849,6 +849,8 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | D — Operação | métricas, relatórios, configurações/saúde, auditoria, LGPD, backup, importador do Laravel, deploy |
 | E — Revisão | revisão multilente, e2e completos, documentação final |
 
+Pendências já conhecidas, com a fase de destino: `docs/PENDENCIAS.md`.
+
 ## 14. Dependências
 
 Registrar aqui toda dependência adicionada e o porquê. Todas foram instaladas

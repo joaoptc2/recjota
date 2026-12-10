@@ -59,9 +59,10 @@ type ParsedList = { items: Item[]; problems: string[] };
 const ITEM = /^- \[( |x)\] ([A-Z][A-Z0-9]*-\d+)\b(.*)$/;
 /**
  * Qualquer linha que pareça item: marcador de lista do Markdown (`-`, `*`,
- * `+`, `1.`, `1)`), recuo e espaços em qualquer quantidade, caixa `[?]`.
+ * `+`, `1.`, `1)`), recuo e espaços em qualquer quantidade (inclusive
+ * nenhum entre o marcador, a caixa e o ID, erro de digitação), caixa `[?]`.
  */
-const ITEM_LIKE = /^\s*(?:[-*+]|\d+[.)])\s+\[.\]\s+[A-Z][A-Z0-9]*-\d+/;
+const ITEM_LIKE = /^\s*(?:[-*+]|\d+[.)])\s*\[.\]\s*[A-Z][A-Z0-9]*-\d+/;
 const SUB_BULLET = /^\s+- /;
 const CONTINUATION = /^\s+\S/;
 const WEBAPP_NOTE = /^\s+- \*\*No webapp\b/;
@@ -374,10 +375,12 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '-  [ ] TESTE-006 — dois espaços depois do marcador',
       '- [x]\tTESTE-007 — tab antes do ID',
       '10. [ ] TESTE-008 — número de dois dígitos',
+      '- [ ]TESTE-009 — sem espaço entre a caixa e o ID',
+      '-[x] TESTE-010 — sem espaço entre o marcador e a caixa',
     ]);
     expect(parsed.map((item) => item.id)).toEqual(['TESTE-001']);
     expect(problems.map((problem) => problem.split(': ')[0])).toEqual(
-      [2, 3, 4, 5, 6, 7, 8].map((line) => `montado.md:${line}`),
+      [2, 3, 4, 5, 6, 7, 8, 9, 10].map((line) => `montado.md:${line}`),
     );
     expect(problems[0]).toMatch(/\+ \[ \] TESTE-002/);
     expect(problems[1]).toMatch(/1\. \[ \] TESTE-003/);
