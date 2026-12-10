@@ -34,11 +34,24 @@ import {
 
 /**
  * A casca do link mágico em pt-BR e fora dos buscadores (APROVACAO-108, TELAS-029): o
- * `lang` do `<html>` e um `robots` só, com `noindex, nofollow`, em toda tela do link.
+ * `lang` do `<html>` e o `robots` com `noindex, nofollow` em toda tela do link — o único
+ * `robots` da página, menos no 404: a toda resposta de `notFound()` o Next acrescenta o
+ * próprio `<meta name="robots" content="noindex">` (comportamento do framework), e os
+ * buscadores somam as duas diretivas.
  */
-async function expectLinkShellHead(page: Page): Promise<void> {
+async function expectLinkShellHead(
+  page: Page,
+  options: { notFound?: boolean } = {},
+): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
+  await expect(page.locator('meta[name="robots"][content="noindex, nofollow"]')).toHaveCount(1);
+  const robots = page.locator('meta[name="robots"]');
+  if (options.notFound === true) {
+    await expect(robots).toHaveCount(2);
+    await expect(page.locator('meta[name="robots"][content="noindex"]')).toHaveCount(1);
+  } else {
+    await expect(robots).toHaveCount(1);
+  }
 }
 
 async function openSummary(page: Page, name: string): Promise<Locator> {
@@ -313,7 +326,7 @@ test('link que não vale mais: vencido, revogado e de versão antiga dizem o mot
   const response = await page.goto(`/aprovar/${magicToken()}`);
   expect(response?.status()).toBe(404);
   await expect(page.getByTestId('link-not-found')).toContainText('Link não encontrado');
-  await expectLinkShellHead(page);
+  await expectLinkShellHead(page, { notFound: true });
   await expect(page.locator('a[href="/entrar"]')).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
   expect((await postState(post.ulid)).status).toBe('awaiting_client');

@@ -2012,11 +2012,11 @@ Decisões e diferenças em relação ao Laravel:
   `composerWarnings`, que refazem as checagens do post inteiro com textos
   próprios, e o envio para aprovação recalcula a lista no servidor
   (`getApprovalReadiness`). Como o `forPost()` do Laravel,
-  `validatePostMediaForPlatform` fica testada e sem uso (MIDIA-054). Diferenças de texto
-  (MIDIA-347): proporção reprovada perto do limite sai com duas casas
-  ("0,79:1", não "4:5"); duração fracionária com uma casa, arredondada para
-  fora do limite ("90,5s", não "90s"). Vídeo continua sem largura mínima e
-  sem a faixa do feed (MIDIA-390).
+  `validatePostMediaForPlatform` fica testada e sem uso (MIDIA-054).
+  Diferenças de texto (MIDIA-347): proporção reprovada perto do limite sai
+  com duas casas ("0,79:1", não "4:5"); duração fracionária com uma casa,
+  arredondada para fora do limite ("90,5s", não "90s"). Vídeo continua sem
+  largura mínima e sem a faixa do feed (MIDIA-390).
 - **Mensagem de gravação** (MIDIA-126) adaptada ao Docker: "Não foi
   possível gravar o arquivo. Verifique se a pasta de STORAGE_PATH existe e
   aceita gravação, e tente de novo."
@@ -2215,20 +2215,21 @@ Decisões e diferenças em relação ao Laravel:
   controlados, então o texto fica), o salvamento automático para e nada do
   formulário é gravado. A frase não culpa ninguém (VS-03): antes dizia
   "alterado em outra janela ou por outra pessoa", e a causa podia ser a
-  própria aba (o envio e depois o Voltar do navegador). Antes só `current_version` era conferida, e
-  a tela antiga devolvia a campanha anterior (B-06), apagava a data gravada
-  pela aprovação e devolvia o post ao cliente, ou dava ao criador erro num
-  campo que ele não mexeu (B-07), ou criava a versão 2 e tornava obsoletos os
-  links que acabavam de sair por e-mail (B-08). O post é travado (`FOR
-  UPDATE`) durante o salvamento, e a resposta leva o token lido **no fim da
-  transação** (um salvamento pode fazer mais de um UPDATE): o composer passa
-  a usar esse valor, inclusive no "Enviar para aprovação" que espera um
-  salvamento (o campo é montado à mão). O "Enviar para aprovação" do
-  composer confere o token uma vez, dentro do salvamento. O token é só
-  expectativa: nunca é gravado a partir do formulário. Fica fora da guarda o
-  que não grava o post: a reemissão de um link e o lembrete (emitem link da
-  versão atual sem mudar o post); o composer de um post "Aguardando cliente"
-  já avisa que a edição torna o link obsoleto (POSTS-308).
+  própria aba (o envio e depois o Voltar do navegador). Antes só
+  `current_version` era conferida, e a tela antiga devolvia a campanha
+  anterior (B-06), apagava a data gravada pela aprovação e devolvia o post
+  ao cliente, ou dava ao criador erro num campo que ele não mexeu (B-07), ou
+  criava a versão 2 e tornava obsoletos os links que acabavam de sair por
+  e-mail (B-08). O post é travado (`FOR UPDATE`) durante o salvamento, e a
+  resposta leva o token lido **no fim da transação** (um salvamento pode
+  fazer mais de um UPDATE): o composer passa a usar esse valor, inclusive no
+  "Enviar para aprovação" que espera um salvamento (o campo é montado à
+  mão). O "Enviar para aprovação" do composer confere o token uma vez,
+  dentro do salvamento. O token é só expectativa: nunca é gravado a partir
+  do formulário. Fica fora da guarda o que não grava o post: a reemissão de
+  um link e o lembrete (emitem link da versão atual sem mudar o post); o
+  composer de um post "Aguardando cliente" já avisa que a edição torna o
+  link obsoleto (POSTS-308).
 - **Composer e o Voltar do navegador** (VS-03): o roteador do Next guarda a
   tela de cada entrada do histórico e a devolve no Voltar sem pedir de novo
   ao servidor (sem `cacheComponents`, o componente remonta com os dados de
@@ -2250,18 +2251,23 @@ Decisões e diferenças em relação ao Laravel:
   mais novo (ou não responder em 8 s), o formulário aparece com o que veio e
   o salvamento recebe a recusa acima, que diz o que fazer. Não cobre a
   gravação feita por outra aba ou outra pessoa (aí a recusa é a resposta
-  certa). **Post novo** (integração da rodada): o salvamento automático do
-  post novo cria o post e troca o endereço por `history.replaceState`, sem
-  trocar a tela ("Salvamento automático", acima); saindo dali e voltando, o roteador devolvia o
-  "Novo post" guardado, vazio, no endereço `/painel/posts/<ulid>/editar` do
-  post já criado, e escrever nele criava um segundo post. O composer de post
-  novo que monta num endereço de edição (`newComposerOverSavedPost`, lido só
-  na montagem, para o formulário em uso nunca sumir quando o endereço muda)
-  faz a mesma releitura e a página de edição do post aparece com o que foi
-  escrito (unitário em `tests/unit/posts/composer-rules.test.ts`). O `revalidatePath` numa Server Action
-  também faz o Next pedir de novo as outras telas já visitadas na próxima
-  visita (comportamento atual dele): custo de uma releitura, só no envio
-  (`tests/e2e/composer-voltar.spec.ts`, celular e desktop).
+  certa). **Post novo** (VS-03, achado na integração da rodada): o
+  salvamento automático do post novo cria o post e troca o endereço por
+  `history.replaceState`, sem trocar a tela ("Salvamento automático",
+  acima); saindo dali e voltando, o roteador devolvia o "Novo post"
+  guardado, vazio, no endereço `/painel/posts/<ulid>/editar` do post já
+  criado, e escrever nele criava um segundo post. O composer de post novo
+  que monta num endereço de edição (`newComposerOverSavedPost`, lido só na
+  montagem, para o formulário em uso nunca sumir quando o endereço muda) faz
+  a mesma releitura, e a página de edição do post aparece com o que foi
+  escrito. O `revalidatePath` numa Server Action também faz o Next pedir de
+  novo as outras telas já visitadas na próxima visita (comportamento atual
+  dele): custo de uma releitura, só no envio. Testes: e2e
+  `tests/e2e/composer-voltar.spec.ts` (celular e desktop: Voltar depois do
+  envio, depois de salvar e sair pela página do post e do post novo criado
+  pelo salvamento automático, e a recusa neutra com o texto mantido na
+  tela); unitário `tests/unit/posts/composer-rules.test.ts`
+  (`composerDataBehindSavedHere`, `newComposerOverSavedPost`).
 - **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
   vazia tira as mídias (no Laravel a edição não limpava nada, POSTS-215); o
   autor (`created_by`) não muda (POSTS-216); a data é gravada no minuto e,
@@ -3124,9 +3130,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   sem enviar. A frase da versão não culpa ninguém, como a do composer
   (VS-03, seção 18): "Este post mudou depois que esta tela abriu (agora está
   na versão N). Atualize a página para ver a versão atual antes de enviar."
-  (`APPROVAL_MESSAGES.screenVersionChanged`). Antes dizia "alterado em outra janela
-  ou por outra pessoa", e a causa podia ser esta mesma aba (editou o post no
-  composer e voltou pelo histórico do navegador à página do post).
+  (`APPROVAL_MESSAGES.screenVersionChanged`). Antes dizia "alterado em outra
+  janela ou por outra pessoa", e a causa podia ser esta mesma aba (editou o
+  post no composer e voltou pelo histórico do navegador à página do post).
 - **Composer** (`saveAndSubmitForApproval`): salvar e enviar **numa
   transação só** — trava o post, confere `approvals.request` e a situação que
   a tela mostrava (`expectedStatus`, validada pelo Zod com
@@ -3157,40 +3163,40 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   é **lida** para quem gere os links (ApprovalLinkPolicy `view`, AUTH-136),
   como na fila: o painel inteiro vai ao componente cliente, e antes o
   criador, que não vê a lista, recebia destinatário, datas e usos no payload
-  do navegador (B-04). A lista vem com
-  "Revogar" (link válido; diálogo de confirmação; policy `revoke`; o retorno
-  vai para o alerta do topo, que recebe o foco, porque o botão some) e
-  "Reemitir" (link da versão atual com pedido pendente dessa versão, também
-  já revogado; diálogo de confirmação; policy `update`;
-  `reissueApprovalLink`): antes de emitir, revoga o link da linha **e todos
-  os outros que ainda valem para o mesmo destinatário** no post e na versão
-  atual (e-mail igual sem diferenciar maiúsculas; sem destinatário, os links
-  avulsos do post; no lote, os do cliente). Reemitir pela linha de um link já
-  revogado, ou duas reemissões simultâneas do mesmo link (duas abas, uma
-  esperando a outra na trava do post), deixa **um** link válido para a
-  pessoa, e o diálogo ("Os links desta pessoa para este post deixam de
-  valer, inclusive um mais novo que ainda esteja valendo") e o retorno ("os
-  links anteriores desta pessoa para este post deixaram de valer") dizem o
-  que acontece; antes só o link da linha era revogado e a reemissão pela
-  linha antiga deixava dois válidos. Link com e-mail de quem **não é mais
-  aprovador** do cliente não é reemitido (VS-02, junto do B-01 em "Decisões
-  registradas"): a linha mostra "Não é mais aprovador deste cliente" no
-  lugar do botão, e a recusa do servidor (409) cobre a remoção que chega com
-  a tela aberta. O link novo vai ao mesmo destinatário, por e-mail quando o
-  link tem e-mail (o diálogo diz isso: "O novo vai por e-mail para ela e
-  também aparece aqui…"; sem e-mail, só aparece na tela), e aparece **na própria linha**
-  (`IssuedLinks`) para copiar ou mandar por WhatsApp; o foco volta ao
-  "Reemitir", que continua na tela, e o retorno é estado da linha (a tela
-  relida acrescenta o link novo sem apagá-lo); sem conexão, a linha diz "Sem
-  conexão com o servidor: não deu para confirmar se o link foi reemitido…",
-  sem afirmar que nada mudou. Reemitir um link de **lote** (sem post; nenhuma
-  tela lista link de lote ainda) revoga os links de lote da pessoa (ou os
-  avulsos de lote) no cliente inteiro, e o retorno diz isso: "Link de lote
-  novo emitido; os links de lote anteriores desta pessoa neste cliente
-  deixaram de valer..." (ou a versão avulsa), nunca "deste post" (B-13); os
-  diálogos de confirmação do lote ficam para quando a fila oferecer o lote.
-  No Laravel não havia nenhum dos dois (APROVACAO-034). O token em claro só existe no e-mail e nesses
-  retornos. Texto com dado do usuário (quem pediu, quem decidiu, a nota, o
+  do navegador (B-04). A lista vem com "Revogar" (link válido; diálogo de
+  confirmação; policy `revoke`; o retorno vai para o alerta do topo, que
+  recebe o foco, porque o botão some) e "Reemitir" (link da versão atual com
+  pedido pendente dessa versão, também já revogado; diálogo de confirmação;
+  policy `update`; `reissueApprovalLink`): antes de emitir, revoga o link da
+  linha **e todos os outros que ainda valem para o mesmo destinatário** no
+  post e na versão atual (e-mail igual sem diferenciar maiúsculas; sem
+  destinatário, os links avulsos do post; no lote, os do cliente). Reemitir
+  pela linha de um link já revogado, ou duas reemissões simultâneas do mesmo
+  link (duas abas, uma esperando a outra na trava do post), deixa **um**
+  link válido para a pessoa, e o diálogo ("Os links desta pessoa para este
+  post deixam de valer, inclusive um mais novo que ainda esteja valendo") e
+  o retorno ("os links anteriores desta pessoa para este post deixaram de
+  valer") dizem o que acontece; antes só o link da linha era revogado e a
+  reemissão pela linha antiga deixava dois válidos. Link com e-mail de quem
+  **não é mais aprovador** do cliente não é reemitido (VS-02, junto do B-01
+  em "Decisões registradas"): a linha mostra "Não é mais aprovador deste
+  cliente" no lugar do botão, e a recusa do servidor (409) cobre a remoção
+  que chega com a tela aberta. O link novo vai ao mesmo destinatário, por
+  e-mail quando o link tem e-mail (o diálogo diz isso: "O novo vai por
+  e-mail para ela e também aparece aqui…"; sem e-mail, só aparece na tela),
+  e aparece **na própria linha** (`IssuedLinks`) para copiar ou mandar por
+  WhatsApp; o foco volta ao "Reemitir", que continua na tela, e o retorno é
+  estado da linha (a tela relida acrescenta o link novo sem apagá-lo); sem
+  conexão, a linha diz "Sem conexão com o servidor: não deu para confirmar
+  se o link foi reemitido…", sem afirmar que nada mudou. Reemitir um link de
+  **lote** (sem post; nenhuma tela lista link de lote ainda) revoga os links
+  de lote da pessoa (ou os avulsos de lote) no cliente inteiro, e o retorno
+  diz isso: "Link de lote novo emitido; os links de lote anteriores desta
+  pessoa neste cliente deixaram de valer..." (ou a versão avulsa), nunca
+  "deste post" (B-13); os diálogos de confirmação do lote ficam para quando
+  a fila oferecer o lote. No Laravel não havia nenhum dos dois
+  (APROVACAO-034). O token em claro só existe no e-mail e nesses retornos.
+  Texto com dado do usuário (quem pediu, quem decidiu, a nota, o
   destinatário, o autor e o texto dos comentários) quebra em qualquer ponto:
   a 390 px e no desktop a página não ganha rolagem lateral (o "enviado por
   {nome}" do pedido pendente alargava a página e, no celular, sobrepunha
@@ -3220,8 +3226,8 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   "revogado pela agência" soava como ação contra o cliente (APROVACAO-334).
 - **Mídia e logo** (`/aprovar/midia/<assinatura>`): HMAC (`signPayload`,
   propósito `approval-media`, 2 h) com o **ULID** do link, o asset e a
-  variante (o corpo da assinatura é JSON em base64url, legível por quem tem a
-  URL: o id inteiro do link revelaria o contador de links de todos os
+  variante (o corpo da assinatura é JSON em base64url, legível por quem tem
+  a URL: o id inteiro do link revelaria o contador de links de todos os
   clientes; o teste decodifica a URL e confere). Para a mídia, o handler
   confere a cada pedido o link (revogado → 404, vencido → 410), que o
   cliente do link não foi arquivado (→ 404, a mesma resposta da logo e da
@@ -3232,8 +3238,8 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   não serve a mídia de uma versão que morreu). No link de lote, a mídia tem
   de ser de um post do cliente que ainda aguarda o cliente (a tela do lote
   só mostra esses): decidido, retirado ou excluído → 410. **Vídeo sem quadro
-  de capa** (B-12, TELAS-429): a tela só recebe URL assinada da variante que a
-  rota serve (o derivado; sem ele, o original só de imagem, a regra de
+  de capa** (B-12, TELAS-429): a tela só recebe URL assinada da variante que
+  a rota serve (o derivado; sem ele, o original só de imagem, a regra de
   `resolveApprovalMedia`); o vídeo processando ou com falha vem com
   `thumbUrl`/`previewUrl` nulos e o texto da reserva ("Processando…" ou "Sem
   miniatura", como a fila e a biblioteca). A tira do carrossel e a capa do
@@ -3246,18 +3252,19 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   `onError` não bastava: a imagem vem no HTML do servidor, a resposta 404
   costuma chegar antes do JavaScript, e o React, ainda sem ouvir o evento
   `error`, o perdia — as três imagens do carrossel e as capas do lote
-  ficavam quebradas. `useImageFallback` (`src/components/ui/image-fallback.ts`)
-  confere no `ref`, na montagem, se a imagem já terminou quebrada
-  (`complete` com `naturalWidth` 0, como o `next/image`); o que falha depois
-  chega pelo `onError`, e não há intervalo entre os dois (o `ref` roda no
-  commit que liga o elemento). A imagem `loading="lazy"` que o navegador
-  ainda não pediu tem `complete` falso (conferido no Chromium) e não vira
-  reserva. Um teste unitário exige que todo `<img>` com `onError` em
-  `src/components` e `src/app` use esse `ref`. A logo confere só o link e o cliente (não arquivado) e aparece
-  também na tela "Link indisponível" (antes ela quebrava no link revogado ou
-  vencido). Entrega só miniatura/preview (ou o original de imagem),
-  `Cache-Control: private, max-age=600`, `nosniff`, `X-Robots-Tag`. No
-  Laravel as imagens do link exigiam sessão e não carregavam (MIDIA-270).
+  ficavam quebradas. `useImageFallback`
+  (`src/components/ui/image-fallback.ts`) confere no `ref`, na montagem, se
+  a imagem já terminou quebrada (`complete` com `naturalWidth` 0, como o
+  `next/image`); o que falha depois chega pelo `onError`, e não há intervalo
+  entre os dois (o `ref` roda no commit que liga o elemento). A imagem
+  `loading="lazy"` que o navegador ainda não pediu tem `complete` falso
+  (conferido no Chromium) e não vira reserva. Um teste unitário exige que
+  todo `<img>` com `onError` em `src/components` e `src/app` use esse `ref`.
+  A logo confere só o link e o cliente (não arquivado) e aparece também na
+  tela "Link indisponível" (antes ela quebrava no link revogado ou vencido).
+  Entrega só miniatura/preview (ou o original de imagem), `Cache-Control:
+  private, max-age=600`, `nosniff`, `X-Robots-Tag`. No Laravel as imagens do
+  link exigiam sessão e não carregavam (MIDIA-270).
 - **Tela do post**: mídia primeiro, legenda, data, formato e prazo;
   "Aprovar" de um toque; "Solicitar ajustes" e "Reprovar" são `<details
   name="decisao">` — um aberto por vez também sem JavaScript (no Laravel o
@@ -3714,7 +3721,11 @@ Push são do D3. Onde mora cada coisa:
 - **Painel:** legenda completa, mídia, "Comentário da decisão" (2000,
   controlado; "Solicitar ajustes" e "Reprovar"), na agência os "Links
   enviados (n)" com "Revogar" e "Reemitir" (componentes do D1, até
-  `LINKS_PER_POST` por post, só com a `ApprovalLinkPolicy`) e a conversa:
+  `LINKS_PER_POST` por post, só com a `ApprovalLinkPolicy`; na linha de
+  quem não é mais aprovador do cliente, "Não é mais aprovador deste
+  cliente" no lugar do "Reemitir", com os e-mails dos aprovadores lidos de
+  uma vez para os clientes da página, `approverEmailsByClient`, VS-02,
+  seção 21) e a conversa:
   agência vê todos, com "interno" e a versão; cliente só os não internos
   (APROVACAO-103); `PostCommentForm` com ids próprios por painel.
 - **Links emitidos** (depois de enviar): ficam no topo, com "Copiar" e
