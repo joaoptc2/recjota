@@ -64,15 +64,19 @@ const server = createServer(async (request, response) => {
       if (scenario.fail === '190') {
         return send(response, 400, fixture('instagram/error_190.json'));
       }
-      return send(response, 200, {
+      // A API real devolve user_id como número JSON acima de 2^53 (como na
+      // fixture oauth_access_token.json); o texto bruto mantém todos os dígitos
+      // e o cliente os preserva ao ler (parseMetaJson).
+      const body = JSON.stringify({
         data: [
           {
             access_token: `IGshort.${form.get('code')}`,
-            user_id: 9010384112255891,
+            user_id: '__IG_USER_ID__',
             permissions: scenario.perms ?? ALL_SCOPES,
           },
         ],
-      });
+      }).replace('"__IG_USER_ID__"', '9010384112255891');
+      return send(response, 200, body);
     }
     if (request.method === 'GET' && path === '/graph.instagram.com/v23.0/access_token') {
       const token = url.searchParams.get('access_token') ?? '';

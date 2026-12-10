@@ -5,8 +5,8 @@ import { buildRequestContext } from '@/server/authz/context';
 import { ForbiddenError, NotFoundError, ServiceUnavailableError } from '@/server/lib/errors';
 import { standaloneErrorResponse } from '@/server/lib/standalone-page';
 import { CLIENT_ROUTES, withPanelError } from '@/shared/panel-notices';
-import { INSTAGRAM_CONNECTION_MESSAGES } from '@/shared/rules/integrations';
 import { loginUrl, ROUTES } from '@/shared/routes';
+import { INSTAGRAM_CONNECTION_MESSAGES } from '@/shared/rules/integrations';
 import { startInstagramConnection } from './actions/start-connection';
 import { clientReturnUrl } from './return-url';
 
