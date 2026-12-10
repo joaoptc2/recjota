@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   type FormEvent,
   type ReactNode,
+  type Ref,
   startTransition,
   useCallback,
   useEffect,
@@ -175,9 +176,15 @@ function MediaThumb({ item }: { item: ComposerMedia }) {
   );
 }
 
-function StatusLine({ post }: { post: ComposerPostState }) {
+function StatusLine({ post, ref }: { post: ComposerPostState; ref?: Ref<HTMLDivElement> }) {
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="composer-status">
+    // Focável pelo script (fora da ordem do Tab): alvo do foco que estava na tela de releitura.
+    <div
+      ref={ref}
+      tabIndex={-1}
+      className="flex flex-wrap items-center gap-2"
+      data-testid="composer-status"
+    >
       <Badge classes={post.statusClasses}>{post.statusLabel}</Badge>
       <Badge classes={post.approvalClasses}>{post.approvalLabel}</Badge>
       <span className="text-xs text-slate-500 dark:text-slate-400">versão {post.version}</span>
@@ -208,22 +215,41 @@ function rememberSavedHere(post: ComposerPostState): void {
   }
 }
 
-/** Sem resposta da releitura em tanto tempo, o formulário aparece com o que veio (VS-03). */
-const RELOAD_GIVE_UP_MS = 8_000;
+/**
+ * Sem resposta da releitura em tanto tempo, a tela oferece recarregar a página inteira (VS-03).
+ * Nunca mostra o formulário velho: a resposta que chegasse depois remontaria o composer e
+ * apagaria o que tivesse sido digitado nele (LS-1).
+ */
+const RELOAD_SLOW_MS = 8_000;
+
+/**
+ * Endereço em que o foco estava dentro da tela de releitura (o "Recarregar"), para o
+ * formulário que a substitui levá-lo a um alvo previsível em vez do `<body>` (a resposta
+ * tardia remonta o composer e tira o botão da tela; ARQUITETURA §15). Vive com o JavaScript
+ * da página, como `lockVersionsSavedHere`; o formulário consome na montagem.
+ */
+let reloadFocusPath: string | null = null;
 
 /**
  * Releitura do composer restaurado pelo histórico com dados velhos (VS-03): pede ao servidor
- * a versão atual (`router.refresh()`) e, enquanto ela não chega, mostra só o aviso, sem o
- * formulário velho (nada digitado ali se perderia na troca). Com os dados novos a página
- * remonta o composer (a `key` leva versão e token). Se a releitura terminar sem dados mais
- * novos (ou não terminar em 8 s), `onSettled` mostra o formulário com o que veio: o
- * salvamento recebe então a recusa de edição simultânea, que diz o que fazer.
+ * a versão atual (`router.refresh()`) e, enquanto ela não chega, mostra só "Carregando a
+ * versão atual do post…", nunca o formulário velho. Com os dados novos a página remonta o
+ * composer (a `key` leva versão e token), e o formulário aparece já com o post como está:
+ * nada foi digitado, nada se perde. Passados 8 s sem resposta, acrescenta "Está demorando.
+ * Recarregue a página para ver a versão atual." com o botão "Recarregar" (recarga completa);
+ * a releitura continua correndo e, se chegar, troca o aviso pelo formulário atual. A mesma
+ * mensagem aparece de imediato se a releitura terminar sem trazer dados mais novos (falhou:
+ * o composer continua montado com os dados velhos). Antes, depois dos 8 s, o formulário velho
+ * aparecia e a resposta tardia o trocava sem aviso, apagando o que a pessoa tivesse escrito
+ * (LS-1). Falha de rede no `refresh()` o próprio Next resolve recarregando a página inteira.
  */
-function ComposerReload({ onSettled }: { onSettled: () => void }) {
+function ComposerReload() {
   const router = useRouter();
   const [pending, startReload] = useTransition();
   const started = useRef(false);
   const sawPending = useRef(false);
+  const [slow, setSlow] = useState(false);
+  const [failed, setFailed] = useState(false);
   if (pending) {
     sawPending.current = true;
   }
@@ -237,23 +263,47 @@ function ComposerReload({ onSettled }: { onSettled: () => void }) {
     });
   }, [router]);
   useEffect(() => {
+    // A releitura terminou e o composer não foi remontado: não veio nada mais novo.
     if (sawPending.current && !pending) {
-      onSettled();
+      setFailed(true);
     }
-  }, [pending, onSettled]);
+  }, [pending]);
   useEffect(() => {
-    const timer = setTimeout(onSettled, RELOAD_GIVE_UP_MS);
+    const timer = setTimeout(() => setSlow(true), RELOAD_SLOW_MS);
     return () => clearTimeout(timer);
-  }, [onSettled]);
+  }, []);
+  const stuck = slow || failed;
   return (
-    <p
-      role="status"
-      className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400"
-      data-testid="composer-reloading"
-    >
-      <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />
-      {COMPOSER_MESSAGES.reloadingRestored}
-    </p>
+    <div className="min-w-0 space-y-3" data-testid="composer-reloading">
+      <div role="status" className="space-y-1 text-sm text-slate-600 dark:text-slate-400">
+        <p className="flex items-center gap-2">
+          {!failed && <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />}
+          {COMPOSER_MESSAGES.reloadingRestored}
+        </p>
+        {stuck && <p data-testid="composer-reload-slow">{COMPOSER_MESSAGES.reloadingSlow}</p>}
+      </div>
+      {stuck && (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            window.location.reload();
+          }}
+          onFocus={() => {
+            reloadFocusPath = window.location.pathname;
+          }}
+          onBlur={(event) => {
+            // Só o foco que foi para outro controle da página; o que some com o botão (a
+            // resposta tardia remontou o composer) não tem destino e fica para o formulário.
+            if (event.relatedTarget !== null) {
+              reloadFocusPath = null;
+            }
+          }}
+        >
+          Recarregar
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -262,24 +312,23 @@ export function PostComposer(props: {
   /** Seletor de cliente do post novo (some quando o post passa a existir). */
   clientPicker?: ReactNode;
 }) {
-  const [reloadSettled, setReloadSettled] = useState(false);
-  const settle = useCallback(() => setReloadSettled(true), []);
   const post = props.data.post;
-  // Lido só na montagem (o endereço muda com o salvamento automático do post novo, e o
-  // formulário em uso nunca pode sumir): o "Novo post" restaurado pelo Voltar no endereço do
-  // post que ele já criou relê a tela, em vez de mostrar o formulário vazio (VS-03).
-  const [newOverSaved] = useState(
+  // Decidido só na montagem: o formulário em uso nunca vira a tela de releitura (o salvamento
+  // desta aba sobe o token guardado acima do que a página trouxe), e a tela de releitura só
+  // sai com a remontagem que traz os dados novos (`key`). O endereço muda com o salvamento
+  // automático do post novo: o "Novo post" restaurado pelo Voltar no endereço do post que ele
+  // já criou relê a tela, em vez de mostrar o formulário vazio (VS-03).
+  const [reload] = useState(
     () =>
-      post === null &&
-      newComposerOverSavedPost(typeof window === 'undefined' ? null : window.location.pathname),
-  );
-  if (
-    !reloadSettled &&
-    (newOverSaved ||
+      (post === null &&
+        newComposerOverSavedPost(
+          typeof window === 'undefined' ? null : window.location.pathname,
+        )) ||
       (post !== null &&
-        composerDataBehindSavedHere(lockVersionsSavedHere.get(post.ulid), post.lockVersion)))
-  ) {
-    return <ComposerReload onSettled={settle} />;
+        composerDataBehindSavedHere(lockVersionsSavedHere.get(post.ulid), post.lockVersion)),
+  );
+  if (reload) {
+    return <ComposerReload />;
   }
   return <ComposerForm {...props} />;
 }
@@ -318,6 +367,20 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
   const showPageNoticeRef = useRef(showPageNotice);
   showPageNoticeRef.current = showPageNotice;
   const startedNew = data.post === null;
+  const statusRef = useRef<HTMLDivElement>(null);
+  // Montado no lugar da tela de releitura que tinha o foco (o "Recarregar" que a resposta
+  // tardia tirou da tela): o foco vai para a situação do post, que diz a versão que chegou, em
+  // vez de cair no <body> (ARQUITETURA §15). Quem já está em outro controle continua lá.
+  useEffect(() => {
+    const path = reloadFocusPath;
+    reloadFocusPath = null;
+    if (
+      path === window.location.pathname &&
+      isFocusUnclaimed(document.activeElement, document.body, [])
+    ) {
+      statusRef.current?.focus();
+    }
+  }, []);
 
   const [fields, setFields] = useState<ComposerFields>(() => ({ ...data.initial }));
   const [extraAccounts, setExtraAccounts] = useState<string[]>([]);
@@ -798,7 +861,7 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
         ))}
 
         <div className="min-w-0 space-y-4">
-          {post !== null && <StatusLine post={post} />}
+          {post !== null && <StatusLine post={post} ref={statusRef} />}
 
           {approved && <Alert type="info">{COMPOSER_MESSAGES.approvedEdit}</Alert>}
           {post?.status === PostStatus.AwaitingClient && (

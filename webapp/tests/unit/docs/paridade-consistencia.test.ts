@@ -12,18 +12,23 @@ import { describe, expect, it } from 'vitest';
  * branco ou sem indentação encerra o item.
  *
  * Checagens:
- * 0. Toda linha com cara de item (`- [?] ID`, com qualquer marcador, recuo
- *    ou `*`) é lida como item: `[X]`, `[-]` ou um item recuado sumiriam das
- *    checagens abaixo sem aviso. E nenhuma nota "No webapp" fica solta (uma
- *    linha em branco entre o item e a nota a desligaria do item).
+ * 0. Toda linha com cara de item (`- [?] ID` com qualquer marcador de lista
+ *    do Markdown — `-`, `*`, `+`, `1.`, `1)` —, recuo ou espaços a mais) é
+ *    lida como item: `[X]`, `[-]`, `+ [ ]`, `1. [ ]`, `- [ ]  ID` ou um item
+ *    recuado sumiriam das checagens abaixo sem aviso. E nenhuma nota
+ *    "No webapp" fica solta (uma linha em branco entre o item e a nota a
+ *    desligaria do item).
  * 1. Itens que citam o mesmo teste do Laravel (`Classe::test_*`, ou o
  *    `test_*` com a classe tirada do arquivo em "fonte") não ficam um [x] e
  *    outro [ ] sem nota "No webapp".
- * 2. ID de paridade citado em tests/**\/*.ts(x) não fica [ ] sem nota.
+ * 2. ID de paridade citado em tests/**\/*.ts(x) existe nas listas (um item
+ *    apagado, renumerado ou escrito de um jeito que o parser não lê seria
+ *    apontado pelo arquivo de teste que o cita) e não fica [ ] sem nota.
  * 3. Nota que deixa algo para depois sem dizer quando ("no passo dela/deles",
- *    "nos passos", "do próximo passo", "no passo seguinte"...) diz a fase
- *    (C, D ou E). A frase de tela "diz o próximo passo" (regra dos estados
- *    vazios) não é adiamento e não conta.
+ *    "nos passos", "do próximo passo", "no passo seguinte", "fica para
+ *    depois", "numa fase futura"...) diz a fase (C, D ou E). A frase de tela
+ *    "diz o próximo passo" (regra dos estados vazios) e a ordem "vai para
+ *    depois de" não são adiamento e não contam.
  * 4. Nenhum item tem duas notas "No webapp".
  * 5. Toda nota de item usa o rótulo "No webapp" (outro rótulo escaparia das
  *    checagens 1, 2 e 4).
@@ -52,8 +57,11 @@ type Item = {
 type ParsedList = { items: Item[]; problems: string[] };
 
 const ITEM = /^- \[( |x)\] ([A-Z][A-Z0-9]*-\d+)\b(.*)$/;
-/** Qualquer linha que pareça item, com qualquer marcador, recuo ou `*`. */
-const ITEM_LIKE = /^\s*[-*] \[.\] [A-Z][A-Z0-9]*-\d+/;
+/**
+ * Qualquer linha que pareça item: marcador de lista do Markdown (`-`, `*`,
+ * `+`, `1.`, `1)`), recuo e espaços em qualquer quantidade, caixa `[?]`.
+ */
+const ITEM_LIKE = /^\s*(?:[-*+]|\d+[.)])\s+\[.\]\s+[A-Z][A-Z0-9]*-\d+/;
 const SUB_BULLET = /^\s+- /;
 const CONTINUATION = /^\s+\S/;
 const WEBAPP_NOTE = /^\s+- \*\*No webapp\b/;
@@ -185,14 +193,24 @@ function sameLaravelTestProblems(groups: Map<string, Item[]>): string[] {
   return problems;
 }
 
-/** Checagem 2. `citedBy`: ID → arquivos de teste que o citam. */
+/**
+ * Checagem 2. `citedBy`: ID → arquivos de teste que o citam. ID que não está
+ * em lista nenhuma também é problema: o item foi apagado ou renumerado, ou
+ * está escrito de um jeito que o parser não lê (e então sumiria das outras
+ * checagens sem aviso).
+ */
 function citedIdProblems(items: Item[], citedBy: Map<string, Set<string>>): string[] {
   const byId = new Map(items.map((item) => [item.id, item]));
   const problems: string[] = [];
   for (const [id, files] of [...citedBy.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const item = byId.get(id);
-    if (item && !item.checked && !hasWebappNote(item)) {
-      problems.push(`${where(item)} citado em ${[...files].sort().join(', ')}`);
+    const cited = [...files].sort().join(', ');
+    if (!item) {
+      problems.push(
+        `${id} citado em ${cited} não existe nas listas (item apagado, renumerado ou escrito de um jeito que o parser não lê?)`,
+      );
+    } else if (!item.checked && !hasWebappNote(item)) {
+      problems.push(`${where(item)} citado em ${cited}`);
     }
   }
   return problems;
@@ -204,7 +222,9 @@ function citedIdProblems(items: Item[], citedBy: Map<string, Set<string>>): stri
  * o próximo passo", "o aviso com o próximo passo" e "e o próximo passo" são a
  * frase da regra dos estados vazios (o texto da tela diz o que fazer) e não
  * casam: o adiamento sempre vem depois de preposição (no, do, pelo, para o,
- * até o).
+ * até o). "Fica para depois" e "numa fase futura" também são adiamento; "vai
+ * para depois de qualquer taxa" (ordem) não é: "para depois" seguido de
+ * "de/do/da" não casa.
  */
 const DEFERRED = new RegExp(
   [
@@ -214,6 +234,8 @@ const DEFERRED = new RegExp(
     String.raw`\b(?:para|até) [oa]s? próxim[oa]s? (?:passos?|etapas?|fases?)\b`,
     String.raw`\b(?:n|d|pel)[oa]s? (?:passos?|etapas?|fases?) seguintes?\b`,
     String.raw`\b(?:para|até) [oa]s? (?:passos?|etapas?|fases?) seguintes?\b`,
+    String.raw`\bpara depois\b(?!\s+d[aeo]s?\b)`,
+    String.raw`\bfases? futuras?\b`,
   ].join('|'),
   'i',
 );
@@ -284,7 +306,7 @@ describe('listas de paridade', () => {
     expect(sameLaravelTestProblems(groups)).toEqual([]);
   });
 
-  it('ID de paridade citado em tests/ não está [ ] sem nota "No webapp"', () => {
+  it('ID de paridade citado em tests/ existe nas listas e não está [ ] sem nota "No webapp"', () => {
     const prefixes = [...new Set(items.map((item) => item.id.replace(/-\d+$/, '')))].sort();
     const idPattern = new RegExp(`\\b(?:${prefixes.join('|')})-\\d+\\b`, 'g');
     const citedBy = new Map<string, Set<string>>();
@@ -299,7 +321,7 @@ describe('listas de paridade', () => {
     expect(citedIdProblems(items, citedBy)).toEqual([]);
   });
 
-  it('nota que deixa algo para depois ("no passo dela", "do próximo passo"...) diz a fase de destino', () => {
+  it('nota que deixa algo para depois ("no passo dela", "do próximo passo", "fica para depois"...) diz a fase de destino', () => {
     expect(deferredWithoutPhaseProblems(items)).toEqual([]);
   });
 
@@ -342,6 +364,26 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(problems[4]).toMatch(/^montado\.md:6: .*- \[ \] TESTE-006/);
   });
 
+  it('outros marcadores de lista do Markdown e espaços a mais também são citados com a linha', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item normal',
+      '+ [ ] TESTE-002 — marcador +',
+      '1. [ ] TESTE-003 — lista numerada com ponto',
+      '2) [x] TESTE-004 — lista numerada com parêntese',
+      '- [ ]  TESTE-005 — dois espaços antes do ID',
+      '-  [ ] TESTE-006 — dois espaços depois do marcador',
+      '- [x]\tTESTE-007 — tab antes do ID',
+      '10. [ ] TESTE-008 — número de dois dígitos',
+    ]);
+    expect(parsed.map((item) => item.id)).toEqual(['TESTE-001']);
+    expect(problems.map((problem) => problem.split(': ')[0])).toEqual(
+      [2, 3, 4, 5, 6, 7, 8].map((line) => `montado.md:${line}`),
+    );
+    expect(problems[0]).toMatch(/\+ \[ \] TESTE-002/);
+    expect(problems[1]).toMatch(/1\. \[ \] TESTE-003/);
+    expect(problems[3]).toMatch(/- \[ \] {2}TESTE-005/);
+  });
+
   it('nota "No webapp" separada do item por linha em branco é citada como solta', () => {
     const { items: parsed, problems } = parse([
       '- [x] TESTE-001 — item',
@@ -378,7 +420,25 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(emptyNoteProblems(parsed)).toHaveLength(2);
   });
 
-  it('checagem 3: adiamento sem fase é pego; com a fase passa; a frase de tela não conta', () => {
+  it('checagem 2: ID citado em teste que não existe nas listas é apontado pelo arquivo de teste', () => {
+    // TESTE-002 está escrito com "+": o parser não o lê, e a checagem 0 o cita.
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item',
+      '+ [ ] TESTE-002 — marcador que o parser não lê',
+    ]);
+    expect(problems).toHaveLength(1);
+    const cited = new Map([
+      ['TESTE-001', new Set(['tests/a.test.ts'])],
+      ['TESTE-002', new Set(['tests/b.test.ts', 'tests/a.test.ts'])],
+      ['TESTE-099', new Set(['tests/e2e/c.spec.ts'])],
+    ]);
+    expect(citedIdProblems(parsed, cited)).toEqual([
+      'TESTE-002 citado em tests/a.test.ts, tests/b.test.ts não existe nas listas (item apagado, renumerado ou escrito de um jeito que o parser não lê?)',
+      'TESTE-099 citado em tests/e2e/c.spec.ts não existe nas listas (item apagado, renumerado ou escrito de um jeito que o parser não lê?)',
+    ]);
+  });
+
+  it('checagem 3: adiamento sem fase é pego; com a fase passa; a frase de tela e a ordem "para depois de" não contam', () => {
     const note = (text: string) => `  - **No webapp:** ${text}`;
     const deferred = [
       '`validatePostMediaForPlatform` para o composer do próximo passo.',
@@ -389,17 +449,29 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'o restante fica no passo dela.',
       'as demais telas nos passos deles.',
       'o seletor chega na próxima etapa.',
+      'o restante fica para depois.',
+      'o seletor fica para uma fase futura.',
+      'as telas ficam para fases futuras.',
     ];
     const screenPhrase = [
       'sem vínculo, estado vazio que diz o próximo passo (seção 16).',
       'o painel mostra o aviso com o próximo passo no lugar das seções.',
       'os estados vazios dizem o próximo passo, como manda a regra.',
       'os indicadores como "indisponível" e o próximo passo (D2).',
+      'a taxa nula vai para depois de qualquer taxa (inclusive 0).',
+      'os e-mails ficam na outbox para depois do commit.',
     ];
     const { items: parsed } = parse(
-      [...deferred, ...screenPhrase, 'o resto fica para o próximo passo (Fase D).'].flatMap(
-        (text, index) => [`- [ ] TESTE-${String(index + 1).padStart(3, '0')} — item`, note(text)],
-      ),
+      [
+        ...deferred,
+        ...screenPhrase,
+        'o resto fica para o próximo passo (Fase D).',
+        'o restante fica para depois (Fase C).',
+        'o seletor fica para uma fase futura (Fase E).',
+      ].flatMap((text, index) => [
+        `- [ ] TESTE-${String(index + 1).padStart(3, '0')} — item`,
+        note(text),
+      ]),
     );
     const flagged = deferredWithoutPhaseProblems(parsed).map((problem) => problem.split(' ')[0]);
     expect(flagged).toEqual(

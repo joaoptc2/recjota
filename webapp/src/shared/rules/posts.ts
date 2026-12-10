@@ -287,6 +287,12 @@ export const COMPOSER_MESSAGES = Object.freeze({
    * gravou (VS-03): a tela relê o post antes de mostrar o formulário.
    */
   reloadingRestored: 'Carregando a versão atual do post…',
+  /**
+   * A releitura passou de 8 s ou terminou sem dados mais novos: o formulário velho nunca
+   * aparece (a resposta tardia o trocaria e apagaria o que fosse digitado, LS-1); o botão
+   * "Recarregar" ao lado recarrega a página inteira.
+   */
+  reloadingSlow: 'Está demorando. Recarregue a página para ver a versão atual.',
 });
 
 /**

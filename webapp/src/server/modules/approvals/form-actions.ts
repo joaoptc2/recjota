@@ -265,6 +265,9 @@ export async function reissueLinkAction(linkUlid: string): Promise<ActionResult<
   try {
     const ctx = await getRequestContext();
     const result = await reissueApprovalLink(ctx, { linkUlid });
+    // O link novo leva o destinatário do reemitido (e-mail, só o nome ou nenhum): o link só com
+    // nome continua sendo de uma pessoa e recebe o texto "desta pessoa", como o diálogo dele
+    // promete; antes saía avulso e o retorno dizia que os avulsos do post caíram (LT-01).
     const avulso = result.link.recipientEmail === null && result.link.recipientName === null;
     // O lote revoga os links de lote da pessoa no cliente inteiro: o texto não fala
     // em "este post" (B-13).

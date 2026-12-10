@@ -480,6 +480,21 @@ describe('melhores horários (POSTS-082, POSTS-083, POSTS-177, POSTS-299)', () =
     expect(hours[2]).toEqual({ hour: 10, engagement: 2.35, posts: 10 });
   });
 
+  it('empate no engajamento: a hora menor vem antes, qualquer que seja a ordem de chegada; o número de posts não desempata (METRICAS-283)', () => {
+    const posts = [
+      ...measured(20, '2026-01-10T23:00:00Z', 4), // 20h no fuso do cliente, 20 posts
+      ...measured(8, '2026-01-10T12:00:00Z', 4), // 09h, 8 posts
+      ...measured(2, '2026-01-10T15:00:00Z', 1), // 12h
+    ];
+    const expected = [
+      { hour: 9, engagement: 4, posts: 8 },
+      { hour: 20, engagement: 4, posts: 20 },
+      { hour: 12, engagement: 1, posts: 2 },
+    ];
+    expect(bestPostingHours(posts, SP)).toEqual(expected);
+    expect(bestPostingHours([...posts].reverse(), SP)).toEqual(expected);
+  });
+
   it('sem base, a frase diz "indisponível" e quanto falta (não inventa horário)', () => {
     expect(bestHoursSentence([])).toBeNull();
     expect(bestHoursUnavailableSentence(0)).toBe(

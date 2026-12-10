@@ -1,3 +1,4 @@
+import type { Page, Request, Route } from '@playwright/test';
 import { clientUser, connectedAccount, postState, readyPost } from './approval-helpers';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
 import {
@@ -23,6 +24,145 @@ import {
 
 const CONFLICT =
   'Este post mudou depois que esta tela abriu, em outra aba, por outra pessoa, por um envio para aprovação ou por uma decisão do cliente';
+
+const SLOW_RELOAD = 'Está demorando. Recarregue a página para ver a versão atual.';
+
+/**
+ * Segura a releitura do composer (o `router.refresh()`: GET da tela de edição com o cabeçalho
+ * `rsc`, sem ser pré-carga nem Server Action) até `release()`, ou a derruba com `fail()`. A
+ * página (documento) e o resto passam direto. `requested` resolve quando a releitura chega.
+ * `stop()` solta o que ainda estiver preso e tira a rota esperando o manipulador terminar.
+ */
+function isComposerReload(request: Request): boolean {
+  const headers = request.headers();
+  return (
+    request.method() === 'GET' &&
+    headers.rsc === '1' &&
+    headers['next-router-prefetch'] === undefined &&
+    headers['next-router-segment-prefetch'] === undefined &&
+    headers['next-action'] === undefined
+  );
+}
+
+async function holdComposerReload(page: Page, editPath: string) {
+  let settle: (outcome: 'release' | 'fail') => void = () => {};
+  const settled = new Promise<'release' | 'fail'>((resolve) => {
+    settle = resolve;
+  });
+  let markRequested: () => void = () => {};
+  const requested = new Promise<void>((resolve) => {
+    markRequested = resolve;
+  });
+  const handler = async (route: Route) => {
+    if (!isComposerReload(route.request())) {
+      await route.continue();
+      return;
+    }
+    markRequested();
+    const outcome = await settled;
+    // A página pode ter sido recarregada ("Recarregar") e largado o pedido preso.
+    if (outcome === 'fail') {
+      await route.abort('internetdisconnected').catch(() => undefined);
+    } else {
+      await route.continue().catch(() => undefined);
+    }
+  };
+  await page.route((url) => url.pathname === editPath, handler);
+  return {
+    requested,
+    release: () => settle('release'),
+    fail: () => settle('fail'),
+    stop: async () => {
+      settle('release');
+      await page.unrouteAll({ behavior: 'wait' });
+    },
+  };
+}
+
+/**
+ * Grava a resposta da primeira releitura do composer (o `router.refresh()`) e, depois de
+ * `replayNext()`, responde a releitura seguinte com a resposta gravada: dados mais velhos que
+ * o que a aba gravou desde então, como uma releitura que termina sem trazer nada mais novo.
+ * As demais passam direto. `stop()` tira a rota esperando o manipulador terminar.
+ */
+async function recordComposerReload(page: Page, editPath: string) {
+  let recorded: { status: number; headers: Record<string, string>; body: Buffer } | null = null;
+  let replay = false;
+  let markRecorded: () => void = () => {};
+  const recordedOnce = new Promise<void>((resolve) => {
+    markRecorded = resolve;
+  });
+  let markReplayed: () => void = () => {};
+  const replayed = new Promise<void>((resolve) => {
+    markReplayed = resolve;
+  });
+  const handler = async (route: Route) => {
+    if (!isComposerReload(route.request())) {
+      await route.continue();
+      return;
+    }
+    if (recorded === null) {
+      const response = await route.fetch();
+      const body = await response.body();
+      // O corpo já vem descomprimido: a reprodução não pode repetir a codificação nem o tamanho.
+      const headers = Object.fromEntries(
+        Object.entries(response.headers()).filter(
+          ([name]) => !['content-encoding', 'content-length', 'transfer-encoding'].includes(name),
+        ),
+      );
+      recorded = { status: response.status(), headers, body };
+      await route.fulfill({ status: recorded.status, headers, body });
+      markRecorded();
+      return;
+    }
+    if (replay) {
+      replay = false;
+      await route.fulfill(recorded);
+      markReplayed();
+      return;
+    }
+    await route.continue();
+  };
+  await page.route((url) => url.pathname === editPath, handler);
+  return {
+    recorded: recordedOnce,
+    replayed,
+    replayNext: () => {
+      replay = true;
+    },
+    stop: () => page.unrouteAll({ behavior: 'wait' }),
+  };
+}
+
+/**
+ * Salva o post no composer (versão 2), sai pelo link "Post" do topo e devolve o caminho da
+ * edição: o Voltar seguinte restaura o composer com os dados de quando a tela abriu (versão
+ * 1), mais velhos que o que a aba gravou, e o composer relê o post.
+ */
+async function saveAndLeaveComposer(page: Page, tag: string, label: string) {
+  const client = await planningClient(`${label} e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({ clientId: client.id, accountId, caption: `${label} ${tag}` });
+  const editPath = `/painel/posts/${post.ulid}/editar`;
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(editPath);
+  const caption = page.getByLabel('Legenda');
+  await waitForHydration(caption);
+  await caption.fill(`${label} ${tag} versão 2`);
+  const save = page.getByRole('button', { name: 'Salvar rascunho' });
+  await save.scrollIntoViewIfNeeded();
+  await save.click();
+  await expect(page.getByTestId('composer-status')).toContainText('versão 2');
+  const backLink = page.getByRole('link', { name: 'Post', exact: true }).first();
+  await waitForHydration(backLink);
+  await backLink.click();
+  await expect(page).toHaveURL(new RegExp(`/painel/posts/${post.ulid}$`));
+  await expect(page.getByTestId('approval-panel')).toBeVisible();
+  return { post, editPath };
+}
 
 test('composer: depois de "Enviar para aprovação", o Voltar do navegador mostra o post como ficou e salvar não dá 409', async ({
   page,
@@ -215,4 +355,194 @@ test('composer: post novo criado pelo salvamento automático, sair e Voltar: a t
   });
   expect(posts).toEqual([{ caption: `Novo ${tag} depois de voltar`, current_version: 2 }]);
   await expectNoHorizontalOverflow(page);
+});
+
+test.describe('releitura do composer lenta ou com falha', () => {
+  // Sem o service worker: o `page.route` que segura a releitura não pode ser contornado por ele.
+  test.use({ serviceWorkers: 'block' });
+
+  test('composer: a releitura do Voltar passa de 8 s: só o aviso, com "Recarregar", nunca o formulário velho; a resposta tardia traz o formulário atual e o foco vai para a situação do post (LS-1)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tag = suffix();
+    const { post, editPath } = await saveAndLeaveComposer(page, tag, 'Releitura lenta');
+    const reload = await holdComposerReload(page, editPath);
+    try {
+      const before = Date.now();
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      const reloading = page.getByTestId('composer-reloading');
+      await expect(reloading).toContainText('Carregando a versão atual do post…');
+      await reload.requested;
+      // Nada do formulário velho (versão 1) enquanto a releitura não chega.
+      await expect(page.getByLabel('Legenda')).toHaveCount(0);
+      await expect(page.getByTestId('composer-status')).toHaveCount(0);
+
+      const slow = page.getByTestId('composer-reload-slow');
+      await expect(slow).toHaveText(SLOW_RELOAD, { timeout: 20_000 });
+      // O aviso de demora vem do prazo de 8 s, não de a releitura ter "terminado".
+      expect(Date.now() - before).toBeGreaterThanOrEqual(8_000);
+      await expect(reloading.getByRole('status')).toContainText(SLOW_RELOAD);
+      const reloadButton = reloading.getByRole('button', { name: 'Recarregar' });
+      await expect(reloadButton).toBeVisible();
+      await expect(page.getByLabel('Legenda')).toHaveCount(0);
+      await expect(page.getByTestId('composer-status')).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
+
+      // Quem está no "Recarregar" quando a resposta chega não perde o foco para o <body>.
+      await waitForHydration(reloadButton);
+      await reloadButton.focus();
+      reload.release();
+
+      const status = page.getByTestId('composer-status');
+      await expect(status).toContainText('versão 2');
+      const caption = page.getByLabel('Legenda');
+      await expect(caption).toHaveValue(`Releitura lenta ${tag} versão 2`);
+      await expect(reloading).toHaveCount(0);
+      await expect(status).toBeFocused();
+
+      // Salvar dali grava a versão 3, sem a recusa de edição simultânea.
+      await waitForHydration(caption);
+      await caption.fill(`Releitura lenta ${tag} versão 3`);
+      const save = page.getByRole('button', { name: 'Salvar rascunho' });
+      await save.scrollIntoViewIfNeeded();
+      await save.click();
+      await expect(page.getByTestId('save-feedback')).toHaveText('Rascunho salvo.');
+      await expect(status).toContainText('versão 3');
+      expect((await postState(post.ulid)).version).toBe(3);
+      await expectNoHorizontalOverflow(page);
+    } finally {
+      await reload.stop();
+    }
+  });
+
+  test('composer: releitura do Voltar sem resposta: "Recarregar" recarrega a página inteira e mostra o formulário atual (LS-1)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tag = suffix();
+    const { post, editPath } = await saveAndLeaveComposer(page, tag, 'Recarregar');
+    const reload = await holdComposerReload(page, editPath);
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      await reload.requested;
+      // Marca nesta página: some só com a recarga completa.
+      await page.evaluate(() => {
+        (window as unknown as { __semRecarga?: boolean }).__semRecarga = true;
+      });
+      const reloading = page.getByTestId('composer-reloading');
+      await expect(page.getByTestId('composer-reload-slow')).toHaveText(SLOW_RELOAD, {
+        timeout: 20_000,
+      });
+      await expect(page.getByLabel('Legenda')).toHaveCount(0);
+      const reloadButton = reloading.getByRole('button', { name: 'Recarregar' });
+      await waitForHydration(reloadButton);
+      await reloadButton.click();
+
+      const status = page.getByTestId('composer-status');
+      await expect(status).toContainText('versão 2');
+      await expect(page.getByLabel('Legenda')).toHaveValue(`Recarregar ${tag} versão 2`);
+      await expect(page.getByTestId('composer-reloading')).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __semRecarga?: boolean }).__semRecarga ?? false,
+        ),
+      ).toBe(false);
+      expect((await postState(post.ulid)).version).toBe(2);
+      await expectNoHorizontalOverflow(page);
+    } finally {
+      await reload.stop();
+    }
+  });
+
+  test('composer: releitura do Voltar que termina sem dados mais novos: o aviso e "Recarregar" aparecem de imediato, sem o ícone girando, e nunca o formulário velho (LS-1)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tag = suffix();
+    const label = 'Releitura sem novidade';
+    const { post, editPath } = await saveAndLeaveComposer(page, tag, label);
+    const reload = await recordComposerReload(page, editPath);
+    try {
+      // Primeiro Voltar: a releitura traz a versão 2 (e fica gravada).
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      await reload.recorded;
+      const status = page.getByTestId('composer-status');
+      await expect(status).toContainText('versão 2');
+      const caption = page.getByLabel('Legenda');
+      await expect(caption).toHaveValue(`${label} ${tag} versão 2`);
+
+      // A aba grava a versão 3 e sai de novo pela página do post.
+      await waitForHydration(caption);
+      await caption.fill(`${label} ${tag} versão 3`);
+      const save = page.getByRole('button', { name: 'Salvar rascunho' });
+      await save.scrollIntoViewIfNeeded();
+      await save.click();
+      await expect(status).toContainText('versão 3');
+      const backLink = page.getByRole('link', { name: 'Post', exact: true }).first();
+      await waitForHydration(backLink);
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`/painel/posts/${post.ulid}$`));
+      await expect(page.getByTestId('approval-panel')).toBeVisible();
+
+      // Segundo Voltar: a releitura termina com a versão 2 de novo, mais velha que a 3 gravada aqui.
+      reload.replayNext();
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      await reload.replayed;
+      const reloading = page.getByTestId('composer-reloading');
+      await expect(page.getByTestId('composer-reload-slow')).toHaveText(SLOW_RELOAD);
+      // O ícone girando é o da espera: a releitura já terminou, não é o prazo de 8 s.
+      await expect(reloading.locator('.animate-spin')).toHaveCount(0);
+      await expect(reloading.getByRole('status')).toContainText(SLOW_RELOAD);
+      const reloadButton = reloading.getByRole('button', { name: 'Recarregar' });
+      await expect(reloadButton).toBeVisible();
+      await expect(caption).toHaveCount(0);
+      await expect(status).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
+
+      await waitForHydration(reloadButton);
+      await reloadButton.click();
+      await expect(status).toContainText('versão 3');
+      await expect(caption).toHaveValue(`${label} ${tag} versão 3`);
+      await expect(reloading).toHaveCount(0);
+      expect((await postState(post.ulid)).version).toBe(3);
+    } finally {
+      await reload.stop();
+    }
+  });
+
+  test('composer: releitura do Voltar que falha na rede: a página é recarregada inteira e mostra o formulário atual, nunca o velho (LS-1)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tag = suffix();
+    const { editPath } = await saveAndLeaveComposer(page, tag, 'Releitura sem rede');
+    const reload = await holdComposerReload(page, editPath);
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      await reload.requested;
+      await page.evaluate(() => {
+        (window as unknown as { __semRecarga?: boolean }).__semRecarga = true;
+      });
+      await expect(page.getByLabel('Legenda')).toHaveCount(0);
+      reload.fail();
+
+      const status = page.getByTestId('composer-status');
+      await expect(status).toContainText('versão 2');
+      await expect(page.getByLabel('Legenda')).toHaveValue(`Releitura sem rede ${tag} versão 2`);
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __semRecarga?: boolean }).__semRecarga ?? false,
+        ),
+      ).toBe(false);
+      await expectNoHorizontalOverflow(page);
+    } finally {
+      await reload.stop();
+    }
+  });
 });

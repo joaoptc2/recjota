@@ -891,6 +891,76 @@ test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo
   await expect(page.getByRole('heading', { name: 'Aprovar post' })).toBeVisible();
 });
 
+test('página do post: "Reemitir" num link só com nome (importado do Laravel): o diálogo e o retorno falam da pessoa, o link novo leva o nome, só os links dela caem e o avulso continua valendo (LT-01)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const tag = suffix();
+  const client = await planningClient(`Link só com nome e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  const accountId = await connectedAccount(client.id, `conta_${tag}`);
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Post do link com nome ${tag}`,
+    status: 'awaiting_client',
+  });
+  await pendingApproval(client.id, post.id);
+  // Nome sem e-mail, como o importador traz do Laravel; e um link avulso de verdade.
+  const anaUlid = newUlid();
+  const biaUlid = newUlid();
+  const avulsoUlid = newUlid();
+  await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    recipientName: `Ana ${tag}`,
+    ulid: anaUlid,
+  });
+  await magicLink({
+    clientId: client.id,
+    postId: post.id,
+    recipientName: `Bia ${tag}`,
+    ulid: biaUlid,
+  });
+  await magicLink({ clientId: client.id, postId: post.id, ulid: avulsoUlid });
+
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/${post.ulid}`);
+  await openSummary(page, 'Links enviados (3)');
+  const links = page.getByTestId('approval-links');
+  const ana = links.locator(`[data-link="${anaUlid}"]`);
+  const reissue = ana.getByRole('button', { name: 'Reemitir' });
+  await waitForHydration(reissue);
+  await reissue.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText(`Reemitir o link de Ana ${tag}?`);
+  await expect(dialog).toContainText(
+    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo. Este link não tem e-mail: o novo aparece aqui para copiar ou mandar por WhatsApp.',
+  );
+  await dialog.getByRole('button', { name: 'Reemitir' }).click();
+
+  const feedback = ana.getByTestId('reissue-feedback');
+  await expect(feedback).toContainText(
+    'Link novo emitido; os links anteriores desta pessoa para este post deixaram de valer. Copie o link abaixo ou mande por WhatsApp.',
+  );
+  await expect(feedback).not.toContainText('avulso');
+  // O link novo é da Ana (o rótulo é o nome), não "Link avulso".
+  await expect(feedback.getByLabel(`Link de aprovação de Ana ${tag}`)).toHaveValue(
+    /\/aprovar\/[A-Za-z0-9]{64}$/,
+  );
+  await expect(reissue).toBeFocused();
+  await expect(links.locator('summary')).toHaveText('Links enviados (4)');
+  await expectNoHorizontalOverflow(page);
+  expect(await linksOfPost(post.id)).toEqual([
+    { recipient: `Ana ${tag}`, revoked: true, version: 1 },
+    { recipient: `Bia ${tag}`, revoked: false, version: 1 },
+    { recipient: null, revoked: false, version: 1 },
+    { recipient: `Ana ${tag}`, revoked: false, version: 1 },
+  ]);
+});
+
 test('página do post: quem pediu, destinatário, quem decidiu, nota e comentário longos sem espaço não alargam a tela', async ({
   page,
 }) => {

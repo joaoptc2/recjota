@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq, isNull } from 'drizzle-orm';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -14,9 +14,9 @@ import PostPage from '@/app/painel/posts/[ulid]/page';
 import { RATE_LIMITS } from '@/server/auth/rate-limit';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { posts } from '@/server/db/schema';
+import { approvalLinks, posts } from '@/server/db/schema';
 import { toLocalInputValue } from '@/server/lib/dates';
-import { issueBatchLink } from '@/server/modules/approvals/links';
+import { issueBatchLink, issuePostLink } from '@/server/modules/approvals/links';
 import { ApprovalStatus, PostStatus } from '@/shared/enums';
 import { APPROVAL_MESSAGES, MAGIC_LINK_REASONS } from '@/shared/rules/approvals';
 import { COMPOSER_MESSAGES } from '@/shared/rules/posts';
@@ -507,5 +507,118 @@ describe('telas e ações da aprovação', () => {
     for (const result of [first, second]) {
       expect(result.ok && result.message).not.toContain('post');
     }
+  });
+
+  it('reemitir link só com nome (dado importado do Laravel): o novo leva o nome, só os links dessa pessoa caem, o avulso continua valendo e o retorno é o de pessoa (LT-01)', async () => {
+    const s = await approvalScenario();
+    const post = await readyPost(s.client.id, s.account.id);
+    await signIn(s.gestor.id);
+    // O envio emite o link por e-mail do aprovador do cliente (Marcos).
+    await enviarPelaPagina(
+      null,
+      form({ postUlid: post.ulid, expectedVersion: '1', expectedStatus: 'draft' }),
+    );
+    const sent = await reloadPost(post);
+    const issue = (recipient: { email: string | null; name: string | null } | null) =>
+      issuePostLink(getDb(), {
+        post: sent,
+        recipient,
+        createdBy: s.gestor.id,
+        deadlineHours: 48,
+        now: new Date(),
+      });
+    // Dois links da Ana (nome, sem e-mail), um da Bia e um avulso de verdade.
+    const ana = await issue({ email: null, name: 'Ana' });
+    const anaAgain = await issue({ email: null, name: 'Ana' });
+    const bia = await issue({ email: null, name: 'Bia' });
+    const avulso = await issue(null);
+    const mailsBefore = mailsTo(s.approver?.email ?? '').length;
+
+    const result = await reemitirLink(ana.link.ulid);
+    expect(result).toMatchObject({ ok: true, message: APPROVAL_MESSAGES.linkReissued });
+    expect(result.ok && result.data?.links).toEqual([
+      expect.objectContaining({ recipientName: 'Ana', recipientEmail: null }),
+    ]);
+    const validOf = async () =>
+      (await linksOf(post)).map((link) => ({
+        id: link.id,
+        ulid: link.ulid,
+        name: link.recipientName,
+        email: link.recipientEmail,
+        valid: link.revokedAt === null,
+      }));
+    const after = await validOf();
+    const fresh = after.at(-1);
+    expect(fresh).toMatchObject({ name: 'Ana', email: null, valid: true });
+    expect(after.filter((link) => link.valid).map((link) => link.name)).toEqual([
+      'Marcos da Acme',
+      'Bia',
+      null,
+      'Ana',
+    ]);
+    for (const old of [ana, anaAgain]) {
+      expect(after.find((link) => link.id === old.link.id)?.valid).toBe(false);
+    }
+    expect(after.find((link) => link.id === bia.link.id)?.valid).toBe(true);
+    expect(after.find((link) => link.id === avulso.link.id)?.valid).toBe(true);
+    // Sem e-mail, nada vai por e-mail.
+    expect(mailsTo(s.approver?.email ?? '').length).toBe(mailsBefore);
+
+    // Reemitir de novo, pelo link novo da Ana: continua dela, o avulso segue valendo.
+    const again = await reemitirLink(fresh?.ulid ?? '');
+    expect(again).toMatchObject({ ok: true, message: APPROVAL_MESSAGES.linkReissued });
+    const last = await validOf();
+    expect(last.filter((link) => link.valid).map((link) => link.name)).toEqual([
+      'Marcos da Acme',
+      'Bia',
+      null,
+      'Ana',
+    ]);
+    expect(last.find((link) => link.id === fresh?.id)?.valid).toBe(false);
+    expect(last.find((link) => link.id === avulso.link.id)?.valid).toBe(true);
+  });
+
+  it('reemitir link de lote só com nome: o novo leva o nome, só os links de lote dessa pessoa no cliente caem e o retorno é o de pessoa (LT-01)', async () => {
+    const s = await approvalScenario();
+    const other = await approvalScenario({ client: { name: 'Bonsai Studio' } });
+    const issue = (clientId: number, name: string | null) =>
+      issueBatchLink(getDb(), {
+        clientId,
+        recipient: name === null ? null : { email: null, name },
+        createdBy: s.gestor.id,
+        deadlineHours: 48,
+        now: new Date(),
+      });
+    const ana = await issue(s.client.id, 'Ana');
+    const bia = await issue(s.client.id, 'Bia');
+    const avulso = await issue(s.client.id, null);
+    // A Ana de outro cliente não é alcançada (o grupo do lote é o cliente).
+    const anaElsewhere = await issue(other.client.id, 'Ana');
+    await signIn(s.gestor.id);
+
+    const result = await reemitirLink(ana.link.ulid);
+    expect(result).toMatchObject({ ok: true, message: APPROVAL_MESSAGES.linkReissuedBatch });
+    expect(result.ok && result.data?.links).toEqual([
+      expect.objectContaining({ recipientName: 'Ana', recipientEmail: null }),
+    ]);
+    const batch = await getDb()
+      .select()
+      .from(approvalLinks)
+      .where(isNull(approvalLinks.postId))
+      .orderBy(asc(approvalLinks.id));
+    const state = batch.map((link) => ({
+      id: link.id,
+      client: link.clientId,
+      name: link.recipientName,
+      email: link.recipientEmail,
+      valid: link.revokedAt === null,
+    }));
+    expect(state).toEqual([
+      { id: ana.link.id, client: s.client.id, name: 'Ana', email: null, valid: false },
+      { id: bia.link.id, client: s.client.id, name: 'Bia', email: null, valid: true },
+      { id: avulso.link.id, client: s.client.id, name: null, email: null, valid: true },
+      { id: anaElsewhere.link.id, client: other.client.id, name: 'Ana', email: null, valid: true },
+      { id: expect.any(Number), client: s.client.id, name: 'Ana', email: null, valid: true },
+    ]);
   });
 });

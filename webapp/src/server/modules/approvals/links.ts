@@ -8,7 +8,7 @@ import { DomainError } from '@/server/lib/errors';
 import { APPROVAL_ROUTES, type IssuedLink } from '@/shared/approvals-view';
 import { ApprovalLinkScope } from '@/shared/enums';
 import { APPROVAL_LIMITS, magicLinkExpiresAt, whatsAppApprovalUrl } from '@/shared/rules/approvals';
-import { type ApprovalLinkRow, hashMagicToken, type Person } from './records';
+import { type ApprovalLinkRow, hashMagicToken } from './records';
 
 /**
  * Emissão e uso do link mágico (`IssueApprovalLink`, `MagicLinkResolver`).
@@ -33,6 +33,16 @@ export function batchLinkUrl(token: string): string {
 }
 
 /**
+ * Destinatário gravado no link (`forPost($post, $email, $nome)` do Laravel): e-mail e nome
+ * do aprovador; nenhum dos dois no link avulso. Só com nome, sem e-mail, vem de dado
+ * importado do Laravel e da reemissão de um link assim, que guarda o mesmo nome (LT-01).
+ */
+export interface LinkRecipient {
+  email: string | null;
+  name: string | null;
+}
+
+/**
  * Link de post único (`forPost`, APROVACAO-026): 20 usos, preso à versão
  * atual ("editar o post mata este link"), validade de min(3 × prazo, 168 h).
  */
@@ -40,7 +50,7 @@ export async function issuePostLink(
   db: DbOrTx,
   input: {
     post: { id: number; clientId: number; currentVersion: number };
-    recipient: Pick<Person, 'email' | 'name'> | null;
+    recipient: LinkRecipient | null;
     createdBy: number | null;
     deadlineHours: number;
     now: Date;
@@ -77,7 +87,7 @@ export async function issueBatchLink(
   db: DbOrTx,
   input: {
     clientId: number;
-    recipient: Pick<Person, 'email' | 'name'> | null;
+    recipient: LinkRecipient | null;
     createdBy: number | null;
     deadlineHours: number;
     now: Date;

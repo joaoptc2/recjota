@@ -105,6 +105,21 @@ test('client_admin demo entra no portal com a marca do cliente e nada técnico',
   await expect(page).toHaveURL(/\/portal$/);
 });
 
+test('o portal não tem configurações nem integrações: as duas rotas respondem 404 ao usuário do cliente (AUTH-264, AUTH-093)', async ({
+  page,
+}) => {
+  await login(page, DEMO.acmeAdmin.email);
+  await expect(page).toHaveURL(/\/portal$/);
+  for (const path of ['/portal/configuracoes', '/portal/integracoes']) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(404);
+    await expect(page, path).toHaveURL(new RegExp(`${path}$`));
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Página não encontrada' }),
+    ).toBeVisible();
+  }
+});
+
 test('criador não vê Integrações nem Configurações e recebe 403 ao abrir pela URL', async ({
   page,
 }) => {

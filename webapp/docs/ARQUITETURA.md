@@ -1243,11 +1243,13 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     fechado depois de uma recusa que tirou o puxador da tela (post publicado ou
     tarefa excluída por fora) leva o foco ao alerta do quadro, que repete a
     recusa; no composer, o ✕ de uma mídia leva o foco ao ✕ seguinte (ou a
-    "Escolher da biblioteca"), e o retorno do "Salvar rascunho" ao botão ou à
-    mensagem (seção 18). Diálogo aberto sem `DialogTrigger` (o detalhe da
-    mídia na biblioteca, B-23) devolve o foco a quem o abriu pelo
-    `onCloseAutoFocus` (o Radix, sem gatilho, largava no `<body>`); se a
-    mídia foi excluída pelo próprio diálogo, o resgate leva ao aviso.
+    "Escolher da biblioteca"), o retorno do "Salvar rascunho" ao botão ou à
+    mensagem, e o "Recarregar" da releitura do composer, que a resposta tardia
+    tira da tela, à situação do post (seção 18, LS-1). Diálogo aberto sem
+    `DialogTrigger` (o detalhe da mídia na biblioteca, B-23) devolve o foco a
+    quem o abriu pelo `onCloseAutoFocus` (o Radix, sem gatilho, largava no
+    `<body>`); se a mídia foi excluída pelo próprio diálogo, o resgate leva
+    ao aviso.
   - **Recriar só os campos, nunca o botão.** Os formulários que voltam aos
     valores gravados ou enviados com uma `key` (o `defaultValue` só vale na
     montagem) põem a `key` num `Fragment` em volta dos campos (ou só na lista,
@@ -2247,16 +2249,30 @@ Decisões e diferenças em relação ao Laravel:
   post…" (`role="status"`, sem o formulário velho, então nada digitado se
   perde na troca) e pede a tela de novo (`router.refresh()`); com os dados
   novos a página remonta o composer (a `key` leva versão **e** token, para
-  remontar também quando só o token mudou). Se a releitura não trouxer nada
-  mais novo (ou não responder em 8 s), o formulário aparece com o que veio e
-  o salvamento recebe a recusa acima, que diz o que fazer. Não cobre a
-  gravação feita por outra aba ou outra pessoa (aí a recusa é a resposta
-  certa). **Post novo** (VS-03, achado na integração da rodada): o
-  salvamento automático do post novo cria o post e troca o endereço por
-  `history.replaceState`, sem trocar a tela ("Salvamento automático",
-  acima); saindo dali e voltando, o roteador devolvia o "Novo post"
-  guardado, vazio, no endereço `/painel/posts/<ulid>/editar` do post já
-  criado, e escrever nele criava um segundo post. O composer de post novo
+  remontar também quando só o token mudou). **O formulário velho nunca
+  aparece** (LS-1): a decisão de reler é tomada na montagem, e a tela de
+  releitura só sai com a remontagem que traz os dados novos. Passados 8 s
+  sem resposta, a tela acrescenta "Está demorando. Recarregue a página para
+  ver a versão atual." (na mesma região `role="status"`) e o botão
+  "Recarregar", que recarrega a página inteira; a releitura continua
+  correndo, e a resposta que chegar depois troca o aviso pelo formulário
+  atual (nada foi digitado, nada se perde). O mesmo aviso, com o botão,
+  aparece de imediato se a releitura terminar sem trazer dados mais novos.
+  Falha de rede na releitura o Next 16 trata recarregando a página inteira
+  (navegação completa no lugar da suave), e aparece o formulário atual.
+  Quem estava com o foco no "Recarregar" quando a resposta chega vai para a
+  situação do post ("Rascunho … versão N", `tabIndex=-1`), em vez de cair
+  no `<body>` (seção 15). Antes, sem resposta em 8 s, o formulário velho
+  aparecia e a resposta tardia remontava o composer sem aviso, apagando o
+  que tivesse sido digitado nele (no celular com conexão ruim). Não cobre a
+  gravação feita por outra aba ou outra pessoa (aí a recusa acima é a
+  resposta certa, e o texto fica na tela). **Post novo** (VS-03, achado na
+  integração da rodada): o salvamento automático do post novo cria o post e
+  troca o endereço por `history.replaceState`, sem trocar a tela
+  ("Salvamento automático", acima); saindo dali e voltando, o roteador
+  devolvia o "Novo post" guardado, vazio, no endereço
+  `/painel/posts/<ulid>/editar` do post já criado, e escrever nele criava um
+  segundo post. O composer de post novo
   que monta num endereço de edição (`newComposerOverSavedPost`, lido só na
   montagem, para o formulário em uso nunca sumir quando o endereço muda) faz
   a mesma releitura, e a página de edição do post aparece com o que foi
@@ -2265,9 +2281,14 @@ Decisões e diferenças em relação ao Laravel:
   dele): custo de uma releitura, só no envio. Testes: e2e
   `tests/e2e/composer-voltar.spec.ts` (celular e desktop: Voltar depois do
   envio, depois de salvar e sair pela página do post e do post novo criado
-  pelo salvamento automático, e a recusa neutra com o texto mantido na
-  tela); unitário `tests/unit/posts/composer-rules.test.ts`
-  (`composerDataBehindSavedHere`, `newComposerOverSavedPost`).
+  pelo salvamento automático, a recusa neutra com o texto mantido na tela,
+  e a releitura segura por mais de 8 s: o aviso com "Recarregar" sem o
+  formulário velho, a resposta tardia trazendo o formulário atual com o
+  foco na situação do post, o "Recarregar" fazendo a recarga completa, a
+  releitura que termina sem dados mais novos (o aviso de imediato, sem o
+  ícone girando) e a releitura derrubada na rede); unitário
+  `tests/unit/posts/composer-rules.test.ts` (`composerDataBehindSavedHere`,
+  `newComposerOverSavedPost`).
 - **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
   vazia tira as mídias (no Laravel a edição não limpava nada, POSTS-215); o
   autor (`created_by`) não muda (POSTS-216); a data é gravada no minuto e,
@@ -2353,7 +2374,10 @@ Decisões e diferenças em relação ao Laravel:
   (o seed segue o `DemoSeeder`, que não cria conjuntos).
 - **Melhores horários** (POSTS-081 a POSTS-083, POSTS-299): a métrica mais
   recente de cada post publicado da conta (`DISTINCT ON`), 30+ medidos, hora
-  no fuso do cliente, arredondamento do `round()` do PHP. Calculados no
+  no fuso do cliente, arredondamento do `round()` do PHP. Empate no
+  engajamento: a hora menor vem antes, e o número de posts não desempata
+  (METRICAS-283; no Laravel a ordem era a de chegada dos grupos, que a
+  consulta sem `ORDER BY` deixa indefinida). Calculados no
   servidor para todas as contas do cliente; sem base, a tela diz
   "Melhores horários: indisponível. A conta tem N posts publicados com
   métricas; a sugestão aparece a partir de 30 (faltam M)." (no Laravel, nada
@@ -3169,7 +3193,8 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   pedido pendente dessa versão, também já revogado; diálogo de confirmação;
   policy `update`; `reissueApprovalLink`): antes de emitir, revoga o link da
   linha **e todos os outros que ainda valem para o mesmo destinatário** no
-  post e na versão atual (e-mail igual sem diferenciar maiúsculas; sem
+  post e na versão atual (e-mail igual sem diferenciar maiúsculas; link só
+  com nome, sem e-mail, o mesmo nome entre os links sem e-mail; sem
   destinatário, os links avulsos do post; no lote, os do cliente). Reemitir
   pela linha de um link já revogado, ou duas reemissões simultâneas do mesmo
   link (duas abas, uma esperando a outra na trava do post), deixa **um**
@@ -3448,7 +3473,26 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   `notApproverNote`: "Não é mais aprovador deste cliente"), e o diálogo dos
   demais diz que o novo vai por e-mail (a tela já sabe que a pessoa
   aprova). Link sem destinatário (avulso, copiado ou WhatsApp genérico) e
-  link só com nome seguem a regra de antes. Voltar a aprovador ("Mudar
+  link só com nome não dependem de aprovador (não há e-mail a conferir).
+  **Link só com nome** (LT-01): só vem de dado importado do Laravel (o
+  envio, o lembrete e o "Gerar link" emitem com e-mail e nome, ou sem
+  nenhum dos dois) e é de uma pessoa, como o diálogo dele diz ("Os links
+  desta pessoa para este post deixam de valer… Este link não tem e-mail: o
+  novo aparece aqui…"). "Desta pessoa", sem e-mail, é o mesmo nome, igual
+  letra por letra, entre os links sem e-mail do mesmo post e versão (no
+  lote, os links de lote do cliente): nome não identifica ninguém com
+  certeza, então não alcança o link com e-mail de quem tem o mesmo nome nem
+  "ana" por "Ana"; como o link novo copia o nome, o de uma reemissão
+  anterior cai junto. O link novo leva o mesmo nome (`issuePostLink` e
+  `issueBatchLink` aceitam destinatário com nome e sem e-mail) e o retorno é
+  o de pessoa ("Link novo emitido; os links anteriores desta pessoa para
+  este post deixaram de valer…"; no lote, "…desta pessoa neste cliente…").
+  Antes o link novo saía sem nome, como avulso, e o retorno dizia "os links
+  avulsos anteriores deste post deixaram de valer", que era falso: o avulso
+  de verdade continuava valendo (ficavam dois avulsos válidos) e um
+  "Reemitir" seguinte, no link novo, revogava todos os avulsos do post
+  (`pages-actions.test.ts`: "reemitir link só com nome…" e "reemitir link
+  de lote só com nome…"). Voltar a aprovador ("Mudar
   papel") devolve o botão e a reemissão (`access-revocation.test.ts`:
   "Reemitir" depois de "Remover acesso" e de "Mudar papel"; e2e
   `aprovacao.spec.ts`: "Reemitir" na linha de quem não é mais aprovador).

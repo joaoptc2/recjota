@@ -60,8 +60,11 @@ export async function revokeApprovalLink(
  * o novo sair (`revokeRecipientLinks`): reemitir pela linha de um link já
  * revogado, ou duas reemissões simultâneas do mesmo link (duas abas), deixam
  * um link válido só, e o texto "os links anteriores desta pessoa deixaram de
- * valer" é verdadeiro. Sem destinatário (link avulso), o grupo é o dos
- * links avulsos do post. Trava o post e só então o link (a ordem da decisão;
+ * valer" é verdadeiro. Link só com nome, sem e-mail (dado importado do
+ * Laravel): a pessoa é o nome; o grupo é o dos links sem e-mail com o mesmo
+ * nome, e o link novo leva o mesmo nome (LT-01). Sem destinatário (link
+ * avulso), o grupo é o dos links avulsos do post (ou do lote no cliente), e
+ * o link novo sai avulso. Trava o post e só então o link (a ordem da decisão;
  * ARQUITETURA, seção 21) e confere tudo de novo com as travas: uma decisão
  * que chegou antes já está gravada e a reemissão recebe 409, sem impasse; a
  * segunda reemissão simultânea espera a primeira no post e revoga o link que
@@ -116,10 +119,15 @@ export async function reissueApprovalLink(
     const settings = await settingsOfClient(old.clientId, tx);
     const deadlineHours = deadlineHoursOf(settings);
     const timeZone = displayTimezone(client.timezone);
+    // O link novo vai para o mesmo destinatário. Só com nome (sem e-mail, dado importado do
+    // Laravel), o nome fica: era perdido, o link novo saía avulso e o retorno falava dos links
+    // avulsos do post, que continuavam valendo (LT-01).
     const recipient =
-      old.recipientEmail === null
-        ? null
-        : { email: old.recipientEmail, name: old.recipientName ?? old.recipientEmail };
+      old.recipientEmail !== null
+        ? { email: old.recipientEmail, name: old.recipientName ?? old.recipientEmail }
+        : old.recipientName !== null
+          ? { email: null, name: old.recipientName }
+          : null;
 
     // Os aprovadores lidos com FOR SHARE: a remoção confirmada antes já não a mostra, e a que
     // chega depois espera esta transação (e revoga o link novo junto).
@@ -185,10 +193,11 @@ export async function reissueApprovalLink(
       deadlineHours,
       now,
     });
+    const recipientEmail = recipient?.email ?? null;
     const approver =
-      recipient === null
+      recipientEmail === null
         ? undefined
-        : approvers.find((person) => person.email.toLowerCase() === recipient.email.toLowerCase());
+        : approvers.find((person) => person.email.toLowerCase() === recipientEmail.toLowerCase());
     if (approver !== undefined) {
       await notifyApprovalRequested(tx, outbox, {
         approver,
@@ -219,7 +228,11 @@ export async function reissueApprovalLink(
  * Revoga o link reemitido e os outros que ainda valem para o mesmo
  * destinatário dentro de `scope` (post + versão atual, ou o lote do
  * cliente): e-mail igual sem diferenciar maiúsculas; sem e-mail, o mesmo
- * nome (ou nenhum: os links avulsos). Roda com o post (ou a trava do lote)
+ * nome, exato, entre os links sem e-mail (a reemissão copia o nome tal como
+ * está, então o link de uma reemissão anterior cai junto; nome não identifica
+ * ninguém com certeza, então nada além do texto igual: nem o link com e-mail
+ * de quem tem o mesmo nome, nem "ana" por "Ana"); sem nome nem e-mail, os
+ * links avulsos. Roda com o post (ou a trava do lote)
  * já travado; o `UPDATE` relê as linhas confirmadas, então a reemissão que
  * esperou outra na trava revoga o link que a primeira acabou de emitir.
  */
