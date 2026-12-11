@@ -1,0 +1,173 @@
+import 'server-only';
+import type { RequestContext } from '@/server/authz/context';
+import { settingPolicy, systemHeartbeatPolicy } from '@/server/authz/policies';
+import { can } from '@/server/authz/policy';
+import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates';
+import { daysUntilTokenExpires } from '@/shared/rules/integrations';
+import {
+  backupCountLabel,
+  backupSizeLabel,
+  backupsUnreadableLabel,
+  failedJobMeta,
+  isBackupStale,
+  isHeartbeatStale,
+  lastBackupLabel,
+  SYSTEM_HEALTH_TEXT,
+  TOKEN_PANEL_DAYS,
+  tokenDueLabel,
+} from '@/shared/rules/system-health';
+import { listBackups } from './backups';
+import { readQueueHealth } from './failed-jobs';
+import { connectedAccountsExpiringWithin, readHeartbeat } from './heartbeat';
+
+/**
+ * O que a seção "Saúde do sistema" de Configurações mostra (o Blade do `AgencySettings`;
+ * ARQUITETURA §29). Datas no fuso de **quem abriu** (o `display_datetime($x, auth()->user())` do
+ * Laravel: `users.timezone`, senão o padrão da agência), porque a tela é da agência e não de um
+ * cliente. A tela não se atualiza sozinha (CLIENTES-277): os números são os de quando abriu ou
+ * da última ação.
+ *
+ * Cada fonte tem prazo e falha sozinha: a fila (Redis) e a pasta de backups (disco) que não
+ * respondem aparecem como "indisponível" com o que fazer, sem derrubar a página.
+ */
+
+export interface HealthHeartbeatView {
+  /** "HH:mm" ou "nunca". */
+  value: string;
+  /** Data e hora completas ou "o agendador nunca rodou". */
+  hint: string;
+  /**
+   * `ok`, `stopped` (o último batimento passou de 20 min) ou `never` (nenhum batimento ainda:
+   * instalação nova ou worker subindo; aviso próprio, sem o "há mais de 20 minutos").
+   */
+  state: 'ok' | 'stopped' | 'never';
+}
+
+export interface HealthQueueView {
+  available: boolean;
+  failedTotal: number | null;
+  waiting: number | null;
+  failed: Array<{ ref: string; name: string; meta: string; error: string }>;
+}
+
+export interface HealthTokensView {
+  count: number;
+  accounts: Array<{ ulid: string; handle: string; clientName: string | null; due: string }>;
+}
+
+export type HealthBackupsView =
+  | {
+      status: 'ok';
+      last: { text: string; stale: boolean } | null;
+      count: string;
+      files: Array<{ name: string; size: string; href: string }>;
+    }
+  | { status: 'missing' | 'unreadable'; message: string };
+
+export interface SystemHealthPanel {
+  heartbeat: HealthHeartbeatView;
+  queue: HealthQueueView;
+  tokens: HealthTokensView;
+  /** Só para quem tem `viewAny` em Setting (no Laravel, a mesma tela; aqui conferido à parte). */
+  backups: HealthBackupsView | null;
+  canRetry: boolean;
+}
+
+/** Endereço do download (só o nome, já conferido pela allowlist). */
+export function backupDownloadHref(name: string): string {
+  return `/painel/configuracoes/backups/${encodeURIComponent(name)}`;
+}
+
+/**
+ * Lê tudo da seção. `null` para quem não pode ver a saúde (`SystemHeartbeatPolicy::viewAny`:
+ * agência com `settings.manage`); a página já exige `viewAny` em Setting, que é a mesma regra.
+ */
+export async function getSystemHealthPanel(
+  ctx: RequestContext,
+  now: Date = new Date(),
+): Promise<SystemHealthPanel | null> {
+  if (!can(ctx, systemHeartbeatPolicy, 'viewAny')) {
+    return null;
+  }
+  const timeZone = resolveTimeZone(ctx.user?.timezone);
+  const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
+  const [beat, queue, accounts, backups] = await Promise.all([
+    readHeartbeat(),
+    readQueueHealth(),
+    connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now),
+    canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
+  ]);
+
+  const lastRunAt = beat?.lastRunAt ?? null;
+  const heartbeat: HealthHeartbeatView = {
+    value: lastRunAt === null ? SYSTEM_HEALTH_TEXT.heartbeatNever : formatTime(lastRunAt, timeZone),
+    hint:
+      lastRunAt === null
+        ? SYSTEM_HEALTH_TEXT.heartbeatNeverHint
+        : formatDateTime(lastRunAt, timeZone),
+    state: lastRunAt === null ? 'never' : isHeartbeatStale(lastRunAt, now) ? 'stopped' : 'ok',
+  };
+
+  const queueView: HealthQueueView =
+    queue.status === 'ok'
+      ? {
+          available: true,
+          failedTotal: queue.failedTotal,
+          waiting: queue.waiting,
+          failed: queue.failed.map((job) => ({
+            ref: job.ref,
+            name: job.name,
+            meta: failedJobMeta(formatDateTime(job.failedAt, timeZone), job.queue),
+            error: job.error,
+          })),
+        }
+      : { available: false, failedTotal: null, waiting: null, failed: [] };
+
+  const tokens: HealthTokensView = {
+    count: accounts.length,
+    accounts: accounts.map((account) => ({
+      ulid: account.ulid,
+      handle: account.handle,
+      clientName: account.clientName,
+      due: tokenDueLabel(daysUntilTokenExpires(account.tokenExpiresAt, now)),
+    })),
+  };
+
+  let backupsView: HealthBackupsView | null = null;
+  if (backups !== null) {
+    if (backups.status === 'ok') {
+      const newest = backups.files[0];
+      backupsView = {
+        status: 'ok',
+        last:
+          newest === undefined
+            ? null
+            : {
+                text: lastBackupLabel(
+                  formatDateTime(newest.modifiedAt, timeZone),
+                  isBackupStale(newest.modifiedAt, now),
+                ),
+                stale: isBackupStale(newest.modifiedAt, now),
+              },
+        count: backupCountLabel(backups.total),
+        files: backups.files.map((file) => ({
+          name: file.name,
+          size: backupSizeLabel(file.bytes),
+          href: backupDownloadHref(file.name),
+        })),
+      };
+    } else if (backups.status === 'missing') {
+      backupsView = { status: 'missing', message: SYSTEM_HEALTH_TEXT.backupsMissing };
+    } else {
+      backupsView = { status: 'unreadable', message: backupsUnreadableLabel(backups.reason) };
+    }
+  }
+
+  return {
+    heartbeat,
+    queue: queueView,
+    tokens,
+    backups: backupsView,
+    canRetry: can(ctx, settingPolicy, 'create'),
+  };
+}

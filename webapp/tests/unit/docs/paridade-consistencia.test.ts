@@ -34,6 +34,9 @@ import { describe, expect, it } from 'vitest';
  *    checagens 1, 2 e 4).
  * 6. Nenhuma nota "No webapp" fica vazia. Nas checagens 1 e 2, nota vazia
  *    também não conta como nota.
+ * 7. Nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D4"):
+ *    "→ Fase D" sozinho não diz se o item é das métricas (D1), do PDF (D2),
+ *    da saúde/LGPD (D3) ou do importador e do deploy (D4).
  *
  * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
  * listas reais (nenhum problema) e em texto montado com o defeito (o
@@ -276,6 +279,18 @@ function emptyNoteProblems(items: Item[]): string[] {
   );
 }
 
+/** "Fase D" sem ", passo D1" a ", passo D4" logo depois. */
+const PHASE_D_WITHOUT_STEP = /Fase D(?!, passo D[1-4]\b)/;
+
+/** Checagem 7. */
+function phaseDWithoutStepProblems(items: Item[]): string[] {
+  return items.flatMap((item) =>
+    webappNotes(item)
+      .filter((note) => PHASE_D_WITHOUT_STEP.test(note))
+      .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
+  );
+}
+
 function listTestFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -336,6 +351,14 @@ describe('listas de paridade', () => {
 
   it('nenhuma nota "No webapp" está vazia', () => {
     expect(emptyNoteProblems(items)).toEqual([]);
+  });
+
+  it('nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D4")', () => {
+    expect(
+      items.filter((item) => webappNotes(item).some((note) => /Fase D, passo D[1-4]\b/.test(note)))
+        .length,
+    ).toBeGreaterThan(100);
+    expect(phaseDWithoutStepProblems(items)).toEqual([]);
   });
 });
 
@@ -480,5 +503,36 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(flagged).toEqual(
       deferred.map((_, index) => `TESTE-${String(index + 1).padStart(3, '0')}`),
     );
+  });
+
+  it('checagem 7: "Fase D" sem o passo é pego; com ", passo D1" a ", passo D4" passa', () => {
+    const { items: parsed, problems } = parse([
+      '- [ ] TESTE-001 — item',
+      '  - **No webapp:** o batimento → Fase D.',
+      '- [ ] TESTE-002 — item',
+      '  - **No webapp:** a exportação LGPD → Fase D (a policy já existe).',
+      '- [x] TESTE-003 — item',
+      '  - **No webapp:** pronto; o disparo é da Fase D, que fecha o resto.',
+      '- [ ] TESTE-004 — item',
+      '  - **No webapp:** o importador da Fase D, passo 4 mapeia a chave.',
+      '- [ ] TESTE-005 — item',
+      '  - **No webapp:** → Fase D, passo D3 (LGPD).',
+      '- [ ] TESTE-006 — item',
+      '  - **No webapp:** coluna a coluna fica para o importador (Fase D, passo D4).',
+      '- [x] TESTE-007 — item',
+      '  - **No webapp:** o envio mensal (Fase D, passo D2) chama.',
+      '- [ ] TESTE-008 — item',
+      '  - **No webapp:** → Fase D, passo D5.',
+      '- [ ] TESTE-009 — item',
+      '  - **No webapp:** → Fase C, passo C1; o resto → Fase E.',
+    ]);
+    expect(problems).toEqual([]);
+    expect(phaseDWithoutStepProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
+      'TESTE-001',
+      'TESTE-002',
+      'TESTE-003',
+      'TESTE-004',
+      'TESTE-008',
+    ]);
   });
 });

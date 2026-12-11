@@ -677,21 +677,39 @@ describe('coleta de um post', () => {
     expect(await syncPostMetrics({ postId: first.id }, deps(tomorrow))).toBe('failed');
     expect(accountInsightCalls()).toHaveLength(afterAccount);
 
-    // Redis fora do ar: confirma direto com a conta (uma chamada por post), com aviso no log.
+    // Redis fora do ar (leitura E gravação da memória): confirma direto com a conta (uma chamada
+    // por post), com um aviso no log para cada lado, e a coleta segue 'failed' sem lançar nem
+    // marcar a conta. Só a leitura caindo deixava a gravação de fora do teste.
     const twoDaysLater = new Date(NOW.getTime() + 2 * DAY);
     const before = accountInsightCalls().length;
-    const spy = vi.spyOn(redis, 'get').mockRejectedValue(new Error('Redis fora'));
+    const getSpy = vi.spyOn(redis, 'get').mockRejectedValue(new Error('Redis fora'));
+    const setSpy = vi.spyOn(redis, 'set').mockRejectedValue(new Error('Redis fora'));
+    let setCalls = 0;
     try {
-      expect(await syncPostMetrics({ postId: first.id }, deps(twoDaysLater))).toBe('failed');
+      await expect(syncPostMetrics({ postId: first.id }, deps(twoDaysLater))).resolves.toBe(
+        'failed',
+      );
+      // Sem a memória gravada, o post seguinte do mesmo dia confirma de novo (sem lançar).
+      await expect(syncPostMetrics({ postId: second.id }, deps(twoDaysLater))).resolves.toBe(
+        'failed',
+      );
+      setCalls = setSpy.mock.calls.length;
     } finally {
-      spy.mockRestore();
+      getSpy.mockRestore();
+      setSpy.mockRestore();
     }
-    expect(accountInsightCalls()).toHaveLength(before + 1);
+    expect(setCalls).toBe(2);
+    expect(accountInsightCalls()).toHaveLength(before + 2);
     expect(
       log.withMessage(
         'Memória da permissão de insights indisponível; confirmando direto com a conta.',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
+    expect(
+      log.withMessage('Não foi possível guardar a permissão de insights confirmada.'),
+    ).toHaveLength(2);
+    expect(await redis.get(insightsPermissionKey(target.id, twoDaysLater))).toBeNull();
+    expect((await accountRow(target.id)).connectionStatus).toBe(ConnectionStatus.Connected);
   });
 
   it('mídia apagada no Instagram (100 nos campos) só registra o aviso, todo dia, sem marcar a conta (METRICAS-256)', async () => {

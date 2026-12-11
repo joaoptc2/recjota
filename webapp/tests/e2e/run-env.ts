@@ -25,6 +25,13 @@ export const E2E_DATABASE_URL =
 export const E2E_STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${E2E_PORT}`);
 
 /**
+ * Pasta dos backups do banco (`BACKUP_PATH`) de cada porta, como a de arquivos: o
+ * scripts/e2e-db.ts a esvazia no início; o spec de saúde grava ali um backup falso para listar e
+ * baixar (no servidor de verdade é o volume que o serviço `backup` do compose preenche).
+ */
+export const E2E_BACKUP_PATH = join(process.cwd(), '.tmp', `e2e-backups-${E2E_PORT}`);
+
+/**
  * Porta do servidor falso das APIs externas (scripts/e2e-fake-apis.mjs): a do app + 1000. O
  * servidor do Next e o worker do e2e falam com ele por `INTEGRATIONS_FAKE_BASE_URL`
  * (ARQUITETURA, seção 24).

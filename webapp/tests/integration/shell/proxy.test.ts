@@ -39,6 +39,7 @@ describe('proxy.ts: primeiro acesso, CSP e cabeçalhos', () => {
       '/primeiro-acesso',
       '/primeiro-acesso?chave=abc',
       '/api/health',
+      '/api/health/live',
       '/manifest.webmanifest',
       '/sw.js',
     ]) {

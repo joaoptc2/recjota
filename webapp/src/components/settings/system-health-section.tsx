@@ -1,0 +1,238 @@
+import Link from 'next/link';
+import { tentarDeNovo } from '@/app/_actions/system';
+import { ActionButton } from '@/components/feedback/page-feedback';
+import { Stat } from '@/components/ui/display';
+import type { SystemHealthPanel } from '@/server/modules/system/queries';
+import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
+
+/**
+ * "Saúde do sistema" de Configurações (a seção do Blade do `AgencySettings`, adaptada ao worker
+ * e ao compose; ARQUITETURA §29): o batimento, os jobs falhados com "Tentar de novo", os tokens
+ * que vencem em 7 dias, o tamanho da fila e os backups do banco. Componente de servidor: só o
+ * botão "Tentar de novo" é cliente (`ActionButton`, retorno no alerta do topo e foco resgatado).
+ * Todo texto que vem do usuário, da API ou do disco (nome de job, erro, @, cliente, arquivo)
+ * quebra em qualquer ponto (`min-w-0` + `overflow-wrap: anywhere`): a 390 px nada alarga a tela.
+ */
+export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
+  const { heartbeat, queue, tokens, backups } = panel;
+  return (
+    <section className="card" aria-labelledby="saude-do-sistema" data-testid="system-health">
+      <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <h2 id="saude-do-sistema" className="text-sm font-semibold">
+          {SYSTEM_HEALTH_TEXT.title}
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400">{SYSTEM_HEALTH_TEXT.subtitle}</p>
+      </header>
+
+      <div className="grid grid-cols-2 gap-3 p-4 sm:gap-4 lg:grid-cols-4">
+        <Stat
+          className="min-w-0 [overflow-wrap:anywhere]"
+          testId="heartbeat-stat"
+          label={SYSTEM_HEALTH_TEXT.heartbeatLabel}
+          value={heartbeat.value}
+          tone={heartbeat.state === 'ok' ? 'good' : heartbeat.state === 'never' ? 'warn' : 'alert'}
+          hint={heartbeat.hint}
+        />
+        <Stat
+          className="min-w-0 [overflow-wrap:anywhere]"
+          testId="failed-stat"
+          label={SYSTEM_HEALTH_TEXT.failedLabel}
+          value={queue.failedTotal}
+          tone={queue.failedTotal === 0 ? 'good' : 'alert'}
+          hint={
+            queue.available
+              ? SYSTEM_HEALTH_TEXT.failedHint
+              : SYSTEM_HEALTH_TEXT.queueUnavailableHint
+          }
+        />
+        <Stat
+          className="min-w-0 [overflow-wrap:anywhere]"
+          label={SYSTEM_HEALTH_TEXT.tokensLabel}
+          value={tokens.count}
+          tone={tokens.count === 0 ? 'good' : 'warn'}
+          hint={SYSTEM_HEALTH_TEXT.tokensHint}
+        />
+        <Stat
+          className="min-w-0 [overflow-wrap:anywhere]"
+          testId="queue-stat"
+          label={SYSTEM_HEALTH_TEXT.queueLabel}
+          value={queue.waiting}
+          hint={
+            queue.available ? SYSTEM_HEALTH_TEXT.queueHint : SYSTEM_HEALTH_TEXT.queueUnavailableHint
+          }
+        />
+      </div>
+
+      {heartbeat.state === 'never' && (
+        <div
+          className="mx-4 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm [overflow-wrap:anywhere] dark:border-amber-900 dark:bg-amber-950/60"
+          data-testid="worker-never"
+        >
+          <p className="font-semibold text-amber-900 dark:text-amber-200">
+            {SYSTEM_HEALTH_TEXT.workerNeverTitle}
+          </p>
+          <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+            {SYSTEM_HEALTH_TEXT.workerNeverText}
+          </p>
+        </div>
+      )}
+
+      {heartbeat.state === 'stopped' && (
+        <div
+          className="mx-4 mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm [overflow-wrap:anywhere] dark:border-rose-900 dark:bg-rose-950/60"
+          data-testid="worker-stopped"
+        >
+          <p className="font-semibold text-rose-900 dark:text-rose-200">
+            {SYSTEM_HEALTH_TEXT.workerStoppedTitle}
+          </p>
+          <p className="mt-0.5 text-rose-800 dark:text-rose-300">
+            {SYSTEM_HEALTH_TEXT.workerStoppedText}
+          </p>
+        </div>
+      )}
+
+      {tokens.accounts.length > 0 && (
+        <div className="border-t border-slate-100 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {SYSTEM_HEALTH_TEXT.tokensTitle}
+          </h3>
+          <ul className="mt-2 space-y-1 text-sm">
+            {tokens.accounts.map((account) => (
+              <li
+                key={account.ulid}
+                className="flex flex-wrap items-center justify-between gap-x-2"
+                data-testid="expiring-token"
+              >
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {account.handle}{' '}
+                  <span className="text-slate-500 dark:text-slate-400">
+                    · {account.clientName ?? ''}
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs text-amber-700 dark:text-amber-300">
+                  {account.due}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <Link
+            href="/painel/integracoes"
+            className="mt-2 inline-block text-xs text-brand-700 underline-offset-2 hover:underline dark:text-brand-300"
+          >
+            {SYSTEM_HEALTH_TEXT.tokensLink}
+          </Link>
+        </div>
+      )}
+
+      <div className="border-t border-slate-100 px-4 py-3 dark:border-slate-800">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          {SYSTEM_HEALTH_TEXT.failedTitle}
+        </h3>
+        {!queue.available ? (
+          <p
+            className="mt-2 text-sm text-slate-600 dark:text-slate-300"
+            data-testid="queue-unavailable"
+          >
+            {SYSTEM_HEALTH_TEXT.failedUnavailable}
+          </p>
+        ) : queue.failed.length === 0 ? (
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+            {SYSTEM_HEALTH_TEXT.failedEmpty}
+          </p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {queue.failed.map((job) => (
+              <li
+                key={job.ref}
+                className="flex flex-col gap-2 rounded-lg border border-slate-200 p-3 text-xs sm:flex-row sm:items-center dark:border-slate-800"
+                data-testid="failed-job"
+              >
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <p className="font-medium text-slate-900 dark:text-slate-100">{job.name}</p>
+                  <p className="text-rose-700 dark:text-rose-300">{job.error}</p>
+                  <p className="text-slate-500 dark:text-slate-400">{job.meta}</p>
+                </div>
+                {panel.canRetry && (
+                  <div className="shrink-0">
+                    <ActionButton
+                      action={tentarDeNovo.bind(null, job.ref)}
+                      pendingLabel="Reenfileirando…"
+                    >
+                      {SYSTEM_HEALTH_TEXT.retry}
+                      <span className="sr-only">: {job.name}</span>
+                    </ActionButton>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {backups !== null && (
+        <div className="border-t border-slate-100 px-4 py-3 dark:border-slate-800">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {SYSTEM_HEALTH_TEXT.backupsTitle}
+          </h3>
+          {backups.status !== 'ok' ? (
+            <p
+              className="mt-2 text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300"
+              data-testid="backups-unavailable"
+            >
+              {backups.message}
+            </p>
+          ) : backups.files.length === 0 ? (
+            <p
+              className="mt-2 text-sm text-slate-600 dark:text-slate-300"
+              data-testid="backups-empty"
+            >
+              {SYSTEM_HEALTH_TEXT.backupsEmpty}
+            </p>
+          ) : (
+            <>
+              {backups.last !== null && (
+                <p
+                  className={
+                    backups.last.stale
+                      ? 'mt-1 text-xs font-medium text-rose-700 dark:text-rose-300'
+                      : 'mt-1 text-xs text-slate-500 dark:text-slate-400'
+                  }
+                  data-testid={backups.last.stale ? 'backup-stale' : 'backup-last'}
+                >
+                  {backups.last.text}
+                </p>
+              )}
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {backups.count} {SYSTEM_HEALTH_TEXT.backupsAdvice}
+              </p>
+              <ul className="mt-2 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+                {backups.files.map((file) => (
+                  <li
+                    key={file.name}
+                    className="flex items-center justify-between gap-3 py-2"
+                    data-testid="backup-file"
+                  >
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {file.name}{' '}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        · {file.size}
+                      </span>
+                    </span>
+                    <a
+                      href={file.href}
+                      download={file.name}
+                      className="btn-secondary shrink-0 px-3 py-1 text-xs"
+                      aria-label={`${SYSTEM_HEALTH_TEXT.backupDownload} ${file.name}`}
+                    >
+                      {SYSTEM_HEALTH_TEXT.backupDownload}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

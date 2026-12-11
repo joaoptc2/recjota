@@ -324,7 +324,7 @@ datas comemorativas no calendário).
 - [x] POSTS-120 — `CalendarEventType`: `meeting` "Reunião", `deadline` "Prazo", `campaign` "Campanha", `holiday` "Data comemorativa", `custom` "Outro". — fonte: app/Support/Enums/CalendarEventType.php:7-24
   - **No webapp:** enum da Fase A com os rótulos do Laravel; o tipo padrão do formulário é "Outro".
 - [ ] POSTS-121 — Eventos não são lidos por nenhuma tela: o calendário editorial mostra **só posts** — não há camadas de eventos, datas comemorativas, sugestões (`is_suggestion`) nem integração com agenda externa (`external_calendar_id`) no Laravel. O único uso fora do model é a exportação/exclusão LGPD (`eventos_de_agenda`, ver CLIENTES-025/037). — fonte: app/Livewire/Calendar/EditorialCalendar.php:133-150; app/Models/Client.php:122-125; app/Actions/Clients/ExportClientData.php:102-109
-  - **No webapp:** divergência: o webapp tem cadastro de eventos e a camada de eventos no calendário (Mês, Semana e Lista; ARQUITETURA §20), testados. A exportação/exclusão LGPD dos eventos → Fase D.
+  - **No webapp:** divergência: o webapp tem cadastro de eventos e a camada de eventos no calendário (Mês, Semana e Lista; ARQUITETURA §20), testados. A exportação/exclusão LGPD dos eventos → Fase D, passo D3.
 
 ## Validações e mensagens
 

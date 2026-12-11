@@ -1,7 +1,8 @@
 import 'server-only';
-import type { DbOrTx } from '@/server/db/client';
+import { randomUUID } from 'node:crypto';
+import { type DbOrTx, withTransaction } from '@/server/db/client';
 import { NotificationType } from '@/server/db/schema';
-import { getRedis, whenRedisReady } from '@/server/jobs/queues';
+import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { createLogger } from '@/server/lib/logger';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
@@ -12,13 +13,16 @@ import { insertNotification } from './records';
 
 /**
  * Alerta do sistema para os owners (`SystemAlert` + `SystemHealthcheck`,
- * APROVACAO-180 a APROVACAO-182), pronto para o batimento da Fase D chamar.
+ * APROVACAO-180 a APROVACAO-182), chamado pelo batimento (`runHeartbeat`, ARQUITETURA §29).
  * Cada tipo sai no máximo uma vez a cada 12 h: a trava é um `SET … NX EX` no
  * Redis (o `Cache::add` atômico do Laravel; não há tabela `system_alerts`,
  * ARQUITETURA §3.1). Repetido → não envia e diz por quê; sem owner ativo →
- * aviso no log. Os textos foram reescritos para a VPS (worker e serviços do
- * compose no lugar de hPanel e cron, adaptação 14) e as datas saem em ISO
- * 8601 com o deslocamento (APROVACAO-181).
+ * aviso no log, sem consumir a trava (APROVACAO-335). Alerta que não sai (a
+ * transação não comita) solta a trava que pegou (`deliverSystemAlert`): o
+ * próximo batimento manda, em vez de cair no "já enviado" por 12 h. Os textos
+ * foram reescritos para a VPS (worker e serviços do compose no lugar de
+ * hPanel e cron, adaptação 14) e as datas saem em ISO 8601 com o deslocamento
+ * (APROVACAO-181).
  */
 
 const log = createLogger({ component: 'notifications' });
@@ -45,20 +49,51 @@ export function workerStoppedAlert(previousRunAt: Date | null, now: Date): Syste
   return {
     kind: SYSTEM_ALERT_KINDS.WorkerStopped,
     title: 'O agendador do sistema ficou parado',
-    message: `O agendador não bateu entre ${since} e ${toLaravelIso8601(now)} (UTC). Nesse intervalo nada foi publicado, renovado ou enviado.`,
+    message: `O agendador não bateu entre ${since} e ${toLaravelIso8601(now)} (UTC). Nesse intervalo, publicações, renovações de token e e-mails podem ter ficado parados.`,
     action:
       'Ele voltou a rodar agora, mas confira no servidor se o serviço worker continua no ar ("docker compose ps" e "docker compose logs worker") e se posts agendados nesse intervalo precisam ser reagendados.',
   };
 }
 
-/** Jobs que falharam na fila desde o batimento anterior. */
-export function failedJobsAlert(count: number): SystemAlertText {
+/**
+ * O que fazer com os e-mails com link secreto que não saíram (convite, redefinição de senha,
+ * link de aprovação): eles não ficam na fila nem na lista de Configurações (o link não pode
+ * ficar guardado no Redis, ARQUITETURA §29), então o caminho é pedir de novo na tela de origem.
+ */
+const LINK_MAILS_ACTION =
+  'Esses e-mails não ficam na fila nem aparecem em Configurações, porque o link não pode ficar guardado: reenvie o convite em "Convites pendentes" (Configurações ou a página do cliente), reemita o link de aprovação na página do post e, para redefinição de senha, peça para a pessoa pedir de novo em "Esqueci a senha". Se continuar falhando, confira o envio de e-mail no servidor ("docker compose logs worker").';
+
+/**
+ * Jobs que falharam na fila desde a última contagem do batimento e e-mails com link secreto
+ * (`sensitive`) que não saíram no mesmo intervalo. Cada parte tem o próprio "o que fazer": o job
+ * falho está na lista de Configurações, com "Tentar de novo"; o e-mail com link, não (sai do
+ * Redis ao falhar), e é reenviado pela tela de origem.
+ */
+export function failedJobsAlert(jobs: number, linkMails = 0): SystemAlertText {
+  const kind = SYSTEM_ALERT_KINDS.FailedJobs;
+  const links = `${linkMails} e-mail(s) com link (convite, redefinição de senha ou aprovação) não saíram`;
+  if (linkMails <= 0) {
+    return {
+      kind,
+      title: `${jobs} job(s) da fila falharam`,
+      message: `${jobs} job(s) falharam na fila desde o último batimento. Publicações e e-mails podem ter sido afetados.`,
+      action:
+        'Abra Configurações → Saúde do sistema para ver o erro de cada um e reenfileirar com "Tentar de novo".',
+    };
+  }
+  if (jobs <= 0) {
+    return {
+      kind,
+      title: `${linkMails} e-mail(s) com link não saíram`,
+      message: `${links} desde o último batimento. Quem esperava o link não o recebeu.`,
+      action: LINK_MAILS_ACTION,
+    };
+  }
   return {
-    kind: SYSTEM_ALERT_KINDS.FailedJobs,
-    title: `${count} job(s) da fila falharam`,
-    message: `${count} job(s) falharam na fila desde o último batimento. Publicações e e-mails podem ter sido afetados.`,
-    action:
-      'Abra Configurações → Saúde do sistema para ver o erro de cada um e reenfileirar com "Tentar de novo".',
+    kind,
+    title: `${jobs} job(s) da fila falharam e ${linkMails} e-mail(s) com link não saíram`,
+    message: `${jobs} job(s) falharam na fila e ${links} desde o último batimento. Publicações e e-mails podem ter sido afetados.`,
+    action: `Abra Configurações → Saúde do sistema para ver o erro de cada job e reenfileirar com "Tentar de novo". ${LINK_MAILS_ACTION}`,
   };
 }
 
@@ -82,8 +117,17 @@ export type SystemAlertResult =
   | { sent: true; recipients: number }
   | { sent: false; reason: 'cooldown' | 'no_owner' };
 
-function cooldownKey(kind: SystemAlertKind): string {
+/** Chave da trava de 12 h do tipo no Redis (`{REDIS_PREFIX}:system-alert:{tipo}`). */
+export function systemAlertCooldownKey(kind: SystemAlertKind): string {
   return `${getEnv().REDIS_PREFIX}:system-alert:${kind}`;
+}
+
+export interface NotifySystemAlertOptions {
+  /**
+   * Valor gravado na trava de 12 h (padrão: o `now` em ISO 8601). Quem precisa soltar a trava
+   * se a transação não comitar passa um valor único (`deliverSystemAlert`).
+   */
+  lockValue?: string;
 }
 
 export async function notifySystemAlert(
@@ -91,12 +135,22 @@ export async function notifySystemAlert(
   outbox: MailOutbox,
   alert: SystemAlertText,
   now: Date = new Date(),
+  options: NotifySystemAlertOptions = {},
 ): Promise<SystemAlertResult> {
+  // Destinatários antes da trava (divergência, APROVACAO-335): no Laravel o `Cache::add` vinha
+  // antes e, sem owner ativo, o tipo ficava travado por 12 h sem ir a ninguém (um owner criado
+  // ou reativado no intervalo não recebia). Aqui sem owner nada é travado: o próximo batimento
+  // tenta de novo.
+  const owners = await activeOwners(db);
+  if (owners.length === 0) {
+    log.warn({ kind: alert.kind }, 'Nenhum owner ativo para receber o alerta.');
+    return { sent: false, reason: 'no_owner' };
+  }
   const redis = getRedis();
   await whenRedisReady(redis);
   const acquired = await redis.set(
-    cooldownKey(alert.kind),
-    toLaravelIso8601(now),
+    systemAlertCooldownKey(alert.kind),
+    options.lockValue ?? toLaravelIso8601(now),
     'EX',
     SYSTEM_ALERT_COOLDOWN_HOURS * 3600,
     'NX',
@@ -107,11 +161,6 @@ export async function notifySystemAlert(
       `Alerta "${alert.kind}" já enviado nas últimas ${SYSTEM_ALERT_COOLDOWN_HOURS}h; não repetido.`,
     );
     return { sent: false, reason: 'cooldown' };
-  }
-  const owners = await activeOwners(db);
-  if (owners.length === 0) {
-    log.warn({ kind: alert.kind }, 'Nenhum owner ativo para receber o alerta.');
-    return { sent: false, reason: 'no_owner' };
   }
   const url = `${getEnv().APP_URL}${CLIENT_ROUTES.settings}`;
   for (const owner of owners) {
@@ -130,4 +179,58 @@ export async function notifySystemAlert(
     });
   }
   return { sent: true, recipients: owners.length };
+}
+
+/** Apaga a trava só se ela ainda guarda o valor desta execução (nunca a de outra). */
+const RELEASE_COOLDOWN_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`;
+
+/** Prazo para soltar a trava (espera da conexão + comando): o batimento não pendura. */
+const RELEASE_TIMEOUT_MS = 1_500;
+
+/**
+ * Solta a trava de 12 h do tipo se o valor ainda for `lockValue` (compare-and-delete atômico).
+ * Devolve se apagou. Lança com o Redis fora (quem chama decide o que registrar).
+ */
+export async function releaseSystemAlertCooldown(
+  kind: SystemAlertKind,
+  lockValue: string,
+): Promise<boolean> {
+  const deadline = Date.now() + RELEASE_TIMEOUT_MS;
+  const redis = getRedis();
+  await whenRedisReady(redis, RELEASE_TIMEOUT_MS);
+  const deleted = await withTimeout(
+    redis.eval(RELEASE_COOLDOWN_SCRIPT, 1, systemAlertCooldownKey(kind), lockValue),
+    Math.max(1, deadline - Date.now()),
+  );
+  return deleted === 1;
+}
+
+/**
+ * `notifySystemAlert` numa transação própria, com uma trava de valor único. Se a transação não
+ * comita (o banco recusa a linha em `notifications`, a conexão cai no meio), nenhuma linha fica
+ * e a trava que **esta** chamada pegou é solta: o alerta que não saiu não vira "já enviado nas
+ * últimas 12 h" no batimento seguinte, que manda de novo. Os e-mails ficam no `outbox` (quem
+ * chama faz o `flush` só depois de voltar sem erro). Relança o erro original.
+ */
+export async function deliverSystemAlert(
+  outbox: MailOutbox,
+  alert: SystemAlertText,
+  now: Date = new Date(),
+): Promise<SystemAlertResult> {
+  const lockValue = `${toLaravelIso8601(now)} ${randomUUID()}`;
+  try {
+    return await withTransaction((tx) => notifySystemAlert(tx, outbox, alert, now, { lockValue }));
+  } catch (error) {
+    try {
+      await releaseSystemAlertCooldown(alert.kind, lockValue);
+    } catch (releaseError) {
+      log.warn(
+        { err: releaseError, kind: alert.kind },
+        'A trava do alerta que não saiu não foi solta; o próximo deste tipo só sai depois dela vencer.',
+      );
+    }
+    throw error;
+  }
 }

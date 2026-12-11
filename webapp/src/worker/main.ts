@@ -8,7 +8,9 @@ import {
   closeQueues,
   closeRedisConnection,
   createRedisConnection,
+  enqueue,
   isJobName,
+  JobName,
   parseJobPayload,
   QUEUE_NAMES,
   type QueueName,
@@ -44,6 +46,8 @@ export const QUEUE_CONCURRENCY: Record<QueueName, number> = {
   default: 2,
   // Um PDF por vez: cada geração sobe um Chromium (~150 MB de memória) por alguns segundos.
   reports: 1,
+  // Só o batimento (rápido): fila própria para nunca esperar atrás da `default` (§29).
+  system: 1,
 };
 
 /** Tempo limite do encerramento: passado ele, o processo sai à força, com código 1. */
@@ -132,6 +136,13 @@ export interface StartWorkerOptions {
   schedulers?: readonly SchedulerDefinition[];
   queues?: readonly QueueName[];
   shutdown?: Partial<ShutdownTimings>;
+  /**
+   * Enfileira um batimento assim que o worker sobe (ARQUITETURA §29): sem ele, numa instalação
+   * nova ou depois de um reinício longo, Configurações e o `/api/health` diriam "parado" até o
+   * próximo disparo do agendador (até 5 min). Padrão: só com os agendadores de verdade (o
+   * `main`); os testes que passam `schedulers` não ganham batimento sem pedir.
+   */
+  bootHeartbeat?: boolean;
 }
 
 export interface WorkerHandle {
@@ -280,6 +291,12 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
 
   await Promise.all(workers.map((worker) => worker.waitUntilReady()));
   await syncSchedulers(options.schedulers ?? schedulers, log);
+  if (options.bootHeartbeat ?? options.schedulers === undefined) {
+    // Duas réplicas subindo juntas batem duas vezes: o batimento se enfileira na trava dele.
+    await enqueue(JobName.Heartbeat, {}).catch((error: unknown) => {
+      log.warn({ err: error }, 'Batimento da subida não enfileirado; o agendador bate em 5 min');
+    });
+  }
   log.info({ queues: queueNames, prefix }, 'Worker no ar');
 
   let stopping: Promise<void> | undefined;

@@ -9,9 +9,9 @@ import {
   reenviarConvite,
 } from '@/app/_actions/users';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
-import { FutureSection } from '@/components/layout/future-section';
 import { PageHeader } from '@/components/layout/page-header';
 import { BrandingForm } from '@/components/settings/branding-form';
+import { SystemHealthSection } from '@/components/settings/system-health-section';
 import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
 import { InviteForm } from '@/components/users/invite-form';
 import { RoleForm } from '@/components/users/role-form';
@@ -19,6 +19,7 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { getSystemHealthPanel } from '@/server/modules/system/queries';
 import {
   inviteFormOptions,
   listAgencyUsers,
@@ -40,16 +41,22 @@ const ACTIVE_BADGE =
 /**
  * `/painel/configuracoes` (CLIENTES-150, TELAS-168): só owner e admin
  * (`viewAny` em Setting; gestor e criador → 403). Seções na ordem do
- * Laravel; "Saúde do sistema" chega na Fase D. Retorno das ações no alerta
- * do topo (AUTH-190).
+ * Laravel; "Saúde do sistema" primeiro, porque é o que exige ação (Fase D,
+ * passo D3a; ARQUITETURA §29). Retorno das ações (inclusive o "Tentar de
+ * novo") no alerta do topo (AUTH-190).
  */
 export default async function SettingsPage() {
   const ctx = await requireAgencyContext();
   if (!canOpenAgencyArea(ctx, 'settings')) {
     forbidden();
   }
-  const [branding, agencyUsers, invitations] = await withPageErrors(() =>
-    Promise.all([getAgencyBrandingForm(ctx), listAgencyUsers(ctx), listPendingInvitations(ctx)]),
+  const [health, branding, agencyUsers, invitations] = await withPageErrors(() =>
+    Promise.all([
+      getSystemHealthPanel(ctx),
+      getAgencyBrandingForm(ctx),
+      listAgencyUsers(ctx),
+      listPendingInvitations(ctx),
+    ]),
   );
   const invite = inviteFormOptions(ctx, 'agency');
 
@@ -59,15 +66,7 @@ export default async function SettingsPage() {
       <div className="mt-4 lg:mt-6">
         <PageFeedbackProvider>
           <div className="space-y-4">
-            <FutureSection
-              title="Saúde do sistema"
-              module="O painel de saúde do sistema"
-              verb="chega"
-              phase="D"
-            >
-              O batimento do worker, os jobs falhados com "Tentar de novo", os tokens que vencem em
-              7 dias, o tamanho da fila e os backups do banco aparecem aqui.
-            </FutureSection>
+            {health !== null && <SystemHealthSection panel={health} />}
 
             <section className="card" aria-labelledby="branding">
               <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">

@@ -80,7 +80,8 @@ seção 20), `tasks`, `campaigns`, `briefs`, `approvals`
 (linhas in-app, e-mails e pushes das Fases C e D, destinatários, inscrição de
 push — seção 23), `instagram` (conexão, tokens, saúde),
 `publishing` (motor, cota, backoff, logs), `cloud` (Drive/OneDrive), `metrics`,
-`reports`, `settings` (agência, saúde do sistema), `lgpd`.
+`reports`, `settings` (agência), `system` (batimento, jobs falhados, backups,
+`/api/health`, retenção — seção 29), `lgpd`.
 
 ## 3. Banco de dados
 
@@ -454,8 +455,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 ## 6. Jobs e agendamento (worker)
 
-- Filas BullMQ: `publishing`, `metrics`, `mail`, `default` e `reports` (o PDF
-  do relatório mensal, concorrência **1**: um Chromium por vez; seção 28).
+- Filas BullMQ: `publishing`, `metrics`, `mail`, `default`, `reports` (o PDF
+  do relatório mensal, concorrência **1**: um Chromium por vez; seção 28) e
+  `system` (só o batimento, concorrência **1**: nunca espera atrás de ffmpeg,
+  importação ou limpeza na `default`; seção 29).
   Payload validado com zod. Uma tentativa na fila (`attempts: 1`): retry de
   negócio fica no banco.
 - Agendadores registrados no start do worker (idempotentes), em UTC:
@@ -472,8 +475,12 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | coletar-metricas-contas | diário 04:10 | `dispatch-account-metrics` (fila `metrics`): um `sync-account-metrics` por conta do Instagram conectada, com o dia anterior em UTC (seção 27) |
 | coletar-metricas-posts | diário 04:40 | `dispatch-post-metrics` (fila `metrics`): um `sync-post-metrics` por post publicado nos últimos 30 dias, até 200 (seção 27) |
 | relatorios-mensais | dia 1, 09:00 | `send-monthly-reports` (fila `default`): para cada cliente ativo com conta social, abre o pedido do mês anterior com envio e enfileira um `generate-monthly-report` (fila `reports`); o job gera o PDF e manda o e-mail com o anexo (seção 28) |
-| limpar-logs | diário 02:50 | log de publicação > 90 dias, auditoria > 365 dias |
-| batimento | a cada 5 min | grava batimento do worker e dispara alertas de saúde |
+| limpar-logs | diário 02:50 | `cleanup-logs`: apaga, em lotes de 1.000 (`FOR UPDATE SKIP LOCKED`), o log de publicação com mais de 90 dias, a auditoria com mais de 365 dias e os pedidos de PDF falhos com mais de 7 dias; contagens no log (seção 29) |
+| batimento | a cada 5 min (e uma vez quando o worker sobe) | `heartbeat` (fila `system`): grava a linha `scheduler` de `system_heartbeats` e confere o worker parado (mais de 20 min), os jobs falhados desde a última contagem e os tokens do Instagram que vencem em menos de 3 dias; alerta só os owners, no máximo um por tipo a cada 12 h (seção 29) |
+
+  O backup do banco **não** é agendador do worker: é o serviço `backup` do
+  compose (`docker/backup.sh`, `pg_dump` diário às 02:30 UTC, 14 dias;
+  seção 29).
 
 - **Conexões Redis** (`src/server/jobs/queues.ts`): a compartilhada
   (`getRedis()`: rate limit, filas produtoras e health, no web e no worker)
@@ -578,10 +585,21 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   desfaz o que ele não confirmou; o mesmo limite vale para um Postgres que
   não responde). Pior caso ~56,5 s (48 + 2,5 + 2 + 2 + 2). O tempo limite de 60 s (saída com 1) fica
   só como rede de segurança; o compose dá 90 s (`stop_grace_period`).
-- **`/api/health`** (healthcheck do compose, timeout de 5 s): `select 1` e
-  `PING` em paralelo, cada um com até 1,5 s; 200 `{status:'ok'}` ou 503
-  `{status:'degraded', checks:{database, redis}}` com `'ok'`/`'indisponível'`,
-  sem detalhe de erro e com `Cache-Control: no-store`.
+- **Duas rotas de saúde** (seção 29), públicas, fora do proxy de sessão e
+  com `Cache-Control: no-store`:
+  - **`/api/health/live`** — a verificação de vida do healthcheck do compose
+    (timeout de 5 s) e do `webServer` do Playwright: `select 1` e `PING` em
+    paralelo, cada um com até 1,5 s; 200 `{status:'ok'}` ou 503
+    `{status:'degraded', checks:{database, redis}}` com
+    `'ok'`/`'indisponível'`, sem detalhe de erro. **Não** olha o worker: com
+    o worker parado o `web` continua "healthy" (sem reinício em laço e sem
+    travar a subida do worker, que tem `depends_on: web: service_healthy`).
+  - **`/api/health`** — a saúde completa, com a paridade do `/health` do
+    Laravel: `{status, checked_at, checks: {database, storage_writable,
+    cron_heartbeat, redis}}`, cada check `{ok, detail}` com detalhe curto
+    (código ou nome do erro, nunca a mensagem), 200 "ok" ou 503 "degraded".
+    Batimento com mais de 20 min (ou nenhum) derruba para 503: é o contrato
+    do monitoramento externo (DEPLOY.md, passo D4).
 - Motor de publicação: exatamente o desenho do Laravel (ver
   `../app/Jobs/Publishing`, `../app/Services/Publishing`, revisões da Fase 4):
   lock pessimista por UPDATE condicional, cota 50/24 h **lida** antes do
@@ -694,6 +712,23 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   SMTP ruim atrasa os avisos em no máximo ~40 s por vaga. `render.tsx` só roda
   no worker e nos testes: `react-dom/server` não funciona na camada de
   Server Components — página e Server Action só chamam `sendMail`.
+- **Marca de entregue** (passo D3a, seção 29): depois de entregar, o
+  `send-mail` grava `{REDIS_PREFIX}:mail:delivered:{fila}:{id do job}:{criação}`
+  (15 dias, mais que os 14 dias que o falho fica na lista; a criação do job,
+  `timestamp`, que o `retry` e o travado mantêm, entra na chave para um id
+  reaproveitado — fila apagada numa manutenção — não ser tomado por
+  entregue) e, antes de
+  entregar, confere a marca: o mesmo job reenfileirado pelo "Tentar de novo"
+  depois de ter entregue (falhou só depois, ou o processo morreu entre a
+  entrega e o resultado) termina sem mandar de novo
+  (`{sent: 0, alreadyDelivered: true}`). Marca e conferência têm prazo e são
+  de melhor esforço: com o Redis fora, entrega assim mesmo (o pior caso é o
+  de antes, um e-mail repetido). O e-mail com link secreto (convite,
+  redefinição, aprovação) sai da fila ao falhar (`removeOnFail: true`): não
+  há o que reenfileirar; a falha vai para o ZSET
+  `{REDIS_PREFIX}:mail:sensitive-failed` (`{template}:{id}:{criação}`, sem
+  destinatário nem link, 15 dias), que o batimento conta à parte no alerta de
+  jobs falhados, com o texto próprio (reenviar pela tela de origem; seção 29).
 - Templates JSX com layout da agência (nome e cor): `password-reset` (no
   Laravel era o e-mail padrão em inglês) e `user-invited` (validade no fuso
   do cliente do convite ou da agência). O passo D1 acrescentou
@@ -781,7 +816,8 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   Next e `/data/*`), todo `import("pacote")` literal dos chunks do servidor
   resolvendo dentro de `/app/web` (`scripts/check-runtime-imports.mjs`; ver
   E2E na seção 15), `web` subindo com as migrations e
-  respondendo `/api/health` (e imprimindo o link de primeiro acesso) e
+  respondendo `/api/health/live` (e o `/api/health` com 503 antes do worker;
+  imprimindo o link de primeiro acesso) e
   `worker` subindo e saindo com código 0 no SIGTERM. O workflow também roda
   quando mudam os enums do Laravel (`app/Support/Enums`,
   `InvalidStateTransition.php`, `config/agency.php`), lidos pelo teste de
@@ -791,6 +827,17 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 - `docker-compose.yml`: `caddy` (HTTPS automático), `web` (Next standalone),
   `worker`, `postgres`, `redis`, `backup` (pg_dump diário, 14 dias).
+- **Healthcheck do `web`:** `/api/health/live` (Postgres e Redis), não o
+  `/api/health`: o batimento do worker velho não pode deixar o `web`
+  "unhealthy" — o Docker o reiniciaria em laço e o `worker`, que espera o
+  `web` ficar saudável, não subiria para bater. O worker parado aparece no
+  `/api/health` (503) e em Configurações → Saúde do sistema (seção 29); o CI
+  sobe a imagem, espera o `/api/health/live` e confere que o `/api/health`
+  responde 503 com `cron_heartbeat` "nunca executado" antes do worker.
+- **Backups:** o volume `backups` é gravado pelo serviço `backup`
+  (`/backups`) e montado **só leitura** no `web` (`BACKUP_PATH=/data/backups`),
+  que só lista e entrega (seção 29). O backup cobre só o banco: a mídia e os
+  PDFs ficam no volume `storage`, cujo backup entra no DEPLOY.md (passo D4).
 - Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`.
 - `docker/entrypoint.sh` roda as migrations no start do `web`.
 - **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
@@ -1586,8 +1633,8 @@ Decisões e diferenças em relação ao Laravel:
   recusa endereço real. Limites (nome até 80, e-mail até 255) com mensagem
   pt-BR (no Laravel, chave crua, CLIENTES-090). A cor primária continua
   valendo só como reserva da cor do cliente (CLIENTES-203).
-- **Configurações:** seções na ordem do Laravel; "Saúde do sistema" é um
-  `FutureSection` (Fase D). Retorno das ações de lista (desativar/ativar,
+- **Configurações:** seções na ordem do Laravel; "Saúde do sistema" chegou no
+  passo D3a da Fase D (seção 29; até lá era um `FutureSection`). Retorno das ações de lista (desativar/ativar,
   mudar papel, cancelar e reenviar convite, remover acesso, remover logo) no
   alerta do topo da página (`PageFeedbackProvider`: verde no sucesso,
   vermelho no erro, AUTH-190); os formulários (branding, convite, cliente)
@@ -4164,19 +4211,24 @@ no portal). Onde mora cada coisa:
     destinatário, registra aviso no log e devolve 0. Chamado desde o passo D2
     pelo job `generate-monthly-report` do envio do dia 1, dentro da transação
     que grava o relatório e o `sent_at` (seção 28).
-  - Fase D (saúde): `notifySystemAlert(db, outbox, alerta, now)` com
-    `workerStoppedAlert(últimaExecução, now)`, `failedJobsAlert(n)` ou
+  - Fase D, passo D3a (saúde; chamado pelo batimento, seção 29): `notifySystemAlert(db, outbox, alerta, now)` com
+    `workerStoppedAlert(últimaExecução, now)`, `failedJobsAlert(jobs, emailsComLink)` ou
     `expiringTokensAlert(contas)` — textos adaptados à VPS (worker e fila, sem
     hPanel nem cron da Hostinger); um alerta do mesmo tipo a cada 12 h
     (`SET NX EX` no Redis, `{REDIS_PREFIX}:system-alert:{tipo}`), devolve
-    `{ sent: false, reason: 'cooldown' | 'no_owner' }` quando não manda.
+    `{ sent: false, reason: 'cooldown' | 'no_owner' }` quando não manda. O
+    batimento chama `deliverSystemAlert(outbox, alerta, now)`: a mesma coisa
+    numa transação própria, com um valor único na trava, que é solta
+    (`releaseSystemAlertCooldown`, compare-and-delete) se a transação não
+    comitar.
 - **O que fica para as Fases C e D**: só o **gatilho** (o motor que publica,
   a renovação de token, o job do relatório, a verificação de saúde). Até lá
   nenhuma linha dessas é gravada em produção; os itens de paridade do gatilho
   ficam abertos com nota. A renovação de token já dispara
   `notifySocialAccountExpired` desde o passo C1 da Fase C (seção 24), e o job
   do relatório mensal, `notifyMonthlyReportReady`, desde o passo D2 da Fase D
-  (seção 28); falta a verificação de saúde (passo D3).
+  (seção 28); e o batimento (`runHeartbeat`), `notifySystemAlert`, desde o
+  passo D3a (seção 29).
 
 ### Web Push ("Avisos neste aparelho")
 
@@ -4325,8 +4377,8 @@ no portal). Onde mora cada coisa:
   texto do botão da agência (`PUSH_MESSAGES.agencyDescription`) ganha a
   falha de publicação. Feito no passo C2 (seção 25).
 - **Fase D:** `notifyMonthlyReportReady` quando o PDF estiver no disco;
-  `notifySystemAlert` na verificação de saúde (o resfriamento de 12 h já está
-  dentro); os indicadores de métrica do portal e de Relatórios trocam o
+  `notifySystemAlert` no batimento (feito no passo D3a, seção 29; a trava de
+  12 h passou a ser gravada só depois de achar owner); os indicadores de métrica do portal e de Relatórios trocam o
   "indisponível" pelos números.
 - **Push em outro evento:** montar a mensagem em `src/shared/rules/push.ts`
   (curta, sem nada técnico, caminho do próprio site) e chamar
@@ -6031,7 +6083,12 @@ mês).
   travada: se o relatório do mês já tem `sent_at`, pula ("{cliente}: relatório
   de MM/AAAA já enviado."); senão abre (ou reaproveita) o pedido com envio e
   enfileira o job pelo outbox. Linhas e resumo ("{n} relatório(s)
-  enfileirado(s) para MM/AAAA.") no log do job. **Idempotência é divergência**
+  enfileirado(s) para MM/AAAA.") no log do job. Cliente cuja transação falha,
+  ou cujo job não entra na fila (Redis fora no meio do laço), fica de fora com
+  `client_id` e `mes` no log, os demais seguem e o job termina falho com a
+  contagem (`MonthlyDispatchError`): entra no alerta de jobs falhados e o
+  "Tentar de novo" completa o que faltou (o pedido pendente é reaproveitado
+  com o mesmo id de job; seção 29). **Idempotência é divergência**
   (pedida para o webapp): no Laravel o comando rodado de novo no mês
   enfileirava e mandava os e-mails outra vez.
 - O job com envio: gera, grava, e **na mesma transação** chama
@@ -6198,7 +6255,11 @@ nem no payload: só ids e o mês").
     (sem o caminho, se quiser) e os PDFs.
   - Auditoria: gerar/enviar não grava auditoria (o Laravel também não);
     `generated_by`, `generated_at` e `sent_at` ficam no próprio relatório.
-  - Backup: os PDFs estão sob `STORAGE_PATH` e entram no backup do volume.
+  - Backup: o `backup.sh` só copia o banco (`pg_dump`); os PDFs, como a
+    mídia, estão sob `STORAGE_PATH` (volume `storage`) e **não** entram no
+    backup diário — o backup do volume entra no DEPLOY.md (passo D4,
+    PENDENCIAS). O expurgo dos pedidos falhos com mais de 7 dias entrou no
+    `limpar-logs` (seção 29).
 - **D4 (importador, CLI, deploy):**
   - `reports` com as colunas do Laravel: `ulid`, `client_id`, `period_start`
     e `period_end` (`'AAAA-MM-DD'`), `path` (relativo), `size_bytes`,
@@ -6258,3 +6319,367 @@ nem no payload: só ids e o mês").
   lateral a 390 px. O portal lista e baixa sem "Gerar PDF"; o vazio diz quando
   o relatório chega.
 - Dependências: nenhuma nova (`playwright-core` já estava, seção 14).
+
+## 29. Fase D — saúde do sistema, jobs falhados, backups e retenção: como ficou e decisões
+
+Passo D3a da Fase D: o batimento do worker com os alertas de sistema, a lista
+de jobs falhados com "Tentar de novo", os backups do banco em Configurações, o
+`/api/health` com a paridade do `HealthController` e a retenção dos logs. A
+LGPD e a auditoria na tela são do passo D3b; o importador, a CLI de manutenção
+e o DEPLOY.md, do D4 (contratos no fim).
+
+### Onde fica
+
+- Regras puras e textos: `src/shared/rules/system-health.ts` (nome
+  `scheduler`, cadência, limites, allowlist do backup, rótulos, textos da
+  tela e mensagens do "Tentar de novo").
+- Servidor: `src/server/modules/system/` — `heartbeat.ts` (batimento e
+  alertas), `failed-jobs.ts` (leitura da fila, limpeza do erro, contagem por
+  janela), `actions/retry-failed-job.ts` (caso de uso), `form-actions.ts` +
+  `src/app/_actions/system.ts` (Server Action fina), `backups.ts` (lista e
+  abertura do arquivo), `backup-download-request.ts` (o route handler
+  `src/app/painel/configuracoes/backups/[arquivo]/route.ts` só delega),
+  `health.ts` (`/api/health`), `retention.ts` (`limpar-logs`) e `queries.ts`
+  (o painel da tela).
+- Tela: `src/components/settings/system-health-section.tsx` (componente de
+  servidor; só o botão "Tentar de novo" é cliente, o `ActionButton`), primeira
+  seção de `/painel/configuracoes`.
+- Worker: agendadores `batimento` (fila própria `system`, concorrência 1) e
+  `limpar-logs` (`src/server/jobs/schedulers.ts`), processadores `heartbeat` e
+  `cleanup-logs` (`src/worker/processors.ts`); o `main` do worker enfileira um
+  batimento assim que sobe (`bootHeartbeat`).
+
+### Batimento e alertas (`runHeartbeat`)
+
+- **Cadência e nome:** a cada 5 min (`*/5 * * * *`, UTC; no Laravel, 15 min
+  pelo cron) e uma vez quando o worker sobe (instalação nova ou reinício longo
+  não ficam "parados" até o próximo disparo), linha `scheduler` em
+  `system_heartbeats` (o nome do Laravel, para o `/api/health`, o painel e o
+  monitoramento lerem a mesma coisa). Parado = sem linha, sem data ou mais de
+  **20 min** (`WORKER_STALE_MINUTES`, o `isStale` do Laravel; 20 min exatos
+  ainda não).
+- **Fila própria (decisão):** o job `heartbeat` roda na fila `system`
+  (concorrência 1, só ele). Na `default` ele esperaria atrás de derivados de
+  vídeo (ffmpeg), importações da nuvem e da limpeza, e um acúmulo de 20 min
+  daria um "worker parado" falso, com alerta, 503 e aviso vermelho. O
+  agendador que estava na `default` sai dela na sincronização da subida.
+- **Ordem:** lê o batimento anterior e grava o novo numa transação com
+  `pg_advisory_xact_lock` (`system-heartbeat:scheduler`): duas execuções ao
+  mesmo tempo (reinício do worker, duas réplicas) se enfileiram, e a segunda
+  vê a primeira como anterior — um alerta só. O batimento nunca anda para
+  trás: a execução que pega a trava por último com um agora mais velho não
+  sobrescreve a linha (`ON CONFLICT … DO UPDATE … WHERE last_run_at <=
+  excluded.last_run_at`). Depois, sem segurar a trava, confere três coisas,
+  cada uma com prazo e falhando sozinha:
+  - worker parado: o anterior estava parado → `workerStoppedAlert` com o
+    intervalo em ISO 8601 ("sempre" sem data); a primeira execução (sem
+    linha) não avisa. Se o aviso não sai (o banco recusa a gravação), o
+    intervalo fica em `{REDIS_PREFIX}:system-heartbeat:stopped-pending`
+    (`SET NX`, 15 dias) e o batimento seguinte — cujo anterior já é recente —
+    manda o aviso daquele intervalo ("Aviso pendente: o agendador havia
+    parado desde …"); a chave sai quando o aviso sai, cai na trava de 12 h ou
+    não tem owner;
+  - jobs falhados: `ZCOUNT` no conjunto `failed` de todas as filas e, à
+    parte, no ZSET dos e-mails com link secreto que falharam (seção 8.1),
+    pela hora da falha, na janela `(fim da última contagem, agora]` →
+    `failedJobsAlert(jobs, emailsComLink)`. O fim da janela fica no Redis
+    (`{REDIS_PREFIX}:system-heartbeat:failed-window`, `ZADD GT`: nunca
+    volta), separado do batimento, e só avança depois de contar e de o
+    alerta sair (ou estar na trava de 12 h, ou não ter owner): contagem que
+    falha (Redis lento) ou alerta que não sai deixam a janela onde estava e a
+    falha daquele intervalo entra no batimento seguinte. Sem janela guardada,
+    começa no batimento anterior (sem anterior, todos); a primeira contagem
+    que falha, ou cujo alerta não sai, guarda onde a janela dela começava
+    (`ZADD NX`);
+  - tokens: contas do Instagram `connected` de todos os clientes
+    (`systemContext()`), com `token_expires_at` ≤ agora + 3 dias (inclusive já
+    vencidas) → `expiringTokensAlert`.
+- **Alertas:** `notifySystemAlert` (seção 23) numa transação com o
+  `MailOutbox` (e-mail depois do commit) e a linha `alerta_sistema` em
+  `notifications`. Só owners ativos da agência; no máximo um por tipo a cada
+  12 h (`SET NX EX` no Redis). **Decisão (correção, APROVACAO-335):** os
+  owners são procurados antes de gravar a trava; sem owner, nada sai e o tipo
+  não fica travado (no Laravel, a trava era gravada antes e o alerta se
+  perdia por 12 h). **Decisão (correção):** a trava é pega antes da
+  gravação (só assim duas execuções juntas mandam um alerta só), com um valor
+  único da execução; se a transação não comita, `deliverSystemAlert` a solta
+  com um compare-and-delete (nunca a de outra execução) e relança: o
+  batimento seguinte manda, em vez de registrar "já enviado nas últimas 12h"
+  sem nada ter saído. Se nem soltar der (Redis fora no mesmo instante), fica
+  um aviso no log e o tipo só volta quando a trava vence.
+- **E-mails com link que não saíram (decisão):** o convite, a redefinição de
+  senha e o link de aprovação (`sensitive`) saem do Redis ao falhar, então
+  não estão na lista nem no "Tentar de novo". O alerta `jobs_falhados` conta
+  esses e-mails à parte e tem o texto próprio: "{n} e-mail(s) com link não
+  saíram", com o que fazer — reenviar o convite em "Convites pendentes"
+  (Configurações ou a página do cliente), reemitir o link de aprovação na
+  página do post, pedir à pessoa que peça a redefinição de novo em "Esqueci a
+  senha" e, se continuar, conferir o envio de e-mail nos logs do worker. Com
+  jobs falhos no mesmo intervalo, um alerta só, com as duas contagens e os
+  dois "o que fazer". A tela não mostra essa contagem (não há o que listar
+  nem reenfileirar).
+- **Resultado:** as linhas do comando do Laravel vão no resultado do job (e o
+  resumo no log): "Agendador havia parado desde …", "{n} job(s) falharam desde
+  o último batimento.", "{n} e-mail(s) com link não saíram desde o último
+  batimento.", "{n} token(s) vencem em menos de 3 dias.", "Alerta …
+  já enviado nas últimas 12h; não repetido.", "Nenhum owner ativo para receber
+  o alerta.". **Decisão (CLIENTES-201):** `last_duration_ms` é a duração real,
+  `last_status` vira "erro" e `last_message` diz o que ficou incompleto
+  ("Conferência incompleta: jobs falhados: Error.") quando uma conferência
+  falha; o batimento continua gravado.
+- **Texto do worker parado (decisão):** "Nesse intervalo, publicações,
+  renovações de token e e-mails podem ter ficado parados." em vez do "nada
+  foi publicado, renovado ou enviado" do Laravel: o batimento atrasado não
+  prova que as outras filas pararam.
+- **Worker parado (CLIENTES-273):** o alerta só sai quando o worker volta —
+  quem o envia é o próprio batimento, e o e-mail sai pela fila `mail` do mesmo
+  worker. Enquanto isso, quem denuncia é o `/api/health` (503) e o aviso
+  vermelho de Configurações. O monitoramento externo do `/api/health` entra no
+  DEPLOY.md (D4).
+
+### Jobs falhados e "Tentar de novo"
+
+- **Lista:** os 10 mais recentes de todas as filas pela hora da falha, com o
+  nome do job no BullMQ (não o `displayName` da classe do Laravel), a fila, a
+  hora no fuso de quem abriu e o erro. O erro passa por
+  `failedJobErrorExcerpt`: primeira linha (com o nome do erro quando o stack o
+  traz), controles fora, `sanitizeString` do logger (tokens em URL, JSON,
+  `Bearer`, links do sistema), e-mails e sequências opacas longas mascarados
+  e corte em 200 caracteres; o erro do banco já sai do worker sem os
+  parâmetros (`scrubDatabaseErrors`); mesmo assim, tudo depois de `params:`
+  sai, o valor de senha/password/token/chave sai em qualquer forma
+  (`chave=valor`, `chave: valor` e "token IGAA123…" com cara de token) e o
+  `@` codificado em URL (`%40`) é decodificado antes de mascarar o e-mail.
+  O payload **nunca** é lido para a tela (o "Tentar de novo" do PDF lê só o
+  id do pedido, no servidor).
+- **Retenção dos falhos:** a do `DEFAULT_JOB_OPTIONS` (`removeOnFail` 14 dias,
+  até 5.000 por fila) foi mantida: o indicador e a contagem "sem anterior"
+  enxergam esses 14 dias, e não há botão de descartar (CLIENTES-275). Os
+  e-mails com link secreto (`sensitive`) usam `removeOnFail: true`: nunca
+  aparecem na lista, para o token não ficar no Redis, mas cada falha entra
+  na contagem própria (seção 8.1), que o batimento põe no alerta com o texto
+  próprio (acima).
+- **"Fila"** = `waiting` + `prioritized` de todas as filas: os atrasados
+  (inclusive as próximas execuções dos agendadores) e os ativos ficam de fora
+  (no Laravel, toda a tabela `jobs`; CLIENTES-059).
+- **"Tentar de novo"** (`retryFailedJob(ctx, {ref})`, referência
+  `{fila}:{id}`): autoriza `create` em Setting (owner e admin, como o
+  Livewire), valida a referência (inválida → "Job não encontrado. Recarregue a
+  página para ver a lista atual."), limita 30 por usuário em 10 min e chama
+  `job.retry('failed')` do BullMQ. O script do BullMQ é atômico: clique duplo
+  ou duas pessoas reenfileiram uma vez só; a outra recebe a mensagem do
+  Laravel ("Este job já saiu da lista de falhados — talvez outra pessoa o
+  tenha reenfileirado.", 409) e a lista é relida. Sucesso: "Job {nome} ({id})
+  devolvido à fila {fila}. O worker o processa em instantes; se falhar de
+  novo, ele volta para esta lista." (sem cron, sem a saída em inglês do
+  `queue:retry`).
+- **PDF mensal (correção):** o `generate-monthly-report` falho já marcou o
+  pedido como falho antes de lançar, e o job só assume pedido pendente.
+  O "Tentar de novo" reabre o pedido do job (`reopenFailedReportRequest`, na
+  trava do mês: pendente de novo, com o mesmo envio, `created_at` = agora
+  para o prazo de "interrompido") e só então reenfileira: o job gera e, se
+  era o do dia 1, manda o e-mail. Sem pedido a reabrir (outro "Gerar PDF" já
+  o trocou, a retenção o apagou, o cliente saiu, ou já há outro pendente), o
+  job volta à fila só para sair da lista e a mensagem diz isso ("… ele só
+  sai desta lista. Acompanhe o PDF em Relatórios…"). Job que não está mais
+  falho → 409 antes de reabrir.
+- **Sem duplicar:** o job reenfileirado é o mesmo (id e payload), e cada
+  processador já era idempotente — a publicação pelo estado e pela versão do
+  post (post publicado → `stale`, nenhuma chamada à Meta), o PDF pelo pedido
+  pendente; o e-mail ganhou a **marca de entregue** (seção 8.1).
+
+### Backups
+
+- **Quem gera:** o serviço `backup` do compose (`docker/backup.sh`):
+  `pg_dump --clean --if-exists --compress=9` diário às 02:30 UTC
+  (`BACKUP_TIME`), `recjota-AAAAMMDD-HHMMSS.sql.gz` em `/backups`, parcial
+  apagado na falha, retenção de 14 dias (`BACKUP_RETENTION_DAYS`) só depois de
+  um dump bem-sucedido. O web **não** roda `pg_dump`: não há "Fazer backup
+  agora" na tela; o vazio diz o comando ("docker compose exec backup backup.sh
+  once"), que entra no DEPLOY.md (D4).
+- **Lista** (`listBackups`, `viewAny` em Setting): `BACKUP_PATH` (volume
+  `backups` montado só leitura no web), só nomes da allowlist estrita
+  (`parseBackupFilename`: o formato acima, com data e hora que existem, até 64
+  caracteres) e só arquivos comuns (link simbólico fica de fora), do mais novo
+  ao mais velho pela data de modificação (a que o Laravel mostra), no máximo
+  14, com o total; tamanho em KB como o `number_format` do Blade. Último com
+  mais de **36 h** (o do Laravel) → aviso em vermelho com o que conferir no
+  compose. Pasta ausente ou ilegível (com prazo de 1,5 s) → a seção explica o
+  que conferir, sem 500.
+- **Download** (`GET /painel/configuracoes/backups/<arquivo>`): sem sessão →
+  login voltando para cá; usuário do cliente → `/portal` (como o resto do
+  painel, seção 15); `viewAny` em Setting **antes** de olhar o nome (gestor e
+  criador → 403); nome fora da allowlist, `..`, NUL, link simbólico (para
+  fora ou para dentro da pasta, recusado com `O_NOFOLLOW` depois do
+  `realpath` da pasta) ou inexistente → 404 com "Este backup não existe mais
+  no servidor." e o que fazer; pasta ilegível → 503. Resposta em stream
+  (nunca o arquivo na memória), `application/gzip`, `Content-Disposition`
+  RFC 6266, `Cache-Control: private, no-store`, `nosniff`, `HEAD` só os
+  cabeçalhos; sem corpo (HEAD ou arquivo de 0 byte) o arquivo aberto é
+  fechado na hora, sem esperar o coletor de lixo.
+- **O backup só copia o banco.** A mídia e os PDFs ficam no volume `storage`;
+  o backup desse volume entra no DEPLOY.md (PENDENCIAS, passo D4).
+
+### `/api/health` e `/api/health/live`
+
+- `/api/health` (`checkSystemHealth`): `database` (`select 1`),
+  `storage_writable` (grava `health.txt`, sempre o mesmo arquivo, com a
+  gravação atômica do storage, e confere que existe; checagem que devolve
+  falso sem lançar sai `{ok: false, detail: "ok"}`, como no Laravel),
+  `cron_heartbeat` (`detail` = o batimento em ISO 8601 com `+00:00` ou "nunca
+  executado") e `redis` (`PING`, a mais: a fila e o agendador dependem dele).
+  Cada checagem com 1,5 s, em paralelo; `detail` é o código ou o nome do
+  erro, nunca a mensagem; nada de dado de cliente. Com o Redis ou o banco
+  fora, responde 503 em menos de 3 s com o detalhe curto do que caiu. 200 "ok" ou 503
+  "degraded", `checked_at` em ISO 8601. Não abre sessão nem devolve cookie
+  (no Laravel, o grupo `web` gravava sessão a cada chamada).
+- `/api/health/live`: a verificação de vida do Docker (seção 12): continua
+  200 com o worker parado e o disco sem escrita.
+- As duas passam pelo proxy sem usuários (AUTH-105, fluxo de instalação).
+
+### Retenção (`limpar-logs`, 02:50 UTC)
+
+- `publish_logs` > 90 dias, `activity_log` > 365 dias e `report_requests`
+  falhos > 7 dias (pela `updated_at`; o expurgo opcional da seção 28), com o
+  corte `<` do Laravel (a linha do limite exato fica).
+- **Decisão:** a auditoria sai no mesmo agendador diário, não num
+  `limpar-auditoria` do dia 2 de cada mês: cada execução apaga cerca de um dia
+  de linhas e nenhuma passa de 365 dias (no Laravel podia chegar a ~396).
+- Em lotes de 1.000 por comando (`DELETE … WHERE id IN (SELECT … ORDER BY id
+  LIMIT 1000 FOR UPDATE SKIP LOCKED)`), cada um na própria transação curta: sem
+  trava longa nem transação gigante; duas execuções dividem as linhas em vez
+  de esperar; até 1.000 lotes por tabela por execução (o resto sai no
+  disparo seguinte, com aviso no log). Contagens no log.
+
+### Tela (Configurações → Saúde do sistema)
+
+- Só para quem tem `viewAny` em `SystemHeartbeatPolicy` (agência com
+  `settings.manage`); os backups pedem `viewAny` em Setting e o botão "Tentar
+  de novo", `create` em Setting (hoje os mesmos owner e admin).
+- **Fuso:** datas no fuso de **quem abriu** (`users.timezone`, senão
+  `AGENCY_DEFAULT_TIMEZONE`), como o `display_datetime($x, auth()->user())` do
+  Blade; formatos `HH:mm` e `dd/MM/yyyy HH:mm`.
+- Quatro indicadores (2 colunas no celular, 4 no desktop): "Último batimento
+  do worker", "Jobs falhados", "Tokens vencendo" (7 dias, só `connected`) e
+  "Fila". Zero de verdade é zero; a fila que não responde mostra
+  "indisponível" com o que fazer. Aviso vermelho do worker parado com os
+  comandos do compose (sem hPanel nem `cron.sh`); sem batimento nenhum
+  (instalação nova, worker subindo), aviso âmbar próprio ("O worker ainda não
+  registrou nenhum batimento.", indicador âmbar), sem o "há mais de 20
+  minutos" — decisão: nunca ter batido não prova que o worker parou; o
+  `/api/health` continua 503 até o primeiro batimento; "Tokens que vencem em 7
+  dias" some sem conta vencendo; vazios: "Nenhum job falhado. …" e "Nenhum
+  backup ainda: o primeiro sai às 02:30 UTC …".
+- Todo texto vindo do usuário, da API ou do disco quebra em qualquer ponto
+  (`min-w-0` + `[overflow-wrap:anywhere]`); a tela não se atualiza sozinha
+  (CLIENTES-277).
+
+### Segredos
+
+- Nenhum token em log, alerta, resposta, tela ou payload: a lista de falhados
+  não lê o payload; o erro é limpo antes da tela; o alerta de tokens leva só o
+  @ e o cliente; o `/api/health` só códigos curtos. Os testes conferem o token
+  da conta fora do alerta, do e-mail e do log, e o payload fora da tela.
+
+### Decisões registradas
+
+- Batimento a cada 5 min e na subida do worker, na fila própria `system`;
+  parado acima de 20 min; nome `scheduler`; nunca regride; "nunca bateu" com
+  aviso âmbar próprio; texto do worker parado sem afirmar que nada saiu.
+- Trava de 12 h gravada depois de achar owner (APROVACAO-335) e solta
+  (compare-and-delete) quando o alerta não comita; aviso de worker parado que
+  não saiu fica guardado para o batimento seguinte.
+- Contagem de falhados pela janela de hora da falha no BullMQ, com o fim da
+  janela guardado à parte e só avançado depois de contar e avisar (a primeira
+  janela que falha guarda o começo); e-mails com link secreto contados num
+  ZSET próprio, à parte, com o texto próprio no alerta (reenviar pela tela de
+  origem); falhos guardados 14 dias; "Fila" sem atrasados e ativos.
+- "Tentar de novo" no PDF mensal reabre o pedido falho; envio do dia 1 com
+  job que não entrou na fila termina falho com a contagem.
+- "Tentar de novo" atômico, com limite e mensagem em pt-BR; marca de entregue
+  no e-mail.
+- Backup pelo compose, sem botão na tela; aviso com 36 h; data de modificação;
+  usuário do cliente no download vai para `/portal`.
+- Duas rotas de saúde (completa e vida); o Docker usa a de vida.
+- Auditoria podada todo dia no `limpar-logs`; pedidos de PDF falhos com mais de
+  7 dias também.
+
+### Contratos para a D3b/D4
+
+- **D3b (LGPD, auditoria na tela):** a auditoria já é podada aos 365 dias no
+  `limpar-logs` (`pruneAuditLog`); a tela de auditoria só lê. A exclusão LGPD
+  apaga `reports`/`report_requests` pelas FKs e os arquivos por
+  `reportPathsOfClients` (seção 28); jobs falhados de um cliente excluído
+  continuam na lista até sair por idade (o payload só tem ids).
+- **D4 — importador:** **não** copie `system_heartbeats` (a primeira execução
+  do worker cria a linha `scheduler`; copiar o batimento velho do Laravel
+  daria um "worker parado" falso no primeiro batimento), nem `failed_jobs`,
+  `jobs` ou `cache` (o BullMQ não tem equivalente), nem os backups
+  `banco-*.sql.gz` (o formato da allowlist é outro). `activity_log` vem
+  inteira; a poda corta o que já passou de 365 dias.
+- **D4 — CLI de manutenção** (o console `/manutencao` do Laravel):
+  `healthcheck` → enfileirar o job `heartbeat` (fila `system`; ou chamar
+  `runHeartbeat({ logger })`); `backup` → `docker compose exec backup
+  backup.sh once`; limpar logs → enfileirar `cleanup-logs` ou chamar
+  `runLogRetention({ now, logger })`; `queue:retry` → `retryFailedJob` (com
+  um contexto de owner) ou o `job.retry('failed')` do BullMQ; `queue-drain`,
+  `cache-clear`/`cache-build` e `schedule-run` não têm equivalente (worker
+  persistente, sem cache de config).
+- **D4 — DEPLOY.md:** os backups ficam no volume `backups` (`/backups` no
+  serviço `backup`, `/data/backups` só leitura no `web`); restaurar com
+  `gunzip -c recjota-….sql.gz | docker compose exec -T postgres psql -U … -d …`;
+  baixar uma cópia por semana para fora do servidor; backup do volume
+  `storage` (mídia e PDFs); monitoramento externo do `/api/health` (503 =
+  worker parado, disco ou banco); o healthcheck do Docker é o
+  `/api/health/live`.
+
+### Testes
+
+- Unitário: `tests/unit/system/system-health-rules.test.ts` (parado, cortes,
+  allowlist e nome do backup, tamanho, aviso de 36 h, referência do job,
+  textos sem hPanel, limpeza do erro, montagem dos alertas).
+- Integração (Postgres e Redis reais, jobs falhos de verdade no BullMQ com o
+  prefixo do processo de teste):
+  `tests/integration/system/heartbeat.test.ts` (batimento na subida e na
+  fila `system`, primeira execução, parado → alerta uma vez em 12 h,
+  execuções simultâneas sem regredir, janela dos falhados que só avança
+  depois de contar, e-mail com link secreto contado à parte com o texto
+  próprio, alerta recusado pelo banco que sai no batimento seguinte — falhados
+  com e sem janela guardada e worker parado —, tokens, sem owner, fila
+  fora), `failed-jobs.test.ts` (lista limpa e sem payload, tamanho da fila,
+  policy, job sumido, clique duplo, limite, publicação e e-mail
+  reenfileirados sem duplicar com o worker de verdade, marca de entregue com
+  id reaproveitado, PDF mensal reaberto e gerado),
+  `backups.test.ts` (lista, allowlist, traversal, link simbólico, 404,
+  cabeçalhos, stream, arquivo de 0 byte fechado, policy, 503), `backup-script.test.ts` (o `backup.sh` de
+  verdade com `pg_dump`: nome, restauração em banco vazio, retenção, falha sem
+  parcial; o compose), `health.test.ts` (ok, batimento velho → 503, disco sem
+  escrita, `health.txt` atômico, sem batimento 503, Redis e banco fora
+  respondendo em menos de 3 s com o detalhe curto, vida 200 com o worker
+  parado),
+  `retention.test.ts` (cortes, lotes, teto, corrida com gravações e com outra
+  limpeza), `settings-health.test.ts` (a seção, o "nunca bateu" âmbar e a
+  Server Action com a seção relida); `tests/integration/reports/monthly-report.test.ts`
+  (envio do dia 1 com um cliente de fora, pela transação ou pela fila);
+  `tests/integration/infra/queues.test.ts` (agendador que mudou de fila sai
+  da antiga);
+  `tests/integration/notifications/notify.test.ts` (sem owner não trava; a
+  trava só é solta por quem a pegou e só quando o alerta não comita). No
+  CI o `pg_dump` 16 é instalado com o ffmpeg.
+- E2E (`tests/e2e/saude.spec.ts`, celular e desktop): o batimento do worker do
+  e2e (o spec enfileira o `heartbeat` na fila `system`), um job falhado de
+  verdade com nome longo e "Tentar de novo" (mensagem no topo, foco fora do
+  `<body>`), uma conta com o token vencendo em 2 dias (cliente e @ longos sem
+  espaço: "Tokens que vencem em 7 dias" sem rolagem lateral, "vence em" e o
+  link com contraste nos dois temas), o backup
+  falso na pasta de backups do e2e (`BACKUP_PATH` por porta, como o
+  `STORAGE_PATH`) baixado com o nome e o conteúdo, 404 e cabeçalhos, gestor e
+  criador com 403 na página e no download, nada alarga a tela a 390 px e o
+  contraste do erro do job e do backup velho nos dois temas; num teste só do
+  desktop, os avisos do worker que nunca bateu e do worker parado nos dois
+  temas. A linha do batimento é única no banco do e2e: quem a apaga ou
+  envelhece e quem confere o batimento recente seguram a mesma trava do
+  Postgres (`withHeartbeatLock`), e o teste dos avisos devolve um batimento
+  novo antes de soltá-la (sem a trava, `--repeat-each=10 --workers=4` dava
+  "nunca" na conferência do batimento).
+- Dependências: nenhuma nova.

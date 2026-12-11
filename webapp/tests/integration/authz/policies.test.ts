@@ -188,7 +188,11 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(gestor, systemHeartbeatPolicy, 'viewAny')).toBe(false);
     const owner = await contextFor(await createUser({ role: RoleName.Owner }));
     expect(can(owner, systemHeartbeatPolicy, 'view', {})).toBe(true);
+    expect(can(owner, systemHeartbeatPolicy, 'viewAny')).toBe(true);
+    // Nem o owner cria, altera ou apaga o batimento: só o worker grava (SystemHeartbeatPolicy).
+    expect(can(owner, systemHeartbeatPolicy, 'create')).toBe(false);
     expect(can(owner, systemHeartbeatPolicy, 'update', {})).toBe(false);
+    expect(can(owner, systemHeartbeatPolicy, 'delete', {})).toBe(false);
   });
 
   it('conta social, cota e log de publicação: só a agência com integrations.manage, nunca o portal; nada se cria nem se altera no log (AUTH-156, AUTH-157, AUTH-160)', async () => {
@@ -275,6 +279,23 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(gestor, reportPolicy, 'create')).toBe(true);
     expect(can(gestor, reportPolicy, 'delete', report)).toBe(true);
     expect(can(aprovador, reportPolicy, 'view', { clientId: b.id })).toBe(false);
+  });
+
+  it('configuração com cliente (sem uso no Laravel nem aqui): owner e admin alcançam qualquer cliente; gestor vinculado não, por não ter settings.manage (AUTH-159, CLIENTES-119)', async () => {
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    const admin = await contextFor(await createUser({ role: RoleName.Admin }));
+    const gestor = await contextFor(await createUser({ role: RoleName.Gestor, clients: [a] }));
+    for (const ctx of [owner, admin]) {
+      for (const action of ['view', 'update', 'delete'] as const) {
+        expect(can(ctx, settingPolicy, action, { clientId: a.id })).toBe(true);
+        expect(can(ctx, settingPolicy, action, { clientId: b.id })).toBe(true);
+      }
+      expect(can(ctx, settingPolicy, 'create')).toBe(true);
+    }
+    for (const action of ['view', 'update', 'delete'] as const) {
+      expect(can(gestor, settingPolicy, action, { clientId: a.id })).toBe(false);
+    }
+    expect(can(gestor, settingPolicy, 'create')).toBe(false);
   });
 
   it('configurações e convites da agência só para owner/admin; convite de cliente para quem alcança', async () => {

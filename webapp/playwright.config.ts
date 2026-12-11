@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
 import {
   E2E_APP_KEY,
+  E2E_BACKUP_PATH,
   E2E_DATABASE_URL,
   E2E_FAKE_APIS_PORT,
   E2E_PORT,
@@ -141,7 +142,9 @@ export default defineConfig({
     {
       command:
         'npx tsx --import ./scripts/server-only-hook.mjs scripts/e2e-db.ts && node scripts/e2e-server.mjs',
-      url: `${baseURL}/api/health`,
+      // A verificação de vida (banco e Redis), como o healthcheck do Docker: o /api/health
+      // completo fica 503 até o primeiro batimento do worker (que sai assim que ele sobe).
+      url: `${baseURL}/api/health/live`,
       reuseExistingServer: process.env.E2E_REUSE_SERVER === '1',
       timeout: 180_000,
       // SIGTERM (e não o SIGKILL padrão): o scripts/e2e-server.mjs encerra o servidor e o
@@ -155,6 +158,7 @@ export default defineConfig({
         REDIS_URL,
         REDIS_PREFIX: RUN_NAME,
         STORAGE_PATH,
+        BACKUP_PATH: E2E_BACKUP_PATH,
         MAIL_DRIVER: 'log',
         LOG_LEVEL: 'warn',
         AGENCY_NAME: 'Agência Demo',

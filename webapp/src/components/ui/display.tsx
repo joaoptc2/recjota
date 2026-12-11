@@ -122,12 +122,14 @@ export interface StatProps {
   hint?: ReactNode;
   tone?: StatTone;
   className?: string;
+  /** `data-testid` do cartão (e2e). */
+  testId?: string;
 }
 
-export function Stat({ label, value, hint, tone = 'default', className }: StatProps) {
+export function Stat({ label, value, hint, tone = 'default', className, testId }: StatProps) {
   const missing = value === null || value === undefined || value === '';
   return (
-    <div className={cn('card p-4', className)}>
+    <div className={cn('card p-4', className)} data-testid={testId}>
       <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
         {label}
       </p>

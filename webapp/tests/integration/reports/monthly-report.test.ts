@@ -869,6 +869,108 @@ describe('envio do dia 1 (send-monthly-reports)', () => {
     expect(july.map((queued) => queued.data.send)).toEqual([false, false]);
   });
 
+  it('um cliente cuja transação falha no meio do laço não deixa os seguintes sem relatório: os outros entram na fila, o log diz client_id e mes do que ficou de fora e o job termina falho com a contagem (para o alerta de jobs falhados)', async () => {
+    const first = await scenario({ name: 'Cliente A' });
+    const middle = await scenario({ name: 'Cliente B' });
+    const last = await scenario({ name: 'Cliente C' });
+    // O INSERT em report_requests do cliente do meio é recusado (erro de banco ou FK de um
+    // cliente apagado de vez no meio do laço, como a LGPD da D3b vai permitir).
+    await getDb().execute(
+      sql.raw(`
+        create or replace function zz_recusa_pedido() returns trigger as $$
+        begin
+          if new.client_id = ${middle.client.id} then
+            raise exception 'pedido recusado no teste';
+          end if;
+          return new;
+        end $$ language plpgsql;
+        create trigger zz_recusa_pedido before insert on report_requests
+          for each row execute function zz_recusa_pedido();
+      `),
+    );
+    try {
+      const failure = await dispatchMonthlyReports({ now: NOW, logger: log.logger }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        'Relatório mensal: 1 cliente(s) ficaram de fora do envio de 09/2026 (2 enfileirado(s)); confira o log do job (client_id e mes) e rode o envio de novo.',
+      );
+    } finally {
+      await getDb().execute(
+        sql.raw(
+          'drop trigger if exists zz_recusa_pedido on report_requests; drop function if exists zz_recusa_pedido();',
+        ),
+      );
+    }
+    const jobs = await queuedReportJobs();
+    expect(jobs.map((queued) => queued.data.clientId).sort()).toEqual(
+      [first.client.id, last.client.id].sort(),
+    );
+    expect(await requestRows(middle.client.id)).toEqual([]);
+    expect(log.withMessage('Relatório mensal: cliente ficou de fora do envio')).toEqual([
+      expect.objectContaining({ client_id: middle.client.id, mes: SEPTEMBER }),
+    ]);
+    // Nada do valor recusado no log (o erro do banco passa pela limpeza do logger).
+    expect(JSON.stringify(log.lines)).not.toContain('params:');
+
+    // Rodar de novo (com o banco de volta) completa o que faltou, sem duplicar o resto.
+    const rerun = await dispatchMonthlyReports({ now: NOW, logger: log.logger });
+    expect(rerun.queued).toBe(3);
+    expect(await queuedReportJobs()).toHaveLength(3);
+  });
+
+  it('um cliente cujo job não entra na fila (o Redis falha no addBulk só dele) também conta como de fora: os outros entram, o pedido dele fica pendente, o job do dia 1 termina falho com a contagem (alerta e "Tentar de novo") e rodar de novo completa sem duplicar pedido nem job', async () => {
+    const first = await scenario({ name: 'Cliente A' });
+    const middle = await scenario({ name: 'Cliente B' });
+    const last = await scenario({ name: 'Cliente C' });
+    const queue = getQueue(QueueName.Reports);
+    const original = queue.addBulk.bind(queue);
+    // Falha só na chamada do cliente do meio (a ordem do laço é a do id do cliente).
+    let calls = 0;
+    const spy = vi.spyOn(queue, 'addBulk').mockImplementation(async (list) => {
+      calls += 1;
+      if (calls === 2) {
+        throw new Error('Redis caiu no meio do laço');
+      }
+      return original(list);
+    });
+    const failure = await dispatchMonthlyReports({ now: NOW, logger: log.logger }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    spy.mockRestore();
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).name).toBe('MonthlyDispatchError');
+    expect((failure as Error).message).toBe(
+      'Relatório mensal: 1 cliente(s) ficaram de fora do envio de 09/2026 (2 enfileirado(s)); confira o log do job (client_id e mes) e rode o envio de novo.',
+    );
+    expect((await queuedReportJobs()).map((queued) => queued.data.clientId).sort()).toEqual(
+      [first.client.id, last.client.id].sort(),
+    );
+    const pending = await requestRows(middle.client.id);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.status).toBe('pending');
+    expect(
+      log.withMessage(
+        'Relatório mensal: job não enfileirado (o pedido fica pendente; o envio termina falho para rodar de novo)',
+      ),
+    ).toEqual([expect.objectContaining({ client_id: middle.client.id, mes: SEPTEMBER })]);
+
+    // Rodar de novo (o "Tentar de novo" do job falho): o pedido pendente é reaproveitado e o job
+    // dele entra; os dos outros já estavam na fila (mesmo id de job, sem duplicar).
+    const rerun = await dispatchMonthlyReports({ now: NOW, logger: log.logger });
+    expect(rerun.queued).toBe(3);
+    const jobs = await queuedReportJobs();
+    expect(jobs).toHaveLength(3);
+    expect(jobs.map((queued) => queued.data.clientId).sort()).toEqual(
+      [first.client.id, middle.client.id, last.client.id].sort(),
+    );
+    const again = await requestRows(middle.client.id);
+    expect(again.map((row) => row.id)).toEqual(pending.map((row) => row.id));
+  });
+
   it('o job com envio gera, manda "Relatório de Setembro/2026 — Padaria Central" com o PDF anexo ao client_admin e ao gestor (não ao visualizador nem ao criador), cada um com o seu link, e grava sent_at, mesmo com o cliente pausado depois de enfileirado; reexecução no mês não duplica (METRICAS-166, METRICAS-210, METRICAS-270, APROVACAO-177 a APROVACAO-179)', async () => {
     const s = await scenario();
     await seedSeptember(s);

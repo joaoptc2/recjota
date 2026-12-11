@@ -1,17 +1,17 @@
 import { connection } from 'next/server';
-import { checkHealth } from '@/server/lib/health';
+import { checkSystemHealth } from '@/server/modules/system/health';
 
 /**
- * Healthcheck do container (docker-compose.yml): 200 `{status:'ok'}` com
- * Postgres e Redis respondendo; senão 503 `{status:'degraded', checks}`.
- * O batimento do worker entra com a tela de saúde (Fase D).
+ * Saúde completa (o `/health` do Laravel, `HealthController`; ARQUITETURA §29): banco, disco
+ * gravável, batimento do worker e Redis, com `status` "ok" ou "degraded" (503) e `checked_at`.
+ * Público, sem dado de cliente e com detalhe curto. Para monitoramento externo; o healthcheck do
+ * Docker usa `/api/health/live`, que não depende do worker.
  */
 export async function GET() {
   await connection();
-  const report = await checkHealth();
-  const headers = { 'Cache-Control': 'no-store' };
-  if (report.status === 'ok') {
-    return Response.json({ status: 'ok' }, { headers });
-  }
-  return Response.json(report, { status: 503, headers });
+  const report = await checkSystemHealth();
+  return Response.json(report, {
+    status: report.status === 'ok' ? 200 : 503,
+    headers: { 'Cache-Control': 'no-store' },
+  });
 }

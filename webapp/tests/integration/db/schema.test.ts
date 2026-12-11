@@ -18,6 +18,7 @@ import {
   ReportRequestStatus,
   reportRequests,
   settings,
+  systemHeartbeats,
   users,
 } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
@@ -333,6 +334,44 @@ describe('unicidades e chaves estrangeiras', () => {
         order by 1, 2`,
     );
     expect(rows).toEqual([]);
+  });
+
+  it('system_heartbeats com as colunas do Laravel: name único, last_run_at, last_duration_ms e last_message nulos, last_status com padrão "ok", timestamps (CLIENTES-048)', async () => {
+    const { rows } = await getPool().query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `select column_name, data_type, is_nullable, column_default
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'system_heartbeats'
+        order by ordinal_position`,
+    );
+    expect(rows.map((row) => [row.column_name, row.data_type, row.is_nullable])).toEqual([
+      ['id', 'bigint', 'NO'],
+      ['name', 'text', 'NO'],
+      ['last_run_at', 'timestamp with time zone', 'YES'],
+      // `unsignedInteger` do Laravel → integer; `string(16)` → text (§3.1).
+      ['last_duration_ms', 'integer', 'YES'],
+      ['last_status', 'text', 'NO'],
+      ['last_message', 'text', 'YES'],
+      ['created_at', 'timestamp with time zone', 'NO'],
+      ['updated_at', 'timestamp with time zone', 'NO'],
+    ]);
+    expect(rows.find((row) => row.column_name === 'last_status')?.column_default).toBe(
+      "'ok'::text",
+    );
+    await getDb().insert(systemHeartbeats).values({ name: 'scheduler' });
+    const [row] = await getDb().select().from(systemHeartbeats);
+    expect(row).toMatchObject({
+      name: 'scheduler',
+      lastRunAt: null,
+      lastDurationMs: null,
+      lastStatus: 'ok',
+      lastMessage: null,
+    });
+    await expectPgError(getDb().insert(systemHeartbeats).values({ name: 'scheduler' }), '23505');
   });
 
   it('e-mail é único sem diferenciar maiúsculas', async () => {

@@ -1,12 +1,13 @@
 import 'server-only';
-import { and, asc, eq, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
-import { clients, posts, publishLogs, socialAccounts } from '@/server/db/schema';
+import { clients, posts, socialAccounts } from '@/server/db/schema';
 import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { postScopes } from '@/server/modules/posts/scopes';
+import { prunePublishLogsBatched } from '@/server/modules/system/retention';
 import { PostStatus } from '@/shared/enums';
 import { isApprovedVersionCurrent, requiresApproval } from '@/shared/rules/post-lifecycle';
 import { accountHandle } from '@/shared/rules/posts';
@@ -233,20 +234,16 @@ export async function checkContainers(
 }
 
 /** Retenção do log de publicação: 90 dias (`PublishLog::prunable`, CLIENTES-074, INSTAGRAM-123). */
-export const PUBLISH_LOG_RETENTION_DAYS = 90;
+export { PUBLISH_LOG_RETENTION_DAYS } from '@/shared/rules/system-health';
 
 /**
  * Poda do `publish_logs` (agendamento `limpar-logs`, 02:50 UTC; CLIENTES-170): apaga as linhas
- * com `created_at` anterior a agora − 90 dias. Devolve quantas saíram. A poda da auditoria
- * (365 dias) entra na mesma rotina na Fase D (CLIENTES-169).
+ * com `created_at` anterior a agora − 90 dias, em lotes (`prunePublishLogsBatched`, §29).
+ * Devolve quantas saíram. O job `cleanup-logs` chama `runLogRetention`, que faz esta poda, a da
+ * auditoria (365 dias) e a dos pedidos de PDF falhos.
  */
 export async function prunePublishLogs(deps: { now: Date; logger: Logger }): Promise<number> {
-  const cutoff = new Date(deps.now.getTime() - PUBLISH_LOG_RETENTION_DAYS * 86_400_000);
-  const deleted = await getDb()
-    .delete(publishLogs)
-    // `<` do Laravel: a linha de exatamente 90 dias fica.
-    .where(lt(publishLogs.createdAt, cutoff))
-    .returning({ id: publishLogs.id });
-  deps.logger.info({ removidos: deleted.length }, 'Limpeza: log de publicação com mais de 90 dias');
-  return deleted.length;
+  const { deleted } = await prunePublishLogsBatched(deps.now);
+  deps.logger.info({ removidos: deleted }, 'Limpeza: log de publicação com mais de 90 dias');
+  return deleted;
 }

@@ -71,12 +71,15 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Verificação de vida (Postgres e Redis), não a saúde completa: com o worker parado o web
+    # continua "healthy" (sem reinício em laço e sem travar a subida do worker, que depende
+    # dele). O worker parado aparece em /api/health (503) e em Configurações (ARQUITETURA §12, §29).
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+        - "fetch('http://127.0.0.1:3000/api/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
       interval: 15s
       timeout: 5s
       retries: 5

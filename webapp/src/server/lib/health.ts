@@ -4,9 +4,11 @@ import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { logger } from './logger';
 
 /**
- * Saúde do processo web para o healthcheck do compose (`/api/health`, timeout
- * de 5 s): `select 1` no Postgres e `PING` no Redis, em paralelo, cada um com
- * até 1,5 s. Sem detalhe de erro na resposta (vai para o log).
+ * Vida do processo web para o healthcheck do compose (`/api/health/live`,
+ * timeout de 5 s): `select 1` no Postgres e `PING` no Redis, em paralelo, cada
+ * um com até 1,5 s. Sem detalhe de erro na resposta (vai para o log). Não olha
+ * o worker: a saúde completa, com o batimento, é o `/api/health`
+ * (`src/server/modules/system/health.ts`, ARQUITETURA §29).
  */
 
 export const HEALTH_CHECK_TIMEOUT_MS = 1_500;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET as health } from '@/app/api/health/route';
+import { GET as health } from '@/app/api/health/live/route';
 import { consumeRateLimit, inspectRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
 import {
   closeQueues,

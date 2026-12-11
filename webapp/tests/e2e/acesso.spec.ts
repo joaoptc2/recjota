@@ -66,8 +66,9 @@ test('owner demo entra, cai no painel e vê toda a navegação', async ({ page }
     await expect(page.getByRole('link', { name: 'Acme Café' }).first()).toBeVisible();
   }
   if (isMobile(page)) {
-    // Configurações: a saúde do sistema ainda é da Fase D.
-    await expect(page.getByText(/chega na Fase [BCD] da nova versão/)).toBeVisible();
+    // Configurações: a saúde do sistema de verdade (Fase D, passo D3), sem o aviso "em breve".
+    await expect(page.getByRole('heading', { level: 2, name: 'Saúde do sistema' })).toBeVisible();
+    await expect(page.getByText(/chega na Fase [BCD] da nova versão/)).toHaveCount(0);
   }
 });
 

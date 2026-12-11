@@ -2,7 +2,7 @@ import 'server-only';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
-import type { DbOrTx } from '@/server/db/client';
+import { type DbOrTx, withTransaction } from '@/server/db/client';
 import { ReportRequestStatus, reportRequests, reports } from '@/server/db/schema';
 import { type EnqueueOptions, JobName, jobIdFor } from '@/server/jobs/queues';
 import type { MailOutbox } from '@/server/modules/notifications/outbox';
@@ -176,4 +176,75 @@ export function queueReportJob(
     },
     options,
   );
+}
+
+/**
+ * "Tentar de novo" de Configurações num job `generate-monthly-report` falho (ARQUITETURA §29): o
+ * job marca o pedido como falho antes de lançar, e o job só assume pedido pendente — reenfileirar
+ * sem mais nada terminaria em "pedido já resolvido", sem gerar. Reabre o pedido do job (pendente
+ * de novo, com o mesmo envio, contando o prazo de "interrompido" a partir de agora), na trava do
+ * mês: o job reenfileirado gera e, se era o do dia 1, manda o e-mail.
+ *
+ * `resolved` quando não há o que reabrir: o pedido sumiu (outro "Gerar PDF" já o trocou, a
+ * retenção apagou a falha antiga ou o cliente saiu) ou já há outro pendente no mês. O job ainda
+ * volta à fila e só sai da lista (termina como "pedido já resolvido").
+ */
+export async function reopenFailedReportRequest(
+  requestId: number,
+  now: Date,
+): Promise<'reopened' | 'resolved'> {
+  return withTransaction(async (tx) => {
+    const [found] = await tx
+      .select({ clientId: reportRequests.clientId, periodStart: reportRequests.periodStart })
+      .from(reportRequests)
+      .where(eq(reportRequests.id, requestId))
+      .limit(1);
+    if (found === undefined) {
+      return 'resolved' as const;
+    }
+    await lockReportMonth(tx, found.clientId, found.periodStart.slice(0, 7));
+    const [request] = await tx
+      .select()
+      .from(reportRequests)
+      .where(eq(reportRequests.id, requestId))
+      .for('update')
+      .limit(1);
+    if (request === undefined) {
+      return 'resolved' as const;
+    }
+    if (request.status === ReportRequestStatus.Pending) {
+      return 'reopened' as const;
+    }
+    const [otherPending] = await tx
+      .select({ id: reportRequests.id })
+      .from(reportRequests)
+      .where(
+        and(
+          eq(reportRequests.clientId, request.clientId),
+          eq(reportRequests.periodStart, request.periodStart),
+          eq(reportRequests.status, ReportRequestStatus.Pending),
+        ),
+      )
+      .limit(1);
+    if (request.status !== ReportRequestStatus.Failed || otherPending !== undefined) {
+      return 'resolved' as const;
+    }
+    await tx
+      .update(reportRequests)
+      .set({
+        status: ReportRequestStatus.Pending,
+        errorMessage: null,
+        startedAt: null,
+        finishedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(reportRequests.id, request.id),
+          eq(reportRequests.status, ReportRequestStatus.Failed),
+        ),
+      );
+    return 'reopened' as const;
+  });
 }

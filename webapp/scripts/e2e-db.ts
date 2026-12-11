@@ -17,7 +17,8 @@ import { logger } from '@/server/lib/logger';
  * DATABASE_URL (que precisa terminar em "_e2e", para nunca apagar outro),
  * aplica as migrations, roda o seed de demonstração, limpa as chaves do
  * Redis com o REDIS_PREFIX (limites de tentativas de execuções anteriores) e
- * esvazia a pasta de arquivos do e2e (STORAGE_PATH, logos enviadas).
+ * esvazia as pastas de arquivos (STORAGE_PATH, logos enviadas) e de backups
+ * (BACKUP_PATH) do e2e.
  */
 const log = logger.child({ component: 'e2e-db' });
 
@@ -144,6 +145,17 @@ async function resetStorage(storagePath: string): Promise<void> {
   await mkdir(storagePath, { recursive: true });
 }
 
+/** Esvazia a pasta de backups do e2e (`BACKUP_PATH`); recusa qualquer outra. */
+async function resetBackups(backupPath: string): Promise<void> {
+  if (!/^e2e-backups(-\d+)?$/.test(path.basename(backupPath))) {
+    throw new Error(
+      `BACKUP_PATH aponta para "${backupPath}". A pasta dos testes e2e precisa se chamar "e2e-backups-<porta>" (ela é apagada a cada execução).`,
+    );
+  }
+  await rm(backupPath, { recursive: true, force: true });
+  await mkdir(backupPath, { recursive: true });
+}
+
 async function main(): Promise<void> {
   const env = getEnv();
   await recreateDatabase(env.DATABASE_URL);
@@ -153,6 +165,7 @@ async function main(): Promise<void> {
   await createE2ePostFixtures();
   await clearRedis(env.REDIS_URL, env.REDIS_PREFIX);
   await resetStorage(env.STORAGE_PATH);
+  await resetBackups(env.BACKUP_PATH);
   log.info('Banco dos testes e2e pronto (migrations + seed de demonstração).');
 }
 

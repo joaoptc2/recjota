@@ -43,6 +43,14 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   conta tenha perdido a permissão — hoje esse 10 só marca a conta se os
   insights da conta também negarem, numa confirmação guardada por conta e dia
   UTC (METRICAS-300; §27).
+- `docs/DEPLOY.md` (passo D4): o serviço `backup` só copia o banco
+  (`recjota-AAAAMMDD-HHMMSS.sql.gz` no volume `backups`, 14 dias; §28 e §29).
+  Documentar o backup do volume `storage` (mídia da biblioteca e PDFs dos
+  relatórios em `STORAGE_PATH`) e a cópia dos dois volumes para fora da VPS;
+  a restauração (`gunzip -c … | psql` e o volume de volta); o
+  `docker compose exec backup backup.sh once` para um backup na hora; e o
+  monitoramento externo de `/api/health` (503 quando o batimento para,
+  §29), com `/api/health/live` só para o healthcheck do container.
 - Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md`.
 - `docs/DEPLOY.md`: recadastrar no app da Meta o callback
   `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook
@@ -57,6 +65,11 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   `conexoes_nuvem` sem tokens (§26).
 
 ## Fase E — Revisão
+
+- `docs/MANUAL.md` (documentação final, ARQUITETURA §2 e §13): o manual do
+  webapp descreve só o que existe (CLIENTES-186/187, POSTS-350), com o
+  limite de 20 min do worker parado, o batimento na subida e a cada 5 min e
+  o aviso âmbar de "nunca bateu" (§29).
 
 - Google Picker de verdade: o e2e troca o `api.js` por um seletor falso
   (§26). Conferir com uma conta Google de teste, na troca do Laravel, que o

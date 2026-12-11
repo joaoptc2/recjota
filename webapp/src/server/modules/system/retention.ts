@@ -1,0 +1,162 @@
+import 'server-only';
+import { and, asc, eq, inArray, lt } from 'drizzle-orm';
+import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { getDb } from '@/server/db/client';
+import { activityLog, publishLogs, ReportRequestStatus, reportRequests } from '@/server/db/schema';
+import type { Logger } from '@/server/lib/logger';
+import {
+  AUDIT_RETENTION_DAYS,
+  FAILED_REPORT_REQUEST_RETENTION_DAYS,
+  PUBLISH_LOG_RETENTION_DAYS,
+  RETENTION_BATCH_SIZE,
+  RETENTION_MAX_BATCHES,
+  retentionCutoff,
+} from '@/shared/rules/system-health';
+
+/**
+ * Retenção dos logs (agendador `limpar-logs`, diário às 02:50 UTC; ARQUITETURA §29):
+ *
+ * - `publish_logs` com mais de 90 dias (`PublishLog::prunable`, CLIENTES-074, CLIENTES-170);
+ * - `activity_log` com mais de 365 dias (`config/activitylog.php`, o `activitylog:clean` do
+ *   agendador `limpar-auditoria`). Decisão: no mesmo agendador diário, não no dia 2 de cada mês
+ *   como no Laravel — cada execução apaga cerca de um dia de linhas, e nenhuma linha passa de
+ *   365 dias (no Laravel podia chegar a ~396);
+ * - `report_requests` falhos com mais de 7 dias (o expurgo opcional da §28): a lista do PDF só
+ *   mostra a falha dos últimos 7 dias.
+ *
+ * Tudo em lotes de 1.000 linhas por comando (`DELETE … WHERE id IN (SELECT … LIMIT 1000 FOR
+ * UPDATE SKIP LOCKED)`), cada um na própria transação curta: nada de trava longa nem transação
+ * gigante, e duas execuções ao mesmo tempo dividem as linhas em vez de esperar uma pela outra.
+ * Idempotente: rodar de novo não apaga nada além do que já passou do corte; linhas gravadas
+ * durante a limpeza (agora) nunca passam do corte. O corte é o `<` do Laravel: a linha de
+ * exatamente 90 (ou 365) dias fica. As contagens vão para o log.
+ */
+
+interface PrunableTable {
+  table: PgTable;
+  id: AnyPgColumn;
+  createdAt: AnyPgColumn;
+}
+
+export interface BatchPruneOptions {
+  batchSize?: number;
+  maxBatches?: number;
+}
+
+/** Apaga, em lotes, as linhas com `created_at` antes de `cutoff`; devolve quantas saíram. */
+async function pruneInBatches(
+  target: PrunableTable,
+  cutoff: Date,
+  options: BatchPruneOptions = {},
+  extra?: ReturnType<typeof eq>,
+): Promise<{ deleted: number; batches: number; complete: boolean }> {
+  const batchSize = options.batchSize ?? RETENTION_BATCH_SIZE;
+  const maxBatches = options.maxBatches ?? RETENTION_MAX_BATCHES;
+  const db = getDb();
+  let deleted = 0;
+  let batches = 0;
+  while (batches < maxBatches) {
+    const condition =
+      extra === undefined ? lt(target.createdAt, cutoff) : and(lt(target.createdAt, cutoff), extra);
+    const batch = db
+      .select({ id: target.id })
+      .from(target.table)
+      .where(condition)
+      .orderBy(asc(target.id))
+      .limit(batchSize)
+      .for('update', { skipLocked: true });
+    const result = await db.delete(target.table).where(inArray(target.id, batch));
+    const count = result.rowCount ?? 0;
+    batches += 1;
+    deleted += count;
+    if (count < batchSize) {
+      return { deleted, batches, complete: true };
+    }
+  }
+  return { deleted, batches, complete: false };
+}
+
+/** `publish_logs` com mais de 90 dias. */
+export async function prunePublishLogsBatched(
+  now: Date,
+  options: BatchPruneOptions = {},
+): Promise<{ deleted: number; batches: number; complete: boolean }> {
+  return pruneInBatches(
+    { table: publishLogs, id: publishLogs.id, createdAt: publishLogs.createdAt },
+    retentionCutoff(now, PUBLISH_LOG_RETENTION_DAYS),
+    options,
+  );
+}
+
+/** `activity_log` com mais de 365 dias. */
+export async function pruneAuditLog(
+  now: Date,
+  options: BatchPruneOptions = {},
+): Promise<{ deleted: number; batches: number; complete: boolean }> {
+  return pruneInBatches(
+    { table: activityLog, id: activityLog.id, createdAt: activityLog.createdAt },
+    retentionCutoff(now, AUDIT_RETENTION_DAYS),
+    options,
+  );
+}
+
+/** `report_requests` falhos parados há mais de 7 dias (pela última mudança, `updated_at`). */
+export async function pruneFailedReportRequests(
+  now: Date,
+  options: BatchPruneOptions = {},
+): Promise<{ deleted: number; batches: number; complete: boolean }> {
+  return pruneInBatches(
+    { table: reportRequests, id: reportRequests.id, createdAt: reportRequests.updatedAt },
+    retentionCutoff(now, FAILED_REPORT_REQUEST_RETENTION_DAYS),
+    options,
+    eq(reportRequests.status, ReportRequestStatus.Failed),
+  );
+}
+
+export interface RetentionOutcome {
+  publishLogs: number;
+  auditLog: number;
+  failedReportRequests: number;
+  /** Alguma tabela parou no teto de lotes (o resto sai no próximo disparo). */
+  incomplete: string[];
+}
+
+/** O job `cleanup-logs` (agendador `limpar-logs`). */
+export async function runLogRetention(deps: {
+  now: Date;
+  logger: Logger;
+  batch?: BatchPruneOptions;
+}): Promise<RetentionOutcome> {
+  const publish = await prunePublishLogsBatched(deps.now, deps.batch);
+  deps.logger.info(
+    { removidos: publish.deleted, lotes: publish.batches },
+    'Limpeza: log de publicação com mais de 90 dias',
+  );
+  const audit = await pruneAuditLog(deps.now, deps.batch);
+  deps.logger.info(
+    { removidos: audit.deleted, lotes: audit.batches },
+    'Limpeza: auditoria com mais de 365 dias',
+  );
+  const requests = await pruneFailedReportRequests(deps.now, deps.batch);
+  deps.logger.info(
+    { removidos: requests.deleted, lotes: requests.batches },
+    'Limpeza: pedidos de PDF falhos com mais de 7 dias',
+  );
+  const incomplete = [
+    publish.complete ? null : 'publish_logs',
+    audit.complete ? null : 'activity_log',
+    requests.complete ? null : 'report_requests',
+  ].filter((name): name is string => name !== null);
+  if (incomplete.length > 0) {
+    deps.logger.warn(
+      { tabelas: incomplete },
+      'Limpeza: o teto de lotes desta execução foi atingido; o restante sai no próximo disparo',
+    );
+  }
+  return {
+    publishLogs: publish.deleted,
+    auditLog: audit.deleted,
+    failedReportRequests: requests.deleted,
+    incomplete,
+  };
+}

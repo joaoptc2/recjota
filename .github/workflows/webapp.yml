@@ -104,13 +104,14 @@ jobs:
           npm run db:seed
           npm run db:seed
 
-      - name: ffmpeg, ffprobe e pdftotext (testes de vídeo e do PDF; no CI eles falham sem as ferramentas, não pulam)
+      - name: ffmpeg, ffprobe, pdftotext e pg_dump (testes de vídeo, do PDF e do backup.sh; no CI eles falham sem as ferramentas, não pulam)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils
+          sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils postgresql-client-16
           ffmpeg -version | head -1
           ffprobe -version | head -1
           pdftotext -v 2>&1 | head -1
+          pg_dump --version
 
       # Antes dos testes: o teste de integração do relatório mensal gera um PDF de verdade com o
       # Chromium do Playwright (playwright-core, o mesmo do worker) e falha no CI sem ele.
@@ -258,7 +259,7 @@ jobs:
             -v "$PWD/scripts/check-runtime-imports.mjs:/tmp/check-runtime-imports.mjs:ro" \
             recjota-webapp:ci /tmp/check-runtime-imports.mjs /app/web
 
-      - name: Web (migrations no start e /api/health)
+      - name: Web (migrations no start, /api/health/live e /api/health)
         run: |
           KEY=$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))")
           echo "::add-mask::$KEY"
@@ -268,17 +269,24 @@ jobs:
             -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
             recjota-webapp:ci
           for i in $(seq 1 45); do
-            if curl -fsS http://localhost:3000/api/health; then
+            if curl -fsS http://localhost:3000/api/health/live; then
               echo
               break
             fi
             if [ "$i" = 45 ]; then
-              echo "::error::O web não respondeu em /api/health em 90 s."
+              echo "::error::O web não respondeu em /api/health/live em 90 s."
               docker logs web
               exit 1
             fi
             sleep 2
           done
+          # Saúde completa sem o worker ainda no ar: 503 "degraded" pelo batimento que nunca
+          # rodou, com o banco respondendo (ARQUITETURA §29).
+          code=$(curl -sS -o /tmp/health.json -w '%{http_code}' http://localhost:3000/api/health)
+          cat /tmp/health.json; echo
+          test "$code" = 503
+          grep -q '"cron_heartbeat":{"ok":false,"detail":"nunca executado"}' /tmp/health.json
+          grep -q '"database":{"ok":true,"detail":"ok"}' /tmp/health.json
           test "$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc 'select count(*) > 0 from drizzle.__drizzle_migrations')" = t
           # Banco vazio: o start imprime o link de primeiro acesso com a chave.
           docker logs web 2>&1 | grep -q "Primeiro acesso: $CI_APP_URL/primeiro-acesso?chave="

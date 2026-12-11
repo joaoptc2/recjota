@@ -8,8 +8,9 @@ import ClientsPage from '@/app/painel/clientes/page';
 import SettingsPage from '@/app/painel/configuracoes/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { clients } from '@/server/db/schema';
+import { clients, systemHeartbeats } from '@/server/db/schema';
 import { ClientStatus, RoleName } from '@/shared/enums';
+import { HEARTBEAT_NAME } from '@/shared/rules/system-health';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
   createClient,
@@ -340,6 +341,10 @@ describe('tela de Configurações', () => {
     await createUser({ role: RoleName.Gestor, name: 'Gabriel' });
     await createUser({ role: RoleName.Criador, name: 'Inativa', isActive: false });
     await createInvitation({ email: 'pendente@x.test', role: RoleName.Criador });
+    // Batimento recente, como no Laravel: a página não mostra o aviso de worker parado.
+    await getDb()
+      .insert(systemHeartbeats)
+      .values({ name: HEARTBEAT_NAME, lastRunAt: new Date(Date.now() - 60_000) });
     await signIn(owner.id);
     const page = await html(SettingsPage());
     const order = [
@@ -360,7 +365,10 @@ describe('tela de Configurações', () => {
     expect(page).toContain('pendente@x.test');
     expect(page).toContain('>Ativo</span>');
     expect(page).toContain('>Desativado</span>');
-    expect(page).not.toContain('O cron não bate');
+    expect(page).toContain('data-testid="system-health"');
+    expect(page).not.toContain('O worker não bate');
+    expect(page).not.toContain('data-testid="worker-stopped"');
+    expect(page).not.toContain('data-testid="worker-never"');
 
     const admin = await createUser({ role: RoleName.Admin });
     await signIn(admin.id);

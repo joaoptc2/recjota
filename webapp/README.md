@@ -68,8 +68,8 @@ arquivo de teste usa um banco clonado e um prefixo próprio no Redis, e tudo é
 apagado no fim. O e2e recria o banco `recjota_e2e` a cada execução. O CI
 (`.github/workflows/webapp.yml`) roda esses mesmos comandos e, num job à
 parte, constrói a imagem Docker e sobe o `web` e o `worker` dela contra
-Postgres e Redis de verdade (migrations, `/api/health`, encerramento limpo do
-worker).
+Postgres e Redis de verdade (migrations, `/api/health/live` e `/api/health`,
+encerramento limpo do worker).
 
 ## Produção (VPS)
 

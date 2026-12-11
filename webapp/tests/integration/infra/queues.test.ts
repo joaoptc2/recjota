@@ -101,11 +101,12 @@ describe('agendadores', () => {
       }),
     ]);
     expect(first.upserted.sort()).toEqual(['batimento', 'limpar-logs']);
+    // Cada agendador na fila do job: o batimento na fila própria `system` (§29).
     const schedulers = await getQueue(QueueName.Default).getJobSchedulers();
-    expect(schedulers.map((scheduler) => scheduler.key).sort()).toEqual([
-      'batimento',
-      'limpar-logs',
-    ]);
+    expect(schedulers.map((scheduler) => scheduler.key)).toEqual(['limpar-logs']);
+    expect(
+      (await getQueue(QueueName.System).getJobSchedulers()).map((scheduler) => scheduler.key),
+    ).toEqual(['batimento']);
     const cron = schedulers.find((scheduler) => scheduler.key === 'limpar-logs');
     expect(cron?.pattern).toBe('50 2 * * *');
     expect(cron?.tz).toBe('UTC');
@@ -120,7 +121,31 @@ describe('agendadores', () => {
       }),
     ]);
     expect(second.removed).toEqual(['limpar-logs']);
-    expect(await getQueue(QueueName.Default).getJobSchedulers()).toHaveLength(1);
+    expect(await getQueue(QueueName.Default).getJobSchedulers()).toHaveLength(0);
+    expect(await getQueue(QueueName.System).getJobSchedulers()).toHaveLength(1);
+  });
+
+  it('um agendador que mudou de fila (o batimento saiu da default para a system) sai da fila antiga na sincronização, sem bater duas vezes', async () => {
+    // Instalação anterior: o batimento estava na fila `default`.
+    await getQueue(QueueName.Default).upsertJobScheduler(
+      'batimento',
+      { pattern: '*/5 * * * *', tz: 'UTC' },
+      { name: JobName.Heartbeat, data: {} },
+    );
+    const result = await syncSchedulers([
+      defineScheduler({
+        id: 'batimento',
+        job: JobName.Heartbeat,
+        payload: {},
+        pattern: '*/5 * * * *',
+        description: 'grava batimento do worker',
+      }),
+    ]);
+    expect(result.removed).toEqual(['batimento']);
+    expect(await getQueue(QueueName.Default).getJobSchedulers()).toHaveLength(0);
+    expect(
+      (await getQueue(QueueName.System).getJobSchedulers()).map((scheduler) => scheduler.key),
+    ).toEqual(['batimento']);
   });
 
   it('recusa agendamento duplicado', async () => {

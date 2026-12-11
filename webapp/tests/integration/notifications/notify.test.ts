@@ -1,10 +1,10 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
 import { NotificationType, notifications, posts, reports, users } from '@/server/db/schema';
-import { getQueue, QueueName } from '@/server/jobs/queues';
+import { getQueue, getRedis, QueueName, whenRedisReady } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { getAgencyBranding } from '@/server/mail/branding';
 import { sentMail } from '@/server/mail/transport';
@@ -31,9 +31,12 @@ import {
   reportPeriodLabel,
 } from '@/server/modules/notifications/reports';
 import {
+  deliverSystemAlert,
   expiringTokensAlert,
   failedJobsAlert,
   notifySystemAlert,
+  releaseSystemAlertCooldown,
+  systemAlertCooldownKey,
   workerStoppedAlert,
 } from '@/server/modules/notifications/system';
 import { inviteUser } from '@/server/modules/users/actions/invite-user';
@@ -416,7 +419,7 @@ describe('relatório do mês e alerta do sistema (APROVACAO-177 a APROVACAO-182)
     const now = new Date('2026-12-01T10:30:00.000Z');
     const stopped = workerStoppedAlert(new Date('2026-12-01T10:00:00.000Z'), now);
     expect(stopped.message).toBe(
-      'O agendador não bateu entre 2026-12-01T10:00:00+00:00 e 2026-12-01T10:30:00+00:00 (UTC). Nesse intervalo nada foi publicado, renovado ou enviado.',
+      'O agendador não bateu entre 2026-12-01T10:00:00+00:00 e 2026-12-01T10:30:00+00:00 (UTC). Nesse intervalo, publicações, renovações de token e e-mails podem ter ficado parados.',
     );
     expect(`${stopped.title} ${stopped.message} ${stopped.action}`).not.toMatch(
       /hPanel|cron job|cron\.sh/,
@@ -460,14 +463,70 @@ describe('relatório do mês e alerta do sistema (APROVACAO-177 a APROVACAO-182)
     ]);
   });
 
-  it('sem owner ativo: nenhum aviso (e o tipo fica travado pelas 12 h, como o Cache::add)', async () => {
+  it('a trava de 12 h só é solta por quem a pegou (compare-and-delete); o alerta que comita mantém a trava, o que não comita a solta', async () => {
+    await createUser({ role: RoleName.Owner });
+    const now = new Date('2026-12-01T10:30:00.000Z');
+    await whenRedisReady(getRedis());
+    const key = systemAlertCooldownKey('jobs_falhados');
+    await getRedis().set(key, 'de outra execução', 'EX', 60);
+    expect(await releaseSystemAlertCooldown('jobs_falhados', 'desta execução')).toBe(false);
+    expect(await getRedis().get(key)).toBe('de outra execução');
+    expect(await releaseSystemAlertCooldown('jobs_falhados', 'de outra execução')).toBe(true);
+    expect(await getRedis().get(key)).toBeNull();
+
+    // Comitou: a trava fica, com um valor único (o agora em ISO e um sufixo).
+    const outbox = new MailOutbox();
+    expect(await deliverSystemAlert(outbox, failedJobsAlert(1), now)).toEqual({
+      sent: true,
+      recipients: 1,
+    });
+    expect(await getRedis().get(key)).toMatch(/^2026-12-01T10:30:00\+00:00 [0-9a-f-]{36}$/);
+    expect(outbox.size).toBe(1);
+
+    // Não comitou (a linha em notifications é recusada): nada gravado e a trava solta.
+    await getRedis().del(key);
+    await getDb().execute(
+      sql.raw(`
+        create or replace function zz_recusa_alerta() returns trigger as $$
+        begin raise exception 'gravação recusada'; end $$ language plpgsql;
+        create trigger zz_recusa_alerta before insert on notifications
+          for each row execute function zz_recusa_alerta();
+      `),
+    );
+    try {
+      await expect(deliverSystemAlert(new MailOutbox(), failedJobsAlert(1), now)).rejects.toThrow();
+    } finally {
+      await getDb().execute(
+        sql.raw(
+          'drop trigger if exists zz_recusa_alerta on notifications; drop function if exists zz_recusa_alerta();',
+        ),
+      );
+    }
+    expect(await getRedis().get(key)).toBeNull();
+  });
+
+  it('sem owner ativo: nenhum aviso e o tipo NÃO fica travado — o owner criado depois recebe no batimento seguinte (divergência, APROVACAO-335)', async () => {
     await createUser({ role: RoleName.Admin });
+    const now = new Date('2026-12-01T10:30:00.000Z');
     const result = await notifySystemAlert(
       getDb(),
       new MailOutbox(),
-      workerStoppedAlert(null, new Date()),
+      workerStoppedAlert(null, now),
     );
     expect(result).toEqual({ sent: false, reason: 'no_owner' });
+    await whenRedisReady(getRedis());
+    expect(await getRedis().get(systemAlertCooldownKey('cron_parado'))).toBeNull();
+
+    const owner = await createUser({ role: RoleName.Owner });
+    const outbox = new MailOutbox();
+    expect(await notifySystemAlert(getDb(), outbox, workerStoppedAlert(null, now))).toEqual({
+      sent: true,
+      recipients: 1,
+    });
+    expect(outbox.recipients()).toEqual([owner.email]);
+    const ttl = await getRedis().ttl(systemAlertCooldownKey('cron_parado'));
+    expect(ttl).toBeGreaterThan(12 * 3600 - 60);
+    expect(ttl).toBeLessThanOrEqual(12 * 3600);
   });
 });
 

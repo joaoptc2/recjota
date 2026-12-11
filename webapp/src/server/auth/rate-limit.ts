@@ -72,6 +72,11 @@ export const RATE_LIMITS = Object.freeze({
    * outro, mas conta aqui.
    */
   reportGenerate: { name: 'report-generate', max: 10, windowMs: 10 * MINUTE },
+  /**
+   * "Tentar de novo" dos jobs falhados (Configurações, §29), por usuário: 30 em 10 min. Cada
+   * clique devolve um job à fila; no Laravel não havia limite.
+   */
+  failedJobRetry: { name: 'failed-job-retry', max: 30, windowMs: 10 * MINUTE },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

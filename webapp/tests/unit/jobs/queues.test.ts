@@ -15,7 +15,7 @@ import {
 
 describe('definições de job', () => {
   it('todo job pertence a uma das quatro filas', () => {
-    expect(QUEUE_NAMES).toEqual(['publishing', 'metrics', 'mail', 'default', 'reports']);
+    expect(QUEUE_NAMES).toEqual(['publishing', 'metrics', 'mail', 'default', 'reports', 'system']);
     for (const name of Object.values(JobName)) {
       expect(QUEUE_NAMES).toContain(jobDefinitions[name].queue);
     }

@@ -16,11 +16,7 @@ import {
   syncAccountMetrics,
   syncPostMetrics,
 } from '@/server/modules/metrics/collection';
-import {
-  checkContainers,
-  dispatchDuePosts,
-  prunePublishLogs,
-} from '@/server/modules/publishing/dispatcher';
+import { checkContainers, dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
 import {
   defaultEngineDeps,
   runCheckContainerStatus,
@@ -29,6 +25,8 @@ import {
 } from '@/server/modules/publishing/engine';
 import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
+import { runHeartbeat } from '@/server/modules/system/heartbeat';
+import { runLogRetention } from '@/server/modules/system/retention';
 import { processSendPush } from '@/server/push/processor';
 
 /**
@@ -132,7 +130,7 @@ export const processors: ProcessorRegistry = {
   [JobName.GenerateMonthlyReport]: async (data, { logger }) => ({
     outcome: await runGenerateMonthlyReport(data, { logger }),
   }),
-  [JobName.CleanupLogs]: async (_data, { logger }) => ({
-    publishLogs: await prunePublishLogs({ now: new Date(), logger }),
-  }),
+  // Saúde do sistema e retenção (Fase D, passo D3a; ARQUITETURA, seção 29).
+  [JobName.CleanupLogs]: (_data, { logger }) => runLogRetention({ now: new Date(), logger }),
+  [JobName.Heartbeat]: (_data, { logger }) => runHeartbeat({ logger }),
 };

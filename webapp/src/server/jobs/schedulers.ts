@@ -1,4 +1,5 @@
 import 'server-only';
+import { HEARTBEAT_PATTERN } from '../../shared/rules/system-health';
 import type { Logger } from '../lib/logger';
 import {
   DEFAULT_JOB_OPTIONS,
@@ -87,7 +88,16 @@ export const schedulers: SchedulerDefinition[] = [
     job: JobName.CleanupLogs,
     payload: {},
     pattern: '50 2 * * *',
-    description: 'Diário 02:50 UTC: apaga o log de publicação (publish_logs) com mais de 90 dias.',
+    description:
+      'Diário 02:50 UTC: apaga, em lotes, o log de publicação (publish_logs) com mais de 90 dias, a auditoria (activity_log) com mais de 365 dias e os pedidos de PDF falhos com mais de 7 dias.',
+  }),
+  defineScheduler({
+    id: 'batimento',
+    job: JobName.Heartbeat,
+    payload: {},
+    pattern: HEARTBEAT_PATTERN,
+    description:
+      'A cada 5 min: grava o batimento do worker (system_heartbeats, linha "scheduler") e avisa os owners, no máximo uma vez a cada 12 h por tipo, de worker parado, jobs falhados desde o batimento anterior e tokens do Instagram vencendo em até 3 dias.',
   }),
   defineScheduler({
     id: 'coletar-metricas-contas',

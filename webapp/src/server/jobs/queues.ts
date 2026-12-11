@@ -19,6 +19,11 @@ export const QueueName = {
   Default: 'default',
   /** PDF dos relatórios (Chromium): um por vez no worker (ARQUITETURA §28). */
   Reports: 'reports',
+  /**
+   * Só o batimento do worker (ARQUITETURA §29): fila leve própria, para o batimento nunca esperar
+   * atrás de ffmpeg, importação ou limpeza na `default` e dar um "worker parado" falso.
+   */
+  System: 'system',
 } as const;
 export type QueueName = (typeof QueueName)[keyof typeof QueueName];
 export const QUEUE_NAMES: readonly QueueName[] = Object.values(QueueName);
@@ -130,7 +135,7 @@ export const jobDefinitions = {
     }),
   },
   [JobName.CleanupLogs]: { queue: QueueName.Default, schema: tickPayload },
-  [JobName.Heartbeat]: { queue: QueueName.Default, schema: tickPayload },
+  [JobName.Heartbeat]: { queue: QueueName.System, schema: tickPayload },
   [JobName.ProcessInstagramWebhook]: {
     queue: QueueName.Default,
     schema: z.object({ payload: z.record(z.string(), z.unknown()) }),
