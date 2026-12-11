@@ -265,13 +265,15 @@ describe('seletor: listagem de pastas', () => {
   it('401 da lista com o token guardado ainda válido: a renovação confirma; recusada → broken, conexão expired e o aviso uma vez, mesmo com duas listagens ao mesmo tempo (MIDIA-262, MIDIA-395)', async () => {
     const { user, google, ctx } = await setup();
     // A Google revogou o acesso: o token guardado (ainda dentro da validade) recebe 401.
+    // Persistente: a segunda listagem só chama a lista se ler a conexão antes de a primeira
+    // marcá-la expirada; depois disso ela responde pelo last_error, sem chamar o provedor.
     http
       .on('GET', `${GOOGLE_API}/drive/v3/files`, {
         headers: { authorization: `Bearer ${GOOGLE_ACCESS}` },
       })
       .replyJson(
         { error: { code: 401, message: 'Invalid Credentials', status: 'UNAUTHENTICATED' } },
-        { status: 401, times: 2 },
+        { status: 401, persist: true },
       );
     http.on('POST', GOOGLE_TOKEN_URL).replyFixture('google/invalid_grant.json', { status: 400 });
     const message =
@@ -289,6 +291,11 @@ describe('seletor: listagem de pastas', () => {
     // Uma renovação só (a segunda listagem esperou a trava e achou a conexão já expirada) e um
     // aviso só.
     expect(http.calls().filter((call) => call.fullUrl === GOOGLE_TOKEN_URL)).toHaveLength(1);
+    const listCalls = http
+      .calls()
+      .filter((call) => new URL(call.fullUrl).pathname === '/drive/v3/files').length;
+    expect(listCalls).toBeGreaterThanOrEqual(1);
+    expect(listCalls).toBeLessThanOrEqual(2);
     expect(mailsTo(user.email).map((mail) => mail.subject)).toEqual([
       'Reconecte o Google Drive de Padaria Central',
     ]);
