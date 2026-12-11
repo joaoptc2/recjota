@@ -84,32 +84,36 @@ export async function eligibleAccountsForRefresh(
   const ageLimit = new Date(now.getTime() - minAgeHours * 3_600_000);
   // Job sem usuário: o escopo de tenant é o de sistema, explicitamente (INSTAGRAM-171).
   const ctx = systemContext();
-  return getDb()
-    .select({
-      id: socialAccounts.id,
-      clientId: socialAccounts.clientId,
-      username: socialAccounts.username,
-      displayName: socialAccounts.displayName,
-      accessToken: socialAccounts.accessToken,
-      clientName: clients.name,
-    })
-    .from(socialAccounts)
-    .leftJoin(clients, eq(clients.id, socialAccounts.clientId))
-    .where(
-      and(
-        tenantScope(ctx, socialAccounts.clientId),
-        eq(socialAccounts.platform, SocialPlatform.Instagram),
-        eq(socialAccounts.connectionStatus, ConnectionStatus.Connected),
-        isNull(socialAccounts.deletedAt),
-        isNotNull(socialAccounts.tokenExpiresAt),
-        lte(socialAccounts.tokenExpiresAt, expiresBefore),
-        or(
-          lte(socialAccounts.tokenRefreshedAt, ageLimit),
-          and(isNull(socialAccounts.tokenRefreshedAt), lte(socialAccounts.updatedAt, ageLimit)),
+  return (
+    getDb()
+      .select({
+        id: socialAccounts.id,
+        clientId: socialAccounts.clientId,
+        username: socialAccounts.username,
+        displayName: socialAccounts.displayName,
+        accessToken: socialAccounts.accessToken,
+        clientName: clients.name,
+      })
+      .from(socialAccounts)
+      // Cliente arquivado não dá nome à linha ("cliente"), como o `with('client')` do Laravel,
+      // que respeita o soft delete (`$conta->client?->name ?? 'cliente'`, INSTAGRAM-159).
+      .leftJoin(clients, and(eq(clients.id, socialAccounts.clientId), isNull(clients.deletedAt)))
+      .where(
+        and(
+          tenantScope(ctx, socialAccounts.clientId),
+          eq(socialAccounts.platform, SocialPlatform.Instagram),
+          eq(socialAccounts.connectionStatus, ConnectionStatus.Connected),
+          isNull(socialAccounts.deletedAt),
+          isNotNull(socialAccounts.tokenExpiresAt),
+          lte(socialAccounts.tokenExpiresAt, expiresBefore),
+          or(
+            lte(socialAccounts.tokenRefreshedAt, ageLimit),
+            and(isNull(socialAccounts.tokenRefreshedAt), lte(socialAccounts.updatedAt, ageLimit)),
+          ),
         ),
-      ),
-    )
-    .orderBy(asc(socialAccounts.tokenExpiresAt), asc(socialAccounts.id));
+      )
+      .orderBy(asc(socialAccounts.tokenExpiresAt), asc(socialAccounts.id))
+  );
 }
 
 const RESULT_LABELS: Record<RefreshResult, string> = {

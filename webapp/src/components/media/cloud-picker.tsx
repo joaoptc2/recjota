@@ -3,6 +3,7 @@
 import { File, Film, Folder, Image as ImageIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { importarDaNuvem, listarPastaDaNuvem, situacaoDaImportacao } from '@/app/_actions/cloud';
 import { callActionSafely } from '@/components/feedback/action-connection';
 import { Button } from '@/components/ui/button';
@@ -32,7 +33,9 @@ import { CLOUD_CONNECTION_MESSAGES, CLOUD_MESSAGES, CLOUD_ROUTES } from '@/share
  *   A lista das importações e a consulta ficam no `CloudPicker`, não no painel do provedor:
  *   fechar o painel (ou abrir o do outro provedor) com importação pendente não perde o
  *   resultado — a mídia ainda entra no post (composer) ou na grade (biblioteca), e a lista
- *   continua visível abaixo dos botões.
+ *   continua visível abaixo dos botões. Com o seletor escondido (a biblioteca do post fechada
+ *   no composer), a lista e o aviso "sem conexão" vão para `importsOutlet`, fora do contêiner
+ *   escondido: a falha continua visível e anunciada, e há sempre um lugar só com a lista.
  * - Renovação recusada (na lista ou no token do Picker): a conexão vira "precisa ser refeita"
  *   na hora, com "Reconectar" (MIDIA-395), sem esperar a página recarregar.
  * - Toda chamada passa pela borda de conexão (queda de rede vira aviso, não "Erro 500"),
@@ -579,6 +582,7 @@ function ProviderPanel({
 export function CloudPicker({
   data,
   onImported,
+  importsOutlet = null,
 }: {
   data: CloudPickerData;
   /**
@@ -586,6 +590,14 @@ export function CloudPicker({
    * (MIDIA-034). Sem isto (biblioteca), a grade recarrega e volta para a página 1.
    */
   onImported?: (assetUlids: string[]) => void;
+  /**
+   * Onde mostrar a lista das importações e o aviso "sem conexão" enquanto o seletor está
+   * escondido (a biblioteca do post fechada no composer continua montada com `hidden`): lá
+   * dentro, a falha de uma importação que termina depois de fechar não aparecia nem era
+   * anunciada. Nulo: junto dos botões, como sempre. É um lugar ou outro, nunca os dois — reabrir
+   * não repete a mensagem.
+   */
+  importsOutlet?: HTMLElement | null;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState<CloudProvider | null>(null);
@@ -720,6 +732,48 @@ export function CloudPicker({
     return () => window.clearInterval(timer);
   }, [pending, announceReady]);
 
+  // Junto dos botões ou, com o seletor escondido, em `importsOutlet` (um lugar só por vez).
+  const importsView = (
+    <>
+      {pollError !== null && pending && (
+        <p
+          role="status"
+          className="mt-3 min-w-0 text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300"
+          data-testid="importacoes-aviso"
+        >
+          {pollError}
+        </p>
+      )}
+      {imports.length > 0 && (
+        <ul
+          className="mt-3 min-w-0 space-y-1 text-sm"
+          aria-live="polite"
+          aria-label="Importações da nuvem"
+          data-testid="importacoes-nuvem"
+        >
+          {imports.map((item) => {
+            const name = item.status.name ?? item.hint;
+            const text =
+              item.status.state === 'pending'
+                ? CLOUD_MESSAGES.importing(name ?? 'arquivo')
+                : item.status.message;
+            const tone =
+              item.status.state === 'failed'
+                ? 'text-rose-700 dark:text-rose-300'
+                : item.status.state === 'pending'
+                  ? 'text-slate-600 dark:text-slate-300'
+                  : 'text-emerald-700 dark:text-emerald-300';
+            return (
+              <li key={item.id} className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
+                {text}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+
   const visible = data.providers.filter((p) => p.connections.length > 0 || p.connectHref !== null);
   if (visible.length === 0) {
     return null;
@@ -768,42 +822,7 @@ export function CloudPicker({
           />
         ) : null,
       )}
-      {pollError !== null && pending && (
-        <p
-          role="status"
-          className="mt-3 min-w-0 text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300"
-          data-testid="importacoes-aviso"
-        >
-          {pollError}
-        </p>
-      )}
-      {imports.length > 0 && (
-        <ul
-          className="mt-3 min-w-0 space-y-1 text-sm"
-          aria-live="polite"
-          aria-label="Importações da nuvem"
-          data-testid="importacoes-nuvem"
-        >
-          {imports.map((item) => {
-            const name = item.status.name ?? item.hint;
-            const text =
-              item.status.state === 'pending'
-                ? CLOUD_MESSAGES.importing(name ?? 'arquivo')
-                : item.status.message;
-            const tone =
-              item.status.state === 'failed'
-                ? 'text-rose-700 dark:text-rose-300'
-                : item.status.state === 'pending'
-                  ? 'text-slate-600 dark:text-slate-300'
-                  : 'text-emerald-700 dark:text-emerald-300';
-            return (
-              <li key={item.id} className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
-                {text}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      {importsOutlet === null ? importsView : createPortal(importsView, importsOutlet)}
     </div>
   );
 }

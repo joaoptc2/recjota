@@ -2,6 +2,7 @@ import 'server-only';
 import type { Logger } from '@/server/lib/logger';
 import { scrubSecrets } from '@/server/lib/secret-mask';
 import { AccountType } from '@/shared/enums/account-type';
+import { cleanSingleLineText } from '@/shared/rules/text';
 import {
   BUDGET_EXHAUSTED_NAME,
   BudgetExhaustedError,
@@ -119,8 +120,15 @@ export function usageBucketsAbove(
 
 /** `account_type` contendo "creator" (ex.: MEDIA_CREATOR) → Creator; o resto → Business. */
 export function profileFromApi(payload: Record<string, unknown>): InstagramProfile {
+  // Texto de terceiros vai para `social_accounts` (@, nome, tipo, foto, ids): sem NUL, sem os
+  // demais controles e sem os de direção — o Postgres recusa o NUL e o callback responderia
+  // 500 (o mesmo cuidado do webhook, ARQUITETURA §24).
   const text = (value: unknown): string | null =>
-    typeof value === 'string' ? value : typeof value === 'number' ? String(value) : null;
+    typeof value === 'string'
+      ? cleanSingleLineText(value)
+      : typeof value === 'number'
+        ? String(value)
+        : null;
   const id = text(payload.id) ?? '';
   const type = (text(payload.account_type) ?? 'business').toLowerCase();
   return {
@@ -227,10 +235,11 @@ export class InstagramClient implements InstagramApi {
     const payload = await this.get('/me', accessToken, {
       fields: 'id,user_id,username,name,account_type,profile_picture_url',
     });
-    if (payload.id === undefined || payload.id === null || payload.id === '') {
+    const profile = profileFromApi(payload);
+    if (profile.id === '') {
       throw InstagramApiError.malformed('/me sem id', [accessToken, this.config.appSecret]);
     }
-    return profileFromApi(payload);
+    return profile;
   }
 
   async get(
@@ -398,8 +407,16 @@ export class InstagramClient implements InstagramApi {
 /** `permissions` em texto separado por vírgula ou em lista, sem vazios (INSTAGRAM-203). */
 export function permissionsFrom(value: unknown): string[] {
   const list = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : [];
+  // Aparadas (no Laravel não): com a conferência dos escopos obrigatórios (INSTAGRAM-382), um
+  // ", " da Meta recusaria a conta que tem todas as permissões (" instagram_business_…"). E
+  // limpas como o resto do texto da Meta (ARQUITETURA §24): os escopos vão para
+  // `social_accounts.scopes` e para a auditoria, e um NUL faria o insert do callback falhar (500).
   return list
-    .map((item) => (typeof item === 'string' || typeof item === 'number' ? String(item) : ''))
+    .map((item) =>
+      typeof item === 'string' || typeof item === 'number'
+        ? cleanSingleLineText(String(item)).trim()
+        : '',
+    )
     .filter((item) => item !== '');
 }
 

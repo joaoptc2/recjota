@@ -71,6 +71,24 @@ describe('ids e permissões da Meta', () => {
     expect(permissionsFrom(undefined)).toEqual([]);
   });
 
+  it('permissões aparadas: ", " não deixa escopo com espaço na frente (no Laravel deixava)', () => {
+    expect(
+      permissionsFrom(' instagram_business_basic , instagram_business_content_publish,, '),
+    ).toEqual(['instagram_business_basic', 'instagram_business_content_publish']);
+    expect(permissionsFrom([' instagram_business_basic', '  '])).toEqual([
+      'instagram_business_basic',
+    ]);
+  });
+
+  it('permissões sem NUL, sem os demais controles e sem os de direção; o que sobra vazio sai', () => {
+    expect(
+      permissionsFrom(
+        'instagram_business_\u0000basic\u202e,\u0000\u200f,\tinstagram_business_content_publish\n',
+      ),
+    ).toEqual(['instagram_business_basic', 'instagram_business_content_publish']);
+    expect(permissionsFrom(['x\u0000y\u2066', '\u0000'])).toEqual(['xy']);
+  });
+
   it('buckets de uso: só call_count/total_time/total_cputime acima de 80, com o caminho em pontos', () => {
     expect(
       usageBucketsAbove({

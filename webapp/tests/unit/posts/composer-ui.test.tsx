@@ -82,7 +82,12 @@ function data(overrides: Partial<ComposerData> = {}): ComposerData {
     campaigns: [],
     hashtagSets: [],
     bestHours: {},
-    permissions: { canSchedule: true, canRequestApproval: true, canUploadMedia: true },
+    permissions: {
+      canSchedule: true,
+      canRequestApproval: true,
+      canUploadMedia: true,
+      canConnectInstagram: true,
+    },
     removedMediaCount: 0,
     cloud: null,
     ...overrides,
@@ -377,7 +382,12 @@ describe('"Enviar para aprovação" no composer (POSTS-075, POSTS-308)', () => {
       <PostComposer
         data={data({
           initial: READY,
-          permissions: { canSchedule: true, canRequestApproval: false, canUploadMedia: true },
+          permissions: {
+            canSchedule: true,
+            canRequestApproval: false,
+            canUploadMedia: true,
+            canConnectInstagram: true,
+          },
         })}
       />,
     );

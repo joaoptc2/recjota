@@ -437,6 +437,38 @@ describe('callback', () => {
     expect(await accountsOf(client.id)).toHaveLength(1);
   });
 
+  it('dois callbacks da mesma conta do Instagram ao mesmo tempo em clientes diferentes: uma conta, um "já conectada" sem revelar o cliente', async () => {
+    const first = await createClient({ name: 'Cliente Corrida A' });
+    const second = await createClient({ name: 'Cliente Corrida B' });
+    const gestorA = await gestorOf(first.id);
+    const gestorB = await gestorOf(second.id);
+    const rowA = await session(gestorA);
+    const stateA = await start(gestorA, first.ulid, rowA.id);
+    const rowB = await session(gestorB);
+    const stateB = await start(gestorB, second.ulid, rowB.id);
+    // As duas autorizações devolvem o mesmo perfil (a mesma conta do Instagram).
+    mockHappyExchange();
+    mockHappyExchange();
+    const results = await Promise.all([
+      complete(gestorA, rowA.id, { state: stateA, code: 'ca' }),
+      complete(gestorB, rowB.id, { state: stateB, code: 'cb' }),
+    ]);
+    const tones = results.map((result) => ('tone' in result ? result.tone : result.kind));
+    expect(tones.sort()).toEqual(['error', 'success']);
+    const refused = results.find((result) => 'tone' in result && result.tone === 'error');
+    expect(refused).toMatchObject({
+      message:
+        'A conta @recjota.demo já está conectada a outro cliente da agência. Peça a um administrador para desconectá-la lá antes de conectar aqui.',
+    });
+    expect(JSON.stringify(refused)).not.toMatch(/Cliente Corrida/);
+    const rows = await getDb()
+      .select()
+      .from(socialAccounts)
+      .where(eq(socialAccounts.externalId, '17841405793187218'));
+    expect(rows).toHaveLength(1);
+    expect(log.withMessage('Instagram: conta já vinculada a outro cliente')).toHaveLength(1);
+  });
+
   it('state de outra sessão do mesmo usuário ou de outro usuário dá 403', async () => {
     const client = await createClient();
     const gestor = await gestorOf(client.id);
@@ -658,6 +690,86 @@ describe('callback', () => {
     ]);
   });
 
+  it('perfil do /me com NUL e controles de direção é gravado limpo (o callback não responde 500)', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    mockHappyExchange({
+      me: {
+        username: 'lo\u0000ja\u200f',
+        name: 'Loja\u0000\u202eEvil',
+        account_type: 'BUSI\u0000NESS',
+        profile_picture_url: 'https://scontent.cdninstagram.com/a\u0000b.jpg',
+      },
+    });
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id),
+      code: 'c',
+    });
+    expect(result).toMatchObject({
+      tone: 'success',
+      message: expect.stringContaining('Conta @loja conectada'),
+    });
+    const [account] = await accountsOf(client.id);
+    expect(account).toMatchObject({
+      username: 'loja',
+      displayName: 'LojaEvil',
+      accountType: 'business',
+      avatarUrl: 'https://scontent.cdninstagram.com/ab.jpg',
+      connectionStatus: 'connected',
+    });
+  });
+
+  it('permissões com espaço depois da vírgula: conecta sem recusar e grava os escopos aparados', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    mockHappyExchange({
+      permissions:
+        'instagram_business_basic, instagram_business_content_publish, instagram_business_manage_comments',
+    });
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id),
+      code: 'c',
+    });
+    expect(result).toMatchObject({ tone: 'success' });
+    expect(JSON.stringify(result)).not.toContain('Sem a permissão de comentários');
+    expect((await accountsOf(client.id))[0]?.scopes).toEqual([
+      'instagram_business_basic',
+      'instagram_business_content_publish',
+      'instagram_business_manage_comments',
+    ]);
+  });
+
+  it('permissões com NUL e controles de direção: conecta e grava os escopos limpos (não responde 500)', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    mockHappyExchange({
+      permissions:
+        'instagram_business_basic,instagram_business_content_\u0000publish,instagram_business_manage_comments\u202e,x\u0000y\u200f',
+    });
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id),
+      code: 'c',
+    });
+    expect(result).toMatchObject({ tone: 'success' });
+    expect(JSON.stringify(result)).not.toContain('Sem a permissão de comentários');
+    const scopes = [
+      'instagram_business_basic',
+      'instagram_business_content_publish',
+      'instagram_business_manage_comments',
+      'xy',
+    ];
+    const [account] = await accountsOf(client.id);
+    expect(account?.scopes).toEqual(scopes);
+    const [consent] = await getDb()
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.subjectId, account?.id ?? 0), eq(activityLog.event, 'consent')));
+    expect(consent?.properties).toMatchObject({ escopos: scopes });
+  });
+
   it('duas autorizações abertas em abas diferentes concluem cada uma a sua (INSTAGRAM-380)', async () => {
     const first = await createClient();
     const second = await createClient();
@@ -711,6 +823,30 @@ describe('desconectar (INSTAGRAM-383)', () => {
     await expect(
       disconnectInstagramAccount(await contextFor(gestor), { accountUlid: account.ulid }),
     ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('duplo clique ou duas abas em "Desconectar" ao mesmo tempo: uma desconexão, um 404 neutro e uma auditoria', async () => {
+    const client = await createClient({ name: 'Loja Corrida' });
+    const account = await createSocialAccount({ clientId: client.id, username: 'loja.corrida' });
+    const gestor = await gestorOf(client.id);
+    const ctx = await contextFor(gestor);
+    const results = await Promise.allSettled([
+      disconnectInstagramAccount(ctx, { accountUlid: account.ulid }),
+      disconnectInstagramAccount(ctx, { accountUlid: account.ulid }),
+    ]);
+    const done = results.filter((result) => result.status === 'fulfilled');
+    const failed = results.filter((result) => result.status === 'rejected');
+    expect(done).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    const reason = (failed[0] as PromiseRejectedResult).reason as Error;
+    expect(reason).toBeInstanceOf(NotFoundError);
+    expect(reason.message).toContain('Esta conta do Instagram não existe mais');
+    expect(reason.message).not.toContain('Loja Corrida');
+    const audits = await getDb()
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.subjectId, account.id), eq(activityLog.event, 'deleted')));
+    expect(audits).toHaveLength(1);
   });
 
   it('a conta desconectada do mesmo cliente volta ao conectar de novo (mesmo registro, posts ligados)', async () => {

@@ -8,7 +8,11 @@ import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { clients, posts } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
+import { decideFromPortal } from '@/server/modules/approvals/actions/decide';
+import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
 import { reschedulePost } from '@/server/modules/posts/actions/reschedule-post';
+import { savePostDraft } from '@/server/modules/posts/actions/save-post';
+import { getEditPostPage, getPostDetail } from '@/server/modules/posts/queries';
 import { retryFailedPost } from '@/server/modules/publishing/actions/retry-post';
 import { ApprovalStatus, PostStatus, RoleName } from '@/shared/enums';
 import {
@@ -18,8 +22,17 @@ import {
 } from '@/shared/rules/publishing';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
-import { createClient, createPost, createSocialAccount, createUser } from '../../helpers/factories';
+import {
+  createClient,
+  createClientSettings,
+  createPost,
+  createSocialAccount,
+  createUser,
+} from '../../helpers/factories';
+import { useInlineMail } from '../../helpers/mail';
+import { setupTemporaryStorage } from '../../helpers/media';
 import { fakeRequest, resetFakeRequest } from '../../helpers/next';
+import { publishablePost } from '../../helpers/publishing';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 vi.mock('next/cache', async (importOriginal) => ({
@@ -30,6 +43,10 @@ vi.mock('next/cache', async (importOriginal) => ({
 // A página do post mostra o resultado do motor (seção "Publicação no Instagram"; além do
 // Laravel, INSTAGRAM-389) e "Publicar de novo" (POSTS-340, INSTAGRAM-379); o portal mostra só o
 // status, nunca erro técnico, tentativa ou fila (INSTAGRAM-173, TELAS-205).
+
+setupTemporaryStorage('rj-publish-pages-');
+// biome-ignore lint/correctness/useHookAtTopLevel: registra beforeEach/afterEach do Vitest, não é hook do React
+useInlineMail();
 
 const NOW = new Date('2026-12-10T12:00:00Z');
 
@@ -161,7 +178,7 @@ describe('página do post: seção "Publicação no Instagram"', () => {
   });
 
   it('falhou porque o Instagram já publicou: sem "Publicar de novo", com o que conferir (INSTAGRAM-346)', async () => {
-    const { gestor, post } = await scenario({
+    const { gestor, criador, post } = await scenario({
       status: PostStatus.Failed,
       publishAttempts: 1,
       lastError: PUBLISHING_MESSAGES.alreadyPublished,
@@ -172,6 +189,46 @@ describe('página do post: seção "Publicação no Instagram"', () => {
     expect(html).toContain(PUBLISHING_MESSAGES.alreadyPublished);
     expect(html).not.toContain('Publicar de novo</');
     expect(html).toContain(RETRY_MESSAGES.alreadyPublished);
+
+    // O criador não reagenda: o próximo passo dele é pedir a quem pode agendar.
+    await signIn(criador.id);
+    const asCreator = await agencyPage(post.ulid);
+    expect(asCreator).toContain(RETRY_MESSAGES.alreadyPublishedAskScheduler);
+    expect(asCreator).not.toContain('reagende pelo calendário');
+  });
+
+  it('6ª falha no media_publish sem resposta: sem "Publicar de novo" e com o dado do aviso de conferir o perfil (M10)', async () => {
+    const { gestor, criador, post } = await scenario({
+      status: PostStatus.Failed,
+      publishAttempts: 6,
+      lastError: 'Falhou 6 vezes seguidas; o sistema parou de tentar.',
+      lastErrorIsPermanent: true,
+      externalContainerId: '17889455560051444',
+      containerCreatedAt: NOW,
+    });
+    await signIn(gestor.id);
+    const detail = await getPostDetail(await contextFor(gestor), post.ulid);
+    expect(detail.publication).toMatchObject({
+      kind: 'failed',
+      canRetry: false,
+      alreadyPublished: false,
+      unconfirmedPublish: true,
+    });
+    const html = await agencyPage(post.ulid);
+    expect(html).not.toContain('Publicar de novo</');
+    // No lugar do botão, o que conferir e o caminho (não o "peça a quem pode agendar").
+    expect(html).toContain(RETRY_MESSAGES.unconfirmedPublish);
+    expect(html).not.toContain('Para publicar de novo, peça a quem pode agendar');
+
+    // O criador não reagenda: o mesmo aviso termina pedindo a quem pode agendar.
+    await signIn(criador.id);
+    expect((await getPostDetail(await contextFor(criador), post.ulid)).publication).toMatchObject({
+      unconfirmedPublish: true,
+      canReschedule: false,
+    });
+    const asCreator = await agencyPage(post.ulid);
+    expect(asCreator).toContain(RETRY_MESSAGES.unconfirmedPublishAskScheduler);
+    expect(asCreator).not.toContain('reagende pelo calendário');
   });
 
   it('reagendado por cota: o aviso com o @ e a data no fuso do cliente; reagendar pelo calendário tira o aviso velho', async () => {
@@ -204,6 +261,61 @@ describe('página do post: seção "Publicação no Instagram"', () => {
     expect(after).not.toContain('Publicação no Instagram');
   });
 
+  it('reagendado por cota e depois editado no composer: a aprovação com publicação automática não traz de volta o aviso com a data velha (M09)', async () => {
+    const quotaAt = new Date('2026-12-11T09:30:00Z');
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'scheduled',
+      clientName: 'Café Aurora',
+      post: {
+        scheduledAt: quotaAt,
+        lastError: quotaExhaustedMessage('@conta', 50, quotaAt, 'America/Sao_Paulo'),
+      },
+    });
+    await getDb()
+      .update(clients)
+      .set({ timezone: 'America/Sao_Paulo' })
+      .where(eq(clients.id, setup.client.id));
+    await createClientSettings(setup.client, { autoPublishOnApproval: true });
+    const approver = await createUser({ role: RoleName.ClientAdmin, clients: [setup.client] });
+    const ctx = await contextFor(setup.gestor);
+    const screen = await getEditPostPage(ctx, setup.post.ulid);
+    if (screen.post === null) throw new Error('composer sem post');
+    // A pessoa muda a data no composer: o post volta para o cliente.
+    await savePostDraft(
+      ctx,
+      {
+        clientUlid: screen.client.ulid,
+        postUlid: screen.post.ulid,
+        expectedVersion: String(screen.post.version),
+        expectedLockVersion: String(screen.post.lockVersion),
+        type: screen.initial.type,
+        caption: screen.initial.caption,
+        firstComment: screen.initial.firstComment,
+        socialAccount: screen.initial.socialAccount,
+        campaign: screen.initial.campaign,
+        scheduledAt: '2026-12-20T15:00',
+        media: screen.initial.media.map((item) => item.ulid),
+      },
+      { mode: 'save' },
+    );
+    let [row] = await getDb().select().from(posts).where(eq(posts.id, setup.post.id));
+    expect(row).toMatchObject({ status: PostStatus.AwaitingClient, lastError: null });
+
+    await submitPostForApproval(ctx, { postUlid: setup.post.ulid }, NOW);
+    await decideFromPortal(
+      await contextFor(approver),
+      { postUlid: setup.post.ulid, decision: 'approved' },
+      NOW,
+    );
+    [row] = await getDb().select().from(posts).where(eq(posts.id, setup.post.id));
+    expect(row).toMatchObject({ status: PostStatus.Scheduled, lastError: null });
+    expect(row?.scheduledAt?.toISOString()).toBe('2026-12-20T18:00:00.000Z');
+    expect((await getPostDetail(ctx, setup.post.ulid)).publication).toBeNull();
+    await signIn(setup.gestor.id);
+    expect(await agencyPage(setup.post.ulid)).not.toContain('reagendado automaticamente');
+  });
+
   it('portal: só o status, sem motivo técnico, tentativa, fila nem "Publicar de novo"', async () => {
     const { client, post } = await scenario({
       status: PostStatus.Failed,
@@ -230,13 +342,12 @@ describe('página do post: seção "Publicação no Instagram"', () => {
 
 describe('"Publicar de novo" (retryFailedPost)', () => {
   it('gestor devolve o post à fila: agendado no próximo minuto com tentativas, erro, lock e container zerados', async () => {
+    // Falha definitiva sem container (fora do media_publish o tratador nunca o mantém).
     const { gestor, post } = await scenario({
       status: PostStatus.Failed,
       publishAttempts: 6,
       lastError: 'Falhou 6 vezes seguidas',
       lastErrorIsPermanent: true,
-      externalContainerId: '17889455560051444',
-      containerCreatedAt: NOW,
       lockedAt: NOW,
     });
     const result = await retryFailedPost(

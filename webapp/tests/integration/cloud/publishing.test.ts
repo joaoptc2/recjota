@@ -436,6 +436,51 @@ describe('publicação com mídia da nuvem', () => {
     http.assertDone();
   });
 
+  it('401 da URL pré-assinada do OneDrive ao baixar para publicar entra no retry de negócio, sem renovar nem marcar a conexão (M20)', async () => {
+    const content = await jpeg(200, 200);
+    const setup = await cloudPost({ content, connection: 'onedrive' });
+    mockQuota(http, setup.account.externalId);
+    http
+      .on('GET', `${MS_GRAPH}/me/drive/items/${ONEDRIVE_ITEM_ID}/content`, {
+        headers: { authorization: `Bearer ${MS_ACCESS}` },
+      })
+      .reply('', {
+        status: 302,
+        headers: { location: 'https://cdn.sharepoint.example/d?tempauth=vencido' },
+      });
+    http
+      .on('GET', 'https://cdn.sharepoint.example/d', { query: { tempauth: 'vencido' } })
+      .replyJson(
+        { error: { code: 'InvalidAuthenticationToken', message: 'tempauth expirado' } },
+        { status: 401 },
+      );
+    const result = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(result.outcome).toBe('failed:container');
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: false,
+      publishAttempts: 1,
+      lastError:
+        'Não foi possível baixar "vitrine.jpg" do OneDrive: O OneDrive recusou o link temporário de download do arquivo. Tente de novo em alguns minutos; a conexão continua valendo.',
+    });
+    expect(row.nextAttemptAt?.toISOString()).toBe(plus(60).toISOString());
+    // Nenhuma renovação (nada registrado para o token da Microsoft), conexão intacta, sem aviso.
+    const [connection] = await getDb()
+      .select()
+      .from(cloudConnections)
+      .where(eq(cloudConnections.id, setup.connection.id));
+    expect(connection).toMatchObject({ status: ConnectionStatus.Connected, lastError: null });
+    expect(await notificationsOf(NotificationType.CloudConnectionExpired)).toHaveLength(0);
+    expect(await notificationsOf(NotificationType.PostPublishFailed)).toHaveLength(0);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    expect(await getStorage().stat(cloudPublishTempRelative(setup.asset.ulid))).toBeNull();
+    http.assertDone();
+  });
+
   it('mídia cuja conexão foi removida falha com a instrução de reconectar e importar de novo (MIDIA-173, MIDIA-326)', async () => {
     const content = await jpeg(200, 200);
     const setup = await cloudPost({ content });

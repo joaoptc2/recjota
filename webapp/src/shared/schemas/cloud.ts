@@ -11,11 +11,12 @@ const ulid = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/, 'Identificador inváli
 // biome-ignore lint/suspicious/noControlCharactersInRegex: recusa controles C0/C1 no id do provedor
 const ITEM_ID = /^[^\u0000-\u001f\u007f-\u009f\s][^\u0000-\u001f\u007f-\u009f]*$/;
 
+// Mensagem própria em todas as recusas: a padrão do Zod sai em inglês e não diz o que fazer.
 export const cloudItemIdSchema = z
-  .string()
-  .min(1)
-  .max(CLOUD_ITEM_ID_MAX)
-  .regex(ITEM_ID, 'Identificador de arquivo inválido.');
+  .string(CLOUD_MESSAGES.fileIdInvalid)
+  .min(1, CLOUD_MESSAGES.fileIdInvalid)
+  .max(CLOUD_ITEM_ID_MAX, CLOUD_MESSAGES.fileIdInvalid)
+  .regex(ITEM_ID, CLOUD_MESSAGES.fileIdInvalid);
 
 export const cloudBrowseSchema = z.object({
   connectionUlid: ulid,

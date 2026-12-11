@@ -119,7 +119,18 @@ describe('POST (eventos)', () => {
   });
 
   it('corpo assinado que não é objeto JSON: 400 "Corpo inválido."', async () => {
-    for (const body of ['nao-e-json', '[1,2]', '"texto"', 'null']) {
+    for (const body of ['nao-e-json', '"texto"', 'null', '42']) {
+      const response = await post(body, sign(body));
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe('Corpo inválido.');
+    }
+    expect(await waitingJobs()).toHaveLength(0);
+  });
+
+  it('lista JSON assinada também é recusada com 400 (o Laravel aceitava; a Meta só manda objeto)', async () => {
+    // No PHP, `json_decode(..., true)` + `is_array` aceitava `[1,2]`: divergência registrada
+    // (ARQUITETURA §24, "Webhook"). A Meta entrega sempre `{"object": …, "entry": […]}`.
+    for (const body of ['[1,2]', '[]', '[{"entry":[]}]']) {
       const response = await post(body, sign(body));
       expect(response.status).toBe(400);
       expect(await response.text()).toBe('Corpo inválido.');

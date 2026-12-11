@@ -324,6 +324,18 @@ describe('rede de segurança dos containers', () => {
       externalPostId: '1',
       containerNextCheckAt: minutes(-10),
     });
+    // Os dois casos que faltavam do PHP ($noPrazo e $semContainer): checagem no futuro (+30 s) e
+    // "Publicando" sem container (ainda criando), mesmo com a checagem vencida.
+    const onTime = await createPost({
+      ...common,
+      containerNextCheckAt: new Date(NOW.getTime() + 30_000),
+    });
+    const noContainer = await createPost({
+      ...common,
+      externalContainerId: null,
+      containerCreatedAt: null,
+      containerNextCheckAt: minutes(-10),
+    });
     const queue = collector();
     const result = await checkContainers({
       now: NOW,
@@ -341,7 +353,7 @@ describe('rede de segurança dos containers', () => {
     ]);
     const [row] = await getDb().select().from(posts).where(eq(posts.id, overdue.id));
     expect(row?.containerNextCheckAt?.toISOString()).toBe(minutes(1).toISOString());
-    for (const other of [waiting, published]) {
+    for (const other of [waiting, published, onTime, noContainer]) {
       expect(queue.items.map((item) => (item.payload as { postId: number }).postId)).not.toContain(
         other.id,
       );

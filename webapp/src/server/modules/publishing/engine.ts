@@ -4,6 +4,7 @@ import { auditModelChange } from '@/server/audit';
 import { getDb, withTransaction } from '@/server/db/client';
 import { posts } from '@/server/db/schema';
 import { getSocialPublisher } from '@/server/integrations/instagram';
+import { InstagramApiError } from '@/server/integrations/instagram/errors';
 import type { PublisherAccount, SocialPublisher } from '@/server/integrations/instagram/publisher';
 import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
 import { createLogger, type Logger } from '@/server/lib/logger';
@@ -295,6 +296,9 @@ export async function runCreateContainer(
             stage: PublishStage.Container,
             request: {},
             handle: account === null ? null : accountHandle(account),
+            // Container mantido de um media_publish sem resposta fica: reconectada a conta, o
+            // reagendamento o reconsulta em vez de criar outro (M10, seção 25).
+            containerUnaffected: true,
           },
           deps,
         );
@@ -682,6 +686,7 @@ export async function runCheckContainerStatus(
           stage: PublishStage.Status,
           request: { container_id: containerId, fields: 'status_code,status' },
           handle: account === null ? null : accountHandle(account),
+          containerUnaffected: true,
         },
         deps,
       );
@@ -706,8 +711,18 @@ export async function runCheckContainerStatus(
         await recheckLater(touched, followUps, now);
         return 'recheck:error';
       }
+      // A reconsulta não respondeu (ou a conta a recusou: token, permissão): nada se soube do
+      // container. O de um media_publish sem resposta fica, para o próximo retry reconsultar
+      // em vez de criar outro e publicar em dobro (M10, seção 25).
       await handlePublishFailure(
-        { post: touched, error, stage: PublishStage.Status, request, handle },
+        {
+          post: touched,
+          error,
+          stage: PublishStage.Status,
+          request,
+          handle,
+          containerUnaffected: saysNothingAboutContainer(error),
+        },
         deps,
       );
       return 'failed:status';
@@ -771,6 +786,20 @@ export async function runCheckContainerStatus(
     logger.debug({ post_id: post.id }, 'Publicação: container ainda em processamento');
     return 'recheck';
   });
+}
+
+/**
+ * Erro da reconsulta do status que não diz nada sobre o container: instabilidade (transitório)
+ * ou recusa pela conta (token revogado, permissão retirada). Um container que não existe mais
+ * (código 100) ou outro erro definitivo da API diz.
+ */
+function saysNothingAboutContainer(error: unknown): boolean {
+  if (!isPermanentPublishError(error)) {
+    return true;
+  }
+  return (
+    error instanceof InstagramApiError && (error.isTokenInvalid() || error.isPermissionDenied())
+  );
 }
 
 /** IN_PROGRESS (ou instabilidade) dentro do prazo: reconsulta em 60 s (INSTAGRAM-092). */

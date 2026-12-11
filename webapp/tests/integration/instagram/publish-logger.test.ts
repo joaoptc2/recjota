@@ -120,6 +120,45 @@ describe('PublishLogger', () => {
     expect(rows[2]).toMatchObject({ error: 'texto com IGAA…0123', response: { raw: 'IGAA…0123' } });
   });
 
+  it('texto da Meta com NUL e controles de direção (mensagem, error_user_msg, chaves e valores) é gravado limpo', async () => {
+    const post = await setup();
+    const apiError = InstagramApiError.fromResponse(400, {
+      error: {
+        message: 'Bad\u0000param\u202e',
+        code: 100,
+        type: 'OAuth\u0000Exception',
+        fbtrace_id: 'Atr\u0000ace',
+        error_user_msg: 'Leg\u0000enda\u2066',
+      },
+    });
+    await recordPublishFailure(getDb(), post, 'container', { caption: 'ok' }, apiError);
+    await recordPublishSuccess(
+      getDb(),
+      post,
+      'status',
+      {},
+      { 'status\u0000_code': 'FINISHED', status: 'Finished\u0000\u202e: ok', list: ['a\u0000b'] },
+    );
+    const rows = (await logsOf(post.id)).sort((a, b) => a.id - b.id);
+    expect(rows[0]).toMatchObject({
+      error: 'Instagram API: Badparam',
+      response: {
+        error: {
+          code: 100,
+          type: 'OAuthException',
+          fbtrace_id: 'Atrace',
+          error_user_msg: 'Legenda',
+          http_status: 400,
+        },
+      },
+    });
+    expect(rows[1]?.response).toEqual({
+      status_code: 'FINISHED',
+      status: 'Finished: ok',
+      list: ['ab'],
+    });
+  });
+
   it('post sem conta: só o segredo do app é mascarado por valor', async () => {
     const created = await createPost({});
     await recordPublishFailure(

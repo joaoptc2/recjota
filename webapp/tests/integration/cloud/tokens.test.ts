@@ -10,6 +10,7 @@ import { resetEnvCache } from '@/server/lib/env';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { refreshCloudConnection, validCloudAccessToken } from '@/server/modules/cloud/tokens';
 import { ConnectionStatus, RoleName } from '@/shared/enums';
+import { processors } from '@/worker/processors';
 import {
   GOOGLE_API,
   GOOGLE_CLIENT_SECRET,
@@ -202,6 +203,80 @@ describe('clientes HTTP da nuvem (fixtures reais)', () => {
     );
   });
 
+  it('leitura das respostas: item sem name vira "sem nome"; token sem expires_in vale 3600 s; refresh_token que não é texto vira null (MIDIA-228, MIDIA-073)', async () => {
+    const now = new Date('2026-12-10T12:00:00Z');
+    const google = getGoogleDriveClient({ now: () => now });
+    http
+      .on('GET', `${GOOGLE_API}/drive/v3/files/${GOOGLE_FILE_ID}`)
+      .replyJson({ id: GOOGLE_FILE_ID, mimeType: 'image/jpeg', size: '2048' });
+    expect(await google.file('tok', GOOGLE_FILE_ID)).toMatchObject({
+      id: GOOGLE_FILE_ID,
+      name: 'sem nome',
+      sizeBytes: 2048,
+    });
+    // OneDrive: o mesmo "sem nome" (MIDIA-236).
+    http
+      .on('GET', `${GRAPH}/me/drive/items/${ONEDRIVE_ITEM_ID}`)
+      .replyJson({ id: ONEDRIVE_ITEM_ID, size: 4096, file: { mimeType: 'image/png' } });
+    expect(await getOneDriveClient({ now: () => now }).file('tok', ONEDRIVE_ITEM_ID)).toMatchObject(
+      { id: ONEDRIVE_ITEM_ID, name: 'sem nome', mimeType: 'image/png', sizeBytes: 4096 },
+    );
+    // Google: sem expires_in → agora + 3600 s; refresh_token número → null.
+    http
+      .on('POST', GOOGLE_TOKEN_URL)
+      .replyJson({ access_token: 'ya29.semValidade', refresh_token: 12345, scope: '' });
+    const renewed = await google.refresh('1//refreshQualquerDeTeste');
+    expect(renewed.accessToken).toBe('ya29.semValidade');
+    expect(renewed.expiresAt.getTime() - now.getTime()).toBe(3_600_000);
+    expect(renewed.refreshToken).toBeNull();
+    expect(renewed.scopes).toEqual([]);
+    // Microsoft: o mesmo, com refresh_token objeto.
+    http
+      .on('POST', MS_TOKEN_URL)
+      .replyJson({ access_token: 'EwB.semValidade', refresh_token: { valor: 'x' } });
+    const ms = await getOneDriveClient({ now: () => now }).refresh('M.C5.refresh');
+    expect(ms.expiresAt.getTime() - now.getTime()).toBe(3_600_000);
+    expect(ms.refreshToken).toBeNull();
+    http.assertDone();
+  });
+
+  it('perfil da conta e nome do arquivo com NUL e controles de direção saem limpos (Google e OneDrive)', async () => {
+    const google = getGoogleDriveClient();
+    http.on('GET', `${GOOGLE_API}/oauth2/v3/userinfo`).replyJson({
+      sub: '1\u000004',
+      email: 'maria\u0000@x.com',
+      name: 'Maria\u202e gpj.exe',
+    });
+    expect(await google.profile('tok')).toEqual({
+      id: '104',
+      email: 'maria@x.com',
+      name: 'Maria gpj.exe',
+    });
+    http
+      .on('GET', `${GOOGLE_API}/drive/v3/files/${GOOGLE_FILE_ID}`)
+      .replyJson({ id: GOOGLE_FILE_ID, name: 'foto\u202egnp.exe', mimeType: 'image/jpeg' });
+    expect((await google.file('tok', GOOGLE_FILE_ID)).name).toBe('fotognp.exe');
+
+    const onedrive = getOneDriveClient();
+    // Só controles: vira nulo e o rótulo cai no seguinte (userPrincipalName).
+    http.on('GET', `${GRAPH}/me`).replyJson({
+      id: 'a\u200fbc',
+      mail: '\u0000\u2066',
+      userPrincipalName: 'upn\u0000@x.com',
+      displayName: 'Jo\u0000ão\u2069',
+    });
+    expect(await onedrive.profile('tok')).toEqual({
+      id: 'abc',
+      email: 'upn@x.com',
+      name: 'João',
+    });
+    http
+      .on('GET', `${GRAPH}/me/drive/items/${ONEDRIVE_ITEM_ID}`)
+      .replyJson({ id: ONEDRIVE_ITEM_ID, name: 'vi\u0000trine\u061c.jpg', file: {} });
+    expect((await onedrive.file('tok', ONEDRIVE_ITEM_ID)).name).toBe('vitrine.jpg');
+    http.assertDone();
+  });
+
   it('download acima do teto para no meio e apaga o parcial (MIDIA-257)', async () => {
     const { mkdtempSync, existsSync, rmSync } = await import('node:fs');
     const { join } = await import('node:path');
@@ -392,5 +467,24 @@ describe('renovação diária (renovar-tokens-nuvem)', () => {
       }),
     ).rejects.toThrow('defeito');
     expect(fixture('google/token.json')).toBeTruthy();
+  });
+
+  it('o resultado do job refresh-cloud-tokens leva as linhas e o resumo, sem token', async () => {
+    const { client } = await clientWithGestor();
+    await createCloudConnection({ clientId: client.id });
+    http.on('POST', GOOGLE_TOKEN_URL).replyFixture('google/token_refreshed.json');
+    const job = processors['refresh-cloud-tokens'];
+    if (job === undefined) throw new Error('sem processador');
+    const log = captureLogger();
+    // biome-ignore lint/suspicious/noExplicitAny: o contexto do job não é usado aqui
+    const result = (await job({}, { job: {} as any, logger: log.logger })) as {
+      lines: string[];
+      summary: string;
+    };
+    expect(result).toMatchObject({ refreshed: 1, expired: 0, deferred: 0 });
+    expect(result.summary).toBe('1 renovada(s), 0 expirada(s), 0 adiada(s).');
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatch(/\(Google Drive\): renovado\.$/);
+    expect(JSON.stringify(result)).not.toContain(GOOGLE_RENEWED);
   });
 });

@@ -9,6 +9,7 @@ import type { Logger } from '@/server/lib/logger';
 import { scrubSecrets } from '@/server/lib/secret-mask';
 import { CloudProvider } from '@/shared/enums/cloud-provider';
 import { GOOGLE_FOLDER_MIME, scopesFromText } from '@/shared/rules/cloud';
+import { cleanSingleLineText } from '@/shared/rules/text';
 import { CloudApiError, CloudDownloadTooLargeError } from './errors';
 import type { CloudDownload, CloudFile, CloudProfile, CloudStorage, CloudTokens } from './types';
 
@@ -69,6 +70,23 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function textOrNull(value: unknown): string | null {
   return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : null;
+}
+
+/**
+ * Texto de terceiros que vai para o Postgres ou para a tela (perfil da conta em
+ * `cloud_connections` e na auditoria; nome do arquivo no seletor e nas mensagens): sem NUL, sem
+ * os demais controles e sem os de direção, como o perfil do Instagram (ARQUITETURA §24 e §26).
+ * O Postgres recusa o NUL (o callback responderia 500), e um controle de direção num nome que a
+ * pessoa escolhe inverte o resto na tela. O que só tinha esses caracteres vira nulo (o rótulo
+ * cai no seguinte: e-mail, nome, provedor).
+ */
+function cleanTextOrNull(value: unknown): string | null {
+  const text = textOrNull(value);
+  if (text === null) {
+    return null;
+  }
+  const clean = cleanSingleLineText(text);
+  return clean === '' && text !== '' ? null : clean;
 }
 
 function intOrNull(value: unknown): number | null {
@@ -174,14 +192,30 @@ abstract class BaseCloudClient<C extends CloudClientConfig> implements CloudStor
     return CloudApiError.network(this.provider, kind, detail, secrets);
   }
 
-  private apiError(status: number, text: string, secrets: Secrets): CloudApiError {
+  private apiError(
+    status: number,
+    text: string,
+    secrets: Secrets,
+    options: { presigned?: boolean } = {},
+  ): CloudApiError {
     let body: unknown = null;
     try {
       body = text === '' ? null : JSON.parse(text);
     } catch {
       body = null;
     }
-    const error = CloudApiError.fromResponse(this.provider, status, body, secrets);
+    const parsed = CloudApiError.fromResponse(this.provider, status, body, secrets);
+    // 401/403 do salto sem o nosso Authorization (URL pré-assinada): nada a ver com o token da
+    // conexão — não pode marcá-la como expirada nem mandar o aviso de reconectar (M20).
+    const error =
+      options.presigned === true && (status === 401 || status === 403)
+        ? new CloudApiError(
+            parsed.message,
+            this.provider,
+            { httpStatus: status, apiCode: parsed.apiCode, presignedRejected: true },
+            secrets,
+          )
+        : parsed;
     this.config.logger.warn(
       {
         http: status,
@@ -252,6 +286,19 @@ abstract class BaseCloudClient<C extends CloudClientConfig> implements CloudStor
     return value;
   }
 
+  /** Id da conta no provedor (`account_id`), limpo como o resto do perfil (`cleanTextOrNull`). */
+  protected requireProfileId(
+    payload: Record<string, unknown>,
+    key: string,
+    secrets: Secrets,
+  ): string {
+    const id = cleanTextOrNull(this.requireString(payload, key, secrets));
+    if (id === null) {
+      throw CloudApiError.malformed(this.provider, `campo "${key}" ausente`, secrets);
+    }
+    return id;
+  }
+
   /** `tokensFrom` (MIDIA-073): `access_token` obrigatório; `expires_in` ausente → 3600 s. */
   protected tokensFrom(payload: Record<string, unknown>, secrets: Secrets): CloudTokens {
     const accessToken = this.requireString(payload, 'access_token', secrets);
@@ -284,10 +331,10 @@ abstract class BaseCloudClient<C extends CloudClientConfig> implements CloudStor
     const secrets = [accessToken];
     const signal = AbortSignal.timeout(this.config.downloadTimeoutMs);
     let response: Response;
+    let hops = 0;
     try {
       let current = new URL(url);
       let auth: string | null = accessToken;
-      let hops = 0;
       for (;;) {
         response = await fetch(current, {
           headers: this.headers(auth, false),
@@ -319,7 +366,7 @@ abstract class BaseCloudClient<C extends CloudClientConfig> implements CloudStor
     }
     if (!response.ok || response.body === null) {
       const text = await response.text().catch(() => '');
-      throw this.apiError(response.status, text, secrets);
+      throw this.apiError(response.status, text, secrets, { presigned: hops > 0 });
     }
     const hash = createHash('sha256');
     let size = 0;
@@ -414,9 +461,9 @@ export class GoogleDriveClient extends BaseCloudClient<GoogleDriveConfig> {
       accessToken,
     });
     return {
-      id: this.requireString(payload, 'sub', [accessToken]),
-      email: textOrNull(payload.email),
-      name: textOrNull(payload.name),
+      id: this.requireProfileId(payload, 'sub', [accessToken]),
+      email: cleanTextOrNull(payload.email),
+      name: cleanTextOrNull(payload.name),
     };
   }
 
@@ -471,7 +518,7 @@ export class GoogleDriveClient extends BaseCloudClient<GoogleDriveConfig> {
     const mime = textOrNull(item.mimeType);
     return {
       id: textOrNull(item.id) ?? '',
-      name: textOrNull(item.name) ?? 'sem nome',
+      name: cleanTextOrNull(item.name) ?? 'sem nome',
       mimeType: mime,
       sizeBytes: intOrNull(item.size),
       isFolder: mime === GOOGLE_FOLDER_MIME,
@@ -545,9 +592,9 @@ export class OneDriveClient extends BaseCloudClient<OneDriveConfig> {
       accessToken,
     });
     return {
-      id: this.requireString(payload, 'id', [accessToken]),
-      email: textOrNull(payload.mail) ?? textOrNull(payload.userPrincipalName),
-      name: textOrNull(payload.displayName),
+      id: this.requireProfileId(payload, 'id', [accessToken]),
+      email: cleanTextOrNull(payload.mail) ?? cleanTextOrNull(payload.userPrincipalName),
+      name: cleanTextOrNull(payload.displayName),
     };
   }
 
@@ -596,7 +643,7 @@ export class OneDriveClient extends BaseCloudClient<OneDriveConfig> {
     const file = isPlainObject(item.file) ? item.file : null;
     return {
       id: textOrNull(item.id) ?? '',
-      name: textOrNull(item.name) ?? 'sem nome',
+      name: cleanTextOrNull(item.name) ?? 'sem nome',
       mimeType: file === null ? null : textOrNull(file.mimeType),
       sizeBytes: intOrNull(item.size),
       isFolder: item.folder !== undefined && item.folder !== null,

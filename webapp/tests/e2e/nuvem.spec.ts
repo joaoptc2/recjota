@@ -785,6 +785,209 @@ test.describe('Nuvem: conexão, seletor e importação', () => {
     await expectNoHorizontalOverflow(page);
   });
 
+  test('composer: com a biblioteca do post fechada, o aviso "sem conexão" e a falha da importação aparecem junto da mídia, numa região viva, uma vez só — reabrir não repete a mensagem (MIDIA-350, MIDIA-034)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const client = await planningClient(`Cliente Nuvem falha ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    await insertCloudConnection({
+      clientId: client.id,
+      userId: gestor.id,
+      provider: 'google_drive',
+      scenario: { email: `falha-${suffix()}@padaria-e2e.test` },
+    });
+    // Um arquivo que o Google não tem mais (o servidor falso responde 404): o job falha. O nome
+    // longo, sem espaço, é o que o Picker informou (aparece em "Importando…").
+    const name = `sumido_${'k'.repeat(120)}_${suffix()}.jpg`;
+    await page.route('https://apis.google.com/js/api.js', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/javascript',
+        body: fakeGooglePicker([{ id: `sumido.${suffix()}`, name }]),
+      }),
+    );
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/posts/novo?cliente=${client.ulid}`);
+    const library = page.getByRole('button', { name: 'Escolher da biblioteca' });
+    await waitForHydration(library);
+    await library.click();
+    const picker = page.getByTestId('media-picker');
+    const choose = picker
+      .getByTestId('seletor-nuvem')
+      .getByRole('button', { name: 'Escolher do Google Drive' });
+    await waitForHydration(choose);
+    await choose.click();
+    const open = picker
+      .getByTestId('painel-nuvem-google_drive')
+      .getByRole('button', { name: 'Abrir o Google Drive' });
+    await waitForHydration(open);
+
+    // A consulta da situação (Server Action com um argumento só: a lista de ids) fica sem rede
+    // até a biblioteca fechar: o aviso e o resultado só chegam com ela fechada.
+    let offline = true;
+    await page.route('**/painel/posts/novo**', (route) => {
+      const request = route.request();
+      return offline &&
+        request.method() === 'POST' &&
+        request.headers()['next-action'] !== undefined &&
+        (request.postData() ?? '').startsWith('[["')
+        ? route.abort('internetdisconnected')
+        : route.continue();
+    });
+    await open.click();
+    await expect(importsList(picker).getByText(`Importando "${name}"…`)).toBeVisible();
+    const closeLibrary = page.getByRole('button', { name: 'Fechar biblioteca' });
+    await closeLibrary.click();
+    await expect(picker).toBeHidden();
+    await expect(library).toBeFocused();
+
+    // Fechada: a lista e o aviso ficam junto da mídia do post, fora da biblioteca escondida.
+    const outside = page.getByTestId('post-importacoes-nuvem');
+    const offlineNotice = outside.getByTestId('importacoes-aviso');
+    await expect(offlineNotice).toHaveText(
+      'Sem conexão com a internet: a nuvem não respondeu. Confira a conexão e tente de novo; nada foi importado enquanto isso.',
+    );
+    await expect(offlineNotice).toHaveAttribute('role', 'status');
+    expect(await textContrast(offlineNotice)).toBeGreaterThanOrEqual(4.5);
+    await expect(outside.getByText(`Importando "${name}"…`)).toBeVisible();
+    await expectEveryTextFits(outside);
+    await expectNoHorizontalOverflow(page);
+    await expect(library).toBeFocused();
+
+    // A rede volta: a consulta traz a falha do job, visível e anunciada (região viva), sem tirar
+    // o foco do botão e sem nada no post.
+    offline = false;
+    const failureText =
+      'O arquivo não existe mais no Google Drive ou o acesso a ele foi removido. Escolha o arquivo de novo.';
+    const failure = outside.getByText(failureText, { exact: true });
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    expect(await textContrast(failure)).toBeGreaterThanOrEqual(4.5);
+    await expect(outside.getByTestId('importacoes-nuvem')).toHaveAttribute('aria-live', 'polite');
+    await expect(offlineNotice).toHaveCount(0);
+    await expect(outside.getByText(`Importando "${name}"…`)).toHaveCount(0);
+    await expect(page.getByTestId('selected-media')).toHaveCount(0);
+    await expect(page.getByText(failureText, { exact: true })).toHaveCount(1);
+    await expect(library).toBeFocused();
+    await expectEveryTextFits(outside);
+    await expectNoHorizontalOverflow(page);
+
+    // Reaberta: a mensagem volta para dentro do seletor, sem repetir do lado de fora.
+    await library.click();
+    await expect(importsList(picker).getByText(failureText, { exact: true })).toBeVisible();
+    await expect(outside.getByTestId('importacoes-nuvem')).toHaveCount(0);
+    await expect(page.getByText(failureText, { exact: true })).toHaveCount(1);
+    await expect(closeLibrary).toBeFocused();
+
+    // Fechada de novo: de volta junto da mídia, ainda uma vez só.
+    await closeLibrary.click();
+    await expect(failure).toBeVisible();
+    await expect(page.getByText(failureText, { exact: true })).toHaveCount(1);
+    await expect(library).toBeFocused();
+  });
+
+  test('composer: a importação termina com a biblioteca do post fechada, mas a leitura que põe a mídia no post cai: o aviso aparece junto da mídia, não só "entrou na biblioteca" (M19)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const client = await planningClient(`Cliente Nuvem aviso ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const folder = `Campanha ${suffix()}`;
+    await insertCloudConnection({
+      clientId: client.id,
+      userId: gestor.id,
+      provider: 'onedrive',
+      scenario: { email: `aviso-${suffix()}@agencia-e2e.test`, folder },
+    });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/posts/novo?cliente=${client.ulid}`);
+    const library = page.getByRole('button', { name: 'Escolher da biblioteca' });
+    await waitForHydration(library);
+    await library.click();
+    const picker = page.getByTestId('media-picker');
+    const choose = picker
+      .getByTestId('seletor-nuvem')
+      .getByRole('button', { name: 'Escolher do OneDrive' });
+    await waitForHydration(choose);
+    await choose.click();
+    const panel = picker.getByTestId('painel-nuvem-onedrive');
+    await panel.getByTestId('itens-nuvem').getByRole('button', { name: folder }).click();
+    const importOne = panel.getByRole('button', { name: /^Importar vitrine-/ });
+    await waitForHydration(importOne);
+    const vitrine = ((await importOne.getAttribute('aria-label')) ?? '').replace('Importar ', '');
+
+    // A consulta da situação fica sem rede até a biblioteca fechar; a leitura que põe a mídia
+    // importada no post (GET /api/midia/selecao?ids=…) cai sem rede até o fim.
+    let offline = true;
+    await page.route('**/painel/posts/novo**', (route) => {
+      const request = route.request();
+      return offline &&
+        request.method() === 'POST' &&
+        request.headers()['next-action'] !== undefined &&
+        (request.postData() ?? '').startsWith('[["')
+        ? route.abort('internetdisconnected')
+        : route.continue();
+    });
+    await page.route('**/api/midia/selecao**', (route) =>
+      new URL(route.request().url()).searchParams.has('ids')
+        ? route.abort('internetdisconnected')
+        : route.continue(),
+    );
+    await importOne.click();
+    await expect(importsList(picker).getByText(`Importando "${vitrine}"…`)).toBeVisible();
+    const closeLibrary = page.getByRole('button', { name: 'Fechar biblioteca' });
+    await closeLibrary.click();
+    await expect(picker).toBeHidden();
+    await expect(library).toBeFocused();
+    await expect
+      .poll(
+        () =>
+          withDatabase(async (db) => {
+            const { rows } = await db.query<{ total: string }>(
+              'select count(*) as total from media_assets where client_id = $1 and deleted_at is null',
+              [client.id],
+            );
+            return Number(rows[0]?.total ?? 0);
+          }),
+        { timeout: 60_000 },
+      )
+      .toBe(1);
+    offline = false;
+
+    // A consulta volta com "entrou na biblioteca", e junto dele, fora da biblioteca escondida,
+    // o aviso de que não foi para o post e o que fazer (região de alerta, sem tirar o foco).
+    const outside = page.getByTestId('post-importacoes-nuvem');
+    await expect(outside.getByText(`"${vitrine}" entrou na biblioteca.`)).toBeVisible({
+      timeout: 30_000,
+    });
+    const notice = outside.getByTestId('picker-stored-notice');
+    await expect(notice).toHaveText(
+      'O arquivo entrou na biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão, abra "Escolher da biblioteca" e escolha o arquivo lá.',
+      { timeout: 15_000 },
+    );
+    await expect(notice).toHaveAttribute('role', 'alert');
+    expect(await textContrast(notice)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByTestId('picker-stored-notice')).toHaveCount(1);
+    await expect(page.getByTestId('selected-media')).toHaveCount(0);
+    await expect(library).toBeFocused();
+    await expectEveryTextFits(outside);
+    await expectNoHorizontalOverflow(page);
+
+    // Reaberta: o aviso volta para dentro, falando da lista que agora está à vista, e não
+    // repete do lado de fora.
+    await library.click();
+    const inside = picker.getByTestId('picker-stored-notice');
+    await expect(inside).toHaveText(
+      'O arquivo entrou na biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão e escolha o arquivo na lista abaixo.',
+    );
+    await expect(outside.getByTestId('picker-stored-notice')).toHaveCount(0);
+    await expect(page.getByTestId('picker-stored-notice')).toHaveCount(1);
+    await expect(closeLibrary).toBeFocused();
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
   test('Google Picker no navegador: "Abrindo…" enquanto o token não volta; resposta que não é JSON, sessão, permissão, erro sem "erro", recusa passageira, sem rede, script que não carrega e gapi.load que falha dizem o que fazer, com o foco no botão (MIDIA-168, MIDIA-351, MIDIA-198, TELAS-081)', async ({
     page,
   }) => {
@@ -940,6 +1143,105 @@ test.describe('Nuvem: conexão, seletor e importação', () => {
     await expect(panel.getByText(SERVER_ERROR_ONEDRIVE)).toHaveCount(0);
     await expectFocusInside(page);
     await expectNoHorizontalOverflow(page);
+  });
+
+  test('OneDrive expirado sem último erro: a caixa diz "Esta conexão precisa ser refeita."; o gestor vê "Reconectar OneDrive" e o criador só o texto (MIDIA-199, TELAS-145)', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Nuvem refazer ${suffix()}`, []);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const criador = await agencyUser('criador', [client.id]);
+    await insertCloudConnection({
+      clientId: client.id,
+      userId: gestor.id,
+      provider: 'onedrive',
+      scenario: { email: `refazer-${suffix()}@agencia-e2e.test` },
+      status: 'expired',
+    });
+    for (const [who, canReconnect] of [
+      [gestor, true],
+      [criador, false],
+    ] as const) {
+      await page.context().clearCookies();
+      await login(page, who.email);
+      await page.waitForURL('**/painel');
+      await openLibraryPicker(page, client.ulid, 'OneDrive');
+      const panel = page.getByTestId('painel-nuvem-onedrive');
+      const box = panel.getByTestId('nuvem-reconectar');
+      const text = box.getByText('Esta conexão precisa ser refeita.', { exact: true });
+      await expect(text).toBeVisible();
+      expect(await textContrast(text)).toBeGreaterThanOrEqual(4.5);
+      const reconnect = box.getByRole('link', { name: 'Reconectar OneDrive' });
+      if (canReconnect) {
+        await expect(reconnect).toBeVisible();
+        await expect(reconnect).toHaveAttribute(
+          'href',
+          `/painel/integracoes/nuvem/microsoft/conectar/${client.ulid}`,
+        );
+        expect(await textContrast(reconnect)).toBeGreaterThanOrEqual(4.5);
+      } else {
+        await expect(reconnect).toHaveCount(0);
+        await expect(box).toHaveText('Esta conexão precisa ser refeita.');
+      }
+      await expect(panel.getByTestId('itens-nuvem')).toHaveCount(0);
+      await expectFocusInside(page);
+      await expectNoHorizontalOverflow(page);
+    }
+  });
+
+  test('OneDrive: ao entrar numa pasta, "Carregando…" aparece enquanto a listagem (Server Action segurada) não volta; solta, a pasta aparece, o texto some e o foco vai para a pasta atual (MIDIA-202, TELAS-145)', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Nuvem carregando ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const folder = `Pasta ${suffix()}`;
+    await insertCloudConnection({
+      clientId: client.id,
+      userId: gestor.id,
+      provider: 'onedrive',
+      scenario: { email: `carregando-${suffix()}@agencia-e2e.test`, folder },
+    });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await openLibraryPicker(page, client.ulid, 'OneDrive');
+    const panel = page.getByTestId('painel-nuvem-onedrive');
+    const items = panel.getByTestId('itens-nuvem');
+    const folderButton = items.getByRole('button', { name: folder });
+    await expect(folderButton).toBeVisible();
+    const loading = panel.getByText('Carregando…', { exact: true });
+    await expect(loading).toHaveCount(0);
+
+    // A listagem da pasta (Server Action) fica parada até o teste soltar.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const isAction = (method: string, headers: Record<string, string>) =>
+      method === 'POST' && headers['next-action'] !== undefined;
+    await page.route('**/painel/biblioteca**', async (route) => {
+      const request = route.request();
+      if (isAction(request.method(), request.headers())) {
+        await held;
+      }
+      await route.continue();
+    });
+    const listing = page.waitForResponse((response) =>
+      isAction(response.request().method(), response.request().headers()),
+    );
+    await folderButton.click();
+    await expect(loading).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('Carregando…');
+    expect(await textContrast(loading)).toBeGreaterThanOrEqual(4.5);
+    await expectFocusInside(page);
+
+    // Solta: a resposta chega (nenhuma requisição fica presa), a pasta aparece e o texto some.
+    release();
+    expect((await listing).status()).toBe(200);
+    await expect(items.getByText('precos.xlsx')).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    const current = panel.getByRole('navigation', { name: 'Pastas' }).locator('[aria-current]');
+    await expect(current).toHaveText(folder);
+    await expect(current).toBeFocused();
   });
 
   test('autorização cancelada no Google volta com a mensagem que diz o que fazer; state inválido é a página 403', async ({

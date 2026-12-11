@@ -2,7 +2,12 @@ import 'server-only';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { clientPolicy, commentPolicy, postPolicy } from '@/server/authz/policies';
+import {
+  clientPolicy,
+  commentPolicy,
+  postPolicy,
+  socialAccountPolicy,
+} from '@/server/authz/policies';
 import { allows, assertCan, can, isClient } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
@@ -56,7 +61,12 @@ import {
   captionCounters,
   VERSIONS_PER_POST,
 } from '@/shared/rules/posts';
-import { attemptsLabel, retryWouldDuplicate, safePermalink } from '@/shared/rules/publishing';
+import {
+  attemptsLabel,
+  publishOutcomeUnknown,
+  retryWouldDuplicate,
+  safePermalink,
+} from '@/shared/rules/publishing';
 import { limitText } from '@/shared/rules/text';
 import { findPostByUlid, type PostRow } from './records';
 import { POST_MESSAGES } from './rules';
@@ -312,6 +322,7 @@ async function composerDataFor(
       canSchedule: allows(ctx, Permission.PostsSchedule, client.id),
       canRequestApproval: allows(ctx, Permission.ApprovalsRequest, client.id),
       canUploadMedia: canUploadToClient(ctx, client.id),
+      canConnectInstagram: can(ctx, socialAccountPolicy, 'create'),
     },
     removedMediaCount,
     cloud: await getLibraryCloudPicker(ctx, client.ulid, null),
@@ -552,8 +563,9 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
 
 /**
  * O que a página do post mostra do motor: publicando, publicado (com o link), falhou (motivo,
- * tentativas, próxima tentativa e "Publicar de novo" com `reschedule`) ou reagendado por cota
- * (agendado com a mensagem do motor). Nos outros estados, nada.
+ * tentativas, próxima tentativa e "Publicar de novo" com `reschedule`, salvo quando ele
+ * duplicaria o post: já publicado ou `media_publish` sem resposta na 6ª falha) ou reagendado
+ * por cota (agendado com a mensagem do motor). Nos outros estados, nada.
  */
 function publicationView(
   post: PostRow,
@@ -569,6 +581,8 @@ function publicationView(
     nextAttemptLabel: null,
     canRetry: false,
     alreadyPublished: false,
+    unconfirmedPublish: false,
+    canReschedule,
   };
   switch (post.status) {
     case PostStatus.Publishing:
@@ -592,7 +606,8 @@ function publicationView(
             ? null
             : formatDateTimeIn(post.nextAttemptAt, timeZone),
         alreadyPublished: retryWouldDuplicate(post),
-        canRetry: canReschedule && !retryWouldDuplicate(post),
+        unconfirmedPublish: publishOutcomeUnknown(post),
+        canRetry: canReschedule && !retryWouldDuplicate(post) && !publishOutcomeUnknown(post),
       };
     case PostStatus.Scheduled:
       return post.lastError === null ? null : { ...base, kind: 'rescheduled', attemptsLabel: null };

@@ -139,7 +139,9 @@ export async function applyReschedule(
           })
         : await transitionPost(tx, before, PostStatus.Draft, {
             ...base,
-            ...clearedFailureColumns(),
+            // A aprovação era de outra versão (dado vindo do Laravel, POSTS-309): volta para
+            // rascunho, mas só a data mudou, então o container fica também aqui.
+            ...clearedFailureColumns({ keepContainer: keepsFailedContainer(before) }),
             approvalStatus: ApprovalStatus.Pending,
             approvedVersion: null,
           });

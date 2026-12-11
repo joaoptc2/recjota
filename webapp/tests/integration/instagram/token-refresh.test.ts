@@ -266,13 +266,61 @@ describe('falhas', () => {
   });
 
   it('cliente arquivado não quebra a renovação: conta marcada e owner avisado', async () => {
-    const client = await createClient({ deletedAt: days(-1) });
+    const client = await createClient({ name: 'Cliente Arquivado Renovação', deletedAt: days(-1) });
     const owner = await createUser({ role: RoleName.Owner });
     const target = await eligible(client.id);
     http.on('GET', REFRESH).replyFixture('instagram/error_190.json', { status: 400 });
-    expect((await run()).expired).toBe(1);
+    const result = await run();
+    expect(result.expired).toBe(1);
+    // Como o `with('client')` do Laravel (soft delete): o arquivado não dá nome à linha.
+    expect(result.lines).toEqual([`@elegivel_${client.id} (cliente): expirado`]);
     expect((await account(target.id))?.connectionStatus).toBe('expired');
     expect(mailsTo(owner.email)).toHaveLength(1);
+  });
+
+  it('error_user_msg com NUL e controles de direção é gravado limpo e a passada continua para a conta seguinte', async () => {
+    const client = await createClient();
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [{ id: client.id }] });
+    // A primeira vence antes: é processada primeiro (ordem por token_expires_at).
+    const first = await createSocialAccount({
+      clientId: client.id,
+      accessToken: 'IGAAtokenComErroNul0001',
+      tokenExpiresAt: days(2),
+      tokenRefreshedAt: days(-2),
+      username: 'primeira_nul',
+    });
+    const second = await createSocialAccount({
+      clientId: client.id,
+      accessToken: 'IGAAtokenDaSeguinte0001',
+      tokenExpiresAt: days(5),
+      tokenRefreshedAt: days(-2),
+      username: 'seguinte_ok',
+    });
+    http.on('GET', REFRESH, { query: { access_token: 'IGAAtokenComErroNul0001' } }).replyJson(
+      {
+        error: {
+          message: 'Invalid\u0000 parameter\u202e',
+          code: 100,
+          error_user_msg: 'Par\u0000âmetro\u202e inválido\u2066',
+        },
+      },
+      { status: 400 },
+    );
+    http
+      .on('GET', REFRESH, { query: { access_token: 'IGAAtokenDaSeguinte0001' } })
+      .replyFixture('instagram/refresh_access_token.json');
+    const result = await run();
+    expect(result.summary).toBe('1 renovado(s), 1 expirado(s), 0 adiado(s).');
+    const expected =
+      'O Instagram recusou os dados enviados (Parâmetro inválido). Revise a mídia e a legenda.';
+    const marked = await account(first.id);
+    expect(marked?.connectionStatus).toBe('expired');
+    expect(marked?.lastError).toBe(expected);
+    const [notice] = await getDb().select().from(notifications);
+    expect(JSON.stringify(notice?.data)).toContain('Parâmetro inválido');
+    expect(JSON.stringify(notice?.data)).not.toMatch(/\\u0000|[\u202e\u2066]/);
+    expect(mailsTo(gestor.email)).toHaveLength(1);
+    expect(decryptSecret((await account(second.id))?.accessToken as string)).toBe(NEW_TOKEN);
   });
 
   it('erro transitório (código 4) adia sem mudar a conta nem avisar; 5xx (código 2) também', async () => {
@@ -371,5 +419,30 @@ describe('agendamento e worker', () => {
       payload: {},
     });
     expect(processors['refresh-social-tokens']).toBeTypeOf('function');
+  });
+
+  it('o resultado do job refresh-social-tokens leva as linhas por conta e o resumo (adaptação 4)', async () => {
+    const client = await createClient({ name: 'Padaria do Job' });
+    await eligible(client.id, 'IGAAtokenDoProcessador01');
+    http.on('GET', REFRESH).replyFixture('instagram/refresh_access_token.json');
+    const job = processors['refresh-social-tokens'];
+    if (job === undefined) throw new Error('sem processador');
+    // O processador usa o relógio: congelado no instante do teste (só o Date).
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    try {
+      // biome-ignore lint/suspicious/noExplicitAny: o contexto do job não é usado aqui
+      const result = await job({}, { job: {} as any, logger: log.logger });
+      expect(result).toEqual({
+        refreshed: 1,
+        expired: 0,
+        deferred: 0,
+        superseded: 0,
+        lines: [`@elegivel_${client.id} (Padaria do Job): renovado`],
+        summary: '1 renovado(s), 0 expirado(s), 0 adiado(s).',
+      });
+      expect(JSON.stringify(result)).not.toContain(NEW_TOKEN);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

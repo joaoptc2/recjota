@@ -212,7 +212,22 @@ describe('Novo post (/painel/posts/novo, POSTS-167, TELAS-055, TELAS-156 a TELAS
     expect(html).toMatch(/type="datetime-local"[^>]*readOnly=""/);
     expect(html).toContain('Seu papel não define a data de publicação: um gestor agenda o post.');
     expect(html).toContain('Seu papel não envia posts para aprovação');
-    expect(html).toContain('Este cliente ainda não tem conta do Instagram');
+    // Sem conta do Instagram: o próximo passo real. O criador não conecta: diz a quem pedir.
+    expect(html).toContain(
+      'Este cliente ainda não tem conta do Instagram conectada. Salve o rascunho agora e peça a quem gerencia as integrações da agência para conectar uma na página do cliente antes de agendar.',
+    );
+    expect(html).not.toContain('próxima fase');
+    expect(html).not.toContain('sistema atual');
+
+    // Quem conecta (gestor) recebe o link para a página do cliente.
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    await signIn(gestor.id);
+    const asGestor = await newPage();
+    expect(asGestor).toContain(
+      `Este cliente ainda não tem conta do Instagram conectada. Salve o rascunho agora e conecte uma na <a href="/painel/clientes/${client.ulid}"`,
+    );
+    expect(asGestor).toContain('>página do cliente</a> antes de agendar.');
+    expect(asGestor).not.toContain('peça a quem gerencia as integrações');
   });
 
   it('usuário do cliente vai para o portal; aprovador não cria post (POSTS-147)', async () => {

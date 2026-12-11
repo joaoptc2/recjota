@@ -38,9 +38,10 @@ import { cloudTokenSession } from './tokens';
  *   (a rota `/m/`) nunca vê o arquivo pela metade;
  * - falha da API → `MediaBridgeError` "Não foi possível baixar … do {provedor}: {mensagem
  *   acionável}" (MIDIA-175): permanente para autorização perdida (401 no download confirmado
- *   pela renovação marca a conexão `expired`, com o aviso), arquivo sumido e 403;
- *   **transitória** para rede, 5xx, 429, limite de uso da Google em 403 (MIDIA-357) e
- *   orçamento, e o post entra no retry de negócio
+ *   pela renovação marca a conexão `expired`, com o aviso), arquivo sumido e 403 do provedor
+ *   (com o nosso token); **transitória** para rede, 5xx, 429, limite de uso da Google em 403
+ *   (MIDIA-357), 401/403 da URL pré-assinada do OneDrive (sem o nosso token: reconectar não
+ *   resolveria, a conexão não muda) e orçamento, e o post entra no retry de negócio
  *   (backoff 1m/5m/15m/1h/4h; no Laravel virava falha permanente, MIDIA-267);
  *   arquivo vazio → "original não encontrado" (MIDIA-111);
  * - SHA-256 diferente do gravado no import → recusa (decisão de MIDIA-400): o cliente aprovou
@@ -95,9 +96,10 @@ export function cloudPublishPreparer(
           },
           'Ponte: download da nuvem falhou',
         );
-        // Instabilidade (rede, 5xx, 429, limite de uso em 403, orçamento) → retry de negócio do
-        // post; autorização perdida, arquivo sumido e 403 → falha de vez (MIDIA-267, MIDIA-357,
-        // divergências da seção 26).
+        // Instabilidade (rede, 5xx, 429, limite de uso em 403, 401/403 da URL pré-assinada,
+        // orçamento) → retry de negócio do post; autorização perdida, arquivo sumido e 403 do
+        // provedor (com o nosso token) → falha de vez (MIDIA-267, MIDIA-357, divergências da
+        // seção 26).
         throw cloudDownloadFailedError(
           asset,
           connection.provider,

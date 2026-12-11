@@ -12,7 +12,11 @@ import { findPostByUlid } from '@/server/modules/posts/records';
 import { POST_MESSAGES } from '@/server/modules/posts/rules';
 import { PostStatus } from '@/shared/enums';
 import { sameMinute, truncateToMinute } from '@/shared/rules/datetime';
-import { RETRY_MESSAGES, retryWouldDuplicate } from '@/shared/rules/publishing';
+import {
+  publishOutcomeUnknown,
+  RETRY_MESSAGES,
+  retryWouldDuplicate,
+} from '@/shared/rules/publishing';
 import { retryPostSchema } from '@/shared/schemas/publishing';
 
 /**
@@ -25,8 +29,9 @@ import { retryPostSchema } from '@/shared/schemas/publishing';
  * enviado de novo ao cliente. O container que uma falha transitória no `media_publish` manteve
  * fica (`keepsFailedContainer`): o motor o reconsulta e para em PUBLISHED se a Meta publicou
  * apesar do erro, em vez de criar outro e publicar em dobro (INSTAGRAM-090). Post que não está
- * "Falhou" → 409; post que o Instagram já publicou (INSTAGRAM-346) → 409 com o que conferir;
- * ULID que não passa no schema → 404, como o inexistente.
+ * "Falhou" → 409; post que o Instagram já publicou (INSTAGRAM-346) ou que falhou de vez com o
+ * container de um `media_publish` sem resposta (`publishOutcomeUnknown`) → 409 com o que
+ * conferir; ULID que não passa no schema → 404, como o inexistente.
  */
 export async function retryFailedPost(
   ctx: RequestContext,
@@ -47,6 +52,15 @@ export async function retryFailedPost(
     if (retryWouldDuplicate(before)) {
       throw new DomainError(RETRY_MESSAGES.alreadyPublished, {
         code: 'post_already_published',
+        status: 409,
+      });
+    }
+    // Um media_publish ficou sem resposta e a falha foi definitiva antes de uma reconsulta
+    // responder: pode ter saído. Nada de publicar às cegas; o caminho é conferir o perfil e
+    // reagendar pelo calendário (M10, §25).
+    if (publishOutcomeUnknown(before)) {
+      throw new DomainError(RETRY_MESSAGES.unconfirmedPublish, {
+        code: 'post_publish_unconfirmed',
         status: 409,
       });
     }

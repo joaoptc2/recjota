@@ -122,6 +122,11 @@ export interface ComposerData {
     canRequestApproval: boolean;
     /** Enviar arquivos para a biblioteca do cliente (dentro do composer). */
     canUploadMedia: boolean;
+    /**
+     * Conectar uma conta do Instagram (`create` em SocialAccount, a mesma regra do botão da
+     * página do cliente): sem contas, o composer leva até lá; sem a permissão, diz a quem pedir.
+     */
+    canConnectInstagram: boolean;
   };
   /** Mídias do post que foram excluídas da biblioteca (saem no próximo salvamento). */
   removedMediaCount: number;
@@ -172,4 +177,15 @@ export interface PostPublicationView {
   canRetry: boolean;
   /** O Instagram já publicou a mídia: "Publicar de novo" duplicaria o post (fica escondido). */
   alreadyPublished: boolean;
+  /**
+   * Falha definitiva com o container de um `media_publish` sem resposta (a 6ª falha, ou a
+   * reconsulta que falhou de vez, `publishOutcomeUnknown`): o post pode estar no perfil.
+   * "Publicar de novo" fica escondido e a tela mostra `RETRY_MESSAGES.unconfirmedPublish`.
+   */
+  unconfirmedPublish: boolean;
+  /**
+   * Quem vê pode reagendar (`reschedule`)? Nos dois avisos acima, decide o fim do texto:
+   * "reagende pelo calendário" ou "peça a quem pode agendar posts deste cliente".
+   */
+  canReschedule: boolean;
 }

@@ -11,6 +11,7 @@ import { decryptSecret } from '@/server/lib/crypto';
 import { resetEnvCache } from '@/server/lib/env';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { takeFlash } from '@/server/lib/flash';
+import { maskSecret } from '@/server/lib/secret-mask';
 import { disconnectCloudAccount } from '@/server/modules/cloud/actions/disconnect-account';
 import {
   completeCloudConnection,
@@ -258,7 +259,14 @@ describe('callback', () => {
     expect(consent?.properties).toMatchObject({
       provedor: 'google_drive',
       conta: 'maria@padariacentral.com.br',
+      // MIDIA-066: os escopos concedidos e o token mascarado (4 + "…" + 4), nunca o token.
+      escopos: expect.arrayContaining(['https://www.googleapis.com/auth/drive.file']),
+      token_mascarado: maskSecret(GOOGLE_ACCESS),
     });
+    const masked = (consent?.properties ?? {}) as { token_mascarado?: string };
+    expect(masked.token_mascarado).toBe(
+      `${Array.from(GOOGLE_ACCESS).slice(0, 4).join('')}…${Array.from(GOOGLE_ACCESS).slice(-4).join('')}`,
+    );
     expect(audits.some((a) => a.event === 'created')).toBe(true);
     const everything = JSON.stringify(audits) + log.text() + (await dumpRedis());
     for (const secret of [GOOGLE_ACCESS, GOOGLE_REFRESH, GOOGLE_CLIENT_SECRET, '4/0AbCd']) {
@@ -284,6 +292,103 @@ describe('callback', () => {
     expect(decryptSecret(row?.accessToken ?? '')).toMatch(/^EwB/);
     expect(decryptSecret(row?.refreshToken ?? '')).toMatch(/^M\.C5/);
     expect(row?.scopes).toContain('Sites.Read.All');
+  });
+
+  it('perfil com NUL e controles de direção (Google e OneDrive): conecta e grava a conta limpa, sem 500', async () => {
+    const { client, gestor, sessionId } = await setup();
+    const google = await startState(gestor, client.ulid, sessionId);
+    http.on('POST', GOOGLE_TOKEN_URL).replyFixture('google/token.json');
+    http.on('GET', `${GOOGLE_API}/oauth2/v3/userinfo`).replyJson({
+      ...(fixture('google/userinfo.json') as Record<string, unknown>),
+      email: 'maria\u0000@padariacentral.com.br\u200f',
+      name: 'Maria\u202e da Padaria',
+    });
+    const first = await googleCallback(
+      callbackRequest('google', { code: '4/0AbCd', state: google.state }),
+    );
+    expect(first.status).toBe(303);
+
+    const microsoft = await startState(gestor, client.ulid, sessionId, 'microsoft');
+    http.on('POST', MS_TOKEN_URL).replyFixture('microsoft/token.json');
+    http.on('GET', `${GRAPH}/me`).replyJson({
+      ...(fixture('microsoft/me.json') as Record<string, unknown>),
+      mail: null,
+      userPrincipalName: 'joao\u0000@agencia.onmicrosoft.com',
+      displayName: 'Jo\u0000ão \u2066da Agência\u2069',
+    });
+    const second = await microsoftCallback(
+      callbackRequest('microsoft', { code: 'M.C5.code', state: microsoft.state }),
+    );
+    expect(second.status).toBe(303);
+    const location = new URL(second.headers.get('location') ?? '', 'http://localhost:3000');
+    expect((await takeFlash(gestor.id, location.searchParams.get('retorno')))?.message).toBe(
+      'OneDrive conectado ao cliente Padaria Central (joao@agencia.onmicrosoft.com). Agora os arquivos dessa conta podem entrar na biblioteca.',
+    );
+
+    const rows = await getDb().select().from(cloudConnections);
+    expect(
+      rows
+        .map((row) => [row.provider, row.accountEmail, row.accountName])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      [CloudProvider.GoogleDrive, 'maria@padariacentral.com.br', 'Maria da Padaria'],
+      [CloudProvider.OneDrive, 'joao@agencia.onmicrosoft.com', 'João da Agência'],
+    ]);
+    const consents = await getDb()
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.event, 'consent'));
+    expect(consents.map((entry) => (entry.properties as { conta?: string }).conta).sort()).toEqual([
+      'joao@agencia.onmicrosoft.com',
+      'maria@padariacentral.com.br',
+    ]);
+  });
+
+  it('escopos do token com NUL e controles de direção (Google e OneDrive): conecta e grava os escopos limpos, sem 500', async () => {
+    const { client, gestor, sessionId } = await setup();
+    const google = await startState(gestor, client.ulid, sessionId);
+    http.on('POST', GOOGLE_TOKEN_URL).replyJson({
+      ...(fixture('google/token.json') as Record<string, unknown>),
+      scope: 'https://www.googleapis.com/auth/drive.file\u202e  openid \u0000 x\u0000y',
+    });
+    http.on('GET', `${GOOGLE_API}/oauth2/v3/userinfo`).replyFixture('google/userinfo.json');
+    const first = await googleCallback(
+      callbackRequest('google', { code: '4/0AbCd', state: google.state }),
+    );
+    expect(first.status).toBe(303);
+
+    const microsoft = await startState(gestor, client.ulid, sessionId, 'microsoft');
+    http.on('POST', MS_TOKEN_URL).replyJson({
+      ...(fixture('microsoft/token.json') as Record<string, unknown>),
+      scope: 'Files.Read Sites.Read.All\u200f User.Read x\u0000y \u2066openid\u2069',
+    });
+    http
+      .on('GET', `${GRAPH}/me`, { query: { $select: 'id,displayName,mail,userPrincipalName' } })
+      .replyFixture('microsoft/me.json');
+    const second = await microsoftCallback(
+      callbackRequest('microsoft', { code: 'M.C5.code', state: microsoft.state }),
+    );
+    expect(second.status).toBe(303);
+
+    const expected = {
+      [CloudProvider.GoogleDrive]: ['https://www.googleapis.com/auth/drive.file', 'openid', 'xy'],
+      [CloudProvider.OneDrive]: ['Files.Read', 'Sites.Read.All', 'User.Read', 'xy', 'openid'],
+    };
+    const rows = await getDb().select().from(cloudConnections);
+    expect(Object.fromEntries(rows.map((row) => [row.provider, row.scopes]))).toEqual(expected);
+    const consents = await getDb()
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.event, 'consent'));
+    expect(
+      Object.fromEntries(
+        consents.map((entry) => {
+          const properties = entry.properties as { provedor?: string; escopos?: string[] };
+          return [properties.provedor, properties.escopos];
+        }),
+      ),
+    ).toEqual(expected);
+    http.assertDone();
   });
 
   it('state forjado, de outro provedor, vencido, reutilizado, de outra sessão ou de outra pessoa → 403 sem chamar a API (MIDIA-060, MIDIA-265, MIDIA-315)', async () => {

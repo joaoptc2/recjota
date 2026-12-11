@@ -433,6 +433,38 @@ test('criador: rascunho sem data e sem envio, salvamento automático do post nov
   ).toBeVisible();
 });
 
+test('cliente sem conta do Instagram: o composer diz o próximo passo real — o gestor tem o link para a página do cliente, o criador sabe a quem pedir —, sem alargar a tela', async ({
+  page,
+}) => {
+  const client = await planningClient(`Cliente sem conta ${suffix()}`);
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openComposer(page, `/painel/posts/novo?cliente=${client.ulid}`);
+  const hint = page.getByTestId('composer-no-account');
+  await expect(hint).toHaveText(
+    'Este cliente ainda não tem conta do Instagram conectada. Salve o rascunho agora e conecte uma na página do cliente antes de agendar.',
+  );
+  await expect(hint).not.toContainText('sistema atual');
+  const link = hint.getByRole('link', { name: 'página do cliente' });
+  await expect(link).toHaveAttribute('href', `/painel/clientes/${client.ulid}`);
+  expect(await textContrast(hint)).toBeGreaterThanOrEqual(4.5);
+  expect(await textContrast(link)).toBeGreaterThanOrEqual(4.5);
+  await expectNoHorizontalOverflow(page);
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`/painel/clientes/${client.ulid}$`));
+  await expect(page.getByRole('region', { name: 'Contas conectadas' })).toBeVisible();
+
+  await page.context().clearCookies();
+  await login(page, DEMO.criador.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openComposer(page, `/painel/posts/novo?cliente=${client.ulid}`);
+  await expect(page.getByTestId('composer-no-account')).toHaveText(
+    'Este cliente ainda não tem conta do Instagram conectada. Salve o rascunho agora e peça a quem gerencia as integrações da agência para conectar uma na página do cliente antes de agendar.',
+  );
+  await expect(page.getByTestId('composer-no-account').getByRole('link')).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('usuário do portal não entra no composer nem na página do post do painel', async ({
   page,
 }) => {

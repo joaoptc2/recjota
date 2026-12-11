@@ -54,12 +54,16 @@ export const processors: ProcessorRegistry = {
   [JobName.PurgeExpiredSessions]: (_data, { logger }) => runSessionCleanup(logger),
   // Instagram (Fase C, passo C1; ARQUITETURA, seção 24).
   [JobName.RefreshSocialTokens]: async (_data, { logger }) => {
+    // As linhas "{@conta} ({cliente}): …" e o resumo vão também para o resultado do job
+    // (adaptação 4: sem console, INSTAGRAM-159); nenhum segredo nelas.
     const result = await refreshInstagramTokens({ now: new Date(), logger });
     return {
       refreshed: result.refreshed,
       expired: result.expired,
       deferred: result.deferred,
       superseded: result.superseded,
+      lines: result.lines,
+      summary: result.summary,
     };
   },
   [JobName.ProcessInstagramWebhook]: (data, { logger }) =>
@@ -82,7 +86,13 @@ export const processors: ProcessorRegistry = {
   // Nuvem (Fase C, passo C3; ARQUITETURA, seção 26).
   [JobName.RefreshCloudTokens]: async (_data, { logger }) => {
     const result = await refreshCloudTokens({ now: new Date(), logger });
-    return { refreshed: result.refreshed, expired: result.expired, deferred: result.deferred };
+    return {
+      refreshed: result.refreshed,
+      expired: result.expired,
+      deferred: result.deferred,
+      lines: result.lines,
+      summary: result.summary,
+    };
   },
   [JobName.ImportCloudFile]: (data, { logger }) => runCloudImport(data, { logger }),
   [JobName.CleanupLogs]: async (_data, { logger }) => ({

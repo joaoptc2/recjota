@@ -2,6 +2,7 @@
 
 import { Check, ImageOff, LoaderCircle, Search } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CloudPicker } from '@/components/media/cloud-picker';
 import { MediaUploader } from '@/components/media/media-uploader';
 import { Button } from '@/components/ui/button';
@@ -45,9 +46,15 @@ export const PICKER_MESSAGES = Object.freeze({
     'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
   emptyLibrary:
     'Nenhum arquivo na biblioteca deste cliente ainda. Envie imagens e vídeos aqui mesmo, ou pela tela Biblioteca.',
-  /** O arquivo foi enviado, mas a leitura que o põe no post não chegou (sem conexão, B-20). */
+  /**
+   * O arquivo entrou na biblioteca (envio ou importação da nuvem), mas a leitura que o põe no
+   * post não chegou (sem conexão, B-20).
+   */
   storedNotAdded:
-    'O arquivo foi enviado para a biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão e escolha o arquivo na lista abaixo.',
+    'O arquivo entrou na biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão e escolha o arquivo na lista abaixo.',
+  /** O mesmo, com a biblioteca do post fechada (o aviso aparece junto da mídia do post, M19). */
+  storedNotAddedClosed:
+    'O arquivo entrou na biblioteca, mas não deu para colocá-lo no post agora. Confira a conexão, abra "Escolher da biblioteca" e escolha o arquivo lá.',
 });
 
 /**
@@ -88,12 +95,25 @@ function pickerFailureMessage(error: unknown): string {
   return error instanceof PickerLoadError ? error.message : PICKER_MESSAGES.failed;
 }
 
+function StoredNotice({ message }: { message: string }) {
+  return (
+    <p
+      className="text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300"
+      role="alert"
+      data-testid="picker-stored-notice"
+    >
+      {message}
+    </p>
+  );
+}
+
 export function MediaPicker({
   clientUlid,
   selected,
   onToggle,
   canUpload,
   cloud = null,
+  cloudImportsOutlet = null,
 }: {
   clientUlid: string;
   /** ULIDs escolhidos, na ordem do post. */
@@ -102,6 +122,12 @@ export function MediaPicker({
   canUpload: boolean;
   /** Seletor da nuvem do cliente (o que entra vai direto para o post, como o envio). */
   cloud?: CloudPickerData | null;
+  /**
+   * Com a biblioteca do post fechada (montada, escondida): onde o seletor da nuvem mostra as
+   * importações e o aviso "sem conexão", fora do contêiner escondido (`CloudPicker`), e onde
+   * aparece o aviso de que o arquivo que entrou na biblioteca não foi para o post (M19).
+   */
+  cloudImportsOutlet?: HTMLElement | null;
 }) {
   const searchId = useId();
   const typeId = useId();
@@ -198,7 +224,9 @@ export function MediaPicker({
           onStored={onStored}
         />
       )}
-      {cloud !== null && <CloudPicker data={cloud} onImported={onStored} />}
+      {cloud !== null && (
+        <CloudPicker data={cloud} onImported={onStored} importsOutlet={cloudImportsOutlet} />
+      )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <div className="relative">
           <label htmlFor={searchId} className="sr-only">
@@ -250,15 +278,19 @@ export function MediaPicker({
         </div>
       </div>
 
-      {storedNotice !== null && (
-        <p
-          className="text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300"
-          role="alert"
-          data-testid="picker-stored-notice"
-        >
-          {storedNotice}
-        </p>
-      )}
+      {storedNotice !== null &&
+        // Com a biblioteca fechada, junto da mídia do post (o mesmo lugar das importações da
+        // nuvem): lá dentro, escondido, a importação que terminou com a biblioteca fechada
+        // mostrava fora só "entrou na biblioteca", e nada dizia que não foi para o post (M19).
+        // Um lugar ou outro, nunca os dois.
+        (cloudImportsOutlet === null ? (
+          <StoredNotice message={storedNotice} />
+        ) : (
+          createPortal(
+            <StoredNotice message={PICKER_MESSAGES.storedNotAddedClosed} />,
+            cloudImportsOutlet,
+          )
+        ))}
       <div aria-live="polite" aria-busy={state.kind === 'loading' || undefined}>
         {state.kind === 'loading' && (
           <p

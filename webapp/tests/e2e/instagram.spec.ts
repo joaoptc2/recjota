@@ -64,21 +64,26 @@ async function insertAccount(seed: {
 /**
  * Nenhum texto da região vaza do próprio elemento nem passa da largura da janela: cada linha,
  * parágrafo e célula com `scrollWidth == clientWidth`, e a borda direita dentro da tela. Um
- * contêiner com `overflow-hidden` esconderia o vazamento da conferência da página inteira.
+ * contêiner com `overflow-hidden` esconderia o vazamento da conferência da página inteira. O
+ * texto só para leitor de tela (`sr-only`, 1 px de largura de propósito) fica de fora.
  */
-async function expectEveryTextFits(region: Locator): Promise<void> {
+async function expectEveryTextFits(
+  region: Locator,
+  selector = 'li, p, dt, dd, h3, a',
+): Promise<void> {
   await expect
     .poll(() =>
-      region.evaluate((root) => {
+      region.evaluate((root, query) => {
         const width = document.documentElement.clientWidth;
-        const elements = [root, ...Array.from(root.querySelectorAll('li, p, dt, dd, h3, a'))];
+        const elements = [root, ...Array.from(root.querySelectorAll(query))];
         return elements
+          .filter((element) => !element.classList.contains('sr-only'))
           .filter((element) => {
             const rect = element.getBoundingClientRect();
             return element.scrollWidth - element.clientWidth > 0 || Math.round(rect.right) > width;
           })
           .map((element) => (element.textContent ?? '').slice(0, 40));
-      }),
+      }, selector),
     )
     .toEqual([]);
 }
@@ -294,6 +299,71 @@ test.describe('Instagram: conexão pelo detalhe do cliente', () => {
   });
 });
 
+test.describe('Instagram: conexão com o service worker ativo', () => {
+  // Sem `serviceWorkers: 'block'`: em produção a volta do Instagram (navegação vinda de outro
+  // site) passa pelo service worker. Só a tela de autorização (www.instagram.com) é trocada.
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('conectar com o service worker controlando a página: só www.instagram.com é interceptado, a volta passa pelo service worker e a conta aparece conectada', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG SW ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const username = `sw_${suffix()}`;
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    // O service worker (registrado só no build de produção, como o do e2e) instala, ativa e
+    // passa a controlar a página.
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+    await page.reload();
+    await expect
+      .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+      .toBe(true);
+    const origin = new URL(page.url()).origin;
+    const authorizations: string[] = [];
+    await page.route('https://www.instagram.com/**', async (route: Route) => {
+      const authorize = new URL(route.request().url());
+      authorizations.push(`${authorize.origin}${authorize.pathname}`);
+      const state = authorize.searchParams.get('state') ?? '';
+      expect(state).toMatch(/^[A-Za-z0-9]{40}$/);
+      await route.fulfill({
+        status: 302,
+        headers: {
+          location: `${origin}/api/oauth/instagram/callback?code=${codeFor({ id: externalId(), u: username })}&state=${state}`,
+        },
+      });
+    });
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await connect.click();
+    await page.waitForURL(new RegExp(`/painel/clientes/${client.ulid}\\?retorno=`));
+    expect(authorizations).toEqual(['https://www.instagram.com/oauth/authorize']);
+    // A navegação de volta passou pelo service worker: o `workerStart` da página é zero quando
+    // nenhum service worker atende a navegação.
+    expect(
+      await page.evaluate(() => {
+        const [navigation] = performance.getEntriesByType(
+          'navigation',
+        ) as PerformanceNavigationTiming[];
+        return (navigation?.workerStart ?? 0) > 0;
+      }),
+    ).toBe(true);
+    await expect(
+      page.getByText(`Conta @${username} conectada ao cliente ${client.name}.`),
+    ).toBeVisible();
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText(`@${username}`)).toBeVisible();
+    await expect(accounts.getByText('Conectada')).toBeVisible();
+    expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+    await expectFocusInside(page);
+  });
+});
+
 test.describe('Instagram: Saúde das integrações', () => {
   test('conta saudável, expirando e expirada; histórico abre e fecha com o foco no botão', async ({
     page,
@@ -425,6 +495,68 @@ test.describe('Instagram: Saúde das integrações', () => {
     const accounts = page.getByTestId('contas-instagram');
     await expect(accounts.getByText(`@${username}`)).toBeVisible();
     await expectEveryTextFits(accounts);
+    await expectNoHorizontalOverflow(page);
+  });
+
+  test('desconectar pela Saúde: diálogo com @ longo sem vazar, aviso de sucesso e foco fora do <body>; conta já desconectada em outra aba dá o aviso com o foco de volta no botão', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente_${'q'.repeat(60)}_${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const username = `d_${'m'.repeat(110)}_${suffix()}`;
+    const other = `outra_aba_${suffix()}`;
+    await insertAccount({ clientId: client.id, username, expiresInDays: 40 });
+    const otherUlid = await insertAccount({ clientId: client.id, username: other });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto('/painel/integracoes');
+    const list = page.getByTestId('saude-contas');
+    const row = list.locator('li').filter({ hasText: `@${username}` });
+    const disconnect = row.getByRole('button', { name: 'Desconectar' });
+    await waitForHydration(disconnect);
+    await disconnect.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText(`Desconectar @${username} de ${client.name}?`);
+    // Título com o @ e o cliente longos quebra dentro do diálogo, sem rolagem lateral.
+    await expectEveryTextFits(dialog, 'h2, p, button');
+    await expectNoHorizontalOverflow(page);
+    await dialog.getByRole('button', { name: 'Desconectar' }).click();
+    const success = page.getByTestId('page-success');
+    const done = success.getByText(`Conta @${username} desconectada de ${client.name}.`, {
+      exact: false,
+    });
+    await expect(done).toBeVisible();
+    expect(await textContrast(done)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(list.getByText(`@${username}`)).toHaveCount(0);
+    await expect(list.getByText(`@${other}`)).toBeVisible();
+    await expectFocusInside(page);
+    await expectEveryTextFits(success, 'p, div');
+    await expectNoHorizontalOverflow(page);
+
+    // Outra aba desconectou a segunda conta: esta tela ainda mostra o botão, e a ação diz que a
+    // conta não existe mais, com o foco de volta no botão que abriu o diálogo.
+    await withDatabase((db) =>
+      db.query(
+        `update social_accounts set deleted_at = now(), access_token = null where ulid = $1`,
+        [otherUlid],
+      ),
+    );
+    const otherDisconnect = list
+      .locator('li')
+      .filter({ hasText: `@${other}` })
+      .getByRole('button', { name: 'Desconectar' });
+    await otherDisconnect.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Desconectar' }).click();
+    const gone = page
+      .getByTestId('page-error')
+      .getByText(
+        'Esta conta do Instagram não existe mais ou foi desconectada. Atualize a página para ver as contas atuais.',
+      );
+    await expect(gone).toBeVisible();
+    expect(await textContrast(gone)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(otherDisconnect).toBeFocused();
     await expectNoHorizontalOverflow(page);
   });
 

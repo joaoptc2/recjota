@@ -42,8 +42,8 @@ export type PublishPayload = Record<string, unknown>;
 type Secrets = ReadonlyArray<string | null | undefined>;
 
 /**
- * Máscara por chave e por valor, em qualquer profundidade (INSTAGRAM-121). Todo texto sai
- * também sem NUL, sem os demais controles e sem os de direção (`cleanMultilineText`): a
+ * Máscara por chave e por valor, em qualquer profundidade (INSTAGRAM-121). Todo texto (valor
+ * e chave) sai também sem NUL, sem os demais controles e sem os de direção (`cleanMultilineText`): a
  * resposta e a mensagem de erro trazem texto da Meta (o `status` do container, o
  * `error_user_msg`), e o Postgres recusa o `\u0000` em `jsonb` e o NUL em `text` — o job
  * cairia ao gravar o log (passo C2).
@@ -54,7 +54,9 @@ export function maskPublishPayload(data: unknown, secrets: Secrets): unknown {
   }
   if (data !== null && typeof data === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+    for (const [rawKey, value] of Object.entries(data as Record<string, unknown>)) {
+      // A chave também vem da Meta (a resposta crua): sem NUL nem controles, como os valores.
+      const key = cleanMultilineText(rawKey);
       if (typeof value === 'string' && PUBLISH_LOG_SECRET_KEYS.includes(key.toLowerCase())) {
         out[key] = maskSecret(value);
       } else {

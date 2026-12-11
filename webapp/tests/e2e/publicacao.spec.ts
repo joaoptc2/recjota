@@ -392,6 +392,82 @@ test.describe('Motor de publicação', () => {
     await expectNoHorizontalOverflow(page);
   });
 
+  test('6ª falha no media_publish sem resposta: no lugar de "Publicar de novo", o que conferir no perfil, com contraste e sem alargar a tela (M10)', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Incerto ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    // @ de 30 caracteres sem separador (o máximo do Instagram) no motivo: quebra em qualquer
+    // ponto.
+    const username = `inc_${suffix()}${'y'.repeat(20)}`;
+    const seeded = await publishablePost({
+      clientId: client.id,
+      authorId: gestor.id,
+      scenario: {},
+      caption: 'Post cuja última tentativa ficou sem resposta',
+      username,
+    });
+    // O estado que o tratador deixa na 6ª falha transitória do `media_publish` (esgotou): falha
+    // definitiva com o container mantido como marca. Gravado direto: "Falhou" definitivo não é
+    // pego por nenhum despachante, então não há corrida com o agendador do worker.
+    const reason = `Não foi possível falar com o Instagram agora (@${username}). Verifique a conexão e tente de novo em alguns minutos.`;
+    await withDatabase((db) =>
+      db.query(
+        `update posts set status = 'failed', publish_attempts = 6, last_error = $1,
+           last_error_is_permanent = true, next_attempt_at = null,
+           external_container_id = $2, container_created_at = now() - interval '5 minutes'
+         where id = $3`,
+        [
+          `Falhou 6 vezes seguidas; o sistema parou de tentar. Último erro: ${reason} Corrija e reagende o post.`,
+          `1789${randomInt(100_000_000, 999_999_999)}`,
+          seeded.postId,
+        ],
+      ),
+    );
+
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await openPost(page, seeded.postUlid);
+    const section = page.getByTestId('post-publication');
+    const error = section.getByTestId('publication-error');
+    await expect(error).toContainText(`@${username}`);
+    await expect(error).toContainText(
+      'O sistema não vai tentar de novo sozinho. (Tentativa 6 de 6.)',
+    );
+    const unconfirmed = section.getByTestId('publication-unconfirmed');
+    await expect(unconfirmed).toHaveText(
+      'Uma tentativa de publicar ficou sem resposta do Instagram, então o post pode já estar no perfil e publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, reagende pelo calendário.',
+    );
+    expect(await textContrast(unconfirmed)).toBeGreaterThanOrEqual(4.5);
+    expect(await textContrast(error.locator('p').first())).toBeGreaterThanOrEqual(4.5);
+    await expect(section.getByRole('button', { name: 'Publicar de novo' })).toHaveCount(0);
+    await expect(section.getByText('peça a quem pode agendar', { exact: false })).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await expectEveryTextFits(section);
+
+    // O criador não reagenda: o mesmo aviso termina dizendo a quem pedir, sem botão.
+    const criador = await agencyUser('criador', [client.id]);
+    await page.context().clearCookies();
+    await login(page, criador.email);
+    await page.waitForURL('**/painel');
+    await openPost(page, seeded.postUlid);
+    const forCreator = page.getByTestId('post-publication').getByTestId('publication-unconfirmed');
+    await expect(forCreator).toHaveText(
+      'Uma tentativa de publicar ficou sem resposta do Instagram, então o post pode já estar no perfil e publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, peça a quem pode agendar posts deste cliente para reagendar.',
+    );
+    expect(await textContrast(forCreator)).toBeGreaterThanOrEqual(4.5);
+    await expect(page.getByRole('button', { name: 'Publicar de novo' })).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await expectEveryTextFits(page.getByTestId('post-publication'));
+    // Nada mudou no post por abrir a página.
+    const after = await stateOf(seeded.postId);
+    expect(after).toMatchObject({
+      status: 'failed',
+      publishAttempts: 6,
+      lastErrorIsPermanent: true,
+    });
+  });
+
   test('cota esgotada: "Agendado" com o aviso do adiamento (o @ comprido e a nova data) sem alargar a tela e com contraste', async ({
     page,
   }) => {

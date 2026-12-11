@@ -5,7 +5,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { cloudConnections, mediaAssets } from '@/server/db/schema';
+import { cloudConnections, mediaAssets, notifications } from '@/server/db/schema';
 import { getQueue, getRedis, JobName, QueueName } from '@/server/jobs/queues';
 import { decryptSecret } from '@/server/lib/crypto';
 import { resetEnvCache } from '@/server/lib/env';
@@ -21,6 +21,7 @@ import { createMediaFolder } from '@/server/modules/media/actions/folders';
 import { detectMime, renderDerivatives } from '@/server/modules/media/media-tools';
 import { getStorage } from '@/server/storage';
 import { ConnectionStatus, MediaProcessingStatus, MediaSource, RoleName } from '@/shared/enums';
+import { CLOUD_MESSAGES } from '@/shared/rules/cloud';
 import { contextFor } from '../../helpers/auth';
 import {
   cloudAsset,
@@ -487,6 +488,32 @@ describe('importação', () => {
     expect(tempFiles()).toEqual([]);
   });
 
+  it('mídia vinculada na lixeira não conta como já vinculada nem como duplicata: reimportar o mesmo arquivo cria uma mídia nova (MIDIA-243)', async () => {
+    const { google, ctx } = await setup();
+    const content = await jpeg(320, 320);
+    // A mídia que veio deste arquivo foi excluída (soft delete), com o mesmo conteúdo.
+    const trashed = await cloudAsset(google, GOOGLE_FILE_ID, {
+      filename: 'banner-promocao.jpg',
+      sizeBytes: 48213,
+      createdAt: new Date('2026-10-01T12:00:00Z'),
+      checksum: createHash('sha256').update(content).digest('hex'),
+      deletedAt: new Date('2026-10-02T12:00:00Z'),
+    });
+    const { statuses, job } = await requestOne(ctx, google.ulid);
+    mockGoogleFile();
+    mockGoogleDownload(content);
+    expect(await runCloudImport(job as CloudImportJob)).toBe('imported');
+    const assets = await getDb().select().from(mediaAssets);
+    expect(assets).toHaveLength(2);
+    const fresh = assets.find((asset) => asset.id !== trashed.id);
+    expect(fresh).toMatchObject({ externalFileId: GOOGLE_FILE_ID, deletedAt: null });
+    expect((await cloudImportStatuses(ctx, { ids: [statuses[0]?.id] }))[0]).toMatchObject({
+      state: 'imported',
+      assetUlid: fresh?.ulid,
+    });
+    http.assertDone();
+  });
+
   it('arquivo já vinculado que sumiu no provedor, ou com o provedor fora do ar, continua devolvendo o existente (MIDIA-349)', async () => {
     const { google, ctx } = await setup();
     const existing = await cloudAsset(google, GOOGLE_FILE_ID, { filename: 'banner-promocao.jpg' });
@@ -827,6 +854,56 @@ describe('importação', () => {
     http.assertDone();
   });
 
+  it('401/403 da URL pré-assinada do OneDrive (salto sem o nosso Authorization): o import falha sem renovar, sem marcar a conexão nem mandar aviso (M20)', async () => {
+    const { client, user, ctx } = await setup();
+    const onedrive = await createCloudConnection({
+      clientId: client.id,
+      userId: user.id,
+      state: 'onedrive',
+      accessToken: MS_ACCESS,
+    });
+    for (const status of [401, 403]) {
+      const itemId = `01PREASSINADA${status}000000000000000000`;
+      const { statuses, job } = await requestOne(ctx, onedrive.ulid, itemId);
+      http
+        .on('GET', `${GRAPH}/me/drive/items/${itemId}`, {
+          headers: { authorization: `Bearer ${MS_ACCESS}` },
+        })
+        .replyJson({
+          id: itemId,
+          name: `vitrine-${status}.jpg`,
+          size: 2048,
+          file: { mimeType: 'image/jpeg' },
+        });
+      http.on('GET', `${GRAPH}/me/drive/items/${itemId}/content`).reply('', {
+        status: 302,
+        headers: { location: `https://cdn.sharepoint.example/d?tempauth=x${status}` },
+      });
+      http
+        .on('GET', 'https://cdn.sharepoint.example/d', { query: { tempauth: `x${status}` } })
+        .replyJson(
+          { error: { code: 'InvalidAuthenticationToken', message: 'tempauth expirado' } },
+          { status },
+        );
+      expect(await runCloudImport(job as CloudImportJob)).toBe('failed');
+      expect((await cloudImportStatuses(ctx, { ids: [statuses[0]?.id] }))[0]).toMatchObject({
+        state: 'failed',
+        message:
+          'O OneDrive recusou o link temporário de download do arquivo. Tente de novo em alguns minutos; a conexão continua valendo.',
+      });
+    }
+    // Nenhuma renovação forçada (nada registrado para o token da Microsoft) e a conexão intacta.
+    const [row] = await getDb()
+      .select()
+      .from(cloudConnections)
+      .where(eq(cloudConnections.id, onedrive.id));
+    expect(row).toMatchObject({ status: ConnectionStatus.Connected, lastError: null });
+    expect(decryptSecret(row?.accessToken ?? '')).toBe(MS_ACCESS);
+    expect(mailsTo(user.email)).toEqual([]);
+    expect(await getDb().select().from(notifications)).toHaveLength(0);
+    http.assertDone();
+  });
+
   it('pasta temporária sem gravação: o import falha com a mensagem própria (STORAGE_PATH/tmp, sem MEDIA_BRIDGE_PATH), registra o erro técnico e não baixa nada (MIDIA-352)', async () => {
     const { google, ctx } = await setup();
     const tmp = path.join(storage.root(), 'tmp');
@@ -922,7 +999,11 @@ describe('importação', () => {
     for (const [fileIds, message] of [
       [[], 'Escolha ao menos um arquivo para importar.'],
       [Array.from({ length: 21 }, (_, i) => `f${i}`), 'Escolha no máximo 20 arquivos por vez.'],
-      [['abc\u0000'], 'Identificador de arquivo inválido.'],
+      // Id vazio, acima de 200 caracteres ou com controle: mensagem em pt-BR que diz o que
+      // fazer, nunca o texto padrão do Zod em inglês (M21).
+      [['abc\u0000'], CLOUD_MESSAGES.fileIdInvalid],
+      [[''], CLOUD_MESSAGES.fileIdInvalid],
+      [['x'.repeat(201)], CLOUD_MESSAGES.fileIdInvalid],
     ] as Array<[string[], string]>) {
       await expect(
         requestCloudImport(ctx, { connectionUlid: google.ulid, folderUlid: null, fileIds }),

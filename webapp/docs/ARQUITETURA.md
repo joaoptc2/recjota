@@ -2317,9 +2317,11 @@ Decisões e diferenças em relação ao Laravel:
   mudou; no Laravel ficava presa e o despachante pulava o post sem aviso).
   **"Falhou" volta para a fila** (POSTS-340): reagendado para uma data, com a
   aprovação valendo (ou sem aprovação exigida) → "Agendado", com tentativas,
-  erro e lock zerados (o container que uma falha transitória no
-  `media_publish` manteve fica: só a data mudou, seção 25); sem a aprovação →
-  rascunho, com o container descartado. Post
+  erro e lock zerados (o container que o tratador manteve — falha transitória
+  no `media_publish`, inclusive a 6ª, que esgotou, ou a reconsulta dele que
+  ficou sem resposta ou caiu pela conta — fica: só a data mudou, seção 25);
+  sem a aprovação → rascunho, também mantendo o container (só a data mudou;
+  aprovado de novo, o motor o reconsulta, seção 25). Post
   aguardando o cliente continua com o link da versão anterior obsoleto
   (POSTS-308): o composer avisa, e o reenvio é o "Enviar para aprovação"
   (seção 21).
@@ -4416,7 +4418,15 @@ Onde mora cada coisa:
 - **Erros:** todo erro HTTP, de rede ou de formato vira `InstagramApiError`
   com segredos (token, segredo do app, `code`) mascarados na mensagem e no
   `error_user_msg` (INSTAGRAM-387); o erro de rede não leva a causa (a URL tem
-  o token e o `client_secret`). `isPermanent()` vem só da tabela de códigos e do
+  o token e o `client_secret`). **Texto de terceiros limpo num ponto só:** o
+  construtor do `InstagramApiError` tira o NUL, os demais controles e os de
+  direção da mensagem, do `error_user_msg`, do tipo e do trace
+  (`cleanMultilineText`/`cleanSingleLineText`), o `profileFromApi` faz o
+  mesmo com o perfil do `/me` (@, nome, tipo, foto, ids) e o `permissionsFrom`
+  com as `permissions` da troca do code (que vão para `social_accounts.scopes`
+  e para os `escopos` da auditoria): o Postgres recusa o NUL, e sem isto o
+  callback respondia 500 e a renovação parava na conta com o erro (as
+  seguintes ficavam sem renovar). `isPermanent()` vem só da tabela de códigos e do
   status (190, 10, 100, 24, 36 permanentes fora de 5xx; o resto transitório;
   o `is_transient` da Meta é ignorado); `actionableMessage()` tem os textos do
   Laravel na mesma ordem. No lugar da classe PHP na mensagem técnica, nomes
@@ -4472,7 +4482,9 @@ Onde mora cada coisa:
   gravado e a mensagem diz o que aceitar (no Laravel a conta ficava conectada
   e o primeiro post falhava com código 10); sem
   `instagram_business_manage_comments` a conta conecta, com o aviso de que o
-  primeiro comentário não sai.
+  primeiro comentário não sai. As permissões em texto são aparadas
+  (`permissionsFrom`): no Laravel o ", " gravava " instagram_business_…", e
+  aqui a conferência recusaria a conta que tem todas.
 - **Gravação** (`persistInstagramConnection`, na transação): trava por conta
   (`pg_advisory_xact_lock` do `instagram:<external_id>` + `FOR UPDATE`) para
   dois callbacks da mesma conta se enfileirarem em vez de um cair na chave
@@ -4512,7 +4524,9 @@ Onde mora cada coisa:
   (fila `default`, uma tentativa) → `refreshInstagramTokens`, com o contexto
   de sistema. Sem comando de console (adaptação 4): as linhas "{@conta}
   ({cliente}): {renovado|expirado|adiado}" e o resumo vão para o log e para o
-  resultado do job.
+  resultado do job (`lines` e `summary`, sem segredo; o mesmo no
+  `refresh-cloud-tokens`). Cliente arquivado aparece como "cliente", como o
+  `with('client')` do Laravel, que respeita o soft delete.
 - Elegíveis: Instagram, `connected`, não desconectada, vence em até 10 dias
   (inclusive as vencidas) e token com ao menos 24 h (`token_refreshed_at`, ou
   `updated_at` nas antigas); a consulta e a regra pura
@@ -4537,7 +4551,9 @@ Onde mora cada coisa:
   ponto; token de verificação comparado em tempo constante; 200 `text/plain`
   só com o `hub.challenge`. POST: corpo **bruto** lido em bytes até 256 KB
   (acima, 413), HMAC-SHA256 com `IG_APP_SECRET` comparado em tempo constante
-  com o `X-Hub-Signature-256`; corpo que não é objeto JSON → 400; senão
+  com o `X-Hub-Signature-256`; corpo que não é objeto JSON → 400 (a lista
+  JSON também: o `is_array` do PHP a aceitava, mas a Meta só manda objeto —
+  divergência registrada, INSTAGRAM-129); senão
   enfileira `process-instagram-webhook` (o job some do Redis ao terminar: o
   evento traz texto de terceiros) e responde na hora 200 "EVENT_RECEIVED";
   Redis fora → 503 (a Meta tenta de novo). Respostas são textos fixos.
@@ -4568,7 +4584,9 @@ Onde mora cada coisa:
   com `attempt` = `publish_attempts` + 1 e passam tudo pela máscara antes:
   por chave (`access_token`, `client_secret`, `refresh_token`, `token`,
   `app_secret`, em qualquer profundidade) e por valor (o token e o refresh
-  token da conta do post e o segredo do app, inteiros ou codificados). Falha
+  token da conta do post e o segredo do app, inteiros ou codificados); chaves
+  e valores texto perdem o NUL e os controles de direção (`cleanMultilineText`:
+  a resposta crua da Meta vai para o `jsonb`). Falha
   da API sem resposta grava `{error: {code, error_subcode, type, http_status,
   fbtrace_id, error_user_msg, network}}` sem os nulos.
 
@@ -4617,8 +4635,13 @@ Onde mora cada coisa:
 - A ida ao Instagram é interceptada com `page.route` na rota "Conectar": o
   teste busca a resposta sem seguir o redirecionamento, confere a URL de
   autorização e o `state`, e devolve ao navegador o callback com o `code` do
-  cenário. O spec bloqueia o service worker (a navegação atendida por ele não
-  passa pelo roteamento) e faz `unrouteAll({ behavior: 'wait' })` no fim.
+  cenário. Esses testes bloqueiam o service worker (a navegação atendida por
+  ele não passa pelo roteamento do Playwright) e fazem
+  `unrouteAll({ behavior: 'wait' })` no fim. Um teste à parte conecta com o
+  service worker ativo, como em produção (a volta do Instagram vem de outro
+  site e passa por ele): intercepta só `https://www.instagram.com/**` e
+  confere que a navegação de volta foi atendida pelo service worker
+  (`workerStart` da navegação maior que zero).
 
 ### Decisões registradas
 
@@ -4697,18 +4720,27 @@ Onde mora cada coisa:
   callback feliz, `state` ausente/inválido/expirado/reutilizado/de outra
   sessão/de cliente fora do alcance, corrida do mesmo `state`, cancelado, sem
   code, 190, rede, reconectar, outro perfil, conta de outro cliente, escopos
-  negados, duas abas, desconectar e reconectar, rota do callback, nenhum
+  negados, duas abas, dois callbacks da mesma conta em clientes diferentes
+  ao mesmo tempo, duplo clique em "Desconectar", desconectar e reconectar,
+  perfil do `/me` com NUL, permissões com espaço, rota do callback, nenhum
   token no banco em claro, na auditoria, no log ou no Redis),
   `token-refresh.test.ts` (elegíveis, aviso uma vez, owner/admin, cliente
-  arquivado, transitório, sem token, exceção, corridas, agendador),
+  arquivado com "cliente" na linha, `error_user_msg` com NUL sem parar a
+  passada, transitório, sem token, exceção, corridas, agendador, resultado do
+  job com as linhas),
   `webhook.test.ts` (inclusive NUL e controles de direção no texto de
-  terceiros e a entrega repetida), `publish-logger.test.ts`, `pages.test.ts`
+  terceiros, a lista JSON recusada e a entrega repetida),
+  `publish-logger.test.ts` (inclusive NUL em chaves e valores), `pages.test.ts`
   (Saúde por papel, ordem, semáforo, histórico, página do cliente, retorno) e
   `schema.test.ts`;
   as policies em `tests/integration/authz/policies.test.ts`.
 - E2E (celular e desktop, `tests/e2e/instagram.spec.ts`): conectar pelo
   detalhe do cliente até a conta aparecer conectada, cancelado, 190, motivo
-  longo sem espaço, reconectar e desconectar, `state` inválido (403), Saúde
+  longo sem espaço, reconectar e desconectar, desconectar pela Saúde (diálogo
+  com @ e cliente longos sem vazar a 390 px, aviso de sucesso, foco fora do
+  `<body>` e a conta já desconectada por outra aba, com o aviso de 404 e o
+  foco de volta no botão), conexão com o service worker ativo, `state`
+  inválido (403), Saúde
   com conta saudável, expirando, expirada e cota esgotada, @ e erro longos sem
   rolagem lateral (na página e em cada elemento da lista: o cartão da Saúde
   tem `overflow-hidden` e esconderia o vazamento da conferência da página),
@@ -4815,7 +4847,8 @@ na fila, uma tentativa.
   O link só aparece em tela com https do instagram.com (`safePermalink`).
 - **"Publicar de novo" (POSTS-340, INSTAGRAM-379, INSTAGRAM-389):** a página
   do post "Falhou" mostra o motivo, "Tentativa N de 6", a próxima tentativa
-  automática no fuso do cliente e o botão (permissão `reschedule`), que é o
+  automática no fuso do cliente e o botão (permissão `reschedule`; some no
+  motivo "já publicado" e na 6ª falha no `media_publish`, abaixo), que é o
   reagendamento para agora (`applyReschedule`, as regras do calendário): com
   a aprovação valendo, "Agendado" com tentativas, erro e lock zerados, e o
   despachante o pega em até um minuto; com a aprovação de outra versão, volta
@@ -4827,14 +4860,70 @@ na fila, uma tentativa.
   contra publicar em dobro — o retry o reconsulta e para em PUBLISHED se a
   Meta publicou apesar do erro (o prazo de 8 s estourou, por exemplo). Por
   isso o reagendamento ("Publicar de novo" ou calendário) o **mantém**
-  (`clearedFailureColumns({ keepContainer })`, só a data mudou), e a edição o
+  (`clearedFailureColumns({ keepContainer })`, só a data mudou — também
+  quando a aprovação era de outra versão e o post volta para rascunho), e a
+  edição o
   **descarta** com `publish_meta` quando muda o que vai nele — tipo, legenda,
   conta ou mídia, com quadro e capa (`containerContentKey`), em qualquer
   status —, para o Instagram não publicar a versão antiga (a lacuna do
-  Laravel). Mudar só a data ou o primeiro comentário o mantém. Risco
+  Laravel). Mudar só a data ou o primeiro comentário o mantém, em qualquer
+  status e também quando a versão nova manda o post "Falhou" com aprovação de
+  volta para rascunho (a aprovação era de outra versão): aprovado de novo, o
+  motor reconsulta o mesmo container (`updatePostRecord`). Risco
   residual, registrado: editar o conteúdo depois de um `media_publish` que
   estourou o prazo mas saiu pode gerar um segundo post (o novo container não
-  tem como saber do antigo).
+  tem como saber do antigo); o mesmo vale para reagendar mais de 24 h depois
+  da falha (o container vencido sai no `enterPublishing`, INSTAGRAM-225) e
+  para o post "Falhou" importado do Laravel sem a marca abaixo (o importador
+  a grava, PENDENCIAS, Fase D).
+- **O container de um `media_publish` sem resposta só sai quando alguém
+  responde (decisão, M10):** a falha transitória no `media_publish` mantém o
+  container e grava nele a marca `publish_meta.publish_unconfirmed`
+  (`PUBLISH_UNCONFIRMED_META_KEY`, `hasUnconfirmedPublish`). A reconsulta roda
+  na etapa `status`, e um container reaproveitado quase sempre já passou do
+  prazo de 5 min do processamento: no Laravel (e aqui, antes) um único erro na
+  reconsulta (5xx, ETIMEDOUT) ia direto ao tratador, que descartava o
+  container, e o retry seguinte criava outro e chamava o `media_publish` de
+  novo — o post em dobro, sem ninguém no meio (`PublishFailureHandler.php:69-71`,
+  `CheckContainerStatusJob.php:64-74`). Agora o container **marcado** fica
+  sempre que a falha não diz nada sobre ele (`containerUnaffected` do
+  tratador) e ele ainda vale (< 24 h): a reconsulta sem resposta
+  (transitória), a reconsulta recusada pela conta (190, 10) e a conta do post
+  que deixou de valer antes da reconsulta (desconectada, excluída, de outro
+  cliente — no `create-container` ou no `check-container-status`). Transitória,
+  o retry automático reconsulta; definitiva (esgotou, conta), o post fica
+  "Falhou" com o container, a marca de `publishOutcomeUnknown` — a página
+  troca o "Publicar de novo" pelo que conferir e o caso de uso responde 409 —,
+  e reagendar (depois de reconectar a conta) reconsulta o container em vez de
+  criar outro. O que diz algo sobre o container continua descartando:
+  PUBLISHED (já publicado), ERROR/EXPIRED (recusado), IN_PROGRESS depois do
+  prazo e o erro definitivo da API que não é da conta (o container não existe
+  mais). Container **sem a marca** (recém-criado, nunca passou pelo
+  `media_publish`) sai como no Laravel quando a reconsulta cai depois do prazo
+  ou a conta deixa de valer, e o "Publicar de novo" continua valendo: nada
+  saiu.
+- **6ª falha no `media_publish` (decisão, M10):** se a última das seis
+  tentativas caiu no `media_publish` com erro transitório (prazo de 8 s, 5xx,
+  rede), a Meta pode ter publicado: no Laravel o tratador descartava o
+  container, mas nenhuma tela recolocava o post na fila; aqui o "Publicar de
+  novo" criaria outro container e outro `media_publish` — o post em dobro.
+  Saída para não publicar às cegas (dentro das 24 h do container; o risco
+  residual está acima): o tratador **mantém o container** também nesse caso
+  (é a marca: falha definitiva só o mantém quando um `media_publish` ficou sem
+  resposta — aqui, ou na reconsulta que falhou de vez, acima; a ponte é
+  solta, porque não há retry automático), a página troca o
+  botão pelo aviso de conferir o perfil (`publishOutcomeUnknown`,
+  `publication.unconfirmedPublish`, `RETRY_MESSAGES.unconfirmedPublish`; para
+  quem não tem `posts.schedule`, o criador, `unconfirmedPublishAskScheduler`,
+  que termina pedindo a quem pode agendar — o mesmo vale para o motivo "já
+  publicado") e o caso de uso responde 409. O caminho explícito é reagendar depois de
+  conferir — pelo calendário ou pela data no composer (com aprovação, o post
+  volta para rascunho e é aprovado de novo): o container fica
+  (`keepsFailedContainer` aceita o container presente) e, dentro das 24 h, o
+  motor o reconsulta e para em PUBLISHED; passado esse prazo, o container vencido sai e nasce outro — é a
+  decisão de quem conferiu o perfil, como no motivo "já publicado". A falha
+  permanente no `media_publish` (a Meta recusou) continua descartando o
+  container e com o botão.
 - **Motivo "já foi publicada por outro caminho" (INSTAGRAM-346):** o motor
   não recupera o id da mídia (como no Laravel), e "Publicar de novo"
   duplicaria o post: a página troca o botão pelo que conferir
@@ -4843,8 +4932,12 @@ na fila, uma tentativa.
   decisão de quem conferiu o perfil.
 - **Aviso do adiamento por cota:** "Agendado" com `last_error` mostra "A conta
   @… atingiu o limite… reagendado automaticamente para {data}". Quando uma
-  pessoa muda a data (calendário), `last_error` sai e o aviso some — a data
-  do aviso era a que o motor escolheu.
+  pessoa muda o post — reagenda pelo calendário ou cria uma versão nova no
+  composer (data, legenda, mídia; o post volta para o cliente) —, `last_error`
+  sai e o aviso some: a data do aviso era a que o motor escolheu, e sem isso
+  ela voltava quando a aprovação com publicação automática devolvia o post a
+  "Agendado" (`updatePostRecord`, M09). Em "Falhou" a edição mantém o
+  `last_error`, que ali é o motivo da falha.
 - **Push da falha (§23):** `notifyPostPublishFailed` manda o push aos mesmos
   destinatários do e-mail; `receivesAgencyPush` passou a incluir o autor de
   post de cliente não arquivado e o owner/admin ativo **enquanto algum
@@ -4913,18 +5006,29 @@ Cumpridos no passo C3 (seção 26): a nuvem entra pelo `cloud` de
   Reel/vídeo/Story, carrossel de 3 e de 10 em lotes, idempotência, lock,
   versão, status), `failures.test.ts` (190, 10, 100, mídia ausente, sem mídia,
   conta desconectada ou sem token, e-mail sem token, backoff até a 6ª, rede,
-  rate limit, malformado, plataforma), `quota.test.ts`, `resilience.test.ts`,
-  `dispatch.test.ts` (seleção, limite, rede de segurança, agendadores, BullMQ,
-  poda), `races.test.ts` (dois workers, redelivery, post que muda no meio,
-  isolamento, nenhum token no log, no `publish_logs` ou no Redis),
-  `pages.test.ts` (seção da página do post, portal, "Publicar de novo"),
+  rate limit, malformado, plataforma), `quota.test.ts`, `resilience.test.ts`
+  (inclusive a 6ª falha no `media_publish`: container mantido, "Publicar de
+  novo" recusado e o calendário que reconsulta o container; com aprovação,
+  a data ou o primeiro comentário mudados no composer, que mantêm o container
+  até a nova aprovação; e a reconsulta do container de um `media_publish` sem
+  resposta que cai — 503, ETIMEDOUT, 6ª tentativa, conta desconectada, 190 —
+  e o mantém, enquanto o container recém-criado sai como no Laravel),
+  `dispatch.test.ts` (seleção, limite, rede de segurança com os seis casos do
+  PHP, agendadores, BullMQ, poda), `races.test.ts` (dois workers, redelivery,
+  post que muda no meio, isolamento, nenhum token no log, no `publish_logs`
+  ou no Redis), `pages.test.ts` (seção da página do post, portal, "Publicar
+  de novo", aviso de cota que não volta depois da edição e da aprovação,
+  `unconfirmedPublish`),
   `push.test.ts` e `tests/integration/instagram/publisher.test.ts`.
 - E2E (celular e desktop, `tests/e2e/publicacao.spec.ts`): aprovado →
   "Publicado" com "Ver no Instagram", download por `/m/`, a chamada e a cota
   na Saúde, o portal só com o status; falha permanente com o motivo longo sem
   alargar a tela, contraste, foco fora do `<body>` e "Publicar de novo" até
-  publicar; cota esgotada com o aviso do adiamento (o @ de 30 caracteres e a
-  data) sem alargar a tela e com contraste.
+  publicar; 6ª falha no `media_publish` sem resposta, com o que conferir no
+  perfil no lugar de "Publicar de novo" (contraste, sem alargar a tela; para o
+  gestor, "reagende pelo calendário"; para o criador, que não reagenda, "peça
+  a quem pode agendar posts deste cliente para reagendar"); cota esgotada com o aviso do adiamento (o @
+  de 30 caracteres e a data) sem alargar a tela e com contraste.
 - Container × edição e "Publicar de novo" (INSTAGRAM-226, INSTAGRAM-090):
   `tests/integration/publishing/resilience.test.ts` (descrição "container
   mantido × edição e "Publicar de novo""), e a regra pura
@@ -4995,7 +5099,13 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   o teto de 100 MB conferido **no tamanho real** (o provedor pode não informar
   o tamanho): passou, o parcial é apagado (`CloudDownloadTooLargeError`). O
   302 do OneDrive é seguido à mão, até 3 saltos, **sem** o `Authorization`, e só
-  para https (fora de produção, também para o servidor falso do e2e).
+  para https (fora de produção, também para o servidor falso do e2e). Um
+  401/403 vindo desse salto (a URL pré-assinada, que não leva o nosso token)
+  não diz nada da conexão: vira `presignedRejected` — transitório, sem
+  renovação forçada, sem marcar `expired` e sem aviso, com "recusou o link
+  temporário de download… a conexão continua valendo" (M20; antes, a recusa
+  confirmada pela renovação marcava a conexão e mandava "Reconecte o
+  OneDrive", e reconectar não resolvia).
 - Erros viram `CloudApiError` com a classificação do Laravel (HTTP e código)
   e a mensagem acionável; texto técnico só no log, com os segredos mascarados
   (`scrubSecrets`) e o `redact` do pino. **Divergência de MIDIA-357:**
@@ -5005,6 +5115,21 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   "HTTP 403", permanente, com "negou o acesso… Reconecte a conta", e na
   publicação o post falhava de vez com uma instrução enganosa. O 403 de
   permissão continua permanente.
+- **Texto de terceiros limpo:** o perfil da conta (`sub`/`id`, `email`/`mail`/
+  `userPrincipalName`, `name`/`displayName`), que vai para `cloud_connections`
+  e para a auditoria, e o nome do arquivo (seletor e mensagens) perdem o NUL,
+  os demais controles e os de direção (`cleanTextOrNull`, com
+  `cleanSingleLineText`), como no Instagram (seção 24): o Postgres recusa o
+  NUL e o callback responderia 500; um controle de direção num `displayName`,
+  que a pessoa escolhe, inverteria o resto na tela. O que só tinha esses
+  caracteres vira nulo (o rótulo cai no seguinte). Os escopos da resposta de
+  token do Google e da Microsoft (`scope`, na troca do code e na renovação)
+  passam pelo mesmo `cleanSingleLineText` em `scopesFromText`, sem itens
+  vazios: vão para `cloud_connections.scopes` (jsonb) e para os `escopos` da
+  auditoria no mesmo insert do callback, e um controle de direção grudado no
+  escopo essencial o esconderia da conferência (`missingEssentialScope`). O id
+  do arquivo não é mexido: é opaco e volta ao provedor, e a entrada do seletor
+  o confere pelo schema.
 
 ### Conexão (OAuth)
 
@@ -5046,7 +5171,8 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   (`MailOutbox`).
 - **Recusa fora da renovação** (`cloudTokenSession`, usado pela listagem,
   pelo import e pela ponte): 401/UNAUTHENTICATED na lista, nos metadados ou
-  no download com o token guardado ainda dentro da validade (a Google revoga
+  no download (só na ida com o nosso token; a URL pré-assinada fica de fora,
+  acima) com o token guardado ainda dentro da validade (a Google revoga
   o acesso na hora) é confirmado por uma renovação forçada, travada como as
   outras e dentro do mesmo prazo da requisição: recusada → `expired` com o
   aviso (a mesma regra acima); aceita → a chamada se repete uma vez com o
@@ -5071,7 +5197,8 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
 ### Importação
 
 - **Pedido** (`importarDaNuvem`, até 20 arquivos): Zod (ids imprimíveis até
-  200 caracteres), `view` na conexão e `media.upload` no cliente dela (403 por
+  200 caracteres; vazio, longo ou com controle dá `CLOUD_MESSAGES.fileIdInvalid`,
+  em pt-BR com o que fazer, nunca o texto do Zod em inglês — M21), `view` na conexão e `media.upload` no cliente dela (403 por
   ULID), pasta do mesmo cliente, conexão saudável. Cada arquivo ganha uma
   situação `pending` no Redis (`cloud-import:<id>`, 1 h, lida só por quem
   pediu) e um job (`removeOnComplete`/`removeOnFail`; o payload não tem
@@ -5113,7 +5240,19 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   dos botões e a mídia ainda entra no post (composer) ou na grade
   (biblioteca). No composer, a biblioteca do post continua montada
   (escondida) depois de aberta uma vez, então "Fechar biblioteca" também não
-  perde um envio ou uma importação em andamento. A consulta passa pela borda de conexão: sem rede, o
+  perde um envio ou uma importação em andamento. Enquanto ela está fechada, a
+  lista das importações e o aviso "sem conexão" aparecem fora dela, logo
+  abaixo de "Escolher da biblioteca", junto da mídia do post: o `CloudPicker`
+  os renderiza por portal (`importsOutlet`) num contêiner do composer, e a
+  lista continua numa região viva. Ao reabrir, voltam para dentro da
+  biblioteca: um lugar só por vez, sem repetir a mensagem. Antes, a falha de
+  uma importação que terminava com a biblioteca fechada não aparecia nem era
+  anunciada (M19). O mesmo portal leva o aviso do `MediaPicker` de que o
+  arquivo entrou na biblioteca mas a leitura que o põe no post caiu
+  (`picker-stored-notice`, `role="alert"`): fechada, ele diz para abrir
+  "Escolher da biblioteca" e escolher o arquivo lá; aberta, aponta para a
+  lista abaixo — antes ficava escondido e, fora, só aparecia "entrou na
+  biblioteca". A consulta passa pela borda de conexão: sem rede, o
   aviso "sem conexão" aparece junto das importações e a consulta continua. Sem
   resposta em ~4 min (worker parado, fila cheia), o arquivo sai de
   "Importando…" com "está demorando mais que o normal. Atualize a página em
@@ -5156,7 +5295,8 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   qualquer reaproveitamento (inexistente → MIDIA-173; a refazer → MIDIA-174;
   decisão de MIDIA-353). O download usa `cloudTokenSession`: o 401 com o
   token ainda válido, confirmado pela renovação, marca a conexão `expired`
-  com o aviso antes da falha definitiva (MIDIA-262). O leitor `cloudPublishPreparer` reaproveita
+  com o aviso antes da falha definitiva (MIDIA-262); o 401/403 da URL
+  pré-assinada não é do nosso token e fica transitório, sem marcar (M20). O leitor `cloudPublishPreparer` reaproveita
   `STORAGE_PATH/tmp/nuvem-<ulid>.bin` modificado há menos de 2 h; senão baixa
   com o token válido para um parcial e renomeia (a `/m/` nunca vê arquivo pela
   metade). Falha da API → `MediaBridgeError` com a mensagem de MIDIA-175:
@@ -5217,7 +5357,8 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
 - Escopo essencial conferido na conexão (MIDIA-356).
 - Aviso a cada perda de acesso, uma vez (MIDIA-262), inclusive quando a
   perda aparece como 401 fora da renovação (`cloudTokenSession`); renovação
-  serializada (MIDIA-372).
+  serializada (MIDIA-372). O 401/403 da URL pré-assinada do download não é
+  perda de acesso (transitório, sem aviso; M20).
 - Limite de uso da Google em 403 é transitório, com a mensagem do 429
   (MIDIA-357).
 - Import em job com situação por arquivo (MIDIA-350, Adaptações item 8), com
@@ -5245,7 +5386,9 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   trocar de conta e (Google) ao terminar importações (MIDIA-377); o seletor
   aparece também no composer (MIDIA-034); a lista das importações fica fora do
   painel do provedor e a biblioteca do post fica montada depois de aberta
-  (fechar não perde o resultado, MIDIA-350, MIDIA-034).
+  (fechar não perde o resultado); com a biblioteca fechada, a lista e o aviso
+  "sem conexão" aparecem junto da mídia do post, uma vez só (MIDIA-350,
+  MIDIA-034).
 - Retorno da conexão uma vez, no alerta do topo (MIDIA-367); Saúde só com o
   Instagram (MIDIA-373).
 - Renovação diária numa consulta só, sem lotes de 50 (MIDIA-211).
@@ -5279,19 +5422,25 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   (início, callback feliz e recusado, `state` inválido/reutilizado/de outra
   sessão ou pessoa, duas abas, escopo, reconexão, sessão do callback,
   desconectar, inclusive conexão expirada pela Server Action, token do
-  Picker), `tokens.test.ts` (clientes HTTP, renovação,
-  concorrência, `invalid_grant` com aviso uma vez, renovação diária),
+  Picker; o consentimento com `escopos` e `token_mascarado`; perfil com NUL e
+  controles de direção gravado limpo),
+  `tokens.test.ts` (clientes HTTP e a leitura das respostas — "sem nome" nos
+  dois provedores, 3600 s, `refresh_token` só texto, perfil e nome limpos —, renovação, concorrência,
+  `invalid_grant` com aviso uma vez, renovação diária e o resultado do job),
   `import.test.ts` (listagem, renovação recusada ao listar, 401 da lista e
   dos metadados confirmado pela renovação — recusada, aceita e recusada de
   novo —, import de imagem e vídeo, recusas, MIME real, já vinculado sem e
   com mudança no provedor, conteúdo igual sem ler o arquivo nem gerar
-  derivados, versão nova, duplicata, falha pós-commit, pasta temporária sem
-  gravação, token, concorrência, tenancy, segredos fora do Redis e do log), `budget.test.ts` (prazo único da listagem
+  derivados, versão nova, duplicata, mídia vinculada na lixeira reimportada
+  como nova, 401/403 da URL pré-assinada sem marcar a conexão, falha
+  pós-commit, pasta temporária sem gravação, token, concorrência, tenancy e
+  entrada com mensagem em pt-BR, segredos fora do Redis e do log), `budget.test.ts` (prazo único da listagem
   e do token do Picker com respostas atrasadas e a trava segurada),
   `publishing.test.ts` (Drive de ponta a ponta, reaproveitamento, conexão
   expirada, arquivo sumido, 5xx, rede e limite de uso em 403 no retry de
-  negócio, 401 no download que marca a conexão, checksum com a saída da
-  versão nova, conexão desfeita depois do download) e
+  negócio, 401 no download que marca a conexão, 401 da URL pré-assinada no
+  retry de negócio sem marcar, checksum com a saída da versão nova, conexão
+  desfeita depois do download) e
   `pages.test.ts` (página do cliente, seletor, composer, Saúde, original nunca
   servido).
 - E2E (celular e desktop, `tests/e2e/nuvem.spec.ts`): conectar Google Drive e
@@ -5301,7 +5450,14 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   e limpa o erro, token do Picker da conta escolhida, lista do Google refeita
   depois do import), renovação recusada ao listar, consulta sem rede e sem
   resposta (relógio da página avançado), importação que termina com o painel
-  e a biblioteca do post fechados, erros do Picker no navegador ("Abrindo…",
+  e a biblioteca do post fechados, aviso "sem conexão" e falha da importação
+  visíveis com a biblioteca do post fechada (região viva, contraste, foco no
+  botão, uma vez só, também ao reabrir), importação concluída com a leitura
+  que põe a mídia no post derrubada (o aviso junto da mídia, contraste, foco
+  no botão, volta para dentro ao reabrir), conexão expirada sem último erro
+  ("Esta conexão precisa ser refeita.", com "Reconectar" só para o gestor),
+  "Carregando…" ao entrar numa pasta com a listagem segurada, erros do Picker
+  no navegador ("Abrindo…",
   HTML no lugar de JSON, 401, 403, 500 sem `erro`, 409 passageiro, sem rede,
   `api.js` que não carrega, `gapi.load` que falha), pasta vazia do OneDrive e
   "com erro, só o erro", nomes longos sem alargar 390 px, foco nunca no

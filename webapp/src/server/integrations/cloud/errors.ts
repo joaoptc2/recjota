@@ -41,6 +41,12 @@ export interface CloudApiErrorFields {
   network?: boolean;
   /** 403 da Google com motivo de limite de uso (MIDIA-357): transitório, como o 429. */
   rateLimited?: boolean;
+  /**
+   * 401/403 vindo do salto redirecionado do download (a URL pré-assinada do OneDrive, que não
+   * leva o nosso `Authorization`): não diz nada do nosso token — transitório, sem marcar a
+   * conexão (M20; o link temporário costuma ter vencido, e a próxima ida pega outro).
+   */
+  presignedRejected?: boolean;
 }
 
 /** `error.errors[].reason` de limite de uso num 403 da Google (o único motivo lido). */
@@ -72,6 +78,7 @@ export class CloudApiError extends Error {
   readonly apiCode: string | null;
   readonly network: boolean;
   readonly rateLimited: boolean;
+  readonly presignedRejected: boolean;
 
   constructor(
     message: string,
@@ -86,6 +93,7 @@ export class CloudApiError extends Error {
     this.apiCode = fields.apiCode ?? null;
     this.network = fields.network ?? false;
     this.rateLimited = fields.rateLimited ?? false;
+    this.presignedRejected = fields.presignedRejected ?? false;
   }
 
   /**
@@ -169,6 +177,10 @@ export class CloudApiError extends Error {
 
   /** Token revogado, consentimento retirado ou refresh vencido: só reconectando (MIDIA-239). */
   isAuthorizationLost(): boolean {
+    // A recusa da URL pré-assinada não é do nosso token: reconectar não resolveria.
+    if (this.presignedRejected) {
+      return false;
+    }
     if (this.apiCode !== null && AUTHORIZATION_LOST_CODES.has(this.apiCode)) {
       return true;
     }
@@ -182,7 +194,7 @@ export class CloudApiError extends Error {
 
   /** MIDIA-240. */
   isPermanent(): boolean {
-    if (this.network) {
+    if (this.network || this.presignedRejected) {
       return false;
     }
     if (this.httpStatus !== null && this.httpStatus >= 500) {
@@ -198,6 +210,7 @@ export class CloudApiError extends Error {
   actionableMessage(): string {
     return cloudActionableMessage(this.provider, {
       network: this.network,
+      presignedRejected: this.presignedRejected,
       authorizationLost: this.isAuthorizationLost(),
       fileGone: this.isFileGone(),
       // O limite de uso em 403 (MIDIA-357) diz o mesmo que o 429.
@@ -211,6 +224,7 @@ export function cloudActionableMessage(
   provider: CloudProvider,
   state: {
     network: boolean;
+    presignedRejected?: boolean;
     authorizationLost: boolean;
     fileGone: boolean;
     httpStatus: number | null;
@@ -219,6 +233,9 @@ export function cloudActionableMessage(
   const name = CloudProvider.label(provider);
   if (state.network) {
     return `Não foi possível falar com o ${name} agora. Verifique a conexão e tente de novo em alguns minutos.`;
+  }
+  if (state.presignedRejected === true) {
+    return `O ${name} recusou o link temporário de download do arquivo. Tente de novo em alguns minutos; a conexão continua valendo.`;
   }
   if (state.authorizationLost) {
     return `O ${name} não reconhece mais o acesso desta conexão. Clique em "Reconectar" e autorize novamente.`;

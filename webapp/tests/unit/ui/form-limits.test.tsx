@@ -147,7 +147,12 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
           campaigns: [],
           hashtagSets: [],
           bestHours: {},
-          permissions: { canSchedule: true, canRequestApproval: true, canUploadMedia: true },
+          permissions: {
+            canSchedule: true,
+            canRequestApproval: true,
+            canUploadMedia: true,
+            canConnectInstagram: true,
+          },
           removedMediaCount: 0,
           cloud: null,
         }}

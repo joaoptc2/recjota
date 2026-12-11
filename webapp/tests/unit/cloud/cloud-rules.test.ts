@@ -119,6 +119,17 @@ describe('mensagens acionáveis e classificação (MIDIA-151 a MIDIA-157, MIDIA-
     ).toBe(true);
 
     expect(CloudApiError.fromResponse(G, 401, null).isAuthorizationLost()).toBe(true);
+    // 401/403 da URL pré-assinada (sem o nosso token): transitório e sem "Reconectar" (M20).
+    const presigned = new CloudApiError('OneDrive: tempauth expirado', O, {
+      httpStatus: 401,
+      apiCode: 'InvalidAuthenticationToken',
+      presignedRejected: true,
+    });
+    expect(presigned.isAuthorizationLost()).toBe(false);
+    expect(presigned.isPermanent()).toBe(false);
+    expect(presigned.actionableMessage()).toBe(
+      'O OneDrive recusou o link temporário de download do arquivo. Tente de novo em alguns minutos; a conexão continua valendo.',
+    );
     expect(CloudApiError.fromResponse(G, 502, 'html').message).toBe(
       'Google Drive: HTTP 502 sem corpo de erro reconhecível',
     );
@@ -175,6 +186,12 @@ describe('conexão e token (MIDIA-011, MIDIA-069, MIDIA-073, MIDIA-080, MIDIA-35
     expect(scopesFromText(' a  b ')).toEqual(['a', 'b']);
     expect(scopesFromText('')).toEqual([]);
     expect(scopesFromText(undefined)).toEqual([]);
+    // Texto do provedor limpo: sem NUL nem controles de direção, sem itens vazios.
+    expect(scopesFromText('Files.Read\u200f x\u0000y \u0000 \u2066openid\u2069\t')).toEqual([
+      'Files.Read',
+      'xy',
+      'openid',
+    ]);
     expect(missingEssentialScope(G, ['https://www.googleapis.com/auth/userinfo.email'])).toBe(true);
     expect(missingEssentialScope(G, ['https://www.googleapis.com/auth/drive.file'])).toBe(false);
     expect(missingEssentialScope(O, ['User.Read'])).toBe(true);
@@ -376,5 +393,20 @@ describe('entrada das ações da nuvem', () => {
         fileIds: Array(21).fill('a'),
       }).success,
     ).toBe(false);
+  });
+
+  it('id recusado (vazio, acima de 200 ou com controle) dá a mensagem em pt-BR com o que fazer (M21)', () => {
+    const ulid = '01J0000000000000000000000A';
+    for (const id of ['', 'x'.repeat(201), 'a\u0000b', 5]) {
+      const parsed = cloudImportSchema.safeParse({
+        connectionUlid: ulid,
+        folderUlid: null,
+        fileIds: [id],
+      });
+      // O vazio também falha na regex: as duas recusas dizem a mesma frase.
+      expect([...new Set(parsed.error?.issues.map((issue) => issue.message))]).toEqual([
+        CLOUD_MESSAGES.fileIdInvalid,
+      ]);
+    }
   });
 });

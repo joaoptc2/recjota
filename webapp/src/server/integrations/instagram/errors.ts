@@ -1,5 +1,6 @@
 import 'server-only';
 import { scrubSecrets } from '@/server/lib/secret-mask';
+import { cleanMultilineText, cleanSingleLineText } from '@/shared/rules/text';
 
 /**
  * Erro de domínio da Graph API do Instagram (`InstagramApiException.php`, INSTAGRAM-137 a
@@ -17,6 +18,12 @@ import { scrubSecrets } from '@/server/lib/secret-mask';
  * Meta manda (INSTAGRAM-362). Toda mensagem passa pela remoção de segredos (token, segredo do
  * app, code) — e o `error_user_msg` também (INSTAGRAM-387: no Laravel ele ia cru para o
  * `last_error`, o e-mail de falha e o alerta do callback).
+ *
+ * **Texto de terceiros limpo num ponto só:** a mensagem, o `error_user_msg`, o tipo e o trace
+ * perdem o NUL, os demais controles e os de direção aqui no construtor (`cleanMultilineText` /
+ * `cleanSingleLineText`). Eles vão para `last_error`, `notifications`, `publish_logs` e o
+ * aviso de retorno; o Postgres recusa o NUL em `text` e o `\u0000` em `jsonb` (22021/22P05),
+ * e um NUL da Meta derrubaria a renovação inteira (as contas seguintes ficariam sem renovar).
  */
 
 export const PERMANENT_CODES: readonly number[] = Object.freeze([190, 10, 100, 24, 36]);
@@ -98,17 +105,23 @@ export class InstagramApiError extends Error {
   readonly network: boolean;
 
   constructor(message: string, fields: InstagramApiErrorFields = {}, secrets: Secrets = []) {
-    super(scrubSecrets(message, secrets));
+    super(cleanMultilineText(scrubSecrets(message, secrets)));
     this.name = 'InstagramApiError';
     this.apiCode = fields.apiCode ?? null;
     this.apiSubcode = fields.apiSubcode ?? null;
-    this.apiType = fields.apiType ?? null;
+    this.apiType =
+      fields.apiType === null || fields.apiType === undefined
+        ? null
+        : cleanSingleLineText(fields.apiType);
     this.httpStatus = fields.httpStatus ?? null;
-    this.traceId = fields.traceId ?? null;
+    this.traceId =
+      fields.traceId === null || fields.traceId === undefined
+        ? null
+        : cleanSingleLineText(fields.traceId);
     this.userMessage =
       fields.userMessage === null || fields.userMessage === undefined
         ? null
-        : scrubSecrets(fields.userMessage, secrets);
+        : cleanMultilineText(scrubSecrets(fields.userMessage, secrets));
     this.network = fields.network ?? false;
   }
 

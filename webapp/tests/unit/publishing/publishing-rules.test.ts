@@ -18,14 +18,17 @@ import {
   createContainerDecision,
   type EngineEvaluatedPost,
   failureOutcome,
+  hasUnconfirmedPublish,
   isCurrentQuotaWindow,
   isQuotaExhausted,
   nextAttemptAt,
   nextFreeWindowStart,
+  PUBLISH_UNCONFIRMED_META_KEY,
   PUBLISHING_ENGINE,
   PUBLISHING_MESSAGES,
   processingDeadlinePassed,
   publishingLimitFromApi,
+  publishOutcomeUnknown,
   quotaExhaustedMessage,
   quotaRemaining,
   retryWouldDuplicate,
@@ -368,5 +371,36 @@ describe('container mantido e "Publicar de novo"', () => {
     expect(retryWouldDuplicate({ lastError: PUBLISHING_MESSAGES.alreadyPublished })).toBe(true);
     expect(retryWouldDuplicate({ lastError: PUBLISHING_MESSAGES.noMedia })).toBe(false);
     expect(retryWouldDuplicate({ lastError: null })).toBe(false);
+  });
+
+  it('6ª falha com o container mantido = media_publish sem resposta: o resultado é incerto (M10)', () => {
+    const unknown = {
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: true,
+      externalContainerId: '17889455560051444',
+      externalPostId: null,
+    };
+    expect(publishOutcomeUnknown(unknown)).toBe(true);
+    // Transitória com retry automático, sem container, já com a mídia ou fora de "Falhou": não.
+    expect(publishOutcomeUnknown({ ...unknown, lastErrorIsPermanent: false })).toBe(false);
+    expect(publishOutcomeUnknown({ ...unknown, externalContainerId: null })).toBe(false);
+    expect(publishOutcomeUnknown({ ...unknown, externalPostId: '1789' })).toBe(false);
+    expect(publishOutcomeUnknown({ ...unknown, status: PostStatus.Scheduled })).toBe(false);
+  });
+
+  it('marca de media_publish sem resposta: só com o container e o valor verdadeiro em publish_meta (M10)', () => {
+    const marked = {
+      externalContainerId: '17889455560051444',
+      publishMeta: { children: ['1', '2'], [PUBLISH_UNCONFIRMED_META_KEY]: true },
+    };
+    expect(PUBLISH_UNCONFIRMED_META_KEY).toBe('publish_unconfirmed');
+    expect(hasUnconfirmedPublish(marked)).toBe(true);
+    // Container recém-criado (sem media_publish), sem container, ou marca que não é `true`.
+    expect(hasUnconfirmedPublish({ ...marked, publishMeta: null })).toBe(false);
+    expect(hasUnconfirmedPublish({ ...marked, publishMeta: { children: ['1'] } })).toBe(false);
+    expect(hasUnconfirmedPublish({ ...marked, externalContainerId: null })).toBe(false);
+    expect(
+      hasUnconfirmedPublish({ ...marked, publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: 'true' } }),
+    ).toBe(false);
   });
 });

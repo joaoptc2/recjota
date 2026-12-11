@@ -27,6 +27,7 @@ import { isFocusUnclaimed, preventImplicitSubmit } from '@/components/ui/form-ke
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { PostStatus } from '@/shared/enums/post-status';
 import { PostType } from '@/shared/enums/post-type';
+import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import type { ComposerData, ComposerMedia, ComposerPostState } from '@/shared/posts-view';
 import { exceedsServerActionBodyLimit, FORM_TOO_LARGE_MESSAGE } from '@/shared/rules/form-size';
 import { PLATFORM_LIMITS } from '@/shared/rules/limits';
@@ -393,6 +394,13 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
    * mídia ainda entra no post quando o worker termina (MIDIA-034, MIDIA-350).
    */
   const [pickerMounted, setPickerMounted] = useState(false);
+  /**
+   * Lugar, fora da biblioteca escondida, em que as importações da nuvem (e o aviso "sem
+   * conexão") aparecem enquanto ela está fechada: a falha de uma importação que termina depois
+   * de fechar fica visível e é anunciada, junto da mídia do post. Aberta, a lista volta para
+   * dentro dela (um lugar só por vez).
+   */
+  const [cloudImportsOutlet, setCloudImportsOutlet] = useState<HTMLDivElement | null>(null);
   const [autosave, setAutosave] = useState<AutosaveStatus>({ kind: 'idle' });
   /** Um salvamento automático posterior tornou antiga a última resposta do "Salvar rascunho". */
   const [resultStale, setResultStale] = useState(false);
@@ -950,10 +958,27 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
               </Field>
             </div>
             {data.accounts.length === 0 && (
-              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                Este cliente ainda não tem conta do Instagram. Salve o rascunho agora; a conexão das
-                contas chega na próxima fase da nova versão (por enquanto, conecte no sistema
-                atual).
+              // O próximo passo real (PostComposer.php: "Conecte uma na página do cliente antes
+              // de agendar"): o link para quem conecta, a quem pedir para quem não conecta.
+              <p
+                className="mt-3 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400"
+                data-testid="composer-no-account"
+              >
+                Este cliente ainda não tem conta do Instagram conectada. Salve o rascunho agora e{' '}
+                {data.permissions.canConnectInstagram ? (
+                  <>
+                    conecte uma na{' '}
+                    <a
+                      href={CLIENT_ROUTES.show(data.client.ulid)}
+                      className="font-medium text-brand-700 underline underline-offset-2 dark:text-brand-300"
+                    >
+                      página do cliente
+                    </a>{' '}
+                    antes de agendar.
+                  </>
+                ) : (
+                  'peça a quem gerencia as integrações da agência para conectar uma na página do cliente antes de agendar.'
+                )}
               </p>
             )}
             {showExtra && extraOptions.length > 0 && (
@@ -1084,6 +1109,11 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
             >
               {showPicker ? 'Fechar biblioteca' : 'Escolher da biblioteca'}
             </Button>
+            <div
+              ref={setCloudImportsOutlet}
+              className="min-w-0"
+              data-testid="post-importacoes-nuvem"
+            />
             {(showPicker || pickerMounted) && (
               <div
                 id="post-media-picker"
@@ -1096,6 +1126,7 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
                   onToggle={toggleMedia}
                   canUpload={data.permissions.canUploadMedia}
                   cloud={data.cloud}
+                  cloudImportsOutlet={showPicker ? null : cloudImportsOutlet}
                 />
               </div>
             )}

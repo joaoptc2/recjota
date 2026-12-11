@@ -8,7 +8,7 @@
 import { CloudProvider } from '../enums/cloud-provider';
 import { ConnectionStatus } from '../enums/connection-status';
 import { formatNumberPtBr, humanSize, MEDIA_MAX_UPLOAD_BYTES } from './media';
-import { limitText } from './text';
+import { cleanSingleLineText, limitText } from './text';
 
 /** Renova o access token quando faltam menos de 5 min (`CloudTokenManager::REFRESH_MARGIN_SECONDS`). */
 export const CLOUD_TOKEN_REFRESH_MARGIN_SECONDS = 300;
@@ -100,9 +100,20 @@ export function isCloudMediaMime(mime: string | null | undefined): boolean {
   return typeof mime === 'string' && (mime.startsWith('image/') || mime.startsWith('video/'));
 }
 
-/** Escopos da resposta do token: texto separado por espaços; vazio → lista vazia (MIDIA-073). */
+/**
+ * Escopos da resposta do token: texto separado por espaços; vazio → lista vazia (MIDIA-073).
+ * Limpos como o resto do texto do provedor (ARQUITETURA, seção 26): vão para
+ * `cloud_connections.scopes` e para os `escopos` da auditoria, e um NUL faria o insert do
+ * callback falhar (500); um controle de direção grudado no escopo essencial o esconderia da
+ * conferência (`missingEssentialScope`).
+ */
 export function scopesFromText(value: unknown): string[] {
-  return typeof value === 'string' && value.trim() !== '' ? value.trim().split(/\s+/) : [];
+  if (typeof value !== 'string') {
+    return [];
+  }
+  return cleanSingleLineText(value)
+    .split(/\s+/)
+    .filter((scope) => scope !== '');
 }
 
 /** Escopo essencial ausente (só quando a resposta informa os escopos). */
@@ -209,6 +220,9 @@ export const CLOUD_MESSAGES = Object.freeze({
   nameTooLong:
     'O nome do arquivo tem mais de 255 caracteres. Renomeie o arquivo no provedor e importe de novo.',
   nothingChosen: 'Escolha ao menos um arquivo para importar.',
+  /** Id do provedor vazio, longo demais ou com controle (o Zod daria o texto em inglês, M21). */
+  fileIdInvalid:
+    'Não foi possível identificar o arquivo escolhido. Abra o seletor e escolha o arquivo de novo.',
   tooManyAtOnce: `Escolha no máximo ${CLOUD_IMPORT_BATCH_MAX} arquivos por vez.`,
 
   // OAuth, desconexão e token do Picker (MIDIA-159 a MIDIA-169)

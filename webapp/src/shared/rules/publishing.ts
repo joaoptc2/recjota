@@ -447,6 +447,49 @@ export function retryWouldDuplicate(post: { lastError: string | null }): boolean
   return post.lastError === PUBLISHING_MESSAGES.alreadyPublished;
 }
 
+/**
+ * Chave de `publish_meta` que marca o container cujo `media_publish` ficou sem resposta (falha
+ * transitória na etapa `publish`: o prazo de 8 s estourou, um 5xx depois de publicar). Gravada
+ * pelo tratador de falhas junto com o container mantido e apagada com ele: enquanto existe, a
+ * Meta pode ter publicado, e só a reconsulta do container (PUBLISHED ou não) responde.
+ */
+export const PUBLISH_UNCONFIRMED_META_KEY = 'publish_unconfirmed';
+
+/** O container do post tem a marca de `media_publish` sem resposta (ARQUITETURA, seção 25)? */
+export function hasUnconfirmedPublish(post: {
+  externalContainerId: string | null;
+  publishMeta: Record<string, unknown> | null;
+}): boolean {
+  return (
+    post.externalContainerId !== null && post.publishMeta?.[PUBLISH_UNCONFIRMED_META_KEY] === true
+  );
+}
+
+/**
+ * Falha definitiva com o container mantido: um `media_publish` ficou sem resposta e nenhuma
+ * reconsulta respondeu depois — a 6ª falha foi no próprio `media_publish` (esgotou), ou a
+ * reconsulta do container marcado falhou de vez (esgotou, conta desconectada, token
+ * revogado). O Instagram pode ter publicado: o tratador mantém o container (é a marca destes
+ * casos: falha definitiva nunca o mantém em outra situação) e o "Publicar de novo" cego fica
+ * proibido — a página mostra o que conferir (`RETRY_MESSAGES.unconfirmedPublish`) e o caso de
+ * uso responde 409. O caminho explícito é reagendar pelo calendário depois de conferir o
+ * perfil: o container fica e, dentro das 24 h, o motor o reconsulta e para em PUBLISHED
+ * (ARQUITETURA, seção 25).
+ */
+export function publishOutcomeUnknown(post: {
+  status: PostStatus;
+  lastErrorIsPermanent: boolean;
+  externalContainerId: string | null;
+  externalPostId: string | null;
+}): boolean {
+  return (
+    post.status === PostStatus.Failed &&
+    post.lastErrorIsPermanent &&
+    post.externalContainerId !== null &&
+    post.externalPostId === null
+  );
+}
+
 /** Retornos do "Publicar de novo" da página do post (ARQUITETURA, seção 25). */
 export const RETRY_MESSAGES = Object.freeze({
   queued:
@@ -459,4 +502,12 @@ export const RETRY_MESSAGES = Object.freeze({
     'Sem conexão com o servidor: não deu para confirmar se o post voltou para a fila. Confira a internet e recarregue a página para ver a situação antes de tentar de novo.',
   alreadyPublished:
     'O Instagram informou que este post já saiu no perfil, então publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, reagende pelo calendário.',
+  unconfirmedPublish:
+    'Uma tentativa de publicar ficou sem resposta do Instagram, então o post pode já estar no perfil e publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, reagende pelo calendário.',
+  /** `alreadyPublished` para quem não pode reagendar (o criador): o próximo passo é pedir. */
+  alreadyPublishedAskScheduler:
+    'O Instagram informou que este post já saiu no perfil, então publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, peça a quem pode agendar posts deste cliente para reagendar.',
+  /** `unconfirmedPublish` para quem não pode reagendar (o criador): o próximo passo é pedir. */
+  unconfirmedPublishAskScheduler:
+    'Uma tentativa de publicar ficou sem resposta do Instagram, então o post pode já estar no perfil e publicar de novo o duplicaria. Confira o perfil da conta: se o post não estiver lá, peça a quem pode agendar posts deste cliente para reagendar.',
 });

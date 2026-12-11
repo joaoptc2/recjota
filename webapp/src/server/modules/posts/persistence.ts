@@ -26,7 +26,12 @@ import {
 } from '@/shared/rules/post-lifecycle';
 import { loadPostMedia, type PostMediaWithAsset, type PostRow } from './records';
 import { POST_MESSAGES } from './rules';
-import { clearedContainerColumns, clearedFailureColumns, transitionPost } from './transition';
+import {
+  clearedContainerColumns,
+  clearedFailureColumns,
+  keepsFailedContainer,
+  transitionPost,
+} from './transition';
 
 /**
  * Peças internas dos casos de uso de post (CreatePost, UpdatePost,
@@ -332,7 +337,8 @@ function containerOf(post: PostRow, media: readonly PostMediaWithAsset[]) {
  * `media_publish` sai (com `publish_meta`) quando muda o que vai nele —
  * tipo, legenda, conta ou mídia —, em qualquer status: no Laravel ele era
  * reaproveitado e o Instagram publicava a versão antiga (INSTAGRAM-226).
- * Mudar só a data ou o primeiro comentário o mantém (`containerContentKey`).
+ * Mudar só a data ou o primeiro comentário o mantém (`containerContentKey`), inclusive quando
+ * o post "Falhou" com aprovação volta para rascunho.
  */
 export async function updatePostRecord(
   db: DbOrTx,
@@ -389,12 +395,18 @@ export async function updatePostRecord(
   }
 
   const version = before.currentVersion + 1;
+  // Fora de "Falhou", `last_error` é o aviso do adiamento por cota com a data que o motor
+  // escolheu ("…reagendado automaticamente para {data}"): a versão nova criada por uma pessoa o
+  // tira, senão ele voltaria com a data velha quando o post voltasse a "Agendado" (aprovação
+  // com publicação automática). Em "Falhou" o motivo da falha continua valendo.
+  const staleNotice = before.status === PostStatus.Failed ? {} : { lastError: null };
   let post: PostRow;
   let returnedToClient = false;
   if (returnsToClientOnEdit(before.status)) {
     post = await transitionPost(db, before, PostStatus.AwaitingClient, {
       ...fields,
       ...containerChanges,
+      ...staleNotice,
       currentVersion: version,
       approvalStatus: ApprovalStatus.Pending,
       approvedVersion: null,
@@ -412,9 +424,14 @@ export async function updatePostRecord(
         ),
       );
   } else if (before.status === PostStatus.Failed && requiresApproval(before)) {
+    // O container mantido pela falha no `media_publish` (inclusive a 6ª, que esgotou, ou a
+    // reconsulta dele que caiu: `publishOutcomeUnknown`) fica se o que vai nele não mudou:
+    // aprovado de novo, o motor o reconsulta e para em PUBLISHED se a Meta publicou. Zerá-lo
+    // aqui levaria a um container novo e a um segundo `media_publish` — o post em dobro
+    // (ARQUITETURA §25).
     post = await transitionPost(db, before, PostStatus.Draft, {
       ...fields,
-      ...clearedFailureColumns(),
+      ...clearedFailureColumns({ keepContainer: keepsFailedContainer(before) && !containerStale }),
       currentVersion: version,
       approvalStatus: ApprovalStatus.Pending,
       approvedVersion: null,
@@ -422,7 +439,7 @@ export async function updatePostRecord(
   } else {
     const [saved] = await db
       .update(posts)
-      .set({ ...fields, ...containerChanges, currentVersion: version })
+      .set({ ...fields, ...containerChanges, ...staleNotice, currentVersion: version })
       .where(eq(posts.id, before.id))
       .returning();
     if (saved === undefined) {

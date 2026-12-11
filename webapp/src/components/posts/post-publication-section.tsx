@@ -10,9 +10,10 @@ import { RETRY_MESSAGES } from '@/shared/rules/publishing';
 /**
  * Seção "Publicação no Instagram" da página do post (Fase C, passo C2; ARQUITETURA, seção 25):
  * o resultado do motor para a agência — publicando, publicado com "Ver no Instagram", falhou
- * (o motivo, a tentativa, a próxima tentativa automática e "Publicar de novo") ou reagendado
- * por cota. Texto de terceiros (o motivo, que pode trazer o `error_user_msg` da Meta) quebra
- * em qualquer ponto sem alargar a tela (lição 2 da Fase B).
+ * (o motivo, a tentativa, a próxima tentativa automática e "Publicar de novo", ou, quando ele
+ * duplicaria o post — já publicado ou `media_publish` sem resposta na 6ª falha —, o que
+ * conferir) ou reagendado por cota. Texto de terceiros (o motivo, que pode trazer o
+ * `error_user_msg` da Meta) quebra em qualquer ponto sem alargar a tela (lição 2 da Fase B).
  */
 export function PostPublicationSection({
   postUlid,
@@ -94,7 +95,21 @@ export function PostPublicationSection({
               </div>
             ) : publication.alreadyPublished ? (
               <p className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
-                {RETRY_MESSAGES.alreadyPublished}
+                {publication.canReschedule
+                  ? RETRY_MESSAGES.alreadyPublished
+                  : RETRY_MESSAGES.alreadyPublishedAskScheduler}
+              </p>
+            ) : publication.unconfirmedPublish ? (
+              // A 6ª falha foi um `media_publish` sem resposta: o post pode estar no perfil, e
+              // "Publicar de novo" o duplicaria (M10, ARQUITETURA seção 25). O que conferir e o
+              // caminho: reagendar, ou, para quem não pode (o criador), pedir a quem pode.
+              <p
+                className="min-w-0 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300"
+                data-testid="publication-unconfirmed"
+              >
+                {publication.canReschedule
+                  ? RETRY_MESSAGES.unconfirmedPublish
+                  : RETRY_MESSAGES.unconfirmedPublishAskScheduler}
               </p>
             ) : (
               <p className="text-xs text-slate-600 dark:text-slate-300">

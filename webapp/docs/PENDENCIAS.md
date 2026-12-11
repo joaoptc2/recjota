@@ -11,7 +11,10 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 - Importador do Laravel: aceitar hashes bcrypt; recusar tabela de usuários não
   vazia; importar só o pedido de aprovação pendente mais recente por
   (`post_id`, `post_version`) por causa do índice da migration 0003;
-  `lock_version` começa em 0.
+  `lock_version` começa em 0; post "Falhou" com `external_container_id` ganha
+  `publish_meta.publish_unconfirmed = true` (no Laravel o container só ficava
+  depois de uma falha transitória no `media_publish`; sem a marca, a primeira
+  reconsulta que cair o descarta como no Laravel, §25).
 - Relatórios do portal com a união dos clientes do usuário (hoje só o
   primeiro vínculo; contrato no §22).
 - METRICAS-166: o job do relatório grava `sent_at` só quando o aviso saiu.
@@ -46,7 +49,9 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 - e2e do Web Push precisa de Chromium completo (o headless shell não tem
   serviço de push).
 - Triar os cerca de 180 itens da Fase A sem nota em
-  `paridade/auth-usuarios-permissoes.md` e `paridade/telas.md`.
+  `paridade/auth-usuarios-permissoes.md` e `paridade/telas.md` — com eles,
+  as partes sem teste de TELAS-378 (autor de comentário "Convidado" e rótulo
+  cru do papel) e de TELAS-430 (imagens decorativas com `alt=""`).
 - `withTransaction` não repete a transação em impasse (`40P01`/`40001`).
   Decisão registrada no §21 (a ordem única de travas evita o ciclo);
   reavaliar se aparecer em produção.
@@ -54,6 +59,19 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   "fila própria fica como evolução").
 - `--spacing-topbar` é um valor fixo (3,5rem, §15); se a altura do cabeçalho
   do painel mudar, o `scroll-padding-top` fica errado.
+- Composer com a biblioteca do post fechada (mesma classe do M19 da Fase C,
+  §26 "Importação"): as importações da nuvem e o aviso `picker-stored-notice`
+  do `MediaPicker` (o arquivo entrou na biblioteca, por envio ou importação da
+  nuvem, mas a leitura que o põe no post caiu) já aparecem fora dela, pelo
+  mesmo portal (`cloudImportsOutlet`; e2e `tests/e2e/nuvem.spec.ts`:
+  "composer: a importação termina com a biblioteca do post fechada, mas a
+  leitura que põe a mídia no post cai: o aviso aparece junto da mídia, não só
+  "entrou na biblioteca" (M19)"). Falta só o `MediaUploader`: o progresso e as
+  recusas de um **envio** que termina com a biblioteca fechada continuam
+  dentro do `<div hidden>` até reabrir. Corrigir levando a lista do envio para
+  o mesmo portal, com um e2e que fecha a biblioteca durante o envio. Motivo de
+  ficar para a revisão: o uploader é compartilhado com a tela Biblioteca e a
+  mudança pede rever o foco e a região viva dele nas duas telas.
 
 ### Menores da última verificação da Fase B (aprovada)
 

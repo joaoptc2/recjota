@@ -115,6 +115,8 @@ export async function receiveInstagramWebhook(
   } catch {
     payload = null;
   }
+  // Só objeto: a lista JSON (que o `is_array` do PHP aceitava) é recusada de propósito — a Meta
+  // entrega sempre `{"object": …, "entry": […]}` (divergência registrada, ARQUITETURA §24).
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 400, body: WEBHOOK_RESPONSES.invalidBody };
   }
