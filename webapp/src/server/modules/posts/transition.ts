@@ -73,9 +73,9 @@ export function clearedFailureColumns(
 
 /**
  * O post "Falhou" ainda tem o container que o tratador manteve (falha transitória na etapa
- * `publish`, INSTAGRAM-104, inclusive a 6ª, que esgotou: `publishOutcomeUnknown`; ou a
- * reconsulta desse container que caiu, ou a conta que deixou de valer antes dela)? O tratador
- * só o mantém nesses casos, então o container presente basta. Reagendar (calendário) o mantém:
+ * `publish`, INSTAGRAM-104 — inclusive a 6ª sem resposta, que esgotou: `publishOutcomeUnknown`;
+ * ou a reconsulta desse container que caiu, ou a conta que deixou de valer antes dela)? O
+ * tratador só o mantém nesses casos, então o container presente basta. Reagendar (calendário) o mantém:
  * dentro das 24 h o motor o reconsulta e para em PUBLISHED; a validade é conferida pelo motor
  * na hora de rodar (`enterPublishing`, INSTAGRAM-225), não no reagendamento.
  */

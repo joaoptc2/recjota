@@ -3,6 +3,7 @@ import { InstagramApiError } from '@/server/integrations/instagram/errors';
 import { MediaBridgeError } from '@/server/modules/media/public-url';
 import {
   isPermanentPublishError,
+  mediaPublishUnanswered,
   PublishingFailedError,
   publishFailureMessage,
 } from '@/server/modules/publishing/errors';
@@ -286,6 +287,27 @@ describe('classificação e mensagens do motor', () => {
     expect(isPermanentPublishError(new TypeError('boom'))).toBe(false);
   });
 
+  it('media_publish sem resposta × recusado: rede, prazo, 5xx, 2xx malformado, 4xx sem corpo da Graph API e códigos 1/2 não dizem se publicou; outro 4xx da Graph API é recusa (M10)', () => {
+    const api = (fields: ConstructorParameters<typeof InstagramApiError>[1]) =>
+      new InstagramApiError('x', fields);
+    // Sem resposta: a Meta pode ter publicado.
+    expect(mediaPublishUnanswered(InstagramApiError.network('TempoLimiteEsgotado', 'prazo'))).toBe(
+      true,
+    );
+    expect(mediaPublishUnanswered(InstagramApiError.malformed('resposta sem id'))).toBe(true);
+    expect(mediaPublishUnanswered(api({ apiCode: 2, httpStatus: 500 }))).toBe(true);
+    expect(mediaPublishUnanswered(api({ apiCode: 4, httpStatus: 503 }))).toBe(true);
+    expect(mediaPublishUnanswered(api({ apiCode: null, httpStatus: 400 }))).toBe(true);
+    expect(mediaPublishUnanswered(api({ apiCode: 1, httpStatus: 400 }))).toBe(true);
+    expect(mediaPublishUnanswered(api({ apiCode: 2, httpStatus: 400 }))).toBe(true);
+    expect(mediaPublishUnanswered(new TypeError('boom'))).toBe(true);
+    // Recusa: a Meta respondeu que não publicou.
+    for (const code of [4, 17, 32, 613, 9007, 190, 10, 100, 24, 36]) {
+      expect(mediaPublishUnanswered(api({ apiCode: code, httpStatus: 400 }))).toBe(false);
+    }
+    expect(mediaPublishUnanswered(api({ apiCode: 4, httpStatus: 429 }))).toBe(false);
+  });
+
   it('mensagens para o post: 190 e 10 com o @, sem conta "a conta", exceção qualquer sem o texto cru (INSTAGRAM-152, INSTAGRAM-154)', () => {
     expect(
       publishFailureMessage(new InstagramApiError('x', { apiCode: 190, httpStatus: 400 }), '@loja'),
@@ -373,12 +395,13 @@ describe('container mantido e "Publicar de novo"', () => {
     expect(retryWouldDuplicate({ lastError: null })).toBe(false);
   });
 
-  it('6ª falha com o container mantido = media_publish sem resposta: o resultado é incerto (M10)', () => {
+  it('falha definitiva com o container marcado = media_publish sem resposta: o resultado é incerto (M10)', () => {
     const unknown = {
       status: PostStatus.Failed,
       lastErrorIsPermanent: true,
       externalContainerId: '17889455560051444',
       externalPostId: null,
+      publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: true },
     };
     expect(publishOutcomeUnknown(unknown)).toBe(true);
     // Transitória com retry automático, sem container, já com a mídia ou fora de "Falhou": não.
@@ -386,6 +409,11 @@ describe('container mantido e "Publicar de novo"', () => {
     expect(publishOutcomeUnknown({ ...unknown, externalContainerId: null })).toBe(false);
     expect(publishOutcomeUnknown({ ...unknown, externalPostId: '1789' })).toBe(false);
     expect(publishOutcomeUnknown({ ...unknown, status: PostStatus.Scheduled })).toBe(false);
+    // Container sem a marca (a Meta respondeu e recusou): não há o que conferir no perfil.
+    expect(publishOutcomeUnknown({ ...unknown, publishMeta: null })).toBe(false);
+    expect(publishOutcomeUnknown({ ...unknown, publishMeta: { children: ['1', '2'] } })).toBe(
+      false,
+    );
   });
 
   it('marca de media_publish sem resposta: só com o container e o valor verdadeiro em publish_meta (M10)', () => {

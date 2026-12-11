@@ -178,8 +178,9 @@ export interface PostPublicationView {
   /** O Instagram já publicou a mídia: "Publicar de novo" duplicaria o post (fica escondido). */
   alreadyPublished: boolean;
   /**
-   * Falha definitiva com o container de um `media_publish` sem resposta (a 6ª falha, ou a
-   * reconsulta que falhou de vez, `publishOutcomeUnknown`): o post pode estar no perfil.
+   * Um `media_publish` ficou sem resposta e a falha foi definitiva (6ª tentativa, conta
+   * desconectada ou reconsulta que falhou de vez; o container com a marca,
+   * `publishOutcomeUnknown`): o post pode estar no perfil.
    * "Publicar de novo" fica escondido e a tela mostra `RETRY_MESSAGES.unconfirmedPublish`.
    */
   unconfirmedPublish: boolean;

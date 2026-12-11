@@ -130,11 +130,24 @@ describe('dois workers no mesmo post', () => {
     });
     mockPublish(http, setup.account.externalId);
     mockPermalink(http);
-    const results = await Promise.all([
-      runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW)),
-      runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW)),
-    ]);
-    expect(results.map((result) => result.outcome).sort()).toEqual(['busy', 'published']);
+    // O segundo job chega enquanto o primeiro está no media_publish (sem depender da ordem em
+    // que o Promise.all os poria para rodar: o primeiro poderia terminar antes de o segundo
+    // tentar a trava, e aí o segundo sairia por "stale", sem provar a trava de passo).
+    let second: Awaited<ReturnType<typeof runPublishContainer>> | undefined;
+    const first = await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW, {
+        publisher: hooked(harness.deps(NOW).publisher, {
+          publish: async () => {
+            second = await runPublishContainer(
+              { postId: setup.post.id, version: 1 },
+              harness.deps(NOW),
+            );
+          },
+        }),
+      }),
+    );
+    expect([first.outcome, second?.outcome]).toEqual(['published', 'busy']);
     expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(1);
     expect(await notificationsOf(NotificationType.PostPublished)).toHaveLength(2);
     // A redelivery depois (o job "travado" volta uma vez, adaptação 6) também não faz nada.
@@ -151,11 +164,23 @@ describe('dois workers no mesmo post', () => {
       post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
     });
     mockStatus(http, '17889455560051444', 'container_status_error');
-    const results = await Promise.all([
-      runCheckContainerStatus({ postId: setup.post.id, version: 1 }, harness.deps(NOW)),
-      runCheckContainerStatus({ postId: setup.post.id, version: 1 }, harness.deps(NOW)),
-    ]);
-    expect(results.map((result) => result.outcome).sort()).toEqual(['busy', 'failed:rejected']);
+    // A segunda checagem chega enquanto a primeira consulta o status (sem depender da ordem do
+    // Promise.all, como acima).
+    let second: Awaited<ReturnType<typeof runCheckContainerStatus>> | undefined;
+    const first = await runCheckContainerStatus(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW, {
+        publisher: hooked(harness.deps(NOW).publisher, {
+          containerStatus: async () => {
+            second = await runCheckContainerStatus(
+              { postId: setup.post.id, version: 1 },
+              harness.deps(NOW),
+            );
+          },
+        }),
+      }),
+    );
+    expect([first.outcome, second?.outcome]).toEqual(['failed:rejected', 'busy']);
     expect(await notificationsOf(NotificationType.PostPublishFailed)).toHaveLength(2);
 
     // Mesmo sem a trava de passo, o tratador só grava uma vez (status publicando + versão).

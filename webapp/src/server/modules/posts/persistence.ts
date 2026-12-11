@@ -424,8 +424,9 @@ export async function updatePostRecord(
         ),
       );
   } else if (before.status === PostStatus.Failed && requiresApproval(before)) {
-    // O container mantido pela falha no `media_publish` (inclusive a 6ª, que esgotou, ou a
-    // reconsulta dele que caiu: `publishOutcomeUnknown`) fica se o que vai nele não mudou:
+    // O container mantido pela falha no `media_publish` (inclusive a 6ª sem resposta, que
+    // esgotou, ou a reconsulta dele que caiu: `publishOutcomeUnknown`) fica se o que vai nele
+    // não mudou:
     // aprovado de novo, o motor o reconsulta e para em PUBLISHED se a Meta publicou. Zerá-lo
     // aqui levaria a um container novo e a um segundo `media_publish` — o post em dobro
     // (ARQUITETURA §25).

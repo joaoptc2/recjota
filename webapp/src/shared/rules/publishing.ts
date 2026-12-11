@@ -448,10 +448,13 @@ export function retryWouldDuplicate(post: { lastError: string | null }): boolean
 }
 
 /**
- * Chave de `publish_meta` que marca o container cujo `media_publish` ficou sem resposta (falha
- * transitória na etapa `publish`: o prazo de 8 s estourou, um 5xx depois de publicar). Gravada
- * pelo tratador de falhas junto com o container mantido e apagada com ele: enquanto existe, a
- * Meta pode ter publicado, e só a reconsulta do container (PUBLISHED ou não) responde.
+ * Chave de `publish_meta` que marca o container cujo `media_publish` pode ter sido chamado sem
+ * que nenhuma resposta dissesse o resultado. O `publish-container` a grava no mesmo UPDATE que
+ * renova o lock, **antes** da chamada (o processo que morre no meio dela deixa a marca); saem
+ * com ela a resposta (o id da mídia gravado; a recusa da Meta, HTTP 4xx, no tratador) e a
+ * reconsulta FINISHED (nada saiu). Fica na chamada sem resposta (o prazo de 8 s estourou, 5xx,
+ * 2xx malformado) e sai com o container. Enquanto existe, a Meta pode ter publicado, e só a
+ * reconsulta do container (PUBLISHED ou não) responde (ARQUITETURA, seção 25).
  */
 export const PUBLISH_UNCONFIRMED_META_KEY = 'publish_unconfirmed';
 
@@ -466,26 +469,27 @@ export function hasUnconfirmedPublish(post: {
 }
 
 /**
- * Falha definitiva com o container mantido: um `media_publish` ficou sem resposta e nenhuma
- * reconsulta respondeu depois — a 6ª falha foi no próprio `media_publish` (esgotou), ou a
- * reconsulta do container marcado falhou de vez (esgotou, conta desconectada, token
- * revogado). O Instagram pode ter publicado: o tratador mantém o container (é a marca destes
- * casos: falha definitiva nunca o mantém em outra situação) e o "Publicar de novo" cego fica
- * proibido — a página mostra o que conferir (`RETRY_MESSAGES.unconfirmedPublish`) e o caso de
- * uso responde 409. O caminho explícito é reagendar pelo calendário depois de conferir o
- * perfil: o container fica e, dentro das 24 h, o motor o reconsulta e para em PUBLISHED
- * (ARQUITETURA, seção 25).
+ * Falha definitiva com o container marcado: um `media_publish` ficou sem resposta e nenhuma
+ * reconsulta respondeu depois — a 6ª falha foi no próprio `media_publish` sem resposta
+ * (esgotou), ou a reconsulta do container marcado falhou de vez (esgotou, conta desconectada,
+ * token revogado), em qualquer tentativa. O Instagram pode ter publicado: o tratador mantém o
+ * container com a marca (falha definitiva nunca o mantém em outra situação) e o "Publicar de
+ * novo" cego fica proibido — a página mostra o que conferir (`RETRY_MESSAGES.unconfirmedPublish`)
+ * e o caso de uso responde 409. Sem a marca (a Meta respondeu e recusou) não há o que conferir.
+ * O caminho explícito é reagendar pelo calendário depois de conferir o perfil: o container
+ * fica e, dentro das 24 h, o motor o reconsulta e para em PUBLISHED (ARQUITETURA, seção 25).
  */
 export function publishOutcomeUnknown(post: {
   status: PostStatus;
   lastErrorIsPermanent: boolean;
   externalContainerId: string | null;
   externalPostId: string | null;
+  publishMeta: Record<string, unknown> | null;
 }): boolean {
   return (
     post.status === PostStatus.Failed &&
     post.lastErrorIsPermanent &&
-    post.externalContainerId !== null &&
+    hasUnconfirmedPublish(post) &&
     post.externalPostId === null
   );
 }

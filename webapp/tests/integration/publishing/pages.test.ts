@@ -16,6 +16,7 @@ import { getEditPostPage, getPostDetail } from '@/server/modules/posts/queries';
 import { retryFailedPost } from '@/server/modules/publishing/actions/retry-post';
 import { ApprovalStatus, PostStatus, RoleName } from '@/shared/enums';
 import {
+  PUBLISH_UNCONFIRMED_META_KEY,
   PUBLISHING_MESSAGES,
   quotaExhaustedMessage,
   RETRY_MESSAGES,
@@ -205,6 +206,7 @@ describe('página do post: seção "Publicação no Instagram"', () => {
       lastErrorIsPermanent: true,
       externalContainerId: '17889455560051444',
       containerCreatedAt: NOW,
+      publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: true },
     });
     await signIn(gestor.id);
     const detail = await getPostDetail(await contextFor(gestor), post.ulid);

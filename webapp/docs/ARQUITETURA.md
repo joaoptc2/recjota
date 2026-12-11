@@ -2318,8 +2318,9 @@ Decisões e diferenças em relação ao Laravel:
   **"Falhou" volta para a fila** (POSTS-340): reagendado para uma data, com a
   aprovação valendo (ou sem aprovação exigida) → "Agendado", com tentativas,
   erro e lock zerados (o container que o tratador manteve — falha transitória
-  no `media_publish`, inclusive a 6ª, que esgotou, ou a reconsulta dele que
-  ficou sem resposta ou caiu pela conta — fica: só a data mudou, seção 25);
+  no `media_publish`, inclusive a 6ª sem resposta, que esgotou, ou a
+  reconsulta dele que ficou sem resposta ou caiu pela conta — fica: só a data
+  mudou, seção 25);
   sem a aprovação → rascunho, também mantendo o container (só a data mudou;
   aprovado de novo, o motor o reconsulta, seção 25). Post
   aguardando o cliente continua com o link da versão anterior obsoleto
@@ -4810,6 +4811,11 @@ na fila, uma tentativa.
   (`publishing-routine:*`): "sem sobreposição" do Laravel.
 - `external_post_id` é gravado logo depois do `media_publish`, antes de
   qualquer outra chamada; a reexecução retoma dali sem publicar de novo.
+- A marca de `media_publish` sem resposta (`publish_meta.publish_unconfirmed`)
+  entra no mesmo UPDATE condicional que renova o lock, antes da chamada; o
+  `publish-container` que a encontra (job reentregue depois de o processo
+  morrer) reconsulta o container em vez de chamar de novo (decisão M10,
+  abaixo).
 
 ### Decisões registradas (divergências e lacunas do Laravel)
 
@@ -4848,8 +4854,9 @@ na fila, uma tentativa.
 - **"Publicar de novo" (POSTS-340, INSTAGRAM-379, INSTAGRAM-389):** a página
   do post "Falhou" mostra o motivo, "Tentativa N de 6", a próxima tentativa
   automática no fuso do cliente e o botão (permissão `reschedule`; some no
-  motivo "já publicado" e na 6ª falha no `media_publish`, abaixo), que é o
-  reagendamento para agora (`applyReschedule`, as regras do calendário): com
+  motivo "já publicado" e quando um `media_publish` ficou sem resposta e a
+  falha foi definitiva — 6ª tentativa, conta desconectada ou reconsulta que
+  falhou de vez —, abaixo), que é o reagendamento para agora (`applyReschedule`, as regras do calendário): com
   a aprovação valendo, "Agendado" com tentativas, erro e lock zerados, e o
   despachante o pega em até um minuto; com a aprovação de outra versão, volta
   para rascunho. A entrada passa pelo schema (`retryPostSchema`; o que não é
@@ -4873,13 +4880,52 @@ na fila, uma tentativa.
   residual, registrado: editar o conteúdo depois de um `media_publish` que
   estourou o prazo mas saiu pode gerar um segundo post (o novo container não
   tem como saber do antigo); o mesmo vale para reagendar mais de 24 h depois
-  da falha (o container vencido sai no `enterPublishing`, INSTAGRAM-225) e
-  para o post "Falhou" importado do Laravel sem a marca abaixo (o importador
-  a grava, PENDENCIAS, Fase D).
+  da falha (o container vencido sai no `enterPublishing`, INSTAGRAM-225), para
+  o post "Publicando" ou "Falhou" importado do Laravel com container e sem a
+  marca abaixo (o importador decide a marca pelo `publish_logs`, PENDENCIAS,
+  Fase D) e para a chamada sem resposta que a Meta ainda processa quando a
+  reconsulta já lê FINISHED — a de um processo morto (a rede de segurança
+  passa a cada minuto e pode reconsultar segundos depois da queda) ou a que
+  estourou o prazo de 8 s sem queda nenhuma (o retry reconsulta 1 min
+  depois): o `media_publish` sai de novo no mesmo container, a Meta não
+  publica o mesmo container duas vezes, mas a recusa dessa segunda chamada é
+  lida como "não saiu" — com o retry automático, a reconsulta seguinte acha
+  PUBLISHED; na recusa permanente ou na 6ª, o container sai e o "Publicar de
+  novo" fica à mão. A janela já existe no Laravel e depende de um clique;
+  fechá-la pede guardar no container que houve uma chamada sem resposta até
+  PUBLISHED, ERROR ou EXPIRED (PENDENCIAS, Fase E).
 - **O container de um `media_publish` sem resposta só sai quando alguém
-  responde (decisão, M10):** a falha transitória no `media_publish` mantém o
-  container e grava nele a marca `publish_meta.publish_unconfirmed`
-  (`PUBLISH_UNCONFIRMED_META_KEY`, `hasUnconfirmedPublish`). A reconsulta roda
+  responde (decisão, M10):** a marca `publish_meta.publish_unconfirmed`
+  (`PUBLISH_UNCONFIRMED_META_KEY`, `hasUnconfirmedPublish`) quer dizer "o
+  `media_publish` pode ter sido chamado neste container e nenhuma resposta
+  disse o resultado". O `publish-container` a grava no mesmo UPDATE que
+  renova o lock, **antes** da chamada: o processo que morre no meio dela
+  (OOM, kill -9, máquina que cai) deixa o container marcado — no Laravel, e
+  aqui antes, ele ficava sem marca, a rede de segurança o reconsultava e, com
+  a reconsulta caindo depois do prazo, o tratador o descartava e o retry
+  publicava de novo. A marca sai quando a resposta vem: o id da mídia
+  (gravado junto com a saída da marca), a recusa da Meta (HTTP 4xx com
+  código da Graph API que não seja 1 nem 2 — limite de chamadas 4, 17, 32 e
+  613, código desconhecido, os permanentes —: o post não saiu, e o tratador
+  mantém o container sem a marca para o retry automático, ou o descarta na
+  6ª ou na permanente, com o "Publicar de novo" valendo) ou a reconsulta que
+  responde FINISHED (nada saiu; o `publish-container` a grava de novo antes
+  de chamar). Fica quando a chamada não diz nada (`mediaPublishUnanswered`):
+  rede ou prazo de 8 s, HTTP ≥ 500, 2xx malformado, 4xx sem o corpo de erro da
+  Graph API (não dá para saber quem respondeu) e os códigos 1 e 2 (a tabela de
+  erros da Meta os descreve como falha temporária do lado dela, "API Unknown"
+  e "API Service", e o Laravel como "erro genérico/indisponível",
+  `InstagramApiException.php:21`: não dizem se a operação aconteceu, e o
+  status HTTP que vem com eles não é garantido). HTTP ≥ 500 fica sem resposta
+  mesmo com código de limite (4, 17, 32, 613) no corpo: na 6ª, o aviso "sem
+  resposta" aparece junto do motivo do limite e sem o botão — erra para o
+  lado seguro, numa combinação improvável (teste unitário de
+  `mediaPublishUnanswered`, `{ apiCode: 4, httpStatus: 503 }`). O
+  `publish-container` que encontra a marca (o job
+  reentregue pelo BullMQ depois de o processo morrer) não chama o
+  `media_publish` de novo às cegas: agenda a reconsulta, que responde
+  PUBLISHED (para) ou FINISHED (tira a marca e publica no mesmo container — a
+  Meta não publica o mesmo container duas vezes). A reconsulta roda
   na etapa `status`, e um container reaproveitado quase sempre já passou do
   prazo de 5 min do processamento: no Laravel (e aqui, antes) um único erro na
   reconsulta (5xx, ETIMEDOUT) ia direto ao tratador, que descartava o
@@ -4892,38 +4938,47 @@ na fila, uma tentativa.
   que deixou de valer antes da reconsulta (desconectada, excluída, de outro
   cliente — no `create-container` ou no `check-container-status`). Transitória,
   o retry automático reconsulta; definitiva (esgotou, conta), o post fica
-  "Falhou" com o container, a marca de `publishOutcomeUnknown` — a página
+  "Falhou" com o container e a marca `publish_meta.publish_unconfirmed`, que
+  é o que `publishOutcomeUnknown` lê — a página
   troca o "Publicar de novo" pelo que conferir e o caso de uso responde 409 —,
   e reagendar (depois de reconectar a conta) reconsulta o container em vez de
   criar outro. O que diz algo sobre o container continua descartando:
   PUBLISHED (já publicado), ERROR/EXPIRED (recusado), IN_PROGRESS depois do
   prazo e o erro definitivo da API que não é da conta (o container não existe
-  mais). Container **sem a marca** (recém-criado, nunca passou pelo
-  `media_publish`) sai como no Laravel quando a reconsulta cai depois do prazo
-  ou a conta deixa de valer, e o "Publicar de novo" continua valendo: nada
-  saiu.
+  mais). Container **sem a marca** (o `media_publish` nunca foi chamado nele,
+  ou a resposta disse que nada saiu: a recusa da Meta, a reconsulta FINISHED)
+  sai como no Laravel quando a reconsulta cai depois do prazo ou a conta deixa
+  de valer, e o "Publicar de novo" continua valendo: nada saiu. A página só
+  mostra o aviso "sem resposta" com a marca (`publishOutcomeUnknown` a exige).
 - **6ª falha no `media_publish` (decisão, M10):** se a última das seis
-  tentativas caiu no `media_publish` com erro transitório (prazo de 8 s, 5xx,
-  rede), a Meta pode ter publicado: no Laravel o tratador descartava o
+  tentativas caiu no `media_publish` sem resposta (prazo de 8 s, 5xx, rede,
+  2xx malformado, acima), a Meta pode ter publicado: no Laravel o tratador descartava o
   container, mas nenhuma tela recolocava o post na fila; aqui o "Publicar de
   novo" criaria outro container e outro `media_publish` — o post em dobro.
   Saída para não publicar às cegas (dentro das 24 h do container; o risco
-  residual está acima): o tratador **mantém o container** também nesse caso
-  (é a marca: falha definitiva só o mantém quando um `media_publish` ficou sem
+  residual está acima): o tratador **mantém o container**, com a marca
+  `publish_meta.publish_unconfirmed`, também nesse caso (falha definitiva só
+  mantém o container quando um `media_publish` ficou sem
   resposta — aqui, ou na reconsulta que falhou de vez, acima; a ponte é
   solta, porque não há retry automático), a página troca o
   botão pelo aviso de conferir o perfil (`publishOutcomeUnknown`,
   `publication.unconfirmedPublish`, `RETRY_MESSAGES.unconfirmedPublish`; para
   quem não tem `posts.schedule`, o criador, `unconfirmedPublishAskScheduler`,
   que termina pedindo a quem pode agendar — o mesmo vale para o motivo "já
-  publicado") e o caso de uso responde 409. O caminho explícito é reagendar depois de
-  conferir — pelo calendário ou pela data no composer (com aprovação, o post
-  volta para rascunho e é aprovado de novo): o container fica
-  (`keepsFailedContainer` aceita o container presente) e, dentro das 24 h, o
-  motor o reconsulta e para em PUBLISHED; passado esse prazo, o container vencido sai e nasce outro — é a
-  decisão de quem conferiu o perfil, como no motivo "já publicado". A falha
-  permanente no `media_publish` (a Meta recusou) continua descartando o
-  container e com o botão.
+  publicado") e o caso de uso responde 409. O mesmo vale quando a falha
+  definitiva veio depois do `media_publish` sem resposta, em qualquer
+  tentativa (conta desconectada, reconsulta que falhou de vez, acima). O
+  caminho explícito é reagendar pelo calendário depois de conferir: o
+  container fica (`keepsFailedContainer` aceita o container presente) e,
+  dentro das 24 h, o motor o reconsulta e para em PUBLISHED; passado esse
+  prazo, o container vencido sai e nasce outro — é a decisão de quem conferiu
+  o perfil, como no motivo "já publicado". Sem aprovação exigida, só o
+  calendário devolve o post à fila: mudar a data no composer grava a data
+  nova e o post continua "Falhou" (`updatePostRecord`); com aprovação, a data
+  nova no composer o leva para rascunho com o container, e a nova aprovação o
+  devolve à fila. A recusa da Meta no `media_publish` (HTTP 4xx: a permanente,
+  ou o limite de chamadas e o código desconhecido na 6ª) continua descartando
+  o container, sem a marca e com o botão.
 - **Motivo "já foi publicada por outro caminho" (INSTAGRAM-346):** o motor
   não recupera o id da mídia (como no Laravel), e "Publicar de novo"
   duplicaria o post: a página troca o botão pelo que conferir
@@ -5000,7 +5055,8 @@ Cumpridos no passo C3 (seção 26): a nuvem entra pelo `cloud` de
 ### Testes
 
 - Unitários: `tests/unit/publishing/publishing-rules.test.ts` (backoff,
-  parâmetros, cota, decisão de rodar, prazo, classificação, mensagens, link).
+  parâmetros, cota, decisão de rodar, prazo, classificação — inclusive o
+  `media_publish` sem resposta × recusado —, mensagens, link, a marca).
 - Integração (Postgres e Redis reais, `fetch` interceptado com as fixtures):
   `tests/integration/publishing/engine.test.ts` (caminho feliz, fila síncrona,
   Reel/vídeo/Story, carrossel de 3 e de 10 em lotes, idempotência, lock,
@@ -5012,7 +5068,14 @@ Cumpridos no passo C3 (seção 26): a nuvem entra pelo `cloud` de
   a data ou o primeiro comentário mudados no composer, que mantêm o container
   até a nova aprovação; e a reconsulta do container de um `media_publish` sem
   resposta que cai — 503, ETIMEDOUT, 6ª tentativa, conta desconectada, 190 —
-  e o mantém, enquanto o container recém-criado sai como no Laravel),
+  e o mantém, enquanto o container recém-criado sai como no Laravel; com o
+  processo morto no meio do `media_publish`, a marca gravada antes da
+  chamada mantém o container quando a reconsulta cai — 503, ETIMEDOUT — e o
+  job reentregue reconsulta antes de chamar de novo; a recusa da Meta (400,
+  código 4) antes da 6ª mantém o container sem a marca e, na 6ª, o descarta
+  com o "Publicar de novo"; a reconsulta com código 100 descarta o container
+  marcado, e a com código 10, ou a conta que deixa de valer no
+  `check-container-status`, o mantém),
   `dispatch.test.ts` (seleção, limite, rede de segurança com os seis casos do
   PHP, agendadores, BullMQ, poda), `races.test.ts` (dois workers, redelivery,
   post que muda no meio, isolamento, nenhum token no log, no `publish_logs`

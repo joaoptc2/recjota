@@ -11,10 +11,20 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 - Importador do Laravel: aceitar hashes bcrypt; recusar tabela de usuários não
   vazia; importar só o pedido de aprovação pendente mais recente por
   (`post_id`, `post_version`) por causa do índice da migration 0003;
-  `lock_version` começa em 0; post "Falhou" com `external_container_id` ganha
-  `publish_meta.publish_unconfirmed = true` (no Laravel o container só ficava
-  depois de uma falha transitória no `media_publish`; sem a marca, a primeira
-  reconsulta que cair o descarta como no Laravel, §25).
+  `lock_version` começa em 0; a marca `publish_meta.publish_unconfirmed = true`
+  ("o `media_publish` pode ter sido chamado e nenhuma resposta disse o
+  resultado", §25) vai para o post com `external_container_id` e sem
+  `external_post_id` quando ele está (a) "Falhou" — no Laravel o container só
+  ficava depois de uma falha transitória no `media_publish` — e a última falha
+  da etapa `publish` desse post no `publish_logs` não é recusa da Meta
+  (`response.error.http_status` 4xx com `code` diferente de 1 e 2, a regra de
+  `mediaPublishUnanswered`), gravando também sem log que decida; ou (b)
+  "Publicando" (o Laravel parado no meio) e a última linha do `publish_logs`
+  do post é a checagem de status com `status_code` FINISHED (o
+  `PublishContainerJob` sai logo depois, e a chamada só vai para o log quando
+  volta). Ainda processando (IN_PROGRESS, só o container criado), sem marca.
+  Sem a marca, a primeira reconsulta que cair depois do prazo descarta o
+  container como no Laravel, e o retry pode publicar em dobro.
 - Relatórios do portal com a união dos clientes do usuário (hoje só o
   primeiro vínculo; contrato no §22).
 - METRICAS-166: o job do relatório grava `sent_at` só quando o aviso saiu.
@@ -72,6 +82,15 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   o mesmo portal, com um e2e que fecha a biblioteca durante o envio. Motivo de
   ficar para a revisão: o uploader é compartilhado com a tela Biblioteca e a
   mudança pede rever o foco e a região viva dele nas duas telas.
+- Publicação em dobro por clique (§25, "Risco residual"): o `media_publish`
+  sem resposta (processo morto ou prazo de 8 s) que a Meta ainda processa
+  quando a reconsulta lê FINISHED tira a marca; a segunda chamada no mesmo
+  container, recusada como permanente ou na 6ª, descarta o container e libera
+  o "Publicar de novo", que cria outro. Endurecimento opcional: guardar no
+  container que houve uma chamada sem resposta (por exemplo
+  `publish_meta.unanswered_at`) até PUBLISHED, ERROR ou EXPIRED e, nesse
+  caso, não descartá-lo na recusa da segunda chamada, com teste que segue a
+  sequência prazo → FINISHED → recusa 100 → "Publicar de novo".
 
 ### Menores da última verificação da Fase B (aprovada)
 

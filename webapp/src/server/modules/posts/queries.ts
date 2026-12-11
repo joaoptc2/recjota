@@ -564,7 +564,8 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
 /**
  * O que a página do post mostra do motor: publicando, publicado (com o link), falhou (motivo,
  * tentativas, próxima tentativa e "Publicar de novo" com `reschedule`, salvo quando ele
- * duplicaria o post: já publicado ou `media_publish` sem resposta na 6ª falha) ou reagendado
+ * duplicaria o post: já publicado, ou um `media_publish` ficou sem resposta e a falha foi
+ * definitiva — 6ª tentativa, conta desconectada ou reconsulta que falhou de vez) ou reagendado
  * por cota (agendado com a mensagem do motor). Nos outros estados, nada.
  */
 function publicationView(

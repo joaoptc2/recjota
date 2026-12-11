@@ -1,14 +1,23 @@
-import { eq } from 'drizzle-orm';
+import { eq, gt, max } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { clients, mediaAssets, NotificationType, posts, socialAccounts } from '@/server/db/schema';
+import {
+  clients,
+  mediaAssets,
+  NotificationType,
+  posts,
+  publishLogs,
+  socialAccounts,
+} from '@/server/db/schema';
+import { INSTAGRAM_ACTIONABLE_MESSAGES } from '@/server/integrations/instagram/errors';
+import type { SocialPublisher } from '@/server/integrations/instagram/publisher';
 import { toLocalInputValue } from '@/server/lib/dates';
 import { resetEnvCache } from '@/server/lib/env';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
 import { reschedulePost } from '@/server/modules/posts/actions/reschedule-post';
 import { savePostDraft } from '@/server/modules/posts/actions/save-post';
-import { getEditPostPage } from '@/server/modules/posts/queries';
+import { getEditPostPage, getPostDetail } from '@/server/modules/posts/queries';
 import { retryFailedPost } from '@/server/modules/publishing/actions/retry-post';
 import { checkContainers, dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
 import {
@@ -18,6 +27,8 @@ import {
 } from '@/server/modules/publishing/engine';
 import { ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
 import {
+  attemptsExhaustedMessage,
+  PUBLISH_UNCONFIRMED_META_KEY,
   PUBLISHING_MESSAGES,
   publishOutcomeUnknown,
   RETRY_MESSAGES,
@@ -521,6 +532,96 @@ describe('6ª falha transitória no media_publish (esgotou): nada de segundo med
     http.assertDone();
   });
 
+  it('a Meta recusou o media_publish na 6ª tentativa (400, código 4, limite de chamadas): o post não saiu, então sem a marca nem o aviso "sem resposta", e o "Publicar de novo" continua valendo', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        publishAttempts: 5,
+        externalContainerId: '17889455560051444',
+        containerCreatedAt: NOW,
+        lockedAt: NOW,
+      },
+    });
+    http
+      .on('POST', `${GRAPH}/${setup.account.externalId}/media_publish`)
+      .replyFixture('instagram/error_4.json', { status: 400 });
+    await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      publishAttempts: 6,
+      lastErrorIsPermanent: true,
+      nextAttemptAt: null,
+      lastError: attemptsExhaustedMessage(6, INSTAGRAM_ACTIONABLE_MESSAGES.rateLimit),
+      externalContainerId: null,
+      publishMeta: null,
+    });
+    expect(publishOutcomeUnknown(row)).toBe(false);
+    expect(
+      (await getPostDetail(await contextFor(setup.gestor), setup.post.ulid)).publication,
+    ).toMatchObject({
+      kind: 'failed',
+      lastError: row.lastError,
+      unconfirmedPublish: false,
+      canRetry: true,
+    });
+    expect(
+      await retryFailedPost(
+        await contextFor(setup.gestor),
+        { postUlid: setup.post.ulid },
+        plus(60),
+      ),
+    ).toEqual({ status: PostStatus.Scheduled, message: RETRY_MESSAGES.queued });
+    http.assertDone();
+  });
+
+  it('a Meta recusou o media_publish antes da 6ª (400, código 4): o container fica para o retry, sem a marca, e o retry o reconsulta e publica nele, sem POST /media', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        externalContainerId: '17889455560051444',
+        containerCreatedAt: new Date(NOW.getTime() - 2 * 60_000),
+        lockedAt: NOW,
+      },
+    });
+    http
+      .on('POST', `${GRAPH}/${setup.account.externalId}/media_publish`)
+      .replyFixture('instagram/error_4.json', { status: 400 });
+    await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      publishAttempts: 1,
+      lastErrorIsPermanent: false,
+      lastError: INSTAGRAM_ACTIONABLE_MESSAGES.rateLimit,
+      externalContainerId: '17889455560051444',
+      publishMeta: null,
+    });
+    expect(row.nextAttemptAt?.toISOString()).toBe(plus(60).toISOString());
+
+    mockStatus(http, '17889455560051444', 'container_status_finished');
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    harness.enqueued.length = 0;
+    harness.enqueued.push({ name: 'dispatch-due-posts', payload: {} });
+    expect(await drain(harness, harness.deps(plus(60)))).toEqual([
+      'dispatch-due-posts',
+      'create-container',
+      'check-container-status',
+      'publish-container',
+    ]);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    expect(
+      callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`).map(
+        (call) => formOf(call.body).creation_id,
+      ),
+    ).toEqual(['17889455560051444', '17889455560051444']);
+    expect((await postRow(setup.post.id)).status).toBe(PostStatus.Published);
+    http.assertDone();
+  });
+
   it('a 6ª falha permanente no media_publish (a Meta recusou) descarta o container e o "Publicar de novo" continua valendo', async () => {
     const setup = await publishablePost({
       now: NOW,
@@ -598,6 +699,193 @@ describe('reconsulta do container de um media_publish sem resposta: nada de segu
     expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
     expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(1);
   }
+
+  /** O post "Publicando" com o container FINISHED: a checagem zerou `container_next_check_at`. */
+  async function readyToPublish(containerAgeMs: number): Promise<PublishableSetup> {
+    return publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        externalContainerId: OLD,
+        containerCreatedAt: new Date(NOW.getTime() - containerAgeMs),
+        containerNextCheckAt: null,
+      },
+    });
+  }
+
+  /**
+   * O processo morre no meio do media_publish (OOM, kill -9, máquina que cai): fica no banco o
+   * estado do momento da chamada e nada do que viria depois (o id da mídia, o tratador de
+   * falhas, os logs). A chamada chegou à Meta (`calls`), e a Meta pode ter publicado.
+   */
+  async function dieDuringMediaPublish(
+    setup: PublishableSetup,
+    at: Date,
+  ): Promise<{ calls: string[] }> {
+    const calls: string[] = [];
+    let atCall: Awaited<ReturnType<typeof postRow>> | undefined;
+    let lastLogId = 0;
+    const real = harness.deps(at).publisher;
+    const dying: SocialPublisher = Object.assign(Object.create(real) as SocialPublisher, {
+      publish: async (_account: unknown, containerId: string): Promise<string> => {
+        calls.push(containerId);
+        atCall = await postRow(setup.post.id);
+        const [logs] = await getDb()
+          .select({ last: max(publishLogs.id) })
+          .from(publishLogs);
+        lastLogId = logs?.last ?? 0;
+        throw new Error('o processo morreu no meio do media_publish');
+      },
+    });
+    await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(at, { publisher: dying }),
+    );
+    if (atCall === undefined) {
+      throw new Error('o media_publish não foi chamado');
+    }
+    // Desfaz o que o processo morto não chegaria a gravar.
+    await getDb()
+      .update(posts)
+      .set({
+        status: atCall.status,
+        publishAttempts: atCall.publishAttempts,
+        lastError: atCall.lastError,
+        lastErrorIsPermanent: atCall.lastErrorIsPermanent,
+        nextAttemptAt: atCall.nextAttemptAt,
+        containerNextCheckAt: atCall.containerNextCheckAt,
+        lockedAt: atCall.lockedAt,
+        lockedBy: atCall.lockedBy,
+        externalContainerId: atCall.externalContainerId,
+        containerCreatedAt: atCall.containerCreatedAt,
+        externalPostId: atCall.externalPostId,
+        publishMeta: atCall.publishMeta,
+      })
+      .where(eq(posts.id, setup.post.id));
+    await getDb().delete(publishLogs).where(gt(publishLogs.id, lastLogId));
+    return { calls };
+  }
+
+  it('processo morto no meio do media_publish: a marca gravada antes da chamada mantém o container quando a reconsulta da rede de segurança cai com 503; o retry o reconsulta e a Meta tinha publicado: um só media_publish, contando o que morreu', async () => {
+    // Container FINISHED de 20 min; o publish-container morre 16 min antes: trava vencida.
+    const setup = await readyToPublish(20 * 60_000);
+    const died = await dieDuringMediaPublish(setup, new Date(NOW.getTime() - 16 * 60_000));
+    expect(died.calls).toEqual([OLD]);
+    expect(await postRow(setup.post.id)).toMatchObject({
+      status: PostStatus.Publishing,
+      externalContainerId: OLD,
+      externalPostId: null,
+      containerNextCheckAt: null,
+    });
+
+    // A rede de segurança pega o post (checagem nula) e a reconsulta cai depois do prazo.
+    http
+      .on('GET', `${GRAPH}/${OLD}`, { query: { fields: 'status_code,status' } })
+      .replyJson(
+        { error: { message: 'Service temporarily unavailable', code: 2, is_transient: true } },
+        { status: 503 },
+      );
+    harness.enqueued.length = 0;
+    harness.enqueued.push({ name: 'check-containers', payload: {} });
+    expect(await drain(harness, harness.deps(NOW))).toEqual([
+      'check-containers',
+      'check-container-status',
+    ]);
+    let row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      publishAttempts: 1,
+      lastErrorIsPermanent: false,
+      externalContainerId: OLD,
+      publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: true },
+    });
+    expect(row.nextAttemptAt?.toISOString()).toBe(plus(60).toISOString());
+
+    // O retry reconsulta o mesmo container: PUBLISHED, o motor para sem outro post.
+    replyPublished();
+    expect(await dispatchAt(plus(60))).toEqual([
+      'dispatch-due-posts',
+      'create-container',
+      'check-container-status',
+    ]);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    expect(
+      died.calls.length +
+        callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`).length,
+    ).toBe(1);
+    row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastError: PUBLISHING_MESSAGES.alreadyPublished,
+    });
+    http.assertDone();
+  });
+
+  it('processo morto no meio do media_publish: a reconsulta com ETIMEDOUT mantém o container; no retry ela responde FINISHED (o que morreu não publicou) e o media_publish sai de novo no mesmo container, sem POST /media', async () => {
+    const setup = await readyToPublish(20 * 60_000);
+    const died = await dieDuringMediaPublish(setup, new Date(NOW.getTime() - 16 * 60_000));
+    http
+      .on('GET', `${GRAPH}/${OLD}`, { query: { fields: 'status_code,status' } })
+      .replyWithError(new Error('ETIMEDOUT'));
+    harness.enqueued.length = 0;
+    harness.enqueued.push({ name: 'check-containers', payload: {} });
+    await drain(harness, harness.deps(NOW));
+    expect(await postRow(setup.post.id)).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: false,
+      externalContainerId: OLD,
+    });
+
+    mockStatus(http, OLD, 'container_status_finished');
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    expect(await dispatchAt(plus(60))).toEqual([
+      'dispatch-due-posts',
+      'create-container',
+      'check-container-status',
+      'publish-container',
+    ]);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    const publishes = callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`);
+    expect([...died.calls, ...publishes.map((call) => formOf(call.body).creation_id)]).toEqual([
+      OLD,
+      OLD,
+    ]);
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({ status: PostStatus.Published, externalContainerId: OLD });
+    // Com o id da mídia gravado, a marca sai: a resposta veio.
+    expect(row.publishMeta).toBeNull();
+    http.assertDone();
+  });
+
+  it('job do media_publish reentregue depois de o processo morrer (BullMQ, travado): não chama o media_publish de novo às cegas, reconsulta o container antes', async () => {
+    const setup = await readyToPublish(2 * 60_000);
+    const died = await dieDuringMediaPublish(setup, new Date(NOW.getTime() - 60_000));
+    const again = await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(again).toEqual({
+      outcome: 'recheck:unconfirmed',
+      followUps: [
+        { name: 'check-container-status', payload: { postId: setup.post.id, version: 1 } },
+      ],
+    });
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(0);
+    expect((await postRow(setup.post.id)).containerNextCheckAt?.toISOString()).toBe(
+      NOW.toISOString(),
+    );
+
+    replyPublished();
+    await runCheckContainerStatus({ postId: setup.post.id, version: 1 }, harness.deps(plus(1)));
+    expect(died.calls).toHaveLength(1);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(0);
+    expect(await postRow(setup.post.id)).toMatchObject({
+      status: PostStatus.Failed,
+      lastError: PUBLISHING_MESSAGES.alreadyPublished,
+    });
+    http.assertDone();
+  });
 
   it('retry automático: a reconsulta de um container com mais de 5 min cai com 503, o container fica e o retry seguinte o reconsulta: a Meta publicou, o motor para em PUBLISHED', async () => {
     const setup = await unansweredPublish({ containerAgeMs: 10 * 60_000 });
@@ -752,6 +1040,98 @@ describe('reconsulta do container de um media_publish sem resposta: nada de segu
       .from(socialAccounts)
       .where(eq(socialAccounts.id, revoked.account.id));
     expect(account?.connectionStatus).toBe(ConnectionStatus.Expired);
+    http.assertDone();
+  });
+
+  it('reconsulta do container marcado com 400 código 100 (o container não existe mais): a resposta diz algo sobre ele, então ele sai com a marca e o "Publicar de novo" continua valendo', async () => {
+    const setup = await unansweredPublish({ containerAgeMs: 10 * 60_000 });
+    http.on('GET', `${GRAPH}/${OLD}`, { query: { fields: 'status_code,status' } }).replyJson(
+      {
+        error: {
+          message: `Unsupported get request. Object with ID '${OLD}' does not exist, cannot be loaded due to missing permissions, or does not support this operation.`,
+          type: 'GraphMethodException',
+          code: 100,
+          error_subcode: 33,
+          fbtrace_id: 'AzLk3pQ9vXbN2mWc7sYtRe1',
+        },
+      },
+      { status: 400 },
+    );
+    expect(await dispatchAt(plus(60))).toEqual([
+      'dispatch-due-posts',
+      'create-container',
+      'check-container-status',
+    ]);
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: true,
+      externalContainerId: null,
+      publishMeta: null,
+    });
+    expect(publishOutcomeUnknown(row)).toBe(false);
+    expect(
+      (
+        await retryFailedPost(
+          await contextFor(setup.gestor),
+          { postUlid: setup.post.ulid },
+          plus(120),
+        )
+      ).status,
+    ).toBe(PostStatus.Scheduled);
+    http.assertDone();
+  });
+
+  it('reconsulta do container marcado recusada por permissão (403, código 10): a recusa é da conta e não diz nada do container, que fica com a marca, e o "Publicar de novo" responde 409', async () => {
+    const setup = await unansweredPublish({ containerAgeMs: 10 * 60_000 });
+    http
+      .on('GET', `${GRAPH}/${OLD}`, { query: { fields: 'status_code,status' } })
+      .replyFixture('instagram/error_10_permission.json', { status: 403 });
+    await dispatchAt(plus(60));
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: true,
+      externalContainerId: OLD,
+      publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: true },
+    });
+    expect(publishOutcomeUnknown(row)).toBe(true);
+    await expect(
+      retryFailedPost(await contextFor(setup.gestor), { postUlid: setup.post.ulid }, plus(120)),
+    ).rejects.toMatchObject({ status: 409, message: RETRY_MESSAGES.unconfirmedPublish });
+    expectSinglePublish(setup);
+    http.assertDone();
+  });
+
+  it('conta que deixa de valer entre o create-container (container reaproveitado) e o check-container-status: o container marcado fica e o "Publicar de novo" responde 409', async () => {
+    const setup = await unansweredPublish({ containerAgeMs: 2 * 60_000 });
+    const reused = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(plus(60)),
+    );
+    expect(reused.outcome).toBe('reused_container');
+    await getDb()
+      .update(socialAccounts)
+      .set({ connectionStatus: ConnectionStatus.Expired })
+      .where(eq(socialAccounts.id, setup.account.id));
+    const checked = await runCheckContainerStatus(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(plus(61)),
+    );
+    expect(checked.outcome).toBe('failed:account');
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: true,
+      externalContainerId: OLD,
+      publishMeta: { [PUBLISH_UNCONFIRMED_META_KEY]: true },
+    });
+    expect(row.lastError).toContain('está desconectada');
+    expect(publishOutcomeUnknown(row)).toBe(true);
+    await expect(
+      retryFailedPost(await contextFor(setup.gestor), { postUlid: setup.post.ulid }, plus(120)),
+    ).rejects.toMatchObject({ status: 409, message: RETRY_MESSAGES.unconfirmedPublish });
+    expectSinglePublish(setup);
     http.assertDone();
   });
 

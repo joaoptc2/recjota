@@ -56,6 +56,36 @@ export function isPermanentPublishError(error: unknown): boolean {
 }
 
 /**
+ * Códigos da Graph API que dizem que o erro foi do lado da Meta, sem dizer se a operação
+ * aconteceu: 1 ("API Unknown") e 2 ("API Service"), descritos na tabela de erros da Meta como
+ * problema temporário por indisponibilidade — "erro genérico/indisponível" no Laravel
+ * (`InstagramApiException.php:21`), os `TRANSIENT_CODES` que não são limite de chamadas.
+ */
+const META_SIDE_FAILURE_CODES: readonly number[] = Object.freeze([1, 2]);
+
+/**
+ * A resposta à chamada do `media_publish` não diz se a Meta publicou (M10, ARQUITETURA §25)?
+ * Sim para falha de rede ou prazo estourado (inclusive o orçamento), HTTP ≥ 500, resposta 2xx
+ * malformada (sem o id da mídia), erro 4xx sem o corpo de erro da Graph API (não dá para saber
+ * quem respondeu), erro 4xx com os códigos 1 ou 2 (falha do lado da Meta) e qualquer outra
+ * exceção. Não para o erro 4xx com outro código da Graph API — limite de chamadas (4, 17, 32,
+ * 613), código desconhecido (9007 etc.) e os permanentes (190, 10, 100, 24, 36): a Meta
+ * respondeu e recusou, o post não saiu.
+ */
+export function mediaPublishUnanswered(error: unknown): boolean {
+  if (!(error instanceof InstagramApiError)) {
+    return true;
+  }
+  if (error.network || error.httpStatus === null || error.httpStatus >= 500) {
+    return true;
+  }
+  if (error.httpStatus < 400) {
+    return true;
+  }
+  return error.apiCode === null || META_SIDE_FAILURE_CODES.includes(error.apiCode);
+}
+
+/**
  * Mensagem em pt-BR para o post (`messageFor`, INSTAGRAM-152): 190 e 10 com o @ da conta (sem
  * conta, "a conta"); demais códigos da API → a mensagem acionável; falha do motor e da ponte →
  * a própria mensagem; qualquer outra coisa → "Erro inesperado ao publicar…". Nunca leva token

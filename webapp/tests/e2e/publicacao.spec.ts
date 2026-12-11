@@ -407,15 +407,17 @@ test.describe('Motor de publicação', () => {
       caption: 'Post cuja última tentativa ficou sem resposta',
       username,
     });
-    // O estado que o tratador deixa na 6ª falha transitória do `media_publish` (esgotou): falha
-    // definitiva com o container mantido como marca. Gravado direto: "Falhou" definitivo não é
-    // pego por nenhum despachante, então não há corrida com o agendador do worker.
+    // O estado que o tratador deixa na 6ª falha do `media_publish` sem resposta (esgotou): falha
+    // definitiva com o container mantido e a marca `publish_unconfirmed`. Gravado direto:
+    // "Falhou" definitivo não é pego por nenhum despachante, então não há corrida com o
+    // agendador do worker.
     const reason = `Não foi possível falar com o Instagram agora (@${username}). Verifique a conexão e tente de novo em alguns minutos.`;
     await withDatabase((db) =>
       db.query(
         `update posts set status = 'failed', publish_attempts = 6, last_error = $1,
            last_error_is_permanent = true, next_attempt_at = null,
-           external_container_id = $2, container_created_at = now() - interval '5 minutes'
+           external_container_id = $2, container_created_at = now() - interval '5 minutes',
+           publish_meta = '{"publish_unconfirmed": true}'::jsonb
          where id = $3`,
         [
           `Falhou 6 vezes seguidas; o sistema parou de tentar. Último erro: ${reason} Corrija e reagende o post.`,

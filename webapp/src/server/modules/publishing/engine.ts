@@ -1,5 +1,6 @@
 import 'server-only';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, type SQL, sql } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { auditModelChange } from '@/server/audit';
 import { getDb, withTransaction } from '@/server/db/client';
 import { posts } from '@/server/db/schema';
@@ -25,8 +26,10 @@ import {
   carouselOutOfRangeMessage,
   containerParams,
   createContainerDecision,
+  hasUnconfirmedPublish,
   isQuotaExhausted,
   type MediaContainerData,
+  PUBLISH_UNCONFIRMED_META_KEY,
   PUBLISHING_ENGINE,
   PUBLISHING_MESSAGES,
   type PublishingLimit,
@@ -162,7 +165,7 @@ class PostChangedError extends Error {
 /** Grava colunas só se o post continua "Publicando", na versão do job e não excluído. */
 async function updatePublishing(
   post: Pick<EnginePostRow, 'id' | 'currentVersion'>,
-  changes: Partial<typeof posts.$inferInsert>,
+  changes: PgUpdateSetSource<typeof posts>,
   extra: ReturnType<typeof eq>[] = [],
 ): Promise<EnginePostRow | null> {
   const [saved] = await getDb()
@@ -179,6 +182,19 @@ async function updatePublishing(
     )
     .returning();
   return saved ?? null;
+}
+
+/**
+ * `publish_meta` com a marca de `media_publish` sem resposta (`PUBLISH_UNCONFIRMED_META_KEY`),
+ * calculado pelo próprio UPDATE: nada de ler e regravar o JSON (os filhos do carrossel ficam).
+ */
+function withUnconfirmedMark(): SQL {
+  return sql`coalesce(${posts.publishMeta}, '{}'::jsonb) || jsonb_build_object(${PUBLISH_UNCONFIRMED_META_KEY}::text, true)`;
+}
+
+/** `publish_meta` sem a marca de `media_publish` sem resposta (o resto fica; vazio vira nulo). */
+function withoutUnconfirmedMark(): SQL {
+  return sql`nullif(${posts.publishMeta} - ${PUBLISH_UNCONFIRMED_META_KEY}::text, '{}'::jsonb)`;
 }
 
 /** Solta o lock só se ainda é o que este job pôs (`locked_at` igual). */
@@ -733,8 +749,13 @@ export async function runCheckContainerStatus(
     });
 
     if (ContainerStatusCode.isReady(status.code)) {
-      // Sem próxima checagem durante o media_publish; FINISHED vale mesmo depois do prazo.
-      const saved = await updatePublishing(touched, { containerNextCheckAt: null });
+      // Sem próxima checagem durante o media_publish; FINISHED vale mesmo depois do prazo. A
+      // reconsulta respondeu que nada saiu deste container: a marca de um media_publish sem
+      // resposta sai junto (o publish-container a grava de novo antes de chamar), M10.
+      const saved = await updatePublishing(touched, {
+        containerNextCheckAt: null,
+        publishMeta: withoutUnconfirmedMark(),
+      });
       if (saved !== null) {
         followUps.push(postJob(JobName.PublishContainer, post.id, input.version));
       }
@@ -826,7 +847,7 @@ export async function runPublishContainer(
   input: PostJobInput,
   deps: EngineDeps,
 ): Promise<PostJobResult> {
-  return runPostStep(input, deps, async () => {
+  return runPostStep(input, deps, async (followUps) => {
     const { now, logger } = deps;
     const db = getDb();
     const post = await loadEnginePost(db, input.postId);
@@ -838,14 +859,36 @@ export async function runPublishContainer(
     ) {
       return 'stale';
     }
-    // Renova o lock antes de publicar (INSTAGRAM-094).
-    let current = await updatePublishing(post, { lockedAt: now });
-    if (current === null) {
-      return 'stale';
+    // Um media_publish neste container ficou sem resposta e nenhuma reconsulta respondeu
+    // depois (o job reentregue depois de o processo morrer no meio da chamada): nada de chamar
+    // de novo às cegas. Só a reconsulta diz se a Meta publicou (PUBLISHED) ou não (FINISHED,
+    // que tira a marca e volta para cá), M10.
+    if (post.externalPostId === null && hasUnconfirmedPublish(post)) {
+      const touched = await updatePublishing(post, { lockedAt: now });
+      if (touched === null) {
+        return 'stale';
+      }
+      return (await scheduleStatusCheck(touched, 0, followUps, now))
+        ? 'recheck:unconfirmed'
+        : 'stale';
     }
     const containerId = post.externalContainerId;
     const loadedAccount = await loadEngineAccount(db, post.socialAccountId);
     const problem = accountProblem(post, loadedAccount);
+    const willPublish = post.externalPostId === null && problem === null && loadedAccount !== null;
+    // Renova o lock antes de publicar (INSTAGRAM-094). Se o media_publish vai ser chamado, a
+    // marca de media_publish sem resposta entra no mesmo UPDATE, ANTES da chamada (M10): o
+    // processo que morre no meio dela (OOM, kill -9, máquina que cai) deixa o container
+    // marcado, e a reconsulta que cair depois do prazo o mantém em vez de descartá-lo. A
+    // resposta tira a marca: o id da mídia (publicado) ou a recusa da Meta (tratador).
+    let current = await updatePublishing(
+      post,
+      willPublish ? { lockedAt: now, publishMeta: withUnconfirmedMark() } : { lockedAt: now },
+      willPublish ? [isNull(posts.externalPostId)] : [],
+    );
+    if (current === null) {
+      return 'stale';
+    }
     if ((problem !== null || loadedAccount === null) && current.externalPostId === null) {
       await handlePublishFailure(
         {
@@ -885,10 +928,13 @@ export async function runPublishContainer(
         return 'failed:publish';
       }
       // Gravado na hora, antes de qualquer outra chamada: uma reexecução retoma daqui sem
-      // publicar duas vezes (INSTAGRAM-095).
-      const saved = await updatePublishing(current, { externalPostId: mediaId }, [
-        isNull(posts.externalPostId),
-      ]);
+      // publicar duas vezes (INSTAGRAM-095). Com o id, a marca de media_publish sem resposta
+      // sai: a resposta veio.
+      const saved = await updatePublishing(
+        current,
+        { externalPostId: mediaId, publishMeta: withoutUnconfirmedMark() },
+        [isNull(posts.externalPostId)],
+      );
       await recordPublishSuccess(db, current, PublishStage.Publish, request, { id: mediaId });
       if (saved === null) {
         logger.error(

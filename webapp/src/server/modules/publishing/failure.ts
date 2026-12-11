@@ -20,7 +20,7 @@ import {
 } from '@/shared/rules/publishing';
 import { cleanMultilineText } from '@/shared/rules/text';
 import { type PublicMediaBridge, releasePostMedia } from './bridge';
-import { isPermanentPublishError, publishFailureMessage } from './errors';
+import { isPermanentPublishError, mediaPublishUnanswered, publishFailureMessage } from './errors';
 import { type PublishPayload, recordPublishFailure } from './publish-logger';
 import { type EnginePostRow, lockEnginePost } from './records';
 
@@ -34,17 +34,20 @@ import { type EnginePostRow, lockEnginePost } from './records';
  * - "Falhou" com o motivo em pt-BR (`last_error`), `last_error_is_permanent`, a próxima
  *   tentativa pelo backoff (1m/5m/15m/1h/4h) ou nula, e o lock sempre solto;
  * - o container fica quando a falha é transitória na etapa `publish` e ele ainda vale (< 24 h):
- *   o retry não cria outro, e o container ganha a marca de `media_publish` sem resposta
- *   (`publish_meta.publish_unconfirmed`); e também na 6ª falha transitória dessa etapa
- *   (esgotou), como marca de que o `media_publish` pode ter saído (`publishOutcomeUnknown`: a
- *   página troca o "Publicar de novo" pelo que conferir, M10/ARQUITETURA §25). O container
- *   marcado fica também quando a falha não diz nada sobre ele (`containerUnaffected`: a
- *   reconsulta do status ficou sem resposta ou foi recusada pela conta, ou a conta do post
- *   deixou de valer) e ele ainda vale: só a reconsulta responde se a Meta publicou, e
- *   descartá-lo levaria o retry (ou o "Publicar de novo") a criar outro e publicar em dobro —
- *   além do Laravel, que o descartava. Senão container, `container_created_at` e `publish_meta`
- *   são zerados. A ponte é solta sempre que o motor não vai voltar sozinho (container
- *   descartado ou falha definitiva; erro ao soltar vira aviso, sem interromper);
+ *   o retry não cria outro. Com o `media_publish` sem resposta (rede, prazo, HTTP ≥ 500, 2xx
+ *   malformado, `mediaPublishUnanswered`) ele fica com a marca `publish_meta.publish_unconfirmed`
+ *   (gravada pelo `publish-container` antes da chamada) — também na 6ª falha (esgotou), como
+ *   marca de que o `media_publish` pode ter saído (`publishOutcomeUnknown`: a página troca o
+ *   "Publicar de novo" pelo que conferir, M10/ARQUITETURA §25). Com a recusa da Meta (HTTP 4xx:
+ *   limite de chamadas, código desconhecido) o post não saiu: o container fica sem a marca para
+ *   o retry automático e, na 6ª, sai como no Laravel. O container marcado fica também quando a
+ *   falha não diz nada sobre ele (`containerUnaffected`: a reconsulta do status ficou sem
+ *   resposta ou foi recusada pela conta, ou a conta do post deixou de valer) e ele ainda vale:
+ *   só a reconsulta responde se a Meta publicou, e descartá-lo levaria o retry (ou o "Publicar
+ *   de novo") a criar outro e publicar em dobro — além do Laravel, que o descartava. Senão
+ *   container, `container_created_at` e `publish_meta` são zerados. A ponte é solta sempre que
+ *   o motor não vai voltar sozinho (container descartado ou falha definitiva; erro ao soltar
+ *   vira aviso, sem interromper);
  * - erro 190 marca a conta inteira como `expired` (se ainda não estava), com auditoria e
  *   **sem** o aviso "Reconecte o Instagram" (INSTAGRAM-351): o aviso é o desta falha;
  * - aviso "Post não publicado" (e-mail, linha em `notifications` e push) aos gestores (ou
@@ -121,14 +124,24 @@ export async function handlePublishFailure(
     );
     const outcome = failureOutcome(current.publishAttempts, permanent, now);
     const message = outcome.exhausted ? attemptsExhaustedMessage(outcome.attempts, reason) : reason;
-    // Transitória no `media_publish`: o retry reconsulta o container em vez de criar outro.
-    // Esgotada (6ª), o container fica mesmo assim — a Meta pode ter publicado e não há retry
+    const transientOnPublish =
+      !permanent && input.stage === PublishStage.Publish && current.externalContainerId !== null;
+    // `media_publish` sem resposta (rede, prazo, 5xx, 2xx malformado): o retry reconsulta o
+    // container em vez de criar outro, e a marca (gravada antes da chamada) fica. Esgotada
+    // (6ª), o container fica mesmo assim — a Meta pode ter publicado e não há retry
     // automático: é a marca que barra o "Publicar de novo" cego (publishOutcomeUnknown).
     const unconfirmedOnPublish =
-      !permanent &&
-      input.stage === PublishStage.Publish &&
-      current.externalContainerId !== null &&
+      transientOnPublish &&
+      mediaPublishUnanswered(input.error) &&
       (outcome.definitive || hasUsableContainer(current, now));
+    // A Meta respondeu e recusou (4xx: limite de chamadas, código desconhecido): o post não
+    // saiu. O container fica para o retry automático, sem a marca; esgotada (6ª), sai como no
+    // Laravel e o "Publicar de novo" continua valendo.
+    const refusedOnPublish =
+      transientOnPublish &&
+      !mediaPublishUnanswered(input.error) &&
+      !outcome.definitive &&
+      hasUsableContainer(current, now);
     // A reconsulta do container marcado não respondeu (ou a conta caiu antes dela): ele fica,
     // transitória ou definitiva — o próximo retry, ou o reagendamento depois de reconectar,
     // o reconsulta; o vencido sai no `enterPublishing` (INSTAGRAM-225).
@@ -137,7 +150,8 @@ export async function handlePublishFailure(
       input.containerUnaffected === true &&
       hasUnconfirmedPublish(current) &&
       hasUsableContainer(current, now);
-    const keptContainer = unconfirmedOnPublish || unconfirmedUnanswered;
+    const keptContainer = unconfirmedOnPublish || refusedOnPublish || unconfirmedUnanswered;
+    const { [PUBLISH_UNCONFIRMED_META_KEY]: _mark, ...unmarkedMeta } = current.publishMeta ?? {};
     const after = await transitionPost(tx, current, PostStatus.Failed, {
       publishAttempts: outcome.attempts,
       lastError: message,
@@ -147,10 +161,12 @@ export async function handlePublishFailure(
       lockedAt: null,
       lockedBy: null,
       ...(unconfirmedOnPublish
-        ? { publishMeta: { ...(current.publishMeta ?? {}), [PUBLISH_UNCONFIRMED_META_KEY]: true } }
-        : keptContainer
-          ? {}
-          : { externalContainerId: null, containerCreatedAt: null, publishMeta: null }),
+        ? { publishMeta: { ...unmarkedMeta, [PUBLISH_UNCONFIRMED_META_KEY]: true } }
+        : refusedOnPublish
+          ? { publishMeta: Object.keys(unmarkedMeta).length === 0 ? null : unmarkedMeta }
+          : keptContainer
+            ? {}
+            : { externalContainerId: null, containerCreatedAt: null, publishMeta: null }),
     });
     // Linha automática do model Post (status), sem causador: o job não tem usuário.
     await auditModelChange(

@@ -365,6 +365,8 @@ describe('token válido e renovação', () => {
   it('refresh recusado marca expired com a instrução e avisa uma vez, mesmo com duas renovações ao mesmo tempo (MIDIA-071, MIDIA-262, MIDIA-287)', async () => {
     const { client, gestor } = await clientWithGestor();
     const connection = await createCloudConnection({ clientId: client.id, state: 'expiredToken' });
+    // Duas respostas à disposição, mas uma chamada só, na ordem que for: a renovação trava a
+    // linha (FOR UPDATE) com a chamada dentro, e a segunda acha a conexão já expirada.
     http
       .on('POST', GOOGLE_TOKEN_URL)
       .replyFixture('google/invalid_grant.json', { status: 400, times: 2 });
@@ -373,6 +375,7 @@ describe('token válido e renovação', () => {
       refreshCloudConnection(connection.id),
     ]);
     expect(results.every((r) => r.status === 'rejected')).toBe(true);
+    expect(http.calls().filter((call) => call.method === 'POST')).toHaveLength(1);
     for (const r of results) {
       expect((r as PromiseRejectedResult).reason).toBeInstanceOf(CloudApiError);
       expect(((r as PromiseRejectedResult).reason as CloudApiError).isAuthorizationLost()).toBe(
