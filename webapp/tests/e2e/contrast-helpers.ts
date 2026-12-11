@@ -13,7 +13,23 @@ export async function textContrast(
   locator: Locator,
   pseudo: '::placeholder' | null = null,
 ): Promise<number> {
-  return locator.evaluate((element, pseudoElement) => {
+  return paintContrast(locator, { pseudo, property: 'color' });
+}
+
+/**
+ * Contraste (WCAG 1.4.11, objeto gráfico) do traço de um elemento SVG — o `stroke` calculado,
+ * que já resolve classes e variáveis CSS do tema — com o fundo atrás dele, pela mesma composição
+ * do `textContrast`.
+ */
+export async function strokeContrast(locator: Locator): Promise<number> {
+  return paintContrast(locator, { pseudo: null, property: 'stroke' });
+}
+
+async function paintContrast(
+  locator: Locator,
+  options: { pseudo: '::placeholder' | null; property: 'color' | 'stroke' },
+): Promise<number> {
+  return locator.evaluate((element, { pseudo: pseudoElement, property }) => {
     const canvas = document.createElement('canvas');
     canvas.width = 1;
     canvas.height = 1;
@@ -43,7 +59,8 @@ export async function textContrast(
         layers.unshift(color);
       }
     }
-    const textColor = getComputedStyle(element, pseudoElement).color;
+    const style = getComputedStyle(element, pseudoElement);
+    const textColor = property === 'stroke' ? style.stroke : style.color;
     // Pinta o fundo opaco, os semitransparentes por cima (de fora para dentro) e lê o resultado;
     // depois o texto, também com o alfa dele, por cima do fundo composto.
     context.clearRect(0, 0, 1, 1);
@@ -67,5 +84,5 @@ export async function textContrast(
     const text = luminance(tr, tg, tb);
     const back = luminance(br, bg, bb);
     return (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05);
-  }, pseudo);
+  }, options);
 }

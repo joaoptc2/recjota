@@ -608,12 +608,13 @@ test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicia
         .evaluate((image: HTMLImageElement) => (image.complete ? image.naturalWidth : 0)),
     )
     .toBeGreaterThan(0);
-  // Relatórios: "indisponível" e o próximo passo, sem número inventado.
+  // Relatórios sem coleta ainda: o vazio do portal (o próximo passo), sem número inventado.
   await page.goto('/portal/relatorios');
-  await expect(page.getByTestId('portal-reports-metrics')).toContainText('indisponível');
-  await expect(page.getByTestId('portal-reports-unavailable')).toContainText(
-    'Relatórios indisponíveis por enquanto',
+  await expect(page.getByTestId('metrics-empty')).toContainText(
+    'Ainda não há métricas para este período',
   );
+  await expect(page.getByTestId('metrics-stats')).toHaveCount(0);
+  await expect(page.getByText('Exportar CSV')).toHaveCount(0);
 });
 
 test('visualizador do cliente só vê: sem "Aprovar", sem "Aprovar todos" e sem decidir; comenta; post de outro cliente → 403', async ({

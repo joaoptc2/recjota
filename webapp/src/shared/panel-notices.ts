@@ -64,6 +64,8 @@ export const PANEL_ERRORS = Object.freeze({
     'Não foi possível salvar a logo agora. Tente de novo em alguns minutos; se continuar, avise o responsável pelo sistema.',
   // Biblioteca sem nenhum cliente acessível (MIDIA-128, TELAS-054): volta para Clientes.
   'sem-cliente-biblioteca': 'Você precisa de ao menos um cliente atribuído para usar a biblioteca.',
+  // Relatórios sem nenhum cliente acessível (METRICAS-081, TELAS-054).
+  'sem-cliente-relatorios': 'Você precisa de ao menos um cliente atribuído para ver relatórios.',
   // Novo post sem nenhum cliente acessível (POSTS-142, TELAS-054).
   'sem-cliente-posts': 'Você precisa de ao menos um cliente atribuído para criar posts.',
   // Conexão do Instagram (seção 24): sem as credenciais no .env, sem o Redis para guardar o

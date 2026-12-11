@@ -238,9 +238,6 @@ export const QUEUE_MESSAGES = Object.freeze({
     'Este perfil não está mais ativo no sistema. Se acha que é um engano, fale com a agência.',
   portalNoClientTitle: 'Nenhum perfil vinculado à sua conta',
   portalNoClientHint: 'Peça à agência para vincular seu usuário ao cliente certo.',
-  reportsUnavailableTitle: 'Relatórios indisponíveis por enquanto',
-  reportsUnavailableHint:
-    'Os números do perfil e o relatório mensal em PDF aparecem aqui assim que a agência ligar a coleta de métricas. Se precisar de algum número agora, peça à equipe da agência.',
 });
 
 /**

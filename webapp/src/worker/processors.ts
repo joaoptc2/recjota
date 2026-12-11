@@ -11,6 +11,12 @@ import { refreshInstagramTokens } from '@/server/modules/instagram/token-refresh
 import { processInstagramWebhook } from '@/server/modules/instagram/webhook';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
 import {
+  dispatchAccountMetrics,
+  dispatchPostMetrics,
+  syncAccountMetrics,
+  syncPostMetrics,
+} from '@/server/modules/metrics/collection';
+import {
   checkContainers,
   dispatchDuePosts,
   prunePublishLogs,
@@ -95,6 +101,22 @@ export const processors: ProcessorRegistry = {
     };
   },
   [JobName.ImportCloudFile]: (data, { logger }) => runCloudImport(data, { logger }),
+  // Métricas (Fase D, passo D1; ARQUITETURA, seção 27). Payloads só com ids e o dia: nunca o
+  // token. As linhas e o resumo dos "comandos" do Laravel vão para o resultado do job.
+  [JobName.DispatchAccountMetrics]: async (_data, { logger }) => {
+    const result = await dispatchAccountMetrics({ now: new Date(), logger });
+    return { queued: result.queued, lines: result.lines, summary: result.summary };
+  },
+  [JobName.DispatchPostMetrics]: async (_data, { logger }) => {
+    const result = await dispatchPostMetrics({ now: new Date(), logger });
+    return { queued: result.queued, summary: result.summary };
+  },
+  [JobName.SyncAccountMetrics]: async (data, { logger }) => ({
+    outcome: await syncAccountMetrics(data, { now: new Date(), logger }),
+  }),
+  [JobName.SyncPostMetrics]: async (data, { logger }) => ({
+    outcome: await syncPostMetrics(data, { now: new Date(), logger }),
+  }),
   [JobName.CleanupLogs]: async (_data, { logger }) => ({
     publishLogs: await prunePublishLogs({ now: new Date(), logger }),
   }),

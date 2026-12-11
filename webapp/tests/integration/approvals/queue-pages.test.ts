@@ -272,7 +272,7 @@ describe('telas da fila e do portal', () => {
     expect(queue).not.toContain('Quando um post for enviado para aprovação');
     expect(queue).not.toContain('Situação dos posts na fila');
 
-    const reports = markup(await PortalReportsPage());
+    const reports = markup(await PortalReportsPage(params()));
     expect(reports).toContain('Nenhum perfil vinculado à sua conta');
   });
 
@@ -303,16 +303,21 @@ describe('telas da fila e do portal', () => {
     });
   });
 
-  it('Relatórios: "indisponível" e o próximo passo, sem número inventado nem exportação (APROVACAO-138, TELAS-181)', async () => {
+  it('Relatórios: o painel enxuto, sem coleta ainda: o estado vazio do portal, sem número inventado, sem exportação nem horário UTC (APROVACAO-138, TELAS-181)', async () => {
     const s = await approvalScenario();
     if (s.approver === undefined) throw new Error('sem aprovador');
     await signIn(s.approver.id);
-    const html = markup(await PortalReportsPage());
+    const html = markup(await PortalReportsPage(params()));
     expect(html).toContain('Como o perfil está indo');
-    expect(html).toContain('indisponível');
-    expect(html).toContain('Relatórios indisponíveis por enquanto');
+    expect(html).toContain('Ainda não há métricas para este período');
+    expect(html).toContain(
+      'Os números do Instagram chegam aqui todo dia de madrugada, a partir do primeiro dia com a conta conectada.',
+    );
+    expect(html).toContain('aria-current="page"');
     expect(html).not.toContain('Exportar CSV');
     expect(html).not.toContain('Gerar PDF');
+    expect(html).not.toContain('UTC');
+    expect(html).not.toContain('0 de 0 posts');
   });
 });
 

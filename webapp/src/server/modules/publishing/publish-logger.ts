@@ -4,7 +4,7 @@ import type { DbOrTx } from '@/server/db/client';
 import { publishLogs, socialAccounts } from '@/server/db/schema';
 import { InstagramApiError } from '@/server/integrations/instagram/errors';
 import { getEnv } from '@/server/lib/env';
-import { maskSecret, scrubSecrets } from '@/server/lib/secret-mask';
+import { maskPayloadSecrets, PAYLOAD_SECRET_KEYS, scrubSecrets } from '@/server/lib/secret-mask';
 import { readSecretColumn } from '@/server/modules/instagram/tokens';
 import type { PublishStage } from '@/shared/enums/publish-stage';
 import { cleanMultilineText } from '@/shared/rules/text';
@@ -22,13 +22,7 @@ import { cleanMultilineText } from '@/shared/rules/text';
  */
 
 /** Chaves cujo valor texto é sempre mascarado, esteja onde estiver no payload. */
-export const PUBLISH_LOG_SECRET_KEYS: readonly string[] = Object.freeze([
-  'access_token',
-  'client_secret',
-  'refresh_token',
-  'token',
-  'app_secret',
-]);
+export const PUBLISH_LOG_SECRET_KEYS: readonly string[] = PAYLOAD_SECRET_KEYS;
 
 /** O post como o motor o tem em mãos: id, contador de tentativas e a conta. */
 export interface PublishLogPost {
@@ -46,26 +40,11 @@ type Secrets = ReadonlyArray<string | null | undefined>;
  * e chave) sai também sem NUL, sem os demais controles e sem os de direção (`cleanMultilineText`): a
  * resposta e a mensagem de erro trazem texto da Meta (o `status` do container, o
  * `error_user_msg`), e o Postgres recusa o `\u0000` em `jsonb` e o NUL em `text` — o job
- * cairia ao gravar o log (passo C2).
+ * cairia ao gravar o log (passo C2). A implementação é a de `maskPayloadSecrets` (também usada
+ * no `raw` das métricas, Fase D).
  */
 export function maskPublishPayload(data: unknown, secrets: Secrets): unknown {
-  if (Array.isArray(data)) {
-    return data.map((item) => maskPublishPayload(item, secrets));
-  }
-  if (data !== null && typeof data === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [rawKey, value] of Object.entries(data as Record<string, unknown>)) {
-      // A chave também vem da Meta (a resposta crua): sem NUL nem controles, como os valores.
-      const key = cleanMultilineText(rawKey);
-      if (typeof value === 'string' && PUBLISH_LOG_SECRET_KEYS.includes(key.toLowerCase())) {
-        out[key] = maskSecret(value);
-      } else {
-        out[key] = maskPublishPayload(value, secrets);
-      }
-    }
-    return out;
-  }
-  return typeof data === 'string' ? cleanMultilineText(scrubSecrets(data, secrets)) : data;
+  return maskPayloadSecrets(data, secrets, PUBLISH_LOG_SECRET_KEYS);
 }
 
 /** Os segredos que não podem aparecer no log deste post. */

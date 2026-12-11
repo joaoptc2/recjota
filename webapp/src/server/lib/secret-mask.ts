@@ -1,4 +1,5 @@
 import 'server-only';
+import { cleanMultilineText } from '@/shared/rules/text';
 
 /**
  * Mascaramento de segredos para log, `publish_logs`, auditoria e mensagens de erro
@@ -76,4 +77,45 @@ export function scrubSecrets(
     }
   }
   return result;
+}
+
+/** Chaves cujo valor texto é sempre mascarado, esteja onde estiver no payload. */
+export const PAYLOAD_SECRET_KEYS: readonly string[] = Object.freeze([
+  'access_token',
+  'client_secret',
+  'refresh_token',
+  'token',
+  'app_secret',
+]);
+
+/**
+ * Máscara por chave (`PAYLOAD_SECRET_KEYS`, sem diferenciar maiúsculas) e por valor (os
+ * `secrets`, crus ou codificados para URL), em qualquer profundidade de um JSON vindo de uma
+ * API. Todo texto (valor e chave) sai também sem NUL, sem os demais controles e sem os de
+ * direção (`cleanMultilineText`): o Postgres recusa o `\u0000` em `jsonb` e o NUL em `text`.
+ * Usado no `publish_logs` (INSTAGRAM-121) e no `raw` das métricas (as URLs de paginação dos
+ * insights da Graph API trazem o `access_token`).
+ */
+export function maskPayloadSecrets(
+  data: unknown,
+  secrets: ReadonlyArray<string | null | undefined>,
+  secretKeys: readonly string[] = PAYLOAD_SECRET_KEYS,
+): unknown {
+  if (Array.isArray(data)) {
+    return data.map((item) => maskPayloadSecrets(item, secrets, secretKeys));
+  }
+  if (data !== null && typeof data === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [rawKey, value] of Object.entries(data as Record<string, unknown>)) {
+      // A chave também vem de fora (a resposta crua): sem NUL nem controles, como os valores.
+      const key = cleanMultilineText(rawKey);
+      if (typeof value === 'string' && secretKeys.includes(key.toLowerCase())) {
+        out[key] = maskSecret(value);
+      } else {
+        out[key] = maskPayloadSecrets(value, secrets, secretKeys);
+      }
+    }
+    return out;
+  }
+  return typeof data === 'string' ? cleanMultilineText(scrubSecrets(data, secrets)) : data;
 }

@@ -5,7 +5,7 @@ import { clients } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { createPostComment } from '@/server/modules/approvals/actions/comment';
 import { decideFromPortal } from '@/server/modules/approvals/actions/decide';
-import { getPortalHome, getPortalPost, getPortalReports } from '@/server/modules/portal/queries';
+import { getPortalHome, getPortalPost } from '@/server/modules/portal/queries';
 import { PostStatus, RoleName } from '@/shared/enums';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { approvalScenario, commentsOf, reloadPost } from '../../helpers/approvals';
@@ -362,30 +362,5 @@ describe('cliente arquivado no portal (PORTAL-ARQUIVADO-404)', () => {
     await expect(
       createPostComment(await contextFor(s.gestor), { postUlid: post.ulid, body: 'Nota' }),
     ).rejects.toBeInstanceOf(ForbiddenError);
-  });
-});
-
-describe('Relatórios do portal (APROVACAO-138)', () => {
-  beforeEach(async () => {
-    await resetDb();
-    await resetRedis();
-  });
-
-  it('`reports.view`: aprovador e visualizador abrem; sem papel → 403; sem cliente, o estado próprio', async () => {
-    const s = await approvalScenario();
-    const approver = s.ctx.approver;
-    if (approver === null) throw new Error('sem aprovador');
-    expect(await getPortalReports(approver)).toEqual({ clientName: 'Acme Café' });
-    expect(await getPortalReports(s.ctx.viewer)).toEqual({ clientName: 'Acme Café' });
-    const lonely = await contextFor(await createUser({ role: RoleName.ClientViewer }));
-    expect(await getPortalReports(lonely)).toEqual({ clientName: null });
-    const nobody = await contextFor(
-      await createUser({
-        role: null,
-        type: 'client',
-        clients: [{ client: s.client, role: RoleName.ClientViewer }],
-      }),
-    );
-    await expect(getPortalReports(nobody)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

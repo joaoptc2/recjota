@@ -467,9 +467,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | renovar-tokens-nuvem | diário 03:20 | força a renovação de toda conexão Drive/OneDrive `connected` (mantém vivo o refresh token da Microsoft); acesso perdido → `expired` + aviso ao gestor (seção 26) |
 | limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido e downloads da nuvem que sobraram, `tmp/nuvem-*`, seção 26) e reenfileira as miniaturas de mídia que ficaram `pending` |
 | limpar-sessoes | diário 02:40 | apaga as sessões vencidas (`purgeExpiredSessions`, em `src/server/auth/session-cleanup.ts`, que o worker carrega sem `next/headers`) e, em cascata, as inscrições de avisos presas a elas; idempotente (Fase B, bloco 3: a função existia desde a Fase A sem agendamento, e a sessão de quem não voltava ficava para sempre) |
-| coletar-metricas-contas | diário 04:10 | insights de conta (dia anterior) |
-| coletar-metricas-posts | diário 04:40 | insights dos posts dos últimos 30 dias |
-| relatorios-mensais | dia 1, 09:00 | gera PDF do mês anterior e envia |
+| coletar-metricas-contas | diário 04:10 | `dispatch-account-metrics` (fila `metrics`): um `sync-account-metrics` por conta do Instagram conectada, com o dia anterior em UTC (seção 27) |
+| coletar-metricas-posts | diário 04:40 | `dispatch-post-metrics` (fila `metrics`): um `sync-post-metrics` por post publicado nos últimos 30 dias, até 200 (seção 27) |
+| relatorios-mensais | dia 1, 09:00 | gera PDF do mês anterior e envia (Fase D, passo D2; ainda não registrado) |
 | limpar-logs | diário 02:50 | log de publicação > 90 dias, auditoria > 365 dias |
 | batimento | a cada 5 min | grava batimento do worker e dispara alertas de saúde |
 
@@ -709,9 +709,11 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 ## 9. Relatórios
 
 - PDF white-label renderizado a partir de uma página HTML interna com
-  Playwright (Chromium headless) no worker. CSV com BOM e `;`.
+  Playwright (Chromium headless) no worker (Fase D, passo D2). CSV com BOM e
+  `;` (feito no passo D1).
 - Métricas: mesma coleta tolerante ao catálogo da Meta (código 100 → conjunto
-  menor), "indisponível" quando a API não informa.
+  menor), "indisponível" quando a API não informa. Coleta, resumo, painéis e
+  CSV: seção 27.
 
 ## 10. Segurança
 
@@ -2388,7 +2390,8 @@ Decisões e diferenças em relação ao Laravel:
   servidor para todas as contas do cliente; sem base, a tela diz
   "Melhores horários: indisponível. A conta tem N posts publicados com
   métricas; a sugestão aparece a partir de 30 (faltam M)." (no Laravel, nada
-  aparecia). Sem métricas coletadas (Fase D), é o que se vê.
+  aparecia). Enquanto a coleta diária (Fase D, passo D1, seção 27) não juntar
+  30 posts medidos, é o que se vê.
 - **Story:** a legenda continua editável, com a nota de que Stories não
   levam legenda; o primeiro comentário some do formulário mas o texto já
   digitado continua guardado (campo oculto), como no Laravel (POSTS-347).
@@ -3665,8 +3668,9 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
 
 Passo D2: as filas `/painel/aprovacoes` (agência) e `/portal/aprovacoes`
 (cliente), o "Seu painel" do portal (`/portal`), a página "Post para
-revisão" (`/portal/posts/[ulid]`), os "Relatórios" do portal no estado
-"indisponível" (métricas são da Fase D) e o layout white-label do portal.
+revisão" (`/portal/posts/[ulid]`), os "Relatórios" do portal (no D2 no
+estado "indisponível"; o painel de métricas veio no passo D1 da Fase D,
+seção 27) e o layout white-label do portal.
 As telas só apresentam: enviar, decidir, "Aprovar todos", comentar, revogar
 e reemitir passam pelos casos de uso do D1 (seção 21), que ganharam o que a
 fila precisava (versão da tela, itens da tela, status escondidos do
@@ -3689,7 +3693,8 @@ Push são do D3. Onde mora cada coisa:
   500 primeiros — antes a lista inteira era descartada e nada era aprovado).
 - **Servidor**: `src/server/modules/approvals/queue.ts` (`getApprovalQueue`
   dos dois lados), `src/server/modules/portal/queries.ts` (`getPortalHome`,
-  `getPortalPost`, `getPortalReports`), `toLinkRows`/`LINKS_PER_POST` em
+  `getPortalPost`; os Relatórios passaram para `getPortalReportsPage`, em
+  `src/server/modules/metrics/queries.ts`, seção 27), `toLinkRows`/`LINKS_PER_POST` em
   `approvals/queries.ts` (as linhas "Links enviados" da página do post e da
   fila), `form-actions.ts` (`submitFromQueueAction`, `decideFromQueueAction`,
   `approveAllAction`) e as Server Actions `enviarPelaFila`, `decidirNaFila`
@@ -3856,9 +3861,8 @@ Push são do D3. Onde mora cada coisa:
   `client_user.id`. No Laravel a fila ficava no primeiro cliente
   (`clients()->first()`, sem ordem) e o post do outro abria sem poder ser
   decidido (APROVACAO-068/211, TELAS-420). Datas no fuso do cliente de cada
-  post. **Relatórios ainda não:** sem métricas até a Fase D, a tela mostra o
-  nome do primeiro vínculo e "indisponível" (`getPortalReports` devolve só
-  esse nome); levar a união aos relatórios é contrato da Fase D (abaixo).
+  post. Os Relatórios também usam a união (Fase D, passo D1, seção 27): o
+  primeiro vínculo é o padrão e um seletor troca para os outros clientes.
 - **Seu painel:** faixa "{n} post aguarda sua aprovação" para quem decide e
   "{n} post aguarda aprovação" para o visualizador (APROVACAO-331), com
   "Decidir em Aprovações"/"Ver em Aprovações"; o prazo é o do pedido da
@@ -3899,9 +3903,9 @@ Push são do D3. Onde mora cada coisa:
   de acesso negado (`titleOrHttpInterrupt`, seção 15). A página e o
   `generateMetadata` fazem uma leitura só (`loadPortalPostPage`, seção 15).
 - **Relatórios:** `reports.viewAny`; sem cliente, "Nenhum perfil vinculado à
-  sua conta"; com cliente, "Seguidores" e "Alcance no mês" como
-  "indisponível" e o próximo passo (os números chegam com a Fase D). Nada de
-  zero inventado, exportação ou PDF.
+  sua conta"; com cliente, o painel de métricas em modo portal (seção 27):
+  sem exportação, sem PDF e sem nada técnico; sem coleta, o vazio "Ainda não
+  há métricas para este período", sem zero inventado.
 - **Casca:** "Seu painel" é o primeiro item do menu (no Laravel não havia
   link para ele, TELAS-210); barra inferior = Seu painel, Aprovações,
   Relatórios, Calendário. O menu só mostra Aprovações com `posts.view` e
@@ -3922,12 +3926,10 @@ Push são do D3. Onde mora cada coisa:
   `queueHref('agency', {})`; o push do aprovador abre o cartão
   (`queueHref('portal', { post })`). O "Seu painel" ganhou o botão "Avisos
   neste aparelho" para quem decide.
-- **Fase D (métricas):** `/portal/relatorios` troca os `Stat` sem valor pelo
-  painel de métricas; `getPortalReports` já confere `reports.viewAny` e hoje
-  devolve só o nome do primeiro vínculo. Com as métricas, os relatórios
-  passam a usar a união dos clientes do usuário, como a fila e o "Seu painel"
-  (um seletor de cliente ou o nome do cliente em cada bloco), com teste —
-  até lá TELAS-420, APROVACAO-068 e APROVACAO-211 dizem que não usam.
+- **Fase D (métricas):** feito no passo D1 (seção 27): `/portal/relatorios`
+  mostra o painel de métricas e usa a união dos clientes do usuário, com o
+  seletor de cliente e o primeiro vínculo como padrão
+  (`getPortalReportsPage`; TELAS-420, APROVACAO-068 e APROVACAO-211).
 - **Casos de uso:** `approveAllPending(ctx, { clientUlid?, items? }, now)` →
   `{ approved, skipped, message }`; `decideFromPortal(ctx, { postUlid,
   decision, note, expectedVersion }, now)`; `getApprovalQueue(ctx, área,
@@ -4150,7 +4152,7 @@ no portal). Onde mora cada coisa:
     cloudConnectionId })` (sem cliente ou com o cliente arquivado, "um
     cliente" e o link do painel; chamado a cada perda de acesso da nuvem
     desde o passo C3, seção 26).
-  - Fase D (relatórios): `notifyMonthlyReportReady(db, outbox, { reportId })`
+  - Fase D, passo D2 (relatórios): `notifyMonthlyReportReady(db, outbox, { reportId })`
     — link do portal para o usuário do cliente, do painel (`?cliente=`) para
     a agência; nome do anexo `relatorio-aaaa-mm-{cliente}.pdf`
     (`reportFilename`, o `Report::filename` do Laravel; nome de cliente que
@@ -5529,3 +5531,307 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   cenário cifrados (`tests/e2e/app-crypto.ts`); o servidor falso guarda, por
   conta do Google, os arquivos que o app já leu (o que o `drive.file` deixa
   listar).
+
+## 27. Fase D — métricas: como ficou e decisões
+
+Passo D1 da Fase D: coleta diária dos insights do Instagram (contas e posts),
+resumo do período, painel de métricas da agência (`/painel/relatorios`) e do
+portal (`/portal/relatorios`, com a união dos clientes do usuário), exportação
+CSV e o melhor horário do composer passando a ter dado. Paridade em
+`docs/paridade/metricas-relatorios.md` (e os itens de relatórios de `telas.md`,
+`auth-usuarios-permissoes.md`, `aprovacao-portal-notificacoes.md`,
+`instagram-publicacao.md`, `clientes-configuracoes-saude-lgpd.md`,
+`midia-nuvem.md` e `posts-calendario-tarefas.md`). O PDF (geração, lista,
+download e envio mensal) é do passo D2; LGPD, saúde e backup, do D3; o
+importador, a CLI no container e o deploy, do D4.
+
+### Onde fica
+
+- **Código puro** (`src/shared/rules/metrics.ts`): `round`/`number_format` do
+  PHP (`phpRound`, `phpNumberFormat`: metade para longe do zero com
+  pré-arredondamento, nunca "-0"; METRICAS-285), "indisponível"
+  (`formatMetricNumber`, `formatMetricPercent`), variações e dicas
+  (`followersDelta`/`Hint`/`Tone`, `reachChangePercent`/`Hint`/`Tone`,
+  `engagementChangePoints`/`engagementHint`), a taxa (`engagementRateOf`, 4
+  casas, teto `ENGAGEMENT_RATE_MAX`), agregações (`sumOrNull`,
+  `averageEngagement`, `followersAtEdge`, `dailySeries`, `sortTopPosts`,
+  `lastSixMonths`), dias UTC (`utcDayRange`, `previousUtcDayRange`), o gráfico
+  (`polyline`), o período (`parseMetricsPeriod`, `dashboardRange`,
+  `rangeLabel`, `parseCsvQuery`, `csvRange`, `currentLocalMonth`,
+  `csvParamsFor`), a legenda dos melhores posts (`topPostCaption`, 70 de
+  largura), o CSV (`csvField`, `buildCsv`, `csvText`, `metricsCsv`,
+  `csvFilename`) e os textos (`METRICS_MESSAGES`). `src/shared/metrics-view.ts`:
+  o que as telas recebem e `REPORT_ROUTES`.
+- **Integração** (`src/server/integrations/instagram/insights.ts`): interface
+  `SocialInsights` (`accountSnapshot`, `accountDailyInsights(conta, dia)`,
+  `mediaInsights(conta, post)`), separada do `SocialPublisher`, com a
+  implementação `InstagramInsights` sobre o mesmo `InstagramClient` do passo C1
+  (`getSocialInsights()` em `index.ts`). Conjuntos de métricas do maior para o
+  menor (`ACCOUNT_SERIES_SETS`, `ACCOUNT_TOTAL_SETS`, `mediaMetricSets(tipo)`);
+  só o código 100 passa ao conjunto seguinte; nenhum aceito → log
+  "Instagram: nenhuma métrica aceita para a consulta" e tudo nulo.
+- **Servidor** (`src/server/modules/metrics/`): `collection.ts` (despachantes
+  e as duas coletas), `summary.ts` (`computeMetricsSummary`, `latestMetricsOf`,
+  `hasCollectedAnything`, o cache), `queries.ts` (`getAgencyReports`,
+  `getPortalReportsPage` e as versões memorizadas por requisição para a página
+  e o `generateMetadata`), `csv.ts` (`exportMetricsCsv`) e `csv-request.ts`
+  (o que o route handler chama).
+- **Jobs** (fila `metrics`, `attempts: 1`): `dispatch-account-metrics` e
+  `dispatch-post-metrics` (agendadores `coletar-metricas-contas` 04:10 e
+  `coletar-metricas-posts` 04:40 UTC, seção 6), `sync-account-metrics`
+  (`{socialAccountId, date}`) e `sync-post-metrics` (`{postId}`). Concorrência
+  da fila `metrics`: **2** (`QUEUE_CONCURRENCY`; METRICAS-292): às 04:40 até
+  200 jobs de post entram juntos, e o Laravel os rodava um a um; dois por vez
+  não troca o ritmo serial por centenas de chamadas simultâneas à Meta e
+  termina o lote em minutos.
+- **Telas**: `src/app/painel/relatorios/page.tsx`,
+  `src/app/portal/relatorios/page.tsx`, o route handler
+  `src/app/painel/relatorios/[ulid]/exportar.csv/route.ts` (só delega) e os
+  componentes de `src/components/metrics/` (`MetricsDashboard`, `PeriodNav`,
+  `ReportsClientSelector`, `MetricChart`, `TopPostThumb`).
+
+### Coleta
+
+- Despachantes com `tenantScope(systemContext(), …)`: contas do Instagram
+  conectadas e não desconectadas, em ordem de id, com o dia de ontem (UTC);
+  posts publicados nos últimos 30 dias (instante exato), com
+  `external_post_id` e conta conectada, de qualquer tipo e plataforma (como o
+  Laravel, METRICAS-198), do mais recente, até 200. O status do cliente não
+  conta (METRICAS-279). As linhas do comando (`lines`, `summary`) saem no log
+  do job.
+- As chamadas à API ficam **fora** da transação; a gravação é upsert pela
+  chave única (`(social_account_id, date)` e `(post_id, collected_at)`, o
+  `collected_at` no início do dia UTC): repetir no mesmo dia ou duas coletas ao
+  mesmo tempo atualizam a mesma linha. A coleta grava o que veio, inclusive
+  nulo (uma reexecução que recebe nulo troca o valor bom, como no Laravel,
+  METRICAS-289). Seguidores do dia D vêm do snapshot tirado na coleta.
+- Erros: 190 e 10 da conta, e 190 de um post, marcam a conta `expired` com a
+  mensagem acionável, auditoria `updated` (status antigo e novo, sem causador)
+  e **sem aviso** (como o Laravel: o motor já avisa; METRICAS-259).
+- **O 10 de uma mídia não marca de cara** (divergência, METRICAS-300). A Meta já
+  usou o 10 em insights de mídia por motivo da própria mídia ("Not enough viewers
+  for the media to show insights"), e Stories entram na janela de 30 dias; no
+  Laravel isso parava a coleta **e a publicação** da conta inteira até alguém
+  reconectar. Antes de marcar, `mediaFailureOutcome` confere a permissão com os
+  insights da conta (a leitura das 04:10, do dia de ontem UTC, sem gravar): se a
+  conta também nega (10 ou 190), marca com esse erro, como no Laravel; se
+  responde, só aquele post falha (log com `permissao_da_conta: confirmada`); se a
+  confirmação falha por outro motivo, só o log, e amanhã tenta de novo. Custa
+  de duas a quatro chamadas a mais (conforme os conjuntos de métricas que a Meta
+  recusa com 100) **por post** que recebe o 10, sem memória por conta: guardar a
+  confirmação por conta e dia fica para o passo D2. Conferir com a Meta real no
+  passo D4 (PENDENCIAS).
+  A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
+  com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
+  reconexão não marca a conta nova. Cifra que não decifra conta como sem token
+  (o 190 antes do HTTP) e marca a conta para reconectar (METRICAS-290).
+  Qualquer outro erro da API (rate limit, 5xx, rede, 100 nos campos da mídia
+  apagada) só vai para o log ("Métricas: coleta … falhou", com `resultado`),
+  sem gravar e sem nova tentativa. Erro que não é da API (banco, bug) derruba o
+  job, como no Laravel.
+- `raw` (`jsonb`): as chaves do Laravel (`snapshot`, `serie`, `totais`,
+  `fields`, `insights`), **sem** o token (as URLs de paginação da Meta o
+  trazem; `maskPayloadSecrets`) e sem NUL. Número que não é inteiro finito e
+  não negativo vira nulo (a coluna é `bigint` com sinal no Postgres;
+  METRICAS-257); taxa acima de 9999,9999 (não cabe em `numeric(8,4)`) vira nula
+  com aviso no log, em vez de derrubar a gravação.
+- **Decisões mantidas do Laravel, de propósito:** o pedido do dia é
+  `since`/`until` do dia UTC e grava `values[0]` na data pedida, embora a
+  Meta feche os blocos às 07:00 UTC (METRICAS-286: os dados importados seguem
+  essa convenção; conferir com uma chamada real antes de mudar, PENDENCIAS);
+  Story conta como medido com a taxa de curtidas + comentários (METRICAS-287) e
+  segue a mesma janela de 30 dias (METRICAS-288); sem expurgo de `metrics_*`
+  (METRICAS-293); os meses do resumo são UTC de ponta a ponta (METRICAS-229,
+  revisar na Fase E junto com METRICAS-191).
+
+### Resumo e cache
+
+- `computeMetricsSummary(ctx, clientId, from, to)` devolve `MetricsSummary`,
+  JSON puro: o período em dias UTC inteiros (`from`/`to` ISO, `fromDay`/`toDay`),
+  seguidores nas pontas (soma das contas com dado no primeiro/último dia com
+  seguidores, contas desconectadas incluídas), alcance/impressões/visitas/
+  cliques somados só do que existe (nulo se nenhum dia informou), publicados e
+  medidos **do período**, a média das taxas que existem, o período anterior de
+  mesma duração, até 5 melhores posts (taxa, alcance, mais recente; com
+  miniatura da primeira mídia pela rota autenticada e o `@` da conta, nulo com
+  ela desconectada), a série diária e os 6 meses. As consultas passam pelo
+  `tenantScope` de **quem pede** e filtram o cliente explicitamente; a
+  autorização vem antes, na entrada (METRICAS-114).
+- Cache: `cachedMetricsSummary(metricsSummaryCacheKey(clientId, periodo, to),
+  …)` — Redis, 300 s, chave `{REDIS_PREFIX}:metrics-summary:{client_id}:{periodo}:{dia UTC do fim}`,
+  sem invalidação (como o Laravel, METRICAS-218). Com o Redis fora, calcula
+  direto e registra um aviso: o painel nunca deixa de abrir por causa do cache.
+
+### Telas
+
+- **Agência** (`/painel/relatorios`): `reports.viewAny`; cliente pelo
+  `resolveClientSelection(…, 'required')` (padrão = primeiro por nome; alheio
+  → 403 pela policy, inexistente ou malformado → 404, seção 16) e `view` no
+  cliente; sem nenhum cliente, `/painel/clientes?erro=sem-cliente-relatorios`.
+  Quatro indicadores, "Alcance por dia" (cor do cliente por
+  `resolvePrimaryColor`, ajustada por tema; ver Gráficos) e "Seguidores por dia" (`#059669`), melhores posts,
+  "Mês a mês", "Exportar CSV" e, no lugar do PDF, o bloco "Relatórios em PDF"
+  que diz quando chegam (`FutureSection`, passo D2). Sem dado no período, o
+  vazio com a coleta das 04:10 UTC.
+- **Portal** (`/portal/relatorios`): `reports.viewAny`; **a união dos
+  clientes do usuário** (divergência; METRICAS-110, METRICAS-215,
+  TELAS-420): o padrão é o primeiro vínculo por `client_user.id` (o mesmo do
+  cabeçalho) e o seletor aparece com mais de um cliente; `?cliente=` alheio →
+  403, inexistente ou arquivado → 404. Sem vínculo, "Nenhum perfil vinculado
+  à sua conta". Nada técnico: sem CSV, sem PDF, sem "UTC"; o fuso sai pelo
+  nome amigável ("horário de Brasília", `timezoneLabel`), e na agência
+  continua o IANA ("fuso America/Sao_Paulo", METRICAS-217).
+- **Período** (divergência; METRICAS-063, METRICAS-124): quatro links (7, 30,
+  90, Mês atual) com `aria-current`, não `<select>` que recalcula ao mudar a
+  opção (no teclado, a seta trocaria de período a cada tecla, WCAG 3.2.2). A
+  troca é navegação no navegador (`?periodo=`, o 30 fora da URL): os links
+  continuam montados e o foco fica no ativado; "Calculando…" numa região viva
+  enquanto a tela nova não chega (`useLinkStatus`). Link cria entrada no
+  histórico ("Voltar" desfaz a troca, TELAS-422).
+- **Seletor de cliente** (`ReportsClientSelector`): a forma do
+  `ClientSelector` (lista + "Ver") com o `<Form>` do Next: a troca é navegação
+  sem recarregar, o "Ver" continua com o foco e o período vai junto (campo
+  oculto). A lista é controlada e acompanha o cliente da tela sem remontar
+  (no voltar do navegador também), em vez da `key` do `ClientSelector`.
+- **Gráficos** (`MetricChart`): SVG com `<title>` e descrição, dia sem dado
+  quebra a linha (buraco, não zero), e os valores de cada dia numa tabela
+  ("Ver os valores por dia"). **Cor da linha por tema** (divergência,
+  WCAG 1.4.11): a cor do cliente vale qualquer hex, e um primário quase branco
+  sumia no tema claro (≈1:1) enquanto o índigo padrão da agência ficava em
+  2,8:1 no escuro (tema que só existe aqui). `chartLineColors`
+  (`src/shared/rules/color.ts`) calcula no servidor uma cor para cada tema com
+  3:1 contra o fundo do cartão (`CARD_BACKGROUND`: branco e `slate-900`): a do
+  cliente quando passa; senão a mesma cor misturada com preto (claro) ou branco
+  (escuro) em passos de 5%, só até passar, para manter o tom da marca. A tela
+  troca pelas variáveis CSS `--linha-grafico`/`--linha-grafico-escuro`; o
+  `#059669` dos seguidores passa nos dois temas e fica. O e2e mede o traço
+  calculado contra o cartão nos dois temas, inclusive com `#FEFEFE`. As datas sob o gráfico são o primeiro e o último
+  dia **UTC** da série (divergência, METRICAS-185: o Laravel convertia `from`
+  e `to` para o fuso do cliente, e em São Paulo o rótulo inicial caía no dia
+  anterior ao primeiro ponto); na agência, uma nota diz que os dias são UTC.
+- **Melhores posts**: a legenda quebra a linha (texto longo sem espaço cabe
+  nos 390 px) em vez de `truncate`; "ver no Instagram" só com https do
+  instagram.com, em nova aba, `rel="noopener noreferrer"`; miniatura com a
+  reserva da `useImageFallback` (quadrado cinza com o ícone). **"Mês a mês"**:
+  `@container` — tabela quando o cartão tem largura, um bloco por mês quando é
+  estreito (celular e coluna do portal no desktop), sem rolagem lateral (o e2e
+  pegou a tabela de 5 colunas passando da coluna do portal).
+- Tons dos indicadores: verde/âmbar/neutro como no Laravel, na cor do número
+  (texto grande: contraste mínimo 3:1, conferido no e2e nos temas claro e
+  escuro).
+
+### CSV
+
+- `GET /painel/relatorios/{ulid}/exportar.csv?dias=7|30|90&mes=AAAA-MM`
+  (route handler → `handleMetricsCsv` → `exportMetricsCsv`): sem sessão vai ao
+  login, usuário do cliente vai ao portal; cliente pelo ULID sem escopo, `view`
+  no cliente e `reports.viewAny` (alheio → 403, inexistente → 404, páginas de
+  erro próprias). Só a agência exporta, e a regra mora no **caso de uso**
+  (`isAgency` antes de qualquer leitura → 403), não só no redirecionamento do
+  route handler: o visualizador do cliente tem `reports.view` e `view` no
+  próprio cliente, e outra entrada que reaproveitar `exportMetricsCsv` (o D2,
+  por exemplo) não abre o CSV ao portal. Resposta `text/csv; charset=UTF-8`, anexo
+  `metricas-{slug}-{AAAA-MM-DD}-a-{AAAA-MM-DD}.csv` (datas UTC do intervalo),
+  `Cache-Control: no-store`, `nosniff`.
+- Conteúdo como o `CsvExporter`: BOM, `;`, `\n`, aspas do `fputcsv`; seção 1
+  (uma linha por conta e dia, contas desconectadas com o `@`) e seção 2 (posts
+  publicados no período pela última coleta; conta desconectada com a coluna
+  vazia); célula vazia para indisponível; sem linhas, só títulos e cabeçalhos
+  (200).
+- Decisões: texto que começa com `=`, `+`, `-`, `@` (ou as formas de largura
+  total `＝`, `＋`, `－`, `＠`), tabulação ou quebra de linha ganha `'` (injeção
+  de fórmula; METRICAS-294 — a coluna `conta` sai `'@usuario`); `dias` só
+  exatamente 7, 30 ou 90 e `mes` só 01–12 com ano de 2000 a 2100
+  (`CSV_MONTH_YEARS`), sem transbordo (METRICAS-188, METRICAS-268,
+  METRICAS-282): fora da faixa o `mes` é ignorado como o mês 13 — "9999-12" em
+  São Paulo terminaria no ano 10000 em UTC, que o Postgres recusa (era 500) —,
+  e o ano entra por `setUTCFullYear`, sem a regra dos dois dígitos do
+  `Date.UTC` ("0050" virava 1950); em "Mês atual" o link
+  leva o mês **no fuso do cliente**, o mesmo do painel — único critério de
+  "mês corrente" (METRICAS-187, METRICAS-298), que o seletor e a recusa do PDF
+  do D2 devem seguir.
+
+### Segredos
+
+Token só cifrado: nunca em log (pino com `redact` e as mensagens do cliente
+HTTP mascaradas), nunca no `publish_logs`, na auditoria, no payload dos jobs
+(só ids e o dia), no `raw`, na resposta, na URL ou no CSV
+(`tests/integration/metrics/collection.test.ts`: "nem no log, nem no
+publish_logs, nem no Redis (payload dos jobs), nem no raw").
+
+### Contratos para o D2/D3/D4
+
+- **D2 (PDF e envio mensal):**
+  - O resumo: `computeMetricsSummary(ctx, clientId, from, to, db?)` →
+    `MetricsSummary` (JSON puro, serve de dado para a página HTML do PDF) e,
+    para o mês, `from`/`to` do mês (o Laravel usa o mês UTC; registrar a
+    escolha junto com METRICAS-191/298). `latestMetricsOf(postIds, db?)` para a
+    última coleta dos posts do mês; `topPostCaption`, `formatMetricNumber`,
+    `formatMetricPercent`, `phpNumberFormat` e os hints para os textos.
+  - Cor do cliente: `resolvePrimaryColor` (só hex; nulo ou inválido → cor da
+    agência, METRICAS-299); para a linha do gráfico no PDF (fundo branco),
+    `chartLineColors(cor).light`; marca da agência das configurações salvas
+    (seção 8.1), também no worker. `exportMetricsCsv` recusa o contexto do
+    portal: não o chame para o cliente.
+  - Tela: trocar o `FutureSection` "Relatórios em PDF" de
+    `src/app/painel/relatorios/page.tsx` pela lista (12) + "Mês do PDF" +
+    "Gerar PDF"; o portal ganha a seção de PDFs (hoje não tem nenhuma) com o
+    vazio "O relatório do mês chega por e-mail no dia 1 e fica guardado aqui.".
+    O mês corrente é o do fuso do cliente (`currentLocalMonth`).
+  - Jobs já nomeados em `src/server/jobs/queues.ts`: `send-monthly-reports`
+    (`tickPayload`) e `generate-monthly-report` (payload sem quem gerou:
+    acrescentar o usuário, METRICAS-056); falta registrar o agendador
+    `relatorios-mensais` (`0 9 1 * *`, seção 6). Aviso:
+    `notifyMonthlyReportReady(db, outbox, { reportId })` (seção 23) e
+    `reportRecipients`; nome e período: `reportFilename`, `reportPeriodLabel`
+    (`src/server/modules/notifications/reports.ts`). `REPORT_ROUTES` tem as
+    rotas das duas telas e do CSV.
+- **D3 (LGPD, saúde, auditoria):** a exportação LGPD inclui `metrics_post` e
+  `metrics_account_daily` (decidir o `raw`: o Laravel tira; METRICAS-272); a
+  exclusão do cliente apaga as métricas pelas FKs dos posts e contas. Saúde:
+  a coleta não grava alerta (como o Laravel); conta marcada `expired` pela
+  coleta aparece "Token expirado" em Integrações, que já lê
+  `connection_status`.
+- **D4 (importador e CLI):** colunas iguais às do Laravel.
+  `metrics_account_daily`: `date` como `'AAAA-MM-DD'` (dia UTC), contagens
+  `bigint` anuláveis (negativo → nulo), `raw` `jsonb` (texto JSON do MySQL
+  → objeto; tirar tokens das URLs de paginação com `maskPayloadSecrets`),
+  único `(social_account_id, date)`. `metrics_post`: `collected_at`
+  `timestamptz` no início do dia UTC (o MySQL guarda `AAAA-MM-DD HH:MM:SS`
+  sem fuso, em UTC), `engagement_rate` `numeric(8,4)` (o `decimal:4` vem como
+  texto), único `(post_id, collected_at)`. A CLI no container enfileira
+  `sync-account-metrics` com `{socialAccountId, date}` para recolher um dia
+  (o `--dia` do Laravel; grava os seguidores de hoje naquele dia,
+  METRICAS-192) e pode chamar `dispatchPostMetrics({ limit })` para o
+  `--limite`.
+
+### Testes
+
+- Unitário: `tests/unit/metrics/metrics-rules.test.ts` (arredondamento e
+  formatação do PHP, variações e tons, agregações, gráfico, período no fuso do
+  cliente, CSV e a faixa de anos do `mes`, fórmula em largura total, legenda),
+  `tests/unit/shared/color.test.ts` (cor da linha com 3:1 nos dois temas) e `tests/unit/metrics/insights-normalize.test.ts`
+  (conversão numérica, leitura da série e dos totais, `views` pelo tipo,
+  conjuntos de métricas, janela do dia).
+- Integração (Postgres e Redis reais, `fetch` interceptado com as fixtures de
+  `tests/fixtures/instagram/`): `insights.test.ts` (conta, mídia, conjunto
+  menor, nenhum aceito, erros, `raw` sem token), `collection.test.ts`
+  (despachantes, agendadores e concorrência, gravação e upsert, 100, 190, 10 —
+  inclusive o 10 de uma mídia conferido com a conta —, transitórios, sem token,
+  corridas, conta desconectada no meio, post sumido, segredos),
+  `summary.test.ts` (agregação, período anterior com bordas, conta
+  desconectada, miniaturas, isolamento, cache), `reports.test.ts` (agência,
+  seletor e negativas, variação e tons com o período anterior, cor da linha,
+  portal e união, CSV e período, só a agência exporta, políticas) e
+  `report-pages.test.ts` (páginas renderizadas, vazios, metadata, route handler
+  do CSV, `mes` fora da faixa sem 500).
+- E2E (`tests/e2e/relatorios.spec.ts`, celular e desktop): o worker coleta de
+  verdade contra o servidor falso (`scripts/e2e-fake-apis.mjs` responde aos
+  insights com as fixtures), a agência troca o período pelo teclado sem perder
+  o foco ("Calculando…" com a tela segurada por `page.route`), baixa o CSV
+  (BOM, nome, conteúdo), troca de cliente pelo "Ver" mantendo o período e o
+  foco, "Voltar" desfazendo a troca de período e a de cliente (TELAS-422),
+  contraste nos dois temas — texto e o traço dos gráficos (3:1), inclusive com
+  a cor de cliente `#FEFEFE` — e nada passando de 390 px; o portal abre no
+  primeiro vínculo, troca para o outro cliente e não mostra nada técnico.
+- Nenhuma dependência nova; nenhuma mudança de schema (sem migration).

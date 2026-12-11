@@ -90,6 +90,22 @@ export const schedulers: SchedulerDefinition[] = [
     description: 'Diário 02:50 UTC: apaga o log de publicação (publish_logs) com mais de 90 dias.',
   }),
   defineScheduler({
+    id: 'coletar-metricas-contas',
+    job: JobName.DispatchAccountMetrics,
+    payload: {},
+    pattern: '10 4 * * *',
+    description:
+      'Diário 04:10 UTC (o horário do Laravel): enfileira a coleta das métricas de ontem (UTC) de cada conta do Instagram conectada, um job por conta.',
+  }),
+  defineScheduler({
+    id: 'coletar-metricas-posts',
+    job: JobName.DispatchPostMetrics,
+    payload: {},
+    pattern: '40 4 * * *',
+    description:
+      'Diário 04:40 UTC (o horário do Laravel): enfileira a coleta das métricas dos posts publicados nos últimos 30 dias, até 200 por execução, um job por post.',
+  }),
+  defineScheduler({
     id: 'limpar-sessoes',
     job: JobName.PurgeExpiredSessions,
     payload: {},

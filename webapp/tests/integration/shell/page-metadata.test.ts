@@ -200,13 +200,13 @@ describe('título da aba no 403 e no 404 das páginas que tinham metadata fixo (
     expect(await settingsMetadata()).toEqual({ title: 'Configurações' });
     expect(await newClientMetadata()).toEqual({ title: 'Novo cliente' });
     expect(await integrationsMetadata()).toEqual({ title: 'Integrações' });
-    expect(await reportsMetadata()).toEqual({ title: 'Relatórios' });
+    expect(await reportsMetadata(byQuery({}))).toEqual({ title: 'Relatórios' });
     expect(await clientsMetadata()).toEqual({ title: 'Clientes' });
 
     await signIn(gestor.id);
     expect(await settingsMetadata()).toEqual(FORBIDDEN_TITLE);
     expect(await newClientMetadata()).toEqual(FORBIDDEN_TITLE);
-    expect(await reportsMetadata()).toEqual({ title: 'Relatórios' });
+    expect(await reportsMetadata(byQuery({}))).toEqual({ title: 'Relatórios' });
 
     await signIn(criador.id);
     expect(await integrationsMetadata()).toEqual(FORBIDDEN_TITLE);
@@ -214,11 +214,11 @@ describe('título da aba no 403 e no 404 das páginas que tinham metadata fixo (
 
     await signIn(approver.id);
     expect(await portalApprovalsMetadata(byQuery({}))).toEqual({ title: 'Aprovações' });
-    expect(await portalReportsMetadata()).toEqual({ title: 'Relatórios' });
+    expect(await portalReportsMetadata(byQuery({}))).toEqual({ title: 'Relatórios' });
 
     await signIn(roleless.id);
     expect(await portalApprovalsMetadata(byQuery({}))).toEqual(FORBIDDEN_TITLE);
-    expect(await portalReportsMetadata()).toEqual(FORBIDDEN_TITLE);
+    expect(await portalReportsMetadata(byQuery({}))).toEqual(FORBIDDEN_TITLE);
   });
 });
 

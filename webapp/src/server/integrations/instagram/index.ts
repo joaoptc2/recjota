@@ -3,11 +3,14 @@ import { getEnv } from '@/server/lib/env';
 import { createLogger, type Logger } from '@/server/lib/logger';
 import { apiOrigin, INTEGRATION_ORIGINS } from '../endpoints';
 import { InstagramClient, type InstagramClientConfig } from './client';
+import { InstagramInsights, type SocialInsights } from './insights';
 import { InstagramPublisher, type SocialPublisher } from './publisher';
 import type { InstagramApi } from './types';
 
 export { InstagramClient } from './client';
 export * from './errors';
+export type * from './insights';
+export { InstagramInsights } from './insights';
 export type * from './publisher';
 export { InstagramPublisher } from './publisher';
 export type * from './types';
@@ -64,4 +67,15 @@ export function getSocialPublisher(
   overrides: { logger?: Logger; now?: () => Date } = {},
 ): SocialPublisher {
   return new InstagramPublisher(getInstagramClient(overrides));
+}
+
+/**
+ * A leitura de métricas da coleta diária (Fase D, passo D1): `SocialInsights` por cima do
+ * cliente HTTP, com o prazo de 8 s por chamada e sem orçamento total (roda nos jobs).
+ */
+export function getSocialInsights(
+  overrides: { logger?: Logger; now?: () => Date } = {},
+): SocialInsights {
+  const logger = overrides.logger ?? createLogger({ integration: 'instagram' });
+  return new InstagramInsights(getInstagramClient({ ...overrides, logger }), logger);
 }

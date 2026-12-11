@@ -25,9 +25,16 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   volta). Ainda processando (IN_PROGRESS, só o container criado), sem marca.
   Sem a marca, a primeira reconsulta que cair depois do prazo descarta o
   container como no Laravel, e o retry pode publicar em dobro.
-- Relatórios do portal com a união dos clientes do usuário (hoje só o
-  primeiro vínculo; contrato no §22).
 - METRICAS-166: o job do relatório grava `sent_at` só quando o aviso saiu.
+- Na troca do Laravel (passo D4), conferir com a Meta real, numa conta de
+  teste: se os insights respondem com os três escopos que o OAuth pede (sem
+  escopo próprio de insights; com 10, a coleta marca a conta para reconectar,
+  METRICAS-222) e a que dia o bloco `period=day` pedido com `since`/`until` do
+  dia UTC se refere (`end_time` às 07:00 UTC na fixture; hoje grava na data
+  pedida, como o Laravel, METRICAS-286; §27); e em que casos os insights de
+  uma mídia (Story com pouca audiência, Reel recente) respondem 10 sem que a
+  conta tenha perdido a permissão — hoje esse 10 só marca a conta se os
+  insights da conta também negarem (METRICAS-300; §27).
 - Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md`.
 - `docs/DEPLOY.md`: recadastrar no app da Meta o callback
   `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook

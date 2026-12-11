@@ -24,6 +24,14 @@
 // Content-Type, Transfer-Encoding, bytes) fica em GET /__downloads. Containers ficam FINISHED na primeira consulta; o permalink é
 // https://www.instagram.com/p/E2E<mídia>/.
 //
+// Métricas (passo D1, ARQUITETURA seção 27): GET /{id}?fields=followers_count,… (a conta),
+// GET /{id}/insights (série com period=day; total_value com metric_type=total_value), GET
+// /{mídia}?fields=like_count,… e GET /{mídia}/insights, com as fixtures reais. Como a API de
+// hoje, `impressions` não existe mais: o pedido que a inclui recebe o erro 100 (o coletor cai
+// para o conjunto menor). O token "IGAAmet." + base64url(JSON.stringify({ fail? })) escolhe o
+// cenário: fail "190" → toda chamada de métrica devolve o erro 190 (token revogado). Qualquer
+// outro token (inclusive o "IGAApub." da publicação) segue o caminho feliz.
+//
 // Nuvem (passo C3, ARQUITETURA seção 26): Google Drive e OneDrive no mesmo esquema sem estado,
 // salvo a lista do Google, que guarda (por conta) os arquivos que o app já leu: com o escopo
 // drive.file, o Google só mostra ao app o que foi escolhido no Picker.
@@ -206,6 +214,63 @@ async function publishing(request, response, url) {
     }
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Métricas (passo D1)
+
+function metricsScenario(token) {
+  if (typeof token !== 'string' || !token.startsWith('IGAAmet.')) {
+    return {};
+  }
+  try {
+    return JSON.parse(Buffer.from(token.slice(8), 'base64url').toString('utf8'));
+  } catch {
+    return {};
+  }
+}
+
+const ACCOUNT_FIELDS = 'followers_count,follows_count,media_count';
+const MEDIA_FIELDS = 'like_count,comments_count,media_type,media_product_type';
+
+/** Rotas de métricas da Graph API (coleta do passo D1). Devolve false se não for uma delas. */
+function insights(request, response, url) {
+  const path = url.pathname;
+  if (request.method !== 'GET' || !path.startsWith(GRAPH_PREFIX)) {
+    return false;
+  }
+  const parts = path.slice(GRAPH_PREFIX.length).split('/');
+  const fields = url.searchParams.get('fields');
+  const isInsights = parts.length === 2 && parts[1] === 'insights';
+  const isFields = parts.length === 1 && (fields === ACCOUNT_FIELDS || fields === MEDIA_FIELDS);
+  if (!isInsights && !isFields) {
+    return false;
+  }
+  if (metricsScenario(url.searchParams.get('access_token')).fail === '190') {
+    send(response, 400, fixture('instagram/error_190.json'));
+    return true;
+  }
+  if (isFields) {
+    const name = fields === ACCOUNT_FIELDS ? 'account_fields' : 'media_fields';
+    send(response, 200, { ...JSON.parse(fixture(`instagram/${name}.json`)), id: parts[0] });
+    return true;
+  }
+  const metric = url.searchParams.get('metric') ?? '';
+  if (metric.split(',').includes('impressions')) {
+    send(response, 400, fixture('instagram/error_100_metric.json'));
+    return true;
+  }
+  if (url.searchParams.get('metric_type') === 'total_value') {
+    send(response, 200, fixture('instagram/account_insights_total_value.json'));
+    return true;
+  }
+  if (url.searchParams.get('period') === 'day') {
+    send(response, 200, fixture('instagram/account_insights_series.json'));
+    return true;
+  }
+  // Insights da mídia (sem `period`): o conjunto do feed.
+  send(response, 200, fixture('instagram/media_insights_feed.json'));
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +580,9 @@ const server = createServer(async (request, response) => {
       return send(response, 200, downloads);
     }
     if (await publishing(request, response, url)) {
+      return;
+    }
+    if (insights(request, response, url)) {
       return;
     }
     if (await cloud(request, response, url)) {

@@ -2,13 +2,13 @@ import 'server-only';
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { commentPolicy, postPolicy, reportPolicy } from '@/server/authz/policies';
-import { allowsGlobally, assertCan, can } from '@/server/authz/policy';
+import { commentPolicy, postPolicy } from '@/server/authz/policies';
+import { allowsGlobally, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
-import { memoizeOncePerRequest, memoizePerRequest } from '@/server/lib/request-memo';
+import { memoizePerRequest } from '@/server/lib/request-memo';
 import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { approvalEmailClientIds, receivesPortalPush } from '@/server/modules/approvals/records';
@@ -339,24 +339,8 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
 }
 
 /**
- * Relatórios do portal (`/portal/relatorios`, APROVACAO-138, TELAS-181):
- * `viewAny` de Report (`reports.view`). As métricas são da Fase D: até lá a
- * tela diz que estão indisponíveis e o próximo passo, sem número inventado.
- */
-export async function getPortalReports(
-  ctx: RequestContext,
-): Promise<{ clientName: string | null }> {
-  assertCan(ctx, reportPolicy, 'viewAny');
-  const client = ctx.user === null ? null : await getPortalClient(ctx.user.id);
-  return { clientName: client?.name ?? null };
-}
-
-/**
  * `getPortalPost` uma vez por requisição: a página "Post para revisão" e o
  * `generateMetadata` dela usam a mesma leitura (`memoizePerRequest`, mesma
  * autorização).
  */
 export const loadPortalPostPage = memoizePerRequest(getPortalPost);
-
-/** Relatórios do portal uma vez por requisição (página e `generateMetadata`, B-26). */
-export const loadPortalReports = memoizeOncePerRequest(getPortalReports);

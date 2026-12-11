@@ -1,51 +1,79 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/layout/page-header';
-import { Card, EmptyState, Stat } from '@/components/ui/display';
+import { MetricsDashboard } from '@/components/metrics/metrics-dashboard';
+import { ReportsClientSelector } from '@/components/metrics/reports-client-selector';
+import { Card, EmptyState } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
-import { loadPortalReports } from '@/server/modules/portal/queries';
+import { loadPortalReportsPage } from '@/server/modules/metrics/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
-import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { REPORT_ROUTES } from '@/shared/metrics-view';
+import { METRICS_MESSAGES } from '@/shared/rules/metrics';
 
-/** Título da aba: o da página, ou o do 403 quando a leitura nega (B-26). */
-export async function generateMetadata(): Promise<Metadata> {
+/** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}): Promise<Metadata> {
   const ctx = await requireClientContext();
+  const query = await searchParams;
   return titleOrHttpInterrupt(
-    () => loadPortalReports(ctx),
+    () => loadPortalReportsPage(ctx, query),
     () => 'Relatórios',
   );
 }
 
 /**
- * `/portal/relatorios` (APROVACAO-138, TELAS-181): `viewAny` de Report
- * (`reports.view`; sem ele, 403). Sem cliente vinculado: "Nenhum perfil
- * vinculado à sua conta". As métricas e os PDFs são da Fase D: até lá a tela
- * mostra os números como "indisponível" (nunca zero inventado) e diz o
- * próximo passo.
+ * `/portal/relatorios` (`Portal\ReportController`, APROVACAO-138, TELAS-181, METRICAS-121 a
+ * METRICAS-123): `reports.view` (sem ele, 403). Sem cliente vinculado: "Nenhum perfil vinculado
+ * à sua conta". Com cliente: o painel de métricas enxuto — sem "Exportar CSV", sem o horário
+ * da coleta, nada técnico —, com a união dos clientes do usuário (seletor quando há mais de um;
+ * padrão: o primeiro vínculo, o do cabeçalho). Os PDFs chegam com o passo D2.
  */
-export default async function PortalReportsPage() {
+export default async function PortalReportsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const ctx = await requireClientContext();
-  const reports = await withPageErrors(() => loadPortalReports(ctx));
+  const query = await searchParams;
+  const reports = await withPageErrors(() => loadPortalReportsPage(ctx, query));
+  const { dashboard } = reports;
   return (
     <>
-      <PageHeader variant="portal" title="Relatórios" subtitle="Como o perfil está indo" />
+      <PageHeader
+        variant="portal"
+        title="Relatórios"
+        subtitle="Como o perfil está indo"
+        actions={
+          dashboard === null ? undefined : (
+            <ReportsClientSelector
+              action={REPORT_ROUTES.portal()}
+              options={reports.clientOptions}
+              selectedUlid={dashboard.clientUlid}
+              period={dashboard.period === '30' ? null : dashboard.period}
+            />
+          )
+        }
+      />
       <div className="mt-5 space-y-4">
-        {reports.clientName === null ? (
+        {dashboard === null ? (
           <Card data-testid="portal-reports-no-client">
-            <EmptyState title={QUEUE_MESSAGES.portalNoClientTitle}>
-              {QUEUE_MESSAGES.portalNoClientHint}
+            <EmptyState title={METRICS_MESSAGES.noClientTitle}>
+              {METRICS_MESSAGES.noClientHint}
             </EmptyState>
           </Card>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3" data-testid="portal-reports-metrics">
-              <Stat label="Seguidores" value={null} />
-              <Stat label="Alcance no mês" value={null} />
-            </div>
-            <Card data-testid="portal-reports-unavailable">
-              <EmptyState title={QUEUE_MESSAGES.reportsUnavailableTitle}>
-                {QUEUE_MESSAGES.reportsUnavailableHint}
-              </EmptyState>
-            </Card>
+            {reports.clientOptions.length > 1 && (
+              <p
+                className="text-sm font-medium [overflow-wrap:anywhere]"
+                data-testid="portal-reports-client"
+              >
+                {dashboard.clientName}
+              </p>
+            )}
+            <MetricsDashboard view={dashboard} />
           </>
         )}
       </div>

@@ -14,6 +14,7 @@ import {
   invitations,
   MorphType,
   mediaAssets,
+  metricsAccountDaily,
   metricsPost,
   postMedia,
   posts,
@@ -616,6 +617,34 @@ export async function createPostMetric(
       })
       .returning(),
     'métrica do post',
+  );
+}
+
+/**
+ * Linha diária da conta (`metrics_account_daily`), como a `MetricAccountDailyFactory`: o dia
+ * (UTC, 'AAAA-MM-DD') é obrigatório; os números padrão podem ser trocados (ou nulos).
+ */
+export async function createAccountMetricDaily(
+  account: Pick<SocialAccountRow, 'id'>,
+  attrs: Partial<Omit<typeof metricsAccountDaily.$inferInsert, 'socialAccountId'>> & {
+    date: string;
+  },
+  options?: FactoryOptions,
+): Promise<typeof metricsAccountDaily.$inferSelect> {
+  return first(
+    await database(options)
+      .insert(metricsAccountDaily)
+      .values({
+        followers: 1000,
+        reach: 500,
+        impressions: 800,
+        profileViews: 20,
+        websiteClicks: 3,
+        ...attrs,
+        socialAccountId: account.id,
+      })
+      .returning(),
+    'métrica diária da conta',
   );
 }
 

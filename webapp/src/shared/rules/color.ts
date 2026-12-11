@@ -64,3 +64,65 @@ export function readableTextColor(background: string): string {
     ? LIGHT_TEXT
     : DARK_TEXT;
 }
+
+// ---------------------------------------------------------------------------
+// Linha dos gráficos (WCAG 1.4.11)
+
+/**
+ * Fundo dos cartões (`.card` do globals.css): `bg-white` no tema claro e `bg-slate-900` no
+ * escuro (o `oklch(20.8% 0.042 265.755)` do Tailwind 4 é um pouco mais escuro que `#0F172A`, o
+ * que só aumenta o contraste de uma linha clara).
+ */
+export const CARD_BACKGROUND = Object.freeze({ light: '#FFFFFF', dark: '#0F172A' });
+
+/** Contraste mínimo de objeto gráfico contra o fundo (WCAG 1.4.11). */
+export const GRAPHIC_CONTRAST = 3;
+
+function toHex(rgb: readonly number[]): string {
+  return `#${rgb
+    .map((value) =>
+      Math.round(Math.min(255, Math.max(0, value)))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')
+    .toUpperCase()}`;
+}
+
+/**
+ * Cor de um traço (linha de gráfico) com pelo menos `minimum`:1 contra `background`: a própria
+ * cor quando já passa; senão a cor misturada com preto ou branco — o que tiver mais contraste
+ * com o fundo — em passos de 5%, só até passar (mantém o tom da marca).
+ */
+export function graphicColorOn(
+  color: string,
+  background: string,
+  minimum: number = GRAPHIC_CONTRAST,
+): string {
+  if (contrastRatio(color, background) >= minimum) {
+    return color;
+  }
+  const rgb = parseHexColor(color) ?? [0, 0, 0];
+  const target = readableTextColor(background) === LIGHT_TEXT ? 255 : 0;
+  for (let step = 1; step <= 20; step += 1) {
+    const amount = step / 20;
+    const mixed = toHex(rgb.map((value) => value + (target - value) * amount));
+    if (contrastRatio(mixed, background) >= minimum) {
+      return mixed;
+    }
+  }
+  return toHex([target, target, target]);
+}
+
+/**
+ * As duas cores da linha de um gráfico sobre o cartão: no tema claro e no escuro, cada uma com
+ * 3:1 contra o fundo daquele tema. A cor do cliente vale qualquer hex (`brand_colors.primary`):
+ * um primário quase branco sumia no tema claro, e o índigo padrão da agência ficava em 2,8:1 no
+ * escuro.
+ */
+export function chartLineColors(color: string): { light: string; dark: string } {
+  return {
+    light: graphicColorOn(color, CARD_BACKGROUND.light),
+    dark: graphicColorOn(color, CARD_BACKGROUND.dark),
+  };
+}
