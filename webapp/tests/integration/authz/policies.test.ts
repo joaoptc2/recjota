@@ -191,6 +191,63 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(owner, systemHeartbeatPolicy, 'update', {})).toBe(false);
   });
 
+  it('conta social, cota e log de publicação: só a agência com integrations.manage, nunca o portal; nada se cria nem se altera no log (AUTH-156, AUTH-157, AUTH-160)', async () => {
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    const admin = await contextFor(await createUser({ role: RoleName.Admin }));
+    const gestor = await contextFor(await createUser({ role: RoleName.Gestor, clients: [a] }));
+    const criador = await contextFor(await createUser({ role: RoleName.Criador, clients: [a] }));
+    const aprovador = await contextFor(
+      await createUser({ role: RoleName.ClientAdmin, clients: [a] }),
+    );
+    const viewer = await contextFor(
+      await createUser({ role: RoleName.ClientViewer, clients: [a] }),
+    );
+    const account = await createSocialAccount({ clientId: a.id });
+    const accountB = await createSocialAccount({ clientId: b.id });
+    const postA = await createPost({ clientId: a.id });
+    const postB = await createPost({ clientId: b.id });
+
+    for (const ctx of [owner, admin, gestor]) {
+      expect(can(ctx, socialAccountPolicy, 'viewAny')).toBe(true);
+      expect(can(ctx, socialAccountPolicy, 'create')).toBe(true);
+      expect(can(ctx, publishLogPolicy, 'viewAny')).toBe(true);
+      expect(can(ctx, publishingQuotaPolicy, 'viewAny')).toBe(true);
+      for (const action of [
+        'view',
+        'update',
+        'delete',
+        'restore',
+        'forceDelete',
+        'reconnect',
+      ] as const) {
+        expect(can(ctx, socialAccountPolicy, action, account)).toBe(true);
+      }
+      expect(can(ctx, publishLogPolicy, 'view', { post: postA })).toBe(true);
+      expect(can(ctx, publishLogPolicy, 'update', { post: postA })).toBe(false);
+      expect(can(ctx, publishLogPolicy, 'delete', { post: postA })).toBe(false);
+      expect(can(ctx, publishLogPolicy, 'create')).toBe(false);
+      expect(can(ctx, publishingQuotaPolicy, 'create')).toBe(false);
+    }
+    // Gestor só alcança o cliente vinculado; owner e admin, todos.
+    for (const action of ['view', 'delete', 'reconnect'] as const) {
+      expect(can(gestor, socialAccountPolicy, action, accountB)).toBe(false);
+      expect(can(owner, socialAccountPolicy, action, accountB)).toBe(true);
+    }
+    expect(can(gestor, publishLogPolicy, 'view', { post: postB })).toBe(false);
+    expect(can(gestor, publishingQuotaPolicy, 'view', { socialAccount: accountB })).toBe(false);
+    // Criador e usuários do portal: nada (objeto técnico).
+    for (const ctx of [criador, aprovador, viewer]) {
+      expect(can(ctx, socialAccountPolicy, 'viewAny')).toBe(false);
+      expect(can(ctx, socialAccountPolicy, 'create')).toBe(false);
+      expect(can(ctx, socialAccountPolicy, 'view', account)).toBe(false);
+      expect(can(ctx, socialAccountPolicy, 'reconnect', account)).toBe(false);
+      expect(can(ctx, socialAccountPolicy, 'delete', account)).toBe(false);
+      expect(can(ctx, publishLogPolicy, 'viewAny')).toBe(false);
+      expect(can(ctx, publishLogPolicy, 'view', { post: postA })).toBe(false);
+      expect(can(ctx, publishingQuotaPolicy, 'view', { socialAccount: account })).toBe(false);
+    }
+  });
+
   it('registros filhos seguem o post pai; pai excluído ou ausente nega até para o owner', async () => {
     const owner = await contextFor(await createUser({ role: RoleName.Owner }));
     const gestorB = await contextFor(await createUser({ role: RoleName.Gestor, clients: [b] }));

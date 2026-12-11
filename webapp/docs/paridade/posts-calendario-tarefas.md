@@ -523,6 +523,7 @@ datas comemorativas no calendário).
 - [x] POSTS-210 — Limites do Instagram aplicados: legenda 2200 caracteres, corte do feed em ~125, 30 hashtags ("o Instagram ignora tudo acima"), 50 menções, carrossel de 2 a 10 itens, post sem mídia não é publicável. — fonte: config/agency.php:77-85; app/Livewire/Posts/PostComposer.php:200-228
 - [x] POSTS-211 — Story por API exige conta Business (`account_type` da conta conectada); Creator é bloqueado no composer. — fonte: app/Support/Enums/PostType.php:37-41; app/Support/Enums/AccountType.php:20-23
 - [ ] POSTS-212 — Story não leva legenda nem primeiro comentário na publicação (o composer ainda deixa digitar e grava a legenda). — fonte: app/Services/Publishing/MediaContainerBuilder.php:35; app/Jobs/Publishing/PublishContainerJob.php:130-133
+  - **No webapp:** a publicação do Story (sem legenda nem primeiro comentário) é do motor → Fase C, passo C2.
 - [x] POSTS-213 — Melhor horário usa `metric_posts.engagement_rate` coletado dos insights do Instagram (lista de métricas); sem métrica, nada é sugerido. — fonte: app/Services/Metrics/MetricsSummary.php:92-103
   - **No webapp:** sem métricas (coleta da Fase D), a tela diz "indisponível".
 - [x] POSTS-214 — Regras de mídia (tipo, tamanho, dimensões, proporção, duração) vêm do validador da plataforma (lista de mídia, MIDIA-055/141). — fonte: app/Livewire/Posts/PostComposer.php:248-268

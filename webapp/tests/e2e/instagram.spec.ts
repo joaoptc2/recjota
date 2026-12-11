@@ -167,12 +167,35 @@ test.describe('Instagram: conexão pelo detalhe do cliente', () => {
       (state) => `code=${codeFor({ id: externalId(), u: 'x', fail: '190' })}&state=${state}`,
     );
     await connect.click();
-    await expect(
-      page.getByText(
-        'O Instagram não reconhece mais o acesso desta conta. Clique em "Reconectar" e autorize novamente.',
-      ),
-    ).toBeVisible();
+    const message = page.getByText(
+      'O Instagram não reconhece mais o acesso desta conta. Clique em "Reconectar" e autorize novamente.',
+    );
+    await expect(message).toBeVisible();
     await expect(page.getByText('Nenhuma conta conectada')).toBeVisible();
+    await expectFocusInside(page);
+    expect(await textContrast(message)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('motivo longo sem espaço vindo do Instagram quebra no alerta sem alargar a tela', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG motivo longo ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const reason = `motivo_${'z'.repeat(250)}`;
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await interceptAuthorization(
+      page,
+      (state) =>
+        `error=access_denied&error_description=${encodeURIComponent(reason)}&state=${state}`,
+    );
+    await connect.click();
+    await expect(page.getByText(reason, { exact: false })).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await expectFocusInside(page);
   });
 
   test('reconectar a conta expirada e depois desconectar, com o foco sempre fora do <body>', async ({
@@ -195,7 +218,9 @@ test.describe('Instagram: conexão pelo detalhe do cliente', () => {
     await page.waitForURL('**/painel');
     await page.goto(`/painel/clientes/${client.ulid}`);
     const accounts = page.getByTestId('contas-instagram');
-    await expect(accounts.getByText('Token expirado')).toBeVisible();
+    const expiredBadge = accounts.getByText('Token expirado');
+    await expect(expiredBadge).toBeVisible();
+    expect(await textContrast(expiredBadge)).toBeGreaterThanOrEqual(4.5);
     const reconnect = accounts.getByRole('link', { name: 'Reconectar' });
     await waitForHydration(reconnect);
     expect(await textContrast(reconnect)).toBeGreaterThanOrEqual(4.5);
@@ -207,7 +232,9 @@ test.describe('Instagram: conexão pelo detalhe do cliente', () => {
     await expect(
       page.getByText(`Conta @${username} conectada ao cliente ${client.name}.`),
     ).toBeVisible();
-    await expect(accounts.getByText('Conectada')).toBeVisible();
+    const connectedBadge = accounts.getByText('Conectada');
+    await expect(connectedBadge).toBeVisible();
+    expect(await textContrast(connectedBadge)).toBeGreaterThanOrEqual(4.5);
     await expect(accounts.getByRole('link', { name: 'Reconectar' })).toHaveCount(0);
     await page.unrouteAll({ behavior: 'wait' });
 
@@ -252,8 +279,20 @@ test.describe('Instagram: Saúde das integrações', () => {
     const client = await planningClient(`Cliente Saúde ${suffix()}`);
     const gestor = await agencyUser('gestor', [client.id]);
     const tag = suffix();
-    await insertAccount({ clientId: client.id, username: `saudavel_${tag}`, expiresInDays: 40 });
+    const healthy = await insertAccount({
+      clientId: client.id,
+      username: `saudavel_${tag}`,
+      expiresInDays: 40,
+    });
     await insertAccount({ clientId: client.id, username: `expirando_${tag}`, expiresInDays: 3 });
+    // Espelho local da cota esgotado na janela corrente (o motor do passo C2 é quem grava).
+    await withDatabase((db) =>
+      db.query(
+        `insert into publishing_quotas (social_account_id, window_start, used_count, quota_total)
+         select id, now() - interval '1 hour', 50, 50 from social_accounts where ulid = $1`,
+        [healthy],
+      ),
+    );
     await insertAccount({
       clientId: client.id,
       username: `expirada_${tag}`,
@@ -278,7 +317,14 @@ test.describe('Instagram: Saúde das integrações', () => {
       'Último erro: O Instagram não reconhece mais o acesso desta conta.',
     );
     expect(await textContrast(lastError)).toBeGreaterThanOrEqual(4.5);
-    await expect(list.getByText('indisponível').first()).toBeVisible();
+    const unavailable = list.getByText('indisponível').first();
+    await expect(unavailable).toBeVisible();
+    expect(await textContrast(unavailable)).toBeGreaterThanOrEqual(4.5);
+    const quota = list.getByText('50/50');
+    await expect(quota).toBeVisible();
+    expect(await textContrast(quota)).toBeGreaterThanOrEqual(4.5);
+    const since = list.getByText(/^desde \d{2}:\d{2}$/);
+    expect(await textContrast(since)).toBeGreaterThanOrEqual(4.5);
     await expect(page.getByText('Precisam reconectar')).toBeVisible();
 
     const history = list.getByRole('button', { name: 'Histórico de publicação' }).first();

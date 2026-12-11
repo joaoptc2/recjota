@@ -172,6 +172,37 @@ describe('parseEnv', () => {
     );
   });
 
+  it('INTEGRATIONS_FAKE_BASE_URL: produção recusa a troca dos hosts das APIs; fora dela, só loopback', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    const fake = 'http://127.0.0.1:4100';
+    // Produção de verdade (domínio com https): os hosts do Instagram, Google e Microsoft são fixos.
+    const refused = expectInvalid(
+      { ...production, APP_URL: 'https://app.agencia.com.br', INTEGRATIONS_FAKE_BASE_URL: fake },
+      'INTEGRATIONS_FAKE_BASE_URL',
+    );
+    expect(refused.message).toMatch(/INTEGRATIONS_FAKE_BASE_URL: não pode ser usada em produção/);
+    // Fora de loopback nunca: as chamadas levam o segredo do app e os tokens.
+    for (const url of ['https://api.exemplo.com', 'http://10.0.0.5:4100']) {
+      expectInvalid({ INTEGRATIONS_FAKE_BASE_URL: url }, 'INTEGRATIONS_FAKE_BASE_URL');
+      expectInvalid(
+        { ...production, APP_URL: 'http://127.0.0.1:3100', INTEGRATIONS_FAKE_BASE_URL: url },
+        'INTEGRATIONS_FAKE_BASE_URL',
+      );
+    }
+    // O e2e roda o build de produção em loopback com o servidor falso local.
+    expect(
+      parseEnv({
+        ...production,
+        APP_URL: 'http://127.0.0.1:3100',
+        INTEGRATIONS_FAKE_BASE_URL: fake,
+      }).INTEGRATIONS_FAKE_BASE_URL,
+    ).toBe(fake);
+    expect(parseEnv({ INTEGRATIONS_FAKE_BASE_URL: `${fake}/` }).INTEGRATIONS_FAKE_BASE_URL).toBe(
+      fake,
+    );
+    expect(parseEnv({}).INTEGRATIONS_FAKE_BASE_URL).toBeUndefined();
+  });
+
   it('avisa no start de produção sobre APP_URL de loopback e MAIL_DRIVER=log', () => {
     const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
     expect(

@@ -456,12 +456,12 @@ convite — também gravadas em `notifications`.
 
 ### E-mail "Reconecte o Instagram" (`SocialAccountExpired`)
 
-- [ ] APROVACAO-171 — Disparo: renovação de token recusada por perda de autorização. Destinatários: gestores ativos (tipo agência) do cliente da conta; sem gestor (ou cliente arquivado), owners/admins ativos; sem ninguém, não envia. — fonte: app/Actions/Integrations/RefreshSocialAccountToken.php:96-117
-  - **No webapp:** o aviso está pronto: `notifySocialAccountExpired(db, outbox, { socialAccountId, reason })` com estes destinatários (`tests/integration/notifications/notify.test.ts`); o disparo na renovação de token → Fase C.
+- [x] APROVACAO-171 — Disparo: renovação de token recusada por perda de autorização. Destinatários: gestores ativos (tipo agência) do cliente da conta; sem gestor (ou cliente arquivado), owners/admins ativos; sem ninguém, não envia. — fonte: app/Actions/Integrations/RefreshSocialAccountToken.php:96-117
+  - **No webapp:** a renovação diária chama `notifySocialAccountExpired` (§23) no erro permanente (`tests/integration/instagram/token-refresh.test.ts`: "erro 190 marca expirada, grava o motivo, mantém o token e avisa só os gestores do cliente", "sem gestor no cliente o aviso vai para owner/admin (gestor de outro cliente não recebe)", "cliente arquivado não quebra a renovação: conta marcada e owner avisado").
 - [x] APROVACAO-172 — Assunto "Reconecte o Instagram de {cliente}"; título "O Instagram de {cliente} precisa ser reconectado"; "A conta **{@conta}** perdeu o acesso e os próximos posts agendados para ela **não serão publicados** até que alguém reconecte."; painel com o motivo; botão "Reconectar agora" → página do cliente no painel; "Abra a página do cliente, clique em **Reconectar** ao lado da conta e autorize com um perfil que administre essa conta no Instagram. Leva menos de um minuto."; agência. — fonte: app/Notifications/SocialAccountExpired.php:32-44; resources/views/mail/social-account-expired.blade.php:1-19
-  - **No webapp:** template `social-account-expired` com estes textos e o botão para a página do cliente (com o cliente arquivado, `/painel`, APROVACAO-321); o disparo é da Fase C (APROVACAO-171).
+  - **No webapp:** template `social-account-expired` com estes textos e o botão para a página do cliente (com o cliente arquivado, `/painel`, APROVACAO-321), disparado pela renovação (`tests/integration/instagram/token-refresh.test.ts`: "erro 190 marca expirada, grava o motivo, mantém o token e avisa só os gestores do cliente").
 - [x] APROVACAO-173 — Registro: `tipo = conta_social_expirada`, `social_account_id`, `conta`, `plataforma`, `cliente`, `client_ulid`, `motivo`. — fonte: app/Notifications/SocialAccountExpired.php:46-58
-  - **No webapp:** mesma linha; gravada quando a Fase C chamar `notifySocialAccountExpired`.
+  - **No webapp:** mesma linha, gravada pela renovação (`tests/integration/instagram/token-refresh.test.ts`: "erro 190 marca expirada, grava o motivo, mantém o token e avisa só os gestores do cliente").
 
 ### E-mail "Reconecte a nuvem" (`CloudConnectionExpired`)
 
@@ -631,16 +631,16 @@ convite — também gravadas em `notifications`.
   - **No webapp:** ver INSTAGRAM-196: template só para gestores, pronto (D3); o reagendamento por cota → Fase C.
 - [ ] APROVACAO-264 — `PublishingQuotaTest::test_post_retomado_em_publishing_com_cota_esgotada_vira_failed_com_proxima_tentativa_na_janela`: gestor recebe `PostRescheduledByQuota`. — fonte: tests/Feature/Publishing/PublishingQuotaTest.php:82,98
   - **No webapp:** ver INSTAGRAM-196: template só para gestores, pronto (D3); a retomada com cota esgotada → Fase C.
-- [ ] APROVACAO-265 — `RefreshSocialTokensCommandTest::test_renova_apenas_contas_elegiveis`: renovação bem-sucedida não notifica ninguém. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:47,84
-  - **No webapp:** a renovação diária dos tokens do Instagram → Fase C.
-- [ ] APROVACAO-266 — `RefreshSocialTokensCommandTest::test_erro_190_marca_expirada_grava_o_motivo_e_avisa_os_gestores`: gestor do cliente recebe `SocialAccountExpired` por `mail` e `database`; gestor de outro cliente e criador não recebem. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:109
-  - **No webapp:** ver INSTAGRAM-198: template pronto (D3); a renovação diária dos tokens → Fase C.
-- [ ] APROVACAO-267 — `RefreshSocialTokensCommandTest::test_sem_gestor_no_cliente_o_aviso_vai_para_owner_ou_admin`: cliente sem gestor → owner recebe; gestor de outro cliente não. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:138
-  - **No webapp:** ver INSTAGRAM-198: template pronto (D3); a renovação diária dos tokens → Fase C.
-- [ ] APROVACAO-268 — `RefreshSocialTokensCommandTest::test_cliente_arquivado_nao_quebra_o_comando_e_o_aviso_vai_para_owner`: cliente arquivado → owner recebe `SocialAccountExpired`. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:153
-  - **No webapp:** ver INSTAGRAM-198: template pronto (D3); a renovação diária dos tokens → Fase C.
-- [ ] APROVACAO-269 — `RefreshSocialTokensCommandTest::test_erro_transitorio_adia_sem_mudar_status_nem_avisar` e `test_instabilidade_5xx_tambem_e_adiada`: nenhuma notificação. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:170,185
-  - **No webapp:** a renovação diária dos tokens do Instagram → Fase C.
+- [x] APROVACAO-265 — `RefreshSocialTokensCommandTest::test_renova_apenas_contas_elegiveis`: renovação bem-sucedida não notifica ninguém. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:47,84
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "renova só as elegíveis: token novo cifrado, validade da API, token_refreshed_at agora, sem aviso".
+- [x] APROVACAO-266 — `RefreshSocialTokensCommandTest::test_erro_190_marca_expirada_grava_o_motivo_e_avisa_os_gestores`: gestor do cliente recebe `SocialAccountExpired` por `mail` e `database`; gestor de outro cliente e criador não recebem. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:109
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "erro 190 marca expirada, grava o motivo, mantém o token e avisa só os gestores do cliente".
+- [x] APROVACAO-267 — `RefreshSocialTokensCommandTest::test_sem_gestor_no_cliente_o_aviso_vai_para_owner_ou_admin`: cliente sem gestor → owner recebe; gestor de outro cliente não. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:138
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "sem gestor no cliente o aviso vai para owner/admin (gestor de outro cliente não recebe)".
+- [x] APROVACAO-268 — `RefreshSocialTokensCommandTest::test_cliente_arquivado_nao_quebra_o_comando_e_o_aviso_vai_para_owner`: cliente arquivado → owner recebe `SocialAccountExpired`. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:153
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "cliente arquivado não quebra a renovação: conta marcada e owner avisado".
+- [x] APROVACAO-269 — `RefreshSocialTokensCommandTest::test_erro_transitorio_adia_sem_mudar_status_nem_avisar` e `test_instabilidade_5xx_tambem_e_adiada`: nenhuma notificação. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:170,185
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "erro transitório (código 4) adia sem mudar a conta nem avisar; 5xx (código 2) também".
 - [ ] APROVACAO-270 — `SystemHealthcheckAlertsTest::test_batimento_anterior_parado_avisa_o_owner`: batimento parado há 45 min → owner recebe `SystemAlert` `cron_parado` por `mail` e `database` com URL contendo `/painel/configuracoes`; admin não recebe. — fonte: tests/Feature/System/SystemHealthcheckAlertsTest.php:42
   - **No webapp:** ver APROVACAO-182: template pronto (D3); o batimento → Fase D.
 - [ ] APROVACAO-271 — `SystemHealthcheckAlertsTest::test_batimento_recente_ou_inexistente_nao_avisa`: primeiro batimento ou batimento de 5 min atrás → nada enviado. — fonte: tests/Feature/System/SystemHealthcheckAlertsTest.php:61
@@ -663,8 +663,8 @@ convite — também gravadas em `notifications`.
   - **No webapp:** ver AUTH-259 (`tests/unit/mail/templates.test.ts`: "convite: assunto, frase, botão, validade no fuso e branding", com "Aceitar o convite"; `tests/integration/users/invitations.test.ts`: "convite da agência: cria usuário…", que abre a tela pelo token do e-mail).
 - [x] APROVACAO-280 — `AgencySettingsPageTest::test_convite_para_email_de_usuario_existente_e_recusado`: nenhuma notificação enviada. — fonte: tests/Feature/Settings/AgencySettingsPageTest.php:241,254
   - **No webapp:** ver AUTH-260 (`tests/integration/users/invitations.test.ts`: "recusa e-mail de usuário existente, inclusive excluído, sem gravar nem enviar").
-- [ ] APROVACAO-324 — `RefreshSocialTokensCommandTest::test_o_email_de_conta_expirada_renderiza_com_link_para_reconectar`: o HTML renderizado de `SocialAccountExpired` contém o nome do cliente, "Reconectar agora" e a URL da página do cliente no painel, e **não** contém o `access_token` da conta. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:198
-  - **No webapp:** ver APROVACAO-172: o template `social-account-expired` (D3) mostra o nome do cliente e "Reconectar agora" (`tests/unit/mail/operational-templates.test.ts`, teste de "Reconecte o Instagram" e "Reconecte a nuvem"); o disparo pela renovação diária → Fase C.
+- [x] APROVACAO-324 — `RefreshSocialTokensCommandTest::test_o_email_de_conta_expirada_renderiza_com_link_para_reconectar`: o HTML renderizado de `SocialAccountExpired` contém o nome do cliente, "Reconectar agora" e a URL da página do cliente no painel, e **não** contém o `access_token` da conta. — fonte: tests/Feature/Integrations/RefreshSocialTokensCommandTest.php:198
+  - **No webapp:** `tests/integration/instagram/token-refresh.test.ts`: "erro 190 marca expirada, grava o motivo, mantém o token e avisa só os gestores do cliente"; o template: `tests/unit/mail/operational-templates.test.ts`.
 - [ ] APROVACAO-325 — `ReportsTest::test_portal_mostra_o_painel_enxuto_sem_exportar_nem_gerar`: client_admin em `/portal/relatorios` → 200 com "Como o perfil está indo" e o número das métricas ("4.290"), sem "Exportar CSV", "Gerar PDF" nem o texto "04:10 UTC". — fonte: tests/Feature/Reports/ReportsTest.php:183
   - **No webapp:** ver APROVACAO-138: `/portal/relatorios` sem exportar nem gerar, com "indisponível" no lugar dos números; o painel de métricas → Fase D.
 

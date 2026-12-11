@@ -82,6 +82,8 @@ describe('Saúde das integrações', () => {
       clientId: other.id,
       username: 'conta_expirada',
       state: 'expired',
+      // Validade relativa ao NOW do teste, nunca à data do dia (a da factory é).
+      tokenExpiresAt: at(-1),
       lastError: 'O Instagram não reconhece mais o acesso desta conta.',
     });
     await getDb()

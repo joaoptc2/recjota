@@ -12,8 +12,9 @@ import {
   refreshSocialAccountToken,
 } from '@/server/modules/instagram/token-refresh';
 import { RoleName } from '@/shared/enums';
+import { isTokenRefreshEligible } from '@/shared/rules/integrations';
 import { processors } from '@/worker/processors';
-import { resetDb } from '../../helpers/db';
+import { dumpRedis, resetDb } from '../../helpers/db';
 import { createClient, createSocialAccount, createUser } from '../../helpers/factories';
 import { type FetchMock, fixture, mockFetch } from '../../helpers/http';
 import { captureLogger } from '../../helpers/log-capture';
@@ -144,6 +145,41 @@ describe('quem é renovado', () => {
     expect(log.text()).not.toContain(NEW_TOKEN);
     expect(log.text()).not.toContain('IGAAtokenAntigoAlvo0001');
     expect(log.withMessage('Instagram: token renovado')).toHaveLength(2);
+    expect(JSON.stringify(await getDb().select().from(activityLog))).not.toContain(NEW_TOKEN);
+    const redis = await dumpRedis();
+    expect(redis).not.toContain(NEW_TOKEN);
+    expect(redis).not.toContain('IGAAtokenAntigoAlvo0001');
+  });
+
+  it('a consulta das elegíveis e a regra pura (isTokenRefreshEligible) escolhem as mesmas contas', async () => {
+    const client = await createClient();
+    const seeds = [
+      { tokenExpiresAt: days(4), tokenRefreshedAt: days(-2) },
+      { tokenExpiresAt: days(10), tokenRefreshedAt: hours(-24) },
+      { tokenExpiresAt: days(-5), tokenRefreshedAt: days(-70) },
+      { tokenExpiresAt: new Date(days(10).getTime() + 1), tokenRefreshedAt: days(-3) },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: hours(-23) },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: null, updatedAt: days(-2) },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: null, updatedAt: hours(-2) },
+      { tokenExpiresAt: null, tokenRefreshedAt: days(-3) },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: days(-3), connectionStatus: 'expired' as const },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: days(-3), platform: 'tiktok' as const },
+      { tokenExpiresAt: days(3), tokenRefreshedAt: days(-3), deletedAt: days(-1) },
+    ];
+    const created = [];
+    for (const seed of seeds) {
+      created.push(await createSocialAccount({ clientId: client.id, ...seed }));
+    }
+    const rows = await getDb().select().from(socialAccounts);
+    const byRule = rows
+      .filter((row) => isTokenRefreshEligible(row, NOW))
+      .map((row) => row.id)
+      .sort((a, b) => a - b);
+    const byQuery = (await eligibleAccountsForRefresh(NOW))
+      .map((row) => row.id)
+      .sort((a, b) => a - b);
+    expect(byQuery).toEqual(byRule);
+    expect(byQuery).toEqual([created[0]?.id, created[1]?.id, created[2]?.id, created[5]?.id]);
   });
 
   it('conta antiga sem token_refreshed_at usa updated_at como idade', async () => {
@@ -197,6 +233,17 @@ describe('falhas', () => {
     expect(
       log.withMessage('Instagram: token não pôde ser renovado; conta marcada como expirada'),
     ).toHaveLength(1);
+    // A marcação é auditada (updated de connection_status, sem causador e sem o motivo/token).
+    const [audit] = await getDb()
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.subjectId, target.id), eq(activityLog.event, 'updated')));
+    expect(audit?.causerId).toBeNull();
+    expect(audit?.properties).toMatchObject({
+      attributes: { connection_status: 'expired' },
+      old: { connection_status: 'connected' },
+    });
+    expect(JSON.stringify(audit)).not.toContain('IGAAtokenRevogado000001');
 
     // No dia seguinte a conta expirada não é elegível: o aviso sai uma vez só.
     const nextDay = await refreshInstagramTokens({ now: days(1), logger: log.logger });
@@ -204,13 +251,18 @@ describe('falhas', () => {
     expect(await getDb().select().from(notifications)).toHaveLength(1);
   });
 
-  it('sem gestor no cliente o aviso vai para owner/admin', async () => {
+  it('sem gestor no cliente o aviso vai para owner/admin (gestor de outro cliente não recebe)', async () => {
     const client = await createClient();
+    const other = await createClient();
     const owner = await createUser({ role: RoleName.Owner });
+    const admin = await createUser({ role: RoleName.Admin });
+    const otherGestor = await createUser({ role: RoleName.Gestor, clients: [{ id: other.id }] });
     await eligible(client.id);
     http.on('GET', REFRESH).replyFixture('instagram/error_10_permission.json', { status: 403 });
     expect((await run()).expired).toBe(1);
     expect(mailsTo(owner.email)).toHaveLength(1);
+    expect(mailsTo(admin.email)).toHaveLength(1);
+    expect(mailsTo(otherGestor.email)).toHaveLength(0);
   });
 
   it('cliente arquivado não quebra a renovação: conta marcada e owner avisado', async () => {
@@ -236,6 +288,22 @@ describe('falhas', () => {
     expect((await account(first.id))?.connectionStatus).toBe('connected');
     expect(mailsTo(gestor.email)).toHaveLength(0);
     expect(log.withMessage('Instagram: renovação de token adiada')).toHaveLength(2);
+  });
+
+  it('só o erro da API é tratado: outra exceção interrompe a renovação sem mexer na conta', async () => {
+    const client = await createClient();
+    const target = await eligible(client.id, 'IGAAtokenQuebraOJob0001');
+    const api = getInstagramClient({ logger: log.logger, now: () => NOW });
+    api.refreshLongLived = async () => {
+      throw new TypeError('defeito inesperado');
+    };
+    await expect(refreshInstagramTokens({ now: NOW, logger: log.logger, api })).rejects.toThrow(
+      'defeito inesperado',
+    );
+    const row = await account(target.id);
+    expect(row?.connectionStatus).toBe('connected');
+    expect(decryptSecret(row?.accessToken as string)).toBe('IGAAtokenQuebraOJob0001');
+    expect(await getDb().select().from(notifications)).toHaveLength(0);
   });
 
   it('conta conectada sem token falha antes de chamar a API e é marcada como expirada', async () => {

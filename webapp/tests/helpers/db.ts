@@ -352,6 +352,46 @@ export async function resetDb(): Promise<void> {
 }
 
 /** Apaga as chaves de Redis deste processo (filas, rate limit). Fecha as filas antes. */
+/**
+ * Tudo o que está no Redis do teste (chaves e valores do `REDIS_PREFIX`, de qualquer tipo:
+ * texto, hash, lista, conjunto, conjunto ordenado e stream), num texto só, para conferir que
+ * um segredo nunca foi parar lá (payload de job, pedido do OAuth, aviso de retorno).
+ */
+export async function dumpRedis(): Promise<string> {
+  const { REDIS_URL, REDIS_PREFIX } = getEnv();
+  const redis = adminRedis(REDIS_URL);
+  const parts: string[] = [];
+  try {
+    await redis.connect();
+    let cursor = '0';
+    do {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', `${REDIS_PREFIX}:*`, 'COUNT', 500);
+      cursor = next;
+      for (const key of keys) {
+        const type = await redis.type(key);
+        const value =
+          type === 'string'
+            ? await redis.get(key)
+            : type === 'hash'
+              ? await redis.hgetall(key)
+              : type === 'list'
+                ? await redis.lrange(key, 0, -1)
+                : type === 'set'
+                  ? await redis.smembers(key)
+                  : type === 'zset'
+                    ? await redis.zrange(key, 0, -1)
+                    : type === 'stream'
+                      ? await redis.xrange(key, '-', '+')
+                      : null;
+        parts.push(`${key}=${JSON.stringify(value)}`);
+      }
+    } while (cursor !== '0');
+  } finally {
+    redis.disconnect();
+  }
+  return parts.join('\n');
+}
+
 export async function resetRedis(): Promise<void> {
   await closeQueues();
   const { REDIS_URL, REDIS_PREFIX } = getEnv();

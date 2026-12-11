@@ -1476,9 +1476,9 @@ Decisões e diferenças em relação ao Laravel:
 - **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
   cliente" (situação, documento, início do contrato, cor, logo, observações;
   no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
-  (contas do Instagram e nuvem: Fase C; LGPD: Fase D, só para quem tem
-  `update`, CLIENTES-128; os "Últimos posts" saíram daqui no passo C1, seção
-  18) aparecem
+  (nuvem: Fase C, passo C3; LGPD: Fase D, só para quem tem `update`,
+  CLIENTES-128; os "Últimos posts" saíram daqui no passo C1, seção 18, e as
+  contas do Instagram no passo C1 da Fase C, seção 24) aparecem
   como `FutureSection`, dizendo o que virá e quando (o verbo concorda com o
   módulo: `verb` = "chega" ou "chegam" em `FutureSection` e `ComingSoon`, por
   `arrivalTitle`; um "chega" fixo dava "A exportação e a exclusão de dados
@@ -4159,7 +4159,8 @@ no portal). Onde mora cada coisa:
 - **O que fica para as Fases C e D**: só o **gatilho** (o motor que publica,
   a renovação de token, o job do relatório, a verificação de saúde). Até lá
   nenhuma linha dessas é gravada em produção; os itens de paridade do gatilho
-  ficam abertos com nota.
+  ficam abertos com nota. A renovação de token já dispara
+  `notifySocialAccountExpired` desde o passo C1 da Fase C (seção 24).
 
 ### Web Push ("Avisos neste aparelho")
 
@@ -4350,3 +4351,345 @@ no portal). Onde mora cada coisa:
   navegador deixa de estar inscrito e ela ativa para si pelo teclado). A inscrição
   do navegador é imitada (`PushManager.prototype.subscribe`): nada sai para a
   rede.
+
+## 24. Fase C — conexão do Instagram, tokens, webhook e saúde: como ficou e decisões
+
+Passo C1 da Fase C: cliente HTTP da Instagram API with Instagram Login,
+conexão da conta por OAuth, "Desconectar", renovação diária dos tokens com o
+aviso "Reconecte o Instagram", webhook, registro de chamadas
+(`PublishLogger`) e as telas "Saúde das integrações" e "Contas conectadas"
+da página do cliente. O motor de publicação (despachante, containers, status,
+`media_publish`, falhas e backoff, cota de 50/24 h) é do passo C2 e a nuvem
+(Drive/OneDrive), do C3; métricas e insights, da Fase D. Paridade em
+`docs/paridade/instagram-publicacao.md` (e os itens de Integrações de
+`telas.md`, `clientes-configuracoes-saude-lgpd.md`,
+`auth-usuarios-permissoes.md` e `aprovacao-portal-notificacoes.md`).
+
+Onde mora cada coisa:
+
+- `src/server/integrations/endpoints.ts`: hosts dos provedores e a troca pelo
+  servidor falso do e2e (`apiOrigin`). `src/server/integrations/instagram/`:
+  `types.ts` (a interface `InstagramApi`), `client.ts` (`InstagramClient`),
+  `errors.ts` (`InstagramApiError`, classificação e mensagens acionáveis),
+  `index.ts` (`getInstagramClient`, escopos, prazo de 8 s, 60 dias).
+- `src/server/lib/secret-mask.ts` (`maskSecret`, `scrubSecrets`,
+  `phpUrlencode`), `src/server/lib/flash.ts` (retorno de leitura única),
+  `src/server/lib/standalone-page.ts` (página de erro de route handler).
+- `src/server/modules/instagram/`: `oauth-state.ts` (pedido de autorização no
+  Redis), `actions/start-connection.ts`, `actions/complete-connection.ts`,
+  `actions/connect-account.ts` (`persistInstagramConnection`),
+  `actions/disconnect-account.ts`, `connect-request.ts` e
+  `callback-request.ts` (o que os route handlers chamam), `return-url.ts`,
+  `token-refresh.ts`, `webhook.ts`, `queries.ts` (telas), `records.ts`,
+  `tokens.ts` (`readSecretColumn`/`secretColumn`), `form-actions.ts`.
+- `src/server/modules/publishing/publish-logger.ts` (`recordPublishSuccess`,
+  `recordPublishFailure`), pronto para o motor.
+- `src/shared/rules/integrations.ts` (regras puras e textos) e
+  `src/shared/integrations-view.ts` (tipos das telas).
+- Rotas (só delegam): `src/app/painel/integracoes/instagram/conectar/[ulid]/route.ts`,
+  `src/app/api/oauth/instagram/callback/route.ts`,
+  `src/app/api/webhooks/instagram/route.ts`; telas em
+  `src/app/painel/integracoes/page.tsx` e na página do cliente, com
+  `src/components/integrations/` (`IntegrationHealthList`,
+  `InstagramAccountsSection`, `badges.ts`); Server Actions em
+  `src/app/_actions/integrations.ts`.
+- Worker: jobs `refresh-social-tokens` (agendador `renovar-tokens`, 03:00 UTC)
+  e `process-instagram-webhook` em `src/worker/processors.ts`.
+
+### Cliente HTTP da Graph API
+
+- **Interface:** os casos de uso falam com `InstagramApi` (`isConfigured`,
+  `authorizationUrl`, `withTimeBudget`, `exchangeCode`, `exchangeForLongLived`,
+  `refreshLongLived`, `me`, `get`, `post`, `defaultExpiry`); os testes trocam
+  só o `fetch` (o `MockAgent` com as fixtures de `tests/fixtures/instagram`).
+- **Toda chamada:** `Accept: application/json`, `User-Agent: Recjota/1.0
+  (+APP_URL)`, `cache: 'no-store'`, `redirect: 'error'` (um 3xx levaria o token
+  para outro host: vira falha de rede) e `AbortSignal.timeout(8 s)`. O prazo
+  cobre a conexão junto: o `fetch` do Node só separa o prazo de conexão com um
+  `dispatcher` do undici, que não é dependência de execução (INSTAGRAM-200).
+  Nenhuma requisição do usuário espera mais que isso: o callback usa
+  `withTimeBudget(8 s)` repartido entre as três chamadas (restando menos de
+  0,5 s, a chamada nem sai e vira falha de rede).
+- **Erros:** todo erro HTTP, de rede ou de formato vira `InstagramApiError`
+  com segredos (token, segredo do app, `code`) mascarados na mensagem e no
+  `error_user_msg` (INSTAGRAM-387); o erro de rede não leva a causa (a URL tem
+  o token e o `client_secret`). `isPermanent()` vem só da tabela de códigos e do
+  status (190, 10, 100, 24, 36 permanentes fora de 5xx; o resto transitório;
+  o `is_transient` da Meta é ignorado); `actionableMessage()` tem os textos do
+  Laravel na mesma ordem. No lugar da classe PHP na mensagem técnica, nomes
+  estáveis: `OrcamentoDeTempoEsgotado`, `FalhaDeConexao`, `TempoLimiteEsgotado`.
+- **Ids da Meta são texto:** `parseMetaJson` lê o JSON com o `source` dos
+  inteiros acima de 2^53 (o `user_id` da troca do code chega como número, e o
+  `JSON.parse` comum perderia dígitos, INSTAGRAM-359); o webhook faz o mesmo.
+- **Hosts fixos e servidor falso:** os oito hosts dos provedores
+  (`graph.instagram.com`, `api.instagram.com`, `www.instagram.com`,
+  `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`,
+  `login.microsoftonline.com`, `graph.microsoft.com`) ficam em
+  `INTEGRATION_ORIGINS`. `INTEGRATIONS_FAKE_BASE_URL` troca a origem das
+  chamadas **feitas pelo servidor** para `<base>/<host>`, e o `env.ts` só a
+  aceita em loopback e nunca em produção de verdade (`NODE_ENV=production`
+  com `APP_URL` fora de loopback): a recusa é erro de boot
+  (`tests/unit/lib/env.test.ts`). A tela de autorização (`www.instagram.com`)
+  é aberta pelo navegador e nunca é trocada.
+- **Máscara de segredo** (`SecretMask` do Laravel): até 8 caracteres viram
+  `*`; acima, 4 + "…" + 4, contados por caractere. A remoção por valor troca o
+  segredo cru e as formas codificadas para URL (o `urlencode` do PHP, o
+  `encodeURIComponent` e o `URLSearchParams`, que é o que aparece nas URLs do
+  `fetch`).
+
+### Conexão (OAuth)
+
+- **Início** (`GET /painel/integracoes/instagram/conectar/<cliente>[?conta=<ulid>]`):
+  route handler, não página — um redirecionamento feito durante a
+  renderização sai, no build de produção, como `<meta http-equiv="refresh">`
+  num 200. Ordem do Laravel: `view` no cliente (por ULID sem escopo; 403/404),
+  `reconnect` na conta do `?conta=` (do mesmo cliente e do Instagram, senão
+  404) ou `create`; sem as credenciais, volta ao cliente com o texto do `.env`.
+  Sem sessão vai para o login voltando aqui; usuário do cliente vai para o
+  portal; com o Redis fora, volta ao cliente com
+  `?erro=instagram-indisponivel`.
+- **Pedido de autorização no Redis** (adaptação 11): `state` de 40
+  caracteres alfanuméricos; a chave é o SHA-256 do `state` (o `state` em si não
+  fica guardado), com usuário, **sessão**, cliente, conta e validade de 15 min
+  (TTL igual). O callback retira o pedido com `GETDEL` (uso único e atômico:
+  dois callbacks com o mesmo `state` não passam os dois) e confere o hash em
+  tempo constante. Um pedido por `state`, não um por sessão: duas
+  autorizações abertas em abas diferentes concluem cada uma a sua
+  (INSTAGRAM-380). O `rj_session` continua `SameSite=Lax` (a volta do
+  Instagram é navegação de topo entre sites).
+- **Callback** (`/api/oauth/instagram/callback`, a URL nova a cadastrar no app
+  da Meta; padrão de `IG_REDIRECT_URI`): (1) retira o pedido; (2) usuário,
+  sessão e validade → senão 403; (3) cliente do pedido sem escopo (arquivado →
+  404) e `view` + `create` (403); (4) `error` (cancelou, motivo sem controles e
+  com até 300 caracteres); (5) sem `code`; (6) code → token curto → token longo
+  → `/me` no orçamento de 8 s; (7) escopos; (8) grava. Erro da API vira a
+  mensagem acionável; o callback nunca responde 500 por erro da API.
+- **Escopos obrigatórios** (decisão, INSTAGRAM-382): sem
+  `instagram_business_basic` ou `instagram_business_content_publish` nada é
+  gravado e a mensagem diz o que aceitar (no Laravel a conta ficava conectada
+  e o primeiro post falhava com código 10); sem
+  `instagram_business_manage_comments` a conta conecta, com o aviso de que o
+  primeiro comentário não sai.
+- **Gravação** (`persistInstagramConnection`, na transação): trava por conta
+  (`pg_advisory_xact_lock` do `instagram:<external_id>` + `FOR UPDATE`) para
+  dois callbacks da mesma conta se enfileirarem em vez de um cair na chave
+  única; identidade `instagram` + `external_id` (o `user_id` do `/me`), sem
+  escopo e com as desconectadas. Conta **ativa** em outro cliente → recusa,
+  com o @ gravado e sem o nome do outro cliente. Token longo cifrado,
+  validade devolvida (senão 60 dias), `token_refreshed_at`, consentimento
+  (`consent_given_at/by`) e as linhas de auditoria: `created`/`updated` das
+  colunas auditáveis e o `consent` com o token em `token_mascarado` (a
+  auditoria descarta qualquer chave `token`, §5.2).
+- **"Desconectar"** (decisão, INSTAGRAM-383; o Laravel não tinha como):
+  página do cliente e Saúde das integrações, para quem tem `delete` na conta;
+  na transação, com a linha travada, apaga os tokens e exclui a conta (soft
+  delete), auditada como `deleted` com quem desconectou. Os posts continuam
+  apontando para ela, e o motor trata conta excluída como "sem conta
+  vinculada" (INSTAGRAM-229). Conectar a mesma conta de novo restaura o
+  registro — neste cliente ou em **outro**: a conta desconectada fica livre, ao
+  contrário do Laravel, em que a excluída continuava presa ao cliente antigo
+  (INSTAGRAM-039). Os posts do cliente antigo que ainda apontam para ela são
+  recusados pelo motor por conta de outro cliente (INSTAGRAM-060, passo C2).
+- **Retorno à página do cliente** (adaptação 20): o texto variável (o @, o
+  cliente, a data, o motivo do Instagram) vai num aviso de leitura única no
+  Redis, na chave do **usuário**, por 5 minutos; a URL leva só o id
+  (`?retorno=<id>`) e a página o retira (`GETDEL`) e mostra no alerta do topo.
+  Ninguém monta link com mensagem falsa e ninguém lê o aviso de outro. Com o
+  Redis fora, as chaves fixas `?aviso=instagram-conectado` /
+  `?erro=instagram-falhou` dão o texto genérico.
+- **State inválido:** o `forbidden()` num route handler devolve 403 vazio,
+  então o callback monta a página (`standaloneErrorResponse`: "Autorização do
+  Instagram recusada", a mensagem do Laravel, o que fazer e "Ir para
+  Clientes"), sem script e sem o `code` nem o `state` no corpo
+  (INSTAGRAM-185). O início usa o mesmo helper para o 403/404.
+
+### Renovação dos tokens
+
+- Agendador `renovar-tokens` (`0 3 * * *`, UTC) → job `refresh-social-tokens`
+  (fila `default`, uma tentativa) → `refreshInstagramTokens`, com o contexto
+  de sistema. Sem comando de console (adaptação 4): as linhas "{@conta}
+  ({cliente}): {renovado|expirado|adiado}" e o resumo vão para o log e para o
+  resultado do job.
+- Elegíveis: Instagram, `connected`, não desconectada, vence em até 10 dias
+  (inclusive as vencidas) e token com ao menos 24 h (`token_refreshed_at`, ou
+  `updated_at` nas antigas); a consulta e a regra pura
+  `isTokenRefreshEligible` são conferidas uma contra a outra nos testes.
+- Por conta, a chamada à API fica **fora** da transação; a gravação é
+  condicional (o token cifrado lido e a conta ainda conectada e não excluída,
+  com `FOR UPDATE`). Senão a renovação é **descartada** (`superseded`): um 190
+  que chega depois de alguém reconectar não marca a conta nova, e duas
+  renovações simultâneas avisam no máximo uma vez.
+- Erro transitório → nada muda ("adiado"). Erro permanente → `expired`,
+  `last_error` acionável, token mantido, auditoria e
+  `notifySocialAccountExpired` (§23) **na mesma transação**; o e-mail
+  "Reconecte o Instagram" sai pelo `MailOutbox` depois do commit, e a linha em
+  `notifications` vai junto. Conta conectada sem token (ou com a cifra
+  ilegível) falha antes do HTTP com o 190 (INSTAGRAM-384). Exceção que não é
+  da API interrompe a passada, como no Laravel (INSTAGRAM-052).
+
+### Webhook
+
+- `GET/POST /api/webhooks/instagram` (recadastrar na Meta; adaptação 12),
+  público, sem sessão e fora das Server Actions. GET: parâmetros `hub.*` com
+  ponto; token de verificação comparado em tempo constante; 200 `text/plain`
+  só com o `hub.challenge`. POST: corpo **bruto** lido em bytes até 256 KB
+  (acima, 413), HMAC-SHA256 com `IG_APP_SECRET` comparado em tempo constante
+  com o `X-Hub-Signature-256`; corpo que não é objeto JSON → 400; senão
+  enfileira `process-instagram-webhook` (o job some do Redis ao terminar: o
+  evento traz texto de terceiros) e responde na hora 200 "EVENT_RECEIVED";
+  Redis fora → 503 (a Meta tenta de novo). Respostas são textos fixos.
+- **Rate limit das recusas** (§10; no Laravel não havia, INSTAGRAM-370): cada
+  403 conta por IP (`webhookRejected`, 30 por minuto); acima disso, 429 sem
+  log. A entrega assinada nunca é barrada.
+- O worker só registra: log "Webhook do Instagram recebido" e a linha de
+  auditoria `webhook`/`instagram.{campo}`, ligada à conta quando o `entry.id`
+  é de uma conta não desconectada. Nenhum outro efeito.
+
+### Registro de chamadas (`PublishLogger`)
+
+- `recordPublishSuccess(db, post, stage, request, response?)` e
+  `recordPublishFailure(db, post, stage, request, error, response?)`, com
+  `post = { id, publishAttempts, socialAccountId }`. Gravam em `publish_logs`
+  com `attempt` = `publish_attempts` + 1 e passam tudo pela máscara antes:
+  por chave (`access_token`, `client_secret`, `refresh_token`, `token`,
+  `app_secret`, em qualquer profundidade) e por valor (o token e o refresh
+  token da conta do post e o segredo do app, inteiros ou codificados). Falha
+  da API sem resposta grava `{error: {code, error_subcode, type, http_status,
+  fbtrace_id, error_user_msg, network}}` sem os nulos.
+
+### Telas
+
+- **Saúde das integrações** (`/painel/integracoes`): só agência com
+  `integrations.manage` (criador → 403 com `titleOrHttpInterrupt`; usuário do
+  cliente vai para `/portal` pelo layout; o item do menu só aparece para quem
+  pode abrir). Quatro indicadores e uma linha por conta dos clientes que a
+  pessoa alcança (`tenantScope`), com semáforo (ponto `aria-hidden` com
+  `title`; o "Status: {rótulo}" em texto para leitor de tela), validade do
+  token ("indisponível", "vencido há {n} dia(s)", âmbar abaixo de 7, com o
+  arredondamento do PHP), cota da janela corrente do espelho local
+  (`publishing_quotas`, iniciada nas últimas 24 h; senão "indisponível" —
+  quem grava é o motor do C2), último erro, "Reconectar", "Desconectar" e o
+  histórico. **Ordem em pt-BR** pela collation ICU (sem diferenciar
+  maiúsculas nem acentos), como as outras listas, com a conta de cliente
+  removido primeiro (decisão, INSTAGRAM-369; o Laravel ordenava por bytes).
+- **Histórico:** componente cliente com um painel aberto por vez; cada
+  abertura chama a Server Action `historicoPublicacao`, que carrega a conta por
+  ULID sem escopo e autoriza de novo (`view` na conta + `viewAny` em
+  `publish_logs`: outra conta → 403, inexistente → 404); nada do navegador vale
+  como permissão (INSTAGRAM-358). As 20 chamadas mais recentes dos posts
+  atuais da conta, sem post excluído, com o texto técnico do erro. Queda de
+  rede vira aviso de "sem conexão" (`callActionSafely`); o botão continua
+  montado com `aria-expanded`, então o foco fica nele.
+- **Página do cliente:** o bloco "Contas conectadas" (`InstagramAccountsSection`)
+  com "Conectar Instagram" (`create`), "Reconectar" quando a conta precisa
+  (`reconnect`) e "Desconectar" (`delete`, com confirmação). "Conectar" e
+  "Reconectar" são `<a>` comuns, sem prefetch: cada visita cria um pedido de
+  autorização. A nuvem continua como `FutureSection` até o passo C3.
+- Todo texto com dado do usuário (@, nome de cliente, erro da API, motivo do
+  Instagram) quebra em qualquer ponto (`min-w-0` + `[overflow-wrap:anywhere]`);
+  os tons de texto passam de 4,5:1 (`amber-700` no lugar do `amber-600` do
+  Laravel; `slate-500` no "desde HH:MM"), conferidos nos e2e.
+- O portal não tem nada disso (nenhuma rota, menu ou texto técnico).
+
+### E2E com as APIs falsas
+
+- `scripts/e2e-fake-apis.mjs`, iniciado pelo `webServer` do Playwright na
+  porta do app + 1000 (`E2E_FAKE_APIS_PORT`): responde a troca do code, o
+  token longo, o `/me` e a renovação com as fixtures reais, sem estado — o
+  cenário (id, @, permissões, falha 190) vai no próprio `code`, e o token carrega
+  o cenário até o `/me`. O servidor do e2e recebe `INTEGRATIONS_FAKE_BASE_URL`
+  e credenciais falsas.
+- A ida ao Instagram é interceptada com `page.route` na rota "Conectar": o
+  teste busca a resposta sem seguir o redirecionamento, confere a URL de
+  autorização e o `state`, e devolve ao navegador o callback com o `code` do
+  cenário. O spec bloqueia o service worker (a navegação atendida por ele não
+  passa pelo roteamento) e faz `unrouteAll({ behavior: 'wait' })` no fim.
+
+### Decisões registradas
+
+- Pedido de autorização no Redis, um por `state`, preso ao usuário e à
+  sessão (INSTAGRAM-029, INSTAGRAM-380).
+- Callback em `/api/oauth/instagram/callback` e webhook em
+  `/api/webhooks/instagram`: recadastrar as duas URLs no app da Meta na troca.
+- Escopos obrigatórios conferidos na conexão (INSTAGRAM-382).
+- "Desconectar" e a conta desconectada livre para outro cliente
+  (INSTAGRAM-383, INSTAGRAM-039).
+- Retorno do OAuth por aviso de leitura única no Redis; página 403 própria do
+  callback (INSTAGRAM-184, INSTAGRAM-185).
+- Renovação com gravação condicional e "descartado"; conta sem token falha
+  antes do HTTP (INSTAGRAM-384).
+- Rate limit só nas recusas do webhook (INSTAGRAM-370).
+- Prazo de 8 s por chamada cobrindo a conexão; sem seguir redirecionamento
+  (INSTAGRAM-200).
+- `error_user_msg` sem segredos (INSTAGRAM-387); consentimento com o token em
+  `token_mascarado` (INSTAGRAM-043).
+- Ordem da Saúde em pt-BR (INSTAGRAM-369).
+- Hosts fixos em produção; o servidor falso só em loopback e fora de produção.
+
+### Contratos para o C2
+
+- **Cliente:** `getInstagramClient()` devolve `InstagramApi`; o motor usa
+  `get(path, token, query)` e `post(path, token, params)` (form-urlencoded,
+  `access_token` no corpo do POST e na query do GET, booleano como "1", nulo
+  não enviado). `path` sem versão (`/{external_id}/media`): o cliente põe
+  `IG_API_VERSION`. Erros chegam como `InstagramApiError` (`isPermanent()`,
+  `isTokenInvalid()`, `isPermissionDenied()`, `isRateLimit()`, `apiCode`,
+  `httpStatus`, `network`, `actionableMessage()`); resposta sem `id` →
+  `InstagramApiError.malformed('resposta sem id de container')` (transitório).
+  Ids da Meta sempre texto. Nos jobs, sem orçamento (só o prazo de 8 s por
+  chamada).
+- **Token:** `readSecretColumn(conta.accessToken)` (em `tokens.ts`); `null`
+  (sem token ou cifra ilegível) é o 190 antes do HTTP, com a mensagem "A conta
+  {@handle} não tem token de acesso: reconecte-a." (como a renovação faz).
+  Token nunca em payload de job, log, `publish_logs` ou mensagem.
+- **Conta:** publicar só com `connection_status = connected`, `deleted_at`
+  nulo e `client_id` igual ao do post (a conta desconectada pode ter ido para
+  outro cliente). O 190 do motor marca a conta `expired` por UPDATE condicional
+  com auditoria `updated` e **não** chama `notifySocialAccountExpired`
+  (INSTAGRAM-351): o aviso é o `notifyPostPublishFailed`.
+- **Registro:** `recordPublishSuccess`/`recordPublishFailure` a cada chamada,
+  com o `access_token` no `request` (sai mascarado). A Saúde lê
+  `publish_logs` pelos posts da conta (`posts.social_account_id`).
+- **Cota:** o espelho em `publishing_quotas` (`window_start`, `used_count`,
+  `quota_total`, `checked_at`) é o que a Saúde mostra; o cache de 5 min vai no
+  Redis com o `REDIS_PREFIX` (adaptação 10).
+- **Agendamentos que faltam:** `despachar-publicacoes`, `checar-containers` e
+  a poda do `publish_logs` com mais de 90 dias no `limpar-logs` (02:50,
+  CLIENTES-170, INSTAGRAM-123); os nomes dos jobs do motor já estão em
+  `src/server/jobs/queues.ts`, com uma tentativa e sem `jobId` que deduplique
+  (adaptação 2).
+- **Avisos:** `notifyPostPublished`, `notifyPostPublishFailed` (com o push) e
+  `notifyPostRescheduledByQuota` na transação que muda o post, com o
+  `MailOutbox` esvaziado depois do commit (§23); ao ligar a falha,
+  `receivesAgencyPush` passa a incluir quem a recebe.
+- **E2E:** o servidor falso ganha as rotas de publicação
+  (`/{id}/media`, `/{container}?fields=status_code,status`,
+  `/{id}/media_publish`, permalink, `/comments`,
+  `/content_publishing_limit`) com as fixtures de `tests/fixtures/instagram`.
+
+### Testes
+
+- Unitários: `tests/unit/instagram/errors.test.ts` (classificação e
+  mensagens acionáveis), `secret-mask.test.ts`, `integration-rules.test.ts`
+  (validade, "Token vence em", elegibilidade da renovação, escopos, textos),
+  `profile.test.ts` (`/me`, ids grandes, permissões, buckets de uso),
+  `endpoints.test.ts` (hosts e servidor falso) e, em
+  `tests/unit/lib/env.test.ts`, a recusa do servidor falso em produção.
+- Integração (Postgres e Redis reais, `fetch` interceptado com as fixtures):
+  `tests/integration/instagram/client.test.ts`, `oauth.test.ts` (início,
+  callback feliz, `state` ausente/inválido/expirado/reutilizado/de outra
+  sessão/de cliente fora do alcance, corrida do mesmo `state`, cancelado, sem
+  code, 190, rede, reconectar, outro perfil, conta de outro cliente, escopos
+  negados, duas abas, desconectar e reconectar, rota do callback, nenhum
+  token no banco em claro, na auditoria, no log ou no Redis),
+  `token-refresh.test.ts` (elegíveis, aviso uma vez, owner/admin, cliente
+  arquivado, transitório, sem token, exceção, corridas, agendador),
+  `webhook.test.ts`, `publish-logger.test.ts`, `pages.test.ts` (Saúde por
+  papel, ordem, histórico, página do cliente, retorno) e `schema.test.ts`;
+  as policies em `tests/integration/authz/policies.test.ts`.
+- E2E (celular e desktop, `tests/e2e/instagram.spec.ts`): conectar pelo
+  detalhe do cliente até a conta aparecer conectada, cancelado, 190, motivo
+  longo sem espaço, reconectar e desconectar, `state` inválido (403), Saúde
+  com conta saudável, expirando, expirada e cota esgotada, @ e erro longos sem
+  rolagem lateral, contraste dos estados novos, foco nunca no `<body>` e o
+  portal sem nada disso.

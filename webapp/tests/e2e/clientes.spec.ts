@@ -60,9 +60,13 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   const approval = page.getByRole('region', { name: 'Configuração de aprovação' });
   await expect(approval.getByText('America/Manaus')).toBeVisible();
   await expect(approval.getByText('Ainda sem configuração salva')).toBeVisible();
-  // Blocos de módulos futuros dizem o que vem e quando, sem inventar dado.
+  // Contas do Instagram (Fase C, passo C1): sem conta, o estado vazio diz o próximo passo.
+  const accounts = page.getByRole('region', { name: 'Contas conectadas' });
+  await expect(accounts.getByText('Nenhuma conta conectada')).toBeVisible();
+  await expect(accounts.getByRole('link', { name: 'Conectar Instagram' })).toBeVisible();
+  // Bloco de módulo futuro (a nuvem) diz o que vem e quando, sem inventar dado.
   await expect(
-    page.getByText('A conexão com o Instagram chega na Fase C da nova versão'),
+    page.getByText('A conexão com Google Drive e OneDrive chega na Fase C da nova versão'),
   ).toBeVisible();
   await expect(page.getByText('Ninguém vinculado a este cliente')).toBeVisible();
 

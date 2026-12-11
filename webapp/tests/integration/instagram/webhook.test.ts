@@ -93,6 +93,8 @@ describe('POST (eventos)', () => {
     expect(payload.object).toBe('instagram');
     expect(payload.entry[0]?.changes[0]?.field).toBe('comments');
     expect(jobs[0]?.opts.removeOnComplete).toBe(true);
+    // Uma tentativa na fila, como todo job (INSTAGRAM-119).
+    expect(jobs[0]?.opts.attempts).toBe(1);
   });
 
   it('assinatura inválida, ausente ou corpo alterado depois de assinado: 403 sem enfileirar', async () => {

@@ -8,11 +8,13 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
 - Conferir, na integração real com a Meta, que ela aceita `/m/<token>` (a
   resposta do Caddy chega sem `Content-Length` em alguns casos; ver §7 e
-  MIDIA-054).
-- Gatilhos das notificações cujas funções já existem (falha de publicação,
-  token expirando etc.; §23 "E-mails das Fases C e D").
+  MIDIA-054). Passo C2.
+- Gatilhos das notificações cujas funções já existem (§23 "E-mails das Fases
+  C e D"): as do motor (publicado, falha, adiado por cota) no passo C2 e a da
+  conexão de nuvem expirada no passo C3. O "Reconecte o Instagram" já sai pela
+  renovação diária (§24).
 - Push da falha de publicação para owner/admin e para o autor (contrato no
-  §23).
+  §23). Passo C2.
 
 ## Fase D — Operação
 
@@ -26,6 +28,9 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   primeiro vínculo; contrato no §22).
 - METRICAS-166: o job do relatório grava `sent_at` só quando o aviso saiu.
 - Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md`.
+- `docs/DEPLOY.md`: recadastrar no app da Meta o callback
+  `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook
+  `/api/webhooks/instagram` na troca do Laravel (§24).
 
 ## Fase E — Revisão
 
@@ -60,8 +65,6 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   (POSTS-082), AUTH-228 e TELAS-265 (TELAS-016/AUTH-007), METRICAS-205
   (METRICAS-048/049), TELAS-057 (CLIENTES-006, com a divergência de fuso),
   AUTH-205 (AUTH-054).
-- **VP-02:** itens de Fase C/D sem nota de fase: POSTS-212, APROVACAO-184,
-  AUTH-091, 175, 212, 281–283, 291–299, 301; TELAS-011, 012, 202–204,
-  315–334, 341–348, 351, 362, 365–367, 394–396, 405–407, 411. Itens de
-  assunto da Fase B sem nota: TELAS-051 (selos de aprovação e de status do
-  cliente) e TELAS-418 (navegação do composer depois de salvar ou enviar).
+- **VP-02:** item sem nota de fase: APROVACAO-184. Itens de assunto da Fase B
+  sem nota: TELAS-051 (selos de aprovação e de status do cliente) e TELAS-418
+  (navegação do composer depois de salvar ou enviar).

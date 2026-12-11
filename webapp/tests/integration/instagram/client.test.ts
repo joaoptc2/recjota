@@ -192,6 +192,35 @@ describe('erros e segredos', () => {
   });
 });
 
+describe('toda chamada', () => {
+  it('leva Accept JSON e User-Agent Recjota/1.0 (+APP_URL), na Graph API com a versão', async () => {
+    http
+      .on('GET', `${GRAPH}/v23.0/me`, {
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'Recjota/1.0 (+https://painel.agencia.test)',
+        },
+      })
+      .replyFixture('instagram/me.json');
+    await client({ appUrl: 'https://painel.agencia.test' }).me('IGAAtokenqualquer0001');
+    http.assertDone();
+  });
+
+  it('não segue redirecionamento (o token iria para outro host): vira falha de rede transitória', async () => {
+    http
+      .on('GET', `${GRAPH}/v23.0/me`)
+      .replyJson({}, { status: 302, headers: { location: 'https://outro-host.example/roubar' } });
+    const error = (await client()
+      .me('IGAAtokenRedirecionado01')
+      .catch((caught: unknown) => caught)) as InstagramApiError;
+    expect(error).toBeInstanceOf(InstagramApiError);
+    expect(error.network).toBe(true);
+    expect(error.isPermanent()).toBe(false);
+    expect(error.message).not.toContain('IGAAtokenRedirecionado01');
+    expect(http.calls()).toHaveLength(1);
+  });
+});
+
 describe('orçamento de tempo', () => {
   it('reparte o prazo e falha como rede quando acaba; o cliente original continua sem orçamento', async () => {
     http.on('GET', `${GRAPH}/v23.0/me`).replyFixture('instagram/me.json', { times: 2 });

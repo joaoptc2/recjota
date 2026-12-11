@@ -15,7 +15,7 @@ import { startInstagramConnection } from '@/server/modules/instagram/actions/sta
 import { storePendingAuthorization } from '@/server/modules/instagram/oauth-state';
 import { RoleName } from '@/shared/enums';
 import { contextFor } from '../../helpers/auth';
-import { resetDb } from '../../helpers/db';
+import { dumpRedis, resetDb } from '../../helpers/db';
 import {
   createClient,
   createSocialAccount,
@@ -316,6 +316,9 @@ describe('callback', () => {
       ],
     });
     expect(account?.avatarUrl).toContain('scontent.cdninstagram.com');
+    // A API with Instagram Login não tem refresh token; last_synced_at é só das métricas.
+    expect(account?.refreshToken).toBeNull();
+    expect(account?.lastSyncedAt).toBeNull();
     expect(decryptSecret(account?.accessToken as string)).toBe(LONG_TOKEN);
     const raw = JSON.stringify(
       (await getDb().execute(sql`select * from social_accounts where id = ${account?.id}`)).rows,
@@ -359,10 +362,15 @@ describe('callback', () => {
     expect(everything).not.toContain(SHORT_TOKEN);
     expect(everything).not.toContain(APP_SECRET);
     expect(log.withMessage('Instagram: conta conectada')).toHaveLength(1);
-    // O pedido saiu do Redis.
+    // O pedido saiu do Redis, e nenhum token (nem o code) ficou lá.
     expect(
       await getRedis().exists(`${getEnv().REDIS_PREFIX}:oauth:instagram:${sha256Hex(state)}`),
     ).toBe(0);
+    const redis = await dumpRedis();
+    expect(redis).not.toContain(LONG_TOKEN);
+    expect(redis).not.toContain(SHORT_TOKEN);
+    expect(redis).not.toContain('codigo-real');
+    expect(redis).not.toContain(APP_SECRET);
   });
 
   it('state inválido, ausente ou de pedido inexistente: 403 sem chamar a API', async () => {
@@ -486,6 +494,14 @@ describe('callback', () => {
       error: 'access_denied',
     });
     expect(noDescription).toMatchObject({ message: expect.stringContaining('(access_denied)') });
+    // O state é conferido antes do cancelamento (INSTAGRAM-371): pedido de outra sessão → 403.
+    const otherSession = (await createSession(gestor.id, {})).session;
+    expect(
+      await complete(gestor, otherSession.id, {
+        state: await start(gestor, client.ulid, row.id),
+        error: 'access_denied',
+      }),
+    ).toEqual({ kind: 'invalid-state' });
     expect(http.calls()).toHaveLength(0);
   });
 
@@ -557,6 +573,32 @@ describe('callback', () => {
     });
     expect(decryptSecret(accounts[0]?.accessToken as string)).toBe(LONG_TOKEN);
     expect(accounts[0]?.tokenExpiresAt?.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('"Reconectar" não amarra a conta: autorizar com outro perfil cria outra conta e a expirada continua expirada (INSTAGRAM-234); avatar longo do CDN é gravado', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    const expired = await createSocialAccount({
+      clientId: client.id,
+      externalId: '17841400000000111',
+      state: 'expired',
+    });
+    const avatar = `https://scontent.cdninstagram.com/v/t51.2885-19/foto.jpg?${'stp=dst-jpg&'.repeat(40)}oh=00_x`;
+    mockHappyExchange({ me: { profile_picture_url: avatar } });
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id, expired.ulid),
+      code: 'c',
+    });
+    expect(result).toMatchObject({ tone: 'success' });
+    expect((result as { accountUlid?: string }).accountUlid).not.toBe(expired.ulid);
+    const accounts = await accountsOf(client.id);
+    expect(accounts).toHaveLength(2);
+    expect(accounts.find((account) => account.id === expired.id)?.connectionStatus).toBe('expired');
+    const created = accounts.find((account) => account.id !== expired.id);
+    expect(created?.externalId).toBe('17841405793187218');
+    expect(avatar.length).toBeGreaterThan(255);
+    expect(created?.avatarUrl).toBe(avatar);
   });
 
   it('conta já ligada a outro cliente não é movida e a mensagem não revela o outro cliente', async () => {
@@ -669,6 +711,31 @@ describe('desconectar (INSTAGRAM-383)', () => {
     await expect(
       disconnectInstagramAccount(await contextFor(gestor), { accountUlid: account.ulid }),
     ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('a conta desconectada do mesmo cliente volta ao conectar de novo (mesmo registro, posts ligados)', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const account = await createSocialAccount({
+      clientId: client.id,
+      externalId: '17841405793187218',
+    });
+    await disconnectInstagramAccount(await contextFor(gestor), { accountUlid: account.ulid });
+    const row = await session(gestor);
+    mockHappyExchange();
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id),
+      code: 'c',
+    });
+    expect(result).toMatchObject({ tone: 'success', accountUlid: account.ulid });
+    const accounts = await accountsOf(client.id);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      id: account.id,
+      deletedAt: null,
+      connectionStatus: 'connected',
+    });
+    expect(decryptSecret(accounts[0]?.accessToken as string)).toBe(LONG_TOKEN);
   });
 
   it('a conta desconectada pode ser conectada a outro cliente (o registro passa para ele)', async () => {
