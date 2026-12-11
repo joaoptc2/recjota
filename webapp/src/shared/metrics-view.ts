@@ -1,3 +1,4 @@
+import type { AgencyReportsSectionView, PortalReportsSectionView } from './report-view';
 import type { MetricsPeriod, MetricTone } from './rules/metrics';
 
 /**
@@ -101,12 +102,16 @@ export interface AgencyReportsPage {
   kind: 'page';
   clientOptions: ReportsClientOption[];
   dashboard: MetricsDashboardView;
+  /** "Relatórios em PDF": "Mês do PDF" + "Gerar PDF" e a lista (passo D2). */
+  pdfs: AgencyReportsSectionView;
 }
 
 export interface PortalReportsPage {
   /** `null`: usuário sem cliente vinculado ("Nenhum perfil vinculado à sua conta"). */
   dashboard: MetricsDashboardView | null;
   clientOptions: ReportsClientOption[];
+  /** Os PDFs do cliente escolhido (só baixar), ou `null` sem cliente vinculado. */
+  pdfs: PortalReportsSectionView | null;
 }
 
 function withQuery(path: string, params: Record<string, string | null | undefined>): string {

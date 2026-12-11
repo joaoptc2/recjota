@@ -10,7 +10,7 @@ import { metricsAccountDaily, metricsPost } from './metrics';
 import { pushSubscriptions } from './notifications';
 import { hashtagSets, postMedia, posts, postVersions } from './posts';
 import { publishLogs } from './publishing';
-import { reports } from './reports';
+import { reportRequests, reports } from './reports';
 import { settings } from './settings';
 import { publishingQuotas, socialAccounts } from './social';
 import { tasks } from './tasks';
@@ -219,6 +219,11 @@ export const metricsAccountDailyRelations = relations(metricsAccountDaily, ({ on
 
 export const metricsPostRelations = relations(metricsPost, ({ one }) => ({
   post: one(posts, { fields: [metricsPost.postId], references: [posts.id] }),
+}));
+
+export const reportRequestsRelations = relations(reportRequests, ({ one }) => ({
+  client: one(clients, { fields: [reportRequests.clientId], references: [clients.id] }),
+  requester: one(users, { fields: [reportRequests.requestedBy], references: [users.id] }),
 }));
 
 export const reportsRelations = relations(reports, ({ one }) => ({

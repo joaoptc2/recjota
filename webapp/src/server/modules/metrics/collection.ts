@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, isNotNull, isNull } from 'drizzle-orm';
 import { auditModelChange } from '@/server/audit';
 import { systemContext } from '@/server/authz/context';
@@ -7,7 +8,15 @@ import { getDb, withTransaction } from '@/server/db/client';
 import { metricsAccountDaily, metricsPost, posts, socialAccounts } from '@/server/db/schema';
 import { getSocialInsights, InstagramApiError } from '@/server/integrations/instagram';
 import type { InsightsAccount, SocialInsights } from '@/server/integrations/instagram/insights';
-import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
+import {
+  type EnqueueItem,
+  enqueueMany,
+  getRedis,
+  JobName,
+  whenRedisReady,
+  withTimeout,
+} from '@/server/jobs/queues';
+import { getEnv } from '@/server/lib/env';
 import type { Logger } from '@/server/lib/logger';
 import { readSecretColumn } from '@/server/modules/instagram/tokens';
 import { ConnectionStatus, PostStatus, SocialPlatform } from '@/shared/enums';
@@ -251,15 +260,116 @@ async function failureOutcome(
   return 'failed';
 }
 
+// ---------------------------------------------------------------------------
+// Permissão de insights confirmada, por conta e dia UTC (METRICAS-300)
+
+/** `{REDIS_PREFIX}:metrics-permission:{social_account_id}:{dia UTC}`. */
+export function insightsPermissionKey(accountId: number, now: Date): string {
+  return `${getEnv().REDIS_PREFIX}:metrics-permission:${accountId}:${utcDay(now)}`;
+}
+
+/** Segundos até o fim do dia UTC de `now` (no mínimo 1): o TTL da confirmação. */
+export function secondsUntilEndOfUtcDay(now: Date): number {
+  const end = Date.parse(`${utcDay(now)}T23:59:59.999Z`);
+  return Math.max(1, Math.ceil((end - now.getTime()) / 1000));
+}
+
+/**
+ * A confirmação guardada para a conta hoje (UTC), ou `false`. Com o Redis fora do ar, `false`
+ * com um aviso no log: a coleta confirma direto, como o cache do resumo calcula direto.
+ */
+async function permissionConfirmedToday(accountId: number, deps: CollectionDeps): Promise<boolean> {
+  try {
+    const redis = getRedis();
+    await whenRedisReady(redis, 500);
+    return (
+      (await withTimeout(redis.get(insightsPermissionKey(accountId, deps.now)), 1_000)) === '1'
+    );
+  } catch (error) {
+    deps.logger.warn(
+      { err: error, social_account_id: accountId },
+      'Memória da permissão de insights indisponível; confirmando direto com a conta.',
+    );
+    return false;
+  }
+}
+
+/** Guarda que a conta respondeu aos insights hoje (até o fim do dia UTC). Falha só vai para o log. */
+async function rememberPermissionToday(accountId: number, deps: CollectionDeps): Promise<void> {
+  try {
+    const redis = getRedis();
+    await whenRedisReady(redis, 500);
+    await withTimeout(
+      redis.set(
+        insightsPermissionKey(accountId, deps.now),
+        '1',
+        'EX',
+        secondsUntilEndOfUtcDay(deps.now),
+      ),
+      1_000,
+    );
+  } catch (error) {
+    deps.logger.warn(
+      { err: error, social_account_id: accountId },
+      'Não foi possível guardar a permissão de insights confirmada.',
+    );
+  }
+}
+
+type PermissionCheck = { denied: InstagramApiError | null; transient: boolean };
+
+/**
+ * Confirmações em andamento neste processo: dois jobs de post da mesma conta ao mesmo tempo
+ * (concorrência 2 da fila `metrics`) esperam a mesma chamada em vez de fazer duas.
+ */
+const inFlightConfirmations = new Map<string, Promise<PermissionCheck>>();
+
+async function checkInsightsPermission(
+  account: LoadedAccount,
+  target: InsightsAccount,
+  deps: CollectionDeps,
+): Promise<PermissionCheck> {
+  if (await permissionConfirmedToday(account.id, deps)) {
+    return { denied: null, transient: false };
+  }
+  // A conta reconectada no meio (outro token) não aproveita a confirmação em andamento; o token
+  // entra só como hash, nem na memória a chave o carrega.
+  const tokenHash = createHash('sha256')
+    .update(account.accessToken ?? '')
+    .digest('hex')
+    .slice(0, 16);
+  const key = `${insightsPermissionKey(account.id, deps.now)}:${tokenHash}`;
+  let pending = inFlightConfirmations.get(key);
+  if (pending === undefined) {
+    pending = (async (): Promise<PermissionCheck> => {
+      try {
+        await insightsOf(deps).confirmInsightsPermission(target, addUtcDays(utcDay(deps.now), -1));
+      } catch (error) {
+        if (!(error instanceof InstagramApiError)) {
+          throw error;
+        }
+        const denied = error.isTokenInvalid() || error.isPermissionDenied();
+        return { denied: denied ? error : null, transient: !denied };
+      }
+      await rememberPermissionToday(account.id, deps);
+      return { denied: null, transient: false };
+    })().finally(() => inFlightConfirmations.delete(key));
+    inFlightConfirmations.set(key, pending);
+  }
+  return pending;
+}
+
 /**
  * Falha nos insights de **uma mídia** (divergência, METRICAS-300). O 190 marca a conta como
  * qualquer outro. O 10, não de cara: a Meta já usou o 10 em mídia por motivo da própria mídia
  * ("Not enough viewers for the media to show insights"), e Stories entram na janela de 30 dias;
  * no Laravel isso parava a coleta e a publicação da conta inteira até alguém reconectar. Antes
- * de marcar, confere a permissão com os insights da conta (a leitura das 04:10, do dia de ontem
- * UTC; nada é gravado): se a conta também nega (10 ou 190), marca com esse erro, como no
- * Laravel; se responde, a falha é só do post; se a confirmação falha por outro motivo, só o log
- * (amanhã tenta de novo).
+ * de marcar, confere a permissão com **uma** chamada aos insights da conta (`reach` do dia de
+ * ontem UTC; nada é gravado), e só uma vez por conta e dia UTC: a conta que respondeu fica
+ * guardada no Redis até o fim do dia UTC (a coleta da conta das 04:10, que já leu os insights,
+ * também guarda), e os outros posts dela com o 10 no mesmo dia não chamam de novo. Se a conta
+ * também nega (10 ou 190), marca com esse erro, como no Laravel; se responde, a falha é só do
+ * post; se a confirmação falha por outro motivo, só o log (o post seguinte tenta de novo).
  */
 async function mediaFailureOutcome(
   account: LoadedAccount,
@@ -270,19 +380,14 @@ async function mediaFailureOutcome(
   if (!error.isPermissionDenied()) {
     return { outcome: await failureOutcome(account, error, deps.now) };
   }
-  try {
-    await insightsOf(deps).accountDailyInsights(target, addUtcDays(utcDay(deps.now), -1));
-  } catch (confirmation) {
-    if (!(confirmation instanceof InstagramApiError)) {
-      throw confirmation;
-    }
-    const denied = confirmation.isTokenInvalid() || confirmation.isPermissionDenied();
+  const check = await checkInsightsPermission(account, target, deps);
+  if (check.denied !== null) {
     return {
-      outcome: await failureOutcome(account, confirmation, deps.now),
-      accountPermission: denied ? 'negada' : 'falhou',
+      outcome: await failureOutcome(account, check.denied, deps.now),
+      accountPermission: 'negada',
     };
   }
-  return { outcome: 'failed', accountPermission: 'confirmada' };
+  return { outcome: 'failed', accountPermission: check.transient ? 'falhou' : 'confirmada' };
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +479,7 @@ export async function syncAccountMetrics(
     websiteClicks: daily.websiteClicks,
     raw: { snapshot: snapshot.raw, ...daily.raw },
   };
-  return withTransaction(async (tx) => {
+  const outcome = await withTransaction(async (tx) => {
     // FOR KEY SHARE: a conta não some (exclusão definitiva) até a gravação terminar.
     const [locked] = await tx
       .select({ id: socialAccounts.id, deletedAt: socialAccounts.deletedAt })
@@ -405,6 +510,12 @@ export async function syncAccountMetrics(
     }
     return 'collected' as const;
   });
+  if (outcome === 'collected') {
+    // A conta acabou de responder aos insights: os posts dela com o 10 hoje não confirmam de
+    // novo (METRICAS-300).
+    await rememberPermissionToday(account.id, deps);
+  }
+  return outcome;
 }
 
 // ---------------------------------------------------------------------------

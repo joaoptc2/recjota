@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { forbidden, redirect } from 'next/navigation';
-import { FutureSection } from '@/components/layout/future-section';
+import { gerarRelatorioPdf } from '@/app/_actions/reports';
 import { PageHeader } from '@/components/layout/page-header';
 import { MetricsDashboard } from '@/components/metrics/metrics-dashboard';
 import { ReportsClientSelector } from '@/components/metrics/reports-client-selector';
+import { AgencyReportSection } from '@/components/reports/agency-report-section';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadAgencyReports } from '@/server/modules/metrics/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -33,8 +34,8 @@ export async function generateMetadata({
  * METRICAS-118 a METRICAS-120, TELAS-150 a TELAS-154): `reports.view`; o cliente pelo `?cliente=` (padrão: o
  * primeiro por nome; alheio → 403; inexistente → 404; nenhum cliente → volta para Clientes com
  * o erro do Laravel) e o painel de métricas em modo agência, com o período no `?periodo=`.
- * O PDF (gerar, baixar, envio mensal) é do passo D2: até lá, o bloco "Relatórios em PDF" diz
- * quando chega, sem botão quebrado.
+ * Abaixo, "Relatórios em PDF" (passo D2, ARQUITETURA §28): "Mês do PDF" + "Gerar PDF" e a lista
+ * dos 12 mais recentes, com o "Gerando…" atualizado sem recarregar.
  */
 export default async function ReportsPage({
   searchParams,
@@ -67,15 +68,11 @@ export default async function ReportsPage({
       />
       <div className="mt-4 space-y-4 lg:mt-6">
         <MetricsDashboard view={dashboard} />
-        <FutureSection
-          title="Relatórios em PDF"
-          module="Os relatórios em PDF"
-          verb="chegam"
-          phase="D"
-        >
-          O PDF mensal com a marca da agência, gerado sob demanda ou no dia 1 e enviado por e-mail
-          ao cliente.
-        </FutureSection>
+        <AgencyReportSection
+          key={result.pdfs.clientUlid}
+          view={result.pdfs}
+          action={gerarRelatorioPdf}
+        />
       </div>
     </>
   );

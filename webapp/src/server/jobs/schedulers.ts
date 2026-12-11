@@ -106,6 +106,14 @@ export const schedulers: SchedulerDefinition[] = [
       'Diário 04:40 UTC (o horário do Laravel): enfileira a coleta das métricas dos posts publicados nos últimos 30 dias, até 200 por execução, um job por post.',
   }),
   defineScheduler({
+    id: 'relatorios-mensais',
+    job: JobName.SendMonthlyReports,
+    payload: {},
+    pattern: '0 9 1 * *',
+    description:
+      'Dia 1 às 09:00 UTC (06:00 em Brasília, o horário do Laravel): gera o PDF do mês anterior de cada cliente ativo com conta social e envia por e-mail aos administradores do cliente e gestores vinculados, um job por cliente; o mês já enviado fica de fora.',
+  }),
+  defineScheduler({
     id: 'limpar-sessoes',
     job: JobName.PurgeExpiredSessions,
     payload: {},

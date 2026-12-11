@@ -104,21 +104,24 @@ jobs:
           npm run db:seed
           npm run db:seed
 
-      - name: ffmpeg e ffprobe (testes de vídeo; no CI eles falham sem o ffmpeg, não pulam)
+      - name: ffmpeg, ffprobe e pdftotext (testes de vídeo e do PDF; no CI eles falham sem as ferramentas, não pulam)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils
           ffmpeg -version | head -1
           ffprobe -version | head -1
+          pdftotext -v 2>&1 | head -1
+
+      # Antes dos testes: o teste de integração do relatório mensal gera um PDF de verdade com o
+      # Chromium do Playwright (playwright-core, o mesmo do worker) e falha no CI sem ele.
+      - name: Navegador do Playwright
+        run: npx playwright install --with-deps chromium
 
       - name: Testes (unitários e integração com Postgres e Redis)
         run: npm test
 
       - name: Build do Next (standalone)
         run: npm run build
-
-      - name: Navegador do Playwright
-        run: npx playwright install --with-deps chromium
 
       - name: E2E (Playwright, celular e desktop, sobre o build standalone)
         env:

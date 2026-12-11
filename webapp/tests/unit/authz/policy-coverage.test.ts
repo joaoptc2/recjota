@@ -44,7 +44,7 @@ const LARAVEL_MODELS = [
 
 describe('cobertura das policies', () => {
   it('toda tabela de negócio tem policy (as demais são infraestrutura, com motivo)', () => {
-    expect(tables.length).toBe(32);
+    expect(tables.length).toBe(33);
     const missing = tables.filter(
       (table) =>
         !Object.hasOwn(POLICIES_BY_TABLE, table) && !Object.hasOwn(TABLES_WITHOUT_POLICY, table),

@@ -114,4 +114,6 @@ export const TABLES_WITHOUT_POLICY = Object.freeze({
   notifications: 'notificação in-app; sempre consultada pelo dono (notifiable)',
   push_subscriptions: 'assinatura Web Push; sempre do próprio usuário',
   activity_log: 'auditoria imutável; a tela de auditoria autoriza pela SettingPolicy',
+  report_requests:
+    'pedido de geração do PDF (estado do "Gerando…"); quem decide é a ReportPolicy (create no pedido, view na lista)',
 } as const);

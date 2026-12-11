@@ -4,7 +4,7 @@ import type { DbOrTx } from '@/server/db/client';
 import { clients, NotificationType, reports } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { NotFoundError } from '@/server/lib/errors';
-import { createLogger } from '@/server/lib/logger';
+import { createLogger, type Logger } from '@/server/lib/logger';
 import { slugify } from '@/server/modules/media/rules';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
 import { UserType } from '@/shared/enums';
@@ -18,7 +18,8 @@ import { insertNotification } from './records';
  * depois de gerar o PDF: aprovadores do portal e gestores da agência
  * vinculados ao cliente, cada um com o seu caminho (portal ou painel), o PDF
  * anexado se ainda existir na entrega. Sem destinatário, registra "Relatório
- * mensal sem destinatário" e não avisa ninguém — quem chamou não marca
+ * mensal sem destinatário" (com `client_id` e `mes`, como o Laravel; no
+ * logger de quem chamou, se vier) e não avisa ninguém — quem chamou não marca
  * `sent_at` (devolve 0). A Fase D marca `reports.sent_at` quando devolver mais
  * que zero, como o Laravel.
  */
@@ -58,7 +59,7 @@ export function reportFilename(periodStart: string, clientName: string | null): 
 export async function notifyMonthlyReportReady(
   db: DbOrTx,
   outbox: MailOutbox,
-  input: { reportId: number },
+  input: { reportId: number; logger?: Logger },
 ): Promise<number> {
   const [report] = await db
     .select({
@@ -79,8 +80,8 @@ export async function notifyMonthlyReportReady(
   }
   const recipients = await reportRecipients(db, report.clientId);
   if (recipients.length === 0) {
-    log.warn(
-      { clientId: report.clientId, period: report.periodStart.slice(0, 7) },
+    (input.logger ?? log).warn(
+      { client_id: report.clientId, mes: report.periodStart.slice(0, 7) },
       'Relatório mensal sem destinatário',
     );
     return 0;

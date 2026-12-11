@@ -11,9 +11,10 @@ import { fakeRequest, resetFakeRequest } from '../../helpers/next';
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
 /**
- * Páginas e blocos provisórios ("em breve") do painel: o título concorda o
- * verbo com o módulo (B-29). "Os relatórios chega na Fase D" saía porque o
- * componente colava um "chega" fixo depois de qualquer sujeito.
+ * Páginas e blocos provisórios ("em breve") do painel. Relatórios (o bloco do PDF, até o passo D2
+ * da Fase D) e Integrações (até a Fase C) já não são provisórios; a concordância do verbo com o
+ * módulo (B-29: "Os relatórios chega na Fase D" saía com o "chega" fixo) está em
+ * tests/unit/ui/client-components.test.tsx.
  */
 
 async function signIn(userId: number) {
@@ -32,19 +33,17 @@ describe('páginas "em breve" do painel', () => {
     await resetRedis();
   });
 
-  it('Relatórios: o bloco do PDF (passo D2) leva "chegam" com o sujeito plural (B-29); Integrações deixou de ser "em breve" (Fase C)', async () => {
+  it('Relatórios e Integrações deixaram de ser "em breve": a seção do PDF (Fase D, passo D2) tem "Mês do PDF" e "Gerar PDF" de verdade, sem o bloco provisório (a concordância do verbo, B-29, fica no teste de unidade dos blocos)', async () => {
     await createClient({ name: 'Acme Café' });
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
 
     const reports = await html(ReportsPage({ searchParams: Promise.resolve({}) }));
     expect(reports).toContain('Relatórios em PDF');
-    expect(reports).toContain('Os relatórios em PDF chegam na Fase D da nova versão');
-    expect(reports).not.toContain('Os relatórios em PDF chega ');
-    expect(reports).toContain('Enquanto isso, faça isso no sistema atual');
-    // Nada de botão quebrado: o PDF ainda não se gera nem se baixa por aqui.
-    expect(reports).not.toContain('Gerar PDF');
-    expect(reports).not.toContain('Baixar PDF');
+    expect(reports).toContain('Mês do PDF');
+    expect(reports).toContain('Gerar PDF');
+    expect(reports).not.toContain('chegam na Fase D');
+    expect(reports).not.toContain('Enquanto isso, faça isso no sistema atual');
 
     const integrations = await html(IntegrationsPage());
     expect(integrations).not.toContain('A tela de integrações chega');

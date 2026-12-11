@@ -66,6 +66,12 @@ export const RATE_LIMITS = Object.freeze({
    * repetir o aviso.
    */
   webhookRejected: { name: 'webhook-rejected-ip', max: 30, windowMs: MINUTE },
+  /**
+   * "Gerar PDF" por usuário: 10 a cada 10 minutos. Cada pedido sobe um Chromium no worker; no
+   * Laravel não havia limite (METRICAS-295). Pedido repetido de um mês em andamento não gera
+   * outro, mas conta aqui.
+   */
+  reportGenerate: { name: 'report-generate', max: 10, windowMs: 10 * MINUTE },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

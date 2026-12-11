@@ -15,6 +15,7 @@ import {
   listClientOptions,
   resolveClientSelection,
 } from '@/server/modules/clients/queries';
+import { agencyReportsSection, portalReportsSection } from '@/server/modules/reports/queries';
 import { getShellBranding, resolvePrimaryColor } from '@/server/modules/shell/queries';
 import { PostType } from '@/shared/enums';
 import {
@@ -36,6 +37,7 @@ import {
   followersTone,
   formatMetricNumber,
   formatMetricPercent,
+  localDay,
   METRICS_MESSAGES,
   METRICS_PERIODS,
   type MetricsPeriod,
@@ -45,6 +47,7 @@ import {
   reachChangePercent,
   reachHint,
   reachTone,
+  seriesUpTo,
   topPostCaption,
 } from '@/shared/rules/metrics';
 import { safePermalink } from '@/shared/rules/publishing';
@@ -91,8 +94,13 @@ function chartOf(
   summary: MetricsSummary,
   key: 'reach' | 'followers',
   color: string,
+  lastDay: string | null,
 ): MetricsChartView {
-  const values = summary.daily.map((point) => point[key]);
+  // Portal: a série termina no dia de hoje do cliente; o dia UTC seguinte, que ainda não chegou
+  // para ele, não aparece como "indisponível" (METRICAS-185).
+  const daily = lastDay === null ? summary.daily : seriesUpTo(summary.daily, lastDay);
+  const endDay = daily.at(-1)?.date ?? summary.toDay;
+  const values = daily.map((point) => point[key]);
   const reach = key === 'reach';
   return {
     title: reach ? 'Alcance por dia' : 'Seguidores',
@@ -105,9 +113,9 @@ function chartOf(
     startLabel: reach
       ? metricDayLabel(summary.fromDay)
       : formatMetricNumber(summary.followersStart),
-    endLabel: reach ? metricDayLabel(summary.toDay) : formatMetricNumber(summary.followersEnd),
+    endLabel: reach ? metricDayLabel(endDay) : formatMetricNumber(summary.followersEnd),
     valueLabel: reach ? 'Alcance' : 'Seguidores',
-    points: summary.daily.map((point) => ({
+    points: daily.map((point) => ({
       day: metricDayLabel(point.date),
       value: formatMetricNumber(point[key]),
     })),
@@ -131,9 +139,10 @@ async function buildDashboard(
   const range = dashboardRange(period, now, timeZone);
   const summary = await cachedMetricsSummary(
     metricsSummaryCacheKey(client.id, period, range.to),
-    () => computeMetricsSummary(ctx, client.id, range.from, range.to),
+    () => computeMetricsSummary(ctx, client.id, range.from, range.to, undefined, { timeZone }),
     log,
   );
+  const lastDay = mode === 'portal' ? localDay(now, timeZone) : null;
   const branding = await getShellBranding();
   const primary = resolvePrimaryColor(client.brandColors?.primary, branding.primaryColor);
   const delta = followersDelta(summary.followersStart, summary.followersEnd);
@@ -190,8 +199,8 @@ async function buildDashboard(
         tone: 'default',
       },
     ],
-    reachChart: chartOf(summary, 'reach', primary),
-    followersChart: chartOf(summary, 'followers', FOLLOWERS_COLOR),
+    reachChart: chartOf(summary, 'reach', primary, lastDay),
+    followersChart: chartOf(summary, 'followers', FOLLOWERS_COLOR, lastDay),
     topPosts: summary.topPosts.map((post) => ({
       key: post.ulid,
       caption: topPostCaption(post.caption),
@@ -236,7 +245,8 @@ export async function getAgencyReports(
     { selectorVisible: true },
     deps,
   );
-  return { kind: 'page', clientOptions: selection.options, dashboard };
+  const pdfs = await agencyReportsSection(ctx, client, deps.now ?? new Date());
+  return { kind: 'page', clientOptions: selection.options, dashboard, pdfs };
 }
 
 /** Primeiro vínculo do usuário do cliente (o do cabeçalho do portal), sem os arquivados. */
@@ -274,7 +284,7 @@ export async function getPortalReportsPage(
     client = await firstLinkedClient(ctx);
   }
   if (client === null) {
-    return { dashboard: null, clientOptions: options };
+    return { dashboard: null, clientOptions: options, pdfs: null };
   }
   assertCan(ctx, clientPolicy, 'view', client);
   const dashboard = await buildDashboard(
@@ -285,7 +295,8 @@ export async function getPortalReportsPage(
     { selectorVisible: options.length > 1 },
     deps,
   );
-  return { dashboard, clientOptions: options };
+  const pdfs = await portalReportsSection(ctx, client, deps.now ?? new Date());
+  return { dashboard, clientOptions: options, pdfs };
 }
 
 /** Relatórios da agência uma vez por requisição (página e `generateMetadata`, B-26). */

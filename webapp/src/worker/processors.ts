@@ -27,6 +27,8 @@ import {
   runCreateContainer,
   runPublishContainer,
 } from '@/server/modules/publishing/engine';
+import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
+import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import { processSendPush } from '@/server/push/processor';
 
 /**
@@ -116,6 +118,19 @@ export const processors: ProcessorRegistry = {
   }),
   [JobName.SyncPostMetrics]: async (data, { logger }) => ({
     outcome: await syncPostMetrics(data, { now: new Date(), logger }),
+  }),
+  // Relatório mensal em PDF (Fase D, passo D2; ARQUITETURA, seção 28). Payloads só com ids e o mês.
+  [JobName.SendMonthlyReports]: async (_data, { logger }) => {
+    const result = await dispatchMonthlyReports({ now: new Date(), logger });
+    return {
+      queued: result.queued,
+      skipped: result.skipped,
+      lines: result.lines,
+      summary: result.summary,
+    };
+  },
+  [JobName.GenerateMonthlyReport]: async (data, { logger }) => ({
+    outcome: await runGenerateMonthlyReport(data, { logger }),
   }),
   [JobName.CleanupLogs]: async (_data, { logger }) => ({
     publishLogs: await prunePublishLogs({ now: new Date(), logger }),

@@ -1,5 +1,11 @@
 import 'server-only';
-import { type EnqueueItem, enqueueMany } from '@/server/jobs/queues';
+import {
+  type EnqueueItem,
+  type EnqueueOptions,
+  enqueueMany,
+  type JobName,
+  type JobPayload,
+} from '@/server/jobs/queues';
 import { createLogger } from '@/server/lib/logger';
 import { currentMailDispatcher, prepareMail } from '@/server/mail/send';
 import type { MailTemplateInput, MailTemplateName } from '@/server/mail/templates/definitions';
@@ -31,11 +37,14 @@ export interface PendingMail<N extends MailTemplateName = MailTemplateName> {
 export interface FlushResult {
   mails: { queued: number; failed: number };
   pushes: { queued: number; failed: number };
+  /** Outros jobs pedidos com `job()` (só presente quando houve algum). */
+  jobs?: { queued: number; failed: number };
 }
 
 export class MailOutbox {
   private readonly items: PendingMail[] = [];
   private readonly pushes: QueuedPush[] = [];
+  private readonly jobs: EnqueueItem[] = [];
 
   add<N extends MailTemplateName>(template: N, to: string, data: MailTemplateInput<N>): void {
     this.items.push({ template, to, data } as PendingMail);
@@ -47,6 +56,15 @@ export class MailOutbox {
   }
 
   /**
+   * Outro job para depois do commit (ex.: `generate-monthly-report` do "Gerar PDF", ARQUITETURA
+   * §28): o worker não pega o pedido antes de ele estar gravado, e transação desfeita não
+   * enfileira nada.
+   */
+  job<N extends JobName>(name: N, payload: JobPayload<N>, options?: EnqueueOptions): void {
+    this.jobs.push({ name, payload, ...(options === undefined ? {} : { options }) } as EnqueueItem);
+  }
+
+  /**
    * Traz para esta caixa o que outra juntou (e a esvazia): "Aprovar todos"
    * decide cada post na sua transação e, depois de cada commit, junta os
    * avisos daquele post aqui, para um envio só no fim. O de uma transação
@@ -55,6 +73,7 @@ export class MailOutbox {
   absorb(other: MailOutbox): void {
     this.items.push(...other.items.splice(0));
     this.pushes.push(...other.pushes.splice(0));
+    this.jobs.push(...other.jobs.splice(0));
   }
 
   /** E-mails a enviar. */
@@ -81,9 +100,11 @@ export class MailOutbox {
   async flush(): Promise<FlushResult> {
     const mails = this.items.splice(0);
     const pushes = this.pushes.splice(0);
+    const jobs = this.jobs.splice(0);
     const result: FlushResult = {
       mails: { queued: 0, failed: 0 },
       pushes: { queued: 0, failed: 0 },
+      ...(jobs.length > 0 ? { jobs: { queued: 0, failed: 0 } } : {}),
     };
     const dispatcher = currentMailDispatcher();
     const mailJobs: EnqueueItem[] = [];
@@ -111,22 +132,25 @@ export class MailOutbox {
     }
     const push = await preparePushes(pushes);
     result.pushes.failed += push.failed;
-    if (mailJobs.length + push.items.length === 0) {
+    if (mailJobs.length + push.items.length + jobs.length === 0) {
       return result;
     }
     try {
-      await enqueueMany([...mailJobs, ...push.items]);
+      await enqueueMany([...jobs, ...mailJobs, ...push.items]);
       result.mails.queued += mailJobs.length;
       result.pushes.queued += push.items.length;
+      if (result.jobs !== undefined) result.jobs.queued += jobs.length;
     } catch (error) {
       result.mails.failed += mailJobs.length;
       result.pushes.failed += push.items.length;
+      if (result.jobs !== undefined) result.jobs.failed += jobs.length;
       log.error(
         {
           err: error,
           templates,
           mails: mailJobs.length,
           pushes: push.items.length,
+          jobs: jobs.map((job) => job.name),
         },
         'E-mails e avisos não enfileirados (a ação já foi gravada).',
       );

@@ -16,6 +16,7 @@ import {
   type CsvPostRow,
   csvFilename,
   csvRange,
+  localMonthWindow,
   metricsCsv,
   parseCsvQuery,
   utcDayRange,
@@ -53,8 +54,14 @@ export async function exportMetricsCsv(
   assertCan(ctx, clientPolicy, 'view', client);
   assertCan(ctx, reportPolicy, 'viewAny');
   const timeZone = displayTimezone(client.timezone);
-  const range = csvRange(parseCsvQuery(input.query), deps.now ?? new Date(), timeZone);
-  const days = utcDayRange(range.from, range.to);
+  const query = parseCsvQuery(input.query);
+  // `mes`: o mês do calendário do cliente (dias 1 ao último e posts pelas bordas locais, o mesmo
+  // critério do PDF; ARQUITETURA §28). `dias`: os dias UTC inteiros do intervalo, como no Laravel.
+  const range = csvRange(query, deps.now ?? new Date(), timeZone);
+  const days =
+    query.month === null
+      ? utcDayRange(range.from, range.to)
+      : localMonthWindow(query.month, timeZone);
   const db = getDb();
 
   // Todas as contas do cliente, inclusive as desconectadas (`withoutGlobalScopes`): o "@usuário"
@@ -154,7 +161,7 @@ export async function exportMetricsCsv(
   });
 
   return {
-    filename: csvFilename(slugify(client.name), range),
+    filename: csvFilename(slugify(client.name), days),
     content: metricsCsv(accountRows, postRows),
   };
 }

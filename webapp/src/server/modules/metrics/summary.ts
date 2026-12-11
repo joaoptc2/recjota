@@ -21,14 +21,15 @@ import {
   type DailyPoint,
   type DailyRow,
   dailySeries,
-  endOfUtcDay,
   followersAtEdge,
   lastDayOfMonth,
   lastSixMonths,
+  localMonthOf,
+  localMonthWindow,
+  previousDayWindow,
   previousUtcDayRange,
   shortMonthLabel,
   sortTopPosts,
-  startOfUtcDay,
   sumOrNull,
   type UtcDayRange,
   utcDayRange,
@@ -331,12 +332,12 @@ function monthComparison(
   months: readonly string[],
   rows: readonly FullDailyRow[],
   monthPosts: readonly PeriodPost[],
+  timeZone: string,
 ): SummaryMonth[] {
   return months.map((month) => {
     const lines = rows.filter((row) => row.date.startsWith(month));
-    const inMonth = monthPosts.filter(
-      (post) => post.publishedAt.toISOString().slice(0, 7) === month,
-    );
+    // O mês do post é o do calendário do cliente (METRICAS-191, METRICAS-229).
+    const inMonth = monthPosts.filter((post) => localMonthOf(post.publishedAt, timeZone) === month);
     const lastDay = lines
       .filter((row) => row.followers !== null)
       .map((row) => row.date)
@@ -358,10 +359,25 @@ function monthComparison(
   });
 }
 
+export interface SummaryOptions {
+  /**
+   * Fuso do cliente (padrão UTC): o "Mês a mês" são os 6 meses do calendário do cliente que
+   * terminam no mês de `to`, com cada post no mês local da publicação (METRICAS-229, decisão do
+   * mês, ARQUITETURA §28).
+   */
+  timeZone?: string;
+  /**
+   * Janela já pronta (dias e instantes) em vez de ampliar `from`/`to` para dias UTC inteiros: o
+   * mês de calendário do cliente (`localMonthWindow`) do PDF e do `mes` do CSV. O período
+   * anterior é a janela de mesma quantidade de dias antes dela, no mesmo fuso.
+   */
+  window?: UtcDayRange;
+}
+
 /**
- * O resumo do cliente entre `from` e `to` (qualquer instante; o período vira dias UTC
- * inteiros). `ctx` é o de quem pede (o `tenantScope` das consultas); a autorização do cliente
- * vem antes, de quem chama.
+ * O resumo do cliente entre `from` e `to` (qualquer instante; sem `options.window`, o período
+ * vira dias UTC inteiros, como no Laravel). `ctx` é o de quem pede (o `tenantScope` das
+ * consultas); a autorização do cliente vem antes, de quem chama.
  */
 export async function computeMetricsSummary(
   ctx: RequestContext,
@@ -369,12 +385,23 @@ export async function computeMetricsSummary(
   from: Date,
   to: Date,
   db: DbOrTx = getDb(),
+  options: SummaryOptions = {},
 ): Promise<MetricsSummary> {
-  const range: UtcDayRange = utcDayRange(from, to);
-  const previous = previousUtcDayRange(range);
-  const months = lastSixMonths(range.toDay);
-  const monthsFrom = `${months[0]}-01`;
-  const monthsTo = lastDayOfMonth(months[months.length - 1] ?? range.toDay.slice(0, 7));
+  const timeZone = options.timeZone ?? 'UTC';
+  const range: UtcDayRange = options.window ?? utcDayRange(from, to);
+  const previous =
+    options.window === undefined
+      ? previousUtcDayRange(range)
+      : previousDayWindow(options.window, timeZone);
+  const months = lastSixMonths(`${localMonthOf(to, timeZone)}-01`);
+  const firstMonth = months[0] ?? localMonthOf(to, timeZone);
+  const lastMonth = months[months.length - 1] ?? firstMonth;
+  const monthsFrom = `${firstMonth}-01`;
+  const monthsTo = lastDayOfMonth(lastMonth);
+  const monthsWindow = {
+    from: localMonthWindow(firstMonth, timeZone).from,
+    to: localMonthWindow(lastMonth, timeZone).to,
+  };
 
   const accountIds = await clientAccountIds(ctx, clientId, db);
   const [daily, previousDaily, monthDaily, periodPosts, previousPosts, monthPosts] =
@@ -384,7 +411,7 @@ export async function computeMetricsSummary(
       dailyRowsBetween(accountIds, monthsFrom, monthsTo, db),
       publishedPostsBetween(ctx, clientId, range.from, range.to, db),
       publishedPostsBetween(ctx, clientId, previous.from, previous.to, db),
-      publishedPostsBetween(ctx, clientId, startOfUtcDay(monthsFrom), endOfUtcDay(monthsTo), db),
+      publishedPostsBetween(ctx, clientId, monthsWindow.from, monthsWindow.to, db),
     ]);
 
   const followersStart =
@@ -438,7 +465,7 @@ export async function computeMetricsSummary(
       engagementRate: post.metric?.engagementRate ?? null,
     })),
     daily: dailySeries(daily, range.fromDay, range.toDay),
-    months: monthComparison(months, monthDaily, monthPosts),
+    months: monthComparison(months, monthDaily, monthPosts, timeZone),
     hasAnyData: daily.length > 0 || measuredPosts.length > 0,
   };
 }

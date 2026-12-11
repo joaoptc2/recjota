@@ -454,8 +454,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 ## 6. Jobs e agendamento (worker)
 
-- Filas BullMQ: `publishing`, `metrics`, `mail`, `default`. Payload validado com
-  zod. Uma tentativa na fila (`attempts: 1`): retry de negócio fica no banco.
+- Filas BullMQ: `publishing`, `metrics`, `mail`, `default` e `reports` (o PDF
+  do relatório mensal, concorrência **1**: um Chromium por vez; seção 28).
+  Payload validado com zod. Uma tentativa na fila (`attempts: 1`): retry de
+  negócio fica no banco.
 - Agendadores registrados no start do worker (idempotentes), em UTC:
 
 | Nome | Quando | Faz |
@@ -469,7 +471,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | limpar-sessoes | diário 02:40 | apaga as sessões vencidas (`purgeExpiredSessions`, em `src/server/auth/session-cleanup.ts`, que o worker carrega sem `next/headers`) e, em cascata, as inscrições de avisos presas a elas; idempotente (Fase B, bloco 3: a função existia desde a Fase A sem agendamento, e a sessão de quem não voltava ficava para sempre) |
 | coletar-metricas-contas | diário 04:10 | `dispatch-account-metrics` (fila `metrics`): um `sync-account-metrics` por conta do Instagram conectada, com o dia anterior em UTC (seção 27) |
 | coletar-metricas-posts | diário 04:40 | `dispatch-post-metrics` (fila `metrics`): um `sync-post-metrics` por post publicado nos últimos 30 dias, até 200 (seção 27) |
-| relatorios-mensais | dia 1, 09:00 | gera PDF do mês anterior e envia (Fase D, passo D2; ainda não registrado) |
+| relatorios-mensais | dia 1, 09:00 | `send-monthly-reports` (fila `default`): para cada cliente ativo com conta social, abre o pedido do mês anterior com envio e enfileira um `generate-monthly-report` (fila `reports`); o job gera o PDF e manda o e-mail com o anexo (seção 28) |
 | limpar-logs | diário 02:50 | log de publicação > 90 dias, auditoria > 365 dias |
 | batimento | a cada 5 min | grava batimento do worker e dispara alertas de saúde |
 
@@ -708,9 +710,11 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 ## 9. Relatórios
 
-- PDF white-label renderizado a partir de uma página HTML interna com
-  Playwright (Chromium headless) no worker (Fase D, passo D2). CSV com BOM e
-  `;` (feito no passo D1).
+- PDF white-label: página HTML montada no servidor (sem JavaScript, sem rede,
+  imagens em `data:`) e impressa em A4 pelo Chromium do sistema via
+  `playwright-core`, no worker (fila `reports`, um por vez), gerado sob demanda
+  ("Gerar PDF") ou no envio do dia 1. Como ficou: seção 28. CSV com BOM e `;`
+  (passo D1, seção 27).
 - Métricas: mesma coleta tolerante ao catálogo da Meta (código 100 → conjunto
   menor), "indisponível" quando a API não informa. Coleta, resumo, painéis e
   CSV: seção 27.
@@ -4157,7 +4161,9 @@ no portal). Onde mora cada coisa:
     a agência; nome do anexo `relatorio-aaaa-mm-{cliente}.pdf`
     (`reportFilename`, o `Report::filename` do Laravel; nome de cliente que
     vira slug vazio sai "cliente", não `relatorio-aaaa-mm-.pdf`); sem
-    destinatário, registra aviso no log e devolve 0.
+    destinatário, registra aviso no log e devolve 0. Chamado desde o passo D2
+    pelo job `generate-monthly-report` do envio do dia 1, dentro da transação
+    que grava o relatório e o `sent_at` (seção 28).
   - Fase D (saúde): `notifySystemAlert(db, outbox, alerta, now)` com
     `workerStoppedAlert(últimaExecução, now)`, `failedJobsAlert(n)` ou
     `expiringTokensAlert(contas)` — textos adaptados à VPS (worker e fila, sem
@@ -4168,7 +4174,9 @@ no portal). Onde mora cada coisa:
   a renovação de token, o job do relatório, a verificação de saúde). Até lá
   nenhuma linha dessas é gravada em produção; os itens de paridade do gatilho
   ficam abertos com nota. A renovação de token já dispara
-  `notifySocialAccountExpired` desde o passo C1 da Fase C (seção 24).
+  `notifySocialAccountExpired` desde o passo C1 da Fase C (seção 24), e o job
+  do relatório mensal, `notifyMonthlyReportReady`, desde o passo D2 da Fase D
+  (seção 28); falta a verificação de saúde (passo D3).
 
 ### Web Push ("Avisos neste aparelho")
 
@@ -5542,8 +5550,8 @@ CSV e o melhor horário do composer passando a ter dado. Paridade em
 `auth-usuarios-permissoes.md`, `aprovacao-portal-notificacoes.md`,
 `instagram-publicacao.md`, `clientes-configuracoes-saude-lgpd.md`,
 `midia-nuvem.md` e `posts-calendario-tarefas.md`). O PDF (geração, lista,
-download e envio mensal) é do passo D2; LGPD, saúde e backup, do D3; o
-importador, a CLI no container e o deploy, do D4.
+download e envio mensal) é do passo D2 (seção 28); LGPD, saúde e backup, do
+D3; o importador, a CLI no container e o deploy, do D4.
 
 ### Onde fica
 
@@ -5613,14 +5621,22 @@ importador, a CLI no container e o deploy, do D4.
   for the media to show insights"), e Stories entram na janela de 30 dias; no
   Laravel isso parava a coleta **e a publicação** da conta inteira até alguém
   reconectar. Antes de marcar, `mediaFailureOutcome` confere a permissão com os
-  insights da conta (a leitura das 04:10, do dia de ontem UTC, sem gravar): se a
-  conta também nega (10 ou 190), marca com esse erro, como no Laravel; se
-  responde, só aquele post falha (log com `permissao_da_conta: confirmada`); se a
-  confirmação falha por outro motivo, só o log, e amanhã tenta de novo. Custa
-  de duas a quatro chamadas a mais (conforme os conjuntos de métricas que a Meta
-  recusa com 100) **por post** que recebe o 10, sem memória por conta: guardar a
-  confirmação por conta e dia fica para o passo D2. Conferir com a Meta real no
-  passo D4 (PENDENCIAS).
+  insights da conta (`confirmInsightsPermission`: **uma** chamada a
+  `/{id}/insights` com uma métrica só, `reach` do dia de ontem UTC, sem gravar;
+  o 100 também conta como permissão confirmada): se a conta também nega (10 ou
+  190), marca com esse erro, como no Laravel; se responde, só aquele post falha
+  (log com `permissao_da_conta: confirmada`); se a confirmação falha por outro
+  motivo, só o log, e o post seguinte tenta de novo. **A confirmação vale para a
+  conta o dia inteiro** (passo D2): fica no Redis
+  (`{REDIS_PREFIX}:metrics-permission:{conta}:{dia UTC}`, `EX` até o fim do dia
+  UTC, `insightsPermissionKey`/`secondsUntilEndOfUtcDay`), e a coleta da conta
+  das 04:10 que deu certo já a grava; dois jobs da mesma conta ao mesmo tempo
+  esperam a mesma chamada (memória do processo). N posts da mesma conta com o 10
+  no mesmo dia custam no máximo uma chamada a mais, nenhuma se a coleta da conta
+  já passou. Só a confirmação positiva fica guardada (negativa marca a conta;
+  falha transitória não guarda). Com o Redis fora, aviso no log e confirma
+  direto, uma chamada por post, como antes. Conferir com a Meta real no passo D4
+  (PENDENCIAS).
   A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
   com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
   reconexão não marca a conta nova. Cifra que não decifra conta como sem token
@@ -5641,20 +5657,25 @@ importador, a CLI no container e o deploy, do D4.
   essa convenção; conferir com uma chamada real antes de mudar, PENDENCIAS);
   Story conta como medido com a taxa de curtidas + comentários (METRICAS-287) e
   segue a mesma janela de 30 dias (METRICAS-288); sem expurgo de `metrics_*`
-  (METRICAS-293); os meses do resumo são UTC de ponta a ponta (METRICAS-229,
-  revisar na Fase E junto com METRICAS-191).
+  (METRICAS-293). Os meses ("Mês a mês", o `mes` do CSV e o PDF) passaram a
+  ser os do calendário do cliente no passo D2 (seção 28, "Mês do relatório").
 
 ### Resumo e cache
 
-- `computeMetricsSummary(ctx, clientId, from, to)` devolve `MetricsSummary`,
-  JSON puro: o período em dias UTC inteiros (`from`/`to` ISO, `fromDay`/`toDay`),
+- `computeMetricsSummary(ctx, clientId, from, to, db?, { timeZone?, window? })`
+  devolve `MetricsSummary`, JSON puro: o período em dias UTC inteiros (`from`/`to`
+  ISO, `fromDay`/`toDay`; com `window`, exatamente os dias e instantes dados — o
+  mês do cliente, seção 28 —, e o período anterior com o mesmo número de dias
+  terminando na véspera),
   seguidores nas pontas (soma das contas com dado no primeiro/último dia com
   seguidores, contas desconectadas incluídas), alcance/impressões/visitas/
   cliques somados só do que existe (nulo se nenhum dia informou), publicados e
   medidos **do período**, a média das taxas que existem, o período anterior de
   mesma duração, até 5 melhores posts (taxa, alcance, mais recente; com
   miniatura da primeira mídia pela rota autenticada e o `@` da conta, nulo com
-  ela desconectada), a série diária e os 6 meses. As consultas passam pelo
+  ela desconectada), a série diária e os 6 meses do calendário do cliente
+  (`timeZone`; terminando no mês local de `to`, posts pelas bordas locais de
+  cada mês, METRICAS-229). As consultas passam pelo
   `tenantScope` de **quem pede** e filtram o cliente explicitamente; a
   autorização vem antes, na entrada (METRICAS-114).
 - Cache: `cachedMetricsSummary(metricsSummaryCacheKey(clientId, periodo, to),
@@ -5670,15 +5691,16 @@ importador, a CLI no container e o deploy, do D4.
   cliente; sem nenhum cliente, `/painel/clientes?erro=sem-cliente-relatorios`.
   Quatro indicadores, "Alcance por dia" (cor do cliente por
   `resolvePrimaryColor`, ajustada por tema; ver Gráficos) e "Seguidores por dia" (`#059669`), melhores posts,
-  "Mês a mês", "Exportar CSV" e, no lugar do PDF, o bloco "Relatórios em PDF"
-  que diz quando chegam (`FutureSection`, passo D2). Sem dado no período, o
-  vazio com a coleta das 04:10 UTC.
+  "Mês a mês", "Exportar CSV" e a seção "Relatórios em PDF" ("Mês do PDF",
+  "Gerar PDF" e a lista; seção 28). Sem dado no período, o vazio com a coleta
+  das 04:10 UTC.
 - **Portal** (`/portal/relatorios`): `reports.viewAny`; **a união dos
   clientes do usuário** (divergência; METRICAS-110, METRICAS-215,
   TELAS-420): o padrão é o primeiro vínculo por `client_user.id` (o mesmo do
   cabeçalho) e o seletor aparece com mais de um cliente; `?cliente=` alheio →
   403, inexistente ou arquivado → 404. Sem vínculo, "Nenhum perfil vinculado
-  à sua conta". Nada técnico: sem CSV, sem PDF, sem "UTC"; o fuso sai pelo
+  à sua conta". Nada técnico: sem CSV, sem gerar PDF (só a lista para baixar,
+  seção 28), sem "UTC"; o fuso sai pelo
   nome amigável ("horário de Brasília", `timezoneLabel`), e na agência
   continua o IANA ("fuso America/Sao_Paulo", METRICAS-217).
 - **Período** (divergência; METRICAS-063, METRICAS-124): quatro links (7, 30,
@@ -5709,6 +5731,10 @@ importador, a CLI no container e o deploy, do D4.
   dia **UTC** da série (divergência, METRICAS-185: o Laravel convertia `from`
   e `to` para o fuso do cliente, e em São Paulo o rótulo inicial caía no dia
   anterior ao primeiro ponto); na agência, uma nota diz que os dias são UTC.
+  **No portal a série termina no dia de hoje do cliente** (`seriesUpTo` +
+  `localDay`, passo D2): à noite em São Paulo o dia UTC seguinte já começou, e
+  ele aparecia como último ponto "indisponível" de um dia que, para o cliente,
+  ainda não chegou; a agência mantém os dias UTC com a nota.
 - **Melhores posts**: a legenda quebra a linha (texto longo sem espaço cabe
   nos 390 px) em vez de `truncate`; "ver no Instagram" só com https do
   instagram.com, em nova aba, `rel="noopener noreferrer"`; miniatura com a
@@ -5731,7 +5757,9 @@ importador, a CLI no container e o deploy, do D4.
   route handler: o visualizador do cliente tem `reports.view` e `view` no
   próprio cliente, e outra entrada que reaproveitar `exportMetricsCsv` (o D2,
   por exemplo) não abre o CSV ao portal. Resposta `text/csv; charset=UTF-8`, anexo
-  `metricas-{slug}-{AAAA-MM-DD}-a-{AAAA-MM-DD}.csv` (datas UTC do intervalo),
+  `metricas-{slug}-{AAAA-MM-DD}-a-{AAAA-MM-DD}.csv` (datas do intervalo: com
+  `dias`, os dias UTC; com `mes`, o primeiro e o último dia do mês do cliente,
+  seção 28),
   `Cache-Control: no-store`, `nosniff`.
 - Conteúdo como o `CsvExporter`: BOM, `;`, `\n`, aspas do `fputcsv`; seção 1
   (uma linha por conta e dia, contas desconectadas com o `@`) e seção 2 (posts
@@ -5748,8 +5776,11 @@ importador, a CLI no container e o deploy, do D4.
   e o ano entra por `setUTCFullYear`, sem a regra dos dois dígitos do
   `Date.UTC` ("0050" virava 1950); em "Mês atual" o link
   leva o mês **no fuso do cliente**, o mesmo do painel — único critério de
-  "mês corrente" (METRICAS-187, METRICAS-298), que o seletor e a recusa do PDF
-  do D2 devem seguir.
+  "mês corrente" (METRICAS-187, METRICAS-298), que o "Mês do PDF" e a recusa
+  do mês futuro seguem (seção 28). Com `mes`, a seção 1 traz os dias 1 ao
+  último do mês e a seção 2 os posts publicados entre as bordas locais do mês
+  (`localMonthWindow`), sem o 1º dia do mês seguinte que a janela UTC alargada
+  trazia (METRICAS-186).
 
 ### Segredos
 
@@ -5759,33 +5790,13 @@ HTTP mascaradas), nunca no `publish_logs`, na auditoria, no payload dos jobs
 (`tests/integration/metrics/collection.test.ts`: "nem no log, nem no
 publish_logs, nem no Redis (payload dos jobs), nem no raw").
 
-### Contratos para o D2/D3/D4
+### Contratos para o D2/D3/D4 (o D2 já os usou: seção 28)
 
-- **D2 (PDF e envio mensal):**
-  - O resumo: `computeMetricsSummary(ctx, clientId, from, to, db?)` →
-    `MetricsSummary` (JSON puro, serve de dado para a página HTML do PDF) e,
-    para o mês, `from`/`to` do mês (o Laravel usa o mês UTC; registrar a
-    escolha junto com METRICAS-191/298). `latestMetricsOf(postIds, db?)` para a
-    última coleta dos posts do mês; `topPostCaption`, `formatMetricNumber`,
-    `formatMetricPercent`, `phpNumberFormat` e os hints para os textos.
-  - Cor do cliente: `resolvePrimaryColor` (só hex; nulo ou inválido → cor da
-    agência, METRICAS-299); para a linha do gráfico no PDF (fundo branco),
-    `chartLineColors(cor).light`; marca da agência das configurações salvas
-    (seção 8.1), também no worker. `exportMetricsCsv` recusa o contexto do
-    portal: não o chame para o cliente.
-  - Tela: trocar o `FutureSection` "Relatórios em PDF" de
-    `src/app/painel/relatorios/page.tsx` pela lista (12) + "Mês do PDF" +
-    "Gerar PDF"; o portal ganha a seção de PDFs (hoje não tem nenhuma) com o
-    vazio "O relatório do mês chega por e-mail no dia 1 e fica guardado aqui.".
-    O mês corrente é o do fuso do cliente (`currentLocalMonth`).
-  - Jobs já nomeados em `src/server/jobs/queues.ts`: `send-monthly-reports`
-    (`tickPayload`) e `generate-monthly-report` (payload sem quem gerou:
-    acrescentar o usuário, METRICAS-056); falta registrar o agendador
-    `relatorios-mensais` (`0 9 1 * *`, seção 6). Aviso:
-    `notifyMonthlyReportReady(db, outbox, { reportId })` (seção 23) e
-    `reportRecipients`; nome e período: `reportFilename`, `reportPeriodLabel`
-    (`src/server/modules/notifications/reports.ts`). `REPORT_ROUTES` tem as
-    rotas das duas telas e do CSV.
+- **D2 (PDF e envio mensal):** cumprido no passo D2 — como cada contrato foi
+  usado está na seção 28 (o mês do relatório ficou o do calendário do cliente;
+  `generate-monthly-report` ganhou `requestId` e `generatedBy`; o agendador
+  `relatorios-mensais` foi registrado). Os contratos do PDF para o D3 e o D4
+  estão lá.
 - **D3 (LGPD, saúde, auditoria):** a exportação LGPD inclui `metrics_post` e
   `metrics_account_daily` (decidir o `raw`: o Laravel tira; METRICAS-272); a
   exclusão do cliente apaga as métricas pelas FKs dos posts e contas. Saúde:
@@ -5835,3 +5846,415 @@ publish_logs, nem no Redis (payload dos jobs), nem no raw").
   a cor de cliente `#FEFEFE` — e nada passando de 390 px; o portal abre no
   primeiro vínculo, troca para o outro cliente e não mostra nada técnico.
 - Nenhuma dependência nova; nenhuma mudança de schema (sem migration).
+
+## 28. Fase D — relatório mensal em PDF: como ficou e decisões
+
+Passo D2 da Fase D: o PDF white-label do mês (geração sob demanda pela agência
+e envio automático no dia 1), a lista "Relatórios em PDF" nas duas telas de
+relatórios, o download e o e-mail "Relatório do mês" com o anexo. Paridade em
+`docs/paridade/metricas-relatorios.md` (seções do PDF, do job e do comando
+`reports:monthly`) e nos itens de relatórios de `telas.md`,
+`aprovacao-portal-notificacoes.md`, `auth-usuarios-permissoes.md` e
+`clientes-configuracoes-saude-lgpd.md`. Também fechou duas pendências do D1:
+a confirmação do 10 de mídia por conta e dia (METRICAS-300, seção 27, "Coleta")
+e a série do portal cortada no dia de hoje do cliente (METRICAS-185, seção 27,
+"Gráficos").
+
+### Onde fica
+
+- **Código puro**: `src/shared/rules/reports.ts` (mês do relatório:
+  `parseReportMonth`, `reportMonthOptions`, `isFutureReportMonth`,
+  `previousReportMonth`, `reportPeriodOf`; rótulos `reportMonthLabel`
+  "Setembro/2026", `reportLongMonthLabel` "Setembro de 2026",
+  `reportTitleMonth` "setembro/2026"; `humanReportSize` "312 KB"/"1,2 MB";
+  `weeklyReach` (as semanas de 7 dias do Blade); `reportSentNote`; pedido velho
+  `isStaleReportRequest`; os textos `REPORT_MESSAGES`), `src/shared/rules/metrics.ts`
+  (`localDay`, `localMonthOf`, `localDayWindow`, `localMonthWindow`,
+  `previousDayWindow`, `addMonths`, `seriesUpTo`), `src/shared/report-view.ts`
+  (o que as telas recebem e `REPORT_PDF_ROUTES`) e
+  `src/shared/schemas/reports.ts` (`generateReportSchema`).
+- **Servidor** (`src/server/modules/reports/`): `html.ts`
+  (`buildMonthlyReportPage`, `escapeHtml`), `pdf.ts` (interface `PdfRenderer`,
+  `ChromiumPdfRenderer`, `PdfRenderError`, `PDF_TIMEOUTS`,
+  `resolveChromiumExecutable`, `getPdfRenderer`/`setPdfRenderer`),
+  `generation.ts` (o job `generate-monthly-report`), `monthly.ts`
+  (`dispatchMonthlyReports`, o job `send-monthly-reports`), `records.ts`
+  (trava por cliente e mês, pedido, enfileirar pelo outbox),
+  `actions/request-monthly-report.ts` (o caso de uso do "Gerar PDF"),
+  `queries.ts` (lista, seções das telas, conferência, download,
+  `reportPathsOfClients`), `form-actions.ts` e `download-request.ts` (o que os
+  route handlers chamam).
+- **Banco**: tabela nova `report_requests` (migration
+  `drizzle/0007_report_requests.sql`); `reports` continua com as colunas do
+  Laravel.
+- **Rotas**: Server Action `gerarRelatorioPdf` (`src/app/_actions/reports.ts`);
+  `GET`/`HEAD /relatorios/{ulid}/baixar` (download, painel e portal) e
+  `GET /painel/relatorios/{ulid}/pdfs` (a lista em JSON que a agência confere),
+  os dois só delegando.
+- **Telas**: `src/components/reports/` — `AgencyReportSection` (no lugar do
+  `FutureSection` de `/painel/relatorios`), `PortalReportSection`
+  (`/portal/relatorios`) e `ReportList`.
+- **Worker**: fila `reports` com concorrência 1 (`QUEUE_CONCURRENCY`), o
+  agendador `relatorios-mensais` (`0 9 1 * *`, seção 6) e os dois
+  processadores em `src/worker/processors.ts`.
+
+### Mês do relatório (decisão)
+
+**O mês do relatório é o mês do calendário do cliente** (`clients.timezone`,
+`displayTimezone`), com o mesmo critério em todo lugar: o PDF, o envio do dia
+1, o "Mês do PDF", o "Mês a mês" das telas e o `mes` do CSV (METRICAS-191,
+METRICAS-229, METRICAS-298, METRICAS-186). O Laravel misturava: o PDF e o
+"Mês a mês" usavam o mês UTC (`startOfMonth()` em UTC), o "Mês atual" do
+painel já era o do cliente, e a seção de posts alargava o fim até o 1º dia do
+mês seguinte. Como ficou:
+
+- **Métricas diárias**: os dias 1 ao último do mês (`localMonthWindow` →
+  `fromDay`/`toDay`). A métrica do dia D continua sendo a do dia UTC D (a
+  coleta grava o dia UTC, METRICAS-286); "o dia 1 do cliente" é a linha do dia
+  1, sem misturar com o dia 31 do mês anterior.
+- **Posts**: publicados entre as bordas **locais** do mês (instantes exatos:
+  00:00 do dia 1 ao fim do último dia no fuso do cliente). O post das 22:00 de
+  30/09 em São Paulo (01:00 de 01/10 em UTC) é de setembro.
+- **"Mês a mês"**: os 6 meses locais terminando no mês local do fim do período;
+  os posts de cada mês pelas bordas locais (`computeMetricsSummary` com
+  `timeZone`). **"Mês corrente"**: `currentLocalMonth`/`localMonthOf` (a mesma
+  regra do "Mês atual" do D1); "Mês do PDF" oferece o mês corrente e os 11
+  anteriores, e mês futuro é recusado no caso de uso.
+- **Envio do dia 1**: `previousReportMonth(now)` — o mês anterior ao mês **UTC**
+  corrente às 09:00 UTC do dia 1. Para fusos de UTC−9 a UTC+14 esse é o mês que
+  acabou de terminar no calendário do cliente. Para UTC−10 a UTC−12 (Havaí,
+  ilhas do Pacífico) às 09:00 UTC ainda é o último dia do mês anterior por até
+  3 h: o relatório sai com esse último dia ainda incompleto, como já saía no
+  Laravel (que nem considerava o fuso). Nenhum cliente da agência está nesses
+  fusos; o "Gerar PDF" do mesmo mês, no dia seguinte, regera completo.
+- Os períodos móveis do painel (7/30/90 dias e "Mês atual") continuam com a
+  janela UTC do D1 e a nota "dias UTC" na agência (METRICAS-184/185).
+
+### Pedido, estados e corrida (`report_requests`)
+
+No Laravel o PDF saía na própria requisição (Dompdf, `send: false`) e não havia
+estado intermediário. Aqui o Chromium roda no worker, e a tabela nova
+`report_requests` guarda o "Gerando…" e a falha com a mensagem acionável:
+`client_id`, `period_start`, `requested_by` (quem pediu; nulo no envio do dia
+1), `send`, `status` (`pending`/`failed`, enum PHP-like com `CHECK`),
+`error_message`, `started_at`, `finished_at` e timestamps. Índice único parcial
+`report_requests_pending_client_period_unique` (um pendente por cliente e mês).
+No sucesso o pedido é **apagado** (o relatório pronto é a linha de `reports`);
+a falha fica, e a lista mostra a última por 7 dias (ou até um pedido novo do
+mês).
+
+- Toda abertura de pedido e toda gravação do relatório passam pela trava
+  `pg_advisory_xact_lock(hashtextextended('report:{cliente}:{mês}'))`
+  (`lockReportMonth`): dois "Gerar PDF" ao mesmo tempo, o botão junto com o
+  envio do dia 1, ou duas execuções do envio não geram dois pedidos nem dois
+  jobs (METRICAS-280). Pedido pendente em andamento é reaproveitado (o envio
+  do dia 1 que encontra o pedido do botão passa `send` a verdadeiro). **O job
+  relê `send` e quem pediu da linha travada do pedido na transação final**, não
+  do payload nem do que leu ao assumir o pedido: se o envio do dia 1 chega com o
+  PDF do botão já em impressão, o reenfileiramento com o mesmo `jobId` é
+  ignorado pelo BullMQ, mas o job em curso vê o `send` ligado e manda o e-mail
+  (uma vez, com `sent_at`). Se o envio chega depois da gravação, o pedido já
+  saiu e o envio abre outro (um job novo gera e manda). Quem pediu e foi
+  apagado de vez sai como `generated_by` nulo (a FK `set null` já zerou o
+  pedido).
+- **Pendente velho** (worker morto, fila parada): esperando há mais de 30 min
+  ou começado há mais de 5 min (`isStaleReportRequest`). A lista o mostra como
+  falho ("A geração deste PDF foi interrompida. Clique em \"Gerar PDF\" de
+  novo…") e para de conferir; o próximo pedido do mês o marca falho e abre
+  outro, **herdando o `send` do velho** (o "Gerar PDF" que encontra o pedido do
+  dia 1 parado na fila não perde o e-mail do mês). O job do pedido velho, se
+  ainda rodar, não faz nada (o pedido não está mais pendente). Nunca fica
+  "Gerando…" para sempre.
+- O job enfileirado leva só ids e o mês (`{clientId, month, send, requestId,
+  generatedBy}`), com `jobId` derivado do pedido (`jobIdFor`): reenfileirar o
+  mesmo pedido não duplica. Prioridade 1 para o botão e 10 para o envio do dia
+  1 (quem espera na tela passa à frente do lote).
+
+### "Gerar PDF" (sob demanda)
+
+- Server Action fina → `requestMonthlyReport(ctx, input, { now })`: Zod
+  (`clientUlid` ULID, `month` `AAAA-MM` de 2000 a 2100, no máximo 7
+  caracteres), cliente pelo ULID sem escopo e a policy (`clientPolicy.view` +
+  `reportPolicy.create`: só a agência, com `reports.view`; portal e cliente
+  alheio → 403), mês futuro no calendário do cliente → erro no campo, limite de
+  10 pedidos por usuário em 10 min (`RATE_LIMITS.reportGenerate`, mensagem com
+  o tempo de espera). Na transação: trava, pedido (`requested_by` = quem pediu,
+  METRICAS-056) e o job no `MailOutbox`, enfileirado **depois do commit**. Fila
+  fora: o pedido vira falho e a resposta é 503 com a mensagem de tentar de
+  novo. Sob demanda não manda e-mail (`send: false`, como o Laravel).
+- A resposta traz a lista já com "Gerando…" e a mensagem "Gerando o PDF de
+  {Mês/AAAA}. Ele aparece na lista em instantes; você pode continuar usando a
+  página." numa região viva educada. Pedido repetido do mesmo mês: "O PDF de
+  {Mês/AAAA} já está sendo gerado…", sem outro job.
+- **Atualização sem recarregar**: enquanto a lista tem um pendente, a seção
+  confere `GET /painel/relatorios/{ulid}/pdfs` a cada 2 s (`REPORT_POLL`;
+  10 s depois de 3 falhas seguidas, com o aviso "Não deu para atualizar a
+  lista agora (sem conexão?)…") e **para sozinha** quando não há mais pendente.
+  Também para (`reportPollAfterFailure`, com o aviso numa região viva) quando a
+  resposta não vai melhorar tentando de novo — sessão expirada (401: "Sua
+  sessão expirou e a lista parou de se atualizar. Entre de novo…") ou cliente
+  fora do alcance (403/404: "…este cliente não está mais disponível para
+  você… Recarregue a página.") — e depois de 20 falhas seguidas (uns 3 min:
+  "A lista parou de se atualizar depois de várias tentativas…"). Um novo
+  pedido aceito recomeça a conferência.
+  Quando um item passa de "Gerando…" a pronto, o aviso "Relatório de
+  {Mês/AAAA} gerado ({tamanho})." entra na região viva (falha: "Não foi
+  possível gerar o PDF de {Mês/AAAA}. Tente de novo; se persistir, fale com o
+  suporte."); nada muda de lugar nem rouba o foco (o "Gerar PDF" continua
+  montado, `SubmitButton` com "Pedindo…" e foco preservado). Formulário dentro
+  da borda de conexão (`withActionConnection`): sem rede, volta com o mês
+  escolhido e o aviso. Depois de qualquer resposta (aceito, já em andamento ou
+  erro como o limite de pedidos) o "Mês do PDF" continua no mês pedido: o
+  formulário do React 19 se reinicia depois da ação, e o seletor é recriado com
+  esse mês como `defaultValue` (no Laravel a página recarregava e voltava ao
+  primeiro mês).
+- **Lugar do formulário (divergência visual)**: "Mês do PDF" + "Gerar PDF"
+  ficam no cabeçalho da seção "Relatórios em PDF", no fim da página, junto da
+  lista que alimentam (e onde o "Gerando…" aparece); no Blade ficavam no topo,
+  à direita, ao lado de "Exportar CSV" (TELAS-150).
+- Lista: os 12 relatórios mais recentes do cliente por mês (`tenantScope`),
+  com os pedidos pendentes e falhas recentes por cima do mês correspondente, e
+  **no máximo 12 itens** no total (o mês de um "Gerar PDF" está sempre entre
+  eles: as opções são o mês corrente e os 11 anteriores);
+  cada item "{Mês/AAAA}", "gerado {dd/mm/aaaa HH:mm}" no fuso do cliente (e
+  " · enviado por e-mail" ou " · regerado depois do envio por e-mail") e
+  "Baixar PDF" (com o mês no nome acessível). Vazio da agência: "Escolha o mês
+  acima e clique em \"Gerar PDF\". No dia 1 de cada mês o sistema gera e envia
+  sozinho.".
+
+### Envio do dia 1 (`send-monthly-reports`)
+
+- Agendador `relatorios-mensais` às 09:00 UTC do dia 1 (o `reports:monthly` do
+  Laravel). Elegíveis como no Laravel: cliente `active`, não arquivado, com
+  ao menos uma conta social não removida (qualquer estado de conexão;
+  `whereHas('socialAccounts')`), em ordem de id. Para cada um, numa transação
+  travada: se o relatório do mês já tem `sent_at`, pula ("{cliente}: relatório
+  de MM/AAAA já enviado."); senão abre (ou reaproveita) o pedido com envio e
+  enfileira o job pelo outbox. Linhas e resumo ("{n} relatório(s)
+  enfileirado(s) para MM/AAAA.") no log do job. **Idempotência é divergência**
+  (pedida para o webapp): no Laravel o comando rodado de novo no mês
+  enfileirava e mandava os e-mails outra vez.
+- O job com envio: gera, grava, e **na mesma transação** chama
+  `notifyMonthlyReportReady` (linha em `notifications` + e-mail no outbox para
+  `client_admin` e gestores vinculados, cada um com o seu link) e marca
+  `sent_at` só se houve destinatário (METRICAS-166). Depois do commit o outbox
+  é esvaziado; se **nenhum** e-mail entrou na fila, `sent_at` volta a nulo
+  (uma nova execução manda). Reexecução no mesmo mês, com `sent_at`, não gera
+  nem manda de novo (idempotente). Sem destinatário: o PDF fica no painel,
+  `sent_at` nulo e o aviso "Relatório mensal sem destinatário" no log do job
+  (com `client_id` e `mes`, as chaves do Laravel). Junto com o "Gerar PDF" do
+  mesmo mês (o pedido do botão em impressão, ou o pedido do dia 1 parado que o
+  botão substitui), o e-mail sai uma vez: ver "Pedido, estados e corrida".
+
+### Geração (`generate-monthly-report`)
+
+1. Assume o pedido (precisa estar pendente; sem `requestId`, abre um — a CLI do
+   D4). Cliente inexistente ou arquivado → o pedido falha com "O cliente foi
+   arquivado durante a geração…" (METRICAS-165).
+2. Resumo do mês (`computeMetricsSummary` com a janela local), marca da agência
+   das configurações salvas (`getAgencyBranding`, também no worker,
+   METRICAS-221), cor do cliente por `resolvePrimaryColor` (só hex; senão a da
+   agência, METRICAS-299), logo do cliente e miniaturas dos melhores posts lidas
+   de `STORAGE_PATH` e embutidas como `data:` (logo até 2 MB, miniatura até
+   512 KB, só PNG/JPEG/WebP/GIF pela extensão; ausente, grande ou ilegível → sem
+   a imagem, e o cabeçalho mostra o nome da agência na cor, METRICAS-231).
+3. HTML no servidor (`buildMonthlyReportPage`) → PDF pelo Chromium, **fora** de
+   transação; o resultado precisa começar com `%PDF`.
+4. Grava `clients/{id}/relatorios/{AAAA-MM}-{12 aleatórios [a-z0-9]}.pdf`
+   (arquivo novo a cada geração, gravação atômica). Disco que recusa →
+   falha de geração (METRICAS-296).
+5. Transação travada: cliente ainda ativo, pedido ainda pendente; o relatório
+   do mês é **atualizado no lugar** (mesmo id e ULID; `sent_at` mantido;
+   `generated_by` = quem pediu, nulo no dia 1; METRICAS-054, METRICAS-209) ou
+   criado; os pedidos do mês saem. Depois do commit o arquivo antigo é apagado
+   (METRICAS-269); se a transação não gravou (cliente arquivado no meio,
+   pedido superado), o arquivo novo é apagado. Se o banco recusar a gravação
+   (queda, trava, restrição), o arquivo novo é apagado, o pedido vira falho com
+   a mensagem de tentar de novo (sem esperar virar "interrompida") e o erro
+   sobe (job `failed`).
+6. Log "Relatório mensal gerado" com `client_id`, `mes` e `bytes`.
+
+Falha do Chromium (ausente, não abriu, prazo estourado, não devolveu PDF) ou
+do disco: o pedido vira falho com "Não foi possível gerar o PDF agora. Tente de
+novo; se persistir, fale com o suporte.", o log registra o motivo
+(`motivo: browser_missing|launch|timeout|render`, sem conteúdo do relatório
+nem segredo) e o erro é relançado: o job fica `failed` no BullMQ (uma
+tentativa, METRICAS-213) para a saúde do D3. O relatório anterior do mês fica
+intacto.
+
+### O PDF (Chromium) e a página
+
+- `ChromiumPdfRenderer`: `playwright-core` com o Chromium do sistema
+  (`PLAYWRIGHT_CHROMIUM_PATH`; sem ele, o do Playwright instalado, depois
+  `PLAYWRIGHT_BROWSERS_PATH/chromium*` e `/usr/bin/chromium`; nunca baixa
+  navegador). Um por vez (fila de concorrência 1), argumentos
+  `--no-sandbox --disable-dev-shm-usage --disable-gpu`, contexto com
+  **JavaScript desligado**, `offline`, service workers bloqueados e **toda
+  requisição abortada e registrada** (`page.route('**/*')`): a página não busca
+  nada na rede; se tentasse, o job registra quantas foram bloqueadas.
+  `setContent` → `page.pdf` A4, margens 22 mm × 18 mm (as do Blade),
+  `printBackground`, rodapé por `footerTemplate` em toda página.
+- Prazos explícitos (`PDF_TIMEOUTS`): abrir 15 s, conteúdo 10 s, PDF 20 s e
+  **35 s no total** (abaixo dos 48 s do encerramento do worker, seção 6); o
+  prazo total fecha o navegador. O navegador é fechado sempre (`finally`),
+  também no erro; se o prazo estourar com ele ainda abrindo, o `finally` espera
+  a abertura terminar e fecha o que ela devolver (nenhum processo nem perfil
+  temporário fica para trás). Exceção: se estoura o próprio prazo de abertura
+  (`launchMs`) com um Chromium que não responde, a rejeição chega na hora, mas
+  o processo e o perfil temporário só somem quando o Playwright desiste do
+  encerramento gracioso e manda SIGKILL (até 30 s, o `closeOrKill` interno; o
+  `launch` não expõe o processo para matá-lo antes). No worker, que fica de pé,
+  isso se resolve sozinho; se o Node sair antes, sobram. Sem arquivo temporário (o PDF volta em memória e
+  vai direto para a gravação atômica do storage).
+- **Sinais**: o `chromium.launch` vai com `handleSIGTERM`, `handleSIGINT` e
+  `handleSIGHUP` desligados. Com os padrões do Playwright, o SIGTERM do
+  `docker stop` (repassado pelo tini) fecharia o navegador na hora e o PDF em
+  curso falharia — no lote do dia 1, o cliente do job em curso perderia o
+  e-mail do mês —, e o SIGINT chamaria `process.exit(130)`, cortando o
+  encerramento gracioso das outras filas. Quem fecha o navegador é o `finally`;
+  o encerramento do worker espera o job (seção 6).
+- Página (`buildMonthlyReportPage`): os textos, seções, ordem e formatação do
+  `monthly.blade.php` — cabeçalho com nome do cliente, "Resultados no
+  Instagram · {Mês de AAAA}" e o logo (ou o nome da agência), "Visão geral do
+  mês" (4 indicadores com as dicas e o verde/vermelho do Blade), "Comparativo
+  com o mês anterior", "Melhores posts do mês" (legenda até 80 de largura ou
+  "Sem legenda"), "Alcance semana a semana" e o rodapé "Relatório gerado por
+  {agência} em {dd/mm/aaaa HH:mm} · Dados fornecidos pela API do Instagram.
+  \"Indisponível\" = a plataforma não informou o dado."; mês sem dado, só o
+  parágrafo do Blade. Número ausente = "indisponível", nunca zero.
+- **Escape**: todo texto do usuário e da API (nome do cliente e da agência,
+  legenda, `@` da conta) passa por `escapeHtml` depois de limpo
+  (`cleanSingleLineText`: sem NUL nem controles); `src` de imagem só
+  `data:image/(png|jpeg|webp|gif);base64`; CSP na própria página
+  (`default-src 'none'; img-src data:; style-src 'unsafe-inline'`). Testado com
+  `<script>`, `<img src="http://…">`, aspas e `\u0000`.
+- **Cor**: o filete do cabeçalho e dos títulos usa a cor do cliente exata; o
+  título e o nome da agência usam a mesma cor escurecida até 4,5:1 sobre o
+  branco quando ela não passa (cor clara como `#FACC15` sumia no papel); a
+  linha do gráfico, `chartLineColors(cor).light` (3:1).
+- **Divergências visuais (Dompdf → Chromium)**: fonte Noto Sans (imagem
+  Docker, `fonts-noto-core`; DejaVu Sans e Liberation de reserva) no lugar da
+  DejaVu Sans do Dompdf, então quebras de linha e paginação mudam um pouco; o
+  rodapé sai pelo rodapé de impressão do Chromium (dentro da margem de baixo,
+  em toda página) em vez do `position: fixed; bottom: -12mm`; o cabeçalho de
+  tabela se repete na página seguinte e linhas não se partem entre páginas.
+  **Acréscimos**: o gráfico "Alcance por dia" (SVG, dia sem dado quebra a
+  linha) dentro de "Alcance semana a semana", antes da tabela, e a miniatura
+  (28 px) do post na coluna "Post" quando há derivado; nenhum texto, seção ou
+  ordem do Blade muda.
+
+### Armazenamento e download
+
+- Arquivo em `STORAGE_PATH/clients/{client_id}/relatorios/` (fora do público,
+  como toda mídia); a URL nunca leva o caminho, só o ULID do relatório.
+- `GET /relatorios/{ulid}/baixar` (a mesma rota no painel e no portal, o
+  `reports.download` do Laravel): sem sessão vai ao login voltando para cá;
+  relatório pelo ULID sem escopo + `reportPolicy.view` (agência com
+  `reports.view` no cliente; usuário do cliente só os do próprio cliente; outro
+  cliente → **403**, página própria); inexistente, ULID malformado (inclusive
+  com NUL) ou cliente arquivado → 404; **arquivo sumido do disco** → 404 com
+  "Arquivo do relatório não encontrado" e o que fazer (agência: gerar de novo;
+  portal: pedir à agência), nunca 500 (METRICAS-253). Resposta em stream,
+  `application/pdf`, `Content-Disposition: attachment; filename="relatorio-AAAA-MM-{cliente}.pdf";
+  filename*=UTF-8''…` (RFC 6266, `reportFilename`), `Cache-Control: private,
+  no-store`; `HEAD` também. O route handler manda o `Content-Length`, mas no
+  servidor standalone a resposta sai `chunked`, sem ele: a mesma limitação
+  conhecida da mídia (seção 7, "`Content-Length` no servidor real",
+  MIDIA-370). Relatório de cliente arquivado responde 404 para todos, também
+  para o owner (divergência: no Laravel quem vê todos os clientes baixava como
+  `relatorio-AAAA-MM-cliente.pdf`, METRICAS-009).
+
+### Portal
+
+`/portal/relatorios` ganhou a seção "Relatórios em PDF" do cliente escolhido
+(segue o seletor da união de clientes): só a lista para baixar, **sem** "Gerar
+PDF", sem "Gerando…" e sem falha (nada técnico). Vazio: "O relatório do mês
+chega por e-mail no dia 1 e fica guardado aqui." para quem recebe o e-mail
+(`reportRecipients`) e "O relatório do mês fica guardado aqui a partir do dia
+1." para o visualizador, que não recebe.
+
+### Segredos
+
+Nenhum token passa pelo PDF: o resumo só lê métricas e posts; o payload do job
+tem ids e o mês; os logs têm `client_id`, `mes`, `bytes` e o motivo da falha;
+a lista e o JSON da conferência não têm caminho de disco
+(`tests/integration/reports/monthly-report.test.ts`: "nada de segredo no log
+nem no payload: só ids e o mês").
+
+### Contratos para o D3/D4
+
+- **D3 (saúde, auditoria, LGPD, backup):**
+  - Saúde: job `generate-monthly-report` falho fica `failed` na fila `reports`
+    (uma tentativa) e entra na contagem de jobs falhos do alerta
+    (`failedJobsAlert`); o pedido falho em `report_requests` tem a mensagem.
+    Pendente velho é tratado na leitura (`isStaleReportRequest`), sem job de
+    limpeza; se o D3 quiser expurgar, apague `report_requests` com
+    `status = 'failed'` e `updated_at` > 7 dias.
+  - LGPD: `reportPathsOfClients(clientIds)` (`src/server/modules/reports/queries.ts`)
+    devolve os caminhos dos PDFs para a exportação e a exclusão. A exclusão do
+    cliente apaga `reports` e `report_requests` pelas FKs (`cascade`), mas
+    **não** os arquivos: o D3 apaga `clients/{id}/relatorios/` (ou cada caminho
+    da lista) junto com a mídia. A exportação inclui as linhas de `reports`
+    (sem o caminho, se quiser) e os PDFs.
+  - Auditoria: gerar/enviar não grava auditoria (o Laravel também não);
+    `generated_by`, `generated_at` e `sent_at` ficam no próprio relatório.
+  - Backup: os PDFs estão sob `STORAGE_PATH` e entram no backup do volume.
+- **D4 (importador, CLI, deploy):**
+  - `reports` com as colunas do Laravel: `ulid`, `client_id`, `period_start`
+    e `period_end` (`'AAAA-MM-DD'`), `path` (relativo), `size_bytes`,
+    `generated_by` (id do usuário importado, nulo se não houver),
+    `generated_at`, `sent_at` (`timestamptz`, o MySQL guarda UTC sem fuso).
+    Copie cada arquivo de `storage/app/<path>` do Laravel para
+    `STORAGE_PATH/<path>` **no mesmo caminho relativo** (`clients/{id}/relatorios/…`;
+    se o id do cliente mudar na importação, reescreva o caminho e mova o
+    arquivo). Relatório sem arquivo continua listado e o download responde o
+    404 que manda gerar de novo. `report_requests` não existe no Laravel: não
+    importe nada.
+  - CLI `reports:monthly [--mes=AAAA-MM] [--sem-envio]`: chamar
+    `dispatchMonthlyReports({ now, logger, month, send })` (`month` opcional,
+    `send: false` = `--sem-envio`; com envio, o cliente cujo mês já tem
+    `sent_at` é pulado — divergência: no Laravel a reexecução reenviava) ou
+    enfileirar `generate-monthly-report` com `{clientId, month, send,
+    requestId: null, generatedBy: null}` para um cliente.
+  - Deploy: a imagem já tem `chromium` e `fonts-noto-core` e define
+    `PLAYWRIGHT_CHROMIUM_PATH=/usr/bin/chromium` (o job docker do CI abre o
+    Chromium com o `playwright-core` da imagem).
+
+### Testes
+
+- Unitário: `tests/unit/reports/report-rules.test.ts` (mês do relatório, faixa,
+  futuro no fuso, mês do envio, rótulos, tamanho, semanas, lista, pedido velho)
+  e `tests/unit/reports/report-html.test.ts` (seções e ordem do Blade, KPIs,
+  variações, mês sem dado, rodapé no fuso, logo/marca, escape de `<script>`,
+  `<img src="http://…">` e NUL, legenda, cor com 4,5:1 e 3:1).
+- Integração (Postgres e Redis reais):
+  `tests/integration/reports/monthly-report.test.ts` — **PDF de verdade pelo
+  Chromium** (começa com `%PDF`, A4, texto extraído pelo `pdftotext` com os
+  títulos do Blade, a legenda hostil como texto e nenhuma requisição de rede;
+  logo e miniatura em `data:`), prazo estourado (sem processo nem perfil
+  temporário do Chromium para trás), nenhum tratador de sinal instalado pelo
+  Chromium, regeração no lugar, falha do Chromium, do disco e da gravação no
+  banco, quem pediu apagado de vez no meio, cliente arquivado no meio, caso de
+  uso (validação, policy, outbox depois do commit, pedido repetido e
+  simultâneo, limite), pendente velho, envio do dia 1 (elegíveis,
+  idempotência, e-mail com anexo para os destinatários certos, `sent_at`, sem
+  destinatário com o log em `client_id`/`mes`), as duas corridas do envio do
+  dia 1 com o "Gerar PDF" (envio durante a impressão do botão; botão depois do
+  pedido do dia 1 parado — o e-mail sai uma vez nas duas) e segredos;
+  `tests/integration/reports/report-download.test.ts` — download (agência,
+  portal, visualizador e criador, 403, 404, arquivo sumido, cliente arquivado,
+  cabeçalhos), a lista dos 12 mais recentes e a em JSON, a Server Action do
+  "Gerar PDF" (erro no campo, sucesso sem redirecionar) e as seções nas duas
+  telas (isolamento entre clientes, nada técnico no portal). No CI o Chromium e o `pdftotext` são obrigatórios (o teste falha sem
+  eles); fora do CI, sem Chromium, o teste do PDF real é pulado.
+- E2E (`tests/e2e/relatorios-pdf.spec.ts`, celular e desktop): a agência pede o
+  PDF, vê "Gerando…" (a conferência segurada por `page.route` até a
+  checagem), o worker do e2e gera o PDF de verdade e o item pronto aparece sem
+  recarregar, com o aviso; o download sai com o nome do relatório e começa com
+  `%PDF`; o "Mês do PDF" continua no mês pedido depois do envio e depois de um
+  erro do servidor (limite de pedidos); com a sessão expirada (401) a
+  conferência para com o aviso; foco nunca no `<body>`; contraste do
+  "Gerando…", do "gerado em", da falha e dos avisos; nomes longos sem rolagem
+  lateral a 390 px. O portal lista e baixa sem "Gerar PDF"; o vazio diz quando
+  o relatório chega.
+- Dependências: nenhuma nova (`playwright-core` já estava, seção 14).

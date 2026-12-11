@@ -247,10 +247,9 @@ test.describe('Relatórios', () => {
       'href',
       'https://www.instagram.com/p/E2EMETRICAS/',
     );
-    await expect(
-      page.getByText('Os relatórios em PDF chegam na Fase D da nova versão'),
-    ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Gerar PDF' })).toHaveCount(0);
+    // A seção do PDF (passo D2) no lugar do "em breve": o fluxo dela está em relatorios-pdf.spec.ts.
+    await expect(page.getByRole('heading', { name: 'Relatórios em PDF' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Gerar PDF' })).toBeVisible();
     await expectNoHorizontalOverflow(page);
     await expectEveryTextFits(dashboard);
 

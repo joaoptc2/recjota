@@ -432,10 +432,10 @@ describe('CSV (METRICAS-058 a METRICAS-062, METRICAS-152, METRICAS-294)', () => 
   });
 
   it('nome do arquivo com as datas UTC do intervalo; slug vazio vira "cliente"', () => {
-    const range = {
-      from: new Date('2026-08-24T03:00:00Z'),
-      to: new Date('2026-09-23T02:59:59.999Z'),
-    };
+    const range = utcDayRange(
+      new Date('2026-08-24T03:00:00Z'),
+      new Date('2026-09-23T02:59:59.999Z'),
+    );
     expect(csvFilename('padaria-central', range)).toBe(
       'metricas-padaria-central-2026-08-24-a-2026-09-23.csv',
     );

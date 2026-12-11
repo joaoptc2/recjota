@@ -17,6 +17,8 @@ export const QueueName = {
   Metrics: 'metrics',
   Mail: 'mail',
   Default: 'default',
+  /** PDF dos relatórios (Chromium): um por vez no worker (ARQUITETURA §28). */
+  Reports: 'reports',
 } as const;
 export type QueueName = (typeof QueueName)[keyof typeof QueueName];
 export const QUEUE_NAMES: readonly QueueName[] = Object.values(QueueName);
@@ -115,11 +117,16 @@ export const jobDefinitions = {
   },
   [JobName.SendMonthlyReports]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.GenerateMonthlyReport]: {
-    queue: QueueName.Default,
+    // Fila própria com concorrência 1: um Chromium por vez (ARQUITETURA §28). Só ids e o mês.
+    queue: QueueName.Reports,
     schema: z.object({
       clientId: id,
       month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM'),
       send: z.boolean().default(false),
+      /** O pedido (`report_requests`) que este job atende; sem ele (CLI, D4), o job cria um. */
+      requestId: id.nullable().default(null),
+      /** Quem pediu (vai para `reports.generated_by`, METRICAS-056); nulo no envio do dia 1. */
+      generatedBy: id.nullable().default(null),
     }),
   },
   [JobName.CleanupLogs]: { queue: QueueName.Default, schema: tickPayload },

@@ -42,6 +42,8 @@ export const QUEUE_CONCURRENCY: Record<QueueName, number> = {
   metrics: 2,
   mail: 5,
   default: 2,
+  // Um PDF por vez: cada geração sobe um Chromium (~150 MB de memória) por alguns segundos.
+  reports: 1,
 };
 
 /** Tempo limite do encerramento: passado ele, o processo sai à força, com código 1. */

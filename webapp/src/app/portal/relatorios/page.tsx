@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { PageHeader } from '@/components/layout/page-header';
 import { MetricsDashboard } from '@/components/metrics/metrics-dashboard';
 import { ReportsClientSelector } from '@/components/metrics/reports-client-selector';
+import { PortalReportSection } from '@/components/reports/portal-report-section';
 import { Card, EmptyState } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadPortalReportsPage } from '@/server/modules/metrics/queries';
@@ -28,7 +29,8 @@ export async function generateMetadata({
  * METRICAS-123): `reports.view` (sem ele, 403). Sem cliente vinculado: "Nenhum perfil vinculado
  * à sua conta". Com cliente: o painel de métricas enxuto — sem "Exportar CSV", sem o horário
  * da coleta, nada técnico —, com a união dos clientes do usuário (seletor quando há mais de um;
- * padrão: o primeiro vínculo, o do cabeçalho). Os PDFs chegam com o passo D2.
+ * padrão: o primeiro vínculo, o do cabeçalho). Abaixo, os PDFs do cliente para baixar (sem
+ * gerar; passo D2, ARQUITETURA §28).
  */
 export default async function PortalReportsPage({
   searchParams,
@@ -74,6 +76,7 @@ export default async function PortalReportsPage({
               </p>
             )}
             <MetricsDashboard view={dashboard} />
+            {reports.pdfs !== null && <PortalReportSection view={reports.pdfs} />}
           </>
         )}
       </div>

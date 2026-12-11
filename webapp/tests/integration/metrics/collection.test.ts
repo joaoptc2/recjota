@@ -13,13 +13,15 @@ import {
 import { getSocialInsights } from '@/server/integrations/instagram';
 import { INSTAGRAM_ACTIONABLE_MESSAGES } from '@/server/integrations/instagram/errors';
 import type { SocialInsights } from '@/server/integrations/instagram/insights';
-import { getQueue, QueueName } from '@/server/jobs/queues';
+import { getQueue, getRedis, QueueName } from '@/server/jobs/queues';
 import { schedulers } from '@/server/jobs/schedulers';
 import { encryptSecret } from '@/server/lib/crypto';
 import {
   collectedAtOf,
   dispatchAccountMetrics,
   dispatchPostMetrics,
+  insightsPermissionKey,
+  secondsUntilEndOfUtcDay,
   syncAccountMetrics,
   syncPostMetrics,
 } from '@/server/modules/metrics/collection';
@@ -451,6 +453,7 @@ describe('coleta de uma conta', () => {
         return real.accountDailyInsights(a, day);
       },
       mediaInsights: (a, p) => real.mediaInsights(a, p),
+      confirmInsightsPermission: (a, day) => real.confirmInsightsPermission(a, day),
     };
     expect(
       await syncAccountMetrics(
@@ -483,6 +486,7 @@ describe('coleta de uma conta', () => {
       },
       accountDailyInsights: (a, day) => real.accountDailyInsights(a, day),
       mediaInsights: (a, p) => real.mediaInsights(a, p),
+      confirmInsightsPermission: (a, day) => real.confirmInsightsPermission(a, day),
     };
     expect(
       await syncAccountMetrics(
@@ -558,18 +562,23 @@ describe('coleta de um post', () => {
         .on('GET', `${GRAPH}/${MEDIA_ID}/insights`)
         .replyFixture('instagram/error_10_permission.json', { status: 400 });
     };
+    const accountInsightCalls = () =>
+      http
+        .calls()
+        .map((call) => new URL(call.fullUrl))
+        .filter((url) => url.pathname.endsWith(`/${IG_USER_ID}/insights`));
 
     // 1) A conta responde: o 10 era da mídia ("Not enough viewers…"); nada marcado nem gravado.
+    // A confirmação é **uma** chamada (o `reach` de ontem, UTC).
     deniedMedia();
     stubAccountCalls();
     expect(await syncPostMetrics({ postId: post.id }, deps())).toBe('failed');
     expect((await accountRow(target.id)).connectionStatus).toBe(ConnectionStatus.Connected);
     expect(await postRows(post.id)).toEqual([]);
     expect(await dailyRows(target.id)).toEqual([]);
-    const confirmation = http
-      .calls()
-      .map((call) => new URL(call.fullUrl))
-      .find((url) => url.pathname.endsWith(`/${IG_USER_ID}/insights`));
+    const [confirmation, ...extra] = accountInsightCalls();
+    expect(extra).toEqual([]);
+    expect(confirmation?.searchParams.get('metric')).toBe('reach');
     expect(confirmation?.searchParams.get('since')).toBe(
       String(Date.parse(`${YESTERDAY}T00:00:00Z`) / 1000),
     );
@@ -582,24 +591,28 @@ describe('coleta de um post', () => {
     expect(activity).toEqual([]);
     await http.restore();
 
-    // 2) A confirmação falha por motivo transitório (5xx): também não marca.
+    // 2) No dia seguinte, a confirmação falha por motivo transitório (5xx): também não marca.
+    const tomorrow = new Date(NOW.getTime() + DAY);
     http = mockFetch();
     deniedMedia();
     http
       .on('GET', `${GRAPH}/${IG_USER_ID}/insights`)
       .replyJson({ error: { message: 'Erro interno', code: 2 } }, { status: 500 });
-    expect(await syncPostMetrics({ postId: post.id }, deps())).toBe('failed');
+    expect(await syncPostMetrics({ postId: post.id }, deps(tomorrow))).toBe('failed');
     expect((await accountRow(target.id)).connectionStatus).toBe(ConnectionStatus.Connected);
+    expect(log.withMessage('Métricas: coleta do post falhou').at(-1)).toMatchObject({
+      permissao_da_conta: 'falhou',
+    });
     await http.restore();
 
-    // 3) A conta também nega: a permissão falta mesmo; a conta vira `expired` com o texto das
-    // permissões, como no Laravel.
+    // 3) Ainda nesse dia (a transitória não fica guardada), a conta também nega: a permissão falta
+    // mesmo; a conta vira `expired` com o texto das permissões, como no Laravel.
     http = mockFetch();
     deniedMedia();
     http
       .on('GET', `${GRAPH}/${IG_USER_ID}/insights`)
       .replyFixture('instagram/error_10_permission.json', { status: 400 });
-    expect(await syncPostMetrics({ postId: post.id }, deps())).toBe('expired');
+    expect(await syncPostMetrics({ postId: post.id }, deps(tomorrow))).toBe('expired');
     const after = await accountRow(target.id);
     expect(after.connectionStatus).toBe(ConnectionStatus.Expired);
     expect(after.lastError).toBe(INSTAGRAM_ACTIONABLE_MESSAGES.permissionDenied);
@@ -607,6 +620,78 @@ describe('coleta de um post', () => {
       resultado: 'expired',
       permissao_da_conta: 'negada',
     });
+  });
+
+  it('10 em N posts da mesma conta no mesmo dia: UMA confirmação, guardada no Redis até o fim do dia UTC; a coleta da conta das 04:10 já confirma; Redis fora confirma direto (METRICAS-300)', async () => {
+    const target = await account();
+    const many = await Promise.all(
+      Array.from({ length: 5 }, () => publishedPost(target.id, target.clientId)),
+    );
+    http
+      .on('GET', `${GRAPH}/${MEDIA_ID}`)
+      .replyFixture('instagram/media_fields.json', { persist: true });
+    http
+      .on('GET', `${GRAPH}/${MEDIA_ID}/insights`)
+      .replyFixture('instagram/error_10_permission.json', { status: 400, persist: true });
+    stubAccountCalls();
+    const accountInsightCalls = () =>
+      http
+        .calls()
+        .filter((call) => new URL(call.fullUrl).pathname.endsWith('/insights'))
+        .filter((call) => new URL(call.fullUrl).pathname.includes(IG_USER_ID));
+
+    // Sequenciais e dois a dois (a concorrência da fila `metrics`): uma chamada só.
+    const [first, second, ...rest] = many;
+    if (first === undefined || second === undefined) throw new Error('posts');
+    expect(
+      await Promise.all([
+        syncPostMetrics({ postId: first.id }, deps()),
+        syncPostMetrics({ postId: second.id }, deps()),
+      ]),
+    ).toEqual(['failed', 'failed']);
+    for (const post of rest) {
+      expect(await syncPostMetrics({ postId: post.id }, deps())).toBe('failed');
+    }
+    expect(accountInsightCalls()).toHaveLength(1);
+    expect(
+      log.withMessage('Métricas: coleta do post falhou').map((line) => line.permissao_da_conta),
+    ).toEqual(Array(5).fill('confirmada'));
+    expect((await accountRow(target.id)).connectionStatus).toBe(ConnectionStatus.Connected);
+
+    // A memória vale até o fim do dia UTC de agora (04:10 → 19 h 50 min).
+    const redis = getRedis();
+    const key = insightsPermissionKey(target.id, NOW);
+    expect(await redis.get(key)).toBe('1');
+    const ttl = await redis.ttl(key);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(secondsUntilEndOfUtcDay(NOW));
+    expect(secondsUntilEndOfUtcDay(NOW)).toBe(19 * 3600 + 50 * 60);
+
+    // No dia seguinte, a coleta da conta (que lê os insights) guarda a confirmação: o post com o
+    // 10 depois dela não chama a conta de novo.
+    const tomorrow = new Date(NOW.getTime() + DAY);
+    expect(
+      await syncAccountMetrics({ socialAccountId: target.id, date: '2026-09-22' }, deps(tomorrow)),
+    ).toBe('collected');
+    const afterAccount = accountInsightCalls().length;
+    expect(await syncPostMetrics({ postId: first.id }, deps(tomorrow))).toBe('failed');
+    expect(accountInsightCalls()).toHaveLength(afterAccount);
+
+    // Redis fora do ar: confirma direto com a conta (uma chamada por post), com aviso no log.
+    const twoDaysLater = new Date(NOW.getTime() + 2 * DAY);
+    const before = accountInsightCalls().length;
+    const spy = vi.spyOn(redis, 'get').mockRejectedValue(new Error('Redis fora'));
+    try {
+      expect(await syncPostMetrics({ postId: first.id }, deps(twoDaysLater))).toBe('failed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(accountInsightCalls()).toHaveLength(before + 1);
+    expect(
+      log.withMessage(
+        'Memória da permissão de insights indisponível; confirmando direto com a conta.',
+      ),
+    ).toHaveLength(1);
   });
 
   it('mídia apagada no Instagram (100 nos campos) só registra o aviso, todo dia, sem marcar a conta (METRICAS-256)', async () => {
@@ -667,6 +752,7 @@ describe('coleta de um post', () => {
         await getDb().update(posts).set({ deletedAt: NOW }).where(eq(posts.id, post.id));
         return result;
       },
+      confirmInsightsPermission: (a, day) => real.confirmInsightsPermission(a, day),
     };
     expect(await syncPostMetrics({ postId: post.id }, deps(NOW, deleting))).toBe('gone');
     expect(await postRows(post.id)).toEqual([]);

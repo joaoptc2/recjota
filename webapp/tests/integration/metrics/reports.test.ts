@@ -409,6 +409,64 @@ describe('Relatórios do portal (getPortalReportsPage)', () => {
     ]);
   });
 
+  it('portal: a série de "Alcance por dia" termina no dia de hoje do cliente — o dia UTC seguinte, que ainda não chegou para ele, não aparece como "indisponível"; a agência mantém os dias UTC com a nota (METRICAS-185)', async () => {
+    const s = await scenario();
+    await seedMetrics(s);
+    const admin = await createUser({
+      role: RoleName.ClientAdmin,
+      type: 'client',
+      clients: [s.client],
+    });
+    // 22/09 15:00 UTC = 12:00 em São Paulo: "30 dias" vai até 22/09 23:59 local = 23/09 02:59 UTC.
+    const portal = await getPortalReportsPage(await contextFor(admin), {}, deps);
+    const chart = portal.dashboard?.reachChart;
+    expect(chart?.endLabel).toBe('22/09/2026');
+    expect(chart?.points.at(-1)?.day).toBe('22/09/2026');
+    expect(chart?.points.map((point) => point.day)).not.toContain('23/09/2026');
+    expect(portal.dashboard?.followersChart.points.at(-1)?.day).toBe('22/09/2026');
+    expect(portal.dashboard?.daysNote).toBeNull();
+    // Os números do período não mudam: o dia cortado nunca tem dado (a coleta é do dia seguinte).
+    expect(portal.dashboard?.stats[1]?.value).not.toBeNull();
+
+    const agency = await getAgencyReports(s.ctx, {}, deps);
+    if (agency.kind !== 'page') throw new Error('esperava a página');
+    expect(agency.dashboard.reachChart.endLabel).toBe('23/09/2026');
+    expect(agency.dashboard.reachChart.points.at(-1)).toEqual({
+      day: '23/09/2026',
+      value: 'indisponível',
+    });
+    expect(agency.dashboard.daysNote).not.toBeNull();
+  });
+
+  it('"Mês a mês" usa o mês do calendário do cliente: no último dia do mês em São Paulo (já dia 1 em UTC) os 6 meses terminam no mês local, e o post das 22:00 locais do último dia fica no mês dele (METRICAS-229, METRICAS-191)', async () => {
+    const s = await scenario();
+    const admin = await createUser({
+      role: RoleName.ClientAdmin,
+      type: 'client',
+      clients: [s.client],
+    });
+    // 30/09 22:00 em São Paulo = 01/10 01:00 UTC.
+    const lastLocalDay = { now: new Date('2026-10-01T01:00:00.000Z') };
+    await createPost({
+      clientId: s.client.id,
+      socialAccountId: s.account.id,
+      state: 'published',
+      caption: 'Post da noite do dia 30',
+      publishedAt: new Date('2026-10-01T00:30:00.000Z'),
+    });
+    const page = await getPortalReportsPage(await contextFor(admin), {}, lastLocalDay);
+    const months = page.dashboard?.months ?? [];
+    expect(months.map((month) => month.month)).toEqual([
+      '2026-04',
+      '2026-05',
+      '2026-06',
+      '2026-07',
+      '2026-08',
+      '2026-09',
+    ]);
+    expect(months.at(-1)?.posts).toBe(1);
+  });
+
   it('união dos clientes do usuário: padrão = primeiro vínculo, ?cliente= troca; alheio → 403; inexistente ou arquivado → 404; visualizador abre; sem vínculo → estado vazio; sem papel → 403 (APROVACAO-068, APROVACAO-211, TELAS-420)', async () => {
     const s = await scenario();
     await seedMetrics(s);
@@ -459,6 +517,7 @@ describe('Relatórios do portal (getPortalReportsPage)', () => {
     expect(await getPortalReportsPage(lonely, {}, deps)).toEqual({
       dashboard: null,
       clientOptions: [],
+      pdfs: null,
     });
     const noRole = await contextFor(
       await createUser({
@@ -522,7 +581,7 @@ describe('CSV (exportMetricsCsv)', () => {
     ).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it('período: `mes` é o mês local inteiro (inclui o 1º dia seguinte em UTC, METRICAS-186); `dias` fora de 7/30/90 vale 30; mês 13 é ignorado; slug vazio vira "cliente"; texto que vira fórmula ganha apóstrofo; conta desconectada fica nas duas seções (METRICAS-070, METRICAS-188, METRICAS-264, METRICAS-294)', async () => {
+  it('período: `mes` é o mês do calendário do cliente (dias 1 ao último, sem o 1º dia seguinte em UTC; posts pelas bordas locais, METRICAS-186); `dias` fora de 7/30/90 vale 30; mês 13 é ignorado; slug vazio vira "cliente"; texto que vira fórmula ganha apóstrofo; conta desconectada fica nas duas seções (METRICAS-070, METRICAS-188, METRICAS-264, METRICAS-294)', async () => {
     const s = await scenario();
     await createAccountMetricDaily(s.account, { date: '2026-08-31', followers: 1, reach: 1 });
     await createAccountMetricDaily(s.account, { date: '2026-09-01', followers: 2, reach: 2 });
@@ -554,12 +613,14 @@ describe('CSV (exportMetricsCsv)', () => {
       { clientUlid: s.client.ulid, query: { mes: '2026-09' } },
       deps,
     );
-    expect(september.filename).toBe('metricas-padaria-central-2026-09-01-a-2026-10-01.csv');
+    expect(september.filename).toBe('metricas-padaria-central-2026-09-01-a-2026-09-30.csv');
     const days = september.content
       .split('\n')
       .filter((line) => /^2026-\d\d-\d\d;/.test(line))
       .map((line) => line.slice(0, 10));
-    expect(days).toEqual(['2026-09-01', '2026-09-02', '2026-10-01']);
+    // O dia 01/10 (UTC) é o 1º de outubro no calendário do cliente: fica no CSV de outubro, não
+    // no de setembro (decisão do mês, ARQUITETURA §28).
+    expect(days).toEqual(['2026-09-01', '2026-09-02']);
     // A conta desconectada (soft delete) continua na seção 1, com o "@" dela (METRICAS-059).
     expect(september.content).toContain("\n2026-09-02;'@conta_antiga;7;7;800;20;3\n");
     expect(september.content).toContain(

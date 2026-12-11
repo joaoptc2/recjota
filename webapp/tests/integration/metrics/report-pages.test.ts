@@ -124,7 +124,7 @@ describe('telas de relatórios', () => {
     vi.useRealTimers();
   });
 
-  it('agência: o painel com os números, "indisponível", "Exportar CSV" e o PDF como bloco do passo D2 (ReportsTest::test_painel_da_agencia_mostra_indisponivel_e_troca_de_periodo)', async () => {
+  it('agência: o painel com os números, "indisponível", "Exportar CSV" e a seção "Relatórios em PDF" com "Mês do PDF" e "Gerar PDF" (ReportsTest::test_painel_da_agencia_mostra_indisponivel_e_troca_de_periodo)', async () => {
     const { client } = await seeded();
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     await signIn(gestor.id);
@@ -155,7 +155,11 @@ describe('telas de relatórios', () => {
       'Exportar CSV',
       `/painel/relatorios/${client.ulid}/exportar.csv?dias=30`,
       'Relatórios em PDF',
-      'Os relatórios em PDF chegam na Fase D da nova versão',
+      'Mês do PDF',
+      'Gerar PDF',
+      'Setembro/2026',
+      'Nenhum relatório gerado ainda',
+      'Escolha o mês acima e clique em &quot;Gerar PDF&quot;. No dia 1 de cada mês o sistema gera e envia sozinho.',
     ]) {
       expect(html).toContain(text);
     }
@@ -165,7 +169,7 @@ describe('telas de relatórios', () => {
     expect(html).toMatch(
       /href="https:\/\/www\.instagram\.com\/p\/[^"]+" target="_blank" rel="noopener noreferrer"[^>]*>ver no Instagram/,
     );
-    expect(html).not.toContain('Gerar PDF');
+    expect(html).not.toContain('Os relatórios em PDF chegam');
     expect(html).not.toContain('A coleta roda diariamente');
     expect(await agencyReportsMetadata(params({ cliente: client.ulid }))).toEqual({
       title: 'Relatórios',
@@ -329,7 +333,7 @@ describe('download do CSV (route handler)', () => {
     const edge = await call(client.ulid, '?mes=2100-12');
     expect(edge.status).toBe(200);
     expect(edge.headers.get('content-disposition')).toContain(
-      'metricas-padaria-central-2100-12-01-a-2101-01-01.csv',
+      'metricas-padaria-central-2100-12-01-a-2100-12-31.csv',
     );
   });
 });

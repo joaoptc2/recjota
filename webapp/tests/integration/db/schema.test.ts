@@ -10,7 +10,16 @@ import {
   MIGRATIONS_TABLE,
   runMigrations,
 } from '@/server/db/migrate';
-import { briefs, calendarEvents, posts, publishLogs, settings, users } from '@/server/db/schema';
+import {
+  briefs,
+  calendarEvents,
+  posts,
+  publishLogs,
+  ReportRequestStatus,
+  reportRequests,
+  settings,
+  users,
+} from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import {
   AccountType,
@@ -74,6 +83,7 @@ const EXPECTED_TABLES = [
   'publish_logs',
   'publishing_quotas',
   'push_subscriptions',
+  'report_requests',
   'reports',
   'sessions',
   'settings',
@@ -104,6 +114,7 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['invitations', 'type', UserType.values],
   ['invitations', 'role', RoleName.values],
   ['clients', 'status', ClientStatus.values],
+  ['report_requests', 'status', ReportRequestStatus.values],
   ['client_user', 'role', RoleName.values],
   ['social_accounts', 'platform', SocialPlatform.values],
   ['social_accounts', 'account_type', AccountType.values],
@@ -260,6 +271,7 @@ describe('check constraints dos enums', () => {
       .insert(calendarEvents)
       .values({ clientId: client.id, title: 'Reunião de pauta', startsAt: new Date() });
     await db.insert(briefs).values({ clientId: client.id, title: 'Campanha de verão' });
+    await db.insert(reportRequests).values({ clientId: client.id, periodStart: '2026-09-01' });
 
     for (const [table, column, values] of ENUM_COLUMNS) {
       const target = `${quoteIdent(table)} set ${quoteIdent(column)}`;

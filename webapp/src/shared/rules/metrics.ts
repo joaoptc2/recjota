@@ -499,6 +499,68 @@ export function csvRange(query: CsvQuery, now: Date, timeZone: string): MetricsR
   return dashboardRange(String(query.days) as MetricsPeriod, now, timeZone);
 }
 
+// ---------------------------------------------------------------------------
+// Mês de calendário do cliente (PDF, envio mensal, "Mês do PDF", "Mês a mês" e `mes` do CSV;
+// ARQUITETURA, seção 28)
+
+/** Dia ('AAAA-MM-DD') de `now` no fuso do cliente. */
+export function localDay(now: Date, timeZone: string): string {
+  return formatIn(now, 'yyyy-MM-dd', timeZone);
+}
+
+/** Mês ('AAAA-MM') de um instante no fuso do cliente. */
+export function localMonthOf(date: Date, timeZone: string): string {
+  return formatIn(date, 'yyyy-MM', timeZone);
+}
+
+function dayParts(day: string): LocalDate {
+  const [year = 0, month = 1, date = 1] = day.split('-').map(Number);
+  return { year, month, day: date };
+}
+
+/**
+ * Janela de dias de calendário do cliente: as linhas diárias de `fromDay` a `toDay` (o dia da
+ * métrica é o dia UTC de mesma data, como em toda tela) e os posts publicados entre 00:00 local
+ * do primeiro dia e 23:59:59.999 local do último — **sem** ampliar para dias UTC inteiros.
+ */
+export function localDayWindow(fromDay: string, toDay: string, timeZone: string): UtcDayRange {
+  return {
+    fromDay,
+    toDay,
+    from: localInstant(dayParts(fromDay), timeZone, [0, 0, 0, 0]),
+    to: localInstant(dayParts(toDay), timeZone, [23, 59, 59, 999]),
+  };
+}
+
+/** O mês 'AAAA-MM' do calendário do cliente: dias 1 ao último, posts pelas bordas locais. */
+export function localMonthWindow(month: string, timeZone: string): UtcDayRange {
+  return localDayWindow(`${month}-01`, lastDayOfMonth(month), timeZone);
+}
+
+/** Janela anterior com a mesma quantidade de dias (METRICAS-038, METRICAS-261), no mesmo fuso. */
+export function previousDayWindow(window: UtcDayRange, timeZone: string): UtcDayRange {
+  const days =
+    Math.round(
+      (startOfUtcDay(window.toDay).getTime() - startOfUtcDay(window.fromDay).getTime()) /
+        86_400_000,
+    ) + 1;
+  const toDay = addUtcDays(window.fromDay, -1);
+  return localDayWindow(addUtcDays(toDay, -(days - 1)), toDay, timeZone);
+}
+
+/** 'AAAA-MM' somado de `months` meses (negativo volta). */
+export function addMonths(month: string, months: number): string {
+  const [year = 0, number = 1] = month.split('-').map(Number);
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, number - 1 + months, 1);
+  return `${String(calendar.getUTCFullYear()).padStart(4, '0')}-${String(calendar.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** A série cortada no dia `lastDay` (inclusive): o portal não mostra o dia que ainda não chegou. */
+export function seriesUpTo<T extends { date: string }>(points: readonly T[], lastDay: string): T[] {
+  return points.filter((point) => point.date <= lastDay);
+}
+
 /** Mês corrente ('AAAA-MM') no fuso do cliente — o único critério de "mês atual" (METRICAS-298). */
 export function currentLocalMonth(now: Date, timeZone: string): string {
   return formatIn(now, 'yyyy-MM', timeZone);
@@ -716,10 +778,14 @@ export function metricsCsv(
 }
 
 /**
- * `metricas-{slug do cliente}-{AAAA-MM-DD}-a-{AAAA-MM-DD}.csv`, com as datas UTC do início e do
- * fim do intervalo (METRICAS-152, METRICAS-186). O slug vem de quem chama (`Str::slug`); slug
- * vazio (nome só com símbolos) vira "cliente", como no nome do PDF (METRICAS-170).
+ * `metricas-{slug do cliente}-{AAAA-MM-DD}-a-{AAAA-MM-DD}.csv`, com o primeiro e o último dia
+ * das linhas (METRICAS-152, METRICAS-186): os dias UTC do intervalo em `dias`, os dias 1 e o
+ * último do mês em `mes`. O slug vem de quem chama (`Str::slug`); slug vazio (nome só com
+ * símbolos) vira "cliente", como no nome do PDF (METRICAS-170).
  */
-export function csvFilename(clientSlug: string, range: MetricsRange): string {
-  return `metricas-${clientSlug === '' ? 'cliente' : clientSlug}-${utcDay(range.from)}-a-${utcDay(range.to)}.csv`;
+export function csvFilename(
+  clientSlug: string,
+  days: Pick<UtcDayRange, 'fromDay' | 'toDay'>,
+): string {
+  return `metricas-${clientSlug === '' ? 'cliente' : clientSlug}-${days.fromDay}-a-${days.toDay}.csv`;
 }

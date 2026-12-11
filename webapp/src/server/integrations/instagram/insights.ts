@@ -78,6 +78,13 @@ export interface SocialInsights {
   accountDailyInsights(account: InsightsAccount, day: string): Promise<AccountInsights>;
   /** Campos da mídia (sem fallback) e insights pelos conjuntos do tipo do post. */
   mediaInsights(account: InsightsAccount, post: InsightsPost): Promise<MediaInsights>;
+  /**
+   * Confere, com **uma** chamada (`reach` do dia UTC 'AAAA-MM-DD', o menor conjunto da série),
+   * se a conta ainda tem permissão de ler insights (METRICAS-300). Resolve quando a conta
+   * responde — inclusive com o código 100, que é recusa da métrica, não da permissão —; lança o
+   * `InstagramApiError` de qualquer outro erro (10, 190, limite, 5xx, rede).
+   */
+  confirmInsightsPermission(account: InsightsAccount, day: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +264,23 @@ export class InstagramInsights implements SocialInsights {
       websiteClicks: insightValue(totals, 'website_clicks'),
       raw,
     };
+  }
+
+  async confirmInsightsPermission(account: InsightsAccount, day: string): Promise<void> {
+    const token = this.token(account);
+    const metric = ACCOUNT_SERIES_SETS[ACCOUNT_SERIES_SETS.length - 1] ?? 'reach';
+    try {
+      await this.api.get(`/${account.externalId}/insights`, token, {
+        metric,
+        period: 'day',
+        ...dayWindow(day),
+      });
+    } catch (error) {
+      if (error instanceof InstagramApiError && error.apiCode === 100) {
+        return;
+      }
+      throw error;
+    }
   }
 
   async mediaInsights(account: InsightsAccount, post: InsightsPost): Promise<MediaInsights> {
