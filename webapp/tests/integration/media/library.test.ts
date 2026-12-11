@@ -210,15 +210,12 @@ describe('biblioteca: listagem (getMediaLibrary)', () => {
       canDelete: false,
       canMove: true,
       canManageFolders: true,
-      // Conectar nuvem é `integrations.manage` (owner, admin, gestor): o aviso da Fase C.
-      canConnectCloud: false,
     });
     expect((await library(await contextFor(gestor))).permissions).toEqual({
       canUpload: true,
       canDelete: true,
       canMove: true,
       canManageFolders: true,
-      canConnectCloud: true,
     });
   });
 

@@ -1,0 +1,688 @@
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDb } from '@/server/db/client';
+import { clients, mediaAssets, NotificationType, posts, socialAccounts } from '@/server/db/schema';
+import { resetEnvCache } from '@/server/lib/env';
+import { reschedulePost } from '@/server/modules/posts/actions/reschedule-post';
+import { savePostDraft } from '@/server/modules/posts/actions/save-post';
+import { getEditPostPage } from '@/server/modules/posts/queries';
+import { retryFailedPost } from '@/server/modules/publishing/actions/retry-post';
+import { checkContainers, dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
+import {
+  runCheckContainerStatus,
+  runCreateContainer,
+  runPublishContainer,
+} from '@/server/modules/publishing/engine';
+import { ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
+import { PUBLISHING_MESSAGES, RETRY_MESSAGES } from '@/shared/rules/publishing';
+import type { PostComposerInput } from '@/shared/schemas/posts';
+import { contextFor } from '../../helpers/auth';
+import { resetDb, resetRedis } from '../../helpers/db';
+import { attachMediaToPost, createMediaAsset } from '../../helpers/factories';
+import { type FetchMock, mockFetch } from '../../helpers/http';
+import { useInlineMail } from '../../helpers/mail';
+import { jpeg, setupTemporaryStorage } from '../../helpers/media';
+import {
+  APP_SECRET,
+  callsTo,
+  drain,
+  engineHarness,
+  formOf,
+  GRAPH,
+  type Harness,
+  logsOf,
+  mockCreateContainer,
+  mockPermalink,
+  mockPublish,
+  mockQuota,
+  mockStatus,
+  notificationsOf,
+  type PublishableSetup,
+  postRow,
+  publishablePost,
+  recordingBridge,
+  storeOriginal,
+} from '../../helpers/publishing';
+
+// tests/Feature/Publishing/PublishingResilienceTest.php (INSTAGRAM-317 a INSTAGRAM-325) e os
+// casos de borda do motor (INSTAGRAM-096, INSTAGRAM-098, INSTAGRAM-104, INSTAGRAM-225,
+// INSTAGRAM-226, INSTAGRAM-233, INSTAGRAM-345, INSTAGRAM-347 a INSTAGRAM-350, INSTAGRAM-364).
+
+setupTemporaryStorage('rj-publish-res-');
+// biome-ignore lint/correctness/useHookAtTopLevel: registra beforeEach/afterEach do Vitest, não é hook do React
+useInlineMail();
+
+const NOW = new Date('2026-12-10T12:00:00Z');
+const plus = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);
+
+let http: FetchMock;
+let harness: Harness;
+
+beforeEach(async () => {
+  await resetDb();
+  await resetRedis();
+  vi.stubEnv('IG_APP_SECRET', APP_SECRET);
+  resetEnvCache();
+  http = mockFetch();
+  harness = engineHarness();
+});
+
+afterEach(async () => {
+  await http.restore();
+});
+
+describe('container mantido', () => {
+  it('falha transitória no media_publish mantém o container e o retry não cria outro nem relê a cota (INSTAGRAM-317, INSTAGRAM-104, INSTAGRAM-061, INSTAGRAM-345)', async () => {
+    const createdAt = new Date(NOW.getTime() - 2 * 60_000);
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        externalContainerId: '17889455560051444',
+        containerCreatedAt: createdAt,
+        lockedAt: NOW,
+      },
+    });
+    const bridge = recordingBridge();
+    http
+      .on('POST', `${GRAPH}/${setup.account.externalId}/media_publish`)
+      .replyJson(
+        { error: { message: 'Please retry', code: 2, is_transient: true } },
+        { status: 500 },
+      );
+    await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW, { bridge }));
+    let row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Failed);
+    expect(row.externalContainerId).toBe('17889455560051444');
+    expect(row.containerCreatedAt?.toISOString()).toBe(createdAt.toISOString());
+    expect(row.nextAttemptAt?.toISOString()).toBe(plus(60).toISOString());
+    // Container mantido: a ponte não é solta (a URL ainda vai ser baixada).
+    expect(bridge.released).toEqual([]);
+
+    const retry = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(plus(60)),
+    );
+    expect(retry.outcome).toBe('reused_container');
+    expect(retry.followUps).toEqual([
+      { name: 'check-container-status', payload: { postId: setup.post.id, version: 1 } },
+    ]);
+    row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Publishing);
+    expect(row.publishAttempts).toBe(1);
+    expect(row.containerCreatedAt?.toISOString()).toBe(createdAt.toISOString());
+
+    harness.enqueued.length = 0;
+    mockStatus(http, '17889455560051444', 'container_status_finished');
+    await runCheckContainerStatus({ postId: setup.post.id, version: 1 }, harness.deps(plus(61)));
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    expect(
+      (await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(plus(62))))
+        .outcome,
+    ).toBe('published');
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    expect(
+      callsTo(http, 'GET', `/${setup.account.externalId}/content_publishing_limit`),
+    ).toHaveLength(0);
+    row = await postRow(setup.post.id);
+    expect(row.publishAttempts).toBe(1);
+    http.assertDone();
+  });
+
+  it('container mantido com mais de 24 h é descartado no retry: cria outro (INSTAGRAM-318, INSTAGRAM-225)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'failed',
+      post: {
+        externalContainerId: 'velho',
+        containerCreatedAt: new Date(NOW.getTime() - 25 * 3_600_000),
+        publishAttempts: 1,
+        lastErrorIsPermanent: false,
+        nextAttemptAt: new Date(NOW.getTime() - 1000),
+      },
+    });
+    mockQuota(http, setup.account.externalId);
+    mockCreateContainer(http, setup.account.externalId, 'novo');
+    const result = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(result.outcome).toBe('container_created');
+    const row = await postRow(setup.post.id);
+    expect(row.externalContainerId).toBe('novo');
+    expect(row.containerCreatedAt?.toISOString()).toBe(NOW.toISOString());
+    http.assertDone();
+  });
+});
+
+describe('container mantido × edição e "Publicar de novo" (INSTAGRAM-226)', () => {
+  /** Post que caiu num 5xx do `media_publish`: "Falhou" transitório com o container mantido. */
+  async function failedWithKeptContainer(post: Partial<typeof posts.$inferInsert> = {}) {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      caption: 'Legenda ANTIGA',
+      post: {
+        externalContainerId: '17889455560051444',
+        containerCreatedAt: NOW,
+        lockedAt: NOW,
+        ...post,
+      },
+    });
+    http
+      .on('POST', `${GRAPH}/${setup.account.externalId}/media_publish`)
+      .replyJson({ error: { message: 'Please retry', code: 2 } }, { status: 500 });
+    await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: false,
+      externalContainerId: '17889455560051444',
+    });
+    return setup;
+  }
+
+  /** O que o composer aberto manda, com as mudanças da pessoa. */
+  async function saveFromComposer(
+    setup: PublishableSetup,
+    overrides: Partial<PostComposerInput>,
+  ): Promise<void> {
+    const ctx = await contextFor(setup.gestor);
+    const screen = await getEditPostPage(ctx, setup.post.ulid);
+    if (screen.post === null) {
+      throw new Error('composer sem post');
+    }
+    await savePostDraft(
+      ctx,
+      {
+        clientUlid: screen.client.ulid,
+        postUlid: screen.post.ulid,
+        expectedVersion: String(screen.post.version),
+        expectedLockVersion: String(screen.post.lockVersion),
+        type: screen.initial.type,
+        caption: screen.initial.caption,
+        firstComment: screen.initial.firstComment,
+        socialAccount: screen.initial.socialAccount,
+        campaign: screen.initial.campaign,
+        scheduledAt: screen.initial.scheduledAt,
+        media: screen.initial.media.map((item) => item.ulid),
+        ...overrides,
+      },
+      { mode: 'save' },
+    );
+  }
+
+  it('editar a legenda depois de um 5xx no media_publish: o retry cria container novo com a legenda nova (INSTAGRAM-226)', async () => {
+    const setup = await failedWithKeptContainer({
+      approvalStatus: ApprovalStatus.NotRequired,
+      approvedVersion: null,
+    });
+    await saveFromComposer(setup, { caption: 'Legenda NOVA corrigida' });
+    let row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      currentVersion: 2,
+      caption: 'Legenda NOVA corrigida',
+      externalContainerId: null,
+      containerCreatedAt: null,
+      publishMeta: null,
+    });
+
+    mockQuota(http, setup.account.externalId);
+    mockCreateContainer(http, setup.account.externalId, 'novo');
+    const retry = await runCreateContainer(
+      { postId: setup.post.id, version: 2 },
+      harness.deps(plus(61)),
+    );
+    expect(retry.outcome).toBe('container_created');
+    const created = callsTo(http, 'POST', `/${setup.account.externalId}/media`);
+    expect(created).toHaveLength(1);
+    expect(formOf(created[0]?.body).caption).toBe('Legenda NOVA corrigida');
+    row = await postRow(setup.post.id);
+    expect(row.externalContainerId).toBe('novo');
+    http.assertDone();
+  });
+
+  it('mudar só a data ou o primeiro comentário mantém o container; trocar a mídia o descarta, também fora de "Falhou" (INSTAGRAM-226)', async () => {
+    const setup = await failedWithKeptContainer({
+      approvalStatus: ApprovalStatus.NotRequired,
+      approvedVersion: null,
+    });
+    await saveFromComposer(setup, { firstComment: 'Primeiro comentário novo' });
+    let row = await postRow(setup.post.id);
+    expect(row.currentVersion).toBe(2);
+    expect(row.externalContainerId).toBe('17889455560051444');
+
+    // Reagendar pelo calendário: só a data muda; volta para a fila com o container.
+    await reschedulePost(await contextFor(setup.gestor), setup.post.ulid, plus(3_600));
+    row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Scheduled,
+      currentVersion: 3,
+      publishAttempts: 0,
+      lastError: null,
+      externalContainerId: '17889455560051444',
+    });
+
+    // Agendado com o container mantido: trocar a mídia o descarta.
+    const other = await createMediaAsset({ clientId: setup.client.id, kind: 'image' });
+    await storeOriginal(other.id, setup.client.id, other.ulid, await jpeg(40, 50));
+    await saveFromComposer(setup, { media: [other.ulid] });
+    row = await postRow(setup.post.id);
+    expect(row.currentVersion).toBe(4);
+    expect(row.externalContainerId).toBeNull();
+    expect(row.containerCreatedAt).toBeNull();
+    expect(row.publishMeta).toBeNull();
+  });
+
+  it('"Publicar de novo" depois de um 5xx no media_publish mantém o container: o motor reconsulta, para em PUBLISHED e não publica em dobro (INSTAGRAM-090, INSTAGRAM-104)', async () => {
+    const setup = await failedWithKeptContainer();
+    const result = await retryFailedPost(
+      await contextFor(setup.gestor),
+      { postUlid: setup.post.ulid },
+      plus(20),
+    );
+    expect(result.status).toBe(PostStatus.Scheduled);
+    let row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Scheduled,
+      publishAttempts: 0,
+      lastError: null,
+      nextAttemptAt: null,
+      lockedAt: null,
+      externalContainerId: '17889455560051444',
+    });
+    expect(row.containerCreatedAt?.toISOString()).toBe(NOW.toISOString());
+
+    // A Meta publicou apesar do 5xx: a reconsulta do container mantido barra o segundo post.
+    http
+      .on('GET', `${GRAPH}/17889455560051444`, { query: { fields: 'status_code,status' } })
+      .replyJson({ status_code: 'PUBLISHED', status: 'Published', id: '17889455560051444' });
+    harness.enqueued.length = 0;
+    harness.enqueued.push({ name: 'dispatch-due-posts', payload: {} });
+    const ran = await drain(harness, harness.deps(plus(90)));
+    expect(ran).toEqual(['dispatch-due-posts', 'create-container', 'check-container-status']);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(1);
+    expect(callsTo(http, 'GET', '/17889455560051444')).toHaveLength(1);
+    row = await postRow(setup.post.id);
+    expect(row).toMatchObject({
+      status: PostStatus.Failed,
+      lastErrorIsPermanent: true,
+      lastError: PUBLISHING_MESSAGES.alreadyPublished,
+    });
+
+    // E aí "Publicar de novo" duplicaria o post: recusado com o que conferir.
+    await expect(
+      retryFailedPost(await contextFor(setup.gestor), { postUlid: setup.post.ulid }, plus(120)),
+    ).rejects.toMatchObject({ status: 409, message: RETRY_MESSAGES.alreadyPublished });
+    http.assertDone();
+  });
+});
+
+describe('instabilidade na consulta de status', () => {
+  it('500 dentro do prazo reconsulta sem gastar tentativa; depois do prazo conta como falha (INSTAGRAM-319, INSTAGRAM-320, INSTAGRAM-086)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    http
+      .on('GET', `${GRAPH}/17889455560051444`, { query: { fields: 'status_code,status' } })
+      .replyJson({ error: { message: 'Unknown error', code: 1 } }, { status: 500 });
+    const result = await runCheckContainerStatus(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(plus(60)),
+    );
+    expect(result.outcome).toBe('recheck:error');
+    let row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Publishing);
+    expect(row.publishAttempts).toBe(0);
+    expect(row.containerNextCheckAt?.toISOString()).toBe(plus(120).toISOString());
+    let logs = await logsOf(setup.post.id);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ stage: 'status', succeeded: false, attempt: 1 });
+
+    const late = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      clientName: 'Padaria Sol',
+      post: {
+        externalContainerId: '17889455560051445',
+        containerCreatedAt: new Date(NOW.getTime() - 6 * 60_000),
+        lockedAt: NOW,
+      },
+    });
+    http
+      .on('GET', `${GRAPH}/17889455560051445`, { query: { fields: 'status_code,status' } })
+      .replyWithError(new Error('ETIMEDOUT'));
+    expect(
+      (await runCheckContainerStatus({ postId: late.post.id, version: 1 }, harness.deps(NOW)))
+        .outcome,
+    ).toBe('failed:status');
+    row = await postRow(late.post.id);
+    expect(row.status).toBe(PostStatus.Failed);
+    expect(row.publishAttempts).toBe(1);
+    expect(row.lastErrorIsPermanent).toBe(false);
+    logs = await logsOf(late.post.id);
+    expect(logs.map((log) => log.stage)).toEqual(['status']);
+    http.assertDone();
+  });
+});
+
+describe('carrossel', () => {
+  it('carrossel com um item só falha de vez sem chamar a API de mídia (INSTAGRAM-321, INSTAGRAM-069)', async () => {
+    const setup = await publishablePost({ now: NOW, type: PostType.Carousel, kinds: ['image'] });
+    mockQuota(http, setup.account.externalId);
+    await runCreateContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Failed);
+    expect(row.lastErrorIsPermanent).toBe(true);
+    expect(row.lastError).toBe(
+      'Um carrossel precisa ter de 2 a 10 itens; este tem 1. Ajuste as mídias e reagende.',
+    );
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media`)).toHaveLength(0);
+    http.assertDone();
+  });
+
+  it('carrossel de seis mídias cria quatro filhos, se reenfileira e termina com dois e o pai (INSTAGRAM-322)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      type: PostType.Carousel,
+      kinds: Array.from({ length: 6 }, () => 'image' as const),
+    });
+    const external = setup.account.externalId;
+    mockQuota(http, external);
+    for (let index = 1; index <= 6; index += 1) {
+      mockCreateContainer(http, external, `f${index}`);
+    }
+    mockCreateContainer(http, external, 'pai');
+    const first = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(first.outcome).toBe('carousel_batch');
+    expect(callsTo(http, 'POST', `/${external}/media`)).toHaveLength(4);
+    const second = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(second.outcome).toBe('container_created');
+    expect(callsTo(http, 'POST', `/${external}/media`)).toHaveLength(7);
+    expect((await postRow(setup.post.id)).publishMeta).toEqual({
+      children: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'],
+    });
+    http.assertDone();
+  });
+
+  it('falha transitória no meio dos filhos descarta os já criados; filho com mídia excluída falha de vez com o nome do arquivo (INSTAGRAM-344, INSTAGRAM-349)', async () => {
+    const setup = await publishablePost({ now: NOW, type: PostType.Carousel });
+    const external = setup.account.externalId;
+    mockQuota(http, external);
+    mockCreateContainer(http, external, 'f1');
+    http
+      .on('POST', `${GRAPH}/${external}/media`)
+      .replyJson({ error: { message: 'boom', code: 2 } }, { status: 500 });
+    await runCreateContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Failed);
+    expect(row.publishMeta).toBeNull();
+    expect(row.lastErrorIsPermanent).toBe(false);
+
+    const deleted = await publishablePost({
+      now: NOW,
+      type: PostType.Carousel,
+      clientName: 'Padaria Sol',
+    });
+    const [asset] = await getDb()
+      .update(mediaAssets)
+      .set({ deletedAt: NOW })
+      .where(eq(mediaAssets.id, deleted.media[1]?.id ?? 0))
+      .returning();
+    mockQuota(http, deleted.account.externalId);
+    mockCreateContainer(http, deleted.account.externalId, 'g1');
+    await runCreateContainer({ postId: deleted.post.id, version: 1 }, harness.deps(NOW));
+    const deletedRow = await postRow(deleted.post.id);
+    expect(deletedRow.lastErrorIsPermanent).toBe(true);
+    expect(deletedRow.lastError).toContain(`"${asset?.filename}" não foi encontrado`);
+    http.assertDone();
+  });
+});
+
+describe('rodada nova, ponte e depois de publicar', () => {
+  it('rodada nova zera o contador e o erro da publicação anterior (INSTAGRAM-324, INSTAGRAM-065)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'scheduled',
+      post: { publishAttempts: 6, lastError: 'Falhou 6 vezes', lastErrorIsPermanent: true },
+    });
+    mockQuota(http, setup.account.externalId);
+    mockCreateContainer(http, setup.account.externalId);
+    await runCreateContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Publishing);
+    expect(row.publishAttempts).toBe(0);
+    expect(row.lastError).toBeNull();
+    expect(row.lastErrorIsPermanent).toBe(false);
+    expect(row.nextAttemptAt).toBeNull();
+  });
+
+  it('soltar a ponte preserva a mídia que outro post em publicando ainda usa (INSTAGRAM-325, INSTAGRAM-082)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    const other = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      clientName: 'Mesmo Cliente',
+      post: { clientId: setup.client.id, socialAccountId: setup.account.id, lockedAt: NOW },
+    });
+    // O outro post usa a mesma mídia.
+    await attachMediaToPost(other.post, { id: setup.media[0]?.id ?? 0 }, { position: 5 });
+    const bridge = recordingBridge();
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW, { bridge }));
+    expect(bridge.released).toEqual([]);
+    // Sem o outro post em publicando, solta.
+    await getDb().update(posts).set({ deletedAt: NOW }).where(eq(posts.id, other.post.id));
+    const third = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      clientName: 'Terceiro',
+      post: { externalContainerId: '17889455560051449', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    mockStatus(http, '17889455560051449', 'container_status_error');
+    await runCheckContainerStatus(
+      { postId: third.post.id, version: 1 },
+      harness.deps(NOW, { bridge }),
+    );
+    expect(bridge.released).toEqual([third.media[0]?.id]);
+  });
+
+  it('permalink e primeiro comentário que falham não desfazem a publicação nem tentam de novo (INSTAGRAM-096, INSTAGRAM-098, INSTAGRAM-233, POSTS-212)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      firstComment: 'Primeiro!',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    mockPublish(http, setup.account.externalId);
+    http
+      .on('GET', `${GRAPH}/17895695668004550`, { query: { fields: 'permalink' } })
+      .replyJson({ error: { message: 'boom', code: 2 } }, { status: 500 });
+    http
+      .on('POST', `${GRAPH}/17895695668004550/comments`)
+      .replyFixture('instagram/error_10_permission.json', { status: 403 });
+    const result = await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(result.outcome).toBe('published');
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Published);
+    expect(row.externalPermalink).toBeNull();
+    expect(row.publishMeta).toBeNull();
+    expect(row.lastError).toBeNull();
+    const logs = await logsOf(setup.post.id);
+    expect(logs.map((log) => [log.stage, log.succeeded])).toEqual([
+      ['publish', true],
+      ['publish', false],
+      ['comment', false],
+    ]);
+    expect(harness.log.withMessage('Permalink indisponível após publicar')).toHaveLength(1);
+    expect(harness.log.withMessage('Primeiro comentário não publicado')).toHaveLength(1);
+    expect(await notificationsOf(NotificationType.PostPublished)).toHaveLength(2);
+    // Nada fica para outra passada.
+    const requeued = await checkContainers({
+      now: plus(600),
+      logger: harness.log.logger,
+      enqueue: async () => undefined,
+    });
+    expect(requeued.requeued + requeued.resumed).toBe(0);
+    http.assertDone();
+  });
+
+  it('liberar a ponte que falha depois de publicar não desfaz nada (INSTAGRAM-350)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    const bridge = recordingBridge();
+    bridge.release = async () => {
+      throw new Error('disco cheio');
+    };
+    const result = await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW, { bridge }),
+    );
+    expect(result.outcome).toBe('published');
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Published);
+    expect(row.lockedAt).toBeNull();
+    expect(harness.log.withMessage('Não foi possível liberar a ponte de mídia')).toHaveLength(1);
+  });
+
+  it('processo morto depois do media_publish: a rede de segurança retoma a finalização sem publicar de novo (INSTAGRAM-347)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        externalContainerId: '17889455560051444',
+        externalPostId: '17895695668004550',
+        containerCreatedAt: NOW,
+        lockedAt: new Date(NOW.getTime() - 16 * 60_000),
+      },
+    });
+    const enqueued: unknown[] = [];
+    const result = await checkContainers({
+      now: NOW,
+      logger: harness.log.logger,
+      enqueue: async (items) => {
+        enqueued.push(...items);
+      },
+    });
+    expect(result.resumed).toBe(1);
+    expect(enqueued).toEqual([
+      { name: 'publish-container', payload: { postId: setup.post.id, version: 1 } },
+    ]);
+    mockPermalink(http);
+    expect(
+      (await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW))).outcome,
+    ).toBe('published');
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(0);
+    http.assertDone();
+  });
+});
+
+describe('conta e cliente no meio do caminho', () => {
+  it('mídia já publicada e a conta expirou antes de concluir: vira publicado sem permalink, nunca falhou (o "Publicar de novo" duplicaria o post)', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: {
+        externalContainerId: '17889455560051444',
+        externalPostId: '17895695668004550',
+        containerCreatedAt: NOW,
+        lockedAt: null,
+      },
+    });
+    await getDb()
+      .update(socialAccounts)
+      .set({ connectionStatus: ConnectionStatus.Expired })
+      .where(eq(socialAccounts.id, setup.account.id));
+    const result = await runPublishContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW),
+    );
+    expect(result.outcome).toBe('published');
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Published);
+    expect(row.externalPermalink).toBeNull();
+    expect(row.lastError).toBeNull();
+    expect(http.calls()).toHaveLength(0);
+    expect(await notificationsOf(NotificationType.PostPublishFailed)).toHaveLength(0);
+    expect(await notificationsOf(NotificationType.PostPublished)).toHaveLength(2);
+  });
+
+  it('conta expirada ou desconectada entre a criação e a checagem/publicação falha de vez sem usar o token (INSTAGRAM-348, INSTAGRAM-229)', async () => {
+    const checking = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    await getDb()
+      .update(socialAccounts)
+      .set({ connectionStatus: ConnectionStatus.Expired })
+      .where(eq(socialAccounts.id, checking.account.id));
+    expect(
+      (await runCheckContainerStatus({ postId: checking.post.id, version: 1 }, harness.deps(NOW)))
+        .outcome,
+    ).toBe('failed:account');
+    const checkingRow = await postRow(checking.post.id);
+    expect(checkingRow.lastErrorIsPermanent).toBe(true);
+    expect(checkingRow.lastError).toContain('está desconectada');
+
+    const publishing = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      clientName: 'Padaria Sol',
+      post: { externalContainerId: '17889455560051445', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    await getDb()
+      .update(socialAccounts)
+      .set({ deletedAt: NOW })
+      .where(eq(socialAccounts.id, publishing.account.id));
+    expect(
+      (await runPublishContainer({ postId: publishing.post.id, version: 1 }, harness.deps(NOW)))
+        .outcome,
+    ).toBe('failed:account');
+    const publishingRow = await postRow(publishing.post.id);
+    expect(publishingRow.lastError).toBe(
+      'O post não tem conta do Instagram vinculada. Escolha a conta e reagende.',
+    );
+    expect(http.calls()).toHaveLength(0);
+  });
+
+  it('cliente arquivado não publica: o despachante não pega e o job sai sem chamar a API (INSTAGRAM-364)', async () => {
+    const setup = await publishablePost({ now: NOW });
+    await getDb().update(clients).set({ deletedAt: NOW }).where(eq(clients.id, setup.client.id));
+    const dispatched = await dispatchDuePosts({
+      now: NOW,
+      logger: harness.log.logger,
+      enqueue: async () => undefined,
+    });
+    expect(dispatched.dispatched).toBe(0);
+    expect(
+      (await runCreateContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW))).outcome,
+    ).toBe('client_archived');
+    expect(http.calls()).toHaveLength(0);
+    expect((await postRow(setup.post.id)).status).toBe(PostStatus.Approved);
+  });
+});

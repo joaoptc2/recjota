@@ -1,0 +1,252 @@
+import 'server-only';
+import { and, asc, eq, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { systemContext } from '@/server/authz/context';
+import { tenantScope } from '@/server/authz/tenancy';
+import { getDb } from '@/server/db/client';
+import { clients, posts, publishLogs, socialAccounts } from '@/server/db/schema';
+import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
+import type { Logger } from '@/server/lib/logger';
+import { postScopes } from '@/server/modules/posts/scopes';
+import { PostStatus } from '@/shared/enums';
+import { isApprovedVersionCurrent, requiresApproval } from '@/shared/rules/post-lifecycle';
+import { accountHandle } from '@/shared/rules/posts';
+import {
+  containerCheckLine,
+  containerCheckSummary,
+  dispatchedLine,
+  dispatchSkippedLine,
+  dispatchSummary,
+  PUBLISHING_ENGINE,
+} from '@/shared/rules/publishing';
+import { withTryAdvisoryLock } from './step-lock';
+
+/**
+ * Rotinas do motor (adaptação 4: casos de uso chamados pelos jobs de rotina, sem console):
+ *
+ * - `dispatchDuePosts` = `posts:dispatch-due` (agendamento `despachar-publicacoes`, a cada
+ *   minuto; INSTAGRAM-053 a INSTAGRAM-056, INSTAGRAM-157, INSTAGRAM-227);
+ * - `checkContainers` = `instagram:check-containers` (agendamento `checar-containers`, a cada
+ *   minuto; INSTAGRAM-189, INSTAGRAM-158), mais a saída do estado preso de INSTAGRAM-347.
+ *
+ * "Uma passada por vez" (o `withoutOverlapping` do Laravel): cada rotina roda com um advisory
+ * lock de sessão; a passada que chega com outra em andamento sai sem fazer nada. Contexto de
+ * sistema explícito (INSTAGRAM-171). As linhas e o resumo que o comando imprimia vão para o
+ * log e para o resultado do job.
+ */
+
+export interface RoutineDeps {
+  now: Date;
+  logger: Logger;
+  enqueue?: (items: readonly EnqueueItem[]) => Promise<void>;
+}
+
+async function enqueueAll(deps: RoutineDeps, items: EnqueueItem[]): Promise<void> {
+  if (items.length === 0) {
+    return;
+  }
+  if (deps.enqueue !== undefined) {
+    await deps.enqueue(items);
+    return;
+  }
+  await enqueueMany(items);
+}
+
+export interface DispatchResult {
+  /** `false` quando outra passada estava em andamento. */
+  ran: boolean;
+  dispatched: number;
+  skipped: number;
+  lines: string[];
+  summary: string;
+}
+
+/**
+ * Despachante: até `limit` (20) posts elegíveis (vencidos, retry vencido ou presos sem
+ * container) e sem lock, por `scheduled_at` (os sem data primeiro, como no MySQL) e `id`;
+ * pula o que tem aprovação exigida para outra versão; enfileira `create-container` com a
+ * versão atual. Só seleciona: quem trava é o job. O limite vale antes do filtro de versão
+ * (INSTAGRAM-227). Post sem conta entra, para falhar com instrução clara. Post excluído e post
+ * de cliente arquivado ficam de fora (decisão, INSTAGRAM-364).
+ */
+export async function dispatchDuePosts(
+  deps: RoutineDeps,
+  options: { limit?: number } = {},
+): Promise<DispatchResult> {
+  const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.dispatchLimit));
+  const followUps: EnqueueItem[] = [];
+  const locked = await withTryAdvisoryLock('publishing-routine:dispatch-due-posts', async () => {
+    const rows = await getDb()
+      .select({
+        id: posts.id,
+        currentVersion: posts.currentVersion,
+        approvedVersion: posts.approvedVersion,
+        approvalStatus: posts.approvalStatus,
+        username: socialAccounts.username,
+        displayName: socialAccounts.displayName,
+        accountId: socialAccounts.id,
+      })
+      .from(posts)
+      .innerJoin(clients, eq(clients.id, posts.clientId))
+      .leftJoin(
+        socialAccounts,
+        and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
+      )
+      .where(
+        and(
+          tenantScope(systemContext(), posts.clientId),
+          postScopes.notDeleted(),
+          isNull(clients.deletedAt),
+          postScopes.eligibleForPublishing(deps.now),
+          postScopes.unlocked(deps.now),
+        ),
+      )
+      .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id))
+      .limit(limit);
+    const lines: string[] = [];
+    let dispatched = 0;
+    let skipped = 0;
+    for (const row of rows) {
+      // Aprovação vale para uma versão: editou depois, não sai (INSTAGRAM-055).
+      if (requiresApproval(row) && !isApprovedVersionCurrent(row)) {
+        lines.push(dispatchSkippedLine(row.id, row.currentVersion, row.approvedVersion));
+        skipped += 1;
+        continue;
+      }
+      followUps.push({
+        name: JobName.CreateContainer,
+        payload: { postId: row.id, version: row.currentVersion },
+      });
+      dispatched += 1;
+      lines.push(
+        dispatchedLine(
+          row.id,
+          row.accountId === null ? null : accountHandle(row),
+          row.currentVersion,
+        ),
+      );
+    }
+    return { dispatched, skipped, lines };
+  });
+  if (!locked.acquired) {
+    deps.logger.info('Despachante: outra passada em andamento; esta não faz nada');
+    return { ran: false, dispatched: 0, skipped: 0, lines: [], summary: dispatchSummary(0, 0) };
+  }
+  await enqueueAll(deps, followUps);
+  const summary = dispatchSummary(locked.value.dispatched, locked.value.skipped);
+  deps.logger.info({ linhas: locked.value.lines }, summary);
+  return { ran: true, ...locked.value, summary };
+}
+
+export interface CheckContainersResult {
+  ran: boolean;
+  /** Checagens de status reenfileiradas. */
+  requeued: number;
+  /** Publicações retomadas (estado preso de INSTAGRAM-347). */
+  resumed: number;
+  lines: string[];
+  summary: string;
+}
+
+/**
+ * Rede de segurança do polling (INSTAGRAM-189): posts publicando com container e sem mídia
+ * publicada cuja próxima checagem é nula ou venceu há 1 min ou mais (a folga evita duplicar o
+ * job que só espera a vez), pela previsão (nulas primeiro), até 20; para cada um, a previsão
+ * vai para agora + 60 s e a checagem é enfileirada. Não olha o lock (INSTAGRAM-237): a trava
+ * de passo dos jobs serializa.
+ *
+ * Além do Laravel (INSTAGRAM-347): o post que ficou "Publicando" com a mídia já publicada
+ * (`external_post_id` gravado e o processo morto antes de virar "Publicado") nunca saía desse
+ * estado. Com o lock vencido (15 min), a publicação é retomada: `publish-container` não chama
+ * o `media_publish` de novo, busca o permalink e conclui.
+ */
+export async function checkContainers(
+  deps: RoutineDeps,
+  options: { limit?: number } = {},
+): Promise<CheckContainersResult> {
+  const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.checkContainersLimit));
+  const followUps: EnqueueItem[] = [];
+  const graceCutoff = new Date(deps.now.getTime() - PUBLISHING_ENGINE.safetyNetGraceSeconds * 1000);
+  const locked = await withTryAdvisoryLock('publishing-routine:check-containers', async () => {
+    const db = getDb();
+    const due = await db
+      .select({
+        id: posts.id,
+        currentVersion: posts.currentVersion,
+        containerId: posts.externalContainerId,
+      })
+      .from(posts)
+      .where(
+        and(
+          tenantScope(systemContext(), posts.clientId),
+          postScopes.notDeleted(),
+          postScopes.awaitingContainer(),
+          or(isNull(posts.containerNextCheckAt), lte(posts.containerNextCheckAt, graceCutoff)),
+        ),
+      )
+      .orderBy(sql`${posts.containerNextCheckAt} asc nulls first`, asc(posts.id))
+      .limit(limit);
+    const lines: string[] = [];
+    const nextCheck = new Date(deps.now.getTime() + PUBLISHING_ENGINE.recheckSeconds * 1000);
+    for (const row of due) {
+      await db
+        .update(posts)
+        .set({ containerNextCheckAt: nextCheck })
+        .where(and(eq(posts.id, row.id), eq(posts.status, PostStatus.Publishing)));
+      followUps.push({
+        name: JobName.CheckContainerStatus,
+        payload: { postId: row.id, version: row.currentVersion },
+      });
+      lines.push(containerCheckLine(row.id, row.containerId ?? ''));
+    }
+    const stuck = await db
+      .select({ id: posts.id, currentVersion: posts.currentVersion })
+      .from(posts)
+      .where(
+        and(
+          tenantScope(systemContext(), posts.clientId),
+          postScopes.notDeleted(),
+          eq(posts.status, PostStatus.Publishing),
+          isNotNull(posts.externalContainerId),
+          isNotNull(posts.externalPostId),
+          postScopes.unlocked(deps.now),
+        ),
+      )
+      .orderBy(asc(posts.id))
+      .limit(limit);
+    for (const row of stuck) {
+      followUps.push({
+        name: JobName.PublishContainer,
+        payload: { postId: row.id, version: row.currentVersion },
+      });
+      lines.push(`#${row.id}: publicação retomada (a mídia já estava publicada).`);
+    }
+    return { requeued: due.length, resumed: stuck.length, lines };
+  });
+  if (!locked.acquired) {
+    deps.logger.info('Rede de segurança dos containers: outra passada em andamento');
+    return { ran: false, requeued: 0, resumed: 0, lines: [], summary: containerCheckSummary(0) };
+  }
+  await enqueueAll(deps, followUps);
+  const summary = containerCheckSummary(locked.value.requeued);
+  deps.logger.info({ linhas: locked.value.lines, retomadas: locked.value.resumed }, summary);
+  return { ran: true, ...locked.value, summary };
+}
+
+/** Retenção do log de publicação: 90 dias (`PublishLog::prunable`, CLIENTES-074, INSTAGRAM-123). */
+export const PUBLISH_LOG_RETENTION_DAYS = 90;
+
+/**
+ * Poda do `publish_logs` (agendamento `limpar-logs`, 02:50 UTC; CLIENTES-170): apaga as linhas
+ * com `created_at` anterior a agora − 90 dias. Devolve quantas saíram. A poda da auditoria
+ * (365 dias) entra na mesma rotina na Fase D (CLIENTES-169).
+ */
+export async function prunePublishLogs(deps: { now: Date; logger: Logger }): Promise<number> {
+  const cutoff = new Date(deps.now.getTime() - PUBLISH_LOG_RETENTION_DAYS * 86_400_000);
+  const deleted = await getDb()
+    .delete(publishLogs)
+    // `<` do Laravel: a linha de exatamente 90 dias fica.
+    .where(lt(publishLogs.createdAt, cutoff))
+    .returning({ id: publishLogs.id });
+  deps.logger.info({ removidos: deleted.length }, 'Limpeza: log de publicação com mais de 90 dias');
+  return deleted.length;
+}

@@ -9,6 +9,7 @@ import {
   removerAcesso,
 } from '@/app/_actions/users';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { CloudConnectionsSection } from '@/components/integrations/cloud-connections-section';
 import { InstagramAccountsSection } from '@/components/integrations/instagram-accounts-section';
 import { BackLink } from '@/components/layout/back-link';
 import { FutureSection } from '@/components/layout/future-section';
@@ -22,6 +23,7 @@ import { formatCalendarDate } from '@/server/lib/dates';
 import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
+import { getClientCloudSection } from '@/server/modules/cloud/queries';
 import { getClientInstagramSection } from '@/server/modules/instagram/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -52,9 +54,10 @@ function YesNo({ value }: { value: boolean }) {
 /**
  * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-138 a CLIENTES-149,
  * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio). Os
- * blocos de módulos futuros (nuvem, LGPD) dizem o que vem e quando, sem
- * inventar dado. "Contas conectadas" (Instagram) é o bloco real desde a Fase C
- * (seção 24), com o retorno do OAuth no alerta do topo (`?retorno=`). "Últimos posts" (CLIENTES-145, TELAS-123): os
+ * bloco de módulo futuro (LGPD) diz o que vem e quando, sem inventar dado.
+ * "Contas conectadas" (Instagram, seção 24) e "Arquivos na nuvem" (Google Drive e
+ * OneDrive, seção 26) são blocos reais desde a Fase C, com o retorno do OAuth no
+ * alerta do topo (`?retorno=`). "Últimos posts" (CLIENTES-145, TELAS-123): os
  * 10 últimos por data decrescente, os sem data por último, com "Novo post".
  */
 export default async function ClientPage({
@@ -67,8 +70,9 @@ export default async function ClientPage({
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
   const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
   const instagram = await withPageErrors(() => getClientInstagramSection(ctx, ulid));
+  const cloud = await withPageErrors(() => getClientCloudSection(ctx, ulid));
   const query = await searchParams;
-  // Retorno do OAuth do Instagram: aviso de leitura única do usuário (`?retorno=`, seção 24).
+  // Retorno do OAuth (Instagram e nuvem): aviso de leitura única do usuário (`?retorno=`, seção 24).
   const flash = ctx.user === null ? null : await takeFlash(ctx.user.id, query[FLASH_PARAM]);
   const notice = flash?.tone === 'success' ? flash.message : panelNoticeText(query.aviso);
   const errorNotice = flash?.tone === 'error' ? flash.message : panelErrorText(query.erro);
@@ -231,15 +235,7 @@ export default async function ClientPage({
 
             <InstagramAccountsSection section={instagram} clientName={detail.name} />
 
-            <FutureSection
-              title="Arquivos na nuvem"
-              module="A conexão com Google Drive e OneDrive"
-              verb="chega"
-              phase="C"
-            >
-              As conexões com o Google Drive e o OneDrive do cliente aparecem aqui, com os arquivos
-              importados de cada uma.
-            </FutureSection>
+            <CloudConnectionsSection section={cloud} />
 
             {recent.canView && (
               <section className="card min-w-0 lg:col-span-3" aria-labelledby="ultimos-posts">

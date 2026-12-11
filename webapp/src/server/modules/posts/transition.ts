@@ -37,8 +37,27 @@ export async function transitionPost(
   return updated;
 }
 
-/** Colunas da falha de publicação zeradas quando o post sai de "Falhou" (POSTS-340). */
-export function clearedFailureColumns(): Partial<typeof posts.$inferInsert> {
+/** Container do Instagram e o que vem com ele (`publish_meta`: filhos do carrossel). */
+export function clearedContainerColumns(): Partial<typeof posts.$inferInsert> {
+  return {
+    externalContainerId: null,
+    containerCreatedAt: null,
+    containerNextCheckAt: null,
+    publishMeta: null,
+  };
+}
+
+/**
+ * Colunas da falha de publicação zeradas quando o post sai de "Falhou" (POSTS-340). Com
+ * `keepContainer`, o container mantido por uma falha transitória no `media_publish` fica
+ * (`external_container_id`, `container_created_at`, `publish_meta`): o reagendamento só muda
+ * a data, o conteúdo do container continua o do post, e o motor o reaproveita reconsultando o
+ * status — que para em PUBLISHED se a Meta publicou apesar do erro (INSTAGRAM-090). Zerar aqui
+ * levaria a um container novo e a um segundo `media_publish`: o post em dobro no perfil.
+ */
+export function clearedFailureColumns(
+  options: { keepContainer?: boolean } = {},
+): Partial<typeof posts.$inferInsert> {
   return {
     publishAttempts: 0,
     nextAttemptAt: null,
@@ -46,9 +65,21 @@ export function clearedFailureColumns(): Partial<typeof posts.$inferInsert> {
     lastErrorIsPermanent: false,
     lockedAt: null,
     lockedBy: null,
-    externalContainerId: null,
-    containerCreatedAt: null,
-    containerNextCheckAt: null,
-    publishMeta: null,
+    ...(options.keepContainer === true
+      ? { containerNextCheckAt: null }
+      : clearedContainerColumns()),
   };
+}
+
+/**
+ * O post "Falhou" ainda tem o container que o tratador manteve (falha transitória na etapa
+ * `publish`, INSTAGRAM-104)? Falha definitiva nunca o mantém; a validade de 24 h é conferida
+ * pelo motor na hora de rodar (`enterPublishing`, INSTAGRAM-225), não no reagendamento.
+ */
+export function keepsFailedContainer(
+  post: Pick<PostRow, 'externalContainerId' | 'externalPostId' | 'lastErrorIsPermanent'>,
+): boolean {
+  return (
+    post.externalContainerId !== null && post.externalPostId === null && !post.lastErrorIsPermanent
+  );
 }

@@ -201,7 +201,7 @@ export function pushEndpointHost(value: string): string {
 export const PUSH_MESSAGES = Object.freeze({
   title: 'Avisos neste aparelho',
   agencyDescription:
-    'Receba aqui, além do e-mail, o aviso de quando um cliente decide um post que você acompanha.',
+    'Receba aqui, além do e-mail, o aviso de quando um cliente decide um post que você acompanha e de quando uma publicação no Instagram falha.',
   portalDescription:
     'Receba aqui, além do e-mail, o aviso de quando um post precisar da sua aprovação.',
   enable: 'Ativar avisos',

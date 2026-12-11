@@ -99,9 +99,11 @@ describe('tela /painel/biblioteca', () => {
     expect(page).toContain('Mover para');
     expect(page).toContain('Excluir');
     expect(page).toContain('Nova pasta');
-    // Gestor conectaria a nuvem no Laravel: aqui o aviso da Fase C.
-    expect(page).toContain('data-testid="cloud-notice"');
-    expect(page).toContain('chega na próxima');
+    // Desde o passo C3: o seletor da nuvem (sem conexão, o gestor vê "Conectar …").
+    expect(page).not.toContain('chega na próxima');
+    expect(page).toContain('data-testid="seletor-nuvem"');
+    expect(page).toContain('Conectar Google Drive');
+    expect(page).toContain('Conectar OneDrive');
   });
 
   it('owner com vários clientes vê o seletor; ?cliente= troca o cliente (MIDIA-029, MIDIA-189)', async () => {
@@ -121,7 +123,7 @@ describe('tela /painel/biblioteca', () => {
     expect(other).not.toContain('Nenhum arquivo aqui ainda');
   });
 
-  it('criador: envia, move e cria pastas, mas não exclui nem vê o aviso da nuvem (MIDIA-177, MIDIA-254, TELAS-100, TELAS-237)', async () => {
+  it('criador: envia, move e cria pastas, mas não exclui nem vê "Conectar" da nuvem (MIDIA-177, MIDIA-254, TELAS-100, TELAS-237)', async () => {
     const client = await createClient();
     const criador = await createUser({ role: RoleName.Criador, clients: [client] });
     await createMediaAsset({ clientId: client.id });
@@ -132,7 +134,9 @@ describe('tela /painel/biblioteca', () => {
     expect(page).toContain('Mover para');
     expect(page).toContain('Nova pasta');
     expect(page).not.toContain('Excluir');
-    expect(page).not.toContain('data-testid="cloud-notice"');
+    // Sem conexão e sem poder conectar, o seletor da nuvem não aparece (como no Blade).
+    expect(page).not.toContain('data-testid="seletor-nuvem"');
+    expect(page).not.toContain('Conectar Google Drive');
   });
 
   it('estados vazios: biblioteca vazia, pasta vazia e busca sem resultado dizem o próximo passo (MIDIA-193, MIDIA-341, TELAS-142)', async () => {
@@ -142,8 +146,9 @@ describe('tela /painel/biblioteca', () => {
 
     const empty = await html();
     expect(empty).toContain('Nenhum arquivo aqui ainda');
+    // Desde o passo C3 o vazio cita a nuvem, como o Blade (MIDIA-193).
     expect(empty).toContain(
-      'O original fica fora da área pública; a interface usa apenas miniaturas.',
+      'Envie imagens e vídeos pelo botão &quot;Enviar arquivos&quot; ou escolha do Google Drive / OneDrive do cliente. O original fica fora da área pública; a interface usa apenas miniaturas.',
     );
 
     const { folder } = await createMediaFolder(await contextFor(owner), {

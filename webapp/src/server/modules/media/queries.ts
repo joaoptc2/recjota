@@ -2,11 +2,7 @@ import 'server-only';
 import { and, asc, count, desc, eq, inArray, isNull, like, type SQL, sql } from 'drizzle-orm';
 import { clampPage, totalPagesFor } from '@/components/ui/pagination-logic';
 import type { RequestContext } from '@/server/authz/context';
-import {
-  cloudConnectionPolicy,
-  mediaAssetPolicy,
-  mediaFolderPolicy,
-} from '@/server/authz/policies';
+import { mediaAssetPolicy, mediaFolderPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
@@ -260,13 +256,6 @@ export interface MediaLibraryPage {
     canDelete: boolean;
     canMove: boolean;
     canManageFolders: boolean;
-    /**
-     * Quem conectaria o Google Drive/OneDrive no Laravel (`create` em
-     * CloudConnection = `integrations.manage`, com `media.upload`) vê o
-     * aviso de que a nuvem chega na Fase C (o Laravel mostrava "Conectar
-     * {provedor}" no seletor de nuvem, TELAS-144).
-     */
-    canConnectCloud: boolean;
   };
 }
 
@@ -375,8 +364,6 @@ export async function getMediaLibrary(
       canDelete: canDeleteInClient(ctx, client.id),
       canMove: canMoveInClient(ctx, client.id),
       canManageFolders: canManageFoldersInClient(ctx, client.id),
-      canConnectCloud:
-        canUploadToClient(ctx, client.id) && can(ctx, cloudConnectionPolicy, 'create'),
     },
   };
 }

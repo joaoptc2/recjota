@@ -84,6 +84,7 @@ function data(overrides: Partial<ComposerData> = {}): ComposerData {
     bestHours: {},
     permissions: { canSchedule: true, canRequestApproval: true, canUploadMedia: true },
     removedMediaCount: 0,
+    cloud: null,
     ...overrides,
   };
 }

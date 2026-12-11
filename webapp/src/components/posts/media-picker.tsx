@@ -2,10 +2,12 @@
 
 import { Check, ImageOff, LoaderCircle, Search } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { CloudPicker } from '@/components/media/cloud-picker';
 import { MediaUploader } from '@/components/media/media-uploader';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Input, Select } from '@/components/ui/form';
+import type { CloudPickerData } from '@/shared/cloud-view';
 import { type ComposerMedia, type MediaPickerPage, POST_ROUTES } from '@/shared/posts-view';
 import { MEDIA_SEARCH_MAX } from '@/shared/rules/media';
 
@@ -91,12 +93,15 @@ export function MediaPicker({
   selected,
   onToggle,
   canUpload,
+  cloud = null,
 }: {
   clientUlid: string;
   /** ULIDs escolhidos, na ordem do post. */
   selected: readonly string[];
   onToggle: (media: ComposerMedia) => void;
   canUpload: boolean;
+  /** Seletor da nuvem do cliente (o que entra vai direto para o post, como o envio). */
+  cloud?: CloudPickerData | null;
 }) {
   const searchId = useId();
   const typeId = useId();
@@ -193,6 +198,7 @@ export function MediaPicker({
           onStored={onStored}
         />
       )}
+      {cloud !== null && <CloudPicker data={cloud} onImported={onStored} />}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <div className="relative">
           <label htmlFor={searchId} className="sr-only">

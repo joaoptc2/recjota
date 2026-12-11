@@ -464,8 +464,8 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | checar-containers | a cada minuto | reenfileira checagens de container vencidas |
 | lembrar-aprovacoes | de hora em hora | lembrete único 24 h antes do prazo |
 | renovar-tokens | diário 03:00 | renova tokens do Instagram que vencem em 10 dias |
-| renovar-tokens-nuvem | diário 03:20 | renova tokens Drive/OneDrive, avisa quando revogado |
-| limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido; na Fase C, downloads da nuvem) e reenfileira as miniaturas de mídia que ficaram `pending` |
+| renovar-tokens-nuvem | diário 03:20 | força a renovação de toda conexão Drive/OneDrive `connected` (mantém vivo o refresh token da Microsoft); acesso perdido → `expired` + aviso ao gestor (seção 26) |
+| limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido e downloads da nuvem que sobraram, `tmp/nuvem-*`, seção 26) e reenfileira as miniaturas de mídia que ficaram `pending` |
 | limpar-sessoes | diário 02:40 | apaga as sessões vencidas (`purgeExpiredSessions`, em `src/server/auth/session-cleanup.ts`, que o worker carrega sem `next/headers`) e, em cascata, as inscrições de avisos presas a elas; idempotente (Fase B, bloco 3: a função existia desde a Fase A sem agendamento, e a sessão de quem não voltava ficava para sempre) |
 | coletar-metricas-contas | diário 04:10 | insights de conta (dia anterior) |
 | coletar-metricas-posts | diário 04:40 | insights dos posts dos últimos 30 dias |
@@ -582,11 +582,12 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   sem detalhe de erro e com `Cache-Control: no-store`.
 - Motor de publicação: exatamente o desenho do Laravel (ver
   `../app/Jobs/Publishing`, `../app/Services/Publishing`, revisões da Fase 4):
-  lock pessimista por UPDATE condicional, cota 50/24 h com reserva, container
-  → status → publish, carrossel 2–10 itens em lotes, falha transitória x
-  permanente, backoff 1m/5m/15m/1h/4h com a 6ª tentativa como última,
-  reaproveitamento de container após falha transitória no publish, alerta
-  acionável e notificação.
+  lock pessimista por UPDATE condicional, cota 50/24 h **lida** antes do
+  container (sem reserva, como no Laravel: INSTAGRAM-374), container → status
+  → publish, carrossel 2–10 itens em lotes, falha transitória x permanente,
+  backoff 1m/5m/15m/1h/4h com a 6ª tentativa como última, reaproveitamento de
+  container após falha transitória no publish, alerta acionável e
+  notificação. Como ficou: seção 25.
 
 ## 7. Mídia
 
@@ -623,8 +624,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   mesma URL sai na reexecução do job dentro da hora), `Content-Type` exato,
   sem listagem, `X-Robots-Tag: noindex, nofollow, noarchive`, **sem cópia de
   arquivo**. Token adulterado → 404; vencido → 410. Origem nuvem
-  (Drive/OneDrive, Fase C): baixa para `STORAGE_PATH/tmp` na hora de
-  publicar e serve dali; o temporário expira.
+  (Drive/OneDrive, seção 26): baixa para `STORAGE_PATH/tmp/nuvem-<ulid>.bin`
+  na hora de publicar (reaproveitado por 2 h) e a `/m/` serve dali; o
+  temporário sai quando a publicação termina ou no `limpar-temporarios`.
 - Detalhes, decisões e diferenças do Laravel: seção 17.
 
 ## 8. E-mail, notificações e push
@@ -1476,9 +1478,9 @@ Decisões e diferenças em relação ao Laravel:
 - **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
   cliente" (situação, documento, início do contrato, cor, logo, observações;
   no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
-  (nuvem: Fase C, passo C3; LGPD: Fase D, só para quem tem `update`,
-  CLIENTES-128; os "Últimos posts" saíram daqui no passo C1, seção 18, e as
-  contas do Instagram no passo C1 da Fase C, seção 24) aparecem
+  (LGPD: Fase D, só para quem tem `update`, CLIENTES-128; os "Últimos
+  posts" saíram daqui no passo C1, seção 18, as contas do Instagram no passo
+  C1 da Fase C, seção 24, e a nuvem no passo C3, seção 26) aparecem
   como `FutureSection`, dizendo o que virá e quando (o verbo concorda com o
   módulo: `verb` = "chega" ou "chegam" em `FutureSection` e `ComingSoon`, por
   `arrivalTitle`; um "chega" fixo dava "A exportação e a exclusão de dados
@@ -1749,7 +1751,8 @@ Decisões e diferenças em relação ao Laravel:
 
 Passo B2: biblioteca de mídia, pastas, envio, derivados, entrega autenticada,
 ponte pública para a Meta e o validador das regras da plataforma. A nuvem
-(Google Drive/OneDrive: OAuth, Picker, importação) é da Fase C. Onde mora
+(Google Drive/OneDrive: OAuth, Picker, importação) veio no passo C3 da Fase C
+(seção 26). Onde mora
 cada coisa:
 
 - `src/server/storage` (disco, seção 7); `src/server/lib/file-response.ts`
@@ -1890,13 +1893,12 @@ Decisões e diferenças em relação ao Laravel:
   (`biblioteca.spec.ts`) confere isso no servidor de verdade. O Apache do
   Laravel mandava o tamanho. A documentação da Meta diz só que ela baixa a
   URL ("cURL"), sem exigir `Content-Length`, mas isso **tem de ser
-  conferido na Fase C** com uma publicação real de vídeo e de imagem por
-  `/m/`. Se a Meta recusar, as saídas são: servir `/m/` por uma rota de API
-  do Pages Router (`pages/api`, com o `res` do Node, que mantém o
-  cabeçalho) atrás de um `rewrite` de `/m/:token`, ou pelo Caddy
+  conferido** com uma publicação real de vídeo e de imagem por `/m/`
+  (PENDENCIAS, na revisão da Fase E). A rota de API do Pages Router foi tentada no passo C2 e não
+  serve (seção 25). Se a Meta recusar, a saída é servir `/m/` pelo Caddy
   (`file_server` sobre o volume de mídia montado só leitura, com
-  `forward_auth` no web para validar o token); nos dois casos, um e2e que
-  confira o cabeçalho no servidor real.
+  `forward_auth` no web para validar o token), com um teste que confira o
+  cabeçalho atrás do Caddy.
 - **Ponte `/m/<token>`** (Adaptações, itens 1 e 2): sem cópia, sem expurgo,
   sem varredura de órfãs e sem `.htaccess`; `public_temp_path` e
   `public_temp_expires_at` ficam sem uso. A URL leva o MIME assinado e a
@@ -1910,8 +1912,7 @@ Decisões e diferenças em relação ao Laravel:
   sendo entregue (pela rota autenticada a quem alcança todos os clientes, e
   pela `/m/`), como no Laravel; o que fazer com ela fica para a exclusão
   LGPD da Fase D. Mídia da nuvem: a conexão é conferida (mensagens de MIDIA-173 e
-  MIDIA-174) e, até a Fase C, a resposta é "origem que ainda não pode ser
-  publicada automaticamente".
+  MIDIA-174) e o original é baixado pelo leitor da nuvem (seção 26).
 - **Pastas ganharam tela** (no Laravel só o modelo e a policy, MIDIA-037,
   MIDIA-393): criar (dentro da pasta aberta), renomear, excluir (as
   subpastas vão junto pelo cascade; as mídias ficam na biblioteca, fora de
@@ -2004,11 +2005,10 @@ Decisões e diferenças em relação ao Laravel:
   Retorno das ações no alerta do topo (abrir outra pasta o limpa).
   Paginação em pt-BR (TELAS-238). Trocar de cliente mantém busca e tipo
   (TELAS-384) e sai da pasta.
-- **Nuvem até a Fase C:** quem conectaria o Drive/OneDrive no Laravel
-  (`create` em CloudConnection = `integrations.manage`) vê o aviso de que a
-  escolha de arquivos da nuvem chega na próxima fase, sem botão que não
-  funciona (no Laravel, "Conectar {provedor}" no seletor, TELAS-144). O
-  estado vazio não cita Drive/OneDrive até lá (MIDIA-193).
+- **Nuvem (passo C3, seção 26):** o seletor da nuvem (`CloudPicker`) fica
+  abaixo do envio para quem envia arquivos ao cliente, com "Conectar
+  {provedor}" para quem tem `create` em CloudConnection (TELAS-144); o
+  estado vazio cita o Drive/OneDrive (MIDIA-193).
 - **Validador da plataforma** (`validateMediaForPlatform` = `forAsset`,
   `validatePostMediaForPlatform` = `forPost`): lógica pura, no servidor e no
   navegador. O composer (passo C1, seção 18) usa `validateMediaForPlatform`
@@ -2317,7 +2317,9 @@ Decisões e diferenças em relação ao Laravel:
   mudou; no Laravel ficava presa e o despachante pulava o post sem aviso).
   **"Falhou" volta para a fila** (POSTS-340): reagendado para uma data, com a
   aprovação valendo (ou sem aprovação exigida) → "Agendado", com tentativas,
-  erro, lock e container zerados; sem a aprovação → rascunho. Post
+  erro e lock zerados (o container que uma falha transitória no
+  `media_publish` manteve fica: só a data mudou, seção 25); sem a aprovação →
+  rascunho, com o container descartado. Post
   aguardando o cliente continua com o link da versão anterior obsoleto
   (POSTS-308): o composer avisa, e o reenvio é o "Enviar para aprovação"
   (seção 21).
@@ -4143,7 +4145,8 @@ no portal). Onde mora cada coisa:
   - Fase C (tokens e nuvem): `notifySocialAccountExpired(db, outbox, {
     socialAccountId, reason })`; `notifyCloudConnectionExpired(db, outbox, {
     cloudConnectionId })` (sem cliente ou com o cliente arquivado, "um
-    cliente" e o link do painel).
+    cliente" e o link do painel; chamado a cada perda de acesso da nuvem
+    desde o passo C3, seção 26).
   - Fase D (relatórios): `notifyMonthlyReportReady(db, outbox, { reportId })`
     — link do portal para o usuário do cliente, do painel (`?cliente=`) para
     a agência; nome do anexo `relatorio-aaaa-mm-{cliente}.pdf`
@@ -4223,9 +4226,9 @@ no portal). Onde mora cada coisa:
   para quem tinha vínculo de visualizador, que não recebe nada); na agência, gestor e
   criador vinculados a um cliente não arquivado, a equipe que recebe a
   decisão, `receivesAgencyPush` — owner e admin enxergam todos os clientes
-  sem vínculo, não estão em `decisionTeamOf` e não recebem push nenhum até a
-  Fase C; antes o botão aparecia para eles prometendo o aviso da decisão,
-  que nunca chegava): estados "conferindo", "não suportado" (com
+  sem vínculo, não estão em `decisionTeamOf` e só passaram a receber push com
+  a falha de publicação do passo C2, seção 25; antes o botão aparecia para
+  eles prometendo o aviso da decisão, que nunca chegava): estados "conferindo", "não suportado" (com
   o caminho no iPhone: adicionar à Tela de Início e abrir por lá),
   "bloqueado" (como liberar no navegador), "indisponível" (sem chaves),
   "desativado" e "ativado". A inscrição vive no navegador (`public/sw.js`;
@@ -4307,7 +4310,7 @@ no portal). Onde mora cada coisa:
   (`approvals/records.ts`) passa a incluir quem recebe a falha — owners e
   admins ativos (o reserva de `publishingManagers`) e o autor do post — e o
   texto do botão da agência (`PUSH_MESSAGES.agencyDescription`) ganha a
-  falha de publicação.
+  falha de publicação. Feito no passo C2 (seção 25).
 - **Fase D:** `notifyMonthlyReportReady` quando o PDF estiver no disco;
   `notifySystemAlert` na verificação de saúde (o resfriamento de 12 h já está
   dentro); os indicadores de métrica do portal e de Relatórios trocam o
@@ -4544,6 +4547,18 @@ Onde mora cada coisa:
 - O worker só registra: log "Webhook do Instagram recebido" e a linha de
   auditoria `webhook`/`instagram.{campo}`, ligada à conta quando o `entry.id`
   é de uma conta não desconectada. Nenhum outro efeito.
+- **Texto de terceiros limpo** (`cleanWebhookValue`): antes da busca da conta,
+  do log e da auditoria, valores e chaves do evento perdem o NUL, os demais
+  controles C0 (tabulação e quebra de linha ficam) e os controles de direção
+  (`cleanMultilineText`). O Postgres recusa o NUL em `text` e o `\u0000` em
+  `jsonb` (22021/22P05): sem isto o job falhava e o evento se perdia. A
+  assinatura continua conferida sobre o corpo bruto, antes da limpeza.
+- **Entrega repetida** (decisão): a Meta entrega pelo menos uma vez, e a mesma
+  entrega duas vezes vira dois jobs e duas linhas de auditoria, como no
+  Laravel. Não há trava nem deduplicação porque o evento não muda estado
+  nenhum (só é registrado); se um dia os eventos ganharem tratamento (a caixa
+  de entrada de comentários, que nem o Laravel tem: é um TODO no job), a
+  deduplicação entra junto.
 
 ### Registro de chamadas (`PublishLogger`)
 
@@ -4584,7 +4599,7 @@ Onde mora cada coisa:
   com "Conectar Instagram" (`create`), "Reconectar" quando a conta precisa
   (`reconnect`) e "Desconectar" (`delete`, com confirmação). "Conectar" e
   "Reconectar" são `<a>` comuns, sem prefetch: cada visita cria um pedido de
-  autorização. A nuvem continua como `FutureSection` até o passo C3.
+  autorização. A nuvem virou o bloco "Arquivos na nuvem" no passo C3 (seção 26).
 - Todo texto com dado do usuário (@, nome de cliente, erro da API, motivo do
   Instagram) quebra em qualquer ponto (`min-w-0` + `[overflow-wrap:anywhere]`);
   os tons de texto passam de 4,5:1 (`amber-700` no lugar do `amber-600` do
@@ -4618,7 +4633,9 @@ Onde mora cada coisa:
   callback (INSTAGRAM-184, INSTAGRAM-185).
 - Renovação com gravação condicional e "descartado"; conta sem token falha
   antes do HTTP (INSTAGRAM-384).
-- Rate limit só nas recusas do webhook (INSTAGRAM-370).
+- Rate limit só nas recusas do webhook (INSTAGRAM-370); texto de terceiros do
+  evento limpo antes de gravar; entrega repetida registrada duas vezes, sem
+  trava (o evento não muda estado).
 - Prazo de 8 s por chamada cobrindo a conexão; sem seguir redirecionamento
   (INSTAGRAM-200).
 - `error_user_msg` sem segredos (INSTAGRAM-387); consentimento com o token em
@@ -4684,12 +4701,612 @@ Onde mora cada coisa:
   token no banco em claro, na auditoria, no log ou no Redis),
   `token-refresh.test.ts` (elegíveis, aviso uma vez, owner/admin, cliente
   arquivado, transitório, sem token, exceção, corridas, agendador),
-  `webhook.test.ts`, `publish-logger.test.ts`, `pages.test.ts` (Saúde por
-  papel, ordem, histórico, página do cliente, retorno) e `schema.test.ts`;
+  `webhook.test.ts` (inclusive NUL e controles de direção no texto de
+  terceiros e a entrega repetida), `publish-logger.test.ts`, `pages.test.ts`
+  (Saúde por papel, ordem, semáforo, histórico, página do cliente, retorno) e
+  `schema.test.ts`;
   as policies em `tests/integration/authz/policies.test.ts`.
 - E2E (celular e desktop, `tests/e2e/instagram.spec.ts`): conectar pelo
   detalhe do cliente até a conta aparecer conectada, cancelado, 190, motivo
   longo sem espaço, reconectar e desconectar, `state` inválido (403), Saúde
   com conta saudável, expirando, expirada e cota esgotada, @ e erro longos sem
-  rolagem lateral, contraste dos estados novos, foco nunca no `<body>` e o
-  portal sem nada disso.
+  rolagem lateral (na página e em cada elemento da lista: o cartão da Saúde
+  tem `overflow-hidden` e esconderia o vazamento da conferência da página),
+  histórico com o erro técnico longo, contraste dos estados novos, foco nunca
+  no `<body>` e o portal sem nada disso.
+
+## 25. Fase C — motor de publicação: como ficou e decisões
+
+O desenho é o do Laravel (`../app/Jobs/Publishing`, `../app/Services/Publishing`,
+INSTAGRAM-053 a INSTAGRAM-123): despachante → `create-container` → (60 s)
+`check-container-status` → (60 s a cada IN_PROGRESS, até 5 min) →
+`publish-container`; carrossel grande: `create-container` → `create-container`
+(sem atraso) até criar o pai. Retry é regra de negócio no post (backoff
+1m/5m/15m/1h/4h, `next_attempt_at`, `publish_attempts`, a 6ª falha é a última);
+na fila, uma tentativa.
+
+### Onde fica
+
+- `src/shared/rules/publishing.ts` (puro): constantes do motor
+  (`PUBLISHING_ENGINE`: 20 por passada, 60 s, prazo de 5 min, 4 filhos por
+  execução, cache de 300 s), backoff (`backoffMinutesAfter`, `nextAttemptAt`,
+  `failureOutcome`), cota (`PublishingLimit`, `publishingLimitFromApi`,
+  `nextFreeWindowStart`), parâmetros do container (`ContainerData`,
+  `containerParams`), a decisão de rodar (`createContainerDecision`), o prazo
+  (`processingDeadlinePassed`), as mensagens do motor (INSTAGRAM-147 a
+  INSTAGRAM-155), as linhas dos "comandos" e o que a página do post mostra
+  (`safePermalink`, `attemptsLabel`, `RETRY_MESSAGES`).
+- `src/server/integrations/instagram/publisher.ts`: `SocialPublisher` (a
+  interface que o motor usa) e `InstagramPublisher` sobre o `get`/`post` do
+  cliente do passo C1; `getSocialPublisher()` em `index.ts`. Ids da Meta só
+  com letras, dígitos, `_` e `-` (senão, resposta malformada): o id entra no
+  caminho da chamada seguinte.
+- `src/server/modules/publishing/`: `engine.ts` (os três jobs), `dispatcher.ts`
+  (despachante, rede de segurança e poda do log), `failure.ts` (tratador de
+  falhas), `quota.ts` (leitura com cache, espelho, consumo), `bridge.ts`
+  (ponte de mídia pública), `records.ts` (leituras do motor, todas com
+  `tenantScope(systemContext(), …)` — também as do tratador e da ponte), `step-lock.ts` (trava de passo), `errors.ts`
+  (classificação e mensagem para o post), `publish-logger.ts` (passo C1) e
+  `actions/retry-post.ts` ("Publicar de novo").
+- Worker: processadores `dispatch-due-posts`, `check-containers`,
+  `create-container`, `check-container-status`, `publish-container` e
+  `cleanup-logs` (`src/worker/processors.ts`); agendadores
+  `despachar-publicacoes` e `checar-containers` (`* * * * *`) e `limpar-logs`
+  (02:50) em `src/server/jobs/schedulers.ts`, todos em UTC.
+- Tela: seção "Publicação no Instagram" da página do post
+  (`src/components/posts/post-publication-section.tsx`, dados em
+  `getPostDetail().publication`) e a Server Action `publicarDeNovo`
+  (`src/app/_actions/publishing.ts`).
+
+### Concorrência e idempotência
+
+- Payload de todo job: `{postId, version}`, nunca o token; versão diferente da
+  atual → nada. Sem `jobId` (adaptação 2): retry, lotes e reconsultas
+  enfileiram o mesmo par de propósito (INSTAGRAM-363).
+- Três camadas, de fora para dentro: (1) **trava de passo** do post
+  (`pg_try_advisory_lock` numa conexão dedicada, chave `publishing-post:{id}`):
+  dois jobs do mesmo post nunca rodam juntos — quem não a pega sai com
+  `busy`, sem fazer nada (lição 9 da Fase B; o Laravel não tinha); (2) o
+  **lock de publicação** do Laravel (`acquirePublishLock`, UPDATE condicional
+  com `rowCount = 1`, 15 min); (3) **gravação condicional** depois de toda
+  chamada à API: só grava se o post continua "Publicando", na mesma versão e
+  não excluído (`updatePublishing`); o tratador de falhas trava o post
+  (`FOR UPDATE`) e só grava com status "Publicando" e a mesma versão, então
+  duas checagens que veem ERROR geram uma falha e um aviso por pessoa.
+- Os jobs seguintes entram na fila só depois de a trava de passo sair. As
+  rotinas (despachante e rede de segurança) têm trava própria
+  (`publishing-routine:*`): "sem sobreposição" do Laravel.
+- `external_post_id` é gravado logo depois do `media_publish`, antes de
+  qualquer outra chamada; a reexecução retoma dali sem publicar de novo.
+
+### Decisões registradas (divergências e lacunas do Laravel)
+
+- **Sem reserva de cota (INSTAGRAM-374):** a checagem só lê `quota_usage`
+  (cache de 5 min no Redis) e o espelho sobe ao publicar, como no Laravel;
+  quem barra o excedente é a própria API. O "com reserva" que o §6 dizia foi
+  corrigido.
+- **Cliente arquivado não publica (INSTAGRAM-364):** o despachante não o pega
+  e o `create-container` sai sem chamar a API (o Laravel publicava).
+- **Conta revalidada na checagem e na publicação (INSTAGRAM-348):** conta que
+  sumiu, mudou de cliente ou precisa reconectar no meio do caminho → falha
+  permanente sem usar o token. Exceção: com a mídia já publicada
+  (`external_post_id` gravado), o post vira "Publicado" sem permalink nem
+  comentário — marcar "Falhou" levaria a um "Publicar de novo" que duplicaria
+  o post no perfil.
+- **Finalização presa (INSTAGRAM-347):** a rede de segurança retoma o post
+  "Publicando" com `external_post_id` e lock vencido; o `publish-container`
+  busca o permalink e conclui sem novo `media_publish`.
+- **Filho de carrossel com mídia excluída (INSTAGRAM-349):** falha permanente
+  com o nome do arquivo (no Laravel, erro transitório e retry inútil).
+- **Cota esgotada no meio de um carrossel (INSTAGRAM-373)** e **container
+  mantido vencido (INSTAGRAM-225):** container e `publish_meta` saem juntos —
+  filhos com mais de 24 h nunca são reaproveitados.
+- **Ponte solta depois de publicar com proteção (INSTAGRAM-350):** a falha
+  vira aviso e a publicação segue concluída.
+- **Reproduzido como no Laravel:** o motor não confere a plataforma da conta
+  (INSTAGRAM-353; o composer só lista contas do Instagram); o pai do carrossel
+  é criado sem consultar o status dos filhos (INSTAGRAM-372); o consumo da
+  cota procura a janela com 24 h fixas (INSTAGRAM-354); permalink que falhou
+  fica nulo (INSTAGRAM-233, e a tela diz "Link do Instagram indisponível"); o
+  190 em HTTP 5xx é transitório para o post mas marca a conta (INSTAGRAM-218).
+- **Texto de terceiros:** o `status` do container, o `error_user_msg` e o
+  permalink passam por `cleanMultilineText`/`cleanSingleLineText` antes de ir
+  para `last_error`, `publish_logs` e a coluna do link (o Postgres recusa NUL).
+  O link só aparece em tela com https do instagram.com (`safePermalink`).
+- **"Publicar de novo" (POSTS-340, INSTAGRAM-379, INSTAGRAM-389):** a página
+  do post "Falhou" mostra o motivo, "Tentativa N de 6", a próxima tentativa
+  automática no fuso do cliente e o botão (permissão `reschedule`), que é o
+  reagendamento para agora (`applyReschedule`, as regras do calendário): com
+  a aprovação valendo, "Agendado" com tentativas, erro e lock zerados, e o
+  despachante o pega em até um minuto; com a aprovação de outra versão, volta
+  para rascunho. A entrada passa pelo schema (`retryPostSchema`; o que não é
+  ULID → 404). Reconectar a conta continua sem devolver nada à fila. O
+  portal mostra só o status.
+- **O container acompanha o conteúdo (INSTAGRAM-226, INSTAGRAM-090):** o
+  container que uma falha transitória no `media_publish` manteve é a defesa
+  contra publicar em dobro — o retry o reconsulta e para em PUBLISHED se a
+  Meta publicou apesar do erro (o prazo de 8 s estourou, por exemplo). Por
+  isso o reagendamento ("Publicar de novo" ou calendário) o **mantém**
+  (`clearedFailureColumns({ keepContainer })`, só a data mudou), e a edição o
+  **descarta** com `publish_meta` quando muda o que vai nele — tipo, legenda,
+  conta ou mídia, com quadro e capa (`containerContentKey`), em qualquer
+  status —, para o Instagram não publicar a versão antiga (a lacuna do
+  Laravel). Mudar só a data ou o primeiro comentário o mantém. Risco
+  residual, registrado: editar o conteúdo depois de um `media_publish` que
+  estourou o prazo mas saiu pode gerar um segundo post (o novo container não
+  tem como saber do antigo).
+- **Motivo "já foi publicada por outro caminho" (INSTAGRAM-346):** o motor
+  não recupera o id da mídia (como no Laravel), e "Publicar de novo"
+  duplicaria o post: a página troca o botão pelo que conferir
+  (`RETRY_MESSAGES.alreadyPublished`) e o caso de uso responde 409
+  (`retryWouldDuplicate`). Reagendar pelo calendário continua possível, por
+  decisão de quem conferiu o perfil.
+- **Aviso do adiamento por cota:** "Agendado" com `last_error` mostra "A conta
+  @… atingiu o limite… reagendado automaticamente para {data}". Quando uma
+  pessoa muda a data (calendário), `last_error` sai e o aviso some — a data
+  do aviso era a que o motor escolheu.
+- **Push da falha (§23):** `notifyPostPublishFailed` manda o push aos mesmos
+  destinatários do e-mail; `receivesAgencyPush` passou a incluir o autor de
+  post de cliente não arquivado e o owner/admin ativo **enquanto algum
+  cliente não arquivado estiver sem gestor ativo** (o único caso em que
+  `publishingManagers` os chama), para o botão "Avisos neste aparelho"
+  aparecer só para quem pode receber o aviso.
+- **`/m/` sem `Content-Length` (§17, MIDIA-370):** continua a limitação do
+  route handler. A rota de API do Pages Router (`res` do Node) foi tentada e
+  descartada: fora do App Router o Turbopack resolve `server-only` pela
+  condição do cliente (o pacote lança o erro) e o `resolveAlias` não alcança
+  esse módulo — a rota respondia 500 no standalone. O e2e
+  (`tests/e2e/publicacao.spec.ts`) confere que o "Meta" falso baixa o
+  original inteiro, em `Transfer-Encoding: chunked`. Se a Meta real recusar,
+  a saída é servir `/m/` pelo Caddy (`file_server` no volume de mídia, só
+  leitura, com `forward_auth` no web para validar o token) — PENDENCIAS, na
+  revisão da Fase E.
+
+### E2E com o motor
+
+- O servidor falso (`scripts/e2e-fake-apis.mjs`) ganhou as rotas de
+  publicação; o cenário vai no token da conta, gravado cifrado pelo teste
+  (`IGAApub.<base64url>`: falha de container com `error_user_msg` escolhido,
+  uso da cota). O `POST /media` baixa a `image_url`/`video_url` como a Meta e
+  anota cada download em `/__downloads`.
+- Sem corrida com o despachante: o worker do e2e roda o agendador de minuto
+  em minuto, que pega todo post vencido (também os da outra instância, em
+  paralelo). O post nasce com a data no futuro; `runEngine` o vence logo
+  antes de pôr na fila do worker (BullMQ, com o prefixo da execução) o
+  `create-container` só dele, na versão atual, e adianta a checagem de status
+  com `job.promote()`, em vez de esperar os 60 s. Estado transitório de post
+  vencido ("Agendado" logo depois do "Publicar de novo") nunca é afirmado:
+  o teste confere versão nova, contador e erro zerados. Conferido com
+  `--repeat-each=4 --workers=4`.
+
+### Contratos para o C3
+
+Cumpridos no passo C3 (seção 26): a nuvem entra pelo `cloud` de
+`issuePublicMediaUrl` e o `release` apaga o temporário.
+
+- **Mídia da nuvem na publicação:** `PublicMediaBridge`
+  (`src/server/modules/publishing/bridge.ts`) é o ponto de extensão:
+  `publish(asset, now)` devolve a URL pública e `release(asset)` solta o que
+  foi preparado. Hoje o upload emite a URL `/m/` assinada (`issuePublicMediaUrl`)
+  e o `release` não faz nada; a origem nuvem deve baixar o original para
+  `STORAGE_PATH/tmp` no `publish` (reaproveitando um download recente da mesma
+  mídia) e apagar o temporário no `release`. `releasePostMedia` já não solta
+  mídia que outro post em "Publicando" ainda usa. Falha de conexão ou de
+  download → `MediaBridgeError` (permanente, mensagens MIDIA-170 a MIDIA-175):
+  o tratador grava a mensagem no post e avisa. (No C3, a instabilidade do
+  provedor no download ficou transitória e entra no retry de negócio, §26,
+  MIDIA-267.)
+- **Avisos:** `notifyCloudConnectionExpired` (§23) continua esperando a
+  renovação diária das conexões; siga o mesmo molde do motor — linha em
+  `notifications` na transação, `MailOutbox.flush()` depois do commit.
+- **Testes:** `tests/helpers/publishing.ts` (`publishablePost`,
+  `engineHarness`, `drain`, `recordingBridge` e as respostas da Graph API) e
+  a injeção de `bridge` em `EngineDeps` servem para testar a ponte da nuvem
+  sem tocar no motor.
+
+### Testes
+
+- Unitários: `tests/unit/publishing/publishing-rules.test.ts` (backoff,
+  parâmetros, cota, decisão de rodar, prazo, classificação, mensagens, link).
+- Integração (Postgres e Redis reais, `fetch` interceptado com as fixtures):
+  `tests/integration/publishing/engine.test.ts` (caminho feliz, fila síncrona,
+  Reel/vídeo/Story, carrossel de 3 e de 10 em lotes, idempotência, lock,
+  versão, status), `failures.test.ts` (190, 10, 100, mídia ausente, sem mídia,
+  conta desconectada ou sem token, e-mail sem token, backoff até a 6ª, rede,
+  rate limit, malformado, plataforma), `quota.test.ts`, `resilience.test.ts`,
+  `dispatch.test.ts` (seleção, limite, rede de segurança, agendadores, BullMQ,
+  poda), `races.test.ts` (dois workers, redelivery, post que muda no meio,
+  isolamento, nenhum token no log, no `publish_logs` ou no Redis),
+  `pages.test.ts` (seção da página do post, portal, "Publicar de novo"),
+  `push.test.ts` e `tests/integration/instagram/publisher.test.ts`.
+- E2E (celular e desktop, `tests/e2e/publicacao.spec.ts`): aprovado →
+  "Publicado" com "Ver no Instagram", download por `/m/`, a chamada e a cota
+  na Saúde, o portal só com o status; falha permanente com o motivo longo sem
+  alargar a tela, contraste, foco fora do `<body>` e "Publicar de novo" até
+  publicar; cota esgotada com o aviso do adiamento (o @ de 30 caracteres e a
+  data) sem alargar a tela e com contraste.
+- Container × edição e "Publicar de novo" (INSTAGRAM-226, INSTAGRAM-090):
+  `tests/integration/publishing/resilience.test.ts` (descrição "container
+  mantido × edição e "Publicar de novo""), e a regra pura
+  (`containerContentKey`, `retryWouldDuplicate`) em
+  `tests/unit/publishing/publishing-rules.test.ts`.
+
+## 26. Fase C — nuvem (Google Drive e OneDrive): como ficou e decisões
+
+Passo C3 da Fase C: conexão do Google Drive e do OneDrive por OAuth,
+renovação dos tokens (diária e sob demanda) com o aviso "Reconecte a nuvem",
+"Desconectar", token do Google Picker, seletor da nuvem na biblioteca e no
+composer, importação para a biblioteca e a origem nuvem na ponte de
+publicação do passo C2. Paridade em `docs/paridade/midia-nuvem.md` (e os itens
+de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
+`auth-usuarios-permissoes.md`, `aprovacao-portal-notificacoes.md` e
+`instagram-publicacao.md`). LGPD e backup são da Fase D.
+
+### Onde fica
+
+- `src/shared/rules/cloud.ts`: constantes (margem de 300 s, 100 MB, 8 s por
+  chamada, 40 s de download, 2 h de reaproveitamento, 20 arquivos por
+  importação), escopos, rotas (`CLOUD_ROUTES`), regras puras
+  (`cloudConnectionLabel`, `cloudNeedsReconnection`, `isCloudTokenExpiring`,
+  `googleAppId`, `cloudImportProblem`, `cloudFileMayHaveChanged`,
+  `missingEssentialScope`) e todos os
+  textos (`CLOUD_MESSAGES`, os do Laravel e os novos). `src/shared/schemas/cloud.ts`
+  (entradas das ações) e `src/shared/cloud-view.ts` (o que as telas recebem).
+- `src/server/integrations/cloud/`: `types.ts` (interface `CloudStorage`),
+  `client.ts` (`GoogleDriveClient`, `OneDriveClient`), `errors.ts`
+  (`CloudApiError`, classificação e mensagens acionáveis), `index.ts`
+  (`getCloudStorage`, configuração do `.env`, hosts por `apiOrigin`).
+- `src/server/modules/cloud/`: `oauth-state.ts`, `actions/oauth.ts`
+  (`startCloudConnection`, `completeCloudConnection`),
+  `actions/connect-account.ts`, `actions/disconnect-account.ts`, `tokens.ts`
+  (`validCloudAccessToken`, `cloudTokenSession`, `refreshCloudConnection`,
+  `markCloudConnectionExpired`),
+  `token-refresh.ts` (job diário), `picker-token.ts`, `requests.ts` (o que os
+  route handlers chamam), `queries.ts` (telas), `browse.ts` (listagem do
+  seletor), `import.ts` (pedido, situação e o job), `publish-source.ts`
+  (leitor da nuvem da ponte), `records.ts`, `form-actions.ts`.
+- Rotas: `/painel/integracoes/nuvem/[provedor]/conectar/[ulid]`,
+  `/api/oauth/google/callback`, `/api/oauth/microsoft/callback` e
+  `/api/nuvem/[ulid]/token` (route handlers que só delegam). Server Actions em
+  `src/app/_actions/cloud.ts` (`desconectarNuvem`, `listarPastaDaNuvem`,
+  `importarDaNuvem`, `situacaoDaImportacao`).
+- Telas: `src/components/integrations/cloud-connections-section.tsx` (página do
+  cliente) e `src/components/media/cloud-picker.tsx` (biblioteca e
+  `MediaPicker` do composer).
+- Jobs: `import-cloud-file` (fila `default`) e o agendador `renovar-tokens-nuvem`
+  (03:20 UTC, seção 6).
+
+### Clientes HTTP
+
+- Mesma forma do Instagram (seção 24): `fetch` com `AbortSignal.timeout` de
+  8 s por chamada, `redirect: 'error'` nas APIs, `User-Agent: Recjota/1.0
+  (+APP_URL)`, `cache: 'no-store'`. O `fetch` do Node não tem prazo de conexão
+  separado (no Laravel, 3 s).
+- **Um prazo só por requisição do usuário** (listagem do seletor e token do
+  Picker): o caso de uso fixa o instante final (`Date.now()` + 8 s) no começo e
+  passa **a mesma instância** do cliente (`withDeadline`) à renovação do token e
+  à chamada seguinte; a espera pela trava da conexão (`SELECT … FOR UPDATE` de
+  outra renovação em curso) também cabe nele (`set_config('lock_timeout', …,
+  true)` com o que resta; passou → `CloudApiError` de rede
+  `OrcamentoDeTempoEsgotado`, transitório, sem mudar a conexão). Abaixo de
+  500 ms sobrando, a chamada nem sai. Jobs não têm prazo por requisição (cada
+  chamada tem os 8 s dela).
+- Download em stream para o destino, com 40 s, SHA-256 calculado no caminho e
+  o teto de 100 MB conferido **no tamanho real** (o provedor pode não informar
+  o tamanho): passou, o parcial é apagado (`CloudDownloadTooLargeError`). O
+  302 do OneDrive é seguido à mão, até 3 saltos, **sem** o `Authorization`, e só
+  para https (fora de produção, também para o servidor falso do e2e).
+- Erros viram `CloudApiError` com a classificação do Laravel (HTTP e código)
+  e a mensagem acionável; texto técnico só no log, com os segredos mascarados
+  (`scrubSecrets`) e o `redact` do pino. **Divergência de MIDIA-357:**
+  `error.errors[].reason` é lido só para o limite de uso da Google em 403
+  (`userRateLimitExceeded`, `rateLimitExceeded`, `dailyLimitExceeded`; campo
+  `rateLimited`): transitório, com a mensagem do 429. No Laravel caía em
+  "HTTP 403", permanente, com "negou o acesso… Reconecte a conta", e na
+  publicação o post falhava de vez com uma instrução enganosa. O 403 de
+  permissão continua permanente.
+
+### Conexão (OAuth)
+
+- **Início:** provedor pelo slug (`google`/`microsoft`, senão 404); `view` no
+  cliente + `create` em CloudConnection; "configurado" = `client_id` +
+  `client_secret` (o redirect tem padrão `${APP_URL}/api/oauth/<slug>/callback`
+  e nunca fica vazio). O `state` (40 caracteres) vai para o Redis com o
+  SHA-256 dele como chave e usuário, sessão, cliente, provedor e validade de
+  15 min; o `state` cru nunca é gravado. Um pedido por `state` (duas abas
+  concluem cada uma a sua; no Laravel o segundo apagava o primeiro, MIDIA-354).
+- **Callback** (`/api/oauth/{google|microsoft}/callback`, sessão de agência):
+  o pedido sai do Redis (GETDEL, uso único) e é comparado em tempo constante;
+  de outro provedor, de outra sessão ou de outra pessoa, vencido ou
+  reutilizado → página 403 própria com o texto de MIDIA-160 (fora do layout,
+  como a do Instagram; Adaptações item 19). O cliente é recarregado sem escopo
+  (excluído → 404) e a autorização é refeita. `error` → mensagem com o motivo
+  (160 caracteres); com `code`: troca, **escopo essencial** (`drive.file` /
+  `Files.Read`; sem ele nada é gravado e a mensagem diz o que marcar,
+  MIDIA-356), perfil e gravação numa transação travada por cliente + provedor
+  + conta (`pg_advisory_xact_lock`). O refresh token antigo fica quando o
+  provedor não manda outro. Auditoria `created`/`updated` + `consent` com o
+  token mascarado em `token_mascarado` (no Laravel, `token`; como no Instagram,
+  MIDIA-066). O retorno é o aviso de leitura única (`?retorno=`, seção 24).
+- **Desconectar:** Server Action com a policy `delete`; trava a linha, apaga
+  tokens e validade, `revoked`, `last_error` de MIDIA-165; auditoria
+  `disconnect` com `assets_afetados` (sem a lixeira).
+
+### Tokens
+
+- `validCloudAccessToken`: devolve o guardado se faltar mais de 300 s; senão
+  renova. A renovação roda numa transação com `SELECT … FOR UPDATE` na
+  conexão: duas renovações simultâneas chamam o provedor uma vez (MIDIA-372).
+  Autorização perdida (ou conexão sem refresh token) → `expired` com a
+  instrução **e o aviso ao gestor** (`notifyCloudConnectionExpired`, §23), uma
+  vez por perda de acesso (UPDATE condicional ao status `connected`), em
+  qualquer caminho — renovação diária, import, token do Picker, listagem e
+  publicação (no Laravel, só na renovação diária, MIDIA-262). Falha
+  transitória relança sem mudar a conexão. E-mail depois do commit
+  (`MailOutbox`).
+- **Recusa fora da renovação** (`cloudTokenSession`, usado pela listagem,
+  pelo import e pela ponte): 401/UNAUTHENTICATED na lista, nos metadados ou
+  no download com o token guardado ainda dentro da validade (a Google revoga
+  o acesso na hora) é confirmado por uma renovação forçada, travada como as
+  outras e dentro do mesmo prazo da requisição: recusada → `expired` com o
+  aviso (a mesma regra acima); aceita → a chamada se repete uma vez com o
+  token novo; recusada de novo → `expired` com o aviso (UPDATE condicional,
+  só se o token recusado ainda é o guardado). No Laravel a conexão ficava
+  "Conectada" até o token vencer: o seletor dizia "Reconectar", a página do
+  cliente mostrava "Desconectar" e a publicação falhava de vez. Se outra
+  renovação ou uma reconexão trocou o token enquanto isso, vale o novo
+  (`rejectedToken`), sem chamar o provedor.
+- `renovar-tokens-nuvem` (03:20 UTC, `systemContext()`): força a renovação de
+  toda conexão `connected` (mantém vivo o refresh token da Microsoft), com as
+  linhas e o resumo do Laravel ("{r} renovada(s), {e} expirada(s), {a}
+  adiada(s).").
+- **Token do Picker** (`/api/nuvem/[ulid]/token`): o único ponto em que um
+  token sai do servidor. Sempre JSON (401 sessão, 403 permissão, 404 OneDrive
+  ou inexistente, 409 a refazer ou renovação recusada, 503 serviço fora), com
+  `Cache-Control: no-store, private`; `view` na conexão (o criador do cliente
+  obtém). O 409 leva `reconectar: true` quando a conexão precisa ser refeita (a
+  tela troca o botão pela caixa "Reconectar") e `false` quando a recusa é
+  passageira (provedor lento ou instável).
+
+### Importação
+
+- **Pedido** (`importarDaNuvem`, até 20 arquivos): Zod (ids imprimíveis até
+  200 caracteres), `view` na conexão e `media.upload` no cliente dela (403 por
+  ULID), pasta do mesmo cliente, conexão saudável. Cada arquivo ganha uma
+  situação `pending` no Redis (`cloud-import:<id>`, 1 h, lida só por quem
+  pediu) e um job (`removeOnComplete`/`removeOnFail`; o payload não tem
+  segredo) — inclusive o já vinculado, que o job confere no provedor.
+- **Job** (worker, `systemContext()`): confere conexão e cliente de novo,
+  renova o token se preciso e lê os metadados. **Já vinculado** (a mídia mais
+  recente da conexão + arquivo, MIDIA-085): sem mudança no provedor (tamanho
+  igual e última alteração anterior ao `created_at` da mídia,
+  `cloudFileMayHaveChanged`) ou com o provedor sem responder / o arquivo
+  sumido lá → o existente, "já estava na biblioteca", sem baixar (MIDIA-349);
+  mudou → segue e baixa; o SHA-256 é comparado **logo depois do download**:
+  igual (só os metadados mudaram: renomeado, movido) → o existente na hora,
+  sem ler o arquivo (MIME, dimensões, quadro do vídeo) nem gerar derivados;
+  a transação confere de novo (outro import pode ter terminado antes);
+  diferente → **outra mídia** com a mesma referência ("mudou no {provedor}
+  desde a última importação e entrou na biblioteca como uma mídia nova…"; a
+  anterior fica, ainda nos posts). É a saída da recusa de MIDIA-400. Depois,
+  recusa antes de baixar (pasta, não é mídia, acima de 100 MB); baixa para
+  `STORAGE_PATH/tmp/nuvem-import-<ulid>`
+  com o teto no tamanho real; MIME pela assinatura (`file-type`; desconhecido
+  é recusado, nunca o MIME do provedor, MIDIA-406); dimensões (ffprobe no
+  vídeo, com a duração; imagem acima de 120 MP recusada); miniatura e preview
+  ali mesmo (vídeo pelo quadro de capa do ffmpeg, MIDIA-245); e grava numa
+  transação travada por conexão + arquivo e por cliente + SHA-256 (dois
+  imports do mesmo arquivo criam uma mídia só, MIDIA-399). Já vinculado ou
+  duplicata → o existente (os derivados gerados saem). A mídia nova tem a
+  referência (origem, id do arquivo, conexão), `local_path` nulo (o original
+  fica no provedor, R8) e `ready`. O temporário sai no `finally`. Recusa de
+  regra vira a mensagem do arquivo; falha técnica vira a mensagem genérica,
+  log e o job falha. Depois do commit os derivados pertencem à mídia: nada os
+  apaga, e a falha ao gravar a situação (Redis oscilando) só vai para o log (a
+  tela, sem resposta, diz que está demorando). O teto no tamanho real diz "tem
+  mais de 100 MB" (o corte é logo depois do teto; o parcial não diz nada).
+- A tela consulta `situacaoDaImportacao` a cada 1,5 s e mostra o resultado por
+  arquivo (MIDIA-350). A lista das importações e a consulta ficam no
+  `CloudPicker`, fora do painel do provedor (que desmonta ao fechar e volta à
+  raiz ao abrir, MIDIA-092): fechar o painel ou abrir o do outro provedor com
+  importação pendente não perde o resultado, a lista continua visível abaixo
+  dos botões e a mídia ainda entra no post (composer) ou na grade
+  (biblioteca). No composer, a biblioteca do post continua montada
+  (escondida) depois de aberta uma vez, então "Fechar biblioteca" também não
+  perde um envio ou uma importação em andamento. A consulta passa pela borda de conexão: sem rede, o
+  aviso "sem conexão" aparece junto das importações e a consulta continua. Sem
+  resposta em ~4 min (worker parado, fila cheia), o arquivo sai de
+  "Importando…" com "está demorando mais que o normal. Atualize a página em
+  alguns minutos…; se não entrou, importe de novo".
+
+### Seletor (biblioteca e composer)
+
+- `CloudPicker` (componente cliente): "Escolher do {provedor}" / "Fechar
+  {provedor}" com `aria-expanded`, "Conectar {provedor}" para quem pode criar
+  conexão, conta (select com " (reconectar)" ou "Conta: {label}"), caixa da
+  conexão a refazer com "Reconectar {provedor}". Toda chamada passa por
+  `callActionSafely` (seção 15).
+- **OneDrive:** a navegação é pelo servidor (`listarPastaDaNuvem`); **toda
+  listagem autoriza** (no Laravel só abrir e importar, MIDIA-339) e o erro do
+  provedor aparece junto da lista (MIDIA-395). A lista só é pedida ao abrir,
+  navegar ou trocar de conta (MIDIA-377); no Google, também quando importações
+  terminam (o que entrou passa a aparecer em "o que já foi escolhido"). Depois
+  de navegar, o foco vai para a pasta atual da trilha. Trocar de conta volta a
+  trilha para "Início" e limpa o erro (MIDIA-092).
+- **Acesso perdido na tela:** a renovação recusada ao listar (ou o 401 da lista
+  confirmado pela renovação) devolve `broken` (a conexão acabou de virar
+  `expired`, com o aviso) e o token do Picker
+  devolve `reconectar: true`; a tela troca a lista (ou "Abrir o Google Drive")
+  pela caixa "precisa ser refeita" com "Reconectar {provedor}" na hora, e o
+  foco, se estava no controle que sumiu, vai para a caixa (no Laravel a caixa
+  só aparecia ao fechar e abrir o painel, MIDIA-395).
+- **Google:** o token é pedido no clique, para a conta escolhida naquele
+  momento (MIDIA-396); o `api.js` carrega uma vez (aceito pelo
+  `'strict-dynamic'` do CSP); 401, 403, corpo que não é JSON e falta de rede
+  têm mensagem própria (MIDIA-351); os documentos escolhidos (`PICKED`) vão
+  num pedido só.
+- No composer (`MediaPicker`), o que entra vai direto para o post, como o
+  arquivo enviado ali (MIDIA-034); na biblioteca, a grade recarrega e sai de
+  `?pagina=`. "Conectar"/"Reconectar" levam ao OAuth, que volta à página do
+  cliente (MIDIA-355).
+
+### Publicação (ponte)
+
+- `issuePublicMediaUrl(asset, { cloud })`: a conexão é conferida **antes** de
+  qualquer reaproveitamento (inexistente → MIDIA-173; a refazer → MIDIA-174;
+  decisão de MIDIA-353). O download usa `cloudTokenSession`: o 401 com o
+  token ainda válido, confirmado pela renovação, marca a conexão `expired`
+  com o aviso antes da falha definitiva (MIDIA-262). O leitor `cloudPublishPreparer` reaproveita
+  `STORAGE_PATH/tmp/nuvem-<ulid>.bin` modificado há menos de 2 h; senão baixa
+  com o token válido para um parcial e renomeia (a `/m/` nunca vê arquivo pela
+  metade). Falha da API → `MediaBridgeError` com a mensagem de MIDIA-175:
+  **permanente** para autorização perdida, arquivo sumido e 403 de permissão;
+  **transitória** para rede, 5xx, 429, limite de uso da Google em 403
+  (MIDIA-357) e orçamento (inclusive a renovação do token sem rede): o
+  post entra no retry de negócio (backoff 1m/5m/15m/1h/4h, sem o aviso de falha
+  definitiva até esgotar; no Laravel virava falha permanente, MIDIA-267).
+  Arquivo vazio → "original não encontrado"; **SHA-256 diferente do gravado no
+  import → recusado** (o cliente aprovou outra versão; decisão de MIDIA-400)
+  com a saída que funciona: escolher o arquivo de novo em "Escolher do
+  {provedor}" (o job vê a alteração e cria a versão nova como outra mídia),
+  trocar a mídia no post e pedir a aprovação outra vez.
+- A `/m/<token>` serve esse temporário (`resolvePublicMedia`). O `release` da
+  ponte apaga o temporário quando a publicação termina (no Laravel ficava até
+  o expurgo, MIDIA-268); o que sobrar sai no `limpar-temporarios` depois de
+  6 h. A URL vale de 6 a 7 h e o temporário fica até o `release`, então a Meta
+  consegue baixar durante todo o processamento.
+
+### Telas
+
+- Página do cliente, bloco "Arquivos na nuvem" (substitui a `FutureSection`):
+  "Conectar Google Drive" e "Conectar OneDrive" sempre para quem tem `create`;
+  uma linha por conexão (por criação) com "{provedor} · {label}", arquivos
+  importados (sem a lixeira), "autorizado em" no fuso do cliente, último erro,
+  selo, "Reconectar" (a refazer) ou "Desconectar" (com confirmação). Vazio diz
+  o próximo passo conforme a permissão. O retorno aparece **uma vez**, no
+  alerta do topo (no Laravel, também numa faixa da seção, MIDIA-367).
+- A Saúde das integrações continua só com o Instagram, como no Laravel
+  (MIDIA-373; Adaptações item 20). O portal não mostra nada da nuvem.
+- Todo texto com dado do usuário (conta, nome de arquivo, pasta, erro) quebra
+  em qualquer ponto (`min-w-0` + `[overflow-wrap:anywhere]`).
+
+### E2E com as APIs falsas
+
+- `scripts/e2e-fake-apis.mjs` ganhou o Google (token, userinfo, lista,
+  metadados, `alt=media`) e a Microsoft (token, `/me`, raiz, pasta, item,
+  `/content` com 302 para `/cdn/<id>`, que recusa `Authorization`), sem
+  estado: o cenário vai no `code` (e-mail da conta, nome da pasta, nome longo).
+  As imagens são JPEG gerados com a cor do id. O `playwright.config.ts` passa
+  credenciais falsas (`GOOGLE_*`, `MS_*`).
+- A ida ao provedor é interceptada com `page.route` (callback com `code` e
+  `state`). **Limite:** o Google Picker de verdade precisa da internet e de uma
+  conta Google; no e2e o `api.js` é trocado por um seletor falso que devolve
+  os arquivos pelo mesmo callback (`PICKED`); o resto (rota do token,
+  importação, worker, grade) é o de verdade. Validar o Picker real com uma
+  conta de teste fica em PENDENCIAS (Fase E).
+
+### Decisões registradas
+
+- Callback em `/api/oauth/{google|microsoft}/callback` (no Laravel,
+  `/oauth/...`): recadastrar no Google Cloud e no Entra ID na troca
+  (PENDENCIAS, Fase D).
+- "Configurado" = `client_id` + `client_secret`; a mensagem cita só o que o
+  webapp exige (MIDIA-058, MIDIA-159).
+- Pedido de autorização por `state` no Redis (MIDIA-354); 403 em página
+  própria (MIDIA-358).
+- Escopo essencial conferido na conexão (MIDIA-356).
+- Aviso a cada perda de acesso, uma vez (MIDIA-262), inclusive quando a
+  perda aparece como 401 fora da renovação (`cloudTokenSession`); renovação
+  serializada (MIDIA-372).
+- Limite de uso da Google em 403 é transitório, com a mensagem do 429
+  (MIDIA-357).
+- Import em job com situação por arquivo (MIDIA-350, Adaptações item 8), com
+  limite de espera na tela e aviso "sem conexão"; "já vinculado" conferido no
+  job contra os metadados do provedor: sem mudança, o existente sem baixar;
+  conteúdo novo vira outra mídia, e conteúdo igual volta logo depois do
+  download, sem ler o arquivo nem gerar derivados (MIDIA-085, MIDIA-349,
+  MIDIA-400); arquivo
+  sumido no provedor devolve o existente (MIDIA-349); teto no tamanho real,
+  com "mais de 100 MB" (MIDIA-257, MIDIA-146); nome até 255 (MIDIA-401);
+  travas contra imports simultâneos (MIDIA-399); vídeo com derivados
+  (MIDIA-245).
+- Ponte: conexão antes do reaproveitamento (MIDIA-353), temporário apagado
+  no `release` (MIDIA-268), checksum conferido com a saída da versão nova
+  (MIDIA-400), falha transitória do provedor no retry de negócio (MIDIA-267).
+- Prazo único de 8 s por requisição do usuário, com `lock_timeout` na trava
+  da renovação (MIDIA-237).
+- Consentimento auditado com o token mascarado em `token_mascarado` (no
+  Laravel, `token`), como no Instagram (MIDIA-066): o importador da Fase D
+  mapeia a chave.
+- Seletor: toda listagem autoriza e mostra o erro; renovação recusada vira a
+  caixa "Reconectar" na hora (MIDIA-339, MIDIA-395); token do Picker no
+  clique, para a conta escolhida (MIDIA-396); mensagens próprias do Picker
+  (MIDIA-351); a lista não é refeita a cada ação, só ao abrir, navegar,
+  trocar de conta e (Google) ao terminar importações (MIDIA-377); o seletor
+  aparece também no composer (MIDIA-034); a lista das importações fica fora do
+  painel do provedor e a biblioteca do post fica montada depois de aberta
+  (fechar não perde o resultado, MIDIA-350, MIDIA-034).
+- Retorno da conexão uma vez, no alerta do topo (MIDIA-367); Saúde só com o
+  Instagram (MIDIA-373).
+- Renovação diária numa consulta só, sem lotes de 50 (MIDIA-211).
+
+### Contratos para os próximos passos
+
+- `getCloudStorage(provider)` e a interface `CloudStorage` (`withDeadline` para
+  o prazo único da requisição do usuário); `validCloudAccessToken` (renova e
+  marca `expired` com o aviso; com `deadline`, a trava e a renovação cabem
+  nele); `cloudTokenSession(connection, deps).call(token => …)` para toda
+  chamada à API com o token de uma conexão (confirma o 401 pela renovação e
+  marca `expired` com o aviso); `cloudPublishPreparer` e `releaseCloudPublishFile` (ponte);
+  `getLibraryCloudPicker` (biblioteca e composer); `JobName.ImportCloudFile`.
+- `MediaBridgeError.permanent` deixou de ser sempre `true`: o download da
+  nuvem que falha por instabilidade é transitório, e `isPermanentPublishError`
+  respeita a classificação (MIDIA-267). Quem lançar `MediaBridgeError` novo
+  continua permanente por padrão.
+- **LGPD (Fase D):** a exportação lista `conexoes_nuvem` sem tokens; a
+  exclusão precisa apagar também `STORAGE_PATH/tmp/nuvem-<ulid>.bin` das
+  mídias do cliente (CLIENTES-302) e decidir a auditoria com alvo
+  `CloudConnection` (MIDIA-404).
+
+### Testes
+
+- Unitário: `tests/unit/cloud/cloud-rules.test.ts` (mensagens e ordem,
+  classificação, limite de uso da Google em 403, máscara, label, escopos,
+  recusa antes de baixar, textos do Laravel e os próprios do Picker e da
+  pasta temporária, schemas).
+- Integração (Postgres e Redis reais, `fetch` interceptado com
+  `tests/fixtures/{google,microsoft}`): `tests/integration/cloud/oauth.test.ts`
+  (início, callback feliz e recusado, `state` inválido/reutilizado/de outra
+  sessão ou pessoa, duas abas, escopo, reconexão, sessão do callback,
+  desconectar, inclusive conexão expirada pela Server Action, token do
+  Picker), `tokens.test.ts` (clientes HTTP, renovação,
+  concorrência, `invalid_grant` com aviso uma vez, renovação diária),
+  `import.test.ts` (listagem, renovação recusada ao listar, 401 da lista e
+  dos metadados confirmado pela renovação — recusada, aceita e recusada de
+  novo —, import de imagem e vídeo, recusas, MIME real, já vinculado sem e
+  com mudança no provedor, conteúdo igual sem ler o arquivo nem gerar
+  derivados, versão nova, duplicata, falha pós-commit, pasta temporária sem
+  gravação, token, concorrência, tenancy, segredos fora do Redis e do log), `budget.test.ts` (prazo único da listagem
+  e do token do Picker com respostas atrasadas e a trava segurada),
+  `publishing.test.ts` (Drive de ponta a ponta, reaproveitamento, conexão
+  expirada, arquivo sumido, 5xx, rede e limite de uso em 403 no retry de
+  negócio, 401 no download que marca a conexão, checksum com a saída da
+  versão nova, conexão desfeita depois do download) e
+  `pages.test.ts` (página do cliente, seletor, composer, Saúde, original nunca
+  servido).
+- E2E (celular e desktop, `tests/e2e/nuvem.spec.ts`): conectar Google Drive e
+  OneDrive pelo cliente, seletor do Google (falso) e do OneDrive com pasta,
+  importar e ver a miniatura, composer, desconectar e a caixa "Reconectar",
+  várias contas (seletor "Conta" com " (reconectar)", troca que volta a trilha
+  e limpa o erro, token do Picker da conta escolhida, lista do Google refeita
+  depois do import), renovação recusada ao listar, consulta sem rede e sem
+  resposta (relógio da página avançado), importação que termina com o painel
+  e a biblioteca do post fechados, erros do Picker no navegador ("Abrindo…",
+  HTML no lugar de JSON, 401, 403, 500 sem `erro`, 409 passageiro, sem rede,
+  `api.js` que não carrega, `gapi.load` que falha), pasta vazia do OneDrive e
+  "com erro, só o erro", nomes longos sem alargar 390 px, foco nunca no
+  `<body>`, contraste, cancelamento, 403 do `state` e o portal sem nada
+  disso. O servidor falso tem o cenário `empty` (raiz do OneDrive vazia). As contas extras são gravadas direto no banco com os tokens do
+  cenário cifrados (`tests/e2e/app-crypto.ts`); o servidor falso guarda, por
+  conta do Google, os arquivos que o app já leu (o que o `drive.file` deixa
+  listar).

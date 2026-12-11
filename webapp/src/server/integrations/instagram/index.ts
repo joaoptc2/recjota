@@ -3,10 +3,13 @@ import { getEnv } from '@/server/lib/env';
 import { createLogger, type Logger } from '@/server/lib/logger';
 import { apiOrigin, INTEGRATION_ORIGINS } from '../endpoints';
 import { InstagramClient, type InstagramClientConfig } from './client';
+import { InstagramPublisher, type SocialPublisher } from './publisher';
 import type { InstagramApi } from './types';
 
 export { InstagramClient } from './client';
 export * from './errors';
+export type * from './publisher';
+export { InstagramPublisher } from './publisher';
 export type * from './types';
 
 /** Escopos pedidos na autorização (`config/services.php`, INSTAGRAM-022), nesta ordem. */
@@ -50,4 +53,15 @@ export function getInstagramClient(
   overrides: { logger?: Logger; now?: () => Date } = {},
 ): InstagramApi {
   return new InstagramClient(instagramConfigFromEnv(overrides));
+}
+
+/**
+ * O publisher do motor de publicação (passo C2): `SocialPublisher` por cima do cliente HTTP,
+ * com o prazo de 8 s por chamada e sem orçamento total (os jobs não estão numa requisição do
+ * usuário).
+ */
+export function getSocialPublisher(
+  overrides: { logger?: Logger; now?: () => Date } = {},
+): SocialPublisher {
+  return new InstagramPublisher(getInstagramClient(overrides));
 }

@@ -203,6 +203,62 @@ describe('processamento no worker', () => {
     expect(row?.subjectId).toBeNull();
   });
 
+  it('texto de terceiros com NUL e controles de direção é registrado limpo (o job não cai no Postgres)', async () => {
+    // O Postgres recusa o NUL em `text` e o `\u0000` em `jsonb` (22021/22P05): sem a limpeza,
+    // o job falhava e o evento se perdia. Assinatura confere o corpo bruto; a limpeza vem depois.
+    const client = await createClient();
+    const account = await createSocialAccount({
+      clientId: client.id,
+      externalId: '17841400000000001',
+    });
+    const body = JSON.stringify({
+      object: 'instagram',
+      entry: [
+        {
+          id: '17841400000000001\u0000',
+          changes: [
+            {
+              field: 'comments\u0000',
+              value: { text: 'Ado\u0000rei‮ o post!\nLinha 2', 'from\u0000': { username: 'fã‏' } },
+            },
+          ],
+        },
+      ],
+    });
+    expect((await post(body, sign(body))).status).toBe(200);
+    const [job] = await waitingJobs();
+    const log = captureLogger();
+    expect(await processInstagramWebhook(job?.data.payload, log.logger)).toBe(1);
+    const [audit] = await getDb()
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.logName, 'webhook'));
+    expect(audit).toMatchObject({
+      event: 'instagram.comments',
+      description: 'Evento comments do Instagram recebido',
+      subjectId: account.id,
+      properties: {
+        external_id: '17841400000000001',
+        valor: { text: 'Adorei o post!\nLinha 2', from: { username: 'fã' } },
+      },
+    });
+    expect(log.withMessage('Webhook do Instagram recebido')[0]).toMatchObject({
+      campo: 'comments',
+      social_account_id: account.id,
+    });
+  });
+
+  it('a mesma entrega duas vezes vira duas linhas, como no Laravel (o evento só é registrado: nada a travar)', async () => {
+    const body = fixtureText('instagram/webhook_comments.json');
+    expect((await post(body, sign(body))).status).toBe(200);
+    expect((await post(body, sign(body))).status).toBe(200);
+    const jobs = await waitingJobs();
+    expect(jobs).toHaveLength(2);
+    await Promise.all(jobs.map((job) => processInstagramWebhook(job.data.payload)));
+    const rows = await getDb().select().from(activityLog).where(eq(activityLog.logName, 'webhook'));
+    expect(rows.map((row) => row.event)).toEqual(['instagram.comments', 'instagram.comments']);
+  });
+
   it('o processador do job está registrado no worker', () => {
     expect(processors['process-instagram-webhook']).toBeTypeOf('function');
   });

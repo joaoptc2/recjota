@@ -387,6 +387,12 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
   const [post, setPost] = useState<ComposerPostState | null>(data.post);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
+  /**
+   * A biblioteca do post continua montada (escondida) depois de aberta uma vez: "Fechar
+   * biblioteca" com um envio ou uma importação da nuvem em andamento não perde o resultado — a
+   * mídia ainda entra no post quando o worker termina (MIDIA-034, MIDIA-350).
+   */
+  const [pickerMounted, setPickerMounted] = useState(false);
   const [autosave, setAutosave] = useState<AutosaveStatus>({ kind: 'idle' });
   /** Um salvamento automático posterior tornou antiga a última resposta do "Salvar rascunho". */
   const [resultStale, setResultStale] = useState(false);
@@ -1071,13 +1077,17 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
               className="mt-3"
               aria-expanded={showPicker}
               aria-controls="post-media-picker"
-              onClick={() => setShowPicker((open) => !open)}
+              onClick={() => {
+                setPickerMounted(true);
+                setShowPicker((open) => !open);
+              }}
             >
               {showPicker ? 'Fechar biblioteca' : 'Escolher da biblioteca'}
             </Button>
-            {showPicker && (
+            {(showPicker || pickerMounted) && (
               <div
                 id="post-media-picker"
+                hidden={!showPicker}
                 className="mt-4 rounded-lg border border-slate-200 p-3 dark:border-slate-700"
               >
                 <MediaPicker
@@ -1085,6 +1095,7 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
                   selected={selectedUlids}
                   onToggle={toggleMedia}
                   canUpload={data.permissions.canUploadMedia}
+                  cloud={data.cloud}
                 />
               </div>
             )}

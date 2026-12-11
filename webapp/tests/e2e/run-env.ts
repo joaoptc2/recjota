@@ -30,3 +30,13 @@ export const E2E_STORAGE_PATH = join(process.cwd(), '.tmp', `e2e-storage-${E2E_P
  * (ARQUITETURA, seção 24).
  */
 export const E2E_FAKE_APIS_PORT = Number(process.env.E2E_FAKE_APIS_PORT ?? E2E_PORT + 1000);
+
+/**
+ * `APP_KEY` do servidor e do worker do e2e (só para os testes, nunca usada fora daqui): os
+ * specs que gravam um token de conta direto no banco (tests/e2e/publicacao.spec.ts) cifram com
+ * ela, como o `encryptSecret` da aplicação.
+ */
+export const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
+
+/** Prefixo do Redis do e2e (o `REDIS_PREFIX` do servidor e do worker). */
+export const E2E_REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';

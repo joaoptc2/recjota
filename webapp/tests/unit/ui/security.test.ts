@@ -50,6 +50,36 @@ describe('CSP com nonce (docs/ARQUITETURA.md, seção 10)', () => {
     expect(csp.get('manifest-src')).toEqual(["'self'"]);
   });
 
+  it('Google Picker e provedores OAuth: exatamente os hosts do Laravel em script, connect, frame e form-action (CLIENTES-180)', () => {
+    const csp = directives(buildContentSecurityPolicy({ nonce: 'n', https: false }));
+    // Os mesmos de app/Http/Middleware/SecurityHeaders.php: nem um host a mais, nem a menos.
+    expect(csp.get('script-src')?.filter((value) => value.startsWith('https://'))).toEqual([
+      'https://apis.google.com',
+      'https://accounts.google.com',
+    ]);
+    expect(csp.get('connect-src')).toEqual([
+      "'self'",
+      'https://apis.google.com',
+      'https://www.googleapis.com',
+      'https://accounts.google.com',
+      'https://docs.google.com',
+    ]);
+    expect(csp.get('frame-src')).toEqual([
+      "'self'",
+      'https://docs.google.com',
+      'https://accounts.google.com',
+      'https://content.googleapis.com',
+      'https://apis.google.com',
+    ]);
+    expect(csp.get('form-action')).toEqual([
+      "'self'",
+      'https://accounts.google.com',
+      'https://login.microsoftonline.com',
+      'https://www.instagram.com',
+      'https://api.instagram.com',
+    ]);
+  });
+
   it('upgrade-insecure-requests só em HTTPS; unsafe-eval só em desenvolvimento', () => {
     expect(buildContentSecurityPolicy({ nonce: 'n', https: false })).not.toContain(
       'upgrade-insecure-requests',

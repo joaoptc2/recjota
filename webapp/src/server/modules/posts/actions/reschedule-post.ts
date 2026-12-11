@@ -20,7 +20,7 @@ import { POST_FORM_MESSAGES } from '@/shared/schemas/posts';
 import { recordPostVersion } from '../persistence';
 import { findPostByUlid, type PostRow } from '../records';
 import { POST_MESSAGES } from '../rules';
-import { clearedFailureColumns, transitionPost } from '../transition';
+import { clearedFailureColumns, keepsFailedContainer, transitionPost } from '../transition';
 
 export interface RescheduleResult {
   post: PostRow;
@@ -64,8 +64,11 @@ export async function rescheduleTimeZone(tx: Transaction, post: PostRow): Promis
  * pulava o post sem aviso, POSTS-229); e um post "Falhou" reagendado para
  * uma data volta para a fila (POSTS-340): com a aprovação valendo (ou sem
  * aprovação exigida) vai para "Agendado" com as tentativas e o erro
- * zerados; sem ela, volta para rascunho, para ser enviado de novo ao
- * cliente.
+ * zerados (o container que uma falha transitória no `media_publish`
+ * manteve fica: só a data mudou, e o motor o reconsulta em vez de publicar
+ * em dobro, INSTAGRAM-226); sem ela, volta para rascunho, para ser enviado
+ * de novo ao cliente. O aviso do adiamento por cota sai quando uma pessoa
+ * muda a data.
  */
 export async function reschedulePost(
   ctx: RequestContext,
@@ -130,7 +133,9 @@ export async function applyReschedule(
       approvalStillValid || !requiresApproval(before)
         ? await transitionPost(tx, before, PostStatus.Scheduled, {
             ...base,
-            ...clearedFailureColumns(),
+            // Só a data mudou: o container mantido pela falha transitória fica, e o motor o
+            // reconsulta em vez de publicar outro (INSTAGRAM-090, INSTAGRAM-226).
+            ...clearedFailureColumns({ keepContainer: keepsFailedContainer(before) }),
           })
         : await transitionPost(tx, before, PostStatus.Draft, {
             ...base,
@@ -139,7 +144,13 @@ export async function applyReschedule(
             approvedVersion: null,
           });
   } else {
-    const [saved] = await tx.update(posts).set(base).where(eq(posts.id, before.id)).returning();
+    // O aviso do adiamento por cota ("reagendado automaticamente para {data}") fala da data que
+    // o motor escolheu; a data nova é de uma pessoa, e a página não o mostra mais.
+    const [saved] = await tx
+      .update(posts)
+      .set(before.status === PostStatus.Failed ? base : { ...base, lastError: null })
+      .where(eq(posts.id, before.id))
+      .returning();
     if (saved === undefined) {
       throw new NotFoundError(POST_MESSAGES.postNotFound);
     }

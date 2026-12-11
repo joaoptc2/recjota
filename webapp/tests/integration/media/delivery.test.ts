@@ -5,10 +5,10 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HEAD as mediaHead, GET as mediaRoute } from '@/app/api/midia/[ulid]/[variante]/route';
-import { HEAD as publicHead, GET as publicRoute } from '@/app/m/[token]/route';
 import { getDb } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
 import { signPayload } from '@/server/lib/signed-url';
+import { publicMediaResponse } from '@/server/modules/media/public-media-response';
 import {
   issuePublicMediaUrl,
   MediaBridgeError,
@@ -82,8 +82,8 @@ function get(ulid: string, variante: string, init: RequestInit & { query?: strin
 
 function fetchPublic(url: string, init: RequestInit = {}) {
   const token = url.slice(url.lastIndexOf('/') + 1);
-  const handler = init.method === 'HEAD' ? publicHead : publicRoute;
-  return handler(new Request(url, init), { params: Promise.resolve({ token }) });
+  const range = new Headers(init.headers).get('range');
+  return publicMediaResponse(token, init.method ?? 'GET', range);
 }
 
 describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {

@@ -149,6 +149,7 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
           bestHours: {},
           permissions: { canSchedule: true, canRequestApproval: true, canUploadMedia: true },
           removedMediaCount: 0,
+          cloud: null,
         }}
       />,
     );

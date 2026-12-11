@@ -5,9 +5,22 @@ import { type JobData, JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { processSendMail } from '@/server/mail/processor';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
+import { runCloudImport } from '@/server/modules/cloud/import';
+import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { refreshInstagramTokens } from '@/server/modules/instagram/token-refresh';
 import { processInstagramWebhook } from '@/server/modules/instagram/webhook';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
+import {
+  checkContainers,
+  dispatchDuePosts,
+  prunePublishLogs,
+} from '@/server/modules/publishing/dispatcher';
+import {
+  defaultEngineDeps,
+  runCheckContainerStatus,
+  runCreateContainer,
+  runPublishContainer,
+} from '@/server/modules/publishing/engine';
 import { processSendPush } from '@/server/push/processor';
 
 /**
@@ -51,4 +64,28 @@ export const processors: ProcessorRegistry = {
   },
   [JobName.ProcessInstagramWebhook]: (data, { logger }) =>
     processInstagramWebhook(data.payload, logger),
+  // Motor de publicação (Fase C, passo C2; ARQUITETURA, seção 25). Payload {postId, version}.
+  [JobName.DispatchDuePosts]: async (_data, { logger }) => {
+    const result = await dispatchDuePosts({ now: new Date(), logger });
+    return { ran: result.ran, dispatched: result.dispatched, skipped: result.skipped };
+  },
+  [JobName.CheckContainers]: async (_data, { logger }) => {
+    const result = await checkContainers({ now: new Date(), logger });
+    return { ran: result.ran, requeued: result.requeued, resumed: result.resumed };
+  },
+  [JobName.CreateContainer]: async (data, { logger }) =>
+    (await runCreateContainer(data, defaultEngineDeps(logger))).outcome,
+  [JobName.CheckContainerStatus]: async (data, { logger }) =>
+    (await runCheckContainerStatus(data, defaultEngineDeps(logger))).outcome,
+  [JobName.PublishContainer]: async (data, { logger }) =>
+    (await runPublishContainer(data, defaultEngineDeps(logger))).outcome,
+  // Nuvem (Fase C, passo C3; ARQUITETURA, seção 26).
+  [JobName.RefreshCloudTokens]: async (_data, { logger }) => {
+    const result = await refreshCloudTokens({ now: new Date(), logger });
+    return { refreshed: result.refreshed, expired: result.expired, deferred: result.deferred };
+  },
+  [JobName.ImportCloudFile]: (data, { logger }) => runCloudImport(data, { logger }),
+  [JobName.CleanupLogs]: async (_data, { logger }) => ({
+    publishLogs: await prunePublishLogs({ now: new Date(), logger }),
+  }),
 };

@@ -4,18 +4,6 @@ Itens já identificados e aceitos, com a fase em que serão tratados. Quem
 revisar não precisa relatar de novo o que está aqui, a não ser que haja fato
 novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
-## Fase C — Integrações
-
-- Conferir, na integração real com a Meta, que ela aceita `/m/<token>` (a
-  resposta do Caddy chega sem `Content-Length` em alguns casos; ver §7 e
-  MIDIA-054). Passo C2.
-- Gatilhos das notificações cujas funções já existem (§23 "E-mails das Fases
-  C e D"): as do motor (publicado, falha, adiado por cota) no passo C2 e a da
-  conexão de nuvem expirada no passo C3. O "Reconecte o Instagram" já sai pela
-  renovação diária (§24).
-- Push da falha de publicação para owner/admin e para o autor (contrato no
-  §23). Passo C2.
-
 ## Fase D — Operação
 
 - LGPD: mídia de cliente excluído (definitivo ou soft-deleted) ainda é
@@ -31,8 +19,27 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 - `docs/DEPLOY.md`: recadastrar no app da Meta o callback
   `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook
   `/api/webhooks/instagram` na troca do Laravel (§24).
+- `docs/DEPLOY.md`: recadastrar os callbacks da nuvem na troca do Laravel
+  (§26): `/api/oauth/google/callback` no Google Cloud (o `GOOGLE_REDIRECT_URI`)
+  e `/api/oauth/microsoft/callback` no Entra ID (o `MS_REDIRECT_URI`); no
+  Laravel eram `/oauth/{google|microsoft}/callback`.
+- LGPD: a exclusão do cliente apaga também os downloads da nuvem para
+  publicar (`STORAGE_PATH/tmp/nuvem-<ulid>.bin`, CLIENTES-302) e decide a
+  auditoria com alvo `CloudConnection` (MIDIA-404); a exportação lista
+  `conexoes_nuvem` sem tokens (§26).
 
 ## Fase E — Revisão
+
+- Google Picker de verdade: o e2e troca o `api.js` por um seletor falso
+  (§26). Conferir com uma conta Google de teste, na troca do Laravel, que o
+  Picker abre com o token da rota, mostra os arquivos e devolve os escolhidos
+  (e o mesmo com uma conta Microsoft no OneDrive real).
+- Publicação real na Meta (imagem e vídeo) por `/m/<token>`: a resposta sai
+  sem `Content-Length`, em partes (o Next descarta o cabeçalho do route
+  handler; §17 e §25). O e2e só confere com o "Meta" falso. Se a Meta
+  recusar, servir `/m/` pelo Caddy (`file_server` + `forward_auth`), com
+  teste atrás do Caddy. Conferir na troca do Laravel, antes de desligar a
+  ponte antiga.
 
 - SEC-04: tempo de resposta do "esqueci a senha" (diferença entre e-mail
   existente e inexistente).

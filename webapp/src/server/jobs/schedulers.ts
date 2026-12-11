@@ -59,6 +59,37 @@ export const schedulers: SchedulerDefinition[] = [
       'Diário 03:00 UTC: renova os tokens do Instagram que vencem em até 10 dias (com ao menos 24 h de idade); erro permanente marca a conta como expirada e avisa os gestores.',
   }),
   defineScheduler({
+    id: 'renovar-tokens-nuvem',
+    job: JobName.RefreshCloudTokens,
+    payload: {},
+    pattern: '20 3 * * *',
+    description:
+      'Diário 03:20 UTC: renova os tokens das conexões do Google Drive e do OneDrive; acesso perdido marca a conexão como expirada e avisa os gestores ("Reconecte a nuvem").',
+  }),
+  defineScheduler({
+    id: 'despachar-publicacoes',
+    job: JobName.DispatchDuePosts,
+    payload: {},
+    pattern: '* * * * *',
+    description:
+      'A cada minuto: enfileira a publicação dos posts aprovados/agendados cuja hora chegou, cujo retry venceu ou que ficaram presos (até 20, uma passada por vez).',
+  }),
+  defineScheduler({
+    id: 'checar-containers',
+    job: JobName.CheckContainers,
+    payload: {},
+    pattern: '* * * * *',
+    description:
+      'A cada minuto: reenfileira a checagem de status dos containers do Instagram vencida há 1 min ou mais (rede de segurança do polling) e retoma a publicação presa depois do media_publish.',
+  }),
+  defineScheduler({
+    id: 'limpar-logs',
+    job: JobName.CleanupLogs,
+    payload: {},
+    pattern: '50 2 * * *',
+    description: 'Diário 02:50 UTC: apaga o log de publicação (publish_logs) com mais de 90 dias.',
+  }),
+  defineScheduler({
     id: 'limpar-sessoes',
     job: JobName.PurgeExpiredSessions,
     payload: {},

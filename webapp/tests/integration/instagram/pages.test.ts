@@ -146,6 +146,14 @@ describe('Saúde das integrações', () => {
     }
     expect(page).toContain(`?conta=${expired.ulid}`);
     expect(page).not.toContain('access_token');
+    // Semáforo (TELAS-430): o ponto é decorativo (aria-hidden, com o rótulo no title) e o
+    // status vai em texto para o leitor de tela, além do texto visível da linha.
+    expect(page).toMatch(
+      /<span class="[^"]*bg-amber-500" title="Token expirado" aria-hidden="true">/,
+    );
+    expect(page).toMatch(/<span class="[^"]*bg-emerald-500" title="Conectada" aria-hidden="true">/);
+    expect(page).toContain('<span class="sr-only">Status: Token expirado. </span>');
+    expect(page).toContain('<span class="sr-only">Status: Conectada. </span>');
   });
 
   it('token com menos de 7 dias ganha destaque em âmbar; meio dia negativo arredonda como o PHP', async () => {

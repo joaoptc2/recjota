@@ -211,7 +211,15 @@ describe('telas de clientes', () => {
     expect(page).toContain('Contas conectadas');
     expect(page).toContain('@acme_ig');
     expect(page).toContain('Conectar Instagram');
-    expect(page).toContain('A conexão com Google Drive e OneDrive chega na Fase C da nova versão');
+    // Desde o passo C3 a nuvem é de verdade: "Arquivos na nuvem" com os botões de conectar.
+    expect(page).not.toContain('Google Drive e OneDrive chega');
+    expect(page).toContain('Arquivos na nuvem');
+    expect(page).toContain(`href="/painel/integracoes/nuvem/google/conectar/${client.ulid}"`);
+    expect(page).toContain(`href="/painel/integracoes/nuvem/microsoft/conectar/${client.ulid}"`);
+    expect(page).toContain('Nenhuma nuvem conectada');
+    expect(page).toContain(
+      'Conecte o Google Drive ou o OneDrive do cliente para escolher imagens e vídeos direto de lá, sem baixar e subir de novo. O original continua na nuvem; aqui fica só a miniatura.',
+    );
     // Desde o passo de posts: os últimos posts de verdade (aqui, nenhum) e o "Novo post".
     expect(page).toContain('Últimos posts');
     expect(page).toContain('Nenhum post ainda');

@@ -96,8 +96,10 @@ test('enviar imagem, ver a miniatura na grade, criar pasta, mover, recusar tipo 
   await expect(page.getByText('Acme Café', { exact: true }).first()).toBeVisible();
   await expect(page.getByLabel('Cliente')).toBeVisible();
   await expect(page.getByLabel('Buscar')).toHaveAttribute('placeholder', 'nome do arquivo');
-  // A nuvem chega na Fase C: o aviso diz isso, sem botão que não funciona.
-  await expect(page.getByTestId('cloud-notice')).toContainText('chega na próxima fase');
+  // Seletor da nuvem (passo C3): sem conexão, quem pode conectar vê "Conectar …".
+  const cloud = page.getByTestId('seletor-nuvem');
+  await expect(cloud.getByRole('link', { name: 'Conectar Google Drive' })).toBeVisible();
+  await expect(cloud.getByRole('link', { name: 'Conectar OneDrive' })).toBeVisible();
 
   await createFolder(page, origin);
   await createFolder(page, target);
@@ -516,14 +518,16 @@ test('nome longo de cliente sem espaço (cabeçalho da biblioteca e da página d
   await expectNoHorizontalScroll(page);
 });
 
-test('criador não vê "Excluir" nem o aviso da nuvem; usuário do portal volta para /portal', async ({
+test('criador não vê "Excluir" nem "Conectar" da nuvem; usuário do portal volta para /portal', async ({
   page,
 }) => {
   await login(page, DEMO.criador.email);
   await expect(page).toHaveURL(/\/painel$/);
   await openLibrary(page);
   await expect(page.getByText('Enviar arquivos', { exact: true })).toBeVisible();
-  await expect(page.getByTestId('cloud-notice')).toHaveCount(0);
+  // Sem conexão e sem poder conectar, o seletor da nuvem não aparece (como no Blade).
+  await expect(page.getByTestId('seletor-nuvem')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /^Conectar / })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Excluir', exact: true })).toHaveCount(0);
 
   await page.context().clearCookies();

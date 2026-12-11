@@ -31,6 +31,7 @@ import {
   findClientByUlid,
   resolveClientSelection,
 } from '@/server/modules/clients/queries';
+import { getLibraryCloudPicker } from '@/server/modules/cloud/queries';
 import { canUploadToClient } from '@/server/modules/media/access';
 import { type MediaAssetRow, toMediaAssetView } from '@/server/modules/media/queries';
 import { ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
@@ -40,6 +41,7 @@ import type {
   ComposerData,
   ComposerMedia,
   ComposerPostState,
+  PostPublicationView,
 } from '@/shared/posts-view';
 import {
   bestHoursSentence,
@@ -54,6 +56,7 @@ import {
   captionCounters,
   VERSIONS_PER_POST,
 } from '@/shared/rules/posts';
+import { attemptsLabel, retryWouldDuplicate, safePermalink } from '@/shared/rules/publishing';
 import { limitText } from '@/shared/rules/text';
 import { findPostByUlid, type PostRow } from './records';
 import { POST_MESSAGES } from './rules';
@@ -311,6 +314,7 @@ async function composerDataFor(
       canUploadMedia: canUploadToClient(ctx, client.id),
     },
     removedMediaCount,
+    cloud: await getLibraryCloudPicker(ctx, client.ulid, null),
   };
 }
 
@@ -403,6 +407,8 @@ export interface PostDetail {
     version: number | null;
     createdAtLabel: string;
   }>;
+  /** Resultado do motor de publicação (ARQUITETURA, seção 25), ou `null` antes de publicar. */
+  publication: PostPublicationView | null;
   permissions: {
     canEdit: boolean;
     /** `comments.create` (todos os papéis). */
@@ -531,12 +537,68 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       version: row.version,
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
     })),
+    publication: publicationView(
+      post,
+      timeZone,
+      active && can(ctx, postPolicy, 'reschedule', post),
+    ),
     permissions: {
       canEdit: active && can(ctx, postPolicy, 'update', post),
       canComment: active && can(ctx, commentPolicy, 'create'),
       canCommentInternally: active && can(ctx, commentPolicy, 'createInternal'),
     },
   };
+}
+
+/**
+ * O que a página do post mostra do motor: publicando, publicado (com o link), falhou (motivo,
+ * tentativas, próxima tentativa e "Publicar de novo" com `reschedule`) ou reagendado por cota
+ * (agendado com a mensagem do motor). Nos outros estados, nada.
+ */
+function publicationView(
+  post: PostRow,
+  timeZone: string,
+  canReschedule: boolean,
+): PostPublicationView | null {
+  const base = {
+    publishedAtLabel: null,
+    permalink: null,
+    lastError: post.lastError,
+    lastErrorIsPermanent: post.lastErrorIsPermanent,
+    attemptsLabel: post.publishAttempts > 0 ? attemptsLabel(post.publishAttempts) : null,
+    nextAttemptLabel: null,
+    canRetry: false,
+    alreadyPublished: false,
+  };
+  switch (post.status) {
+    case PostStatus.Publishing:
+      return { ...base, kind: 'publishing', lastError: null };
+    case PostStatus.Published:
+      return {
+        ...base,
+        kind: 'published',
+        lastError: null,
+        attemptsLabel: null,
+        publishedAtLabel:
+          post.publishedAt === null ? null : formatDateTimeIn(post.publishedAt, timeZone),
+        permalink: safePermalink(post.externalPermalink),
+      };
+    case PostStatus.Failed:
+      return {
+        ...base,
+        kind: 'failed',
+        nextAttemptLabel:
+          post.lastErrorIsPermanent || post.nextAttemptAt === null
+            ? null
+            : formatDateTimeIn(post.nextAttemptAt, timeZone),
+        alreadyPublished: retryWouldDuplicate(post),
+        canRetry: canReschedule && !retryWouldDuplicate(post),
+      };
+    case PostStatus.Scheduled:
+      return post.lastError === null ? null : { ...base, kind: 'rescheduled', attemptsLabel: null };
+    default:
+      return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

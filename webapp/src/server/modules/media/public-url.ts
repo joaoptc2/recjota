@@ -58,13 +58,17 @@ function isMetaMime(value: string | null): value is MetaMime {
 /**
  * Falha da ponte (`MediaBridgeFailed`): permanente para a publicação (não
  * adianta repetir o job); a mensagem diz o que aconteceu e o que fazer.
+ * A única exceção é o download da nuvem que falhou por instabilidade (rede,
+ * 5xx, 429, orçamento): `permanent = false`, e o post entra no retry de
+ * negócio (divergência de MIDIA-267, seção 26).
  */
 export class MediaBridgeError extends DomainError {
-  readonly permanent = true;
+  readonly permanent: boolean;
 
-  constructor(message: string, code: string) {
+  constructor(message: string, code: string, permanent = true) {
     super(message, { code, status: 422 });
     this.name = 'MediaBridgeError';
+    this.permanent = permanent;
   }
 
   /** MIDIA-170. */
@@ -118,6 +122,41 @@ export class MediaBridgeError extends DomainError {
   }
 }
 
+/**
+ * MIDIA-175: o download do Drive/OneDrive falhou (mensagem acionável do provedor). Com
+ * `permanent = false` (instabilidade do provedor), a publicação tenta de novo pelo backoff de
+ * negócio em vez de falhar de vez (MIDIA-267).
+ */
+export function cloudDownloadFailedError(
+  asset: Pick<MediaAssetRow, 'filename'>,
+  provider: CloudProvider,
+  actionable: string,
+  permanent = true,
+): MediaBridgeError {
+  return new MediaBridgeError(
+    `Não foi possível baixar "${asset.filename}" do ${CloudProvider.label(provider)}: ${actionable}`,
+    permanent ? 'media_bridge_cloud_download_failed' : 'media_bridge_cloud_download_unavailable',
+    permanent,
+  );
+}
+
+/**
+ * MIDIA-400 (decisão, seção 26): o arquivo mudou no provedor depois do import (o SHA-256 do
+ * download não é o gravado na biblioteca) — o cliente aprovou outra versão. A saída funciona:
+ * escolher o arquivo de novo no seletor da nuvem confere o conteúdo e cria a versão nova como
+ * outra mídia (`runCloudImport`), que entra no post no lugar da anterior.
+ */
+export function cloudFileChangedError(
+  asset: Pick<MediaAssetRow, 'filename'>,
+  provider: CloudProvider,
+): MediaBridgeError {
+  const label = CloudProvider.label(provider);
+  return new MediaBridgeError(
+    `O arquivo "${asset.filename}" foi alterado no ${label} depois de entrar na biblioteca, e o cliente aprovou a versão anterior. Escolha o arquivo de novo em "Escolher do ${label}" (a versão nova entra como outra mídia), troque a mídia no post e peça a aprovação outra vez.`,
+    'media_bridge_cloud_file_changed',
+  );
+}
+
 /** Vencimento da URL: início da hora + 7 h (vale de 6 a 7 h; mesma URL na mesma hora). */
 export function publicMediaExpiry(now: Date = new Date()): Date {
   const hour = 3_600_000;
@@ -135,19 +174,39 @@ export interface PublicMediaUrl {
   mime: MetaMime;
 }
 
+/** Temporário da publicação de uma mídia da nuvem (`STORAGE_PATH/tmp`, limpo de hora em hora). */
+export function cloudPublishTempRelative(assetUlid: string): string {
+  return `tmp/nuvem-${assetUlid}.bin`;
+}
+
+type CloudConnectionRow = typeof cloudConnections.$inferSelect;
+
+/**
+ * Prepara o original de uma mídia da nuvem para a Meta baixar: grava (ou reaproveita) o
+ * download em `cloudPublishTempRelative(ulid)` e devolve o caminho relativo. Vem do módulo da
+ * nuvem (seção 26); sem ele, a origem nuvem não publica.
+ */
+export type CloudPublishPreparer = (
+  asset: MediaAssetRow,
+  connection: CloudConnectionRow,
+  now: Date,
+) => Promise<string>;
+
 /**
  * Confere a mídia e emite a URL pública para a Meta (equivale ao
  * `PublicMediaBridge::publish` + leitor de origem, MIDIA-107, MIDIA-108,
  * MIDIA-110, MIDIA-113). Origem `upload`: o original precisa existir no
- * disco; origem da nuvem: a conexão precisa existir e estar saudável (o
- * download para publicar chega com a integração da Fase C); `url`: não
- * publica.
+ * disco; origem da nuvem: a conexão precisa existir e estar saudável **antes**
+ * de qualquer reaproveitamento (MIDIA-353) e o original é baixado pelo
+ * `cloud` (o módulo da nuvem) para `STORAGE_PATH/tmp`; `url`: não publica.
  */
 export async function issuePublicMediaUrl(
   asset: MediaAssetRow,
-  options: { now?: Date; db?: DbOrTx } = {},
+  options: { now?: Date; db?: DbOrTx; cloud?: CloudPublishPreparer } = {},
 ): Promise<PublicMediaUrl> {
   const db = options.db ?? getDb();
+  const now = options.now ?? new Date();
+  let relative: string | null;
   if (asset.source === MediaSource.GoogleDrive || asset.source === MediaSource.OneDrive) {
     const [connection] =
       asset.externalAccountId === null || asset.externalFileId === null
@@ -169,25 +228,28 @@ export async function issuePublicMediaUrl(
     if (!ConnectionStatus.isHealthy(connection.status)) {
       throw MediaBridgeError.cloudConnectionBroken(asset, connection);
     }
-    // Fase C: download do Drive/OneDrive para STORAGE_PATH/tmp e entrega dali.
-    throw MediaBridgeError.sourceNotSupported(asset);
-  }
-  if (asset.source !== MediaSource.Upload) {
+    if (options.cloud === undefined) {
+      throw MediaBridgeError.sourceNotSupported(asset);
+    }
+    relative = await options.cloud(asset, connection, now);
+  } else if (asset.source === MediaSource.Upload) {
+    relative = asset.localPath;
+  } else {
     throw MediaBridgeError.sourceNotSupported(asset);
   }
   const storage = getStorage();
-  if (asset.localPath === null || asset.localPath === '') {
+  if (relative === null || relative === '') {
     throw MediaBridgeError.sourceMissing(asset);
   }
-  const info = await storage.stat(asset.localPath);
+  const info = await storage.stat(relative);
   if (info === null) {
     throw MediaBridgeError.sourceMissing(asset);
   }
-  const mime = await detectMime(storage.absolutePath(asset.localPath));
+  const mime = await detectMime(storage.absolutePath(relative));
   if (!isMetaMime(mime)) {
     throw MediaBridgeError.unsupportedMime(asset, mime);
   }
-  const expiresAt = publicMediaExpiry(options.now);
+  const expiresAt = publicMediaExpiry(now);
   const token = signPayload(
     { u: asset.ulid, m: mime },
     { purpose: PUBLIC_MEDIA_PURPOSE, expiresAt },
@@ -208,7 +270,8 @@ export type PublicMediaResolution =
  * propósito e formato (senão 404), vencimento (vencido → 410), extensão
  * **presente** e igual à do MIME assinado (a URL emitida sempre a leva, como
  * a cópia da ponte do Laravel; sem ela → 404), mídia não excluída, de origem
- * `upload`, com o original no disco (senão 404). Roda sem usuário: contexto
+ * `upload` com o original no disco ou da nuvem com o download da publicação em
+ * `STORAGE_PATH/tmp` (senão 404). Roda sem usuário: contexto
  * de sistema.
  */
 export async function resolvePublicMedia(
@@ -243,12 +306,22 @@ export async function resolvePublicMedia(
       ),
     )
     .limit(1);
-  if (asset === undefined || asset.source !== MediaSource.Upload || asset.localPath === null) {
+  if (asset === undefined) {
     return { ok: false, status: 404 };
   }
-  const info = await getStorage().stat(asset.localPath);
+  // Upload: o original; nuvem: o download preparado para a publicação (seção 26).
+  const relativePath =
+    asset.source === MediaSource.Upload
+      ? asset.localPath
+      : asset.source === MediaSource.GoogleDrive || asset.source === MediaSource.OneDrive
+        ? cloudPublishTempRelative(ulid)
+        : null;
+  if (relativePath === null) {
+    return { ok: false, status: 404 };
+  }
+  const info = await getStorage().stat(relativePath);
   if (info === null) {
     return { ok: false, status: 404 };
   }
-  return { ok: true, relativePath: asset.localPath, info, mime, ulid };
+  return { ok: true, relativePath, info, mime, ulid };
 }

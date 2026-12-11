@@ -49,6 +49,8 @@ export const JobName = {
   CleanupLogs: 'cleanup-logs',
   Heartbeat: 'heartbeat',
   ProcessInstagramWebhook: 'process-instagram-webhook',
+  // nuvem: baixa o arquivo do Drive/OneDrive, valida e grava a mídia com miniatura (seção 26)
+  ImportCloudFile: 'import-cloud-file',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -125,6 +127,18 @@ export const jobDefinitions = {
   [JobName.ProcessInstagramWebhook]: {
     queue: QueueName.Default,
     schema: z.object({ payload: z.record(z.string(), z.unknown()) }),
+  },
+  [JobName.ImportCloudFile]: {
+    queue: QueueName.Default,
+    // Só referências (nunca o token): o job relê a conexão e renova o token sozinho.
+    schema: z.object({
+      importId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+      connectionId: id,
+      clientId: id,
+      fileId: z.string().min(1).max(200),
+      folderId: id.nullable(),
+      userId: id,
+    }),
   },
 } as const satisfies Record<JobName, JobDefinition>;
 

@@ -1,3 +1,4 @@
+import type { CloudPickerData } from './cloud-view';
 import type { AccountType } from './enums/account-type';
 import type { ApprovalStatus } from './enums/approval-status';
 import type { ConnectionStatus } from './enums/connection-status';
@@ -124,6 +125,11 @@ export interface ComposerData {
   };
   /** Mídias do post que foram excluídas da biblioteca (saem no próximo salvamento). */
   removedMediaCount: number;
+  /**
+   * Seletor da nuvem dentro da biblioteca do composer (MIDIA-034, MIDIA-355; ARQUITETURA,
+   * seção 26): nulo para quem não envia arquivos ao cliente.
+   */
+  cloud: CloudPickerData | null;
 }
 
 /** Resposta do salvamento (automático ou "Salvar rascunho"). */
@@ -141,4 +147,29 @@ export interface MediaPickerPage {
   page: number;
   totalPages: number;
   totalItems: number;
+}
+
+/**
+ * Seção "Publicação no Instagram" da página do post (Fase C, passo C2; além do Laravel, que não
+ * mostrava o resultado do motor na página do post, INSTAGRAM-389): situação, link "Ver no
+ * Instagram" (só https do instagram.com), o último erro, tentativas e próxima tentativa
+ * automática, e se a pessoa pode "Publicar de novo". Só a agência vê (o portal mostra só o
+ * status).
+ */
+export interface PostPublicationView {
+  kind: 'publishing' | 'published' | 'failed' | 'rescheduled';
+  /** "Publicado em 10/12/2026 09:01" (fuso do cliente) ou `null`. */
+  publishedAtLabel: string | null;
+  /** Link do post no Instagram, ou `null` ("Link do Instagram indisponível"). */
+  permalink: string | null;
+  /** Texto do motor (`posts.last_error`), sem segredo. */
+  lastError: string | null;
+  lastErrorIsPermanent: boolean;
+  /** "Tentativa 2 de 6" quando já houve falha nesta rodada. */
+  attemptsLabel: string | null;
+  /** "10/12/2026 09:06" (fuso do cliente) da próxima tentativa automática, ou `null`. */
+  nextAttemptLabel: string | null;
+  canRetry: boolean;
+  /** O Instagram já publicou a mídia: "Publicar de novo" duplicaria o post (fica escondido). */
+  alreadyPublished: boolean;
 }

@@ -1,6 +1,7 @@
 import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
+import { CLOUD_MESSAGES } from './rules/cloud';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LOGO_MESSAGES } from './schemas/clients';
 
@@ -36,6 +37,8 @@ export const PANEL_NOTICES = Object.freeze({
   'enviado-sem-email': APPROVAL_MESSAGES.emailNotSentFromComposer,
   // Retorno do OAuth do Instagram quando o aviso com texto (`?retorno=`) não pôde ser guardado.
   'instagram-conectado': INSTAGRAM_CONNECTION_MESSAGES.connectedGeneric,
+  // Idem para a nuvem (Google Drive e OneDrive, seção 26).
+  'nuvem-conectada': CLOUD_MESSAGES.connectedGeneric,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -69,6 +72,9 @@ export const PANEL_ERRORS = Object.freeze({
   'instagram-indisponivel':
     'Não foi possível começar a conexão com o Instagram agora porque um serviço interno está fora do ar. Tente de novo em instantes.',
   'instagram-falhou': INSTAGRAM_CONNECTION_MESSAGES.failedGeneric,
+  // Conexão da nuvem (seção 26): Redis fora no início, ou o retorno sem o aviso com texto.
+  'nuvem-indisponivel': CLOUD_MESSAGES.unavailable,
+  'nuvem-falhou': CLOUD_MESSAGES.failedGeneric,
 });
 export type PanelError = keyof typeof PANEL_ERRORS;
 

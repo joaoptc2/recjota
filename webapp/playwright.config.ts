@@ -3,9 +3,11 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
 import {
+  E2E_APP_KEY,
   E2E_DATABASE_URL,
   E2E_FAKE_APIS_PORT,
   E2E_PORT,
+  E2E_REDIS_URL,
   E2E_RUN_NAME,
   E2E_STORAGE_PATH,
 } from './tests/e2e/run-env';
@@ -38,7 +40,7 @@ const RUN_NAME = E2E_RUN_NAME;
 // http://localhost, como o servidor de produção grava o da sessão.
 const baseURL = `http://localhost:${PORT}`;
 const DATABASE_URL = E2E_DATABASE_URL;
-const REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
+const REDIS_URL = E2E_REDIS_URL;
 /** Pasta de arquivos do e2e (tests/e2e/run-env.ts): absoluta, esvaziada a cada execução. */
 const STORAGE_PATH = E2E_STORAGE_PATH;
 
@@ -71,8 +73,7 @@ function chromiumExecutable(): string | undefined {
 
 const executablePath = chromiumExecutable();
 
-// Chave fixa só para os testes (32 bytes em base64): nunca usada fora daqui.
-const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
+// Chave fixa só para os testes (32 bytes em base64, tests/e2e/run-env.ts): nunca usada fora daqui.
 
 /**
  * Par VAPID só do e2e, derivado de um texto fixo (o mesmo em todo processo do
@@ -128,7 +129,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      // APIs externas falsas (Instagram), com as fixtures reais: o servidor do Next e o worker
+      // APIs externas falsas (Instagram, Google Drive e OneDrive), com as fixtures reais: o servidor do Next e o worker
       // chamam aqui em vez de graph.instagram.com / api.instagram.com (seção 24).
       command: 'node scripts/e2e-fake-apis.mjs',
       url: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}/__health`,
@@ -165,6 +166,12 @@ export default defineConfig({
         IG_APP_ID: 'e2e-app-id',
         IG_APP_SECRET: 'e2e-segredo-do-app',
         IG_WEBHOOK_VERIFY_TOKEN: 'e2e-verificacao',
+        // Nuvem do e2e (passo C3, seção 26): credenciais falsas; os callbacks saem do APP_URL.
+        GOOGLE_CLIENT_ID: 'e2e-google.apps.googleusercontent.com',
+        GOOGLE_CLIENT_SECRET: 'e2e-segredo-do-google',
+        GOOGLE_API_KEY: 'e2e-chave-da-api-do-google',
+        MS_CLIENT_ID: '00000000-0000-0000-0000-0000000e2e00',
+        MS_CLIENT_SECRET: 'e2e-segredo-da-microsoft',
         INTEGRATIONS_FAKE_BASE_URL: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}`,
       },
     },

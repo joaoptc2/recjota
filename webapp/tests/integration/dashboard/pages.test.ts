@@ -79,15 +79,16 @@ describe('painel inicial renderizado (TELAS-249 a TELAS-251, TELAS-112)', () => 
     // O seed tem um post com falha: o erro aparece e a linha leva ao post.
     expect(html).toContain('Token da conta expirado. Reconecte a conta para retomar a publicação.');
     expect(html).toMatch(/href="\/painel\/posts\/[0-9A-Z]{26}"/);
-    // Atalhos; o botão dos avisos no aparelho, não: o owner não recebe push nenhum (a decisão
-    // vai só para gestor e criador vinculados, APROVACAO-042; a falha de publicação é da Fase C).
+    // Atalhos; o botão dos avisos no aparelho, não: a decisão vai só para gestor e criador
+    // vinculados (APROVACAO-042), e o owner só é o reserva da falha de publicação quando um
+    // cliente não arquivado está sem gestor ativo — no seed, os dois clientes têm gestor.
     expect(html).toContain('aria-label="Atalhos"');
     expect(html).toContain('href="/painel/posts/novo"');
     expect(html).not.toContain('data-testid="push-toggle"');
     expect(html).not.toContain('Avisos neste aparelho');
   });
 
-  it('o botão dos avisos aparece para quem recebe a decisão do cliente (gestor e criador vinculados), não para owner, admin nem quem só tem cliente arquivado', async () => {
+  it('o botão dos avisos aparece para quem recebe a decisão do cliente (gestor e criador vinculados) ou a falha de publicação (owner/admin, autor), não para quem só tem cliente arquivado', async () => {
     await seedDemo();
     // Gestor do seed: vinculado com papel gestor, recebe o aviso da decisão.
     await signIn((await userByEmail('gestor@agencia.test')).id);
@@ -96,6 +97,7 @@ describe('painel inicial renderizado (TELAS-249 a TELAS-251, TELAS-112)', () => 
     expect(gestor).toContain('data-push-state="checking"');
     expect(gestor).toContain('Avisos neste aparelho');
     expect(gestor).toContain('quando um cliente decide um post que você acompanha');
+    expect(gestor).toContain('quando uma publicação no Instagram falha');
     expect(TEST_VAPID.publicKey.length).toBeGreaterThan(80);
 
     const acme = await createClient({ name: 'Cliente do Criador' });
@@ -103,12 +105,14 @@ describe('painel inicial renderizado (TELAS-249 a TELAS-251, TELAS-112)', () => 
     await signIn(criador.id);
     expect(markup(await DashboardPage())).toContain('data-testid="push-toggle"');
 
-    // Admin vinculado como admin (sem papel de equipe no vínculo): não recebe nada.
+    // Admin vinculado como admin (sem papel de equipe no vínculo): não recebe a decisão, mas o
+    // cliente do criador não tem gestor, então ele é o reserva da falha de publicação
+    // (publishingManagers) e recebe esse push.
     const admin = await createUser({ role: RoleName.Admin, clients: [acme] });
     await signIn(admin.id);
     const adminHtml = markup(await DashboardPage());
     expect(adminHtml).toContain('Cliente do Criador');
-    expect(adminHtml).not.toContain('data-testid="push-toggle"');
+    expect(adminHtml).toContain('data-testid="push-toggle"');
 
     // O único cliente do gestor foi arquivado: nenhuma decisão chega mais a ele.
     const archived = await createClient({ name: 'Arquivado' });

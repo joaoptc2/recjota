@@ -16,6 +16,7 @@ import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors
 import { ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
 import { sameMinute, truncateToMinute } from '@/shared/rules/datetime';
 import {
+  containerContentKey,
   isApprovedVersionCurrent,
   relevantContentKey,
   requiresApproval,
@@ -25,7 +26,7 @@ import {
 } from '@/shared/rules/post-lifecycle';
 import { loadPostMedia, type PostMediaWithAsset, type PostRow } from './records';
 import { POST_MESSAGES } from './rules';
-import { clearedFailureColumns, transitionPost } from './transition';
+import { clearedContainerColumns, clearedFailureColumns, transitionPost } from './transition';
 
 /**
  * Peças internas dos casos de uso de post (CreatePost, UpdatePost,
@@ -297,6 +298,20 @@ function contentOf(post: PostRow, media: readonly PostMediaWithAsset[]) {
   });
 }
 
+function containerOf(post: PostRow, media: readonly PostMediaWithAsset[]) {
+  return containerContentKey({
+    type: post.type,
+    caption: post.caption,
+    socialAccountId: post.socialAccountId,
+    media: media.map((item) => ({
+      mediaAssetId: item.mediaAssetId,
+      position: item.position,
+      thumbnailOffsetMs: item.thumbnailOffsetMs,
+      coverPath: item.coverPath,
+    })),
+  });
+}
+
 /**
  * Edita o post (já travado com `FOR UPDATE` por quem chama). Grava os
  * campos e a mídia; se o "conteúdo relevante" (o que o cliente vê) mudou,
@@ -313,7 +328,11 @@ function contentOf(post: PostRow, media: readonly PostMediaWithAsset[]) {
  * um post "Falhou" de cliente com aprovação cujo conteúdo mudou volta para
  * rascunho (a aprovação era de outra versão e "Falhou" não tem transição
  * para "Aguardando cliente"), zerando a falha — no Laravel ele ficava preso
- * (POSTS-309).
+ * (POSTS-309). E o container mantido por uma falha transitória no
+ * `media_publish` sai (com `publish_meta`) quando muda o que vai nele —
+ * tipo, legenda, conta ou mídia —, em qualquer status: no Laravel ele era
+ * reaproveitado e o Instagram publicava a versão antiga (INSTAGRAM-226).
+ * Mudar só a data ou o primeiro comentário o mantém (`containerContentKey`).
  */
 export async function updatePostRecord(
   db: DbOrTx,
@@ -344,13 +363,23 @@ export async function updatePostRecord(
       ? !sameMinute((previous as Date | null) ?? null, (value as Date | null) ?? null)
       : previous !== value;
   });
+  const containerChanges =
+    before.externalContainerId !== null &&
+    containerOf(draft, mediaAfter) !== containerOf(before, mediaBefore)
+      ? clearedContainerColumns()
+      : {};
+  const containerStale = Object.keys(containerChanges).length > 0;
 
   if (!changed) {
     // Sem mudança no que o cliente vê: grava o resto (a campanha) sem versão nova (POSTS-217).
-    if (!fieldsChanged) {
+    if (!fieldsChanged && !containerStale) {
       return { post: before, versionCreated: false, returnedToClient: false };
     }
-    const [saved] = await db.update(posts).set(fields).where(eq(posts.id, before.id)).returning();
+    const [saved] = await db
+      .update(posts)
+      .set({ ...fields, ...containerChanges })
+      .where(eq(posts.id, before.id))
+      .returning();
     const post = saved ?? before;
     await auditModelChange(
       { model: 'Post', event: 'updated', subjectId: post.id, before, after: post, causer: ctx },
@@ -365,6 +394,7 @@ export async function updatePostRecord(
   if (returnsToClientOnEdit(before.status)) {
     post = await transitionPost(db, before, PostStatus.AwaitingClient, {
       ...fields,
+      ...containerChanges,
       currentVersion: version,
       approvalStatus: ApprovalStatus.Pending,
       approvedVersion: null,
@@ -392,7 +422,7 @@ export async function updatePostRecord(
   } else {
     const [saved] = await db
       .update(posts)
-      .set({ ...fields, currentVersion: version })
+      .set({ ...fields, ...containerChanges, currentVersion: version })
       .where(eq(posts.id, before.id))
       .returning();
     if (saved === undefined) {

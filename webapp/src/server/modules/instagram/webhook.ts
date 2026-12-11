@@ -11,6 +11,7 @@ import { hmacSign, safeEqual } from '@/server/lib/crypto';
 import { getEnv } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
 import { createLogger, type Logger } from '@/server/lib/logger';
+import { cleanMultilineText } from '@/shared/rules/text';
 
 /**
  * Webhook do Instagram (`InstagramWebhookController` + `ProcessInstagramWebhookJob`,
@@ -138,6 +139,37 @@ function idText(value: unknown): string {
   return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
 }
 
+/** Profundidade máxima limpa (os eventos da Meta têm 4 ou 5 níveis). */
+const CLEAN_MAX_DEPTH = 32;
+
+/**
+ * Texto de terceiros do evento (comentário, @ de quem comentou, nomes de campo) sem NUL, sem
+ * os demais controles C0 (tabulação e quebra de linha ficam) e sem os controles de direção
+ * (`cleanMultilineText`), em valores e chaves, a qualquer profundidade. O Postgres recusa o
+ * NUL em `text` e o `\u0000` em `jsonb`: sem isto a consulta da conta e a auditoria falhavam
+ * e o job perdia o evento. A assinatura já foi conferida sobre o corpo bruto.
+ */
+export function cleanWebhookValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    return cleanMultilineText(value);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth >= CLEAN_MAX_DEPTH) {
+    // Aninhamento além do que a Meta manda: descartado, não gravado pela metade.
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => cleanWebhookValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[cleanMultilineText(key)] = cleanWebhookValue(item, depth + 1);
+  }
+  return out;
+}
+
 /**
  * Processa um evento no worker (INSTAGRAM-130, INSTAGRAM-236, INSTAGRAM-357, INSTAGRAM-394):
  * para cada `entry`, a conta por `external_id = entry.id` (qualquer plataforma, sem as
@@ -146,9 +178,10 @@ function idText(value: unknown): string {
  * nasce de um evento sem tela). Devolve quantos eventos registrou.
  */
 export async function processInstagramWebhook(
-  payload: Record<string, unknown>,
+  rawPayload: Record<string, unknown>,
   logger: Logger = log,
 ): Promise<number> {
+  const payload = cleanWebhookValue(rawPayload) as Record<string, unknown>;
   const entries = Array.isArray(payload.entry) ? payload.entry : [];
   const ctx = systemContext();
   let recorded = 0;

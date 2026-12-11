@@ -94,6 +94,38 @@ export function relevantContentKey(content: PostContent): string {
   ]);
 }
 
+/** O que do post vai no container do Instagram (`containerContentKey`). */
+export interface ContainerContent {
+  type: PostType;
+  caption: string | null;
+  socialAccountId: number | null;
+  media: ReadonlyArray<{
+    mediaAssetId: number;
+    position: number;
+    thumbnailOffsetMs: number | null;
+    coverPath: string | null;
+  }>;
+}
+
+/**
+ * Chave do que o container do Instagram leva do post: tipo, legenda, conta e mídia na ordem
+ * (com o quadro e a capa do vídeo). Mudou → o container mantido por uma falha transitória no
+ * `media_publish` não serve mais e sai junto com `publish_meta` (INSTAGRAM-226: no Laravel ele
+ * era reaproveitado e o Instagram publicava a legenda e a mídia antigas). A data e o primeiro
+ * comentário ficam de fora: não vão no container, e descartá-lo por eles tiraria a reconsulta
+ * que barra a publicação em dobro (INSTAGRAM-090).
+ */
+export function containerContentKey(content: ContainerContent): string {
+  return JSON.stringify([
+    content.type,
+    content.caption,
+    content.socialAccountId,
+    [...content.media]
+      .sort((a, b) => a.position - b.position)
+      .map((item) => [item.mediaAssetId, item.position, item.thumbnailOffsetMs, item.coverPath]),
+  ]);
+}
+
 export interface SnapshotInput {
   type: PostType;
   caption: string | null;

@@ -7,6 +7,7 @@ import { getEnv } from '@/server/lib/env';
 import { maskSecret, scrubSecrets } from '@/server/lib/secret-mask';
 import { readSecretColumn } from '@/server/modules/instagram/tokens';
 import type { PublishStage } from '@/shared/enums/publish-stage';
+import { cleanMultilineText } from '@/shared/rules/text';
 
 /**
  * Registro de cada chamada do motor de publicação em `publish_logs` (`PublishLogger.php`,
@@ -40,7 +41,13 @@ export type PublishPayload = Record<string, unknown>;
 
 type Secrets = ReadonlyArray<string | null | undefined>;
 
-/** Máscara por chave e por valor, em qualquer profundidade (INSTAGRAM-121). */
+/**
+ * Máscara por chave e por valor, em qualquer profundidade (INSTAGRAM-121). Todo texto sai
+ * também sem NUL, sem os demais controles e sem os de direção (`cleanMultilineText`): a
+ * resposta e a mensagem de erro trazem texto da Meta (o `status` do container, o
+ * `error_user_msg`), e o Postgres recusa o `\u0000` em `jsonb` e o NUL em `text` — o job
+ * cairia ao gravar o log (passo C2).
+ */
 export function maskPublishPayload(data: unknown, secrets: Secrets): unknown {
   if (Array.isArray(data)) {
     return data.map((item) => maskPublishPayload(item, secrets));
@@ -56,7 +63,7 @@ export function maskPublishPayload(data: unknown, secrets: Secrets): unknown {
     }
     return out;
   }
-  return typeof data === 'string' ? scrubSecrets(data, secrets) : data;
+  return typeof data === 'string' ? cleanMultilineText(scrubSecrets(data, secrets)) : data;
 }
 
 /** Os segredos que não podem aparecer no log deste post. */
@@ -121,7 +128,7 @@ async function write(
       response:
         response === null ? null : (maskPublishPayload(response, secrets) as PublishPayload),
       succeeded,
-      error: error === null ? null : scrubSecrets(error, secrets),
+      error: error === null ? null : cleanMultilineText(scrubSecrets(error, secrets)),
     })
     .returning({ id: publishLogs.id });
   return row?.id ?? 0;

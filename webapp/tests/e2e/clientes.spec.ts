@@ -64,10 +64,11 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   const accounts = page.getByRole('region', { name: 'Contas conectadas' });
   await expect(accounts.getByText('Nenhuma conta conectada')).toBeVisible();
   await expect(accounts.getByRole('link', { name: 'Conectar Instagram' })).toBeVisible();
-  // Bloco de módulo futuro (a nuvem) diz o que vem e quando, sem inventar dado.
-  await expect(
-    page.getByText('A conexão com Google Drive e OneDrive chega na Fase C da nova versão'),
-  ).toBeVisible();
+  // Arquivos na nuvem (passo C3): sem conexão, o vazio diz o próximo passo.
+  const cloud = page.getByRole('region', { name: 'Arquivos na nuvem' });
+  await expect(cloud.getByText('Nenhuma nuvem conectada')).toBeVisible();
+  await expect(cloud.getByRole('link', { name: 'Conectar Google Drive' })).toBeVisible();
+  await expect(cloud.getByRole('link', { name: 'Conectar OneDrive' })).toBeVisible();
   await expect(page.getByText('Ninguém vinculado a este cliente')).toBeVisible();
 
   // Configuração de aprovação.

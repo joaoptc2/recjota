@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { aliasedTable, and, asc, desc, eq, inArray, isNull, notExists } from 'drizzle-orm';
 import { isWellFormedToken } from '@/server/auth/tokens';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import {
@@ -8,6 +8,7 @@ import {
   clientSettings,
   clients,
   clientUser,
+  posts,
   users,
 } from '@/server/db/schema';
 import { sha256Hex } from '@/server/lib/crypto';
@@ -250,14 +251,15 @@ export async function approvalEmailClientIds(userId: number, db: DbOrTx): Promis
 }
 
 /**
- * O usuário está na equipe que recebe a decisão (`decisionTeamOf`) de algum
- * cliente não arquivado? É o único push que a agência recebe hoje (a falha
- * de publicação, com o reserva owner/admin e o autor, é da Fase C): o botão
- * "Avisos neste aparelho" do painel só aparece para quem está aqui (owner e
- * admin, que enxergam todos os clientes sem vínculo, não recebem nada).
+ * O usuário recebe algum push da agência? É quem está na equipe que recebe a decisão do
+ * cliente (`decisionTeamOf`: gestor ou criador vinculado a um cliente não arquivado) ou quem
+ * recebe o aviso "Post não publicado" do motor (passo C2 da Fase C, `notifyPostPublishFailed`:
+ * os gestores do cliente; o reserva owner/admin ativo de `publishingManagers`, quando algum
+ * cliente não arquivado está sem gestor ativo; e o autor do post). O botão "Avisos neste
+ * aparelho" do painel só aparece para quem está aqui.
  */
 export async function receivesAgencyPush(userId: number, db: DbOrTx): Promise<boolean> {
-  const [row] = await db
+  const [team] = await db
     .select({ id: clientUser.id })
     .from(clientUser)
     .innerJoin(users, eq(users.id, clientUser.userId))
@@ -273,7 +275,73 @@ export async function receivesAgencyPush(userId: number, db: DbOrTx): Promise<bo
       ),
     )
     .limit(1);
-  return row !== undefined;
+  if (team !== undefined) {
+    return true;
+  }
+  // Reserva da falha de publicação: owner e admin ativos da agência, só enquanto houver um
+  // cliente não arquivado sem gestor ativo — é o único caso em que `publishingManagers` os
+  // chama (havendo gestor, o aviso vai só para ele e o autor).
+  const [reserve] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      and(
+        eq(users.id, userId),
+        inArray(users.role, [RoleName.Owner, RoleName.Admin]),
+        eq(users.type, UserType.Agency),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (reserve !== undefined) {
+    const managerUser = aliasedTable(users, 'manager_user');
+    const [unmanaged] = await db
+      .select({ id: clients.id })
+      .from(clients)
+      .where(
+        and(
+          isNull(clients.deletedAt),
+          notExists(
+            db
+              .select({ id: clientUser.id })
+              .from(clientUser)
+              .innerJoin(managerUser, eq(managerUser.id, clientUser.userId))
+              .where(
+                and(
+                  eq(clientUser.clientId, clients.id),
+                  eq(clientUser.role, RoleName.Gestor),
+                  eq(managerUser.type, UserType.Agency),
+                  eq(managerUser.isActive, true),
+                  isNull(managerUser.deletedAt),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1);
+    if (unmanaged !== undefined) {
+      return true;
+    }
+  }
+  // Autor de um post (não excluído) de cliente não arquivado: recebe a falha dele.
+  const [author] = await db
+    .select({ id: posts.id })
+    .from(posts)
+    .innerJoin(users, eq(users.id, posts.createdBy))
+    .innerJoin(clients, eq(clients.id, posts.clientId))
+    .where(
+      and(
+        eq(posts.createdBy, userId),
+        isNull(posts.deletedAt),
+        eq(users.type, UserType.Agency),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+        isNull(clients.deletedAt),
+      ),
+    )
+    .limit(1);
+  return author !== undefined;
 }
 
 /**

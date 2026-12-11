@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import type { Page, Route } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import { expectFocusInside } from './approval-helpers';
 import { textContrast } from './contrast-helpers';
@@ -59,6 +59,28 @@ async function insertAccount(seed: {
     ),
   );
   return ulid;
+}
+
+/**
+ * Nenhum texto da região vaza do próprio elemento nem passa da largura da janela: cada linha,
+ * parágrafo e célula com `scrollWidth == clientWidth`, e a borda direita dentro da tela. Um
+ * contêiner com `overflow-hidden` esconderia o vazamento da conferência da página inteira.
+ */
+async function expectEveryTextFits(region: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      region.evaluate((root) => {
+        const width = document.documentElement.clientWidth;
+        const elements = [root, ...Array.from(root.querySelectorAll('li, p, dt, dd, h3, a'))];
+        return elements
+          .filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return element.scrollWidth - element.clientWidth > 0 || Math.round(rect.right) > width;
+          })
+          .map((element) => (element.textContent ?? '').slice(0, 40));
+      }),
+    )
+    .toEqual([]);
 }
 
 /**
@@ -343,26 +365,66 @@ test.describe('Instagram: Saúde das integrações', () => {
     await expectFocusInside(page);
   });
 
-  test('@usuário e erro longos sem espaço não alargam a tela (saúde e página do cliente)', async ({
+  test('@usuário e erro longos sem espaço não alargam a tela (saúde, histórico e página do cliente)', async ({
     page,
   }) => {
     const client = await planningClient(`Cliente Longo ${suffix()}`);
     const gestor = await agencyUser('gestor', [client.id]);
     const username = `conta_${'x'.repeat(110)}_${suffix()}`;
-    await insertAccount({
+    const accountUlid = await insertAccount({
       clientId: client.id,
       username,
       status: 'expired',
       expiresInDays: -1,
       lastError: `Erro_${'y'.repeat(300)}`,
     });
+    // Uma chamada do motor com o texto técnico longo da API (quem grava é o PublishLogger, C2).
+    const technical = `Instagram API: Invalid_OAuth_access_token_${'w'.repeat(260)}`;
+    await withDatabase(async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `insert into posts (ulid, client_id, social_account_id, type, caption, status,
+           approval_status, current_version)
+         select $1, $2, id, 'feed_image', 'Post do histórico', 'failed', 'approved', 1
+           from social_accounts where ulid = $3
+         returning id`,
+        [newUlid(), client.id, accountUlid],
+      );
+      await db.query(
+        `insert into publish_logs (post_id, attempt, stage, request, succeeded, error, created_at)
+         values ($1, 2, 'container', '{}'::jsonb, false, $2, now())`,
+        [rows[0]?.id, technical],
+      );
+    });
     await login(page, gestor.email);
     await page.waitForURL('**/painel');
     await page.goto('/painel/integracoes');
-    await expect(page.getByText(`@${username}`)).toBeVisible();
+    const list = page.getByTestId('saude-contas');
+    await expect(list.getByText(`@${username}`)).toBeVisible();
     await expectNoHorizontalOverflow(page);
+    // O cartão da lista corta o que vaza (overflow-hidden): a página sozinha não acusaria.
+    await expectEveryTextFits(list);
+
+    const history = list.getByRole('button', { name: 'Histórico de publicação' });
+    await waitForHydration(history);
+    await history.click();
+    const heading = list.locator('h3');
+    // Texto em caixa normal no HTML e maiúsculas só pelo CSS (TELAS-379).
+    await expect(heading).toHaveText('Últimas 20 chamadas do motor de publicação');
+    expect(await heading.evaluate((element) => getComputedStyle(element).textTransform)).toBe(
+      'uppercase',
+    );
+    const error = list.getByText(technical);
+    await expect(error).toBeVisible();
+    await expect(list.getByText('tentativa 2')).toBeVisible();
+    expect(await textContrast(error)).toBeGreaterThanOrEqual(4.5);
+    await expectEveryTextFits(list);
+    await expectNoHorizontalOverflow(page);
+    await expect(list.getByRole('button', { name: 'Fechar histórico' })).toBeFocused();
+
     await page.goto(`/painel/clientes/${client.ulid}`);
-    await expect(page.getByTestId('contas-instagram').getByText(`@${username}`)).toBeVisible();
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText(`@${username}`)).toBeVisible();
+    await expectEveryTextFits(accounts);
     await expectNoHorizontalOverflow(page);
   });
 

@@ -1,9 +1,9 @@
-import { Cloud } from 'lucide-react';
 import type { Metadata } from 'next';
 import { forbidden, redirect } from 'next/navigation';
 import { ClientSelector } from '@/components/clients/client-selector';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { PageHeader } from '@/components/layout/page-header';
+import { CloudPicker } from '@/components/media/cloud-picker';
 import { FolderBar } from '@/components/media/folder-bar';
 import { LibraryFilters } from '@/components/media/library-filters';
 import { MediaGrid, type MediaGridItem } from '@/components/media/media-grid';
@@ -11,6 +11,7 @@ import { MediaUploader } from '@/components/media/media-uploader';
 import { Card, EmptyState } from '@/components/ui/display';
 import { Pagination } from '@/components/ui/pagination';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { getLibraryCloudPicker } from '@/server/modules/cloud/queries';
 import { loadMediaLibrary, type MediaLibraryPage } from '@/server/modules/media/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
@@ -70,8 +71,8 @@ function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
   }
   return (
     <EmptyState title="Nenhum arquivo aqui ainda">
-      Envie imagens e vídeos pelo botão "Enviar arquivos". O original fica fora da área pública; a
-      interface usa apenas miniaturas.
+      Envie imagens e vídeos pelo botão "Enviar arquivos" ou escolha do Google Drive / OneDrive do
+      cliente. O original fica fora da área pública; a interface usa apenas miniaturas.
     </EmptyState>
   );
 }
@@ -99,6 +100,10 @@ export default async function MediaPage({
   }
   const library = result;
   const { client, filters, permissions } = library;
+  // Seletor de nuvem só para quem envia mídia neste cliente (MIDIA-090).
+  const cloud = permissions.canUpload
+    ? await getLibraryCloudPicker(ctx, client.ulid, filters.folderUlid)
+    : null;
   const folderLabels = new Map(library.folderOptions.map((folder) => [folder.ulid, folder.label]));
   const items: MediaGridItem[] = library.items.map((item) => ({
     ulid: item.ulid,
@@ -169,18 +174,8 @@ export default async function MediaPage({
                 onFirstPage={library.page === 1}
               />
             )}
-            {permissions.canConnectCloud && (
-              <p
-                className="flex items-start gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-600 dark:border-slate-600 dark:text-slate-300"
-                data-testid="cloud-notice"
-              >
-                <Cloud aria-hidden="true" size={16} strokeWidth={1.7} className="mt-px shrink-0" />
-                <span>
-                  Google Drive e OneDrive: escolher arquivos da nuvem do cliente chega na próxima
-                  fase do sistema. Por enquanto, baixe o arquivo da nuvem e envie por "Enviar
-                  arquivos".
-                </span>
-              </p>
+            {cloud !== null && (
+              <CloudPicker key={`nuvem:${client.ulid}:${filters.folderUlid ?? ''}`} data={cloud} />
             )}
             <FolderBar
               clientUlid={client.ulid}
