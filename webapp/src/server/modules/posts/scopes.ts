@@ -50,6 +50,28 @@ export const postScopes = Object.freeze({
   eligibleForPublishing: (now: Date): SQL =>
     or(postScopes.due(now), postScopes.retryDue(now), postScopes.stuckPublishing()) as SQL,
 
+  /**
+   * O que o despachante enfileiraria agora ou mais tarde: aprovado ou agendado com data (vencida
+   * ou não), falho transitório com tentativa sobrando e o retry marcado, ou preso em "Publicando"
+   * — o `eligibleForPublishing` sem o limite da data. Para o `cli posts:cancel`: depois de
+   * restaurar um backup ou de recomeçar a importação, um post que já está no Instagram pode
+   * voltar agendado para uma data que ainda não chegou.
+   */
+  pendingPublication: (): SQL =>
+    or(
+      and(
+        or(eq(posts.status, PostStatus.Approved), eq(posts.status, PostStatus.Scheduled)),
+        isNotNull(posts.scheduledAt),
+      ),
+      and(
+        eq(posts.status, PostStatus.Failed),
+        eq(posts.lastErrorIsPermanent, false),
+        lte(posts.publishAttempts, MAX_PUBLISH_ATTEMPTS),
+        isNotNull(posts.nextAttemptAt),
+      ),
+      postScopes.stuckPublishing(),
+    ) as SQL,
+
   /** Sem lock ou com lock de 15 min ou mais. */
   unlocked: (now: Date): SQL =>
     or(isNull(posts.lockedAt), lte(posts.lockedAt, lockCutoff(now))) as SQL,

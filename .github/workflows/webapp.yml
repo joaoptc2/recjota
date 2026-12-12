@@ -233,7 +233,7 @@ jobs:
       - name: Caddyfile válido e logs do Caddy sem segredos
         run: |
           docker run --rm -e APP_DOMAIN=app.exemplo.com.br -e ACME_EMAIL=ti@exemplo.com.br \
-            -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+            -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           # Tokens na URL, query de /api/* e do /primeiro-acesso e cabeçalhos
           # (Referer, Next-Router-State-Tree, Next-Url, Location...) não podem

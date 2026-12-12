@@ -612,7 +612,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
     cron_heartbeat, redis}}`, cada check `{ok, detail}` com detalhe curto
     (código ou nome do erro, nunca a mensagem), 200 "ok" ou 503 "degraded".
     Batimento com mais de 20 min (ou nenhum) derruba para 503: é o contrato
-    do monitoramento externo (DEPLOY.md, passo D4b).
+    do monitoramento externo (DEPLOY.md, seção 9.1).
 - **Disparo à mão:** a CLI de manutenção (seção 31) enfileira os mesmos jobs
   que os agendadores (`system:healthcheck`, `reports:monthly`,
   `metrics:sync-accounts --dia`, `metrics:sync-posts`, `media:derivatives`) ou
@@ -851,6 +851,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   quando mudam os enums do Laravel (`app/Support/Enums`,
   `InvalidStateTransition.php`, `config/agency.php`), lidos pelo teste de
   paridade.
+- **Documentação conferida:** `tests/unit/docs/` roda no `npm test` (projeto
+  unit) e confere as listas de paridade (`paridade-consistencia.test.ts`) e o
+  DEPLOY.md e o MANUAL.md contra o código (`implantacao-manual.test.ts`, seção
+  32), inclusive a tag do Caddy no workflow do CI.
 
 ## 12. Deploy na VPS
 
@@ -866,8 +870,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - **Backups:** o volume `backups` é gravado pelo serviço `backup`
   (`/backups`) e montado **só leitura** no `web` (`BACKUP_PATH=/data/backups`),
   que só lista e entrega (seção 29). O backup cobre só o banco: a mídia e os
-  PDFs ficam no volume `storage`, cujo backup entra no DEPLOY.md (passo D4b).
-- Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`.
+  PDFs ficam no volume `storage`, cujo backup está no DEPLOY.md (8.2: `tar` do volume
+  `recjota_storage` por um container `alpine:3`; 8.3: cópia semanal cifrada com `gpg` para fora
+  da VPS; 8.5 e 8.6: restaurar e testar a restauração todo mês).
+- Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`, `caddy_config`.
 - `docker/entrypoint.sh` roda as migrations no start do `web`.
 - **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
   com o Debian fixado de propósito (`ARG DEBIAN_RELEASE=trixie`): a tag
@@ -889,8 +895,8 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - **Logs com rotação** em todos os serviços (âncora `x-logging`: driver
   `local`, 5 arquivos de 20 MB por container): sem isso o json-file padrão
   cresce sem limite (o Caddy grava uma linha por requisição) e o disco da
-  VPS, onde também fica o volume do Postgres, enche. Alternativa global para
-  o DEPLOY.md da Fase D: `/etc/docker/daemon.json` com
+  VPS, onde também fica o volume do Postgres, enche. O DEPLOY.md (2.5) também
+  põe a rotação global no `/etc/docker/daemon.json` com
   `{"log-driver":"local","log-opts":{"max-size":"20m","max-file":"5"}}` e
   `systemctl restart docker` (só vale para containers criados depois); o
   compose continua sendo a fonte de verdade, e mudar `logging` recria os
@@ -924,12 +930,25 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   /app/worker/dist/<script>.js …` ou `docker compose exec worker …`. O job
   `docker` do CI roda a ajuda das duas primeiras na imagem e confere os códigos
   de saída (sem equivalente = 3; importador sem `LARAVEL_*` = 1).
-- `docs/DEPLOY.md` (passo D4b): Ubuntu, Docker, DNS, `.env`, `docker compose up -d`,
-  atualização com `git pull && docker compose up -d --build`, restauração de
-  backup e o dia da troca com o importador (`dist/import-laravel.js`, que lê a
-  cópia do MySQL, decifra os tokens com a `APP_KEY` do Laravel, cifra com a nova
-  e copia os arquivos) — a sequência e os comandos estão nos "Contratos para o
-  D4b" da seção 31.
+- **Caddy fixado em `caddy:2.11.9`** (compose, CI e `scripts/check-caddy-logs.sh`, a mesma tag
+  exata): o Caddyfile foi conferido contra o código do Caddy 2.11.9 (seção 32). A versão
+  mínima é a **2.11.5**: `write_idle` e `read_body_idle` não existem da 2.11.0 à 2.11.4 (o
+  Caddyfile é recusado com "unrecognized timeouts option" e o Caddy não sobe), e a tag
+  flutuante `caddy:2.11` em cache numa VPS ou num espelho podia ser uma dessas. Sem prazo total
+  de resposta e sem buffer: a exportação .zip (seção 30) e a mídia de `/m/<token>` saem sem
+  `Content-Length`, e o Caddy repassa cada pedaço na hora; só cai a conexão parada por 1 min
+  (`servers { timeouts { write_idle 1m read_body_idle 1m } }`, recomeçados a cada escrita ou
+  leitura, sem taxa mínima). Trocar de versão pede conferir o Caddyfile de novo; o teste
+  `tests/unit/docs/implantacao-manual.test.ts` recusa tags diferentes, tag sem a versão exata
+  (`x.y.z`) ou abaixo da 2.11.5, `response_buffers`, `flush_interval`, e no bloco `timeouts`
+  qualquer coisa além de `write_idle`, `read_body_idle`, `read_header` e `idle` com uma duração
+  só.
+- `docs/DEPLOY.md` (passo D4b, seção 32): o guia para quem não programa — requisitos, servidor
+  (usuário sem root, ufw, atualizações, Docker oficial, rotação de logs, UTC), código e imagem,
+  o `.env` variável por variável, primeira subida, o dia da troca com o importador, Caddy,
+  backups, monitoramento, operação (CLI, atualizar, reiniciar, disco, certificados), o roteiro
+  com as APIs reais e a solução de problemas. Conferido contra o código por
+  `tests/unit/docs/implantacao-manual.test.ts`.
 
 ## 13. Fases
 
@@ -940,6 +959,10 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | C — Integrações | Instagram (OAuth, tokens, motor de publicação, webhook, saúde), Drive/OneDrive |
 | D — Operação | métricas, relatórios, configurações/saúde, auditoria, LGPD, backup, importador do Laravel, deploy |
 | E — Revisão | revisão multilente, e2e completos, documentação final |
+
+**Fases A a D concluídas.** A Fase D terminou no passo D4b (seção 32: `docs/DEPLOY.md`,
+`docs/MANUAL.md` e os testes da documentação); o que só se confere com as contas reais vai para
+o dia da troca (roteiro da seção 11 do DEPLOY.md) e, com o resto, para a Fase E.
 
 Pendências já conhecidas, com a fase de destino: `docs/PENDENCIAS.md`.
 
@@ -4272,7 +4295,9 @@ no portal). Onde mora cada coisa:
 ### Web Push ("Avisos neste aparelho")
 
 - **Chaves VAPID** em `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e
-  `VAPID_SUBJECT` (geradas com `npx web-push generate-vapid-keys`, em
+  `VAPID_SUBJECT` (geradas com `npx web-push generate-vapid-keys` fora do Docker; na VPS, com a
+  imagem do worker, o comando `VAPID_GENERATE_COMMAND` de `src/server/push/config.ts`, o mesmo
+  do DEPLOY.md, seção 4 — em
   qualquer máquina). São opcionais: sem elas, ou com uma delas fora do
   formato (base64url, pública de 65 bytes começando em 0x04, privada de 32),
   o sistema sobe normalmente, o push fica desligado, o worker e o `migrate`
@@ -5726,8 +5751,8 @@ D3; o importador e a CLI no container, do D4a (seção 31); o guia de implantaç
   no mesmo dia custam no máximo uma chamada a mais, nenhuma se a coleta da conta
   já passou. Só a confirmação positiva fica guardada (negativa marca a conta;
   falha transitória não guarda). Com o Redis fora, aviso no log e confirma
-  direto, uma chamada por post, como antes. Conferir com a Meta real no passo D4b
-  (PENDENCIAS).
+  direto, uma chamada por post, como antes. Conferir com a Meta real fica para o dia da troca
+  (DEPLOY.md, roteiro 11.3; PENDENCIAS, Fase E).
   A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
   com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
   reconexão não marca a conta nova. Cifra que não decifra conta como sem token
@@ -6295,12 +6320,12 @@ nem no payload: só ids e o mês").
     `generated_by`, `generated_at` e `sent_at` ficam no próprio relatório.
   - Backup: o `backup.sh` só copia o banco (`pg_dump`); os PDFs, como a
     mídia, estão sob `STORAGE_PATH` (volume `storage`) e **não** entram no
-    backup diário — o backup do volume entra no DEPLOY.md (passo D4b,
-    PENDENCIAS). O expurgo dos pedidos falhos com mais de 7 dias entrou no
+    backup diário — o backup do volume está no DEPLOY.md (8.2, passo D4b).
+    O expurgo dos pedidos falhos com mais de 7 dias entrou no
     `limpar-logs` (seção 29).
 - **D4 (importador, CLI, deploy) — importador e CLI cumpridos no passo D4a
   (seção 31: PDFs copiados no mesmo caminho relativo, com os ids do Laravel;
-  `reports:monthly` na CLI); o deploy fica para o D4b:**
+  `reports:monthly` na CLI); o deploy, no D4b (seção 32):**
   - `reports` com as colunas do Laravel: `ulid`, `client_id`, `period_start`
     e `period_end` (`'AAAA-MM-DD'`), `path` (relativo), `size_bytes`,
     `generated_by` (id do usuário importado, nulo se não houver),
@@ -6366,7 +6391,7 @@ Passo D3a da Fase D: o batimento do worker com os alertas de sistema, a lista
 de jobs falhados com "Tentar de novo", os backups do banco em Configurações, o
 `/api/health` com a paridade do `HealthController` e a retenção dos logs. A
 LGPD é do passo D3b (seção 30; a auditoria na tela, da Fase E); o importador e a
-CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (contratos no fim).
+CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (seção 32).
 
 ### Onde fica
 
@@ -6492,8 +6517,8 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (contratos no fim)
 - **Worker parado (CLIENTES-273):** o alerta só sai quando o worker volta —
   quem o envia é o próprio batimento, e o e-mail sai pela fila `mail` do mesmo
   worker. Enquanto isso, quem denuncia é o `/api/health` (503) e o aviso
-  vermelho de Configurações. O monitoramento externo do `/api/health` entra no
-  DEPLOY.md (passo D4b).
+  vermelho de Configurações. O monitoramento externo do `/api/health` está no
+  DEPLOY.md (9.1).
 
 ### Jobs falhados e "Tentar de novo"
 
@@ -6554,7 +6579,7 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (contratos no fim)
   apagado na falha, retenção de 14 dias (`BACKUP_RETENTION_DAYS`) só depois de
   um dump bem-sucedido. O web **não** roda `pg_dump`: não há "Fazer backup
   agora" na tela; o vazio diz o comando ("docker compose exec backup backup.sh
-  once"), que entra no DEPLOY.md (passo D4b).
+  once"), que está no DEPLOY.md (8.1).
 - **Lista** (`listBackups`, `viewAny` em Setting): `BACKUP_PATH` (volume
   `backups` montado só leitura no web), só nomes da allowlist estrita
   (`parseBackupFilename`: o formato acima, com data e hora que existem, até 64
@@ -6576,7 +6601,7 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (contratos no fim)
   cabeçalhos; sem corpo (HEAD ou arquivo de 0 byte) o arquivo aberto é
   fechado na hora, sem esperar o coletor de lixo.
 - **O backup só copia o banco.** A mídia e os PDFs ficam no volume `storage`;
-  o backup desse volume entra no DEPLOY.md (PENDENCIAS, passo D4b).
+  o backup desse volume está no DEPLOY.md (8.2).
 
 ### `/api/health` e `/api/health/live`
 
@@ -6693,7 +6718,7 @@ pendência 2 da D3b).
   um contexto de owner) ou o `job.retry('failed')` do BullMQ; `queue-drain`,
   `cache-clear`/`cache-build` e `schedule-run` não têm equivalente (worker
   persistente, sem cache de config).
-- **D4b — DEPLOY.md:** os backups ficam no volume `backups` (`/backups` no
+- **D4b — DEPLOY.md (cumprido, seção 32):** os backups ficam no volume `backups` (`/backups` no
   serviço `backup`, `/data/backups` só leitura no `web`); restaurar com
   `gunzip -c recjota-….sql.gz | docker compose exec -T postgres psql -U … -d …`;
   baixar uma cópia por semana para fora do servidor; backup do volume
@@ -7001,7 +7026,7 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
 - Tela de auditoria → Fase E.
 
-### Contratos para o D4 (cumpridos no passo D4a, seção 31; o DEPLOY.md fica para o D4b)
+### Contratos para o D4 (cumpridos nos passos D4a, seção 31, e D4b, seção 32)
 
 - **Importador — cumprido:** traz `activity_log` inteira, inclusive os registros das exclusões feitas no
   Laravel — a poda corta o que passou de 365 dias. Cliente excluído no Laravel simplesmente não vem; cliente arquivado vem com
@@ -7017,8 +7042,9 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   `{ name, files, people }`.
 - **CLI de exportação:** não há (a tela cobre o cliente ativo). Para um arquivado, o caminho é
   desarquivar e exportar pela tela.
-- **DEPLOY.md (passo D4b):** a exportação de um cliente grande leva minutos numa resposta só: o proxy (Caddy)
-  não pode cortar por tempo de leitura/escrita nem guardar a resposta em buffer.
+- **DEPLOY.md (passo D4b, cumprido):** a exportação de um cliente grande leva minutos numa resposta só: o proxy
+  (Caddy) não pode cortar por tempo de leitura/escrita nem guardar a resposta em buffer — o
+  Caddyfile conferido para o Caddy 2.11.9, mínimo 2.11.5 (seções 12 e 32).
 
 ### Testes
 
@@ -7056,8 +7082,8 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 
 Passo D4a. O passo D4 foi dividido: aqui o importador dos dados do Laravel, a CLI de manutenção
 no container e as pendências que a D3b deixou; o guia de implantação (`docs/DEPLOY.md`), o
-manual (`docs/MANUAL.md`) e a conferência com as APIs reais no dia da troca são do passo D4b,
-que usa os contratos do fim desta seção.
+manual (`docs/MANUAL.md`) e o roteiro de conferência com as APIs reais no dia da troca são do
+passo D4b (seção 32), que cumpriu os contratos do fim desta seção.
 
 ### Onde fica
 
@@ -7264,6 +7290,8 @@ conhecida, URL com senha errada e chave errada.
 | `clients:erase <ULID> [--confirmar="Nome"]` | `deleteClientData` com o `systemContext()` (também o arquivado); sem `--confirmar`, pergunta o nome no terminal; fora de um terminal, recusa |
 | `media:cleanup-temp [--orfaos]` | a limpeza de hora em hora (temporários, pendentes velhos, pastas órfãs); o `--orfaos` do Laravel é aceito e não muda nada (as órfãs sempre saem) |
 | `media:derivatives [--limite=N]` | enfileira a miniatura de toda mídia `pending` (depois da importação) |
+| `posts:due [--limite=N]` | lista o que o despachante publicaria ao ligar o worker (`listPostsDueForPublishing`: o mesmo escopo `eligibleForPublishing`, sem o filtro do lock, menos a aprovação de outra versão); passo D4b, seção 32 |
+| `posts:cancel <ULID>` | `cancelDuePost`: tira da fila (→ "Cancelado") um post dessa lista que já está no Instagram, depois de restaurar um backup; recusa o que não sairia e o travado pelo motor; passo D4b, seção 32 |
 
 Sem equivalente (código 3, com a explicação): `queue-drain`/`queue:work` (o worker é
 permanente), `cache-clear`/`optimize:clear` e `cache-build`/`optimize` (sem cache de
@@ -7320,7 +7348,14 @@ variáveis que faltam (sem valor) e manda rodar pelo container do worker.
   procurados; controles inseguros do texto removidos com aviso; cache da marca limpo depois do
   commit; temporários `.importacao.part` de uma cópia interrompida apagados na retomada.
 
-### Contratos para o D4b
+### Contratos para o D4b (cumpridos no passo D4b, seção 32)
+
+O DEPLOY.md (seção 6) segue esta sequência e estas regras, com os desvios registrados na
+seção 32: o dump entra no MariaDB pelo stdin (`docker exec -i … mariadb … < laravel.sql`), não
+pela pasta `docker-entrypoint-initdb.d`; o arquivo de segredos fica em
+`/root/troca/importacao.env`, com a senha do MariaDB gerada dentro dele; e a pasta
+`storage/app` extraída fica em `/root/troca/laravel-storage` (dentro da pasta 0700 do root), não
+em `/srv/laravel-storage`.
 
 **Variáveis novas** (no `.env.example`, vazias; só o importador as lê e nunca são gravadas no
 `.env` de produção): `LARAVEL_DATABASE_URL` (`mysql://usuario:senha@host:porta/banco` da cópia
@@ -7384,9 +7419,10 @@ compose é de interpolação do arquivo, não do container); no passo 11, `shred
    `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` para as
    miniaturas pendentes.
 10. Recadastrar os callbacks e o webhook (Meta, Google, Microsoft; PENDENCIAS) e virar o DNS.
-11. Limpar: `docker rm -f laravel-mysql`, `shred -u /root/importacao.env`, `unset` das
-    variáveis `LARAVEL_*` no shell, apagar `laravel.sql` e `/srv/laravel-storage` (depois de
-    conferir).
+11. Limpar: `docker rm -fv laravel-mysql` (com o `-v`: a imagem do MariaDB declara um volume
+    com a cópia do banco, que o `rm` sem ele deixava no disco — corrigido no passo D4b),
+    `shred -u /root/importacao.env`, `unset` das variáveis `LARAVEL_*` no shell, apagar
+    `laravel.sql` e `/srv/laravel-storage` (depois de conferir).
 
 **O que conferir depois:** o relatório (contagens por tabela batem com o Laravel; avisos
 lidos); um login com a senha antiga de uma pessoa da agência e de uma do portal (o hash vira
@@ -7436,3 +7472,257 @@ monitoramento externo do `/api/health` (seção 29); as chaves VAPID.
 - E2E: `tests/e2e/importacao.spec.ts` (o usuário importado entra pela tela com a senha antiga,
   o hash vira argon2id).
 - Dependências: `@node-rs/bcrypt` (seção 14); `mysql2` já estava.
+
+## 32. Fase D — implantação e manual: como ficou e decisões
+
+Passo D4b, o último da Fase D: o guia de implantação, o manual de uso, os testes que os conferem
+contra o código, o proxy conferido para a versão da imagem e as pendências que a D4a deixou.
+
+### Onde fica
+
+- `docs/DEPLOY.md`: guia para quem não programa, em 12 seções (requisitos; servidor; código e
+  imagem; `.env`; primeira subida; dia da troca; Caddy; backups; monitoramento; operação; roteiro
+  com as APIs reais; solução de problemas). Todo comando foi rodado aqui ou, o que depende de
+  daemon Docker e de contas reais, conferido contra o compose, o Dockerfile e o código (e dito
+  como tal no texto). Exemplos só com marcadores (`<seu-domínio>`, `<senha>`).
+- `docs/MANUAL.md`: manual da agência e dos clientes, por papel (a tabela vem da matriz de
+  `src/shared/enums/permission.ts` e das policies) e por tarefa, com os rótulos exatos das telas
+  entre aspas retas; nomes do navegador ou do celular vão em itálico. Descreve só o que existe
+  (o portal mostra "Calendário", "Arquivos" e "Solicitações" com "em breve"; instalar como app é
+  pelo menu do navegador, sem botão próprio).
+- `tests/unit/docs/implantacao-manual.test.ts`: as checagens da documentação (abaixo).
+
+### Testes da documentação
+
+Funções puras sobre o texto; cada uma roda nos documentos reais (nenhum problema) e em texto
+montado com o defeito (citado com a linha). Conferem: (1) toda variável do `.env.example`
+explicada no DEPLOY.md, e toda variável citada nos dois documentos existente no `.env.example`,
+no `env.ts` ou no importador — as de terceiros (imagem do MariaDB, cliente MySQL, `psql`, o
+`.env` do Laravel) numa lista com o motivo; (2) subcomando e serviços de todo `docker compose`,
+e volumes e rede `recjota_*`, contra o `docker-compose.yml`; (3) caminhos da imagem: bundles de
+`/app/worker/dist` contra o `scripts/build-worker.mjs`, o resto contra Dockerfile e compose
+(arquivos dentro das pastas de dados do compose, como `/backups/…`, são do volume); (4) comandos
+e opções da CLI (`COMMANDS`, apelidos do Laravel, globais do Artisan), do importador
+(`IMPORT_CLI_OPTIONS`, exportado do `command.ts` para isto) e do `create-owner`; a tabela da
+seção 10 cita todo comando que faz algo; (5) rotas do webapp contra `src/app` (grupos
+transparentes, `<token>`/`[REDACTED]` casam com segmento dinâmico) e as do Laravel citadas na
+troca só as listadas e inexistentes no webapp; (6) rótulos entre aspas do MANUAL.md contra o
+**texto que a tela mostra** em `src/`: o código passa pelo esbuild (que tira os comentários sem
+mudar os literais), e saem os comentários de JSX, os valores de `aria-*`, o conteúdo de elementos
+`sr-only` e o `metadata`/`generateMetadata` das páginas (o título da aba não é texto da tela) —
+vale o texto visível, o `title` e o `placeholder`; texto com `${…}` que começa por texto fixo
+também produz o rótulo; rótulo quebrado em duas linhas vale; (7) nada com cara de segredo (chave
+`base64:`, hex longo, blob com maiúsculas, minúsculas e dígitos, prefixos de token, chave privada,
+senha em URL, variável secreta com valor que não seja marcador, e `-e NOME=` de variável secreta
+com qualquer valor, inclusive `"$NOME"`); (8) a ordem da troca: parar o Laravel e a trava antes do
+primeiro comando do importador; o worker — ligado por `up`/`start`/`restart`/`create` (com ou sem
+`-d`/`--detach`), por `run` sem script avulso ou por `docker start` do container — só depois do
+último comando do importador e de outra trava, e ligado ao menos uma vez; nenhum `up` sem
+serviços; o ensaio com a faixa de passos que chega ao simular, citando o "Parar o Laravel", a
+importação e o 6.11 só para negá-los; a trava do 6.11 com o Laravel parado, a importação e os
+arquivos e as datas; a conferência (6.12) com a troca do monitor, o primeiro post agendado na hora
+e a renovação de token; o "Recomeçar do zero" com a lista do que o worker publicou antes do
+`dropdb`, o `FLUSHALL` antes do `web`, o `posts:cancel`, o `posts:due` e uma trava, sem ligar o
+worker; o plano de volta com o cron do Laravel por último — a primeira menção a recriá-lo, em
+qualquer passo — (depois de parar o worker, listar o que o sistema novo publicou, voltar o DNS,
+apagar o `down`, o `UPDATE` que cancela esses posts no Laravel — inclusive os falhos e os
+"Publicando" — e uma trava); a restauração (8.4) com o worker parado antes do `psql`, a lista do
+publicado desde o backup antes dele, o `FLUSHALL` antes do `web`, o `posts:due` pelo `run` e a
+trava com o `posts:cancel` e o aviso do Story antes do worker; nenhum `docker compose exec worker`
+com o worker parado; a limpeza com `docker rm -v` no MariaDB, `shred -u` (nunca `rm`) no arquivo
+de segredos e no dump e `unset` nas variáveis secretas; nenhum `docker run` com porta publicada,
+rede do host ou `--privileged`; as permissões (`chmod 600 .env`, `install -d -m 700` nas pastas da
+troca e dos backups — nunca `mkdir` —, o arquivo de segredos criado 0600, `umask 077` e
+`chmod 600` no script semanal e ele 0700); (9) a mesma tag **exata** (`x.y.z`) do Caddy no compose,
+no CI e no script de logs (comentário não conta), numa versão que conhece as opções do Caddyfile
+(`write_idle`/`read_body_idle` a partir da 2.11.5); no Caddyfile nada de mudança no repasse da
+resposta (`response_buffers`, `flush_interval`) nem de prazo do transporte até o web
+(`read_timeout`, `write_timeout`), e no bloco `timeouts` só `write_idle`, `read_body_idle`,
+`read_header` e `idle` com uma duração só (nem prazo total nem taxa mínima); (10) no compose, só o
+`caddy` publica portas, e nenhum serviço usa `network_mode`/`pid`/`ipc` do host nem roda
+privilegiado; (11) a conversão do `TIMEDIFF` que o DEPLOY.md ensina passa no importador (o valor de
+antes recusado, o de depois aceito), todo exemplo de fuso dos parágrafos do `LARAVEL_DB_TIME_ZONE`
+(DEPLOY.md e `.env.example`) o importador aceita, o próximo passo e o recomeçar que o importador
+imprime são os comandos do DEPLOY.md (6.11 e 6.9), e o gerador do VAPID é o mesmo no DEPLOY.md,
+no `.env.example` e no aviso do start. A seção de um título vai até o próximo título de mesmo
+nível **fora** dos blocos de código (o `# …` de um script não corta a seção).
+
+`tests/unit/docs/backup-semanal.test.ts` roda o script do backup semanal (8.2) **de verdade**,
+copiado do DEPLOY.md (só o destino e a pasta do compose trocados), com `docker`, `df` e `date`
+substitutos que simulam o disco (cada arquivo do destino guarda o tamanho que "ocupa"): o disco
+recomendado com as duas cópias antigas faz o backup; a mídia maior que o disco para sem encher,
+deixa a cópia mais recente e manda para a 10.5, e seguindo a 10.5 o backup roda; o tar que falha
+deixa só o `.part`, que sai na execução seguinte sem levar a última cópia boa.
+
+### Decisões registradas
+
+- **Caddy fixado em 2.11.9, a versão exata** (antes `caddy:2`, que muda de versão sem aviso, e
+  depois `caddy:2.11`, também flutuante). Conferido no código-fonte do Caddy 2.11.9 (o módulo Go
+  baixado pelo proxy de módulos; o binário não foi executado aqui, e o CI roda `caddy validate`
+  e `scripts/check-caddy-logs.sh` com a imagem `caddy:2.11.9`): resposta sem `Content-Length` é
+  repassada pedaço a pedaço, sem buffer; o `encode` não comprime `application/zip`, `image/*` nem
+  `video/*`; não há prazo total de escrita por padrão. O Caddyfile fixa `write_idle 1m` e
+  `read_body_idle 1m` (recomeçados a cada escrita ou leitura, sem o segundo valor, que seria uma
+  taxa mínima e cortaria o download lento), para não depender do padrão da versão: a exportação
+  .zip de minutos continua enquanto anda, e a conexão parada cai. **Versão mínima 2.11.5:** o
+  `serveroptions.go` (`caddyconfig/httpcaddyfile`) da v2.11.0 à v2.11.4 não conhece
+  `write_idle` nem `read_body_idle` (o bloco `timeouts` só aceita `read_body`, `read_header`,
+  `write` e `idle`, e o resto é "unrecognized timeouts option": o Caddy não sobe); a v2.11.5 e a
+  v2.11.9 conhecem. A tag flutuante `caddy:2.11` em cache numa VPS ou num espelho podia ser uma
+  das antigas e derrubar o site inteiro; com a tag exata, não. O Docker Hub publica `2.11.9` (a
+  `2.11.5` não tem tag própria lá).
+- **Dia da troca, desvios dos contratos da seção 31:** o dump entra no MariaDB temporário pelo
+  stdin (`docker exec -i laravel-mysql sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb
+  …' < laravel.sql`), depois de esperar o fim da inicialização (`init process done` no log e
+  `mariadb-admin ping`): com a pasta `docker-entrypoint-initdb.d`, o "ready for connections"
+  aparece duas vezes (o servidor provisório da carga e o definitivo) e o importador podia
+  começar com a carga pela metade; pelo stdin o fim e o erro da carga ficam visíveis. A senha
+  do MariaDB é gerada com `openssl rand` direto no arquivo 0600 `/root/troca/importacao.env`
+  (nunca na linha de comando) e chega ao container só pelo nome (`-e MARIADB_ROOT_PASSWORD`).
+  A restauração do banco usa o `psql` do serviço `backup`, que já tem as credenciais.
+- **Parar o Laravel** (o Laravel não tem worker): tirar a tarefa do hPanel › Tarefas Cron e
+  criar `storage/framework/down` com `{}` (a manutenção do Laravel por arquivo: 503 em todas as
+  rotas e o agendador não roda nada). O DEPLOY.md põe uma "Trava" de três caixas antes do
+  importador e outra antes de subir o worker; o teste da ordem da troca impede reordenar.
+- **Pendências da D4a resolvidas aqui** (cada uma com teste que falha sem a correção):
+  `--so-arquivos` também recusa o worker ligado, e a mídia que o worker marcou falha porque o
+  original não tinha chegado volta a `pending` quando o original é copiado (condição otimista:
+  ainda falha e sem derivados); a nota dos dados e a falha de cópia dizem "não ligue o worker
+  antes de os arquivos chegarem"; o caminho de arquivo é conferido **cru** (NUL no meio é
+  recusado com o aviso de caminho recusado, nunca "consertado"); `LARAVEL_DB_TIME_ZONE=SYSTEM`
+  é recusado, mandando usar o `@@system_time_zone` ou o `TIMEDIFF` da produção; o worker
+  desligado há pouco faz a mensagem dizer a partir de que hora (UTC, último batimento + 20 min,
+  arredondado para o minuto seguinte) o importador aceita; a pré-checagem e o `--simular`
+  conferem que o `STORAGE_PATH` existe, é pasta e aceita gravação antes de qualquer transação;
+  a CLI aceita e ignora, avisando, as opções reais do Laravel nos apelidos (`model:prune
+  --model=…`, `activitylog:clean --days=… --force`) e as globais do Artisan (`-q`, `-v`, `-n`,
+  `--ansi`…); ambiente inválido mostra a mensagem da validação (qual variável) e manda rodar
+  pelo container do worker; o `queue:retry` não fala mais de "recarregar a página".
+- **Rodada de ajustes do D4b** (verificação independente; cada item com teste ou checagem da
+  documentação que falha sem ele):
+  - *Ensaio sem parar o Laravel:* uma semana antes, os passos 6.4 a 6.8 com o Laravel no ar (o
+    6.3 é pulado: apagar o cron e criar o `down` derrubariam a produção uma semana antes), só o
+    `--simular`; a limpeza do ensaio apaga também o volume do MariaDB e os dados do webapp.
+  - *Arquivos da troca fora do alcance de outros usuários:* o `scp` vai para `~/troca` (0700)
+    do `deploy`, não `/tmp`; a pasta extraída fica em `/root/troca/laravel-storage` (o `a+rX`
+    que o container precisa vale dentro da pasta 0700 do root, e o bind mount do Docker não
+    depende do caminho no host); o conserto da pasta `app/` usa `rm -rf` (o `.gitignore` do
+    Laravel fica para trás no `mv *`).
+  - *MariaDB temporário sem resto:* `docker rm -fv` em todos os pontos (a imagem declara
+    `VOLUME /var/lib/mysql`; sem `-v`, uma cópia do banco do Laravel por tentativa ficava no
+    disco, fora do `shred` e da exclusão LGPD), com a conferência `docker volume ls -qf
+    dangling=true` vazia.
+  - *Plano de volta em ordem possível:* parar o worker, listar no sistema novo (ainda no ar,
+    `psql` no container `backup`) os posts publicados desde a troca, voltar o DNS, apagar só o
+    `down` (o site volta, o cron continua desligado), tirar esses posts da fila do Laravel com um
+    `UPDATE` no phpMyAdmin (→ `canceled`, limpando `next_attempt_at` e `locked_at`, só nos que
+    estão `approved`, `scheduled`, `failed` ou `publishing` — os quatro que o despachante do
+    Laravel pega, `Post::scopeEligibleForPublishing`), trava, e só então o cron. É SQL porque
+    nenhuma tela do Laravel leva a "Cancelado" e editar o post (`UpdatePost`) só devolve a
+    "Aguardando cliente" o aprovado e o agendado: o falho com nova tentativa e o "Publicando"
+    sairiam de novo. O `UPDATE` foi conferido no MariaDB com o esquema do Laravel
+    (`tests/fixtures/laravel/schema.sql`).
+  - *Restauração sem publicar em dobro:* o backup volta "Agendado" (ou "Falhou" com retry, ou
+    "Publicando" sem container) o que foi publicado depois dele, e o despachante não tem piso de
+    data. A restauração (8.4) e a volta de versão com migration (10.3) restauram com o worker
+    parado, zeram o Redis (`redis-cli FLUSHALL`: os jobs guardados levam a chave do post e da
+    versão), sobem só o `web` e listam com `cli posts:due` o que o worker publicaria; o que já
+    está no Instagram sai da fila com `cli posts:cancel <ULID>` (→ "Cancelado", pelas transições
+    legais, auditado; "Publicando" sem container passa por "Falhou" permanente). Nenhuma tela,
+    no Laravel ou aqui, levava a "Cancelado" (POSTS-323): os dois comandos são além do Laravel e
+    só existem na CLI do container (o portal e as telas não mudam). "Recomeçar do zero" (6.9)
+    também zera o Redis, pelo mesmo motivo. A lista prévia, o agendado futuro e o Story vieram na
+    segunda rodada (abaixo).
+  - *Backups com permissão e espaço:* `/srv/recjota-backups` é 0700 do root, e tudo passa pelo
+    script semanal (que roda como root, com `umask 077` e `chmod 600` no fim, porque o
+    `docker compose cp` e o container do `tar` não seguem o `umask`); os `.gpg` vão para a pasta
+    do `deploy` e saem da VPS depois de baixados. O espaço e a retenção foram refeitos na
+    segunda rodada (abaixo).
+  - *Pequenos:* o `TIMEDIFF` sem os segundos e com o sinal (`-03:00:00` vira `-03:00`;
+    `00:00:00` vira `+00:00`), também nas mensagens de recusa do importador; o monitor externo
+    trocado de `/health` para `/api/health` na conferência do dia; `reports:monthly` descrito como
+    o que é (quem já recebeu o mês não recebe de novo; `--sem-envio` só gera); o repositório
+    privado clonado com uma chave de implantação só leitura, nunca token na URL; o aviso do
+    start e o `.env.example` com o mesmo gerador do VAPID do DEPLOY.md e o caminho
+    `/root/troca/importacao.env`.
+  - *Importador, mídia `failed` → `pending`:* a condição vale no próprio UPDATE (ainda `failed`
+    e sem derivados), nunca no status lido no lote — o worker ligado com a cópia em andamento
+    marca falha uma linha que o lote leu `pending` — e vale também para o original já presente
+    (o `--so-arquivos` depois da corrida). `ImportOptions.beforeFileCopy` (só testes) põe o job
+    real do worker no meio da cópia.
+  - *Manual:* os rótulos seguem o que a tela mostra ("Escolher da biblioteca", o segundo
+    "Excluir" que confirma, "Nova tarefa" e depois "Criar tarefa", "Escolher do Google Drive",
+    os filtros "Todos os status"…); botão só de ícone é descrito pelo ícone e pelo nome do
+    `title`; entram "Melhores horários", os contadores da legenda, "Mudar papel" das pessoas do
+    cliente, a cota de 50 publicações em 24 h com o reagendamento, o lembrete "Faltam poucas
+    horas" e a tabela "Quando algo dá errado"; o Gestor só dá acesso a quem já trabalha com ele
+    em outro cliente.
+- **Segunda rodada de ajustes do D4b** (verificação independente; cada item com teste ou
+  checagem da documentação que falha sem ele):
+  - *Backup semanal que não trava:* a primeira versão exigia o dobro do volume livre **antes** de
+    apagar as cópias antigas (o `find -mtime +13` vinha depois do `exit 1`): com o disco
+    recomendado e as duas cópias semanais, ele recusava sempre que a mídia passasse de ~25 GB e,
+    uma vez recusado, nunca mais apagava a cópia velha — e a fronteira do `-mtime +13` (14×24 h)
+    deixava às vezes três cópias. Agora o script apaga o `.part` de uma execução interrompida e
+    as cópias antigas **por contagem** (fica a mais recente de cada tipo, pela ordem do nome, que
+    leva a data e a hora) **antes** de conferir o espaço; exige o volume e mais 2 GB livres; grava
+    o `.tar.gz` como `.part` e só renomeia no fim; e, sem espaço, a mensagem manda para a 10.5,
+    que diz como apagar a cópia que sobrou (depois de conferir que ela já foi levada para fora,
+    8.3) ou aumentar o disco. Depois de cada execução ficam as duas últimas cópias. A conta do
+    disco (40 GB + 4× a mídia) cobre o pico real, que é a cópia cifrada da 8.3 ao lado do volume e
+    das duas cópias; a 8.3 e a conferência mensal (8.6) conferem esse espaço.
+  - *Datas conferidas antes do worker:* o fuso errado do MySQL não dá erro e o worker publicaria
+    nas horas erradas. Um dia antes (6.2), anotam-se o ULID e o horário UTC do "Agendamento" de um
+    post agendado e de um publicado na tela do Laravel (que mostra o UTC ao lado); depois do 6.9,
+    um `psql` no container `postgres` mostra o `scheduled_at` em UTC desses dois, e a trava do
+    6.11 só libera o worker com as datas batendo (o 6.8 não confere data: o `--simular` não grava).
+  - *Recomeçar do zero sem publicar em dobro:* se o worker já ligou, o que ele publicou volta
+    "Agendado" (ou "Falhou", ou "Publicando") na reimportação. O "#### Recomeçar do zero" (6.9)
+    para o worker e lista no `psql` os publicados desde a troca **antes** do `dropdb`; depois de
+    recriar o banco, zerar o Redis e reimportar, cancela cada um com `cli posts:cancel`, confere o
+    `posts:due` e passa por uma trava antes da do 6.11. A recusa do importador ("O banco do webapp
+    já tem dados", `START_OVER`) passou a trazer o `FLUSHALL` e a mandar para esse passo.
+  - *Restauração com a lista exata e o Story:* com o banco atual ainda legível (o caso de voltar
+    uma versão, 10.3), a 8.4 lista no `psql`, com o worker já parado e antes de restaurar, os
+    publicados desde a hora do backup, e a trava cancela cada um. O `cli posts:cancel` passou a
+    aceitar também o post agendado para uma data que ainda não chegou (publicado antes da hora
+    depois do backup, ele voltaria agendado e sairia na data): vale tudo o que o despachante
+    pegaria agora **ou mais tarde** (`postScopes.pendingPublication`, o `eligibleForPublishing`
+    sem o limite da data); rascunho e a aprovação de outra versão continuam recusados. A linha do
+    `cli posts:due` mostra o formato (`PostType.label`): um Story some do perfil em 24 h, e a trava
+    avisa que, restaurando mais de um dia depois, o perfil não serve para conferi-lo.
+  - *Conferência do dia (contratos da seção 31):* a 6.12 ganhou o primeiro post agendado depois da
+    troca saindo na hora (antes só no 11.4, com conta de teste) e uma renovação de token no dia
+    seguinte às 03:00 UTC ("Token vence em" de uma conta abaixo de 10 dias volta a perto de 60:
+    o token importado foi decifrado, renovado na Meta e recifrado). Não há comando da CLI para
+    renovar na hora (`tokens:refresh` explica que a rotina roda sozinha às 03:00), então a
+    conferência é a da rotina.
+  - *Caddy na versão exata:* `caddy:2.11.9` no compose, no CI e no `scripts/check-caddy-logs.sh`
+    (antes `caddy:2.11`, flutuante: uma 2.11.0–2.11.4 em cache não sobe com `write_idle` e
+    `read_body_idle`); o DEPLOY.md (seção 7) diz a versão mínima 2.11.5. Decisão em §12.
+  - *Importador:* o "Próximo passo" do fim da importação (`NEXT_STEP_AFTER_IMPORT`) segue o
+    DEPLOY.md — conferir as datas, virar o DNS, a trava, e só então `docker compose up -d caddy
+    worker backup` e `docker compose exec worker node /app/worker/dist/cli.js media:derivatives`,
+    os comandos completos do shell da VPS — em vez de "ligue o worker"; a ajuda (`--ajuda`) e o
+    `.env.example` ensinam o `TIMEDIFF` sem os segundos e com o sinal, como as recusas.
+  - *Manual:* "Cadastrar cliente" e o "Início do contrato (opcional)"; a tarefa só depois de
+    escolher o cliente no seletor (sem ele, a tela diz "Para criar uma tarefa, escolha o cliente
+    no seletor acima."); a recuperação de senha e o convite descritos pelo texto da tela (o
+    "Recuperar senha" e o "Aceitar convite" são só o título da aba, que a checagem dos rótulos
+    passou a ignorar); os filtros da fila e o "Histórico de publicação" das contas; o PDF mensal
+    por e-mail só para quem o recebe (o visualizador do cliente o vê só no portal).
+- **Paridade:** as notas que mandavam trabalho para o D4b passaram a citar o teste da
+  documentação (CLIENTES-178, 187, 273, 274 e MIDIA-060, já [x]; POSTS-350 virou [x]) ou foram
+  → Fase E, no roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa
+  trabalho mandado para a Fase D (terminada) — seta (`→`, `->`, `=>`) ou "fica/vai/passa para (pra)"
+  a Fase D, a um passo D ou a um "D4b" solto, e item [ ] que cita a Fase D sem dizer o destino
+  (Fase E) ou que não se aplica — e a checagem 8, item [ ] sem nota: os 205 itens abertos que
+  estavam sem nota ganharam uma — 195 de triagem → Fase E (sem teste que os cite nem conferência
+  item a item), 9 da ponte `media-tmp` "não se aplica" e APROVACAO-184 com o roteiro do e-mail.
+
+### O que fica para a Fase E
+
+O roteiro da seção 11 do DEPLOY.md, que só se faz com as contas reais no dia da troca (insights
+com os três escopos e o `period=day`, código 10, publicação real por `/m/` e a contingência com
+`file_server` + `forward_auth` se a Meta não baixar, webhook, Picker e OneDrive, push num celular,
+e-mail com SPF/DKIM, PDF mensal), e a triagem final da paridade (PENDENCIAS).

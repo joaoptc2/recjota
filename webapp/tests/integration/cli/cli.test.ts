@@ -1,9 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { activityLog, clients, mediaAssets, publishLogs, users } from '@/server/db/schema';
+import { activityLog, clients, mediaAssets, posts, publishLogs, users } from '@/server/db/schema';
 import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
-import { type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
+import { parseEnv } from '@/server/lib/env';
+import { CLI_TEXT, type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
+import { dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
 import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
 import { readQueueHealth } from '@/server/modules/system/failed-jobs';
 import { RoleName } from '@/shared/enums';
@@ -136,6 +138,87 @@ describe('ajuda, comando desconhecido e comandos do Laravel sem equivalente', ()
       expect(help.out.join('\n')).toContain('Uso: reports:monthly [--mes=AAAA-MM] [--sem-envio]');
     }
     expect(await jobs(QueueName.Reports)).toEqual([]);
+  });
+});
+
+describe('opções do Laravel e do Artisan nos comandos que existem aqui', () => {
+  it('os apelidos do Laravel aceitam as opções reais (model:prune --model, activitylog:clean --days e --force) e as globais do Artisan (-q, -v, -n, --ansi…): ignoradas, com o aviso de que não mudam nada', async () => {
+    const cases: string[][] = [
+      ['model:prune', '--model=App\\Models\\PublishLog'],
+      ['model:prune', '--model', 'App\\Models\\PublishLog', '--force'],
+      ['activitylog:clean', '--days=365'],
+      ['activitylog:clean', '--days=365', '--force', '--no-interaction'],
+      ['logs:cleanup', '-q', '-v', '--ansi'],
+      ['activitylog:clean', '-n', '--quiet', '-vvv', '--no-ansi', '--verbose'],
+    ];
+    for (const argv of cases) {
+      const run = cli();
+      expect(await run.run(...argv), argv.join(' ')).toBe(EXIT.ok);
+      expect(run.err, argv.join(' ')).toEqual([]);
+      const text = run.out.join('\n');
+      expect(text, argv.join(' ')).toContain('Limpeza feita');
+      if (argv.some((arg) => /^--(model|days|force)/.test(arg))) {
+        expect(text, argv.join(' ')).toContain(
+          '--model, --days e --force (do Laravel) não mudam nada aqui',
+        );
+      }
+      if (
+        argv.some((arg) =>
+          /^-(q|v|vvv|n)$|^--(quiet|ansi|no-ansi|no-interaction|verbose)$/.test(arg),
+        )
+      ) {
+        expect(text, argv.join(' ')).toContain('opções do Artisan que não mudam nada aqui');
+      }
+    }
+    // As globais valem em qualquer comando; o comando faz o mesmo de sempre.
+    const health = cli();
+    expect(await health.run('system:healthcheck', '-n', '-q')).toBe(EXIT.ok);
+    expect(health.out[0]).toBe(CLI_TEXT.artisanOptions(['-n', '-q']));
+    expect((await jobs(QueueName.System)).map((job) => job.name)).toEqual([JobName.Heartbeat]);
+    // Opção que não é do Laravel continua sendo uso errado (código 2), com o nome digitado.
+    const wrong = cli();
+    expect(await wrong.run('model:prune', '--modelo=PublishLog')).toBe(EXIT.usage);
+    expect(wrong.err.join('')).toContain('Opção inválida para model:prune');
+  });
+});
+
+describe('ambiente inválido', () => {
+  it('a mensagem da validação (qual variável corrigir) e o container do worker, não "o Redis não respondeu" nem "erro inesperado"; nada enfileirado', async () => {
+    for (const name of ['queue:failed', 'system:healthcheck', 'logs:cleanup', 'queue:retry']) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const log = captureLogger();
+      const argv = name === 'queue:retry' ? [name, 'default:1'] : [name];
+      const code = await runCli(
+        argv,
+        { out: (t) => out.push(t), err: (t) => err.push(t), ask: null },
+        {
+          now: () => NOW,
+          logger: log.logger,
+          env: () => parseEnv({ NODE_ENV: 'production', APP_KEY: 'curta' }),
+        },
+      );
+      expect(code, name).toBe(EXIT.failed);
+      const text = err.join('\n');
+      expect(text, name).toContain('Configuração de ambiente inválida');
+      expect(text, name).toContain('APP_KEY');
+      expect(text, name).toContain('docker compose exec worker node /app/worker/dist/cli.js');
+      expect(text, name).not.toContain('Redis não respondeu');
+      expect(text, name).not.toContain('erro inesperado');
+      expect(out, name).toEqual([]);
+    }
+    expect(await jobs(QueueName.System)).toEqual([]);
+    // A ajuda e os comandos sem equivalente não precisam do ambiente.
+    const help = await runCli(
+      ['ajuda'],
+      { out: () => undefined, err: () => undefined },
+      {
+        now: () => NOW,
+        logger: captureLogger().logger,
+        env: () => parseEnv({ NODE_ENV: 'production', APP_KEY: 'curta' }),
+      },
+    );
+    expect(help).toBe(EXIT.ok);
   });
 });
 
@@ -280,9 +363,19 @@ describe('queue:failed e queue:retry', () => {
     const retry = cli();
     expect(await retry.run('queue:retry', ref)).toBe(EXIT.ok);
     expect(retry.out.join('')).toContain(String(job?.id));
+    // Os textos da tela ("desta lista", "Recarregue a página") viram a lista da CLI.
+    expect(retry.out.join('')).toContain('veja com cli queue:failed');
+    expect(retry.out.join('')).not.toContain('esta lista');
     const again = cli();
     expect(await again.run('queue:retry', ref)).toBe(EXIT.failed);
+    expect(again.err.join('')).toBe(`${ref}: ${CLI_TEXT.retryGone}`);
     expect(again.err.join('')).toContain('já saiu da lista');
+    const invalid = cli();
+    expect(await invalid.run('queue:retry', 'fila-que-nao-existe:1')).toBe(EXIT.failed);
+    expect(invalid.err.join('')).toBe(`fila-que-nao-existe:1: ${CLI_TEXT.retryInvalid}`);
+    for (const text of [...again.err, ...invalid.err, ...retry.out]) {
+      expect(text).not.toMatch(/Recarregue|desta lista/);
+    }
     const health = await readQueueHealth();
     expect(health.status === 'ok' && health.failedTotal).toBe(0);
   });
@@ -408,5 +501,178 @@ describe('mídia', () => {
       '--orfaos não muda nada aqui: as pastas órfãs (de cliente excluído) sempre são recolhidas.',
     );
     expect(orphans.out.join('\n')).toMatch(/temporário\(s\) removido\(s\)/);
+  });
+});
+
+describe('posts:due e posts:cancel (antes de ligar o worker depois de restaurar um backup)', () => {
+  const past = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
+
+  async function scenario() {
+    const client = await createClient({ name: 'Padaria \u001b[2JPão' });
+    const account = await createSocialAccount({ clientId: client.id, username: 'padaria' });
+    const base = { clientId: client.id, socialAccountId: account.id };
+    // Publicado no Instagram depois da hora do backup: voltou "Agendado" com a data vencida.
+    const restored = await createPost({
+      ...base,
+      state: 'scheduled',
+      scheduledAt: past(90),
+      caption: 'Pão de queijo quentinho',
+    });
+    const retry = await createPost({
+      ...base,
+      state: 'failed',
+      approvalStatus: 'approved',
+      approvedVersion: 1,
+      scheduledAt: past(120),
+      lastErrorIsPermanent: false,
+      publishAttempts: 1,
+      nextAttemptAt: past(5),
+    });
+    const stuck = await createPost({
+      ...base,
+      status: 'publishing',
+      approvalStatus: 'approved',
+      approvedVersion: 1,
+      scheduledAt: past(30),
+    });
+    // Um Story vencido: a linha diz o formato (um Story some do perfil em 24 h).
+    const story = await createPost({
+      ...base,
+      type: 'story',
+      state: 'scheduled',
+      scheduledAt: past(60),
+      caption: null,
+    });
+    // Fora da lista: futuro, aprovação de outra versão, publicando com container, publicado,
+    // excluído e de cliente arquivado.
+    const future = await createPost({
+      ...base,
+      state: 'scheduled',
+      scheduledAt: new Date(NOW.getTime() + 3_600_000),
+    });
+    const otherVersion = await createPost({
+      ...base,
+      state: 'scheduled',
+      scheduledAt: past(10),
+      currentVersion: 2,
+    });
+    await createPost({
+      ...base,
+      status: 'publishing',
+      approvalStatus: 'approved',
+      approvedVersion: 1,
+      externalContainerId: '1789',
+      scheduledAt: past(10),
+    });
+    await createPost({ ...base, state: 'published', scheduledAt: past(200) });
+    await createPost({ ...base, state: 'scheduled', scheduledAt: past(15), deletedAt: past(1) });
+    const archived = await createClient({ deletedAt: past(60) });
+    await createPost({ clientId: archived.id, state: 'scheduled', scheduledAt: past(15) });
+    return { client, restored, retry, stuck, story, future, otherVersion };
+  }
+
+  it('posts:due lista exatamente o que o despachante pegaria (vencido, retry vencido, preso em Publicando), com cliente e conta escapados; sem nada, diz que pode ligar', async () => {
+    const empty = cli();
+    expect(await empty.run('posts:due')).toBe(EXIT.ok);
+    expect(empty.out).toEqual(['Nenhum post seria publicado agora: o worker pode ser ligado.']);
+
+    const { restored, retry, stuck, story } = await scenario();
+    const due = cli();
+    expect(await due.run('posts:due')).toBe(EXIT.ok);
+    const lines = due.out.slice(0, -1);
+    expect(lines.map((line) => line.slice(0, 26))).toEqual([
+      retry.ulid,
+      restored.ulid,
+      story.ulid,
+      stuck.ulid,
+    ]);
+    expect(lines[1]).toContain(
+      'Padaria \\x1B[2JPão  @padaria  Imagem no feed  Agendado  2026-12-05 08:30 UTC  "Pão de queijo quentinho"',
+    );
+    expect(lines[2]).toContain('@padaria  Story  Agendado  2026-12-05 09:00 UTC  ""');
+    expect(lines[0]).toContain('Falhou');
+    expect(lines[3]).toContain('Publicando');
+    expect(due.out.join('\n')).not.toContain('\u001b');
+    expect(due.out.at(-1)).toBe(CLI_TEXT.duePostsFooter(4));
+    expect(due.out.at(-1)).toContain('Um Story some do perfil depois de 24 h');
+
+    const limited = cli();
+    expect(await limited.run('posts:due', '--limite=1')).toBe(EXIT.ok);
+    expect(limited.out.at(-1)).toContain('Há mais de 1');
+    expect(await cli().run('posts:due', '--limite=zero')).toBe(EXIT.usage);
+  });
+
+  it('posts:cancel tira da fila o agendado (vencido ou ainda por vir), o retry e o preso (este por Falhou → Cancelado), audita, e o despachante não os pega mais; recusa o que não sairia, ULID inválido e o inexistente', async () => {
+    const { restored, retry, stuck, story, future, otherVersion } = await scenario();
+    // O futuro: publicado antes da hora depois do backup, voltou agendado para uma data que ainda
+    // não chegou — sairia de novo nela.
+    for (const post of [restored, retry, stuck, story, future]) {
+      const run = cli();
+      expect(await run.run('posts:cancel', post.ulid.toLowerCase()), run.err.join()).toBe(EXIT.ok);
+      expect(run.out[0]).toContain(`Post ${post.ulid} (Padaria \\x1B[2JPão) cancelado`);
+    }
+    const rows = await getDb().select().from(posts);
+    const status = (id: number) => rows.find((row) => row.id === id)?.status;
+    expect(
+      [restored, retry, stuck, story, future].map((post) => [post.ulid, status(post.id)]),
+    ).toEqual([restored, retry, stuck, story, future].map((post) => [post.ulid, 'canceled']));
+    expect(rows.find((row) => row.id === retry.id)?.nextAttemptAt).toBeNull();
+    const audits = await getDb()
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.subjectId, restored.id));
+    expect(audits.some((row) => row.event === 'updated')).toBe(true);
+
+    const afterwards = cli();
+    expect(await afterwards.run('posts:due')).toBe(EXIT.ok);
+    expect(afterwards.out).toEqual([
+      'Nenhum post seria publicado agora: o worker pode ser ligado.',
+    ]);
+    const dispatched = await dispatchDuePosts({
+      now: NOW,
+      logger: captureLogger().logger,
+      enqueue: async () => undefined,
+    });
+    expect(dispatched.dispatched).toBe(0);
+    // Nem mais tarde: o futuro cancelado não sai quando a data chega.
+    const later = await dispatchDuePosts({
+      now: new Date(NOW.getTime() + 2 * 3_600_000),
+      logger: captureLogger().logger,
+      enqueue: async () => undefined,
+    });
+    expect(later.dispatched).toBe(0);
+
+    // A aprovação de outra versão o despachante pula: não sairia, nada a cancelar.
+    const refused = cli();
+    expect(await refused.run('posts:cancel', otherVersion.ulid)).toBe(EXIT.failed);
+    expect(refused.err[0]).toContain(
+      'Este post não seria publicado pelo worker, nem agora nem na data marcada (situação: Agendado)',
+    );
+    // Rascunho: também não.
+    const draft = await createPost({ clientId: restored.clientId, state: 'draft' });
+    const refusedDraft = cli();
+    expect(await refusedDraft.run('posts:cancel', draft.ulid)).toBe(EXIT.failed);
+    expect(refusedDraft.err[0]).toContain('(situação: Rascunho)');
+    const again = cli();
+    expect(await again.run('posts:cancel', restored.ulid)).toBe(EXIT.failed);
+    expect(again.err[0]).toContain('(situação: Cancelado)');
+    const missing = cli();
+    expect(await missing.run('posts:cancel', '01K00000000000000000000000')).toBe(EXIT.failed);
+    expect(missing.err).toEqual([CLI_TEXT.postNotFound]);
+    expect(await cli().run('posts:cancel', 'nao-e-ulid')).toBe(EXIT.usage);
+    expect(await cli().run('posts:cancel', restored.ulid, otherVersion.ulid)).toBe(EXIT.usage);
+  });
+
+  it('posts:cancel recusa o post que o worker está publicando agora (lock de 15 min)', async () => {
+    const { restored } = await scenario();
+    await getDb()
+      .update(posts)
+      .set({ lockedAt: past(2) })
+      .where(eq(posts.id, restored.id));
+    const locked = cli();
+    expect(await locked.run('posts:cancel', restored.ulid)).toBe(EXIT.failed);
+    expect(locked.err[0]).toContain('O worker está publicando este post agora');
+    const [row] = await getDb().select().from(posts).where(eq(posts.id, restored.id));
+    expect(row?.status).toBe('scheduled');
   });
 });

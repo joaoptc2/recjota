@@ -9,19 +9,26 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { mediaAssets, users } from '@/server/db/schema';
 import { enqueue, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
+import { EnvValidationError, getEnv } from '@/server/lib/env';
 import { DomainError, ServiceUnavailableError, ValidationError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { clientWasErased } from '@/server/modules/lgpd/records';
 import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
 import { dispatchAccountMetrics, dispatchPostMetrics } from '@/server/modules/metrics/collection';
+import { cancelDuePost } from '@/server/modules/publishing/actions/cancel-due-post';
+import { type DuePost, listPostsDueForPublishing } from '@/server/modules/publishing/queries';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
-import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
+import {
+  FailedJobGoneError,
+  retryFailedJob,
+} from '@/server/modules/system/actions/retry-failed-job';
 import { readQueueHealth } from '@/server/modules/system/failed-jobs';
 import { runLogRetention } from '@/server/modules/system/retention';
-import { MediaProcessingStatus, RoleName } from '@/shared/enums';
+import { MediaProcessingStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
+import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
 
 /**
  * A CLI de manutenção no container (`scripts/cli.ts` → `dist/cli.js`; ARQUITETURA §31): o
@@ -46,6 +53,8 @@ export interface CliIo {
 export interface CliDeps {
   now: () => Date;
   logger: Logger;
+  /** Valida o ambiente antes do comando (padrão: `getEnv`); os testes passam um inválido. */
+  env?: () => unknown;
 }
 
 type Values = Record<string, string | boolean | undefined>;
@@ -59,6 +68,13 @@ interface CliCommand {
   positionals?: boolean;
   /** Aceita (e ignora) qualquer opção ou argumento: os comandos sem equivalente explicam e saem. */
   lenient?: boolean;
+  /**
+   * Opções reais do comando do Laravel que aqui não mudam nada (`model:prune --model=…`,
+   * `activitylog:clean --days=365 --force`): aceitas, ignoradas e avisadas.
+   */
+  laravelOptions?: Record<string, { type: 'string' | 'boolean'; multiple?: boolean }>;
+  /** O aviso quando alguma das `laravelOptions` vem. */
+  laravelOptionsNote?: string;
   run(values: Values, positionals: string[], io: CliIo, deps: CliDeps): Promise<number>;
 }
 
@@ -103,6 +119,21 @@ export function terminalSafe(text: string): string {
         : `\\u${code.toString(16).toUpperCase().padStart(4, '0')}`;
     },
   );
+}
+
+/**
+ * Uma linha da lista de `posts:due`: ULID, cliente, conta, formato (um Story some do perfil em
+ * 24 h: conferir pelo perfil não serve), situação, data (UTC) e legenda.
+ */
+function duePostLine(post: DuePost): string {
+  const when =
+    post.scheduledAt === null
+      ? 'sem data'
+      : `${post.scheduledAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const caption = (post.caption ?? '').replace(/\s+/g, ' ').trim();
+  const excerpt = caption.length > 60 ? `${caption.slice(0, 59)}…` : caption;
+  const account = post.accountUsername === null ? 'sem conta' : `@${post.accountUsername}`;
+  return `${post.ulid}  ${post.clientName}  ${account}  ${PostType.label(post.type)}  ${PostStatus.label(post.status)}  ${when}  "${excerpt}"`;
 }
 
 const intOption = (name: string, max: number) =>
@@ -159,6 +190,53 @@ export function terminalAsk(): ((question: string) => Promise<string>) | null {
       });
     });
 }
+
+/** Textos da CLI no lugar dos da tela ("Recarregue a página…", "desta lista"). */
+export const CLI_TEXT = Object.freeze({
+  retryInvalid: 'Job não encontrado: veja a lista com cli queue:failed (a referência é fila:id).',
+  retryGone:
+    'Este job já saiu da lista de falhados — talvez outra pessoa o tenha reenfileirado. Veja a lista com cli queue:failed.',
+  retryQueued: (name: string, queue: string, jobId: string) =>
+    `Job ${name} (${jobId}) devolvido à fila ${queue}. O worker o processa em instantes; se falhar de novo, ele volta para a lista (veja com cli queue:failed).`,
+  retryReportResolved: (name: string, queue: string, jobId: string) =>
+    `Job ${name} (${jobId}) devolvido à fila ${queue}, mas o PDF desse mês já foi pedido de novo ou não é mais necessário: ele só sai da lista de falhados (veja com cli queue:failed).`,
+  envInvalid:
+    'A CLI usa o ambiente do webapp (DATABASE_URL, REDIS_URL, APP_KEY…): rode-a pelo container do worker (docker compose exec worker node /app/worker/dist/cli.js …), que já tem o .env.',
+  duePostsFooter: (count: number) =>
+    `${count} post(s) sairiam assim que o worker ligar. Confira cada um no perfil do cliente no Instagram: o que já está lá, cancele antes de ligar o worker (cli posts:cancel <ULID>); o que não está sai normalmente. Um Story some do perfil depois de 24 h: não o confira pelo perfil (DEPLOY.md, 8.4).`,
+  postNotFound:
+    'Post não encontrado: confira o ULID (a lista de cli posts:due, ou o código do endereço /painel/posts/<ULID>).',
+  artisanOptions: (flags: readonly string[]) =>
+    `${flags.join(', ')}: opções do Artisan que não mudam nada aqui (a CLI sempre responde em texto, sem perguntas além da confirmação da exclusão).`,
+});
+
+/** A mensagem da recusa do "Tentar de novo", com a lista da CLI no lugar da tela. */
+function cliRetryError(error: DomainError): string {
+  if (error instanceof FailedJobGoneError) {
+    return CLI_TEXT.retryGone;
+  }
+  if (error.message === SYSTEM_HEALTH_TEXT.retryInvalid) {
+    return CLI_TEXT.retryInvalid;
+  }
+  return error.message;
+}
+
+/**
+ * Opções globais do Artisan (`-q`, `-v`, `-n`, `--ansi`…), que quem vem do Laravel digita por
+ * hábito: aceitas, ignoradas e avisadas, em qualquer comando.
+ */
+export const ARTISAN_GLOBAL_FLAGS: ReadonlySet<string> = new Set([
+  '-q',
+  '--quiet',
+  '-v',
+  '-vv',
+  '-vvv',
+  '--verbose',
+  '-n',
+  '--no-interaction',
+  '--ansi',
+  '--no-ansi',
+]);
 
 export const COMMANDS: readonly CliCommand[] = [
   {
@@ -271,6 +349,14 @@ export const COMMANDS: readonly CliCommand[] = [
     name: 'logs:cleanup',
     aliases: ['activitylog:clean', 'model:prune'],
     usage: 'logs:cleanup',
+    // As opções com que o Laravel chamava estes comandos (o agendador e o console).
+    laravelOptions: {
+      model: { type: 'string', multiple: true },
+      days: { type: 'string' },
+      force: { type: 'boolean' },
+    },
+    laravelOptionsNote:
+      '--model, --days e --force (do Laravel) não mudam nada aqui: a limpeza sempre apaga o log de publicação com mais de 90 dias e a auditoria com mais de 365.',
     summary:
       'Apaga o log de publicação com mais de 90 dias, a auditoria com mais de 365 e os pedidos de PDF falhos com mais de 7 (o mesmo do limpar-logs das 02:50).',
     async run(_values, _positionals, io, deps) {
@@ -336,10 +422,15 @@ export const COMMANDS: readonly CliCommand[] = [
       for (const ref of positionals) {
         try {
           const result = await retryFailedJob(ctx, { ref });
-          io.out(result.message);
+          // O texto da tela fala "desta lista"; aqui a lista é a do queue:failed.
+          io.out(
+            result.reportResolved
+              ? CLI_TEXT.retryReportResolved(result.name, result.queue, result.jobId)
+              : CLI_TEXT.retryQueued(result.name, result.queue, result.jobId),
+          );
         } catch (error) {
           if (error instanceof DomainError) {
-            io.err(`${ref}: ${error.message}`);
+            io.err(`${ref}: ${cliRetryError(error)}`);
             code = EXIT.failed;
             continue;
           }
@@ -483,6 +574,82 @@ export const COMMANDS: readonly CliCommand[] = [
       return EXIT.ok;
     },
   },
+  {
+    name: 'posts:due',
+    usage: 'posts:due [--limite=N]',
+    summary:
+      'Lista os posts que o worker publicaria assim que ligar (vencidos, retry vencido ou presos em Publicando). Use antes de ligar o worker depois de restaurar um backup do banco.',
+    options: { limite: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const parsed = z.object({ limite: intOption('--limite', 5000) }).safeParse(values);
+      if (!parsed.success) {
+        io.err(issues(parsed.error));
+        return EXIT.usage;
+      }
+      const limit = parsed.data.limite ?? 500;
+      const { posts, truncated } = await listPostsDueForPublishing(
+        systemContext(),
+        deps.now(),
+        limit,
+      );
+      if (posts.length === 0) {
+        io.out('Nenhum post seria publicado agora: o worker pode ser ligado.');
+        return EXIT.ok;
+      }
+      for (const post of posts) {
+        io.out(terminalSafe(duePostLine(post)));
+      }
+      io.out(CLI_TEXT.duePostsFooter(posts.length));
+      if (truncated) {
+        io.out(`Há mais de ${limit}: rode de novo com --limite maior para ver todos.`);
+      }
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'posts:cancel',
+    usage: 'posts:cancel <ULID do post>',
+    summary:
+      'Tira da fila um post que o worker publicaria (agora, como os da lista de posts:due, ou na data marcada) e que já está no Instagram (depois de restaurar um backup ou de recomeçar a importação): ele fica "Cancelado" e o worker não o publica de novo.',
+    positionals: true,
+    async run(_values, positionals, io, deps) {
+      const parsed = z
+        .string()
+        .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/i, {
+          error:
+            'Informe o ULID do post (o código de 26 letras e números da lista de cli posts:due): cli posts:cancel 01K….',
+        })
+        .safeParse(positionals[0] ?? '');
+      if (!parsed.success || positionals.length > 1) {
+        io.err(
+          parsed.success
+            ? 'Informe um post por vez: cli posts:cancel <ULID>.'
+            : issues(parsed.error),
+        );
+        return EXIT.usage;
+      }
+      const ulid = parsed.data.toUpperCase();
+      try {
+        const result = await cancelDuePost(systemContext(), { postUlid: ulid }, deps.now());
+        io.out(
+          terminalSafe(
+            `Post ${result.ulid} (${result.clientName}) cancelado: o worker não o publica. Estava "${PostStatus.label(result.previousStatus)}"; agora fica "Cancelado" (não volta pela tela).`,
+          ),
+        );
+        return EXIT.ok;
+      } catch (error) {
+        if (error instanceof DomainError && error.status === 404) {
+          io.err(CLI_TEXT.postNotFound);
+          return EXIT.failed;
+        }
+        if (error instanceof DomainError) {
+          io.err(error.message);
+          return EXIT.failed;
+        }
+        throw error;
+      }
+    },
+  },
   equivalent(
     'queue-drain',
     ['queue:work'],
@@ -548,6 +715,7 @@ export const CLI_HELP = (() => {
   }
   lines.push(
     '',
+    'As opções globais do Artisan (-q, -v, -n, --ansi…) são aceitas e não mudam nada.',
     'Códigos de saída: 0 feito; 1 falhou (a mensagem diz o que fazer); 2 uso errado; 3 sem equivalente aqui (a mensagem diz o que usar).',
   );
   return lines.join('\n');
@@ -593,11 +761,15 @@ export async function runCli(
     io.out(`${typed}: ${command.summary}\nUso: ${command.usage}${sameAs}`);
     return EXIT.ok;
   }
+  // As opções globais do Artisan saem antes da leitura: aceitas em qualquer comando, sem efeito.
+  const artisanFlags = command.lenient ? [] : rest.filter((arg) => ARTISAN_GLOBAL_FLAGS.has(arg));
+  const args = command.lenient ? [...rest] : rest.filter((arg) => !ARTISAN_GLOBAL_FLAGS.has(arg));
+  const laravelOptions = command.laravelOptions ?? {};
   let parsed: { values: Values; positionals: string[] };
   try {
     parsed = parseArgs({
-      args: [...rest],
-      options: command.options ?? {},
+      args,
+      options: { ...laravelOptions, ...(command.options ?? {}) },
       strict: command.lenient !== true,
       allowPositionals: command.positionals === true || command.lenient === true,
     }) as { values: Values; positionals: string[] };
@@ -605,9 +777,36 @@ export async function runCli(
     io.err(`Opção inválida para ${typed}. Uso: ${command.usage}${sameAs}`);
     return EXIT.usage;
   }
+  const ignored = Object.keys(laravelOptions).filter((name) => parsed.values[name] !== undefined);
+  for (const name of ignored) {
+    delete parsed.values[name];
+  }
+  if (!command.lenient) {
+    // O comando lê o banco ou o Redis: com o ambiente inválido, a mensagem que diz qual variável
+    // corrigir (como o importador), não "o Redis não respondeu".
+    try {
+      (deps.env ?? getEnv)();
+    } catch (error) {
+      if (error instanceof EnvValidationError) {
+        io.err(`${error.message}\n${CLI_TEXT.envInvalid}`);
+        return EXIT.failed;
+      }
+      throw error;
+    }
+  }
+  if (artisanFlags.length > 0) {
+    io.out(CLI_TEXT.artisanOptions(artisanFlags));
+  }
+  if (ignored.length > 0 && command.laravelOptionsNote !== undefined) {
+    io.out(command.laravelOptionsNote);
+  }
   try {
     return await command.run(parsed.values, parsed.positionals, io, deps);
   } catch (error) {
+    if (error instanceof EnvValidationError) {
+      io.err(`${error.message}\n${CLI_TEXT.envInvalid}`);
+      return EXIT.failed;
+    }
     if (error instanceof ServiceUnavailableError) {
       io.err(
         'O Redis não respondeu: nada foi enfileirado. Confira com docker compose ps (redis "healthy") e tente de novo.',

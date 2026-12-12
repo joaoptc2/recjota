@@ -3,8 +3,12 @@ import { getTableColumns, getTableName, is, SQL } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '@/server/db/schema';
+import type { LaravelSource } from '@/server/modules/import/mysql-source';
+import { ImportReport } from '@/server/modules/import/report';
 import {
+  convertRow,
   foreignKeysOf,
+  type ImportState,
   NOT_IMPORTED_TABLES,
   TABLE_SPECS,
   tableNameOf,
@@ -231,5 +235,53 @@ describe('mapeamento das tabelas do Laravel', () => {
     ]) {
       expect(overrides('users')[column]?.kind).toBe('null');
     }
+  });
+});
+
+describe('caminho de arquivo com NUL (o valor cru decide)', () => {
+  const spec = TABLE_SPECS.find((entry) => tableNameOf(entry) === 'clients');
+  function state(): ImportState {
+    return {
+      report: new ImportReport('simulate'),
+      source: {} as LaravelSource,
+      laravelKeys: [],
+      importStart: new Date('2026-11-15T12:00:00Z'),
+      skipped: new Map(),
+      accountTokens: new Map(),
+    };
+  }
+  const row = (logoPath: string) => ({
+    id: 7,
+    ulid: '01K00000000000000000000007',
+    name: 'Padaria',
+    slug: 'padaria',
+    timezone: 'America/Sao_Paulo',
+    status: 'active',
+    logo_path: logoPath,
+    created_at: '2026-01-01 00:00:00',
+    updated_at: '2026-01-01 00:00:00',
+  });
+
+  it('NUL no meio do caminho: recusado inteiro (nulo, com o aviso de caminho recusado), nunca "consertado" para outro nome', () => {
+    expect(spec).toBeDefined();
+    const current = state();
+    // Sem NUL: o caminho entra como está.
+    const clean = convertRow(spec as never, row('clients/7/logo/logo.webp'), undefined, current);
+    expect(clean.logoPath).toBe('clients/7/logo/logo.webp');
+    // Com NUL: "clients/7/logo/lo\u0000go.webp" limpo viraria "clients/7/logo/logo.webp", outro
+    // arquivo (que existe). Fica nulo, com o aviso do caminho recusado, e sem o aviso de NUL removido.
+    const withNul = state();
+    const out = convertRow(
+      spec as never,
+      row('clients/7/logo/lo\u0000go.webp'),
+      undefined,
+      withNul,
+    );
+    expect(out.logoPath).toBeNull();
+    const warnings = [...withNul.report.warnings.values()].map((issue) => issue.message);
+    expect(warnings).toEqual([
+      'logo_path: caminho de arquivo recusado (caminho com caractere de controle ou barra invertida); o arquivo não é copiado e a tela mostra indisponível',
+    ]);
+    expect(withNul.report.errors.size).toBe(0);
   });
 });

@@ -10,3 +10,9 @@ export const retryPostSchema = z.object({
     .length(26)
     .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/),
 });
+
+/**
+ * `cli posts:cancel` (`cancelDuePost`): o ULID do post, como no "Publicar de novo". O caso de uso
+ * responde 404 a qualquer outra coisa.
+ */
+export const cancelDuePostSchema = retryPostSchema;

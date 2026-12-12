@@ -26,8 +26,14 @@ function decodeKey(value: string): Buffer | null {
   return Buffer.from(value, 'base64url');
 }
 
-const HOW_TO =
-  'Gere o par com "npx web-push generate-vapid-keys" e coloque em VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no .env (as duas juntas).';
+/**
+ * O gerador do par na VPS, com a imagem do worker (que traz o `web-push`): o mesmo comando do
+ * DEPLOY.md, seção 4 (o teste da documentação confere que é igual).
+ */
+export const VAPID_GENERATE_COMMAND =
+  'docker compose run --rm --no-deps --entrypoint node -w /app/worker worker -e "console.log(require(\'web-push\').generateVAPIDKeys())"';
+
+const HOW_TO = `Gere o par como no DEPLOY.md, seção 4 (na VPS: ${VAPID_GENERATE_COMMAND}; fora do Docker: npx web-push generate-vapid-keys) e coloque em VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no .env (as duas juntas).`;
 
 /** Lê e confere as chaves; nunca lança. */
 export function pushConfigFrom(

@@ -4,46 +4,6 @@ Itens já identificados e aceitos, com a fase em que serão tratados. Quem
 revisar não precisa relatar de novo o que está aqui, a não ser que haja fato
 novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
-## Fase D — Operação
-
-- `docs/DEPLOY.md` (passo D4b): a sequência do dia da troca com o importador
-  e a CLI, como está nos "Contratos para o D4b" da §31 (parar o cron do
-  Laravel, exportar o MySQL com os `TIMESTAMP` em UTC, anotar o fuso das
-  sessões do MySQL de produção — `SELECT @@global.time_zone,
-  @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP())` no phpMyAdmin do
-  Laravel, que não fixa o fuso: é o `LARAVEL_DB_TIME_ZONE` —, MariaDB
-  temporário, segredos num arquivo 0600 carregado no shell e passados só pelo
-  nome com `-e`, `--simular`, importar, arquivos, ligar o worker,
-  `cli media:derivatives`, recadastrar os callbacks, o que conferir depois);
-  e o proxy não corta nem guarda em buffer a resposta longa da exportação do
-  .zip (§30).
-- Na troca do Laravel (passo D4b), conferir com a Meta real, numa conta de
-  teste: se os insights respondem com os três escopos que o OAuth pede (sem
-  escopo próprio de insights; com 10, a coleta marca a conta para reconectar,
-  METRICAS-222) e a que dia o bloco `period=day` pedido com `since`/`until` do
-  dia UTC se refere (`end_time` às 07:00 UTC na fixture; hoje grava na data
-  pedida, como o Laravel, METRICAS-286; §27); e em que casos os insights de
-  uma mídia (Story com pouca audiência, Reel recente) respondem 10 sem que a
-  conta tenha perdido a permissão — hoje esse 10 só marca a conta se os
-  insights da conta também negarem, numa confirmação guardada por conta e dia
-  UTC (METRICAS-300; §27).
-- `docs/DEPLOY.md` (passo D4b): o serviço `backup` só copia o banco
-  (`recjota-AAAAMMDD-HHMMSS.sql.gz` no volume `backups`, 14 dias; §28 e §29).
-  Documentar o backup do volume `storage` (mídia da biblioteca e PDFs dos
-  relatórios em `STORAGE_PATH`) e a cópia dos dois volumes para fora da VPS;
-  a restauração (`gunzip -c … | psql` e o volume de volta); o
-  `docker compose exec backup backup.sh once` para um backup na hora; e o
-  monitoramento externo de `/api/health` (503 quando o batimento para,
-  §29), com `/api/health/live` só para o healthcheck do container.
-- Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md` (passo D4b).
-- `docs/DEPLOY.md` (passo D4b): recadastrar no app da Meta o callback
-  `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook
-  `/api/webhooks/instagram` na troca do Laravel (§24).
-- `docs/DEPLOY.md` (passo D4b): recadastrar os callbacks da nuvem na troca do Laravel
-  (§26): `/api/oauth/google/callback` no Google Cloud (o `GOOGLE_REDIRECT_URI`)
-  e `/api/oauth/microsoft/callback` no Entra ID (o `MS_REDIRECT_URI`); no
-  Laravel eram `/oauth/{google|microsoft}/callback`.
-
 ## Fase E — Revisão
 
 - Foco do teclado depois do login: a navegação para `/painel` (ou o destino
@@ -52,30 +12,51 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   ponto). Vale para todo login, não só o do usuário importado; levar o foco
   ao título da página como o `FocusAfterNavigation` faz nas outras trocas.
 
-- `docs/MANUAL.md` (documentação final, ARQUITETURA §2 e §13): o manual do
-  webapp descreve só o que existe (CLIENTES-186/187, POSTS-350), com o
-  limite de 20 min do worker parado, o batimento na subida e a cada 5 min e
-  o aviso âmbar de "nunca bateu" (§29).
+### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 
-- Google Picker de verdade: o e2e troca o `api.js` por um seletor falso
-  (§26). Conferir com uma conta Google de teste, na troca do Laravel, que o
-  Picker abre com o token da rota, mostra os arquivos e devolve os escolhidos
-  (e o mesmo com uma conta Microsoft no OneDrive real).
-- Publicação real na Meta (imagem e vídeo) por `/m/<token>`: a resposta sai
-  sem `Content-Length`, em partes (o Next descarta o cabeçalho do route
-  handler; §17 e §25). O e2e só confere com o "Meta" falso. Se a Meta
-  recusar, servir `/m/` pelo Caddy (`file_server` + `forward_auth`), com
-  teste atrás do Caddy. Conferir na troca do Laravel, antes de desligar a
-  ponte antiga.
+O que só se confere com as contas e os serviços reais. O passo a passo, o que
+observar e o que fazer se falhar estão na seção 11 do `docs/DEPLOY.md`; o
+resultado volta para cá (resolvido ou com a correção a fazer).
+
+- Insights da Meta (11.1 a 11.3), numa conta de teste: se respondem com os
+  três escopos que o OAuth pede (sem escopo próprio de insights; com 10, a
+  coleta marca a conta para reconectar, METRICAS-222); a que dia o bloco
+  `period=day` pedido com `since`/`until` do dia UTC se refere (`end_time` às
+  07:00 UTC na fixture; hoje grava na data pedida, como o Laravel,
+  METRICAS-286; §27); e em que casos os insights de uma mídia (Story com pouca
+  audiência, Reel recente) respondem 10 sem que a conta tenha perdido a
+  permissão — hoje esse 10 só marca a conta se os insights da conta também
+  negarem, numa confirmação guardada por conta e dia UTC (METRICAS-300; §27).
+- Publicação real na Meta, imagem e vídeo, por `/m/<token>` (11.4): a
+  resposta sai sem `Content-Length`, em partes (o Next descarta o cabeçalho do
+  route handler; §17 e §25), e o Caddy 2.11 a repassa sem buffer (§32). O e2e
+  só confere com a "Meta" falsa. Se a Meta recusar o download, servir `/m/`
+  pelo Caddy (`file_server` + `forward_auth`), com teste atrás do Caddy —
+  antes de desligar o Laravel de vez.
+- Webhook do Instagram (11.5): o "Test" do painel da Meta chega ao
+  `/api/webhooks/instagram` e o worker registra.
+- Google Picker e OneDrive de verdade (11.6): o e2e troca o `api.js` por um
+  seletor falso (§26). Conferir com uma conta Google de teste que o Picker
+  abre com o token da rota, mostra os arquivos e devolve os escolhidos, e o
+  mesmo com uma conta Microsoft no OneDrive.
+- Avisos num celular real (11.7): Android (Chrome) e iPhone (app na Tela de
+  Início) recebem o push; o e2e do Web Push precisa de Chromium completo.
+- E-mail real (11.8): SPF e DKIM do domínio do remetente, chegada na caixa de
+  entrada (APROVACAO-184).
+- PDF mensal (11.9): "Gerar PDF" e o envio do dia 1 com dados reais.
 
 - SEC-04: tempo de resposta do "esqueci a senha" (diferença entre e-mail
   existente e inexistente).
 - e2e do Web Push precisa de Chromium completo (o headless shell não tem
   serviço de push).
-- Triar os cerca de 180 itens da Fase A sem nota em
-  `paridade/auth-usuarios-permissoes.md` e `paridade/telas.md` — com eles,
-  as partes sem teste de TELAS-378 (autor de comentário "Convidado" e rótulo
-  cru do papel) e de TELAS-430 (imagens decorativas com `alt=""`).
+- Triagem final da paridade: os 195 itens abertos com a nota "ainda sem
+  teste do webapp que cite este item nem conferência item a item contra o
+  código" (a maioria em `paridade/auth-usuarios-permissoes.md` e
+  `paridade/telas.md`, mais as páginas de erro e os cabeçalhos de segurança
+  em `paridade/clientes-configuracoes-saude-lgpd.md`) — conferir cada um e
+  marcar ou registrar a divergência; com eles, as partes sem teste de
+  TELAS-378 (autor de comentário "Convidado" e rótulo cru do papel) e de
+  TELAS-430 (imagens decorativas com `alt=""`).
 - `withTransaction` não repete a transação em impasse (`40P01`/`40001`).
   Decisão registrada no §21 (a ordem única de travas evita o ciclo);
   reavaliar se aparecer em produção.

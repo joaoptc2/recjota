@@ -25,7 +25,7 @@ import { logout } from '@/server/modules/users/actions/logout';
 import { requestPasswordReset } from '@/server/modules/users/actions/request-password-reset';
 import { resetPassword } from '@/server/modules/users/actions/reset-password';
 import { loginAction } from '@/server/modules/users/form-actions';
-import { pushConfigFrom } from '@/server/push/config';
+import { pushConfigFrom, VAPID_GENERATE_COMMAND } from '@/server/push/config';
 import { sendPushToUser } from '@/server/push/processor';
 import { queuePushes } from '@/server/push/queue';
 import { PUSH_SUBSCRIPTIONS_PER_USER } from '@/server/push/subscriptions';
@@ -89,7 +89,7 @@ describe('configuração do Web Push (VAPID)', () => {
       }),
     ).toMatchObject({
       enabled: false,
-      reason: expect.stringContaining('npx web-push generate-vapid-keys'),
+      reason: expect.stringContaining(VAPID_GENERATE_COMMAND),
     });
     expect(
       pushConfigFrom({

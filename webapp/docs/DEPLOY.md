@@ -1,0 +1,1583 @@
+# Implantação na VPS — guia passo a passo
+
+Este guia leva o Recjota WebApp de uma VPS vazia até o sistema no ar, e cobre o
+dia da troca do Laravel (Hostinger) para a VPS, os backups, o monitoramento e a
+operação do dia a dia. Foi escrito para quem não é desenvolvedor mas segue
+comandos num terminal: cada passo diz **o que faz**, **como conferir que deu
+certo** e **o que fazer se der errado**.
+
+Convenções:
+
+- Tudo entre `<` e `>` é um valor da sua instalação: troque pelo seu, sem os
+  sinais. Exemplos: `<seu-domínio>` (como `app.suaagencia.com.br`),
+  `<ip-da-vps>`, `<dono>/<repositório>` (o endereço do repositório no GitHub).
+- Os comandos começam no seu computador (`ssh …`) ou na VPS. Na VPS, quase
+  todos rodam na pasta do webapp: `cd /srv/recjota/webapp`.
+- Nenhum valor secreto (senha, chave, token) aparece neste guia, e nenhum
+  comando recomendado leva um segredo na linha de comando: eles vão para
+  arquivos com permissão `0600` e, de lá, para os containers.
+- O que este guia não tem como conferir daqui (não há Docker nem contas reais
+  no ambiente de desenvolvimento) foi conferido contra o `docker-compose.yml`,
+  o `Dockerfile` e o código, e está marcado como tal. O roteiro da seção 11
+  lista o que só dá para conferir com as contas reais, no dia da troca.
+
+O que muda em relação à Hostinger (o equivalente de cada coisa que se faz hoje):
+
+| Hoje no Laravel (Hostinger) | Na VPS |
+|---|---|
+| Pacote `.zip` enviado por FTP | `git clone` + `docker compose build` (seção 3) |
+| Instalador web (`/instalar`) | `.env` (seção 4) + migrations automáticas + link de primeiro acesso (seção 5) |
+| Cron do hPanel a cada minuto | Worker permanente (serviço `worker`): fila e agendadores sem cron |
+| Console `/manutencao` | CLI no container: `docker compose exec worker node /app/worker/dist/cli.js …` (seção 10) |
+| Backup diário em PHP em `storage/app/backups` | Serviço `backup` (pg_dump diário, 14 dias, volume `backups`) (seção 8) |
+| `/health` | `/api/health` (seção 9) |
+| `diagnostico.php` | `docker compose ps`, `docker compose logs` (seções 10 e 12) |
+| SSL do hPanel | Caddy com certificado automático (seção 7) |
+
+---
+
+## 1. Requisitos
+
+### VPS
+
+O que roda na VPS: o `web` (Next.js), o `worker` (fila, agendadores, miniaturas
+com sharp e ffmpeg, PDFs com o Chromium), o PostgreSQL 16, o Redis 7, o Caddy e
+o serviço de backup.
+
+| Recurso | Mínimo | Recomendado | Por quê |
+|---|---|---|---|
+| CPU | 2 vCPU | 4 vCPU | o Chromium do PDF e o ffmpeg dos vídeos rodam ao lado do site |
+| RAM | 4 GB | 8 GB | Next (~0,5 GB), worker com Chromium (pico de ~1 GB), Postgres, Redis; o `docker compose build` usa ~2 GB |
+| Disco | 40 GB SSD | 40 GB + 4× o tamanho da pasta `storage/app` do Laravel | o pico é a cópia para fora (8.3): a mídia no volume, as duas cópias semanais dela (8.2) e a cifrada; os 40 GB são o sistema, as imagens Docker, os logs, 14 dias de backup do banco e os 2 GB que o backup semanal deixa livres |
+| Sistema | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS | os comandos deste guia são para ele |
+
+Com menos de 4 GB de RAM, crie um arquivo de swap de 2 GB antes do primeiro
+build (passo 2.7).
+
+No dia da troca o pico é de 3× a pasta `storage/app` (o `.zip`, a pasta extraída
+e a cópia no volume), e cai para 1× depois da limpeza (6.13). Dali em diante a
+mídia só cresce. O backup semanal (8.2) apaga a cópia mais antiga antes de
+começar, confere que cabe mais uma (o tamanho do volume e mais 2 GB) e, se não
+couber, para e registra o motivo em vez de encher o disco; a cópia para fora
+(8.3) precisa, enquanto vai, de mais um espaço do tamanho de uma cópia. Confira
+todo mês (8.6) que o espaço livre é maior que uma cópia semanal; quando não
+for, aumente o disco.
+
+### Domínio e DNS
+
+- Um domínio (ou subdomínio) só para o sistema, ex.: `<seu-domínio>`. Na troca
+  do Laravel é o **mesmo** domínio de hoje: os e-mails já enviados e os links
+  de aprovação continuam valendo.
+- No painel do seu provedor de DNS: um registro **A** de `<seu-domínio>` para o
+  `<ip-da-vps>` (e **AAAA** para o IPv6, se a VPS tiver). Na troca do Laravel,
+  baixe o TTL desse registro para 300 segundos um dia antes (seção 6.2).
+- Para conferir: `dig +short <seu-domínio>` no seu computador mostra o
+  `<ip-da-vps>`. Se mostrar outro, espere a propagação (até o TTL antigo).
+
+---
+
+## 2. Preparar o servidor
+
+Faça uma vez, logo depois de criar a VPS.
+
+### 2.1 Usuário sem root e SSH por chave
+
+No seu computador, entre como root (a senha ou a chave que o provedor deu):
+
+```bash
+ssh root@<ip-da-vps>
+```
+
+Na VPS, crie o usuário que vai operar o sistema e dê a ele `sudo`:
+
+```bash
+adduser deploy
+usermod -aG sudo deploy
+```
+
+No seu computador (em outro terminal), copie a sua chave SSH para ele. Se você
+ainda não tem uma chave, crie antes com `ssh-keygen -t ed25519`.
+
+```bash
+ssh-copy-id deploy@<ip-da-vps>
+ssh deploy@<ip-da-vps>
+```
+
+- Para conferir: o segundo comando entra **sem pedir a senha da VPS**.
+- Se pedir senha: a chave não foi copiada; rode o `ssh-copy-id` de novo e
+  confira a mensagem.
+
+Só depois de entrar com a chave, desligue o login por senha e o do root. Na
+VPS, como `deploy`:
+
+```bash
+printf 'PasswordAuthentication no\nPermitRootLogin no\n' | sudo tee /etc/ssh/sshd_config.d/10-recjota.conf
+sudo sshd -t && sudo systemctl restart ssh
+```
+
+- Para conferir: abra **outro** terminal e rode `ssh deploy@<ip-da-vps>` — entra
+  com a chave. `ssh root@<ip-da-vps>` é recusado.
+- Se o `sshd -t` acusar erro, não reinicie: apague o arquivo
+  (`sudo rm /etc/ssh/sshd_config.d/10-recjota.conf`) e confira o que digitou.
+  Não feche o terminal que está aberto até conferir que o novo entra.
+
+### 2.2 Firewall: só 22, 80 e 443
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 443/udp
+sudo ufw enable
+sudo ufw status verbose
+```
+
+O `443/udp` é o HTTP/3 que o Caddy também atende. Para conferir: o `status`
+lista só OpenSSH (22), 80 e 443.
+
+Atenção: o Docker abre as portas que um serviço publica por fora do `ufw`. No
+`docker-compose.yml` só o `caddy` publica portas (80 e 443); o Postgres e o
+Redis não são publicados e só são alcançáveis entre os containers. Não
+acrescente `ports:` a outros serviços.
+
+### 2.3 Atualizações automáticas de segurança
+
+```bash
+sudo apt-get update && sudo apt-get -y upgrade
+sudo apt-get install -y unattended-upgrades
+sudo dpkg-reconfigure -plow unattended-upgrades
+```
+
+Responda "Sim" para instalar as atualizações de segurança automaticamente. Para
+conferir: `systemctl status unattended-upgrades` mostra `active`.
+
+### 2.4 Docker Engine e o plugin compose (repositório oficial do Docker)
+
+Não use o pacote `docker.io` do Ubuntu: o plugin `docker compose` dele vem
+desatualizado.
+
+```bash
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker deploy
+```
+
+Saia (`exit`) e entre de novo para o grupo `docker` valer. Quem está no grupo
+`docker` tem poder de root na VPS: só o `deploy` entra nele.
+
+- Para conferir: `docker compose version` mostra a versão e `docker run --rm hello-world`
+  termina com "Hello from Docker!".
+- Se der "permission denied" no socket do Docker: você ainda não saiu e entrou
+  de novo depois do `usermod`.
+
+### 2.5 Rotação dos logs do Docker
+
+O `docker-compose.yml` já limita os logs de cada serviço (5 arquivos de 20 MB).
+Para valer também em qualquer container criado à mão (o MariaDB temporário da
+troca, por exemplo):
+
+```bash
+echo '{"log-driver":"local","log-opts":{"max-size":"20m","max-file":"5"}}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+docker info --format '{{.LoggingDriver}}'
+```
+
+Para conferir: o último comando mostra `local`. Vale só para containers criados
+depois; os do compose seguem o que está no `docker-compose.yml`.
+
+### 2.6 Relógio em UTC
+
+O banco e os agendadores trabalham em UTC (como o Laravel); o fuso de cada
+cliente só aparece na tela.
+
+```bash
+sudo timedatectl set-timezone UTC
+timedatectl
+```
+
+Para conferir: `Time zone: Etc/UTC` e `System clock synchronized: yes`. Se o
+relógio não estiver sincronizado, rode `sudo timedatectl set-ntp true`.
+
+### 2.7 Swap (só com menos de 4 GB de RAM)
+
+```bash
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -h
+```
+
+Para conferir: a linha `Swap:` do `free -h` mostra 2,0Gi.
+
+---
+
+## 3. Código e imagem
+
+O `docker-compose.yml` **constrói** a imagem na própria VPS (`build:` com
+`image: recjota-webapp:latest`): não há registro de imagens nem `docker pull`
+da aplicação. Os serviços `web` e `worker` usam a mesma imagem.
+
+Se o repositório é privado, a VPS entra nele com uma **chave de implantação
+só de leitura** (nunca com uma senha ou um token colado na URL do clone: ele
+ficaria gravado no `.git/config` e no histórico do shell). Na VPS, como
+`deploy`:
+
+```bash
+ssh-keygen -t ed25519 -N '' -C 'recjota-vps' -f ~/.ssh/recjota-deploy
+cat ~/.ssh/recjota-deploy.pub
+printf 'Host github.com\n  IdentityFile ~/.ssh/recjota-deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+chmod 600 ~/.ssh/config
+```
+
+No GitHub, no repositório: *Settings › Deploy keys › Add deploy key*. Cole a
+linha que o `cat` mostrou (a chave **pública**, que termina em `recjota-vps`),
+dê o nome "VPS" e **não** marque *Allow write access*. A chave privada
+(`~/.ssh/recjota-deploy`, sem `.pub`) nunca sai da VPS.
+
+```bash
+sudo mkdir -p /srv/recjota && sudo chown deploy:deploy /srv/recjota
+git clone git@github.com:<dono>/<repositório>.git /srv/recjota
+cd /srv/recjota/webapp
+```
+
+- Para conferir: o clone termina sem pedir senha. Na primeira vez o `ssh`
+  pergunta se confia em `github.com`: confira a impressão digital com a que o
+  GitHub publica (*SSH key fingerprints*, na documentação dele) e responda
+  `yes`.
+- Se der `Permission denied (publickey)`: a chave pública não foi cadastrada
+  naquele repositório, ou o `~/.ssh/config` não foi criado. Repositório
+  público dispensa a chave: `git clone https://github.com/<dono>/<repositório>.git /srv/recjota`.
+
+O repositório tem o Laravel na raiz e o webapp na pasta `webapp/`: todos os
+comandos `docker compose` rodam em `/srv/recjota/webapp`. O compose fixa o
+nome do projeto (`name: recjota`), então os volumes e a rede se chamam
+`recjota_storage`, `recjota_backups`, `recjota_default`… em qualquer pasta.
+
+A construção vem depois do `.env` (seção 4), porque o compose não aceita rodar
+sem `POSTGRES_PASSWORD`:
+
+```bash
+docker compose build
+```
+
+- Leva de 5 a 15 minutos na primeira vez. Para conferir: termina sem `ERROR` e
+  `docker image ls recjota-webapp` mostra a imagem `latest`.
+- Se parar por falta de memória (`Killed`, `exit code 137`): crie o swap
+  (passo 2.7) e rode de novo.
+- Se acusar `defina POSTGRES_PASSWORD no .env` (ou `APP_DOMAIN`, `ACME_EMAIL`):
+  falta preencher o `.env` (seção 4).
+
+---
+
+## 4. O `.env` de produção
+
+```bash
+cd /srv/recjota/webapp
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+O `.env` fica só na VPS, com permissão `0600` (só o `deploy` lê), e nunca vai
+para o Git (o `.gitignore` já o exclui). Guarde uma cópia dele num cofre de
+senhas: sem a `APP_KEY` dele os tokens das contas conectadas ficam ilegíveis.
+
+Para conferir depois de editar: `ls -l .env` mostra `-rw-------` e
+`docker compose config -q` termina sem mensagem nenhuma (o arquivo tem o que o
+compose exige). Se uma variável da aplicação estiver errada, o `web` não sobe e
+o log diz qual é e como corrigir (`docker compose logs web`).
+
+Ordem: preencha primeiro as obrigatórias (✱) — o compose não constrói nem sobe
+sem `APP_DOMAIN`, `ACME_EMAIL` e `POSTGRES_PASSWORD` —, construa a imagem
+(seção 3) e só então gere as chaves VAPID, que usam a imagem.
+
+### Geradores usados abaixo
+
+```bash
+openssl rand -base64 32    # APP_KEY
+openssl rand -hex 24       # POSTGRES_PASSWORD
+openssl rand -hex 16       # IG_WEBHOOK_VERIFY_TOKEN
+```
+
+Cada comando imprime um valor novo: copie para o `.env` no editor. Gerar no
+terminal e colar no editor não deixa o valor no histórico do shell (só o
+comando fica).
+
+### Variável por variável
+
+**Obrigatórias** marcadas com ✱. "No Docker" = o `docker-compose.yml` define
+ou sobrescreve o valor; o que estiver no `.env` não vale dentro dos containers.
+
+Aplicação:
+
+- `NODE_ENV` — No Docker o compose força `production`. Deixe como está.
+- `APP_URL` — No Docker vem de `APP_DOMAIN` (`https://<seu-domínio>`); o valor
+  do `.env` só vale fora do Docker. Deixe como está.
+- `APP_KEY` ✱ — Chave de 32 bytes em base64 que cifra os tokens das integrações
+  e assina os links e a chave do primeiro acesso. Gere com
+  `openssl rand -base64 32`. **Nunca troque depois de ir para produção**: os
+  tokens cifrados e os links já enviados deixam de valer. Na troca do Laravel,
+  ela é **nova** (não é a `APP_KEY` do Laravel; essa vai só para o importador,
+  seção 6).
+- `LOG_LEVEL` — Vazio = `info`. `warn` deixa os logs mais curtos; `debug` só
+  para investigar um problema.
+
+Docker:
+
+- `APP_DOMAIN` ✱ — O domínio servido pelo Caddy, sem `https://`: `<seu-domínio>`.
+  O DNS precisa apontar para a VPS antes de o Caddy subir (seção 7).
+- `ACME_EMAIL` ✱ — E-mail para o certificado HTTPS (a Let's Encrypt avisa por
+  ele se algo der errado com a renovação).
+- `POSTGRES_USER` — Usuário do banco. Deixe `recjota`.
+- `POSTGRES_PASSWORD` ✱ — Senha do banco. Gere com `openssl rand -hex 24` (só
+  letras e números: ela entra numa URL de conexão). O compose não sobe com ela
+  vazia. Defina antes da primeira subida: depois, o Postgres já criou o banco
+  com ela.
+- `POSTGRES_DB` — Nome do banco. Deixe `recjota`.
+- `BACKUP_TIME` — Horário do backup diário do banco, em UTC (`02:30` = 23:30 de
+  Brasília).
+- `BACKUP_RETENTION_DAYS` — Quantos dias de backup ficam no volume (padrão 14).
+
+Banco, Redis e arquivos — no Docker o compose define estas (deixe como estão no
+`.env`; elas só valem fora do Docker):
+
+- `DATABASE_URL` — No Docker: o serviço `postgres` com o usuário, a senha e o
+  banco acima.
+- `DATABASE_POOL_MAX` — Conexões por processo (padrão 10). Não precisa mudar.
+- `REDIS_URL` — No Docker: o serviço `redis`.
+- `REDIS_PREFIX` — Prefixo das chaves no Redis. Deixe `recjota`.
+- `STORAGE_PATH` — No Docker: `/data/storage`, o volume `storage` (mídia,
+  miniaturas, logos e PDFs).
+- `BACKUP_PATH` — No Docker: `/data/backups`, o volume `backups` montado só
+  leitura no `web` (a tela de Configurações lista e baixa os backups).
+
+E-mail:
+
+- `MAIL_DRIVER` — Vazio = `smtp` (envio de verdade). `log` só registra no log,
+  sem enviar (o start avisa). Não use `memory` (recusado em produção).
+- `SMTP_HOST` ✱ — O servidor SMTP da sua caixa de e-mail ou do serviço de envio
+  (ex.: `smtp.suaagencia.com.br`).
+- `SMTP_PORT` — `587` (STARTTLS) ou `465` (TLS direto).
+- `SMTP_SECURE` — `false` com a porta 587; `true` com a 465.
+- `SMTP_USER` / `SMTP_PASS` — Usuário e senha do SMTP (no painel do seu
+  provedor de e-mail).
+- `SMTP_CONNECTION_TIMEOUT_MS`, `SMTP_SOCKET_TIMEOUT_MS`,
+  `SMTP_SEND_DEADLINE_MS` — Prazos do SMTP em milissegundos. Deixe vazios (10 s
+  para conectar, 30 s por silêncio do servidor, 40 s para o envio inteiro).
+- `MAIL_FROM` — Remetente, entre aspas: `"Nome <nao-responda@suaagencia.com.br>"`.
+  O domínio do remetente precisa de SPF e DKIM configurados no DNS
+  (passo 11.8), senão os e-mails caem no spam.
+
+Agência (valores de reserva até alguém salvar em Configurações):
+
+- `AGENCY_NAME` — Nome da agência nos e-mails e nas telas públicas.
+- `AGENCY_SUPPORT_EMAIL` — E-mail de suporte no rodapé (vazio = sem rodapé).
+- `AGENCY_PRIMARY_COLOR` — Cor principal, **entre aspas** (`"#4F46E5"`): sem
+  elas o `#` vira comentário.
+- `AGENCY_DEFAULT_TIMEZONE` — Fuso padrão dos clientes novos
+  (`America/Sao_Paulo`).
+
+Instagram (painel da Meta for Developers › seu app › Instagram › API setup with
+Instagram login):
+
+- `IG_APP_ID` / `IG_APP_SECRET` — O "Instagram app ID" e o "Instagram app
+  secret" do app. Sem eles, "Conectar Instagram" avisa que a integração não
+  está configurada.
+- `IG_REDIRECT_URI` — Deixe vazio: vale `https://<seu-domínio>/api/oauth/instagram/callback`,
+  a URL que você cadastra na Meta (passo 6.10).
+- `IG_API_VERSION` — Versão da Graph API (padrão `v23.0`). Só mude depois de
+  conferir as mudanças da Meta.
+- `IG_WEBHOOK_VERIFY_TOKEN` — Texto livre que você também informa na Meta ao
+  cadastrar o webhook. Gere com `openssl rand -hex 16`.
+
+Google Drive (Google Cloud Console › APIs e serviços):
+
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` — Credencial OAuth do tipo
+  "Aplicativo da Web".
+- `GOOGLE_API_KEY` — Chave de API para o Google Picker (restrinja à Picker API
+  e ao seu domínio).
+- `GOOGLE_REDIRECT_URI` — Deixe vazio: vale
+  `https://<seu-domínio>/api/oauth/google/callback` (cadastre no console,
+  passo 6.10).
+
+Microsoft OneDrive (portal do Azure › Microsoft Entra ID › Registros de
+aplicativo):
+
+- `MS_CLIENT_ID` / `MS_CLIENT_SECRET` — O "ID do aplicativo (cliente)" e um
+  segredo do cliente (anote a validade: a Microsoft expira o segredo).
+- `MS_TENANT` — `common` (contas pessoais e corporativas).
+- `MS_REDIRECT_URI` — Deixe vazio: vale
+  `https://<seu-domínio>/api/oauth/microsoft/callback` (cadastre no Entra ID,
+  passo 6.10).
+
+Avisos no aparelho (Web Push, opcional):
+
+- `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` — O par de chaves dos avisos do PWA.
+  Sem elas o sistema sobe normalmente, sem o botão "Avisos neste aparelho"
+  funcionar (o log do start diz o motivo). Gere depois do `docker compose build`
+  (seção 3), com a imagem, que traz o pacote `web-push`:
+
+  ```bash
+  docker compose run --rm --no-deps --entrypoint node -w /app/worker worker -e "console.log(require('web-push').generateVAPIDKeys())"
+  ```
+
+  O comando imprime `publicKey` e `privateKey`: copie cada um para a variável
+  correspondente. Gere uma vez e guarde: trocar o par desliga os avisos de
+  todos os aparelhos já inscritos.
+- `VAPID_SUBJECT` — `mailto:` de contato (ex.: `mailto:ti@suaagencia.com.br`),
+  exigido pelos serviços de push.
+
+PDF dos relatórios:
+
+- `PLAYWRIGHT_CHROMIUM_PATH` — No Docker: `/usr/bin/chromium` (o Chromium que
+  vem na imagem). Deixe vazio.
+
+Importação do Laravel (só no dia da troca, **fora** deste `.env`):
+
+- `LARAVEL_DATABASE_URL`, `LARAVEL_APP_KEY`, `LARAVEL_PREVIOUS_KEYS`,
+  `LARAVEL_DB_TIME_ZONE` — Deixe **vazias** no `.env`. No dia da troca elas vão
+  num arquivo à parte, só do root (seção 6.6).
+
+Só testes automatizados:
+
+- `INTEGRATIONS_FAKE_BASE_URL` — Deixe vazia. Em produção o valor é recusado.
+
+---
+
+## 5. Primeira subida
+
+### 5.1 Instalação nova (sem dados do Laravel)
+
+Pré-requisitos: o DNS de `<seu-domínio>` já aponta para a VPS (seção 1), o
+`.env` está preenchido (seção 4) e a imagem foi construída (seção 3).
+
+```bash
+cd /srv/recjota/webapp
+docker compose up -d
+docker compose ps
+```
+
+O que acontece: sobem o `postgres` e o `redis`; o `web` espera o banco, aplica
+as migrations e fica "healthy"; depois sobem o `worker` e o `caddy` (que pede o
+certificado HTTPS na primeira requisição) e o `backup`.
+
+- Para conferir: em até 2 minutos, `docker compose ps` mostra todos `running`
+  e o `web` `(healthy)`.
+- Se o `web` ficar `starting` e depois `unhealthy`: `docker compose logs web` —
+  a última linha diz o que corrigir no `.env` (ex.: `APP_KEY`).
+
+Com o banco vazio, o start imprime o link de primeiro acesso, com a chave de
+instalação:
+
+```bash
+docker compose logs web | grep "Primeiro acesso"
+```
+
+Abra o endereço (`https://<seu-domínio>/primeiro-acesso?chave=…`) e crie o
+proprietário da agência. Sem a chave, a página não mostra o formulário. O link
+só vale enquanto não existe nenhum usuário.
+
+- Para conferir: depois de criar, você entra no Painel; em Configurações › Saúde
+  do sistema aparece o "Último batimento do worker" (o worker bate assim que
+  sobe e a cada 5 minutos).
+- Se o link não aparecer no log: ou já existe usuário (entre pela tela de
+  login), ou o banco não respondeu. Para ver o link de novo:
+  `docker compose exec web node /app/worker/dist/create-owner.js --link`.
+
+### 5.2 Com migração do Laravel
+
+**Importe antes do primeiro acesso.** O importador só roda com o banco do
+webapp vazio — um proprietário criado pela tela de primeiro acesso já o recusa.
+Na migração, **não** rode `docker compose up -d` sem nomes de serviço (ele
+subiria o worker antes da hora): siga a seção 6, que sobe só o
+`postgres`, o `redis` e o `web`, importa, e só então liga o resto.
+
+---
+
+## 6. Dia da troca do Laravel
+
+A ordem importa. Os dois pontos que não podem falhar:
+
+1. **O Laravel parado antes de o worker novo ligar.** Os dois publicando ao
+   mesmo tempo publicam cada post agendado duas vezes no Instagram.
+2. **Os arquivos copiados antes de o worker ligar.** Ligado antes, ele marca as
+   mídias sem original como falhas e tenta publicar posts sem o arquivo. O
+   importador recusa o `--so-arquivos` com o worker ligado.
+
+Tempo total: de 1 a 3 horas, conforme o tamanho da pasta `storage/app`. Faça
+num horário sem posts agendados (o calendário do Laravel mostra).
+
+### 6.1 Antes do dia (uma semana antes)
+
+- [ ] VPS pronta (seção 2), `.env` preenchido com a `APP_KEY` **nova**, o
+  `APP_DOMAIN` = o domínio de hoje, as senhas e as credenciais das integrações
+  (seção 4), e `docker compose build` feito (seção 3).
+- [ ] O DNS **ainda aponta para a Hostinger**.
+- [ ] Nos consoles da Meta, do Google e da Microsoft, **acrescente** as URLs de
+  callback novas sem apagar as antigas (passo 6.10): no dia, só o webhook da
+  Meta muda.
+- [ ] Ensaio, **com o Laravel no ar**: faça os passos 6.4 a 6.8 com um dump do
+  dia. **Pule o 6.3 inteiro** (não apague o cron nem crie o arquivo `down`: o
+  dump e o `.zip` saem com o Laravel funcionando) e, no 6.8, rode só o
+  `--simular` — nunca o 6.9 nem o 6.11: o ensaio tem os tokens reais e
+  publicaria em dobro. Corrija no Laravel, pelas telas dele, o que o relatório
+  apontar. Depois do ensaio, ainda no shell de root do 6.5, apague a cópia
+  (`docker rm -fv laravel-mysql`, `shred -u /root/troca/importacao.env /root/troca/laravel.sql`,
+  `rm -rf /root/troca/laravel-storage`) e os dados do webapp
+  (`cd /srv/recjota/webapp`, `docker compose down` e
+  `docker volume rm recjota_pgdata recjota_redisdata recjota_storage recjota_backups`).
+- [ ] Opcional, recomendado: teste a publicação real por `/m/` (passo 11.4)
+  com uma conta de teste do Instagram, numa instalação de teste — sem importar
+  nada — com `APP_DOMAIN` = um subdomínio temporário apontado para a VPS (e o
+  callback dele cadastrado na Meta). Antes do dia, apague os dados do teste
+  (`docker compose down` e
+  `docker volume rm recjota_pgdata recjota_redisdata recjota_storage recjota_backups`)
+  e volte o `APP_DOMAIN` para o domínio de verdade.
+- [ ] Combine com a equipe e os clientes a janela da troca.
+
+### 6.2 Avisar, baixar o TTL e anotar duas datas (um dia antes)
+
+- Avise a equipe da agência e os aprovadores dos clientes: na janela da troca
+  o sistema fica fora do ar; os links de aprovação já enviados continuam
+  valendo depois.
+- Baixe o TTL do registro A de `<seu-domínio>` para 300 segundos.
+- Anote, para conferir as datas depois da importação (fim do 6.9): no Laravel,
+  abra um post **agendado** e um já **publicado** e anote de cada um o código do
+  fim do endereço da página (`/painel/posts/<ULID>`: 26 letras e números) e o
+  horário UTC do campo "Agendamento" (o que vem depois do travessão:
+  `… — <data> <hora> UTC`). No dia, o Laravel fica em manutenção e essa tela não
+  abre mais.
+
+### 6.3 Parar o Laravel (antes de qualquer outra coisa)
+
+No hPanel da Hostinger:
+
+1. **Avançado › Tarefas Cron**: apague a tarefa do Laravel (`cron.php` ou
+   `cron.sh`). Sem cron, nada mais drena a fila nem publica.
+2. **Gerenciador de Arquivos**: na pasta do Laravel (a que tem o `artisan` e o
+   `.env`), dentro de `storage/framework/`, crie o arquivo `down` com o
+   conteúdo `{}`. Isso coloca o Laravel em manutenção: nenhuma tela grava
+   nada, nenhum link de aprovação decide nada, e o agendador do Laravel não
+   roda tarefa nenhuma mesmo que o cron volte por engano.
+
+**Trava — não siga sem conferir as três coisas:**
+
+- [ ] Tarefas Cron do hPanel **não** lista nenhuma tarefa do Laravel.
+- [ ] `https://<seu-domínio>` mostra a página "O sistema está em manutenção"
+  (erro 503).
+- [ ] Dois minutos depois, o arquivo `storage/logs/cron.log` do Laravel não
+  mudou de horário (Gerenciador de Arquivos; se o cron era do tipo PHP, o
+  arquivo pode nem existir — vale o primeiro item).
+
+A partir daqui nada escreve no MySQL do Laravel.
+
+### 6.4 Exportar o MySQL, baixar os arquivos e anotar a chave e o fuso
+
+No phpMyAdmin do Laravel (hPanel › Bancos de dados › phpMyAdmin):
+
+1. Anote a versão do servidor que aparece na página inicial ("Versão do
+   servidor").
+2. Na aba **SQL**, rode e anote o resultado (é o `LARAVEL_DB_TIME_ZONE`):
+
+   ```sql
+   SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP());
+   ```
+
+   O Laravel não fixa o fuso das sessões do MySQL: vale o do servidor da
+   hospedagem. Use o deslocamento do `TIMEDIFF` **sem os segundos e com o
+   sinal**: `-03:00:00` vira `-03:00`; `00:00:00` vira `+00:00`. Se o servidor
+   tem horário de verão, use o nome do fuso do `@@system_time_zone`
+   (ex.: `America/Sao_Paulo`). `SYSTEM` **não** serve (no MariaDB temporário
+   seria o fuso do container) e o importador o recusa. Errado, todas as datas
+   entram deslocadas em horas sem nenhum erro.
+3. Selecione o banco do Laravel › **Exportar** › método **Personalizado**:
+   formato SQL, conjunto de caracteres `utf8mb4`, marque **"Dump TIMESTAMP
+   columns in UTC"** (vem marcado), e exporte para um arquivo. Renomeie para
+   `laravel.sql`.
+
+No Gerenciador de Arquivos do hPanel:
+
+4. Clique com o botão direito na pasta `storage/app` do Laravel › **Compactar**
+   (zip), baixe o `.zip` e renomeie para `storage-app.zip` (originais,
+   miniaturas, logos e PDFs ficam em `storage/app/private`).
+5. Abra o `.env` do Laravel e anote a `APP_KEY` (começa com `base64:`) e, se
+   existir, `APP_PREVIOUS_KEYS`. Não cole esses valores em chat nem em e-mail.
+
+Na VPS, como `deploy`, crie uma pasta que só você lê para receber os
+arquivos (eles têm os dados de todos os clientes; em `/tmp` qualquer usuário
+da VPS os leria):
+
+```bash
+install -d -m 700 ~/troca
+```
+
+Do seu computador, envie os dois arquivos para ela:
+
+```bash
+scp laravel.sql storage-app.zip deploy@<ip-da-vps>:troca/
+```
+
+### 6.5 Preparar os arquivos na VPS
+
+Daqui até o passo 6.13 trabalhe num shell de root (o arquivo de segredos é só
+do root):
+
+```bash
+sudo -i
+apt-get install -y unzip
+install -d -m 700 /root/troca /root/troca/laravel-storage
+mv /home/deploy/troca/laravel.sql /root/troca/laravel.sql && chmod 600 /root/troca/laravel.sql
+unzip -q /home/deploy/troca/storage-app.zip -d /root/troca/laravel-storage && rm /home/deploy/troca/storage-app.zip
+rmdir /home/deploy/troca
+ls /root/troca/laravel-storage
+```
+
+- Para conferir: o `ls` mostra `private` (e talvez `public`). Se mostrar
+  `app/`, a compactação levou a pasta junto: rode
+  `mv /root/troca/laravel-storage/app/* /root/troca/laravel-storage/ && rm -rf /root/troca/laravel-storage/app`
+  (o `rm -rf` leva junto o `.gitignore` que o `*` deixa para trás).
+- Dê leitura aos arquivos para o container (ele roda como o usuário `node`):
+  `chmod -R a+rX /root/troca/laravel-storage`. Pela VPS, só o root chega a
+  eles: a pasta fica dentro de `/root/troca` (0700).
+- Se a versão anotada no 6.4 era **MySQL 8** (não MariaDB) e o dump tiver a
+  collation `utf8mb4_0900_ai_ci`, troque-a pela do MariaDB:
+  `sed -i 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g' /root/troca/laravel.sql`.
+
+### 6.6 O arquivo de segredos (0600, nada na linha de comando)
+
+A URL do MySQL (com a senha) e a chave do Laravel nunca vão como
+`-e VAR=valor` na linha de comando (iriam para o histórico do shell e para a
+lista de processos). Elas ficam num arquivo só do root:
+
+```bash
+install -m 600 /dev/null /root/troca/importacao.env
+printf "MARIADB_ROOT_PASSWORD='%s'\n" "$(openssl rand -hex 24)" >> /root/troca/importacao.env
+nano /root/troca/importacao.env
+```
+
+O `printf` grava uma senha nova para o MariaDB temporário sem mostrá-la. No
+editor, acrescente as linhas abaixo (troque os marcadores; a URL reaproveita a
+senha da linha de cima):
+
+```bash
+LARAVEL_DATABASE_URL="mysql://root:${MARIADB_ROOT_PASSWORD}@laravel-mysql:3306/laravel"
+LARAVEL_APP_KEY='<APP_KEY do .env do Laravel, base64:…>'
+LARAVEL_PREVIOUS_KEYS='<APP_PREVIOUS_KEYS do Laravel, ou deixe vazio>'
+LARAVEL_DB_TIME_ZONE='<o fuso anotado no 6.4, ex.: -03:00>'
+```
+
+Carregue o arquivo no shell (só neste terminal; nada vai para o histórico além
+do comando):
+
+```bash
+set -a; . /root/troca/importacao.env; set +a
+```
+
+Para conferir sem mostrar os valores: `test -n "$LARAVEL_APP_KEY" && echo ok`
+imprime `ok`. Se abrir outro terminal, carregue de novo.
+
+### 6.7 Subir o banco do webapp e o MariaDB temporário
+
+```bash
+cd /srv/recjota/webapp
+docker compose up -d postgres redis web
+docker compose ps
+```
+
+O `web` aplica as migrations ao subir. O worker **fica parado**. **Não** abra a
+tela de primeiro acesso (o link aparece no log; ignore).
+
+- Para conferir: `web` `(healthy)` e nenhum `worker` na lista do `ps`.
+
+MariaDB temporário com o dump, na rede do compose, sem porta publicada:
+
+```bash
+docker run -d --name laravel-mysql --network recjota_default -e MARIADB_ROOT_PASSWORD -e MARIADB_DATABASE=laravel mariadb:10.11
+until docker logs laravel-mysql 2>&1 | grep -q 'init process done'; do sleep 2; done
+until docker exec laravel-mysql sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin -uroot ping --silent'; do sleep 2; done
+docker exec -i laravel-mysql sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot --default-character-set=utf8mb4 laravel' < /root/troca/laravel.sql
+```
+
+As duas esperas: a primeira até a inicialização do MariaDB terminar (ela
+reinicia o servidor uma vez), a segunda até ele aceitar conexões.
+
+O `-e MARIADB_ROOT_PASSWORD` sem `=` passa só o nome: o Docker lê o valor do
+shell (carregado no 6.6). A senha é expandida dentro do container (as aspas
+simples impedem o shell da VPS de expandi-la).
+
+- Para conferir: o último comando volta sem mensagem (pode levar minutos), e
+  `docker exec laravel-mysql sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot laravel -e "SELECT COUNT(*) FROM posts"'`
+  mostra o número de posts do Laravel.
+- Se der `ERROR 1273 … Unknown collation`: o dump é de MySQL 8; aplique o `sed`
+  do passo 6.5, apague o container com o volume dele
+  (`docker rm -fv laravel-mysql`) e repita este passo.
+
+### 6.8 Simular
+
+```bash
+docker compose run --rm --no-deps -e LARAVEL_DATABASE_URL -e LARAVEL_APP_KEY -e LARAVEL_PREVIOUS_KEYS -e LARAVEL_DB_TIME_ZONE -v /root/troca/laravel-storage:/import/laravel:ro worker node /app/worker/dist/import-laravel.js --simular --arquivos=/import/laravel
+```
+
+Lê e confere tudo (tipos, chaves estrangeiras, decifragem dos tokens, os
+arquivos na pasta) e imprime o relatório, **sem gravar nada**. O container é
+o da imagem do worker, mas só roda o importador (o worker não liga).
+
+- Para conferir: termina com `Resultado: simulação sem erros` e código de saída
+  0 (`echo $?` mostra `0`). Confira:
+  - a linha `Fuso da sessão do MySQL (LARAVEL_DB_TIME_ZONE)`: é o anotado (as
+    datas em si são conferidas depois de importar, no fim do 6.9);
+  - as contagens por tabela batem com o Laravel;
+  - os avisos (arquivos que faltam, datas corrigidas).
+- Se falhar, a mensagem diz o que fazer. Os casos comuns:
+  - "O worker do webapp está ligado ou foi desligado há pouco": desligue
+    (`docker compose stop worker`) e rode de novo **a partir do horário (UTC)
+    que a mensagem dá** — 20 minutos depois do último batimento. Repetir antes
+    dá a mesma recusa.
+  - "A LARAVEL_APP_KEY não decifra os tokens": a chave não é a de produção do
+    Laravel (ou faltam as `LARAVEL_PREVIOUS_KEYS`). Corrija no arquivo de
+    segredos e carregue de novo (6.6).
+  - "LARAVEL_DB_TIME_ZONE=SYSTEM não serve": use o deslocamento do `TIMEDIFF`.
+  - "A pasta de arquivos do webapp (STORAGE_PATH…)": o volume `storage` não
+    está acessível; rode o comando exatamente como acima (pelo serviço
+    `worker`).
+  - Erros de dados (enum desconhecido, chave estrangeira quebrada): corrija no
+    Laravel (no dia, ele está em manutenção, mas o phpMyAdmin funciona; no
+    ensaio, pelas telas dele), exporte de
+    novo (6.4) e recarregue o MariaDB (apague com `docker rm -fv laravel-mysql`
+    e repita o 6.7).
+
+### 6.9 Importar
+
+O mesmo comando, sem `--simular`:
+
+```bash
+docker compose run --rm --no-deps -e LARAVEL_DATABASE_URL -e LARAVEL_APP_KEY -e LARAVEL_PREVIOUS_KEYS -e LARAVEL_DB_TIME_ZONE -v /root/troca/laravel-storage:/import/laravel:ro worker node /app/worker/dist/import-laravel.js --arquivos=/import/laravel
+```
+
+Grava os dados numa transação só (com os ids e ULIDs do Laravel), acerta as
+sequências e copia os arquivos para o volume `storage`. O relatório diz o que
+foi importado e pulado, e termina com o próximo passo (o fim deste 6.9 e o
+6.11).
+
+- Para conferir: `Resultado: importação concluída` e código de saída 0.
+- Se a cópia de arquivos falhar (código 1 **depois** de gravar os dados, ou a
+  cópia foi interrompida): os dados ficaram; corrija o motivo (espaço em disco:
+  `df -h`) e retome só os arquivos — não precisa do MySQL nem da chave, e o
+  worker continua parado:
+
+  ```bash
+  docker compose run --rm --no-deps -v /root/troca/laravel-storage:/import/laravel:ro worker node /app/worker/dist/import-laravel.js --so-arquivos --arquivos=/import/laravel
+  ```
+
+  A retomada pula o que já veio igual e apaga os temporários `.importacao.part`
+  de uma cópia interrompida.
+
+**Confira as datas** antes de seguir: o fuso errado não dá erro nenhum, só
+desloca todas as datas em horas — e o worker publicaria os posts nessas horas.
+Troque os marcadores pelos dois códigos anotados no 6.2:
+
+```bash
+docker compose exec postgres psql -U recjota recjota -c "select ulid, status, to_char(scheduled_at at time zone 'UTC', 'DD/MM/YYYY HH24:MI') as agendamento_utc from posts where ulid in ('<ulid-agendado>', '<ulid-publicado>')"
+```
+
+- Para conferir: as duas linhas mostram, em `agendamento_utc`, o mesmo horário
+  UTC anotado do Laravel (6.2). Com outro `POSTGRES_USER`/`POSTGRES_DB` no
+  `.env`, troque `recjota` pelos seus (aqui e abaixo).
+- Se diferem em horas: o `LARAVEL_DB_TIME_ZONE` está errado. Corrija no arquivo
+  de segredos (6.6) com o fuso certo (6.4), carregue de novo e recomece do zero
+  (abaixo). O worker não ligou: nada foi publicado.
+
+#### Recomeçar do zero
+
+Para apagar o que foi importado (dados errados, datas deslocadas) e importar de
+novo. A recusa do importador "O banco do webapp já tem dados" traz os mesmos
+comandos.
+
+1. **Só se o worker já ligou** (depois do 6.11): o que ele publicou desde a
+   troca não está no dump do Laravel, voltaria "Agendado" (ou "Falhou", ou
+   "Publicando") na reimportação e sairia de novo no Instagram. Antes de
+   apagar, pare o worker e liste esses posts (troque o marcador pelo dia
+   anterior ao da troca, no formato `AAAA-MM-DD`):
+
+   ```bash
+   docker compose stop worker
+   docker compose exec postgres psql -U recjota recjota -c "select p.ulid, c.name as cliente, p.type as tipo, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<dia-anterior-à-troca>' order by p.published_at"
+   ```
+
+   Guarde a coluna `ulid`. O resto do que foi feito no sistema novo desde a
+   troca (posts criados ou editados, aprovações, mídias enviadas, pessoas,
+   contas reconectadas) se perde, como no plano de volta (6.14); contas com o
+   token renovado pelo sistema novo podem pedir "Reconectar".
+2. Apague e recrie o banco, zere o Redis e suba só o `web`:
+
+   ```bash
+   docker compose stop web worker
+   docker compose exec postgres dropdb -U recjota recjota
+   docker compose exec postgres createdb -U recjota recjota
+   docker compose exec redis redis-cli FLUSHALL
+   docker compose up -d web
+   ```
+
+   O `FLUSHALL` zera a fila: se o worker já tinha rodado, os jobs que ele
+   guardou (os concluídos por 24 horas, os falhados por 14 dias) têm a chave de
+   cada post e mídia com os mesmos ids que a reimportação traz, e fariam o
+   despacho e as miniaturas deles não saírem.
+3. Importe de novo (o comando do começo deste 6.9) e confira as datas.
+4. Se o passo 1 listou posts, tire cada um da fila (um por vez) e veja o que
+   ainda sairia:
+
+   ```bash
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID>
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
+   ```
+
+**Trava — antes de ligar o worker de novo** (e depois, a do 6.11):
+
+- [ ] Cada `ulid` do passo 1 respondeu `cancelado` no `posts:cancel` (ou "não
+  seria publicado pelo worker": a reimportação o trouxe como rascunho).
+- [ ] O `posts:due` mostra `Nenhum post seria publicado agora` ou só posts que
+  você conferiu que não estão no Instagram (um Story some do perfil em 24 h:
+  veja o 8.4).
+
+### 6.10 Recadastrar os callbacks e o webhook
+
+As rotas mudaram de lugar (no Laravel ficavam em `/oauth/…` e
+`/webhooks/instagram`). Se você acrescentou as novas uma semana antes (6.1),
+só o webhook muda agora.
+
+- **Meta** (developers.facebook.com › seu app › Instagram › API setup with
+  Instagram login):
+  - "Valid OAuth Redirect URIs": `https://<seu-domínio>/api/oauth/instagram/callback`.
+  - Webhooks: "Callback URL" = `https://<seu-domínio>/api/webhooks/instagram` e
+    "Verify token" = o `IG_WEBHOOK_VERIFY_TOKEN` do `.env`. A Meta confere a
+    URL na hora: faça isto **depois** da virada do DNS (6.11) e com o `web` no
+    ar.
+- **Google** (Google Cloud Console › APIs e serviços › Credenciais › seu
+  cliente OAuth): "URIs de redirecionamento autorizados" =
+  `https://<seu-domínio>/api/oauth/google/callback`. As "Origens JavaScript
+  autorizadas" (`https://<seu-domínio>`, para o Picker) continuam as mesmas.
+- **Microsoft** (portal do Azure › Microsoft Entra ID › Registros de aplicativo
+  › seu app › Autenticação › Web): "URIs de redirecionamento" =
+  `https://<seu-domínio>/api/oauth/microsoft/callback`.
+
+### 6.11 Virar o DNS e subir o resto
+
+No provedor de DNS, troque o registro A de `<seu-domínio>` para o
+`<ip-da-vps>`. Espere até `dig +short <seu-domínio>` mostrar o `<ip-da-vps>`
+(com TTL de 300 s, alguns minutos).
+
+**Trava — antes de ligar o worker, confira:**
+
+- [ ] O Laravel continua parado (as três caixas do 6.3).
+- [ ] A importação terminou com código 0 e a cópia dos arquivos sem falhas
+  (6.9).
+- [ ] As datas conferidas no fim do 6.9: o `agendamento_utc` dos dois posts é o
+  horário UTC anotado do Laravel (6.2).
+
+```bash
+docker compose up -d caddy worker backup
+docker compose exec worker node /app/worker/dist/cli.js media:derivatives
+```
+
+O primeiro comando sobe o Caddy (certificado HTTPS), o worker e o backup. O
+segundo enfileira as miniaturas que ficaram pendentes (vídeos e imagens sem
+miniatura no Laravel).
+
+- Para conferir: `docker compose ps` com todos `running`; em 1 a 2 minutos
+  `https://<seu-domínio>/api/health` responde 200 com `"status":"ok"`.
+- Agora cadastre o webhook da Meta (6.10).
+
+### 6.12 Conferência
+
+Marque cada item; se algum falhar, veja a seção 12 antes de seguir.
+
+- [ ] O relatório da importação foi lido inteiro (contagens batem, avisos
+  entendidos).
+- [ ] Entrar com a senha antiga de uma pessoa da agência e de uma do portal (o
+  sistema troca o hash para argon2id no primeiro login).
+- [ ] `https://<seu-domínio>/api/health` → 200; em Configurações › Saúde do
+  sistema, nenhum aviso vermelho e o "Último batimento do worker" recente.
+- [ ] No serviço de monitoramento externo, troque o endereço `/health` (do
+  Laravel) por `https://<seu-domínio>/api/health` (9.1): o webapp não tem
+  `/health`, e o monitor antigo passaria a alertar sem parar.
+- [ ] Integrações: as contas conectadas aparecem saudáveis (tokens decifrados
+  e recifrados).
+- [ ] O primeiro post agendado depois da troca saiu na hora: no calendário, ele
+  virou "Publicado" no horário marcado, com "Ver no Instagram". Se continuar
+  "Agendado" depois da hora: Configurações › Saúde do sistema (o worker) e
+  Integrações (a conta).
+- [ ] Uma renovação de token (no dia seguinte, depois das 03:00 UTC): em
+  Integrações, uma conta cujo "Token vence em" estava abaixo de 10 dias passou a
+  perto de 60 — o token importado foi decifrado, renovado na Meta e recifrado
+  com a chave nova. Se nenhuma estava abaixo de 10 dias, confira na primeira que
+  chegar lá. Se a conta ficar com "Último erro" e "Reconectar", reconecte.
+- [ ] Biblioteca de um cliente: as miniaturas aparecem (as pendentes somem em
+  minutos).
+- [ ] Um post: abre com a mídia; posts "Publicando" ou "Falhou" com o aviso de
+  publicação não confirmada foram olhados um a um no Instagram antes de
+  "Publicar de novo".
+- [ ] Relatórios: um PDF antigo baixa.
+- [ ] Um link de aprovação pendente (de um e-mail enviado pelo Laravel) abre.
+- [ ] O portal de um cliente abre ("Seu painel").
+- [ ] `docker compose exec worker node /app/worker/dist/cli.js queue:failed`
+  diz "Nenhum job falhado".
+- [ ] O roteiro da seção 11 (APIs reais) foi seguido.
+
+### 6.13 Limpar
+
+Só depois da conferência:
+
+```bash
+docker rm -fv laravel-mysql
+docker volume ls -qf dangling=true
+shred -u /root/troca/importacao.env /root/troca/laravel.sql
+unset LARAVEL_DATABASE_URL LARAVEL_APP_KEY LARAVEL_PREVIOUS_KEYS LARAVEL_DB_TIME_ZONE MARIADB_ROOT_PASSWORD
+rm -rf /root/troca/laravel-storage
+rmdir /root/troca
+exit
+```
+
+O `-v` do `docker rm` apaga junto o volume em que o MariaDB guardou a cópia do
+banco do Laravel (a imagem dele declara um volume para os dados): sem ele, a
+cópia inteira — pessoas, hashes de senha e tokens cifrados com a chave antiga —
+ficaria no disco, fora do alcance da exclusão LGPD e do `shred`.
+
+- Para conferir: `docker ps -a` não lista `laravel-mysql`; o
+  `docker volume ls -qf dangling=true` não imprime nada (com os serviços do
+  compose no ar, os volumes deles estão em uso e não aparecem; um nome de
+  letras e números ali é uma cópia que sobrou de uma tentativa: apague com
+  `docker volume rm <nome>`); `ls /root/troca` diz que a pasta não existe.
+- Apague também o `laravel.sql` e o `storage-app.zip` do seu computador.
+
+### 6.14 Plano de volta
+
+Mantenha o Laravel **parado e intacto** (arquivos e banco na Hostinger, cron
+desligado, arquivo `down` no lugar) por **pelo menos 14 dias** depois da troca.
+Não cancele o plano da Hostinger antes disso.
+
+Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
+
+1. Na VPS: `docker compose stop worker` (para de publicar na hora).
+2. Ainda no sistema novo (o `web` continua no ar), anote o que foi feito desde
+   a troca: tudo isso **não existe** no banco do Laravel e se perde — posts
+   criados ou editados, aprovações e comentários, mídias enviadas, pessoas
+   convidadas, contas conectadas ou reconectadas. E liste **cada post
+   publicado** pelo sistema novo (troque o marcador pelo dia anterior ao da
+   troca, no formato `AAAA-MM-DD`; dias a mais não fazem mal, o passo 5 só mexe
+   no que o Laravel ainda publicaria):
+
+   ```bash
+   docker compose exec backup psql -c "select p.ulid, c.name as cliente, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<dia-anterior-à-troca>' order by p.published_at"
+   ```
+
+   Guarde a coluna `ulid`: para o Laravel, esses posts nunca saíram.
+3. Volte o registro A do DNS para a Hostinger e espere o
+   `dig +short <seu-domínio>` mostrar o IP dela. Volte o webhook da Meta para
+   `https://<seu-domínio>/webhooks/instagram`.
+4. No Laravel (Gerenciador de Arquivos do hPanel): apague só o arquivo
+   `storage/framework/down`. O site volta; o cron **continua desligado**, então
+   nada é publicado ainda.
+5. No phpMyAdmin do Laravel (aba **SQL**), tire esses posts da fila do
+   Laravel, trocando a lista pelos `ulid` do passo 2:
+
+   ```sql
+   UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL
+   WHERE ulid IN ('<ulid-1>', '<ulid-2>')
+     AND status IN ('approved', 'scheduled', 'failed', 'publishing');
+   ```
+
+   Sem isso, o cron do Laravel publica de novo o que ele ainda tem como
+   aprovado, agendado, falho com nova tentativa ou "Publicando". É SQL porque
+   nenhuma tela do Laravel leva a "Cancelado" (editar o post tira da fila só o
+   aprovado e o agendado, não o falho nem o "Publicando"). Esses posts ficam
+   "Cancelado" no Laravel; avise os clientes.
+
+**Trava — não recrie o cron sem conferir:**
+
+- [ ] O worker da VPS está parado (`docker compose ps` não lista o `worker`
+  rodando).
+- [ ] No phpMyAdmin, a mesma lista não devolve nenhuma linha:
+  `SELECT ulid, status FROM posts WHERE ulid IN ('<ulid-1>', '<ulid-2>') AND status IN ('approved', 'scheduled', 'failed', 'publishing');`
+
+6. Recrie a tarefa no hPanel › Tarefas Cron (a mesma que foi apagada no 6.3).
+7. Contas reconectadas ou com o token renovado pelo sistema novo podem pedir
+   "Reconectar" no Laravel.
+
+---
+
+## 7. HTTPS (Caddy) e o proxy
+
+O serviço `caddy` (imagem `caddy:2.11.9`, versão exata fixada de propósito) recebe tudo
+nas portas 80 e 443 e repassa para o `web`. O certificado é emitido e renovado
+sozinho (Let's Encrypt, com o `ACME_EMAIL`); fica no volume `caddy_data`.
+
+- Pré-requisito: o DNS apontando para a VPS e as portas 80 e 443 abertas
+  (passo 2.2). Sem isso o certificado não sai.
+- Para conferir: `docker compose logs caddy | grep -i "certificate obtained"`
+  depois do primeiro acesso por `https://`.
+- Se o log mostrar erros de `acme`/`challenge`: o DNS ainda não aponta para a
+  VPS ou o firewall bloqueia a 80. Corrija e rode `docker compose restart caddy`.
+  Não fique reiniciando à toa: a Let's Encrypt limita as tentativas que falham
+  (5 por hora por domínio).
+
+**A exportação de dados (.zip) e respostas longas.** A exportação LGPD de um
+cliente grande sai numa resposta só, que leva minutos. O `docker/Caddyfile`
+foi conferido para o Caddy 2.11.9 e exige o **2.11.5 ou mais novo** (da 2.11.0 à
+2.11.4 ele é recusado com `unrecognized timeouts option` e o Caddy não sobe —
+por isso a tag tem a versão exata, nunca `caddy:2.11`):
+
+- não há prazo total de resposta (a opção `write` dos `timeouts` fica sem
+  valor) — só cai a conexão que fica 1 minuto sem conseguir entregar nada
+  (`write_idle 1m`, recomeçado a cada pedaço entregue) ou sem mandar o corpo de
+  um envio (`read_body_idle 1m`); sem taxa mínima (um segundo valor nessas
+  opções cortaria o download lento);
+- não há buffer: resposta sem `Content-Length` (a exportação e a mídia de
+  `/m/<token>`) é repassada pedaço a pedaço. Não acrescente `response_buffers`
+  nem `flush_interval` ao `reverse_proxy`.
+
+Ao trocar a versão do Caddy (a tag no `docker-compose.yml`, sempre com os três
+números), confira de novo essas opções na documentação da versão nova e rode o
+CI (ele valida o Caddyfile com `caddy validate`). Para conferir a versão que
+está rodando: `docker compose exec caddy caddy version`.
+
+**Contingência do `/m/<token>`.** A Meta baixa a mídia de cada publicação por
+`https://<seu-domínio>/m/<token>`. Essa resposta sai sem `Content-Length`, em
+partes (o Next descarta o cabeçalho). Se o teste real (passo 11.4) mostrar que
+a Meta recusa assim, a correção é servir `/m/` pelo próprio Caddy
+(`file_server`, que manda o tamanho, com `forward_auth` no `web` para conferir
+o token), com teste atrás do Caddy — uma mudança de código que não está pronta.
+Nesse caso **não faça a troca**: mantenha o Laravel e registre a pendência
+(ela está no `docs/PENDENCIAS.md`, Fase E).
+
+---
+
+## 8. Backups
+
+### 8.1 O backup diário do banco
+
+O serviço `backup` faz um `pg_dump` por dia no horário `BACKUP_TIME` (UTC),
+grava `recjota-AAAAMMDD-HHMMSS.sql.gz` no volume `backups` e apaga os com mais
+de `BACKUP_RETENTION_DAYS` dias (14). A lista aparece em Configurações › Saúde
+do sistema › Backups do banco, com o botão "Baixar".
+
+Backup na hora (antes de uma atualização, por exemplo):
+
+```bash
+docker compose exec backup backup.sh once
+docker compose exec backup ls -lh /backups
+```
+
+- Para conferir: a mensagem `Backup concluído` e o arquivo novo na lista.
+- Se der `pg_dump falhou`: o Postgres não está no ar (`docker compose ps postgres`).
+
+O backup do banco **não** inclui a mídia nem os PDFs: eles ficam no volume
+`storage` (8.2).
+
+### 8.2 Backup semanal do volume `storage` (mídia e PDFs) e do banco
+
+Uma pasta da VPS guarda, toda semana, uma cópia do volume `storage` e do backup
+mais recente do banco. São os dados de todos os clientes (e os tokens
+cifrados): a pasta é só do root.
+
+```bash
+sudo install -d -m 700 /srv/recjota-backups
+sudo nano /usr/local/sbin/recjota-backup-semanal.sh
+```
+
+Conteúdo do script:
+
+```bash
+#!/bin/sh
+# Backup semanal do Recjota: o banco e o volume storage em /srv/recjota-backups (só o root lê).
+set -eu
+umask 077
+destino=/srv/recjota-backups
+cd /srv/recjota/webapp
+# Resto de uma execução interrompida: o .tar.gz é gravado como .part e só ganha o nome no fim.
+rm -f "$destino"/*.part
+# Fica só a cópia mais recente de cada tipo antes de gravar a nova (no fim, ficam as duas
+# últimas). Apagar antes, e não depois, é o que faz a nova caber no disco recomendado.
+for tipo in 'storage-*.tar.gz' 'recjota-*.sql.gz'; do
+  ls -1 "$destino"/$tipo 2>/dev/null | sort -r | tail -n +2 | xargs -r rm -f --
+done
+# Espaço: o .tar.gz novo tem até o tamanho do volume, e ficam livres mais 2 GB (o Postgres, o
+# Redis e a mídia nova). Sem isso, para antes de encher o disco.
+volume_kb=$(docker run --rm -v recjota_storage:/dados:ro alpine:3 du -sk /dados | cut -f1)
+precisa_kb=$((volume_kb + 2097152))
+livre_kb=$(df -Pk "$destino" | awk 'NR == 2 { print $4 }')
+if [ "$livre_kb" -lt "$precisa_kb" ]; then
+  echo "$(date -u '+%F %T UTC') backup semanal NÃO feito: falta espaço em disco (livres ${livre_kb} KB; precisa de ${precisa_kb} KB: o volume storage e mais 2 GB). Libere espaço (DEPLOY.md, seção 10.5: a cópia que sobrou em $destino, se já foi levada para fora, ou um disco maior) e rode de novo."
+  exit 1
+fi
+docker compose exec -T backup backup.sh once
+ultimo=$(docker compose exec -T backup sh -c 'ls -1t /backups/recjota-*.sql.gz | head -n 1')
+docker compose cp "backup:$ultimo" "$destino/"
+nome="storage-$(date -u +%Y%m%d-%H%M%S).tar.gz"
+docker run --rm -v recjota_storage:/dados:ro -v "$destino":/destino alpine:3 tar --numeric-owner -czf "/destino/$nome.part" -C /dados .
+mv "$destino/$nome.part" "$destino/$nome"
+chmod 600 "$destino"/*
+echo "$(date -u '+%F %T UTC') backup semanal concluído: $(ls -1 "$destino" | wc -l) arquivo(s) em $destino."
+```
+
+O que ele faz: apaga o resto de uma execução interrompida e as cópias antigas,
+ficando só com a mais recente de cada tipo (por nome, que leva a data e a hora:
+nada depende da idade do arquivo); confere o espaço livre (o tamanho do volume
+e mais 2 GB) e, sem ele, para e registra o motivo; faz um backup do banco na
+hora e copia para a pasta; um container temporário lê o volume `storage` (só
+leitura) e grava o `.tar.gz` (com `.part` até terminar, para uma cópia pela
+metade nunca passar por inteira); deixa os arquivos só para o root
+(`chmod 600`: o `docker compose cp` e o container não seguem o `umask` do
+script). Depois de cada execução ficam as duas últimas cópias de cada tipo.
+
+Agende no cron do root (domingo, 04:15 UTC), com o registro de cada execução:
+
+```bash
+sudo chmod 700 /usr/local/sbin/recjota-backup-semanal.sh
+echo '15 4 * * 0 root /usr/local/sbin/recjota-backup-semanal.sh >> /var/log/recjota-backup.log 2>&1' | sudo tee /etc/cron.d/recjota-backup
+```
+
+Para fazer um agora (antes de uma atualização, por exemplo) e conferir:
+
+```bash
+sudo /usr/local/sbin/recjota-backup-semanal.sh
+sudo ls -lh /srv/recjota-backups
+```
+
+- Para conferir: a última linha diz `backup semanal concluído`, e a lista tem
+  o `storage-<data>.tar.gz` (tamanho parecido com o da mídia; o `<data>` é
+  `AAAAMMDD-HHMMSS`, em UTC) e o `recjota-<data>.sql.gz`, todos com
+  `-rw-------`, no máximo dois de cada. Depois de um domingo:
+  `sudo tail -n 3 /var/log/recjota-backup.log`.
+- Se disser `backup semanal NÃO feito: falta espaço em disco`: o backup da
+  semana não foi feito; libere espaço como diz a seção 10.5 e rode de novo.
+
+### 8.3 Cópia para fora da VPS (semanal, cifrada)
+
+O backup no mesmo disco não protege contra a perda da VPS. Uma vez por semana,
+depois do backup de domingo, leve os arquivos de `/srv/recjota-backups` para
+fora, **cifrados** (eles têm os dados de todos os clientes e os tokens
+cifrados).
+
+Na VPS, cifre com uma frase-senha guardada no cofre de senhas (o `gpg` pede a
+frase sem eco). Os `.gpg` vão para a pasta do `deploy`, de onde você os baixa.
+Antes, confira que cabem: o espaço livre (`df -h /home/deploy`, coluna
+`Avail`) tem de ser maior que o `storage-<data>.tar.gz`
+(`sudo ls -lh /srv/recjota-backups`); se não for, aumente o disco (10.5).
+
+```bash
+sudo gpg --pinentry-mode loopback --symmetric --cipher-algo AES256 -o ~/storage-<data>.tar.gz.gpg /srv/recjota-backups/storage-<data>.tar.gz
+sudo gpg --pinentry-mode loopback --symmetric --cipher-algo AES256 -o ~/recjota-<data>.sql.gz.gpg /srv/recjota-backups/recjota-<data>.sql.gz
+sudo chown deploy:deploy ~/*.gpg
+```
+
+No seu computador, baixe os `.gpg`:
+
+```bash
+scp 'deploy@<ip-da-vps>:*.gpg' .
+```
+
+Confira que os arquivos chegaram inteiros (`ls -l` mostra os mesmos tamanhos
+que `ls -l ~/*.gpg` na VPS) e apague-os da VPS: `rm ~/*.gpg`. Assim a cópia
+cifrada não ocupa o disco da VPS (ela já tem as duas semanas em texto claro,
+só do root).
+
+Guarde também, à parte e no cofre, uma cópia do `.env` (a `APP_KEY`). Para
+abrir um arquivo cifrado: `gpg -o storage-<data>.tar.gz -d storage-<data>.tar.gz.gpg`.
+
+### 8.4 Restaurar o banco
+
+Cuidado: substitui o banco inteiro pelo do backup. E volta cada post ao estado
+da hora do backup: um post publicado **depois** dela volta "Agendado" (ou
+"Falhou" com nova tentativa, ou "Publicando") e seria publicado de novo no
+Instagram assim que o worker ligasse — ou na data marcada, se saiu antes da
+hora. Por isso a restauração é feita com o worker parado e só termina depois da
+trava abaixo. Para restaurar um backup trazido de fora, copie antes para o
+volume: `docker compose cp recjota-<data>.sql.gz backup:/backups/`.
+
+Pare o `web` e o `worker` e, **se o banco atual ainda abre** (o caso de voltar
+uma versão, 10.3), liste o que foi publicado desde a hora do backup: é a lista
+exata do que não pode sair de novo. Troque o marcador pela data e a hora do
+nome do arquivo (`recjota-AAAAMMDD-HHMMSS.sql.gz`, em UTC) no formato
+`AAAA-MM-DD HH:MM`:
+
+```bash
+cd /srv/recjota/webapp
+docker compose stop web worker
+docker compose exec backup psql -c "select p.ulid, c.name as cliente, p.type as tipo, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<data-e-hora-do-backup>+00' order by p.published_at"
+```
+
+Guarde a coluna `ulid` (se o banco não abre, pule o `psql`). Depois restaure,
+zere o Redis, suba só o `web` e veja o que o worker publicaria:
+
+```bash
+docker compose exec backup sh -c 'gunzip -c /backups/recjota-<data>.sql.gz | psql -v ON_ERROR_STOP=1'
+docker compose exec redis redis-cli FLUSHALL
+docker compose up -d web
+docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
+```
+
+O serviço `backup` já tem a conexão com o banco; o dump apaga e recria cada
+tabela. O `FLUSHALL` zera a fila do Redis: os jobs guardados de antes (os
+concluídos por 24 horas, os falhados por 14 dias) levam a chave de cada post e
+versão e atrapalhariam o despacho dos posts restaurados. Os agendadores voltam
+sozinhos quando o worker liga. O último comando lista o que o worker publicaria
+assim que ligar, com o formato de cada post (o `run` usa a imagem do worker só
+para a CLI; o worker não liga; com ele parado, o `exec worker` não funciona).
+
+**Trava — antes de ligar o worker:**
+
+1. Cada `ulid` da lista de antes da restauração sai da fila, esteja ou não no
+   `posts:due` (um post publicado antes da hora volta agendado para uma data
+   que ainda não chegou):
+   `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID>`
+   — ele fica "Cancelado" no sistema.
+2. Para cada post que **ainda** aparece no `posts:due`, abra o perfil do
+   cliente no Instagram:
+   - se o post **já está lá** (saiu depois da hora do backup), cancele-o do
+     mesmo jeito;
+   - se **não está**, deixe: ele sai quando o worker ligar, como devia;
+   - um **Story** (o formato aparece na linha do `posts:due`) some do perfil 24 h
+     depois de publicado: restaurando mais de um dia depois, o perfil não serve
+     para conferir. Sem a lista de antes da restauração, veja o Arquivo de
+     stories no app do Instagram da conta (só a própria conta vê) ou pergunte ao
+     cliente antes de deixá-lo sair.
+
+- [ ] Todo `ulid` da lista de antes da restauração respondeu `cancelado` (ou
+  "não seria publicado pelo worker").
+- [ ] O `posts:due` de novo mostra `Nenhum post seria publicado agora` ou só
+  posts que você conferiu que não estão no Instagram.
+
+```bash
+docker compose up -d worker
+```
+
+- Para conferir: o `psql` termina sem `ERROR`; o site abre e mostra os dados da
+  data do backup.
+- Se parar com `ERROR`: nada foi confirmado pela metade naquela instrução, mas
+  o banco pode ter ficado parcial. Restaure de novo de um backup bom (o worker
+  continua parado).
+
+### 8.5 Restaurar o volume `storage`
+
+```bash
+cd /srv/recjota/webapp
+docker compose stop web worker
+docker run --rm -v recjota_storage:/dados -v /srv/recjota-backups:/origem:ro alpine:3 tar --numeric-owner -xzf /origem/storage-<data>.tar.gz -C /dados
+docker compose up -d web worker
+```
+
+Para conferir: a biblioteca mostra as miniaturas e os PDFs baixam. Restaurar
+só o `storage` não muda o que o worker publica (o estado dos posts está no
+banco).
+
+### 8.6 Testar a restauração (todo mês)
+
+Restaure o backup mais recente num banco de teste, sem tocar no de produção:
+
+```bash
+docker compose exec backup sh -c 'createdb recjota_teste && gunzip -c "$(ls -1t /backups/recjota-*.sql.gz | head -n 1)" | psql -q -v ON_ERROR_STOP=1 -d recjota_teste && psql -d recjota_teste -c "select count(*) as usuarios from users" && dropdb recjota_teste'
+```
+
+Para conferir: mostra o número de usuários e termina sem `ERROR`. Para o
+`storage`, liste um `.tar.gz`: `sudo tar -tzf /srv/recjota-backups/storage-<data>.tar.gz | head`.
+Confira também o backup semanal (`sudo tail -n 5 /var/log/recjota-backup.log`)
+e o espaço em disco: no `df -h`, a linha do `/` com menos de 80% em uso e o
+`Avail` maior que um `storage-<data>.tar.gz` (a cópia para fora, 8.3, precisa
+dele); senão, aumente o disco (10.5).
+
+---
+
+## 9. Monitoramento
+
+### 9.1 `/api/health` por um serviço externo
+
+Cadastre `https://<seu-domínio>/api/health` num serviço de monitoramento
+externo (UptimeRobot, Better Stack, Healthchecks…), a cada 5 minutos, alertando
+por e-mail ou celular quando a resposta não for **200**. É a única defesa
+quando o worker para: o e-mail de alerta do sistema sai pelo próprio worker e
+só chega quando ele volta.
+
+A resposta é JSON: `status` (`ok` ou `degraded`), `checked_at` e quatro
+checagens, cada uma com `ok` e `detail`. Com qualquer uma falhando, 503:
+
+| Checagem com `ok: false` | O que quer dizer | O que fazer |
+|---|---|---|
+| `database` | o Postgres não respondeu | `docker compose ps postgres`; `docker compose logs postgres` |
+| `storage_writable` | não deu para gravar no volume `storage` | `df -h` (disco cheio?) |
+| `cron_heartbeat` | o worker não bate há mais de 20 min (`detail` = o último batimento) ou nunca bateu (`nunca executado`) | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
+| `redis` | o Redis não respondeu | `docker compose ps redis`; `docker compose logs redis` |
+
+### 9.2 `/api/health/live` (só para o Docker)
+
+O healthcheck do `web` no compose usa `/api/health/live`, que confere só o
+banco e o Redis. Não use no monitoramento externo: ele continua 200 com o
+worker parado (de propósito, para o Docker não reiniciar o `web` em laço).
+
+### 9.3 Alertas por e-mail e a tela
+
+- Os proprietários (owners ativos) recebem e-mail quando o worker volta depois
+  de parar, quando jobs falham e quando tokens do Instagram vencem em menos de
+  3 dias — no máximo um de cada tipo a cada 12 horas.
+- Configurações › Saúde do sistema mostra o último batimento, os jobs falhados
+  (com "Tentar de novo"), os tokens vencendo e os backups. O aviso vermelho
+  aparece com o worker parado há mais de 20 minutos; o âmbar, numa instalação
+  em que ele ainda não bateu nenhuma vez.
+
+---
+
+## 10. Operação do dia a dia
+
+Todos os comandos em `/srv/recjota/webapp`.
+
+### 10.1 Ver o que está rodando e os logs
+
+```bash
+docker compose ps
+docker compose logs --tail=100 web
+docker compose logs -f worker
+docker compose logs --tail=100 caddy
+```
+
+`-f` acompanha ao vivo (Ctrl+C sai). Os logs são JSON, sem tokens nem senhas.
+
+### 10.2 A CLI de manutenção (o console `/manutencao` do Laravel)
+
+```bash
+docker compose exec worker node /app/worker/dist/cli.js ajuda
+```
+
+Os nomes dos comandos do Laravel também valem. Códigos de saída: 0 feito; 1
+falhou (a mensagem diz o que fazer); 2 uso errado; 3 sem equivalente aqui (a
+mensagem diz o que usar). As opções globais do Artisan (`-q`, `-v`, `-n`,
+`--ansi`) são aceitas e não mudam nada.
+
+| Quando | Comando completo |
+|---|---|
+| Conferir se o worker está vivo (grava o batimento; o painel e o `/api/health` ficam verdes por 20 min mesmo que o worker pare logo depois) | `docker compose exec worker node /app/worker/dist/cli.js system:healthcheck` |
+| Ver os jobs que falharam | `docker compose exec worker node /app/worker/dist/cli.js queue:failed` |
+| Tentar de novo um job (o `fila:id` vem da lista acima) | `docker compose exec worker node /app/worker/dist/cli.js queue:retry <fila:id>` |
+| Gerar e enviar o relatório de um mês a quem ainda não recebeu o daquele mês (quem já recebeu é pulado, e a saída diz) | `docker compose exec worker node /app/worker/dist/cli.js reports:monthly --mes=<AAAA-MM>` |
+| Só gerar (ou gerar de novo) os PDFs de um mês, sem e-mail, inclusive os já enviados | `docker compose exec worker node /app/worker/dist/cli.js reports:monthly --mes=<AAAA-MM> --sem-envio` |
+| Coletar de novo as métricas das contas de um dia (UTC, já terminado) | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-accounts --dia=<AAAA-MM-DD>` |
+| Coletar as métricas dos posts recentes | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-posts --dias=30 --limite=200` |
+| Limpar logs antigos agora (o mesmo de todo dia às 02:50) | `docker compose exec worker node /app/worker/dist/cli.js logs:cleanup` |
+| Limpar temporários e reenfileirar miniaturas pendentes | `docker compose exec worker node /app/worker/dist/cli.js media:cleanup-temp` |
+| Gerar todas as miniaturas pendentes (depois da importação) | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
+| Exclusão definitiva (LGPD) de um cliente, também arquivado; pede o nome digitado | `docker compose exec worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>` |
+| Ver o que o worker publicaria assim que ligar, com o formato de cada post (depois de restaurar um backup, 8.4, ou de recomeçar a importação, 6.9) | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` |
+| Tirar da fila um post que já está no Instagram, da lista do `posts:due` ou agendado para depois (fica "Cancelado") | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID do post>` |
+
+O `<ULID do cliente>` é o código de 26 letras e números do endereço da página
+do cliente (`/painel/clientes/<ULID>`). A exclusão não pode ser desfeita: faça
+um backup antes (8.1).
+
+O que não tem equivalente (a CLI explica e sai com 3): processar a fila, limpar
+ou reconstruir caches, rodar o agendador, migrar o banco, sincronizar papéis.
+O worker é permanente, os agendadores vivem nele e as migrations rodam quando o
+`web` sobe. Backup na hora: `docker compose exec backup backup.sh once`.
+
+Com o worker parado, `docker compose exec worker` não funciona; use
+`docker compose run --rm --no-deps worker node /app/worker/dist/cli.js <comando>`
+(o que for enfileirado só roda quando o worker voltar).
+
+### 10.3 Atualizar para uma versão nova
+
+```bash
+cd /srv/recjota/webapp
+docker compose exec backup backup.sh once
+git pull
+docker compose up -d --build
+docker compose ps
+```
+
+O backup vem primeiro. O `up -d --build` reconstrói a imagem e recria o `web` e
+o `worker`; o `web` aplica as migrations novas ao subir; o worker termina os
+jobs em andamento antes de sair (até 90 s).
+
+- Para conferir: todos `running`, o `web` `(healthy)` e o `/api/health` 200.
+- Se a versão nova quebrar, volte o código (`git log --oneline` mostra as
+  versões) com o worker parado:
+
+  ```bash
+  docker compose stop web worker
+  git checkout <versão-anterior>
+  docker compose build
+  ```
+
+  Sem migration nova, suba tudo: `docker compose up -d`. Se a versão nova
+  tinha migration, o código antigo não conhece as tabelas novas: restaure o
+  backup do banco feito antes da atualização seguindo o 8.4 inteiro — o banco
+  atual ainda abre, então ele lista antes o que foi publicado desde o backup,
+  sobe só o `web` e manda cancelar esses posts e conferir o `posts:due` antes de
+  ligar o worker (o que foi publicado desde o backup não pode sair de novo).
+
+### 10.4 Reiniciar
+
+```bash
+docker compose restart worker
+docker compose restart web
+```
+
+Mudou o `.env`? `restart` **não** relê o arquivo: rode `docker compose up -d`
+(recria só os containers cuja configuração mudou).
+
+### 10.5 Espaço em disco
+
+```bash
+df -h
+docker system df
+docker image prune -f
+docker builder prune -f
+```
+
+O `image prune -f` apaga só as imagens sem nome que sobram de builds antigos;
+o `builder prune -f`, o cache de build. Nunca rode `docker volume prune`: ele
+apaga volumes sem container ligado — com os serviços parados, inclusive o banco
+e a mídia.
+
+**O backup semanal não coube** (`backup semanal NÃO feito: falta espaço em
+disco` no `/var/log/recjota-backup.log`). O script já apagou as cópias antigas
+de `/srv/recjota-backups` e ficou só com a mais recente. Se ela **já foi levada
+para fora** (8.3: o `.gpg` dela está no seu computador e abre), apague-a e rode
+o backup de novo:
+
+```bash
+sudo ls -lh /srv/recjota-backups
+sudo rm /srv/recjota-backups/storage-<data>.tar.gz
+sudo /usr/local/sbin/recjota-backup-semanal.sh
+```
+
+Se ela ainda não foi levada para fora, leve antes (8.3). Se nem sem ela couber,
+a mídia cresceu além do disco: aumente o disco da VPS no painel do provedor
+(a conta da seção 1, com o tamanho atual do volume) — o backup só volta a rodar
+com espaço para mais uma cópia.
+
+### 10.6 Certificados
+
+O Caddy renova sozinho, 30 dias antes de vencer. Para ver a validade:
+`echo | openssl s_client -connect <seu-domínio>:443 -servername <seu-domínio> 2>/dev/null | openssl x509 -noout -dates`.
+
+---
+
+## 11. Roteiro de conferência com as APIs reais (dia da troca)
+
+O que os testes automatizados não alcançam, porque usam respostas gravadas em
+vez das contas reais. Siga logo depois da conferência (6.12), ou no teste com
+uma conta de teste (6.1). Para cada item: o que fazer, o que observar e o que
+fazer se falhar.
+
+### 11.1 Insights da Meta com os três escopos
+
+O OAuth pede `instagram_business_basic`, `instagram_business_content_publish`
+e `instagram_business_manage_comments`, sem escopo próprio de insights.
+
+- Fazer: no dia seguinte à troca, depois da coleta das 04:10 UTC, abra
+  Relatórios de um cliente com conta conectada.
+- Observar: alcance e seguidores do dia anterior aparecem. A conta continua
+  "saudável" em Integrações.
+- Se falhar: a conta fica para reconectar com a mensagem de permissões (código
+  10). Reconecte uma vez; se continuar, os insights exigem outro escopo na Meta
+  → registre (Fase E) e avise quem mantém o sistema.
+
+### 11.2 A que dia se refere o bloco `period=day`
+
+- Fazer: compare o alcance de um dia no Relatórios com o do Instagram (app ›
+  Painel profissional) para a mesma data.
+- Observar: os números batem na **mesma** data. Hoje o sistema grava na data
+  pedida, como o Laravel.
+- Se o número aparecer um dia antes ou depois: registre a diferença (Fase E);
+  não mexa nos dados.
+
+### 11.3 Código 10 nos insights de uma mídia
+
+- Fazer: um dia depois de publicar um Story ou Reel com pouca audiência, veja
+  Integrações e `docker compose logs worker | grep -i insights`.
+- Observar: a conta **continua conectada**; só aquele post fica sem métricas
+  ("indisponível").
+- Se a conta for marcada para reconectar sem ter perdido a permissão: registre
+  o caso (Fase E) e reconecte.
+
+### 11.4 Publicação real de imagem e de vídeo por `/m/`
+
+- Fazer: agende para daqui a 2 minutos um post de **imagem** e um de **vídeo**
+  (Reel) numa conta de teste.
+- Observar: os dois viram "Publicado" com o link "Ver no Instagram", e o
+  `docker compose logs caddy` mostra os pedidos da Meta a `/m/[REDACTED]` com
+  status 200.
+- Se falhar com erro de download da mídia: é a contingência da seção 7 — não
+  desligue o Laravel definitivamente; registre e avise quem mantém o sistema.
+
+### 11.5 Webhook do Instagram
+
+- Fazer: no painel da Meta, em Webhooks, "Test" num campo assinado.
+- Observar: `docker compose logs worker | grep "Webhook do Instagram recebido"`.
+- Se falhar: confira a URL e o `IG_WEBHOOK_VERIFY_TOKEN` (6.10), e que o `web`
+  responde (`/api/health`).
+
+### 11.6 Google Picker e OneDrive reais
+
+- Fazer: num cliente, "Conectar Google Drive"; na Biblioteca, abra o Google
+  Drive, escolha dois arquivos e importe. Repita com "Conectar OneDrive".
+- Observar: os arquivos entram na biblioteca com miniatura.
+- Se o Picker não abrir: confira a `GOOGLE_API_KEY` (restrita à Picker API e ao
+  domínio) e as "Origens JavaScript autorizadas". Se o callback der erro:
+  confira as URIs de redirecionamento (6.10).
+
+### 11.7 Avisos num celular real
+
+- Fazer: entre pelo celular (Chrome no Android ou o app instalado na tela de
+  início no iPhone), ative "Avisos neste aparelho" e envie um post para
+  aprovação a um aprovador daquele celular.
+- Observar: o aviso chega.
+- Se o botão disser que não está disponível: faltam as chaves VAPID no `.env`
+  (seção 4) ou o `docker compose up -d` depois de colocá-las.
+
+### 11.8 E-mail real (SPF e DKIM)
+
+- Fazer: em Configurações, convide a si mesmo e peça "Esqueci a senha".
+- Observar: chegam na caixa de entrada (não no spam). No e-mail recebido,
+  "Mostrar original" diz `SPF: PASS` e `DKIM: PASS`.
+- Se cair no spam ou não chegar: configure no DNS o SPF e o DKIM que o seu
+  provedor de e-mail indicar; confira `docker compose logs worker | grep -i smtp`.
+
+### 11.9 PDF mensal
+
+- Fazer: em Relatórios, "Gerar PDF" do mês anterior para um cliente.
+- Observar: em até 1 minuto o PDF aparece na lista e abre com a logo e a cor do
+  cliente. No dia 1, às 09:00 UTC, o envio automático manda o e-mail com o PDF.
+- Se ficar "Gerando…" e depois falhar: `docker compose logs worker | grep -i pdf`
+  e Configurações › Saúde do sistema (jobs falhados).
+
+---
+
+## 12. Solução de problemas
+
+| Sintoma | Causa provável | O que fazer |
+|---|---|---|
+| `docker compose` diz `defina POSTGRES_PASSWORD no .env` | variável obrigatória vazia | preencha no `.env` (seção 4) |
+| O `web` fica `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web` (a última linha diz qual variável corrigir); `docker compose ps postgres redis` |
+| O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |
+| 502 no navegador | o `web` está reiniciando ou caiu | `docker compose ps web`; `docker compose logs --tail=100 web` |
+| Aviso vermelho "O worker não bate há mais de 20 minutos" | worker parado ou em erro | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
+| Aviso âmbar "O worker ainda não registrou nenhum batimento" | instalação nova, worker subindo | espere alguns minutos; se continuar, como acima |
+| Posts agendados não saem | worker parado, conta desconectada ou cota de 50 por dia | Saúde do sistema; Integrações; a mensagem na página do post |
+| E-mails não chegam | SMTP errado, `MAIL_DRIVER=log` ou sem SPF/DKIM | `docker compose logs worker | grep -i smtp`; seção 4 (E-mail); passo 11.8 |
+| "Avisos neste aparelho" indisponível | sem chaves VAPID | seção 4 (VAPID) e `docker compose up -d` |
+| Miniaturas não aparecem | worker parado ou mídia pendente | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
+| A exportação .zip para no meio | a conexão do navegador caiu (o servidor não corta por tempo) | exporte de novo numa conexão estável |
+| O importador recusa "O banco do webapp já tem dados" | alguém usou o primeiro acesso, ou importação anterior | recomece do zero (6.9, "Recomeçar do zero") |
+| O importador recusa "O worker do webapp está ligado ou foi desligado há pouco" | worker ligado agora ou nos últimos 20 min | `docker compose stop worker` e rode de novo a partir do horário da mensagem |
+| O importador recusa `--so-arquivos` | worker ligado | `docker compose stop worker`; espere o horário da mensagem |
+| Mídias importadas ficaram "falhou" (sem miniatura) | o worker foi ligado antes de os arquivos chegarem | `docker compose stop worker`; espere o horário que o importador disser; rode o `--so-arquivos` (6.9): a mídia com o original no volume (copiado agora ou já presente) volta a pendente; `docker compose up -d worker` e `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
+| Datas importadas deslocadas em horas | `LARAVEL_DB_TIME_ZONE` errado | antes de ligar o worker (a conferência do fim do 6.9 e a trava do 6.11): recomece do zero (6.9, "Recomeçar do zero", que também zera o Redis) com o fuso certo (6.4). Se o worker já ligou: o mesmo, com os passos 1 e 4 e a trava dele — liste antes de apagar o que o worker publicou e cancele depois de reimportar |
+| Disco cheio | mídia, backups ou imagens antigas | seção 10.5; leve os backups para fora (8.3) |
+| O backup semanal não foi feito | falta espaço (o script apaga as cópias antigas e, se mesmo assim não couber, para antes de encher o disco) ou o Docker estava fora | `sudo tail -n 5 /var/log/recjota-backup.log` diz o motivo; sem espaço, apague a cópia que sobrou em `/srv/recjota-backups` (`storage-<data>.tar.gz`) se ela já foi levada para fora (8.3), ou aumente o disco (10.5); rode `sudo /usr/local/sbin/recjota-backup-semanal.sh` |
+| `/api/health` 503 com `storage_writable` | disco cheio ou volume com problema | `df -h`; `docker compose logs web` |
+| A CLI mostra "Configuração de ambiente inválida" | está rodando fora do container ou com o `.env` errado | rode pelo `docker compose exec worker …`; corrija a variável que a mensagem cita |
+| Jobs falhados na Saúde do sistema | erro de uma integração ou do servidor | leia o erro; "Tentar de novo" na tela ou `queue:retry` (10.2) |

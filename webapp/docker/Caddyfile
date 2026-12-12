@@ -34,6 +34,21 @@
 		output stderr
 		import log_sem_segredos
 	}
+	# Prazos conferidos para o Caddy 2.11.9 (a imagem caddy:2.11.9 do docker-compose.yml;
+	# ARQUITETURA §12 e §30). write_idle e read_body_idle exigem o Caddy 2.11.5 ou mais
+	# novo; cada um leva só a duração (um segundo valor seria uma taxa mínima, que corta o
+	# download lento). Nenhum prazo total de resposta ("write" fica sem valor):
+	# a exportação .zip de um cliente grande leva minutos numa resposta só. Só cai a
+	# conexão que fica 1 min sem conseguir entregar (write_idle, recomeçado a cada
+	# escrita: um download lento que continua andando não é cortado) ou sem mandar
+	# o corpo do envio (read_body_idle, idem: um upload lento que continua chegando
+	# não é cortado; a aplicação limita cada mídia a 100 MB).
+	servers {
+		timeouts {
+			write_idle 1m
+			read_body_idle 1m
+		}
+	}
 }
 
 {$APP_DOMAIN} {
@@ -44,6 +59,9 @@
 		max_size 1GB
 	}
 
+	# Sem buffer de resposta: o Caddy 2.11.9 repassa na hora cada pedaço de resposta
+	# sem Content-Length (a exportação .zip e a mídia de /m/<token>, que o Next manda
+	# em partes). Não acrescente response_buffers nem flush_interval aqui.
 	reverse_proxy web:3000 {
 		header_up X-Forwarded-Proto {scheme}
 	}

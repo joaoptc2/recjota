@@ -403,13 +403,19 @@ const FILE_QUERIES: ReadonlyArray<{
  * A fase de arquivos: percorre as referências gravadas no Postgres (importação recém-confirmada
  * ou `--so-arquivos`) e copia cada arquivo. A mídia cujo original veio mas a miniatura não (sumiu
  * do disco do Laravel) volta a `pending`, com os caminhos dos derivados vazios, para o worker
- * gerar de novo (`cli media:derivatives`).
+ * gerar de novo (`cli media:derivatives`); a que o worker marcou `failed` sem derivados porque o
+ * original ainda não tinha chegado também volta a `pending` quando o original está no lugar
+ * (copiado agora ou já presente de uma execução anterior).
+ *
+ * `beforeCopy` (só testes) roda antes de cada cópia, depois da leitura do lote: é onde o teste
+ * de corrida põe o worker agindo no meio da cópia.
  */
 export async function copyImportedFiles(
   client: pg.ClientBase,
   root: string,
   report: ImportReport,
   progress: (line: string) => void = () => undefined,
+  beforeCopy?: (ref: FileRef) => Promise<void>,
 ): Promise<void> {
   let handled = 0;
   for (const query of FILE_QUERIES) {
@@ -433,6 +439,9 @@ export async function copyImportedFiles(
           }
           const ref: FileRef = { table: query.table, id, column, clientId, path: value };
           const check = checkLaravelPath(value, clientId);
+          if (beforeCopy !== undefined) {
+            await beforeCopy(ref);
+          }
           const outcome = check.ok
             ? await copyLaravelFile(root, check.path, (count) => {
                 report.files.partialsRemoved += count;
@@ -470,17 +479,34 @@ async function requeueMissingDerivatives(
   report: ImportReport,
 ): Promise<void> {
   const original = outcomes.get('local_path');
+  if (original === undefined || !ORIGINAL_OK.has(original)) {
+    return;
+  }
+  if ((row.local_thumb_path ?? null) === null && (row.local_preview_path ?? null) === null) {
+    // O worker ligado antes de os arquivos chegarem procurou o original, não achou e marcou a
+    // mídia como falha (sem derivados): antes da leitura deste lote, entre a leitura e a cópia
+    // (worker ligado com a cópia em andamento), ou numa execução anterior (o `--so-arquivos` de
+    // agora acha o original já presente). Com o original no lugar, volta a `pending` para o
+    // worker gerar a miniatura. A condição vale no próprio UPDATE, nunca no status lido no lote
+    // (que pode ser de antes da marca do worker): só se ainda está falha e sem derivados — se o
+    // worker já gerou a miniatura (ou a mídia mudou) desde então, nada é sobrescrito.
+    const revived = await client.query(
+      `update media_assets set processing_status = $1
+       where id = $2 and processing_status = $3
+         and local_thumb_path is null and local_preview_path is null`,
+      [MediaProcessingStatus.Pending, Number(row.id), MediaProcessingStatus.Failed],
+    );
+    if ((revived.rowCount ?? 0) > 0) {
+      report.files.pendingDerivatives += 1;
+    }
+    return;
+  }
   const thumb = outcomes.get('local_thumb_path');
   const preview = outcomes.get('local_preview_path');
   const derivativeLost =
     (thumb !== undefined && !ORIGINAL_OK.has(thumb)) ||
     (preview !== undefined && !ORIGINAL_OK.has(preview));
-  if (
-    original === undefined ||
-    !ORIGINAL_OK.has(original) ||
-    !derivativeLost ||
-    row.processing_status !== MediaProcessingStatus.Ready
-  ) {
+  if (!derivativeLost || row.processing_status !== MediaProcessingStatus.Ready) {
     return;
   }
   const result = await client.query(

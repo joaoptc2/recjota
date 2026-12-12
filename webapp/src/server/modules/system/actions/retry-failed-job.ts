@@ -68,6 +68,8 @@ export interface RetryFailedJobResult {
   jobId: string;
   name: string;
   message: string;
+  /** PDF mensal cujo pedido já foi resolvido: o job só sai da lista (não gera de novo). */
+  reportResolved: boolean;
 }
 
 export async function retryFailedJob(
@@ -135,6 +137,7 @@ export async function retryFailedJob(
     queue: queueName,
     jobId: target.jobId,
     name,
+    reportResolved,
     message: reportResolved
       ? retryReportResolvedMessage(name, queueName, target.jobId)
       : retryQueuedMessage(name, queueName, target.jobId),

@@ -25,7 +25,9 @@ Opções:
   --arquivos=<pasta>  A cópia da pasta storage/app do Laravel (os arquivos ficam em
                       <pasta>/private). Sem ela, só os dados são importados.
   --so-arquivos       Só copia os arquivos de uma importação já gravada (retomada; pula o que
-                      já veio igual). Não precisa do MySQL nem da chave do Laravel.
+                      já veio igual). Não precisa do MySQL nem da chave do Laravel. Como nos
+                      outros modos, o worker tem de estar parado: não ligue o worker antes de
+                      os arquivos chegarem.
   --ajuda, --help, -h Mostra esta ajuda.
 
 Ambiente:
@@ -37,11 +39,23 @@ Ambiente:
   LARAVEL_DB_TIME_ZONE   Fuso das sessões do MySQL de produção do Laravel (padrão +00:00). O
                          Laravel não fixa esse fuso: vale o do servidor MySQL. Descubra no
                          phpMyAdmin do Laravel com SELECT @@global.time_zone,
-                         @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP()).
+                         @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP()) e use o
+                         deslocamento do TIMEDIFF sem os segundos e com o sinal (-03:00:00
+                         vira -03:00; 00:00:00 vira +00:00) ou, se o servidor tem horário de
+                         verão, o nome do fuso (ex.: America/Sao_Paulo); SYSTEM não vale (no
+                         MariaDB temporário seria o fuso do container).
 
 O código de saída é 0 quando tudo deu certo e 1 em qualquer falha (a mensagem diz o que fazer).`;
 
-const TIME_ZONE = /^(?:[+-](?:0\d|1[0-4]):[0-5]\d|SYSTEM|UTC|[A-Za-z]+(?:\/[A-Za-z_+-]+)+)$/;
+const TIME_ZONE = /^(?:[+-](?:0\d|1[0-4]):[0-5]\d|UTC|[A-Za-z]+(?:\/[A-Za-z_+-]+)+)$/;
+
+/**
+ * `SYSTEM` (o `@@global.time_zone` mais comum) quer dizer "o fuso do servidor MySQL". No MariaDB
+ * temporário da troca, o servidor é o container (UTC), não a hospedagem: as datas entrariam
+ * deslocadas sem nenhum erro. Recusado, com o que usar no lugar.
+ */
+export const SYSTEM_TIME_ZONE_MESSAGE =
+  'LARAVEL_DB_TIME_ZONE=SYSTEM não serve: no MariaDB temporário o SYSTEM é o fuso do container, não o da produção, e as datas entrariam deslocadas sem nenhum erro. Use o fuso da produção que o phpMyAdmin do Laravel mostra em SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP()): o nome do @@system_time_zone (ex.: America/Sao_Paulo, se o servidor tem horário de verão) ou o deslocamento do TIMEDIFF sem os segundos e com o sinal (-03:00:00 vira -03:00; 00:00:00 vira +00:00).';
 
 const argsSchema = z
   .object({
@@ -73,9 +87,10 @@ const envSchema = z.object({
     .trim()
     .default('+00:00')
     .transform((value) => (value === '' ? '+00:00' : value))
-    .refine((value) => TIME_ZONE.test(value), {
+    .refine((value) => value.toUpperCase() !== 'SYSTEM', { message: SYSTEM_TIME_ZONE_MESSAGE })
+    .refine((value) => value.toUpperCase() === 'SYSTEM' || TIME_ZONE.test(value), {
       message:
-        'LARAVEL_DB_TIME_ZONE inválido: use um deslocamento como +00:00 ou -03:00 (o fuso das sessões do MySQL do Laravel).',
+        'LARAVEL_DB_TIME_ZONE inválido: use um deslocamento como +00:00 ou -03:00 (o fuso das sessões do MySQL do Laravel): o TIMEDIFF do phpMyAdmin sem os segundos e com o sinal (-03:00:00 vira -03:00; 00:00:00 vira +00:00), ou o nome do fuso (ex.: America/Sao_Paulo).',
     }),
 });
 
@@ -83,6 +98,18 @@ const envSchema = z.object({
 export const IMPORT_ENV_VARIABLES = Object.keys(envSchema.shape) as Array<
   keyof typeof envSchema.shape
 >;
+
+/**
+ * As opções da linha de comando do importador (as mesmas que o `parseArgs` aceita; o teste da
+ * documentação confere que o DEPLOY.md só cita estas).
+ */
+export const IMPORT_CLI_OPTIONS = Object.freeze({
+  simular: { type: 'boolean' },
+  'so-arquivos': { type: 'boolean' },
+  arquivos: { type: 'string' },
+  ajuda: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const);
 
 export type ParsedImportArgs =
   | { ok: true; help: true }
@@ -98,13 +125,7 @@ export function parseImportArgs(
   try {
     ({ values } = parseArgs({
       args: [...argv],
-      options: {
-        simular: { type: 'boolean' },
-        'so-arquivos': { type: 'boolean' },
-        arquivos: { type: 'string' },
-        ajuda: { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: IMPORT_CLI_OPTIONS,
       strict: true,
       allowPositionals: false,
     }));

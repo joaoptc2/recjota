@@ -9,11 +9,12 @@ paridade em [`docs/paridade/`](docs/paridade/).
 Stack: Next.js 16 (App Router), React 19, Tailwind 4, PostgreSQL 16 com
 Drizzle, Redis 7 com BullMQ (worker separado), Vitest e Playwright.
 
-Situação: Fase A (fundação) pronta. Já funcionam o banco completo, o login,
-a redefinição de senha, o aceite de convite, o primeiro acesso, as
-permissões, as cascas do painel e do portal, as páginas de erro, o PWA e o
-CSP. As telas de negócio, inclusive a de convidar usuários, chegam nas fases
-B a D ([seção 13](docs/ARQUITETURA.md#13-fases)).
+Situação: Fases A a D prontas ([seção 13](docs/ARQUITETURA.md#13-fases)):
+fundação, clientes e usuários, mídia, posts, calendário, tarefas, aprovação e
+portal, Instagram e nuvem, métricas e relatórios, saúde do sistema, LGPD, o
+importador do Laravel e a CLI de manutenção, o guia de implantação e o manual.
+A próxima é a Fase E (revisão); o que só se confere com as contas reais está
+no roteiro do dia da troca ([`docs/DEPLOY.md`](docs/DEPLOY.md), seção 11).
 
 ## Rodar localmente
 
@@ -73,6 +74,11 @@ encerramento limpo do worker).
 
 ## Produção (VPS)
 
+Para instalar de verdade, e para a troca do Laravel, siga o
+[`docs/DEPLOY.md`](docs/DEPLOY.md): servidor, `.env` variável por variável,
+primeira subida, dia da troca com a importação, HTTPS, backups,
+monitoramento, operação e solução de problemas. Abaixo, só o resumo.
+
 ```bash
 cp .env.example .env   # revise APP_KEY, APP_DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, MAIL_DRIVER e SMTP_*
 docker compose up -d --build
@@ -98,7 +104,6 @@ endereço para criar o proprietário (sem a chave, `/primeiro-acesso` não mostr
 o formulário). Também dá para criá-lo com
 `docker compose exec web node /app/worker/dist/create-owner.js --name "..." --email ...`
 ou rever o link com `... create-owner.js --link`.
-O guia completo de deploy e da importação dos dados do Laravel chega na Fase D.
 
 ## Documentação
 
@@ -106,3 +111,13 @@ O guia completo de deploy e da importação dos dados do Laravel chega na Fase D
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): o contrato da arquitetura, as
   decisões tomadas e as dependências.
 - [`docs/paridade/`](docs/paridade/): o que cada módulo precisa manter do Laravel.
+- [`docs/DEPLOY.md`](docs/DEPLOY.md): o guia de implantação na VPS e do dia da
+  troca do Laravel, para quem não programa.
+- [`docs/MANUAL.md`](docs/MANUAL.md): o manual de uso, por papel e por tarefa,
+  para a agência e os clientes.
+- [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md): o que já se sabe que falta, com a
+  fase de destino.
+
+Os testes em `tests/unit/docs` conferem o DEPLOY.md, o MANUAL.md e as listas
+de paridade contra o código (variáveis, serviços, comandos, rotas, rótulos de
+tela e nenhum segredo).

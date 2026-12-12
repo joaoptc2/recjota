@@ -38,7 +38,12 @@ x-app: &app
 
 services:
   caddy:
-    image: caddy:2
+    # Versão exata, fixada de propósito: as diretivas e os prazos do docker/Caddyfile
+    # foram conferidos no Caddy 2.11.9. write_idle e read_body_idle só existem a partir
+    # do 2.11.5 (da 2.11.0 à 2.11.4 o Caddyfile é recusado e o Caddy não sobe), e uma tag
+    # flutuante (caddy:2.11) em cache numa VPS ou num espelho pode ser uma dessas. Troque
+    # de versão de propósito, conferindo o Caddyfile (ARQUITETURA §12).
+    image: caddy:2.11.9
     restart: unless-stopped
     logging: *logging
     ports:

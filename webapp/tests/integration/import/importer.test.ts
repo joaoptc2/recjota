@@ -32,13 +32,20 @@ import {
 } from '@/server/db/schema';
 import { getRedis } from '@/server/jobs/queues';
 import { decryptSecret } from '@/server/lib/crypto';
-import { getEnv } from '@/server/lib/env';
+import { getEnv, resetEnvCache } from '@/server/lib/env';
 import { NotFoundError } from '@/server/lib/errors';
 import { openMagicLinkPost } from '@/server/modules/approvals/magic-link';
-import { type ImportOptions, runImport } from '@/server/modules/import/importer';
+import {
+  type ImportOptions,
+  NEXT_STEP_AFTER_IMPORT,
+  runImport,
+  START_OVER,
+  WORKER_AFTER_FILES,
+} from '@/server/modules/import/importer';
 import type { LaravelSource } from '@/server/modules/import/mysql-source';
 import { openLaravelSource } from '@/server/modules/import/mysql-source';
 import { formatImportReport } from '@/server/modules/import/report';
+import { generateMediaDerivatives } from '@/server/modules/media/jobs';
 import { agencySettingsCacheKey, getAgencyBranding } from '@/server/modules/settings/agency';
 import { createFirstOwner } from '@/server/modules/users/actions/create-first-owner';
 import { login } from '@/server/modules/users/actions/login';
@@ -329,6 +336,14 @@ describe.skipIf(skip)('importador do Laravel', () => {
     expect(text).toContain('approvals: 3 lida(s), 2 importada(s)');
     expect(text).toContain('system_heartbeats (1 linha(s))');
     expect(text).toContain('Resultado: importação concluída.');
+    // O próximo passo segue a ordem do DEPLOY.md (datas, DNS, trava, e o worker junto com o
+    // Caddy e o backup), com os comandos completos do shell da VPS — nunca "ligue o worker".
+    expect(report.notes.at(-1)).toBe(NEXT_STEP_AFTER_IMPORT);
+    expect(text).toContain(
+      'docker compose up -d caddy worker backup e docker compose exec worker node /app/worker/dist/cli.js media:derivatives',
+    );
+    expect(text).toContain('Não ligue o worker antes da trava do 6.11');
+    expect(text).not.toMatch(/docker compose up -d worker\b/);
   });
 
   it('o usuário importado entra com a senha do Laravel e o hash vira argon2id; a senha errada continua recusada', async () => {
@@ -370,7 +385,10 @@ describe.skipIf(skip)('importador do Laravel', () => {
     const report = await runImport(options());
     expect(report.outcome).toBe('failed');
     expect(report.failure).toContain('O banco do webapp já tem dados (users)');
-    expect(report.failure).toContain('dropdb');
+    expect(report.failure).toContain(START_OVER);
+    // Recomeçar zera também o Redis e, se o worker já ligou, manda listar o que ele publicou.
+    expect(START_OVER).toContain('docker compose exec redis redis-cli FLUSHALL');
+    expect(START_OVER).toContain('se o worker já ligou, antes de apagar liste os posts');
     expect((await getDb().select({ id: users.id }).from(users)).map((row) => row.id)).toEqual([
       owner.id,
     ]);
@@ -651,11 +669,235 @@ describe.skipIf(skip)('importador do Laravel', () => {
     const refused = await runImport(options());
     expect(refused.outcome).toBe('failed');
     expect(refused.failure).toContain('O worker do webapp está ligado');
+    // Recém-desligado, ele não repete só "desligue-o": diz a partir de quando (UTC) a importação
+    // é aceita — o último batimento mais 20 min.
+    expect(refused.failure).toContain('último batimento em 2026-11-15 11:55 UTC');
+    expect(refused.failure).toContain('rode de novo a partir de 2026-11-15 12:15 UTC');
     await nothingImported();
     await getDb()
       .update(systemHeartbeats)
       .set({ lastRunAt: new Date(NOW.getTime() - 3 * 60 * 60_000) });
     expect((await runImport(options({ filesDir: null }))).outcome).toBe('ok');
+  });
+
+  it('o horário de aceite arredonda para o minuto seguinte e só os dados (sem --arquivos) dizem para não ligar o worker antes dos arquivos', async () => {
+    await getDb()
+      .insert(systemHeartbeats)
+      .values({
+        name: 'scheduler',
+        lastRunAt: new Date(NOW.getTime() - 3 * 60_000 - 30_000), // 11:56:30
+        lastStatus: 'ok',
+      });
+    const refused = await runImport(options({ filesDir: null }));
+    expect(refused.failure).toContain('último batimento em 2026-11-15 11:56 UTC');
+    expect(refused.failure).toContain('rode de novo a partir de 2026-11-15 12:17 UTC');
+    // 20 min depois do último batimento (12:16:30), a importação é aceita.
+    const accepted = await runImport(
+      options({ filesDir: null, now: () => new Date('2026-11-15T12:16:31Z') }),
+    );
+    const text = formatImportReport(accepted);
+    expect(accepted.outcome, text).toBe('ok');
+    expect(text).toContain('Nenhum arquivo copiado (--arquivos não informado)');
+    expect(text).toContain(WORKER_AFTER_FILES);
+  });
+
+  it('--so-arquivos com o worker ligado: recusa; a mídia que o worker marcou falha porque o original não tinha chegado volta a pending quando o original é copiado', async () => {
+    const video = manifest.files.video?.original ?? '';
+    rmSync(path.join(filesDir, 'private', video));
+    expect((await runImport(options())).outcome).toBe('ok');
+    // O worker ligado antes dos arquivos: procurou o original do vídeo, não achou e marcou falha.
+    await getDb()
+      .update(mediaAssets)
+      .set({ processingStatus: 'failed' })
+      .where(eq(mediaAssets.localPath, video));
+    await getDb()
+      .insert(systemHeartbeats)
+      .values({
+        name: 'scheduler',
+        lastRunAt: new Date(NOW.getTime() - 2 * 60_000),
+        lastStatus: 'ok',
+      });
+    writeFileSync(path.join(filesDir, 'private', video), CONTENT[video] ?? '');
+    const filesOnly = () =>
+      runImport({
+        mode: 'files-only',
+        databaseUrl: getEnv().DATABASE_URL,
+        filesDir,
+        now: () => NOW,
+      });
+
+    const refused = await filesOnly();
+    expect(refused.outcome).toBe('failed');
+    expect(refused.failure).toContain('O worker do webapp está ligado');
+    expect(refused.failure).toContain('rode de novo a partir de 2026-11-15 12:18 UTC');
+    expect(stored(video)).toBeNull();
+
+    await getDb()
+      .update(systemHeartbeats)
+      .set({ lastRunAt: new Date(NOW.getTime() - 25 * 60_000) });
+    const resume = await filesOnly();
+    const text = formatImportReport(resume);
+    expect(resume.outcome, text).toBe('ok');
+    expect(resume.files).toMatchObject({ copied: 1, pendingDerivatives: 1 });
+    expect(text).toContain('Miniaturas: 1 mídia(s) ficaram para o worker gerar');
+    expect(stored(video)).toBe(CONTENT[video]);
+    const [asset] = await getDb()
+      .select({ status: mediaAssets.processingStatus, thumb: mediaAssets.localThumbPath })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.localPath, video));
+    expect(asset).toEqual({ status: 'pending', thumb: null });
+    // A foto, que já tinha os derivados, continua pronta.
+    const [photo] = await getDb()
+      .select({ status: mediaAssets.processingStatus })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.localPath, manifest.files.foto?.original ?? ''));
+    expect(photo?.status).toBe('ready');
+  });
+
+  async function videoAsset() {
+    const [asset] = await getDb()
+      .select({
+        id: mediaAssets.id,
+        status: mediaAssets.processingStatus,
+        thumb: mediaAssets.localThumbPath,
+        preview: mediaAssets.localPreviewPath,
+      })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.localPath, manifest.files.video?.original ?? ''));
+    return asset;
+  }
+
+  const filesOnlyRun = (overrides: Partial<ImportOptions> = {}) =>
+    runImport({
+      mode: 'files-only',
+      databaseUrl: getEnv().DATABASE_URL,
+      filesDir,
+      now: () => NOW,
+      ...overrides,
+    });
+
+  it('corrida: o worker ligado com a cópia em andamento marca falha a mídia que o lote leu pendente; o original chega na mesma execução e ela volta a pending', async () => {
+    const video = manifest.files.video?.original ?? '';
+    let workerOutcome: string | null = null;
+    // O job real do worker roda no meio da cópia: depois da leitura do lote (a linha foi lida
+    // `pending`) e antes de o original chegar — ele não acha o arquivo e marca a mídia falha.
+    const report = await runImport(
+      options({
+        beforeFileCopy: async (ref) => {
+          if (ref.table === 'media_assets' && ref.column === 'local_path' && ref.path === video) {
+            workerOutcome = await generateMediaDerivatives(ref.id);
+          }
+        },
+      }),
+    );
+    const text = formatImportReport(report);
+    expect(report.outcome, text).toBe('ok');
+    expect(workerOutcome).toBe('failed');
+    expect(stored(video)).toBe(CONTENT[video]);
+    expect(await videoAsset()).toMatchObject({ status: 'pending', thumb: null, preview: null });
+    expect(report.files.pendingDerivatives).toBe(1);
+  });
+
+  it('--so-arquivos com o original já presente: a mídia que o worker marcou falha (o original chegou depois da marca) volta a pending', async () => {
+    expect((await runImport(options())).outcome).toBe('ok');
+    // O worker marcou a falha numa execução anterior; o original já está no volume.
+    await getDb()
+      .update(mediaAssets)
+      .set({ processingStatus: 'failed' })
+      .where(eq(mediaAssets.localPath, manifest.files.video?.original ?? ''));
+    const resume = await filesOnlyRun();
+    const text = formatImportReport(resume);
+    expect(resume.outcome, text).toBe('ok');
+    expect(resume.files).toMatchObject({ copied: 0, pendingDerivatives: 1 });
+    expect(resume.files.alreadyPresent).toBeGreaterThan(0);
+    expect(await videoAsset()).toMatchObject({ status: 'pending', thumb: null, preview: null });
+    // Rodar de novo não mexe na que já está pendente (nem a conta de novo).
+    const again = await filesOnlyRun();
+    expect(again.files.pendingDerivatives).toBe(0);
+    expect((await videoAsset())?.status).toBe('pending');
+  });
+
+  it('condição otimista: a mídia que o worker resolveu (pronta com miniatura, ou com um derivado) entre a leitura do lote e o UPDATE não volta a pending', async () => {
+    expect((await runImport(options())).outcome).toBe('ok');
+    const video = manifest.files.video?.original ?? '';
+    const asset = await videoAsset();
+    const thumb = `clients/1/derivados/${fx('MA', 2)}-thumb.webp`;
+    const preview = `clients/1/derivados/${fx('MA', 2)}-preview.webp`;
+    const markFailed = () =>
+      getDb()
+        .update(mediaAssets)
+        .set({ processingStatus: 'failed', localThumbPath: null, localPreviewPath: null })
+        .where(eq(mediaAssets.id, asset?.id ?? 0));
+    const onVideo =
+      (change: Partial<typeof mediaAssets.$inferInsert>) =>
+      async (ref: { table: string; column: string; path: string }) => {
+        if (ref.table === 'media_assets' && ref.column === 'local_path' && ref.path === video) {
+          await getDb()
+            .update(mediaAssets)
+            .set(change)
+            .where(eq(mediaAssets.id, asset?.id ?? 0));
+        }
+      };
+
+    // (1) O lote leu a mídia falha; antes do UPDATE o worker gerou a miniatura e a marcou pronta.
+    await markFailed();
+    const ready = await filesOnlyRun({
+      beforeFileCopy: onVideo({
+        processingStatus: 'ready',
+        localThumbPath: thumb,
+        localPreviewPath: preview,
+      }),
+    });
+    expect(ready.outcome, formatImportReport(ready)).toBe('ok');
+    expect(ready.files.pendingDerivatives).toBe(0);
+    expect(await videoAsset()).toMatchObject({ status: 'ready', thumb, preview });
+
+    // (2) Continua falha, mas ganhou um derivado no meio: também não volta a pending.
+    await markFailed();
+    const withDerivative = await filesOnlyRun({
+      beforeFileCopy: onVideo({ localPreviewPath: preview }),
+    });
+    expect(withDerivative.outcome, formatImportReport(withDerivative)).toBe('ok');
+    expect(withDerivative.files.pendingDerivatives).toBe(0);
+    expect(await videoAsset()).toMatchObject({ status: 'failed', thumb: null, preview });
+  });
+
+  it('STORAGE_PATH que não existe, não é pasta ou não aceita gravação: a importação e o --simular recusam antes de ler o MySQL, dizendo o problema', async () => {
+    const original = process.env.STORAGE_PATH;
+    const missing = path.join(tmpdir(), `rj-sem-storage-${Date.now()}`);
+    const asFile = path.join(filesDir, 'nao-e-pasta');
+    writeFileSync(asFile, 'um arquivo no lugar da pasta');
+    // /sys (sysfs) recusa criar arquivo até para o root: o caso "não aceita gravação".
+    const cases: Array<[string, string]> = [
+      [missing, 'não existe ou não pode ser lida'],
+      [asFile, 'não é uma pasta'],
+      ['/sys', 'não aceita gravação'],
+    ];
+    try {
+      for (const [target, problem] of cases) {
+        process.env.STORAGE_PATH = target;
+        resetEnvCache();
+        for (const mode of ['import', 'simulate'] as const) {
+          let opened = false;
+          const openSource = async (url: string, tz: string) => {
+            opened = true;
+            return openLaravelSource(url, tz);
+          };
+          const report = await runImport(options({ mode, openSource }));
+          expect(report.outcome, `${mode} ${target}`).toBe('failed');
+          expect(report.failure).toContain(
+            `A pasta de arquivos do webapp (STORAGE_PATH, ${target}) ${problem}`,
+          );
+          expect(report.failure).toContain('volume storage');
+          expect(report.failure).toContain('Nada foi gravado');
+          expect(opened, `${mode} ${target}`).toBe(false);
+        }
+      }
+      await nothingImported();
+    } finally {
+      process.env.STORAGE_PATH = original;
+      resetEnvCache();
+    }
   });
 
   it('a tela de primeiro acesso usada durante a importação espera e, depois do commit, recusa (sem proprietário a mais)', async () => {
@@ -796,6 +1038,7 @@ describe.skipIf(skip)('importador do Laravel', () => {
     expect(report.failure).toContain(
       'Os dados já estão gravados: corrija e rode de novo com --so-arquivos --arquivos=<pasta>',
     );
+    expect(report.failure).toContain(WORKER_AFTER_FILES);
     expect(await count('users')).toBe(8);
     expect(stored(manifest.files.logo?.logo ?? '')).toBe(CONTENT[manifest.files.logo?.logo ?? '']);
 

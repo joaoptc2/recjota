@@ -1,11 +1,13 @@
 import 'server-only';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { MIGRATIONS_FOLDER, MIGRATIONS_SCHEMA, MIGRATIONS_TABLE } from '@/server/db/migrate';
 import * as schema from '@/server/db/schema';
 import { safeDatabaseErrorMessage } from '@/server/lib/db-errors';
+import { getEnv } from '@/server/lib/env';
+import { newUlid } from '@/server/lib/ulid';
 import {
   agencySettingsCacheKey,
   invalidateAgencySettingsCache,
@@ -15,6 +17,7 @@ import { HEARTBEAT_NAME, WORKER_STALE_MINUTES } from '@/shared/rules/system-heal
 import {
   checkLaravelFile,
   copyImportedFiles,
+  type FileRef,
   recordFileOutcome,
   resolveLaravelFilesRoot,
 } from './files';
@@ -106,6 +109,11 @@ export interface ImportOptions {
   openSource?: (url: string, timeZone: string) => Promise<LaravelSource>;
   /** Testes: limpa o cache da marca da agência no Redis (padrão: `invalidateAgencySettingsCache`). */
   invalidateBrandingCache?: () => Promise<void>;
+  /**
+   * Testes: roda antes de cada cópia de arquivo, depois da leitura do lote (o worker agindo no
+   * meio da cópia, nos testes de corrida).
+   */
+  beforeFileCopy?: (ref: FileRef) => Promise<void>;
 }
 
 /** Falha com mensagem segura (o que aconteceu e o que fazer), sem URL, chave nem valor. */
@@ -129,8 +137,29 @@ function safeMessage(error: unknown): string {
 
 const NOTHING_WRITTEN = 'Nada foi gravado no banco do webapp.';
 
-const START_OVER =
-  'Para recomeçar, apague e recrie o banco do webapp (no Docker: docker compose stop web worker; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose up -d web — o web aplica as migrations ao subir, e o worker continua parado) e rode a importação de novo, antes de abrir a tela de primeiro acesso.';
+/**
+ * O passo que não pode ser pulado entre os dados e os arquivos: o worker ligado antes de os
+ * originais chegarem marca a mídia como falha (sem miniatura) e tenta publicar post sem arquivo.
+ */
+/**
+ * O passo seguinte a uma importação completa, na ordem do DEPLOY.md (a conferência das datas, o
+ * DNS, a trava e só então o worker, junto com o Caddy e o backup) e com os comandos completos,
+ * que rodam no shell da VPS: quem segue a saída do programa não pula a trava.
+ */
+export const NEXT_STEP_AFTER_IMPORT =
+  'Próximo passo: siga o DEPLOY.md, do fim do passo 6.9 (conferir as datas) ao 6.11 (virar o DNS, a trava, depois docker compose up -d caddy worker backup e docker compose exec worker node /app/worker/dist/cli.js media:derivatives). Não ligue o worker antes da trava do 6.11.';
+
+export const WORKER_AFTER_FILES =
+  'Não ligue o worker antes de os arquivos chegarem: ele marcaria as mídias sem original como falhas e tentaria publicar posts sem o arquivo.';
+
+/**
+ * Recomeçar do zero (DEPLOY.md, 6.9, "Recomeçar do zero"): apagar e recriar o banco, zerar o
+ * Redis (os jobs guardados levam a chave de cada post e mídia com os mesmos ids que a
+ * reimportação traz) e importar de novo, com o worker parado. Se o worker já ligou, o que ele
+ * publicou volta "Agendado" na reimportação: o DEPLOY.md manda listar antes e cancelar depois.
+ */
+export const START_OVER =
+  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": se o worker já ligou, antes de apagar liste os posts que ele publicou, para cancelá-los depois da reimportação (senão saem de novo no Instagram). Os comandos (no Docker): docker compose stop web worker; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose up -d web — o web aplica as migrations ao subir, e o worker continua parado. Depois rode a importação de novo, antes de abrir a tela de primeiro acesso.';
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -208,6 +237,12 @@ export async function runImport(options: ImportOptions): Promise<ImportReport> {
       imported: new Map([...PARENT_TABLES].map((table) => [table, new Set<number>()])),
     };
     await assertMigrated(client);
+    // Worker parado em todos os modos, também no --so-arquivos: ligado, ele gera miniaturas (e
+    // marca `failed` a mídia cujo original ainda não chegou) e publica com os arquivos pela metade.
+    await assertWorkerStopped(client, options.now?.() ?? new Date());
+    // A pasta de destino existe e aceita gravação antes de qualquer leitura ou transação: um
+    // volume esquecido ou só leitura apareceria só depois do commit, com os dados já gravados.
+    await assertStorageWritable(getEnv().STORAGE_PATH);
     if (options.filesDir) {
       const resolved = await resolveLaravelFilesRoot(options.filesDir);
       if (!resolved.ok) {
@@ -221,7 +256,6 @@ export async function runImport(options: ImportOptions): Promise<ImportReport> {
       return report;
     }
 
-    await assertWorkerStopped(client, options.now?.() ?? new Date());
     await assertEmpty(client);
     const laravel = options.laravel;
     if (laravel === undefined || laravel.url === '' || laravel.appKey === '') {
@@ -343,21 +377,25 @@ async function runFilesOnly(ctx: RunContext): Promise<void> {
 async function copyFilesPhase(ctx: RunContext): Promise<void> {
   if (ctx.filesRoot === null) {
     ctx.report.notes.push(
-      'Nenhum arquivo copiado (--arquivos não informado). Copie depois com --so-arquivos --arquivos=<pasta storage/app do Laravel>.',
+      `Nenhum arquivo copiado (--arquivos não informado). Copie depois com --so-arquivos --arquivos=<pasta storage/app do Laravel>. ${WORKER_AFTER_FILES}`,
     );
     return;
   }
-  await copyImportedFiles(ctx.client, ctx.filesRoot, ctx.report, ctx.progress);
+  await copyImportedFiles(
+    ctx.client,
+    ctx.filesRoot,
+    ctx.report,
+    ctx.progress,
+    ctx.options.beforeFileCopy,
+  );
   const files = ctx.report.files;
   if (files.failed > 0) {
     ctx.report.fail(
-      `${files.failed} arquivo(s) não foram copiados (disco, permissão ou leitura). Os dados já estão gravados: corrija e rode de novo com --so-arquivos --arquivos=<pasta> (a cópia pula o que já veio).`,
+      `${files.failed} arquivo(s) não foram copiados (disco, permissão ou leitura). Os dados já estão gravados: corrija e rode de novo com --so-arquivos --arquivos=<pasta> (a cópia pula o que já veio). ${WORKER_AFTER_FILES}`,
     );
     return;
   }
-  ctx.report.notes.push(
-    'Próximo passo: ligue o worker (docker compose up -d worker) e, se houver miniaturas pendentes, rode a CLI: node /app/worker/dist/cli.js media:derivatives.',
-  );
+  ctx.report.notes.push(NEXT_STEP_AFTER_IMPORT);
 }
 
 // ---------------------------------------------------------------------------
@@ -388,16 +426,61 @@ async function assertMigrated(client: pg.Client): Promise<void> {
   }
 }
 
+/** `AAAA-MM-DD HH:MM UTC`, arredondado para o minuto seguinte (o horário a partir do qual vale). */
+export function utcMinuteLabel(date: Date): string {
+  const ceiled = new Date(Math.ceil(date.getTime() / 60_000) * 60_000);
+  return `${ceiled.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
 async function assertWorkerStopped(client: pg.Client, now: Date): Promise<void> {
   const result = await client.query<{ last: Date | null }>(
     'select last_run_at as last from system_heartbeats where name = $1',
     [HEARTBEAT_NAME],
   );
   const last = result.rows[0]?.last ?? null;
-  if (last !== null && now.getTime() - last.getTime() < WORKER_STALE_MINUTES * 60_000) {
+  const staleMs = WORKER_STALE_MINUTES * 60_000;
+  if (last !== null && now.getTime() - last.getTime() < staleMs) {
+    // O batimento não diz se o worker já foi desligado: só que bateu há pouco. Recém-desligado,
+    // a importação passa a ser aceita 20 min depois do último batimento — a mensagem diz quando,
+    // em vez de repetir "desligue-o" até lá.
     throw new ImportAbort(
-      `O worker do webapp está ligado (batimento há menos de ${WORKER_STALE_MINUTES} min): ele começaria a publicar e a gerar arquivos no meio da importação. Desligue-o (docker compose stop worker) e rode de novo.`,
+      `O worker do webapp está ligado ou foi desligado há pouco (último batimento em ${last.toISOString().slice(0, 16).replace('T', ' ')} UTC, há menos de ${WORKER_STALE_MINUTES} min): ligado, ele começaria a publicar e a gerar arquivos no meio da importação. Desligue-o (docker compose stop worker) e rode de novo a partir de ${utcMinuteLabel(new Date(last.getTime() + staleMs))} (${WORKER_STALE_MINUTES} min depois do último batimento; se o worker continuar ligado, ele bate de novo a cada 5 min e esse horário avança).`,
     );
+  }
+}
+
+/**
+ * `STORAGE_PATH` existe, é pasta e aceita gravação (um arquivo de teste criado e apagado). Sem
+ * isso a cópia dos arquivos falharia só depois do commit, com os dados já gravados.
+ */
+async function assertStorageWritable(storagePath: string): Promise<void> {
+  const where = `A pasta de arquivos do webapp (STORAGE_PATH, ${storagePath})`;
+  const volume =
+    'No Docker é o volume storage, montado em /data/storage no serviço worker: rode o importador com docker compose run --rm --no-deps … worker, que monta o mesmo volume.';
+  try {
+    const info = await stat(storagePath);
+    if (!info.isDirectory()) {
+      throw new ImportAbort(`${where} não é uma pasta. ${volume} ${NOTHING_WRITTEN}`);
+    }
+  } catch (error) {
+    if (error instanceof ImportAbort) throw error;
+    throw new ImportAbort(`${where} não existe ou não pode ser lida. ${volume} ${NOTHING_WRITTEN}`);
+  }
+  const probe = path.join(storagePath, `.importacao-teste-${newUlid()}`);
+  try {
+    const handle = await open(probe, 'wx', 0o600);
+    await handle.close();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const reason =
+      code === 'ENOSPC'
+        ? 'está sem espaço em disco (libere espaço: df -h na VPS)'
+        : code === 'EROFS'
+          ? 'está montada só para leitura'
+          : 'não aceita gravação (permissão: o container roda como o usuário node)';
+    throw new ImportAbort(`${where} ${reason}. ${volume} ${NOTHING_WRITTEN}`);
+  } finally {
+    await rm(probe, { force: true }).catch(() => undefined);
   }
 }
 

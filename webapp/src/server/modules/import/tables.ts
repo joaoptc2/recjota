@@ -159,6 +159,14 @@ export const NOT_IMPORTED_TABLES: ReadonlyArray<{ table: string; reason: string 
   { table: 'model_has_roles', reason: 'lidos para o papel de cada pessoa (users.role)' },
 ];
 
+/** O texto como veio do MySQL, sem limpar nada (caminho de arquivo: a checagem decide). */
+function rawText(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+}
+
 /** Colunas de `bigint` que são chave (estouro recusa); as outras (contagens) viram nulo. */
 function isKeyColumn(name: string): boolean {
   return name === 'id' || name.endsWith('_id') || name === 'created_by' || name.endsWith('_by');
@@ -235,17 +243,18 @@ export function convertRow(
           continue;
         }
         case 'path': {
-          // Sem tirar os controles: a checagem recusa o caminho inteiro (o nome no disco tem o
-          // controle; "consertar" o texto apontaria para outro arquivo).
-          const text = toText(value, ctx, { keepControls: true });
+          // Sem tirar nada: a checagem recusa o caminho inteiro, com o valor cru — o NUL
+          // também (o `toText` o tiraria, e "clients/1/a\u0000b.jpg" viraria outro nome de
+          // arquivo, que existiria por acaso; "consertar" o texto apontaria para outro arquivo).
+          const raw = rawText(value);
           const ownerValue = row[override.clientColumn];
-          if (text === null || text === '' || ownerValue === null || ownerValue === undefined) {
+          if (raw === null || raw === '' || ownerValue === null || ownerValue === undefined) {
             // Sem dono (linha órfã do LEFT JOIN): a chave estrangeira obrigatória já recusa.
             out[property] = null;
             continue;
           }
           const owner = Number(ownerValue);
-          const check = checkLaravelPath(text, owner);
+          const check = checkLaravelPath(raw, owner);
           if (check.ok) {
             out[property] = check.path;
           } else {

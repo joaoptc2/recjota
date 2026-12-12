@@ -34,12 +34,17 @@ import { describe, expect, it } from 'vitest';
  *    checagens 1, 2 e 4).
  * 6. Nenhuma nota "No webapp" fica vazia. Nas checagens 1 e 2, nota vazia
  *    também não conta como nota.
- * 7. Nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D3",
- *    "passo D4a" ou "passo D4b"): "→ Fase D" sozinho não diz se o item é das
- *    métricas (D1), do PDF (D2), da saúde/LGPD (D3), do importador e da CLI
- *    (D4a) ou do guia de implantação, do manual e da conferência com as APIs
- *    reais (D4b). Depois da divisão do D4, "passo D4" sem a letra também é
- *    pego, com ou sem "Fase D" antes.
+ * 7. A Fase D terminou (passo D4b): nenhuma nota manda trabalho para ela —
+ *    seta (`→`, `->`, `=>`) apontando para a Fase D, um "passo D…" ou um
+ *    "D4b" solto, "fica para/pra", "vai/vão para/pra", "passa para",
+ *    "entra na/no", "deixado/adiado para" a Fase D ou um passo D são pegos; e
+ *    item [ ] cuja nota cita a Fase D tem de dizer o destino do que falta
+ *    ("Fase E") ou que não se aplica. Citar um passo feito continua valendo,
+ *    desde que diga o passo ("Fase D, passo D1" a "passo D3", "passo D3a",
+ *    "passo D3b", "passo D4a" ou "passo D4b"): "Fase D" sozinha, ou
+ *    "passo D4" sem a letra, não diz qual.
+ * 8. Todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por
+ *    que não se aplica): item aberto sem nota não diz nada a quem lê.
  *
  * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
  * listas reais (nenhum problema) e em texto montado com o defeito (o
@@ -282,19 +287,45 @@ function emptyNoteProblems(items: Item[]): string[] {
   );
 }
 
-/** "Fase D" sem ", passo D1" a ", passo D3", ", passo D4a" ou ", passo D4b" logo depois. */
-const PHASE_D_WITHOUT_STEP = /Fase D(?!, passo D(?:[1-3]|4[ab])\b)/;
+/**
+ * "Fase D" sem o passo logo depois: ", passo D1", ", passo D2", ", passo D3" (ou as partes D3a e
+ * D3b), ", passo D4a" ou ", passo D4b".
+ */
+const PHASE_D_WITHOUT_STEP = /Fase D(?!, passo D(?:[12]|3[ab]?|4[ab])\b)/;
 
 /** "passo D4" sem a letra da parte (o D4 foi dividido em D4a e D4b). */
 const BARE_STEP_D4 = /passo D4(?![ab]\b)/;
+
+/**
+ * Trabalho mandado para a Fase D, que já terminou: seta, "fica para" ou "entra em" apontando
+ * para a Fase D ou para um passo D (citar um passo feito, sem seta, continua valendo).
+ */
+const TO_PHASE_D =
+  /(?:→|->|=>|\bfica(?:m)?\s+(?:para|pra)|\bvai\s+(?:para|pra)|\bvão\s+(?:para|pra)|\bpassa(?:m)?\s+(?:para|pra)|\bentra(?:m)?\s+n[ao]|\b(?:deixad|adiad)[oa]s?\s+(?:para|pra))\s*(?:a\s+|o\s+|à\s+|ao\s+)?(?:Fase D\b|passo D\d|D\d[ab]?\b)/i;
+
+/** Item aberto que cita a Fase D precisa dizer para onde vai o que falta (ou que não se aplica). */
+const OPEN_ITEM_DESTINATION = /Fase E\b|não se aplica/i;
 
 /** Checagem 7. */
 function phaseDWithoutStepProblems(items: Item[]): string[] {
   return items.flatMap((item) =>
     webappNotes(item)
-      .filter((note) => PHASE_D_WITHOUT_STEP.test(note) || BARE_STEP_D4.test(note))
+      .filter(
+        (note) =>
+          PHASE_D_WITHOUT_STEP.test(note) ||
+          BARE_STEP_D4.test(note) ||
+          TO_PHASE_D.test(note) ||
+          (!item.checked && /Fase D\b/.test(note) && !OPEN_ITEM_DESTINATION.test(note)),
+      )
       .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
   );
+}
+
+/** Checagem 8. */
+function openWithoutNoteProblems(items: Item[]): string[] {
+  return items
+    .filter((item) => !item.checked && !webappNotes(item).some(noteHasText))
+    .map((item) => `${where(item)}: item [ ] sem nota "No webapp"`);
 }
 
 function listTestFiles(dir: string): string[] {
@@ -359,15 +390,17 @@ describe('listas de paridade', () => {
     expect(emptyNoteProblems(items)).toEqual([]);
   });
 
-  it('nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D3", "passo D4a" ou "passo D4b")', () => {
-    // Piso só para provar que a regex ainda acha as notas: as de D1 a D3 que citam o passo e as
-    // que o D4a mandou para o D4b (guia de implantação, manual, APIs reais).
+  it('nenhuma nota manda trabalho para a Fase D, que terminou ("→ Fase D", "fica para o passo D…"), e a que cita um passo feito diz qual', () => {
+    // Piso só para provar que a leitura ainda acha as notas que citam a Fase D ou a Fase E.
     expect(
-      items.filter((item) =>
-        webappNotes(item).some((note) => /Fase D, passo D(?:[1-3]|4[ab])\b/.test(note)),
-      ).length,
-    ).toBeGreaterThan(5);
+      items.filter((item) => webappNotes(item).some((note) => /Fase [DE]\b/.test(note))).length,
+    ).toBeGreaterThan(200);
     expect(phaseDWithoutStepProblems(items)).toEqual([]);
+  });
+
+  it('todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por que não se aplica)', () => {
+    expect(items.filter((item) => !item.checked).length).toBeGreaterThan(100);
+    expect(openWithoutNoteProblems(items)).toEqual([]);
   });
 });
 
@@ -514,7 +547,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     );
   });
 
-  it('checagem 7: "Fase D" sem o passo é pego, e "passo D4" sem a letra também; com ", passo D1" a ", passo D3", ", passo D4a" ou ", passo D4b" passa', () => {
+  it('checagem 7: seta (→, ->, =>) ou "fica/vai/passa para (pra)"/"entra" na Fase D, num passo D ou num D4b solto é pego, "Fase D" sem o passo e "passo D4" sem a letra também, e item [ ] que cita a Fase D sem destino Fase E nem "não se aplica"; citar um passo feito e mandar para a Fase E passam', () => {
     const { items: parsed, problems } = parse([
       '- [ ] TESTE-001 — item',
       '  - **No webapp:** o batimento → Fase D.',
@@ -535,7 +568,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '- [ ] TESTE-009 — item',
       '  - **No webapp:** → Fase C, passo C1; o resto → Fase E.',
       '- [ ] TESTE-010 — item',
-      '  - **No webapp:** o monitor externo entra no DEPLOY.md (Fase D, passo D4b).',
+      '  - **No webapp:** o monitor externo está no DEPLOY.md (Fase D, passo D4b).',
       '- [x] TESTE-011 — item',
       '  - **No webapp:** a CLI do container (Fase D, passo D4a) faz isso.',
       '- [ ] TESTE-012 — item',
@@ -544,6 +577,34 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '  - **No webapp:** → Fase D, passo D4c.',
       '- [ ] TESTE-014 — item',
       '  - **No webapp:** fica para o passo D4.',
+      '- [ ] TESTE-015 — item',
+      '  - **No webapp:** conferir com a Meta real → Fase D, passo D4b (PENDENCIAS).',
+      '- [ ] TESTE-016 — item',
+      '  - **No webapp:** o resto fica para a Fase D, passo D4b.',
+      '- [ ] TESTE-017 — item',
+      '  - **No webapp:** a conferência entra no passo D4b (roteiro).',
+      '- [ ] TESTE-018 — item',
+      '  - **No webapp:** → passo D3a (saúde).',
+      '- [ ] TESTE-019 — item',
+      '  - **No webapp:** conferir com a Meta real → Fase E (dia da troca: DEPLOY.md, roteiro 11.1).',
+      '- [x] TESTE-020 — item',
+      '  - **No webapp:** feito na Fase D, passo D3a; o roteiro fica para a Fase E.',
+      '- [ ] TESTE-021 — item',
+      '  - **No webapp:** conferir → D4b.',
+      '- [ ] TESTE-022 — item',
+      '  - **No webapp:** -> Fase D, passo D4b.',
+      '- [ ] TESTE-023 — item',
+      '  - **No webapp:** a conferência vai para a Fase D, passo D4b.',
+      '- [ ] TESTE-024 — item',
+      '  - **No webapp:** o roteiro fica pra Fase D, passo D4b.',
+      '- [ ] TESTE-025 — item',
+      '  - **No webapp:** falta conferir com a Meta real (Fase D, passo D4b; PENDENCIAS).',
+      '- [ ] TESTE-026 — item',
+      '  - **No webapp:** a ponte da Fase D, passo D2 não existe aqui: não se aplica.',
+      '- [x] TESTE-027 — item',
+      '  - **No webapp:** => passo D4b.',
+      '- [ ] TESTE-028 — item',
+      '  - **No webapp:** o gerador ficou no passo D4a (Fase D, passo D4a); o resto → Fase E.',
     ]);
     expect(problems).toEqual([]);
     expect(phaseDWithoutStepProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
@@ -551,11 +612,39 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'TESTE-002',
       'TESTE-003',
       'TESTE-004',
+      'TESTE-005',
       'TESTE-006',
       'TESTE-008',
+      'TESTE-010',
       'TESTE-012',
       'TESTE-013',
       'TESTE-014',
+      'TESTE-015',
+      'TESTE-016',
+      'TESTE-017',
+      'TESTE-018',
+      'TESTE-021',
+      'TESTE-022',
+      'TESTE-023',
+      'TESTE-024',
+      'TESTE-025',
+      'TESTE-027',
+    ]);
+  });
+
+  it('checagem 8: item [ ] sem nota, ou só com nota vazia, é citado; [x] sem nota e [ ] com nota passam', () => {
+    const { items: parsed, problems } = parse([
+      '- [ ] TESTE-001 — item aberto sem nota',
+      '- [ ] TESTE-002 — item aberto com nota',
+      '  - **No webapp:** → Fase E (triagem final).',
+      '- [x] TESTE-003 — item feito sem nota',
+      '- [ ] TESTE-004 — item aberto com nota vazia',
+      '  - **No webapp:**',
+    ]);
+    expect(problems).toEqual([]);
+    expect(openWithoutNoteProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
+      'TESTE-001',
+      'TESTE-004',
     ]);
   });
 });

@@ -28,7 +28,7 @@ docker network create "$NETWORK" >/dev/null
 # toda requisição dá 502 e passa também pelo log de erro do Caddy.
 docker run -d --name "$NAME" --network "$NETWORK" -p "127.0.0.1:$PORT:$PORT" \
   -e APP_DOMAIN="$BASE" -e ACME_EMAIL=ti@exemplo.com.br \
-  -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 >/dev/null
+  -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9 >/dev/null
 
 get() {
   curl -s --noproxy '*' -A "$UA" -o /dev/null -w '%{http_code}' "$@"
@@ -73,7 +73,7 @@ get -H 'X-Cabecalho-Novo: SEGREDO16' "$BASE/painel" >/dev/null
 
 # Segunda parte: um web falso responde com cabeçalhos que levam segredo
 # (redirecionamento do OAuth com state, redirect de Server Action).
-docker run -d --name "$UPSTREAM" --network "$NETWORK" --network-alias web caddy:2 \
+docker run -d --name "$UPSTREAM" --network "$NETWORK" --network-alias web caddy:2.11.9 \
   caddy respond --listen :3000 --status 302 \
   --header 'Location: https://www.instagram.com/oauth/authorize?state=SEGREDO17' \
   --header 'X-Action-Redirect: /redefinir-senha/SEGREDO18;push' ok >/dev/null

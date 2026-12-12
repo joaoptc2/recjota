@@ -7,6 +7,7 @@ import {
   IMPORT_HELP,
   importCommand,
   parseImportArgs,
+  SYSTEM_TIME_ZONE_MESSAGE,
 } from '@/server/modules/import/command';
 import type { ImportOptions } from '@/server/modules/import/importer';
 import { ImportReport } from '@/server/modules/import/report';
@@ -56,12 +57,41 @@ describe('argumentos do importador', () => {
       expect(parsed.ok, argv.join(' ')).toBe(false);
       if (!parsed.ok) expect(parsed.message).toMatch(message);
     }
+    // O TIMEDIFF do MySQL vem com os segundos e, no zero, sem sinal: a recusa diz como converter.
+    for (const value of ['-03:00:00', '00:00:00']) {
+      const parsed = parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: value }, databaseUrl);
+      expect(parsed.ok, value).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.message).toContain('-03:00:00 vira -03:00; 00:00:00 vira +00:00');
+      }
+    }
     expect(
       parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: '-03:00' }, databaseUrl),
     ).toMatchObject({
       ok: true,
       options: { laravel: { timeZone: '-03:00' } },
     });
+  });
+
+  it('LARAVEL_DB_TIME_ZONE=SYSTEM: recusado (no MariaDB temporário seria o fuso do container), mandando usar o @@system_time_zone ou o TIMEDIFF da produção', () => {
+    for (const value of ['SYSTEM', 'system', ' SYSTEM ']) {
+      const parsed = parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: value }, databaseUrl);
+      expect(parsed.ok, value).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.message).toBe(SYSTEM_TIME_ZONE_MESSAGE);
+        expect(parsed.message).toContain('fuso do container');
+        expect(parsed.message).toContain('@@system_time_zone');
+        expect(parsed.message).toContain('TIMEDIFF(NOW(), UTC_TIMESTAMP())');
+      }
+    }
+    // O nome do fuso (com horário de verão) e o deslocamento continuam valendo.
+    for (const value of ['America/Sao_Paulo', '-03:00', 'UTC']) {
+      expect(
+        parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: value }, databaseUrl),
+        value,
+      ).toMatchObject({ ok: true, options: { laravel: { timeZone: value } } });
+    }
+    expect(IMPORT_HELP).toContain('SYSTEM não vale');
   });
 
   it('código de saída: 0 com a importação certa, 1 na falha ou no uso errado; a ajuda sai com 0; nada de URL ou chave na saída', async () => {
@@ -92,6 +122,47 @@ describe('argumentos do importador', () => {
     const everything = [...ok.out, ...ok.err, ...failed.out, ...failed.err, ...bad.err].join('\n');
     expect(everything).not.toContain('SenhaSecreta');
     expect(everything).not.toContain(ENV.LARAVEL_APP_KEY.slice(7));
+  });
+});
+
+describe('a conversão do TIMEDIFF ensinada em todo lugar', () => {
+  const example = readFileSync(new URL('../../../.env.example', import.meta.url).pathname, 'utf8');
+  const invalid = parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: '-03:00:00' }, databaseUrl);
+  const texts: Record<string, string> = {
+    '--ajuda': IMPORT_HELP,
+    'recusa do SYSTEM': SYSTEM_TIME_ZONE_MESSAGE,
+    'recusa do inválido': invalid.ok ? '' : invalid.message,
+    '.env.example': example.replace(/^#\s?/gm, ''),
+  };
+  const accepts = (value: string) =>
+    parseImportArgs([], { ...ENV, LARAVEL_DB_TIME_ZONE: value }, databaseUrl).ok;
+
+  it('a ajuda (--ajuda), as duas recusas e o .env.example dizem "-03:00:00 vira -03:00; 00:00:00 vira +00:00": o da esquerda é recusado, o da direita aceito', () => {
+    for (const [where, raw] of Object.entries(texts)) {
+      // O texto quebra de linha (ajuda e .env.example em colunas): um espaço só.
+      const text = raw.replace(/\s+/g, ' ');
+      const pairs = [...text.matchAll(/([+-]?\d\d:\d\d:\d\d) vira ([+-]\d\d:\d\d)/g)];
+      expect(
+        pairs.map((pair) => `${pair[1]}>${pair[2]}`),
+        where,
+      ).toEqual(['-03:00:00>-03:00', '00:00:00>+00:00']);
+      for (const [, before = '', after = ''] of pairs) {
+        expect(accepts(before), `${where}: ${before}`).toBe(false);
+        expect(accepts(after), `${where}: ${after}`).toBe(true);
+      }
+    }
+  });
+
+  it('todo exemplo de fuso ("ex.: …") da ajuda, das recusas e do .env.example o importador aceita', () => {
+    for (const [where, raw] of Object.entries(texts)) {
+      const examples = [...raw.replace(/\s+/g, ' ').matchAll(/ex\.: ([^\s,;)]+)/g)].map(
+        (match) => match[1] ?? '',
+      );
+      expect(examples.length, where).toBeGreaterThan(0);
+      for (const value of examples) {
+        expect(accepts(value), `${where}: ex.: ${value}`).toBe(true);
+      }
+    }
   });
 });
 
