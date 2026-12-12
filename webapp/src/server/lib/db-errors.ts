@@ -45,6 +45,66 @@ export function isPostgresError(error: unknown): error is PgErrorLike {
   );
 }
 
+interface MysqlErrorLike extends Error {
+  code?: string;
+  errno?: number;
+  sqlState?: string;
+  sqlMessage?: string;
+  sql?: string;
+}
+
+/**
+ * Erro do servidor MySQL/MariaDB devolvido pelo `mysql2` (importador do Laravel, ARQUITETURA
+ * §31): `errno` + `sqlState`, com `sqlMessage` (pode levar o valor recusado entre aspas, como
+ * "Duplicate entry '…'" e "Access denied for user '…'@'…'") e `sql` (a consulta, com os valores
+ * quando formatada no cliente).
+ */
+export function isMysqlError(error: unknown): error is MysqlErrorLike {
+  return (
+    error instanceof Error &&
+    typeof (error as { errno?: unknown }).errno === 'number' &&
+    (typeof (error as { sqlState?: unknown }).sqlState === 'string' ||
+      typeof (error as { sqlMessage?: unknown }).sqlMessage === 'string')
+  );
+}
+
+/** Mensagem do MySQL sem nenhum trecho entre aspas (simples, duplas ou crase). */
+export function mysqlSafeMessage(message: string): string {
+  return message
+    .replace(/'(?:[^'\\]|\\.)*'/g, DB_ERROR_REDACTED)
+    .replace(/"(?:[^"\\]|\\.)*"/g, DB_ERROR_REDACTED)
+    .replace(/'[^']*$/, DB_ERROR_REDACTED);
+}
+
+/**
+ * Uma linha que descreve um erro do banco (pg, drizzle ou mysql2) ou de conexão, sem dado:
+ * código, mensagem sem os trechos entre aspas e os nomes (constraint, tabela, coluna) que o
+ * próprio erro declara. Erro que não é do banco: só o nome dele (a mensagem pode ter valor).
+ */
+export function safeDatabaseErrorMessage(error: unknown): string {
+  if (isDrizzleQueryError(error)) {
+    return error.cause === undefined
+      ? 'Falha numa consulta ao banco.'
+      : safeDatabaseErrorMessage(error.cause);
+  }
+  if (isPostgresError(error)) {
+    const fields = safeDatabaseErrorFields(error) ?? {};
+    const names = ['constraint', 'table', 'column']
+      .map((field) => fields[field])
+      .filter((value): value is string => typeof value === 'string');
+    return `${error.code}: ${String(fields.message ?? '')}${names.length > 0 ? ` (${names.join(', ')})` : ''}`;
+  }
+  if (isMysqlError(error)) {
+    const message = mysqlSafeMessage(error.sqlMessage ?? error.message);
+    return `${error.code ?? `errno ${error.errno}`}: ${message}`;
+  }
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? `${code} (${error.name})` : error.name;
+  }
+  return 'erro desconhecido';
+}
+
 /** Texto do drizzle sem a linha dos parâmetros: "Failed query: <sql>". */
 export function drizzleSafeMessage(error: DrizzleQueryErrorLike): string {
   return `Failed query: ${error.query}`;
@@ -163,6 +223,21 @@ export function safeDatabaseErrorFields(error: unknown): Record<string, unknown>
     }
     return output;
   }
+  if (isMysqlError(error)) {
+    const message = mysqlSafeMessage(error.sqlMessage ?? error.message);
+    const output: Record<string, unknown> = {
+      type: errorType(error),
+      message,
+      code: error.code,
+      errno: error.errno,
+      sqlState: error.sqlState,
+    };
+    const stack = safeStack(error, error.message, message);
+    if (stack !== undefined) {
+      output.stack = stack;
+    }
+    return output;
+  }
   if (isPostgresError(error)) {
     const message = postgresSafeMessage(error.message, postgresIdentifiers(error));
     const output: Record<string, unknown> = { type: errorType(error), message };
@@ -201,6 +276,16 @@ export function scrubDatabaseErrors(error: unknown, depth = 0): void {
       error.stack = stack;
     }
     error.params = [];
+  } else if (isMysqlError(error)) {
+    const original = error.message;
+    const message = mysqlSafeMessage(error.sqlMessage ?? original);
+    const stack = safeStack(error, original, message);
+    error.message = message;
+    if (stack !== undefined) {
+      error.stack = stack;
+    }
+    error.sqlMessage = message;
+    delete error.sql;
   } else if (isPostgresError(error)) {
     const original = error.message;
     const message = postgresSafeMessage(original, postgresIdentifiers(error));

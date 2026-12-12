@@ -24,8 +24,12 @@ import { MESSAGES } from '../rules';
  * (`createFirstOwnerAction`) já entra em seguida; o CLI só cria.
  */
 
-/** Trava de transação: dois envios simultâneos não criam dois proprietários. */
-const FIRST_OWNER_LOCK = 7_401_002;
+/**
+ * Trava de transação: dois envios simultâneos não criam dois proprietários. O importador do
+ * Laravel (ARQUITETURA §31) segura a mesma enquanto grava: a tela de primeiro acesso aberta no
+ * meio da importação espera e, depois do commit, encontra `users` com gente e recusa.
+ */
+export const FIRST_OWNER_LOCK = 7_401_002;
 
 export async function createFirstOwner(
   input: unknown,

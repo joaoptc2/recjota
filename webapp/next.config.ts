@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: [
     'sharp',
     '@node-rs/argon2',
+    '@node-rs/bcrypt',
     'pg',
     'bullmq',
     'ioredis',

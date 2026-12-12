@@ -155,7 +155,7 @@ describe('login (casos de uso)', () => {
     expect((await inspectRateLimit(RATE_LIMITS.loginFailures, key)).attempts).toBe(0);
   });
 
-  it('regrava o hash quando os parâmetros mudaram e recusa hash bcrypt legado', async () => {
+  it('regrava o hash quando os parâmetros mudaram e recusa um hash bcrypt que não confere com a senha', async () => {
     const { hash } = await import('@node-rs/argon2');
     const weak = await hash(FACTORY_PASSWORD, { memoryCost: 8192, timeCost: 1 });
     const user = await createUser({

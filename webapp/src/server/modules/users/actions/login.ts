@@ -103,12 +103,20 @@ export async function login(input: unknown, meta: LoginMeta): Promise<LoginSucce
   }
 
   const now = new Date();
-  const changes: Partial<typeof users.$inferInsert> = { lastLoginAt: now };
+  const changes: Partial<Record<keyof typeof users.$inferInsert, unknown>> = { lastLoginAt: now };
   if (needsRehash(row.password)) {
-    // Parâmetros do hash mudaram: regrava no login (rehash_on_login, AUTH-305).
-    changes.password = await hashPassword(data.password);
+    // Parâmetros do hash mudaram, ou é o bcrypt importado do Laravel: regrava em argon2id no
+    // login (rehash_on_login, AUTH-305; ARQUITETURA §4.1). **Só se o hash ainda for o que foi
+    // conferido:** uma redefinição de senha (ou outro login que já regravou) entre a leitura e
+    // esta gravação não é desfeita — sem a condição, a senha antiga voltaria a valer.
+    const rehashed = await hashPassword(data.password);
+    changes.password = sql`case when ${users.password} = ${row.password} then ${rehashed} else ${users.password} end`;
   }
-  const [updated] = await db.update(users).set(changes).where(eq(users.id, row.id)).returning();
+  const [updated] = await db
+    .update(users)
+    .set(changes as Partial<typeof users.$inferInsert>)
+    .where(eq(users.id, row.id))
+    .returning();
   const user = toAuthUser(updated ?? { ...row, lastLoginAt: now });
   const { token, session } = await createSession(user.id, meta, { now });
 

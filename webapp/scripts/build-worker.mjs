@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 export const EXTERNAL_PACKAGES = [
   'sharp',
   '@node-rs/argon2',
+  '@node-rs/bcrypt',
   'pg',
   'pg-native',
   'bullmq',
