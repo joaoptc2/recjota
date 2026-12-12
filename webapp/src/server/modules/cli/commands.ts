@@ -1,0 +1,627 @@
+import 'server-only';
+import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
+import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+import { toAuthUser } from '@/server/auth/auth-user';
+import { buildRequestContext, systemContext } from '@/server/authz/context';
+import { tenantScope } from '@/server/authz/tenancy';
+import { getDb } from '@/server/db/client';
+import { mediaAssets, users } from '@/server/db/schema';
+import { enqueue, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
+import { DomainError, ServiceUnavailableError, ValidationError } from '@/server/lib/errors';
+import type { Logger } from '@/server/lib/logger';
+import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
+import { clientWasErased } from '@/server/modules/lgpd/records';
+import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
+import { dispatchAccountMetrics, dispatchPostMetrics } from '@/server/modules/metrics/collection';
+import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
+import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
+import { readQueueHealth } from '@/server/modules/system/failed-jobs';
+import { runLogRetention } from '@/server/modules/system/retention';
+import { MediaProcessingStatus, RoleName } from '@/shared/enums';
+import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
+import { utcDay } from '@/shared/rules/metrics';
+
+/**
+ * A CLI de manutenção no container (`scripts/cli.ts` → `dist/cli.js`; ARQUITETURA §31): o
+ * equivalente ao console `/manutencao` e aos comandos Artisan do Laravel, com os mesmos nomes e
+ * opções. Cada comando valida os argumentos com Zod **antes** de enfileirar ou mexer no banco,
+ * age com `systemContext()` (o "Tentar de novo" pede um owner, como a tela) e devolve o código de
+ * saída. Nada de segredo na saída: só nomes de job, ids, contagens e as mensagens das telas.
+ *
+ * Códigos de saída: 0 feito; 1 falhou (a mensagem diz o que fazer); 2 uso errado (comando ou
+ * opção inválida); 3 o comando do Laravel não tem equivalente aqui (a mensagem diz o que usar).
+ */
+
+export const EXIT = Object.freeze({ ok: 0, failed: 1, usage: 2, noEquivalent: 3 });
+
+export interface CliIo {
+  out: (text: string) => void;
+  err: (text: string) => void;
+  /** Pergunta no terminal (confirmação da exclusão); `null` fora de um terminal. */
+  ask?: ((question: string) => Promise<string>) | null;
+}
+
+export interface CliDeps {
+  now: () => Date;
+  logger: Logger;
+}
+
+type Values = Record<string, string | boolean | undefined>;
+
+interface CliCommand {
+  name: string;
+  aliases?: readonly string[];
+  usage: string;
+  summary: string;
+  options?: Record<string, { type: 'string' | 'boolean' }>;
+  positionals?: boolean;
+  /** Aceita (e ignora) qualquer opção ou argumento: os comandos sem equivalente explicam e saem. */
+  lenient?: boolean;
+  run(values: Values, positionals: string[], io: CliIo, deps: CliDeps): Promise<number>;
+}
+
+function issues(error: z.ZodError): string {
+  return error.issues.map((issue) => issue.message).join(' ');
+}
+
+const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Anos aceitos em --mes e --dia: fora disso o Postgres recusa a data ou não há dado nenhum. */
+export const CLI_YEAR_MIN = 2000;
+export const CLI_YEAR_MAX = 2100;
+
+function yearInRange(value: string): boolean {
+  const year = Number(value.slice(0, 4));
+  return year >= CLI_YEAR_MIN && year <= CLI_YEAR_MAX;
+}
+
+function validDay(value: string): boolean {
+  if (!DAY.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Texto que vai para o terminal sem os controles que ele interpretaria: ESC (sequências que
+ * limpam a tela, mudam o título ou escrevem no clipboard), CR (que reescreveria a linha), os C1 e
+ * os de direção do Unicode viram `\x1B`, `\u202E`… visíveis. Ficam a quebra de linha e a
+ * tabulação. Os dados impressos (nome de cliente, @usuário, erro de job) vêm do banco — inclusive
+ * do importado do Laravel.
+ */
+export function terminalSafe(text: string): string {
+  return text.replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: é exatamente o que se escapa
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+    (char) => {
+      const code = char.charCodeAt(0);
+      return code <= 0xff
+        ? `\\x${code.toString(16).toUpperCase().padStart(2, '0')}`
+        : `\\u${code.toString(16).toUpperCase().padStart(4, '0')}`;
+    },
+  );
+}
+
+const intOption = (name: string, max: number) =>
+  z
+    .string()
+    .regex(/^\d+$/, `${name} precisa ser um número inteiro (ex.: ${name}=30).`)
+    .transform(Number)
+    .refine((value) => value >= 1 && value <= max, `${name} vai de 1 a ${max}.`)
+    .optional();
+
+/** Explica o equivalente de um comando do Laravel que não existe aqui (código 3). */
+function equivalent(
+  name: string,
+  aliases: readonly string[],
+  summary: string,
+  explanation: string,
+): CliCommand {
+  return {
+    name,
+    aliases,
+    usage: name,
+    summary,
+    // As opções de sempre do Laravel (`--reter=14`, `--limite=20`, `--horas=24`…) não mudam a
+    // resposta: a explicação sai com o código 3, nunca "opção inválida".
+    lenient: true,
+    async run(_values, _positionals, io) {
+      io.out(explanation);
+      return EXIT.noEquivalent;
+    },
+  };
+}
+
+async function firstActiveOwner() {
+  const [row] = await getDb()
+    .select()
+    .from(users)
+    .where(and(eq(users.role, RoleName.Owner), eq(users.isActive, true), isNull(users.deletedAt)))
+    .orderBy(asc(users.id))
+    .limit(1);
+  return row === undefined ? null : toAuthUser(row);
+}
+
+/** Lê a confirmação do terminal (sem ela, fora de um terminal, a exclusão não roda). */
+export function terminalAsk(): ((question: string) => Promise<string>) | null {
+  if (!process.stdin.isTTY) {
+    return null;
+  }
+  return (question) =>
+    new Promise((resolve) => {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      rl.question(question, (answer) => {
+        rl.close();
+        resolve(answer);
+      });
+    });
+}
+
+export const COMMANDS: readonly CliCommand[] = [
+  {
+    name: 'system:healthcheck',
+    aliases: ['healthcheck'],
+    usage: 'system:healthcheck',
+    summary:
+      'Enfileira o batimento na fila system: confirma que o worker está vivo e grava no banco.',
+    async run(_values, _positionals, io, deps) {
+      const minute = Math.floor(deps.now().getTime() / 60_000);
+      await enqueue(JobName.Heartbeat, {}, { jobId: jobIdFor(JobName.Heartbeat, 'cli', minute) });
+      io.out(
+        'Batimento enfileirado na fila system. O worker grava em instantes: confira em Configurações → Saúde do sistema (ou em /api/health). Se não aparecer em um minuto, o worker está parado: docker compose logs worker.',
+      );
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'reports:monthly',
+    usage: 'reports:monthly [--mes=AAAA-MM] [--sem-envio]',
+    summary:
+      'Gera e envia o relatório mensal em PDF de cada cliente (ativo, com conta; padrão: o mês anterior; --sem-envio só gera).',
+    options: { mes: { type: 'string' }, 'sem-envio': { type: 'boolean' } },
+    async run(values, _positionals, io, deps) {
+      const parsed = z
+        .object({
+          mes: z
+            .string()
+            .regex(MONTH, '--mes precisa estar no formato AAAA-MM (ex.: --mes=2026-11).')
+            .refine(yearInRange, `--mes precisa ter o ano entre ${CLI_YEAR_MIN} e ${CLI_YEAR_MAX}.`)
+            .optional(),
+          'sem-envio': z.boolean().optional(),
+        })
+        .safeParse(values);
+      if (!parsed.success) {
+        io.err(issues(parsed.error));
+        return EXIT.usage;
+      }
+      const result = await dispatchMonthlyReports({
+        now: deps.now(),
+        logger: deps.logger,
+        ...(parsed.data.mes === undefined ? {} : { month: parsed.data.mes }),
+        send: parsed.data['sem-envio'] !== true,
+      });
+      for (const line of result.lines) io.out(line);
+      io.out(result.summary);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'metrics:sync-accounts',
+    usage: 'metrics:sync-accounts [--dia=AAAA-MM-DD]',
+    summary:
+      'Enfileira a coleta das métricas diárias de cada conta do Instagram conectada (dia em UTC; padrão: ontem, o único já fechado).',
+    options: { dia: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const now = deps.now();
+      const parsed = z
+        .object({
+          dia: z
+            .string()
+            .refine(validDay, '--dia precisa ser uma data válida no formato AAAA-MM-DD (UTC).')
+            .refine(yearInRange, `--dia precisa ter o ano entre ${CLI_YEAR_MIN} e ${CLI_YEAR_MAX}.`)
+            .refine(
+              (day) => day < utcDay(now),
+              '--dia precisa ser um dia que já terminou (ontem ou antes, em UTC).',
+            )
+            .optional(),
+        })
+        .safeParse(values);
+      if (!parsed.success) {
+        io.err(issues(parsed.error));
+        return EXIT.usage;
+      }
+      const result = await dispatchAccountMetrics({
+        now,
+        logger: deps.logger,
+        ...(parsed.data.dia === undefined ? {} : { day: parsed.data.dia }),
+      });
+      for (const line of result.lines) io.out(line);
+      io.out(result.summary);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'metrics:sync-posts',
+    usage: 'metrics:sync-posts [--dias=30] [--limite=200]',
+    summary:
+      'Enfileira a coleta das métricas dos posts publicados recentemente (até o limite, que protege a cota horária da API).',
+    options: { dias: { type: 'string' }, limite: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const parsed = z
+        .object({ dias: intOption('--dias', 365), limite: intOption('--limite', 5000) })
+        .safeParse(values);
+      if (!parsed.success) {
+        io.err(issues(parsed.error));
+        return EXIT.usage;
+      }
+      const result = await dispatchPostMetrics({
+        now: deps.now(),
+        logger: deps.logger,
+        ...(parsed.data.dias === undefined ? {} : { days: parsed.data.dias }),
+        ...(parsed.data.limite === undefined ? {} : { limit: parsed.data.limite }),
+      });
+      io.out(result.summary);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'logs:cleanup',
+    aliases: ['activitylog:clean', 'model:prune'],
+    usage: 'logs:cleanup',
+    summary:
+      'Apaga o log de publicação com mais de 90 dias, a auditoria com mais de 365 e os pedidos de PDF falhos com mais de 7 (o mesmo do limpar-logs das 02:50).',
+    async run(_values, _positionals, io, deps) {
+      const result = await runLogRetention({ now: deps.now(), logger: deps.logger });
+      io.out(
+        `Limpeza feita: ${result.publishLogs} linha(s) do log de publicação, ${result.auditLog} da auditoria, ${result.failedReportRequests} pedido(s) de PDF falho(s) e ${result.expiredPasswordResets} pedido(s) de redefinição de senha vencido(s).`,
+      );
+      if (result.incomplete.length > 0) {
+        io.out(
+          `O teto desta execução foi atingido em ${result.incomplete.join(', ')}: rode de novo (ou espere o limpar-logs de amanhã) para tirar o resto.`,
+        );
+      }
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'queue:failed',
+    usage: 'queue:failed',
+    summary: 'Lista os jobs falhados mais recentes (a mesma lista de Configurações → Saúde).',
+    async run(_values, _positionals, io) {
+      const health = await readQueueHealth({ limit: 50 });
+      if (health.status !== 'ok') {
+        io.err(
+          'Não foi possível ler a fila: o Redis não respondeu. Confira com docker compose ps (o serviço redis precisa estar "healthy") e tente de novo.',
+        );
+        return EXIT.failed;
+      }
+      if (health.failed.length === 0) {
+        io.out('Nenhum job falhado. Nada a fazer.');
+        return EXIT.ok;
+      }
+      for (const job of health.failed) {
+        io.out(`${job.ref}  ${job.name}  ${job.failedAt.toISOString()}  ${job.error}`);
+      }
+      io.out(
+        `${health.failedTotal} job(s) falhado(s) no total. Para tentar de novo: cli queue:retry <fila:id>.`,
+      );
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'queue:retry',
+    usage: 'queue:retry <fila:id> [<fila:id> …]',
+    summary:
+      'Devolve à fila um ou mais jobs falhados (o "Tentar de novo" da tela, em nome do primeiro owner ativo).',
+    positionals: true,
+    async run(_values, positionals, io) {
+      if (positionals.length === 0) {
+        io.err(
+          'Informe o job: cli queue:retry <fila:id> (a lista sai em cli queue:failed). Exemplo: cli queue:retry default:12',
+        );
+        return EXIT.usage;
+      }
+      const owner = await firstActiveOwner();
+      if (owner === null) {
+        io.err(
+          'Não há proprietário ativo para registrar o "Tentar de novo". Crie ou reative um proprietário e tente de novo.',
+        );
+        return EXIT.failed;
+      }
+      const ctx = await buildRequestContext(owner);
+      let code: number = EXIT.ok;
+      for (const ref of positionals) {
+        try {
+          const result = await retryFailedJob(ctx, { ref });
+          io.out(result.message);
+        } catch (error) {
+          if (error instanceof DomainError) {
+            io.err(`${ref}: ${error.message}`);
+            code = EXIT.failed;
+            continue;
+          }
+          throw error;
+        }
+      }
+      return code;
+    },
+  },
+  {
+    name: 'clients:erase',
+    usage: 'clients:erase <ULID do cliente> [--confirmar="Nome exato do cliente"]',
+    summary:
+      'Exclusão definitiva LGPD de um cliente (também arquivado): dados, arquivos e as pessoas do portal só dele. Pede o nome digitado, como na tela.',
+    options: { confirmar: { type: 'string' } },
+    positionals: true,
+    async run(values, positionals, io, deps) {
+      const parsed = z
+        .object({
+          ulid: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/i, {
+            error:
+              'Informe o ULID do cliente (o código de 26 letras e números do endereço da página dele): cli clients:erase 01K… --confirmar="Nome".',
+          }),
+          confirmar: z.string().max(CONFIRMATION_MAX, LGPD_MESSAGES.confirmMismatch).optional(),
+        })
+        .safeParse({ ulid: positionals[0] ?? '', confirmar: values.confirmar });
+      if (!parsed.success || positionals.length > 1) {
+        io.err(
+          parsed.success
+            ? 'Informe um cliente por vez: cli clients:erase <ULID> --confirmar="Nome".'
+            : issues(parsed.error),
+        );
+        return EXIT.usage;
+      }
+      const ulid = parsed.data.ulid.toUpperCase();
+      let typed = parsed.data.confirmar;
+      if (typed === undefined) {
+        if (!io.ask) {
+          io.err(
+            'Confirme com o nome exato do cliente: --confirmar="Nome do cliente" (ou rode num terminal para digitar). Isto não pode ser desfeito.',
+          );
+          return EXIT.usage;
+        }
+        typed = await io.ask(
+          'Isto apaga de vez os dados, os arquivos e as pessoas do portal só deste cliente. Digite o nome do cliente para confirmar: ',
+        );
+      }
+      try {
+        const result = await deleteClientData(
+          systemContext(),
+          ulid,
+          { confirmacao: typed },
+          { logger: deps.logger },
+        );
+        io.out(clientErasedMessage(result.name, result.files, result.people));
+        return EXIT.ok;
+      } catch (error) {
+        if (error instanceof ValidationError) {
+          io.err(Object.values(error.fieldErrors).flat().join(' '));
+          return EXIT.failed;
+        }
+        if (error instanceof DomainError && error.status === 404) {
+          io.err(
+            (await clientWasErased(ulid))
+              ? LGPD_MESSAGES.alreadyDeleted
+              : 'Cliente não encontrado: confira o ULID (o código do endereço da página do cliente).',
+          );
+          return EXIT.failed;
+        }
+        throw error;
+      }
+    },
+  },
+  {
+    name: 'media:cleanup-temp',
+    usage: 'media:cleanup-temp [--orfaos]',
+    summary:
+      'Limpeza dos temporários, miniaturas pendentes e pastas de cliente excluído (o limpar-temporarios de hora em hora; as órfãs sempre saem, com ou sem --orfaos).',
+    options: { orfaos: { type: 'boolean' } },
+    async run(values, _positionals, io, deps) {
+      const result = await cleanupTemporaryMedia(deps.now(), deps.logger);
+      if (values.orfaos === true) {
+        io.out(
+          '--orfaos não muda nada aqui: as pastas órfãs (de cliente excluído) sempre são recolhidas.',
+        );
+      }
+      io.out(
+        `${result.removedTemporary} temporário(s) removido(s); ${result.requeued} mídia(s) reenfileirada(s) para gerar a miniatura; ${result.orphanFolders} pasta(s) de cliente excluído recolhida(s).`,
+      );
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'media:derivatives',
+    usage: 'media:derivatives [--limite=N]',
+    summary:
+      'Enfileira a geração das miniaturas de toda mídia pendente (depois da importação do Laravel: vídeos e imagens sem miniatura).',
+    options: { limite: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const parsed = z.object({ limite: intOption('--limite', 1_000_000) }).safeParse(values);
+      if (!parsed.success) {
+        io.err(issues(parsed.error));
+        return EXIT.usage;
+      }
+      const limit = parsed.data.limite ?? Number.MAX_SAFE_INTEGER;
+      const bucket = `cli${Math.floor(deps.now().getTime() / 60_000)}`;
+      let after = 0;
+      let queued = 0;
+      while (queued < limit) {
+        const rows = await getDb()
+          .select({ id: mediaAssets.id })
+          .from(mediaAssets)
+          .where(
+            and(
+              tenantScope(systemContext(), mediaAssets.clientId),
+              eq(mediaAssets.processingStatus, MediaProcessingStatus.Pending),
+              isNull(mediaAssets.deletedAt),
+              gt(mediaAssets.id, after),
+            ),
+          )
+          .orderBy(asc(mediaAssets.id))
+          .limit(Math.min(500, limit - queued));
+        if (rows.length === 0) {
+          break;
+        }
+        await enqueueMany(
+          rows.map((row) => ({
+            name: JobName.GenerateMediaDerivatives,
+            payload: { assetId: row.id },
+            options: { jobId: jobIdFor(JobName.GenerateMediaDerivatives, row.id, bucket) },
+          })),
+        );
+        queued += rows.length;
+        after = rows[rows.length - 1]?.id ?? after;
+      }
+      io.out(
+        queued === 0
+          ? 'Nenhuma mídia com miniatura pendente. Nada a fazer.'
+          : `${queued} mídia(s) enfileirada(s) para gerar a miniatura. O worker processa em segundo plano (acompanhe a biblioteca: "Processando…" some quando termina).`,
+      );
+      return EXIT.ok;
+    },
+  },
+  equivalent(
+    'queue-drain',
+    ['queue:work'],
+    'Processar a fila agora (Laravel).',
+    'Sem equivalente: aqui o worker é permanente e processa a fila sem parar. Para conferir se está vivo: cli system:healthcheck; para ver o que falhou: cli queue:failed; para ver o log: docker compose logs worker.',
+  ),
+  equivalent(
+    'cache-clear',
+    ['optimize:clear'],
+    'Limpar os caches (Laravel).',
+    'Sem equivalente: o webapp não guarda configuração, rotas nem views em cache. Mudou o .env? Recrie os containers: docker compose up -d (web e worker leem o ambiente ao subir).',
+  ),
+  equivalent(
+    'cache-build',
+    ['optimize'],
+    'Reconstruir os caches (Laravel).',
+    'Sem equivalente: o build do Next já sai otimizado na imagem (docker compose up -d --build).',
+  ),
+  equivalent(
+    'schedule-run',
+    ['schedule:run'],
+    'Rodar o agendador uma vez (Laravel).',
+    'Sem equivalente: os agendadores rodam dentro do worker (BullMQ), sem cron. Para um disparo à mão use o comando da rotina (ex.: cli reports:monthly, cli metrics:sync-accounts, cli logs:cleanup, cli media:cleanup-temp) ou cli system:healthcheck.',
+  ),
+  equivalent(
+    'backup',
+    ['backup:database'],
+    'Backup do banco agora (Laravel).',
+    'Sem equivalente na CLI: o backup é o serviço backup do compose. Para um backup na hora: docker compose exec backup backup.sh once (o arquivo aparece em Configurações → Saúde do sistema → Backups).',
+  ),
+  equivalent(
+    'migrate',
+    [],
+    'Atualizar o banco (Laravel).',
+    'Sem equivalente na CLI: o web aplica as migrations ao subir (docker compose up -d web). À mão: node /app/worker/dist/migrate.js.',
+  ),
+  equivalent(
+    'sync-roles',
+    ['db:seed'],
+    'Sincronizar papéis e permissões (Laravel).',
+    'Sem equivalente: papéis e permissões vivem no código do webapp (não há tabela para sincronizar).',
+  ),
+  equivalent(
+    'posts:dispatch-due',
+    ['instagram:check-containers', 'approvals:remind', 'tokens:refresh', 'cloud:refresh-tokens'],
+    'Rotinas do agendador do Laravel.',
+    'Sem equivalente na CLI: estas rotinas rodam sozinhas no worker (despachar-publicacoes e checar-containers a cada minuto, lembrar-aprovacoes de hora em hora, renovar-tokens às 03:00 e renovar-tokens-nuvem às 03:20 UTC). Confira se o worker está vivo com cli system:healthcheck.',
+  ),
+];
+
+export const CLI_HELP = (() => {
+  const lines = [
+    'CLI de manutenção do Recjota (o console /manutencao do Laravel)',
+    '',
+    'Uso: node /app/worker/dist/cli.js <comando> [opções]   (fora do Docker: npm run cli -- <comando>)',
+    '',
+    'Comandos:',
+  ];
+  for (const command of COMMANDS) {
+    const aliases = command.aliases?.length ? ` (também: ${command.aliases.join(', ')})` : '';
+    lines.push(`  ${command.usage}${aliases}`);
+    lines.push(`      ${command.summary}`);
+  }
+  lines.push(
+    '',
+    'Códigos de saída: 0 feito; 1 falhou (a mensagem diz o que fazer); 2 uso errado; 3 sem equivalente aqui (a mensagem diz o que usar).',
+  );
+  return lines.join('\n');
+})();
+
+function findCommand(name: string): CliCommand | undefined {
+  return COMMANDS.find((command) => command.name === name || command.aliases?.includes(name));
+}
+
+const HELP_FLAGS = new Set(['--ajuda', '--help', '-h']);
+
+/** A CLI como função: argv (sem `node` e o script) → código de saída. */
+export async function runCli(
+  argv: readonly string[],
+  rawIo: CliIo,
+  deps: CliDeps,
+): Promise<number> {
+  const io: CliIo = {
+    ...rawIo,
+    out: (text) => rawIo.out(terminalSafe(text)),
+    err: (text) => rawIo.err(terminalSafe(text)),
+  };
+  const [name, ...rest] = argv;
+  if (
+    name === undefined ||
+    name === 'ajuda' ||
+    name === 'help' ||
+    name === '--ajuda' ||
+    name === '--help'
+  ) {
+    io.out(CLI_HELP);
+    return name === undefined ? EXIT.usage : EXIT.ok;
+  }
+  const command = findCommand(name);
+  if (command === undefined) {
+    io.err(`Comando desconhecido: ${name.slice(0, 60)}. Veja a lista com: cli ajuda`);
+    return EXIT.usage;
+  }
+  // O nome como foi digitado (o apelido do Laravel, inclusive) aparece nas mensagens.
+  const typed = name;
+  const sameAs = typed === command.name ? '' : ` (${typed} é o ${command.name} daqui)`;
+  if (!command.lenient && rest.some((arg) => HELP_FLAGS.has(arg))) {
+    io.out(`${typed}: ${command.summary}\nUso: ${command.usage}${sameAs}`);
+    return EXIT.ok;
+  }
+  let parsed: { values: Values; positionals: string[] };
+  try {
+    parsed = parseArgs({
+      args: [...rest],
+      options: command.options ?? {},
+      strict: command.lenient !== true,
+      allowPositionals: command.positionals === true || command.lenient === true,
+    }) as { values: Values; positionals: string[] };
+  } catch {
+    io.err(`Opção inválida para ${typed}. Uso: ${command.usage}${sameAs}`);
+    return EXIT.usage;
+  }
+  try {
+    return await command.run(parsed.values, parsed.positionals, io, deps);
+  } catch (error) {
+    if (error instanceof ServiceUnavailableError) {
+      io.err(
+        'O Redis não respondeu: nada foi enfileirado. Confira com docker compose ps (redis "healthy") e tente de novo.',
+      );
+      return EXIT.failed;
+    }
+    if (error instanceof DomainError) {
+      io.err(error.message);
+      return EXIT.failed;
+    }
+    io.err(
+      'O comando falhou por um erro inesperado (detalhes no log do container, sem dados sensíveis). Confira se o banco e o Redis estão no ar (docker compose ps) e tente de novo.',
+    );
+    deps.logger.error({ err: error, command: command.name }, 'CLI: comando falhou');
+    return EXIT.failed;
+  }
+}

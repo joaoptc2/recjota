@@ -8,9 +8,11 @@ import {
   activityLog,
   clients,
   clientUser,
+  invitations,
   MorphType,
   mediaAssets,
   notifications,
+  passwordResetTokens,
   posts,
   pushSubscriptions,
   reports,
@@ -31,7 +33,7 @@ import type { PdfRenderer } from '@/server/modules/reports/pdf';
 import { lockReportMonth, openReportRequest } from '@/server/modules/reports/records';
 import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
 import { localStorage } from '@/server/storage';
-import { MediaProcessingStatus, RoleName } from '@/shared/enums';
+import { MediaProcessingStatus, RoleName, UserType } from '@/shared/enums';
 import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
 import { clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { startWorker, type WorkerHandle } from '@/worker/main';
@@ -39,6 +41,7 @@ import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
   createClient,
+  createInvitation,
   createMediaAsset,
   createSocialAccount,
   createUser,
@@ -177,10 +180,51 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       notifiableId: seeded.gestor.id,
       data: { cliente: 'Outro Cliente Secreto', post_ulid: '01J00000000000000000000000' },
     });
+    // Convite de OUTRO cliente que a pessoa exclusiva mandou e um que ela aceitou (AUTH-212):
+    // o convite fica, sem apontar para quem saiu.
+    const { invitation: sentByHer } = await createInvitation({
+      type: UserType.Client,
+      role: RoleName.ClientViewer,
+      clientId: seeded.other.id,
+      invitedBy: seeded.exclusivePortalUser.id,
+    });
+    const { invitation: acceptedByHer } = await createInvitation({
+      type: UserType.Client,
+      role: RoleName.ClientViewer,
+      clientId: seeded.other.id,
+      invitedBy: seeded.owner.id,
+      acceptedAt: new Date('2026-11-01T12:00:00Z'),
+      acceptedUserId: seeded.exclusivePortalUser.id,
+    });
+    // Pedidos de redefinição de senha (por e-mail, sem chave estrangeira): o da pessoa que sai
+    // (gravado com maiúsculas, como pode vir do Laravel) sai junto; o de quem fica, fica.
+    await db.insert(passwordResetTokens).values([
+      { email: seeded.exclusivePortalUser.email.toUpperCase(), token: 'hash-da-pessoa-que-sai' },
+      { email: seeded.sharedPortalUser.email, token: 'hash-de-quem-fica' },
+    ]);
 
     await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
 
     const exclusive = seeded.exclusivePortalUser.id;
+    expect(
+      (await db.select().from(passwordResetTokens)).map((row) => [row.email, row.token]),
+    ).toEqual([[seeded.sharedPortalUser.email, 'hash-de-quem-fica']]);
+    const keptInvitations = await db
+      .select()
+      .from(invitations)
+      .where(eq(invitations.clientId, seeded.other.id));
+    expect(
+      keptInvitations
+        .map((row) => ({
+          id: row.id,
+          invitedBy: row.invitedBy,
+          acceptedUserId: row.acceptedUserId,
+        }))
+        .sort((a, b) => a.id - b.id),
+    ).toEqual([
+      { id: sentByHer.id, invitedBy: null, acceptedUserId: null },
+      { id: acceptedByHer.id, invitedBy: seeded.owner.id, acceptedUserId: null },
+    ]);
     expect(await db.select().from(users).where(eq(users.id, exclusive))).toEqual([]);
     expect(await db.select().from(sessions).where(eq(sessions.userId, exclusive))).toEqual([]);
     expect(
@@ -336,8 +380,45 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       subjectId: null,
       causerType: MorphType.User,
       causerId: seeded.owner.id,
-      properties: { client_id: seeded.client.id, nome: 'Padaria Central', pessoas_removidas: 1 },
     });
+    // As propriedades exatas: as do Laravel mais o ULID (que distingue, depois, "já tinha sido
+    // excluído" de um endereço que nunca existiu — clientWasErased).
+    expect(erase?.properties).toEqual({
+      client_id: seeded.client.id,
+      client_ulid: seeded.client.ulid,
+      nome: 'Padaria Central',
+      pessoas_removidas: 1,
+    });
+  });
+
+  it('pessoa do portal já desativada (soft delete) e exclusiva do cliente: sai de vez junto (sessões e pedido de redefinição), mas não conta em pessoas_removidas nem na mensagem — no Laravel ela nem aparecia (CLIENTES-036, CLIENTES-193, AUTH-283)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    const disabled = await createUser({
+      role: RoleName.ClientViewer,
+      clients: [seeded.client],
+      deletedAt: new Date('2026-10-01T12:00:00Z'),
+    });
+    await db
+      .insert(passwordResetTokens)
+      .values({ email: disabled.email, token: 'hash-da-desativada' });
+
+    const result = await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+
+    expect(await db.select().from(users).where(eq(users.id, disabled.id))).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(passwordResetTokens)
+        .where(eq(passwordResetTokens.email, disabled.email)),
+    ).toEqual([]);
+    // Conta só a pessoa exclusiva ativa (seedClientWithEverything tem uma).
+    expect(result.people).toBe(1);
+    expect(clientErasedMessage(result.name, result.files, result.people)).toBe(
+      clientErasedMessage(result.name, result.files, 1),
+    );
+    const [erase] = await eraseEvents();
+    expect(erase?.properties).toMatchObject({ pessoas_removidas: 1 });
   });
 
   it('confirmação: nome diferente (até em maiúsculas), vazio, só espaços, com NUL ou maior que 255 → erro no campo com a mensagem, sem 500 e nada apagado (CLIENTES-093, CLIENTES-094)', async () => {

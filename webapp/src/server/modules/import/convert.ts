@@ -16,30 +16,73 @@ export interface CellContext {
   sink: IssueSink;
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: é exatamente o NUL que o Postgres recusa
 const NUL = /\u0000/g;
 
-/** Texto sem NUL (o Postgres recusa `\u0000` em `text`); o resto, inclusive emoji, fica igual. */
-export function cleanText(value: string, ctx: CellContext): string {
-  if (!value.includes('\u0000')) {
-    return value;
-  }
-  ctx.sink.warn(
-    ctx.table,
-    `nul:${ctx.column}`,
-    `${ctx.column}: caractere NUL removido (o Postgres não aceita)`,
-    ctx.id,
-  );
-  return value.replace(NUL, '');
+/**
+ * Controles que não têm uso em texto digitado e que viram ataque fora do navegador: C0 (menos a
+ * tabulação e as quebras de linha, que legendas e comentários usam), DEL, C1 (`U+0080`–`U+009F`,
+ * onde mora o CSI de 8 bits) e os de direção do Unicode — os mesmos que o `stripUnsafeCharacters`
+ * tira da entrada do webapp. Um `ESC [2J` num nome de cliente gravado pelo Laravel limparia o
+ * terminal de quem roda a CLI (que imprime nomes) e um `U+202E` inverteria o texto na tela.
+ */
+const UNSAFE_CONTROLS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: é exatamente o que se remove
+  /[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Texto sem os controles inseguros (puro, sem aviso; o `\u0000` também sai). */
+export function stripImportedControls(value: string): string {
+  return value.replace(NUL, '').replace(UNSAFE_CONTROLS, '');
 }
 
-export function toText(value: unknown, ctx: CellContext): string | null {
+/**
+ * Texto sem NUL (o Postgres recusa `\u0000` em `text`) e sem os controles inseguros
+ * (`UNSAFE_CONTROLS`), cada um com o seu aviso; o resto, inclusive emoji, acentos, tabulação e
+ * quebras de linha, fica igual. `keepControls`: só tira o NUL (caminho de arquivo, que a checagem
+ * de caminho recusa inteiro se tiver controle).
+ */
+export function cleanText(
+  value: string,
+  ctx: CellContext,
+  options: { keepControls?: boolean } = {},
+): string {
+  let text = value;
+  if (text.includes('\u0000')) {
+    ctx.sink.warn(
+      ctx.table,
+      `nul:${ctx.column}`,
+      `${ctx.column}: caractere NUL removido (o Postgres não aceita)`,
+      ctx.id,
+    );
+    text = text.replace(NUL, '');
+  }
+  if (options.keepControls !== true) {
+    const cleaned = text.replace(UNSAFE_CONTROLS, '');
+    if (cleaned !== text) {
+      ctx.sink.warn(
+        ctx.table,
+        `control:${ctx.column}`,
+        `${ctx.column}: caracteres de controle removidos (sequências de terminal ou de direção do texto, que a tela do webapp também recusa)`,
+        ctx.id,
+      );
+      text = cleaned;
+    }
+  }
+  return text;
+}
+
+export function toText(
+  value: unknown,
+  ctx: CellContext,
+  options: { keepControls?: boolean } = {},
+): string | null {
   if (value === null || value === undefined) {
     return null;
   }
   if (Buffer.isBuffer(value)) {
-    return cleanText(value.toString('utf8'), ctx);
+    return cleanText(value.toString('utf8'), ctx, options);
   }
-  return cleanText(String(value), ctx);
+  return cleanText(String(value), ctx, options);
 }
 
 /** Texto e JSON aninhado sem NUL, nem nos valores nem nas chaves. */
@@ -57,7 +100,11 @@ export function stripNulDeep(value: unknown, onNul: () => void): unknown {
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      const cleanKey = key.includes('\u0000') ? (onNul(), key.replace(NUL, '')) : key;
+      let cleanKey = key;
+      if (key.includes('\u0000')) {
+        onNul();
+        cleanKey = key.replace(NUL, '');
+      }
       out[cleanKey] = stripNulDeep(item, onNul);
     }
     return out;

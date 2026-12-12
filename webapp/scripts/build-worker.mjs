@@ -33,15 +33,20 @@ const serverOnlyStub = {
   },
 };
 
-await rm('dist', { recursive: true, force: true });
+// WORKER_OUT_DIR: só para o teste de fumaça do bundle (tests/integration/cli/bundle.test.ts).
+const outdir = process.env.WORKER_OUT_DIR || 'dist';
+
+await rm(outdir, { recursive: true, force: true });
 
 await build({
   entryPoints: {
     worker: 'src/worker/main.ts',
     migrate: 'scripts/migrate.ts',
     'create-owner': 'scripts/create-owner.ts',
+    'import-laravel': 'scripts/import-laravel.ts',
+    cli: 'scripts/cli.ts',
   },
-  outdir: 'dist',
+  outdir,
   outExtension: { '.js': '.js' },
   bundle: true,
   platform: 'node',

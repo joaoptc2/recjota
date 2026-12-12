@@ -1,8 +1,15 @@
 import 'server-only';
 import { and, asc, eq, inArray, lt } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { PASSWORD_RESET_TTL_MS } from '@/server/auth/tokens';
 import { getDb } from '@/server/db/client';
-import { activityLog, publishLogs, ReportRequestStatus, reportRequests } from '@/server/db/schema';
+import {
+  activityLog,
+  passwordResetTokens,
+  publishLogs,
+  ReportRequestStatus,
+  reportRequests,
+} from '@/server/db/schema';
 import type { Logger } from '@/server/lib/logger';
 import {
   AUDIT_RETENTION_DAYS,
@@ -22,7 +29,11 @@ import {
  *   como no Laravel — cada execução apaga cerca de um dia de linhas, e nenhuma linha passa de
  *   365 dias (no Laravel podia chegar a ~396);
  * - `report_requests` falhos com mais de 7 dias (o expurgo opcional da §28): a lista do PDF só
- *   mostra a falha dos últimos 7 dias.
+ *   mostra a falha dos últimos 7 dias;
+ * - pedidos de redefinição de senha vencidos (mais de 60 minutos, `password_reset_tokens`): o
+ *   Laravel só os apagava no `auth:clear-resets`, que nunca foi agendado; aqui o e-mail de quem
+ *   pediu e não usou não fica guardado para sempre (LGPD; a exclusão definitiva do cliente apaga
+ *   os da pessoa removida na hora, §30). Uma linha por e-mail: um comando só, sem lotes.
  *
  * Tudo em lotes de 1.000 linhas por comando (`DELETE … WHERE id IN (SELECT … LIMIT 1000 FOR
  * UPDATE SKIP LOCKED)`), cada um na própria transação curta: nada de trava longa nem transação
@@ -113,10 +124,20 @@ export async function pruneFailedReportRequests(
   );
 }
 
+/** Pedidos de redefinição de senha que já não valem (o corte é a validade do token). */
+export async function pruneExpiredPasswordResets(now: Date): Promise<number> {
+  const deleted = await getDb()
+    .delete(passwordResetTokens)
+    .where(lt(passwordResetTokens.createdAt, new Date(now.getTime() - PASSWORD_RESET_TTL_MS)))
+    .returning({ email: passwordResetTokens.email });
+  return deleted.length;
+}
+
 export interface RetentionOutcome {
   publishLogs: number;
   auditLog: number;
   failedReportRequests: number;
+  expiredPasswordResets: number;
   /** Alguma tabela parou no teto de lotes (o resto sai no próximo disparo). */
   incomplete: string[];
 }
@@ -142,6 +163,8 @@ export async function runLogRetention(deps: {
     { removidos: requests.deleted, lotes: requests.batches },
     'Limpeza: pedidos de PDF falhos com mais de 7 dias',
   );
+  const resets = await pruneExpiredPasswordResets(deps.now);
+  deps.logger.info({ removidos: resets }, 'Limpeza: pedidos de redefinição de senha vencidos');
   const incomplete = [
     publish.complete ? null : 'publish_logs',
     audit.complete ? null : 'activity_log',
@@ -157,6 +180,7 @@ export async function runLogRetention(deps: {
     publishLogs: publish.deleted,
     auditLog: audit.deleted,
     failedReportRequests: requests.deleted,
+    expiredPasswordResets: resets,
     incomplete,
   };
 }

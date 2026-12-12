@@ -43,7 +43,10 @@ vi.mock('@/server/auth/password', async (importOriginal) => {
 });
 
 async function storedHash(id: number): Promise<string> {
-  const [row] = await getDb().select({ password: users.password }).from(users).where(eq(users.id, id));
+  const [row] = await getDb()
+    .select({ password: users.password })
+    .from(users)
+    .where(eq(users.id, id));
   return row?.password ?? '';
 }
 
@@ -65,7 +68,10 @@ describe('login com o hash bcrypt importado do Laravel', () => {
     ).rejects.toBeInstanceOf(ValidationError);
     expect(await storedHash(user.id)).toBe(LARAVEL_HASH);
 
-    const result = await login({ email: 'importada@agencia.test', password: OLD_PASSWORD }, TEST_META);
+    const result = await login(
+      { email: 'importada@agencia.test', password: OLD_PASSWORD },
+      TEST_META,
+    );
     expect(result.user.id).toBe(user.id);
     expect(result.redirectTo).toBe('/painel');
     const rehashed = await storedHash(user.id);
@@ -102,7 +108,10 @@ describe('login com o hash bcrypt importado do Laravel', () => {
     });
     const results = await Promise.all([
       login({ email: 'dois@agencia.test', password: OLD_PASSWORD }, TEST_META),
-      login({ email: 'dois@agencia.test', password: OLD_PASSWORD }, { ...TEST_META, ip: '10.9.9.9' }),
+      login(
+        { email: 'dois@agencia.test', password: OLD_PASSWORD },
+        { ...TEST_META, ip: '10.9.9.9' },
+      ),
     ]);
     expect(results.map((result) => result.user.id)).toEqual([user.id, user.id]);
     const final = await storedHash(user.id);

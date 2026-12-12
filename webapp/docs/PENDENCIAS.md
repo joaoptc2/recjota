@@ -6,34 +6,18 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
 ## Fase D — Operação
 
-- Importador do Laravel: aceitar hashes bcrypt; recusar tabela de usuários não
-  vazia; importar só o pedido de aprovação pendente mais recente por
-  (`post_id`, `post_version`) por causa do índice da migration 0003;
-  `lock_version` começa em 0; a marca `publish_meta.publish_unconfirmed = true`
-  ("o `media_publish` pode ter sido chamado e nenhuma resposta disse o
-  resultado", §25) vai para o post com `external_container_id` e sem
-  `external_post_id` quando ele está (a) "Falhou" — no Laravel o container só
-  ficava depois de uma falha transitória no `media_publish` — e a última falha
-  da etapa `publish` desse post no `publish_logs` não é recusa da Meta
-  (`response.error.http_status` 4xx com `code` diferente de 1 e 2, a regra de
-  `mediaPublishUnanswered`), gravando também sem log que decida; ou (b)
-  "Publicando" (o Laravel parado no meio) e a última linha do `publish_logs`
-  do post é a checagem de status com `status_code` FINISHED (o
-  `PublishContainerJob` sai logo depois, e a chamada só vai para o log quando
-  volta). Ainda processando (IN_PROGRESS, só o container criado), sem marca.
-  Sem a marca, a primeira reconsulta que cair depois do prazo descarta o
-  container como no Laravel, e o retry pode publicar em dobro.
-- Importador (passo D4), LGPD (§30, "Contratos para o D4"): não importar o
-  usuário do portal que o Laravel deixou em soft delete numa exclusão de
-  cliente; acertar as sequências (`setval`) antes de copiar `clients/{id}` ou
-  de ligar o worker (a varredura de pastas órfãs usa a sequência de
-  `clients`). `docs/DEPLOY.md`: o proxy não corta nem guarda em buffer a
-  resposta longa da exportação do .zip.
-- Importador (passo D4): copiar os PDFs dos relatórios do Laravel
-  (`storage/app/<path>`) para `STORAGE_PATH/<path>`, no mesmo caminho relativo
-  (reescrevendo-o se o id do cliente mudar); `report_requests` não se importa
-  (§28).
-- Na troca do Laravel (passo D4), conferir com a Meta real, numa conta de
+- `docs/DEPLOY.md` (passo D4b): a sequência do dia da troca com o importador
+  e a CLI, como está nos "Contratos para o D4b" da §31 (parar o cron do
+  Laravel, exportar o MySQL com os `TIMESTAMP` em UTC, anotar o fuso das
+  sessões do MySQL de produção — `SELECT @@global.time_zone,
+  @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP())` no phpMyAdmin do
+  Laravel, que não fixa o fuso: é o `LARAVEL_DB_TIME_ZONE` —, MariaDB
+  temporário, segredos num arquivo 0600 carregado no shell e passados só pelo
+  nome com `-e`, `--simular`, importar, arquivos, ligar o worker,
+  `cli media:derivatives`, recadastrar os callbacks, o que conferir depois);
+  e o proxy não corta nem guarda em buffer a resposta longa da exportação do
+  .zip (§30).
+- Na troca do Laravel (passo D4b), conferir com a Meta real, numa conta de
   teste: se os insights respondem com os três escopos que o OAuth pede (sem
   escopo próprio de insights; com 10, a coleta marca a conta para reconectar,
   METRICAS-222) e a que dia o bloco `period=day` pedido com `since`/`until` do
@@ -43,7 +27,7 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   conta tenha perdido a permissão — hoje esse 10 só marca a conta se os
   insights da conta também negarem, numa confirmação guardada por conta e dia
   UTC (METRICAS-300; §27).
-- `docs/DEPLOY.md` (passo D4): o serviço `backup` só copia o banco
+- `docs/DEPLOY.md` (passo D4b): o serviço `backup` só copia o banco
   (`recjota-AAAAMMDD-HHMMSS.sql.gz` no volume `backups`, 14 dias; §28 e §29).
   Documentar o backup do volume `storage` (mídia da biblioteca e PDFs dos
   relatórios em `STORAGE_PATH`) e a cópia dos dois volumes para fora da VPS;
@@ -51,16 +35,22 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   `docker compose exec backup backup.sh once` para um backup na hora; e o
   monitoramento externo de `/api/health` (503 quando o batimento para,
   §29), com `/api/health/live` só para o healthcheck do container.
-- Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md`.
-- `docs/DEPLOY.md`: recadastrar no app da Meta o callback
+- Gerar as chaves VAPID em produção e documentar em `docs/DEPLOY.md` (passo D4b).
+- `docs/DEPLOY.md` (passo D4b): recadastrar no app da Meta o callback
   `/api/oauth/instagram/callback` (o `IG_REDIRECT_URI`) e o webhook
   `/api/webhooks/instagram` na troca do Laravel (§24).
-- `docs/DEPLOY.md`: recadastrar os callbacks da nuvem na troca do Laravel
+- `docs/DEPLOY.md` (passo D4b): recadastrar os callbacks da nuvem na troca do Laravel
   (§26): `/api/oauth/google/callback` no Google Cloud (o `GOOGLE_REDIRECT_URI`)
   e `/api/oauth/microsoft/callback` no Entra ID (o `MS_REDIRECT_URI`); no
   Laravel eram `/oauth/{google|microsoft}/callback`.
 
 ## Fase E — Revisão
+
+- Foco do teclado depois do login: a navegação para `/painel` (ou o destino
+  do `?voltar=`) deixa `document.activeElement` no `<body>` (visto no e2e
+  `tests/e2e/importacao.spec.ts`, que por isso não confere o foco nesse
+  ponto). Vale para todo login, não só o do usuário importado; levar o foco
+  ao título da página como o `FocusAfterNavigation` faz nas outras trocas.
 
 - `docs/MANUAL.md` (documentação final, ARQUITETURA §2 e §13): o manual do
   webapp descreve só o que existe (CLIENTES-186/187, POSTS-350), com o

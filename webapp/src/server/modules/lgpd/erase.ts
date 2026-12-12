@@ -13,6 +13,7 @@ import {
   MorphType,
   mediaAssets,
   notifications,
+  passwordResetTokens,
   postMedia,
   posts,
   reports,
@@ -180,23 +181,38 @@ export async function eraseClient(
       .select({ one: sql`1` })
       .from(clientUser)
       .where(and(eq(clientUser.userId, users.id), ne(clientUser.clientId, client.id)));
-    const exclusiveIds =
+    const exclusive =
       candidates.length === 0
         ? []
-        : (
-            await tx
-              .select({ id: users.id })
-              .from(users)
-              .where(
-                and(
-                  inArray(
-                    users.id,
-                    candidates.map((row) => row.id),
-                  ),
-                  notExists(otherLink),
+        : await tx
+            .select({ id: users.id, email: users.email, deletedAt: users.deletedAt })
+            .from(users)
+            .where(
+              and(
+                inArray(
+                  users.id,
+                  candidates.map((row) => row.id),
                 ),
-              )
-          ).map((row) => row.id);
+                notExists(otherLink),
+              ),
+            );
+    const exclusiveIds = exclusive.map((row) => row.id);
+    // Quem já estava desativado (soft delete) sai junto — para a LGPD é melhor não deixar o
+    // e-mail e o nome para trás —, mas não conta em `pessoas_removidas`: no Laravel
+    // `$client->users()` aplica o SoftDeletes e essa pessoa nem aparecia (decisão, CLIENTES-193,
+    // AUTH-283). A contagem é de quem ainda entrava no portal.
+    const activePeople = exclusive.filter((row) => row.deletedAt === null).length;
+
+    // O pedido de redefinição de senha não tem chave estrangeira (é por e-mail, como no
+    // Laravel): sem isto o e-mail da pessoa removida ficava em `password_reset_tokens`.
+    if (exclusive.length > 0) {
+      await tx.delete(passwordResetTokens).where(
+        inArray(
+          sql`lower(${passwordResetTokens.email})`,
+          exclusive.map((row) => row.email.toLowerCase()),
+        ),
+      );
+    }
 
     // Notificações: as dos removidos e as de quem fica que apontam para este cliente (o nome e
     // os links para posts e PDFs que deixam de existir; divergência de CLIENTES-271).
@@ -253,12 +269,12 @@ export async function eraseClient(
           // O ULID distingue, depois, "já tinha sido excluído" de um endereço que nunca existiu.
           client_ulid: client.ulid,
           nome: client.name,
-          pessoas_removidas: exclusiveIds.length,
+          pessoas_removidas: activePeople,
         },
       },
       tx,
     );
-    return { name: client.name, paths, people: exclusiveIds.length };
+    return { name: client.name, paths, people: activePeople };
   });
 
   const files = await eraseClientFiles(clientId, outcome.paths, log);

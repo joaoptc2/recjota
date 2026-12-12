@@ -15,7 +15,8 @@ especificação: cada módulo tem uma lista de paridade em `docs/paridade/`.
 | Requisição limitada a ~10 s | Sem esse limite; ainda assim, trabalho lento vai para job |
 | Ponte de mídia copia o arquivo para `public_html/media-tmp` | URL assinada `/m/<token>` (HMAC + expiração) servindo o original |
 | Sem ffmpeg | ffmpeg/ffprobe disponíveis: miniatura e duração de vídeo |
-| Instalador web, console `/manutencao`, `diagnostico.php`, `cron.php`, pacotes zip | Fora: `.env` + `docker compose`; migrations rodam no start; CLI no container. Fica só a tela de primeiro acesso para criar o proprietário quando o banco está vazio, protegida por uma chave de instalação (o link sai no log do start; seção 4.1) |
+| Instalador web, console `/manutencao`, `diagnostico.php`, `cron.php`, pacotes zip | Fora: `.env` + `docker compose`; migrations rodam no start; CLI de manutenção no container (`node /app/worker/dist/cli.js`, com os nomes dos comandos do Laravel; seção 31). Fica só a tela de primeiro acesso para criar o proprietário quando o banco está vazio, protegida por uma chave de instalação (o link sai no log do start; seção 4.1) |
+| Dados de produção no MySQL da hospedagem | Importador único no dia da troca (`node /app/worker/dist/import-laravel.js`: lê uma cópia do MySQL, decifra com a `APP_KEY` do Laravel, recifra com a nova, copia os arquivos de `storage/app`; seção 31) |
 | Backup em PHP puro gravando `.sql.gz` em `storage` | Serviço `backup` no compose com `pg_dump` diário, retenção de 14 dias, download na tela de Configurações |
 | MySQL | PostgreSQL 16 |
 | Livewire + Alpine | React Server Components + Server Actions + componentes cliente pontuais |
@@ -139,7 +140,8 @@ do Laravel, e por quê:
   `AAAA-MM-DD`. `decimal(8,4)` → `numeric(8,4)` lido como `number`.
 - **Timestamps:** `created_at`/`updated_at` são `NOT NULL DEFAULT now()` (no
   Laravel, anuláveis); o `updated_at` é renovado pelo Drizzle em todo UPDATE.
-  O importador preenche `now()` onde o MySQL tiver nulo.
+  O importador (seção 31) preenche com o instante em que a importação começou
+  onde o MySQL tiver nulo (`updated_at` nulo herda o `created_at`).
 - **Ids:** `generated always as identity`. O importador insere com
   `OVERRIDING SYSTEM VALUE` e depois ajusta as sequências (`setval`).
 - **`posts.lock_version`** (não existe no Laravel; migrações
@@ -297,15 +299,24 @@ Diferenças em relação ao Laravel, e por quê:
   o prefixo obriga Secure, Path=/ e nenhum Domain, então um subdomínio irmão
   não grava por cima um cookie de sessão do atacante. Em desenvolvimento e
   nos testes (http), `rj_session`.
-- **Hash bcrypt importado do Laravel:** reconhecido (`isLegacyHash`) mas não
-  verificado — não há verificador bcrypt nas dependências. O usuário recebe
-  "E-mail ou senha incorretos." e usa "Esqueci a senha". Se a Fase D
-  (importador) preferir manter as senhas, o ponto único é `verifyPassword`
-  em `src/server/auth/password.ts` (ex.: `@node-rs/bcrypt`, registrando a
-  dependência). Hash argon2id com parâmetros antigos é regravado no login.
-  Hash legado ou malformado gasta o mesmo tempo de uma verificação real
-  (`burnPasswordCheck` dentro do `verifyPassword`), como o e-mail
-  inexistente: o tempo de resposta não revela quem tem conta.
+- **Hash bcrypt importado do Laravel (passo D4a):** verificado no ponto único
+  `verifyPassword` (`src/server/auth/password.ts`) com `@node-rs/bcrypt`
+  (`$2y$`, `$2a$`, `$2b$`; o custo do Laravel é 12) e, no primeiro login certo,
+  regravado em argon2id por um UPDATE condicional (só se o hash ainda é o
+  mesmo: dois logins certos ao mesmo tempo entram os dois e o hash termina
+  argon2id da mesma senha, e a redefinição feita no meio não é desfeita). Hash argon2id com parâmetros antigos também
+  é regravado no login. **Tempo igual nos três caminhos:** toda conferência
+  gasta, em paralelo, um argon2id e um bcrypt de custo 12 (`LEGACY_BCRYPT_COST`)
+  — um de verdade, o outro de mentira —, e o e-mail inexistente e o hash
+  malformado gastam os dois de mentira (`burnPasswordCheck`). O bcrypt
+  malformado (fora de `$2?$NN$` + 53 caracteres, `isWellFormedLegacyHash`), que o
+  verificador recusa sem calcular, gasta o bcrypt de custo 12 de mentira; o de
+  custo menor que 12 roda junto com um de custo 12 (custo maior não tem como
+  encurtar: o importador avisa). Sem isso, um bcrypt de custo 12 (≈ 180 ms)
+  contra um argon2id (≈ 10 ms) ou um hash recusado na hora (≈ 9 ms) revelaria
+  quem foi importado e ainda não entrou. Testes: `tests/integration/auth/legacy-password.test.ts`,
+  `tests/unit/auth/password-timing.test.ts` e o e2e
+  `tests/e2e/importacao.spec.ts` (o usuário importado entra pela tela).
 - **Senha vazada** (`uncompromised`) só em produção, pelo Have I Been Pwned
   com k-anonimato, falhando aberto (como o framework).
 - **E-mail sem diferenciar maiúsculas:** login, redefinição, convite e aceite
@@ -341,9 +352,11 @@ Diferenças em relação ao Laravel, e por quê:
   sai no stdout do `migrate` (`docker compose logs web`, e no
   `npm run db:migrate` em desenvolvimento) enquanto `users` estiver vazia, e
   no `create-owner --link`. Um só caminho em todos os ambientes. O CLI
-  `create-owner` não pede chave (quem o roda já está no servidor). Para a
-  Fase D: o importador deve recusar rodar com `users` não vazia, salvo flag
-  explícita, para um proprietário criado por engano não ganhar os dados.
+  `create-owner` não pede chave (quem o roda já está no servidor). O
+  importador (seção 31) recusa rodar com qualquer dado no banco — `users`
+  inclusive, sem flag de substituir —, para um proprietário criado por engano
+  não ganhar os dados; durante a importação a tela de primeiro acesso espera a
+  transação e, depois do commit, recusa.
 
 ## 5. Autorização e multi-tenancy
 
@@ -599,7 +612,13 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
     cron_heartbeat, redis}}`, cada check `{ok, detail}` com detalhe curto
     (código ou nome do erro, nunca a mensagem), 200 "ok" ou 503 "degraded".
     Batimento com mais de 20 min (ou nenhum) derruba para 503: é o contrato
-    do monitoramento externo (DEPLOY.md, passo D4).
+    do monitoramento externo (DEPLOY.md, passo D4b).
+- **Disparo à mão:** a CLI de manutenção (seção 31) enfileira os mesmos jobs
+  que os agendadores (`system:healthcheck`, `reports:monthly`,
+  `metrics:sync-accounts --dia`, `metrics:sync-posts`, `media:derivatives`) ou
+  chama a rotina direto (`logs:cleanup`, `media:cleanup-temp`); o que o
+  Laravel fazia pelo `schedule:run`/`queue:work` não tem equivalente (o worker
+  é permanente) e a CLI diz isso.
 - Motor de publicação: exatamente o desenho do Laravel (ver
   `../app/Jobs/Publishing`, `../app/Services/Publishing`, revisões da Fase 4):
   lock pessimista por UPDATE condicional, cota 50/24 h **lida** antes do
@@ -847,7 +866,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - **Backups:** o volume `backups` é gravado pelo serviço `backup`
   (`/backups`) e montado **só leitura** no `web` (`BACKUP_PATH=/data/backups`),
   que só lista e entrega (seção 29). O backup cobre só o banco: a mídia e os
-  PDFs ficam no volume `storage`, cujo backup entra no DEPLOY.md (passo D4).
+  PDFs ficam no volume `storage`, cujo backup entra no DEPLOY.md (passo D4b).
 - Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`.
 - `docker/entrypoint.sh` roda as migrations no start do `web`.
 - **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
@@ -899,10 +918,18 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   Action e um GET `?_rsc=1` com esses cabeçalhos, e falha se algum segredo
   ou cabeçalho aparecer no log. O logger da
   aplicação faz o mesmo nas strings (`sanitizeString`, inclusive `chave=`).
-- `docs/DEPLOY.md`: Ubuntu, Docker, DNS, `.env`, `docker compose up -d`,
+- **CLIs na imagem:** `dist/cli.js` (manutenção), `dist/import-laravel.js`
+  (importação do Laravel), `dist/create-owner.js` e `dist/migrate.js`, no
+  bundle do worker, rodam com `docker compose run --rm --no-deps worker node
+  /app/worker/dist/<script>.js …` ou `docker compose exec worker …`. O job
+  `docker` do CI roda a ajuda das duas primeiras na imagem e confere os códigos
+  de saída (sem equivalente = 3; importador sem `LARAVEL_*` = 1).
+- `docs/DEPLOY.md` (passo D4b): Ubuntu, Docker, DNS, `.env`, `docker compose up -d`,
   atualização com `git pull && docker compose up -d --build`, restauração de
-  backup, importação dos dados do Laravel (`scripts/import-laravel.ts`, que lê
-  o MySQL, decifra os tokens com a `APP_KEY` do Laravel e cifra com a nova).
+  backup e o dia da troca com o importador (`dist/import-laravel.js`, que lê a
+  cópia do MySQL, decifra os tokens com a `APP_KEY` do Laravel, cifra com a nova
+  e copia os arquivos) — a sequência e os comandos estão nos "Contratos para o
+  D4b" da seção 31.
 
 ## 13. Fases
 
@@ -932,6 +959,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | pg | 8.23 | Driver do Postgres (pool do node-postgres) |
 | zod | 4.6 | Validação de toda entrada externa, do `.env` e dos payloads de job |
 | @node-rs/argon2 | 2.2 | Hash de senha argon2id (binário nativo pré-compilado, sem node-gyp) |
+| @node-rs/bcrypt | 2.0.0 | Verificar o hash bcrypt (`$2y$12$`) das senhas importadas do Laravel no login, antes de regravar em argon2id (passo D4a, seção 4.1). Mesma família do `@node-rs/argon2` (binário nativo pré-compilado, sem node-gyp nem extensão do sistema); fora do bundle (`serverExternalPackages` e `EXTERNAL_PACKAGES`), conferido no standalone pelo e2e do login e no worker pelo bundle |
 | bullmq | 6.7 | Filas e agendadores (`upsertJobScheduler`) do worker |
 | ioredis | 6.1 | Cliente Redis (conexão do BullMQ, rate limit) — o mesmo que o BullMQ usa (deduplicado) |
 | pino | 10.4 | Log estruturado em JSON com `redact` de segredos |
@@ -947,7 +975,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | @radix-ui/react-dialog, -dropdown-menu, -popover, -tabs, -tooltip | 1.x / 2.x | Primitivos acessíveis (foco, teclado, ARIA) para Dialog, menus, popovers, abas e dicas |
 | @dnd-kit/core, @dnd-kit/sortable | 6.3 / 10.0 | Arrastar e soltar (calendário, ordem do carrossel, kanban de tarefas) |
 | playwright-core | 1.65 | PDF dos relatórios com o Chromium do sistema (sem baixar navegador) |
-| mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`scripts/import-laravel.ts`) |
+| mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`src/server/modules/import/mysql-source.ts`, `dist/import-laravel.js`; seção 31) |
 | archiver | 8.0 | Zip da exportação LGPD |
 
 ### Desenvolvimento (devDependencies)
@@ -964,7 +992,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | @playwright/test | 1.65 | E2E em celular (390 px) e desktop (`playwright.config.ts`) |
 | @biomejs/biome | 2.6 | Lint e formatação (`npm run lint`, `npm run format`) |
 | tsx | 4.23 | Executa TypeScript direto no desenvolvimento (worker, scripts de CLI) |
-| esbuild | 0.28 | Empacota worker, migrate e create-owner em `dist/` para a imagem (`npm run worker:build`), com os pacotes nativos como `external` |
+| esbuild | 0.28 | Empacota worker, migrate, create-owner, a CLI de manutenção e o importador do Laravel em `dist/` para a imagem (`npm run worker:build`), com os pacotes nativos como `external` |
 
 ### Decisões de ferramenta
 
@@ -973,11 +1001,12 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
   esbuild um plugin faz o mesmo; no Vitest, um alias (`tests/helpers/server-only.ts`).
 - Pacotes nativos ou que leem arquivos próprios em tempo de execução ficam
   fora do bundle: `serverExternalPackages` no `next.config.ts` (sharp,
-  @node-rs/argon2, pg, bullmq, ioredis, playwright-core, pino) e
-  `EXTERNAL_PACKAGES` em `scripts/build-worker.mjs` (os mesmos + mysql2).
+  @node-rs/argon2, @node-rs/bcrypt, pg, bullmq, ioredis, playwright-core,
+  pino) e `EXTERNAL_PACKAGES` em `scripts/build-worker.mjs` (os mesmos +
+  mysql2).
   Na imagem, o worker os resolve de `/app/worker/node_modules` (produção).
 - **`.env` fora do Docker:** o `next dev` lê o `.env` sozinho; os comandos via
-  tsx (`worker`, `db:migrate`, `db:seed`, `create-owner`) o leem pelo preload
+  tsx (`worker`, `db:migrate`, `db:seed`, `create-owner`, `cli`, `import:laravel`) o leem pelo preload
   `scripts/load-dotenv.mjs` (`process.loadEnvFile`, sem sobrescrever o que já
   está no ambiente), para web e worker usarem a mesma `APP_KEY` e o mesmo
   banco. Sem `.env` valem os padrões de desenvolvimento. Testes, e2e e a
@@ -3170,7 +3199,7 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   post). O `ApprovalStatus` não tem um caso para "pedido substituído" e o
   check da coluna não aceita outro valor, por isso eles não entram; o
   relatório da importação diz quantos foram deixados de fora e de quais
-  posts. `notifications.type`
+  posts (feito no passo D4a, seção 31). `notifications.type`
   guarda o nome curto (`PostAwaitingApproval`, `ApprovalDeadlineApproaching`,
   `ApprovalDecided`); `LARAVEL_NOTIFICATION_CLASSES` mapeia a classe PHP para
   o importador; as datas de `notifications.data` (`prazo`) saem no formato do
@@ -4954,8 +4983,8 @@ na fila, uma tentativa.
   tem como saber do antigo); o mesmo vale para reagendar mais de 24 h depois
   da falha (o container vencido sai no `enterPublishing`, INSTAGRAM-225), para
   o post "Publicando" ou "Falhou" importado do Laravel com container e sem a
-  marca abaixo (o importador decide a marca pelo `publish_logs`, PENDENCIAS,
-  Fase D) e para a chamada sem resposta que a Meta ainda processa quando a
+  marca abaixo (o importador decide a marca pelo `publish_logs`, seção 31)
+  e para a chamada sem resposta que a Meta ainda processa quando a
   reconsulta já lê FINISHED — a de um processo morto (a rede de segurança
   passa a cada minuto e pode reconsultar segundos depois da queda) ou a que
   estourou o prazo de 8 s sem queda nenhuma (o retry reconsulta 1 min
@@ -5512,8 +5541,8 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
 - Prazo único de 8 s por requisição do usuário, com `lock_timeout` na trava
   da renovação (MIDIA-237).
 - Consentimento auditado com o token mascarado em `token_mascarado` (no
-  Laravel, `token`), como no Instagram (MIDIA-066): o importador da Fase D
-  mapeia a chave.
+  Laravel, `token`), como no Instagram (MIDIA-066): o importador (seção 31)
+  mapeia a chave nos registros antigos.
 - Seletor: toda listagem autoriza e mostra o erro; renovação recusada vira a
   caixa "Reconectar" na hora (MIDIA-339, MIDIA-395); token do Picker no
   clique, para a conta escolhida (MIDIA-396); mensagens próprias do Picker
@@ -5613,7 +5642,7 @@ CSV e o melhor horário do composer passando a ter dado. Paridade em
 `instagram-publicacao.md`, `clientes-configuracoes-saude-lgpd.md`,
 `midia-nuvem.md` e `posts-calendario-tarefas.md`). O PDF (geração, lista,
 download e envio mensal) é do passo D2 (seção 28); LGPD, saúde e backup, do
-D3; o importador, a CLI no container e o deploy, do D4.
+D3; o importador e a CLI no container, do D4a (seção 31); o guia de implantação, do D4b.
 
 ### Onde fica
 
@@ -5697,7 +5726,7 @@ D3; o importador, a CLI no container e o deploy, do D4.
   no mesmo dia custam no máximo uma chamada a mais, nenhuma se a coleta da conta
   já passou. Só a confirmação positiva fica guardada (negativa marca a conta;
   falha transitória não guarda). Com o Redis fora, aviso no log e confirma
-  direto, uma chamada por post, como antes. Conferir com a Meta real no passo D4
+  direto, uma chamada por post, como antes. Conferir com a Meta real no passo D4b
   (PENDENCIAS).
   A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
   com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
@@ -5858,14 +5887,14 @@ publish_logs, nem no Redis (payload dos jobs), nem no raw").
   usado está na seção 28 (o mês do relatório ficou o do calendário do cliente;
   `generate-monthly-report` ganhou `requestId` e `generatedBy`; o agendador
   `relatorios-mensais` foi registrado). Os contratos do PDF para o D3 e o D4
-  estão lá.
+  estão lá (o D4a os cumpriu: seção 31).
 - **D3 (LGPD, saúde, auditoria):** a exportação LGPD inclui `metrics_post` e
   `metrics_account_daily` sem o `raw`, como o Laravel (METRICAS-272; seção
   30); a exclusão do cliente apaga as métricas pelas FKs dos posts e contas. Saúde:
   a coleta não grava alerta (como o Laravel); conta marcada `expired` pela
   coleta aparece "Token expirado" em Integrações, que já lê
   `connection_status`.
-- **D4 (importador e CLI):** colunas iguais às do Laravel.
+- **D4 (importador e CLI) — cumprido no passo D4a (seção 31):** colunas iguais às do Laravel.
   `metrics_account_daily`: `date` como `'AAAA-MM-DD'` (dia UTC), contagens
   `bigint` anuláveis (negativo → nulo), `raw` `jsonb` (texto JSON do MySQL
   → objeto; tirar tokens das URLs de paginação com `maskPayloadSecrets`),
@@ -6116,7 +6145,7 @@ mês).
 ### Geração (`generate-monthly-report`)
 
 1. Assume o pedido (precisa estar pendente; sem `requestId`, abre um — a CLI do
-   D4). Cliente inexistente ou arquivado → o pedido falha com "O cliente foi
+   D4a, seção 31). Cliente inexistente ou arquivado → o pedido falha com "O cliente foi
    arquivado durante a geração…" (METRICAS-165).
 2. Resumo do mês (`computeMetricsSummary` com a janela local), marca da agência
    das configurações salvas (`getAgencyBranding`, também no worker,
@@ -6266,10 +6295,12 @@ nem no payload: só ids e o mês").
     `generated_by`, `generated_at` e `sent_at` ficam no próprio relatório.
   - Backup: o `backup.sh` só copia o banco (`pg_dump`); os PDFs, como a
     mídia, estão sob `STORAGE_PATH` (volume `storage`) e **não** entram no
-    backup diário — o backup do volume entra no DEPLOY.md (passo D4,
+    backup diário — o backup do volume entra no DEPLOY.md (passo D4b,
     PENDENCIAS). O expurgo dos pedidos falhos com mais de 7 dias entrou no
     `limpar-logs` (seção 29).
-- **D4 (importador, CLI, deploy):**
+- **D4 (importador, CLI, deploy) — importador e CLI cumpridos no passo D4a
+  (seção 31: PDFs copiados no mesmo caminho relativo, com os ids do Laravel;
+  `reports:monthly` na CLI); o deploy fica para o D4b:**
   - `reports` com as colunas do Laravel: `ulid`, `client_id`, `period_start`
     e `period_end` (`'AAAA-MM-DD'`), `path` (relativo), `size_bytes`,
     `generated_by` (id do usuário importado, nulo se não houver),
@@ -6334,8 +6365,8 @@ nem no payload: só ids e o mês").
 Passo D3a da Fase D: o batimento do worker com os alertas de sistema, a lista
 de jobs falhados com "Tentar de novo", os backups do banco em Configurações, o
 `/api/health` com a paridade do `HealthController` e a retenção dos logs. A
-LGPD é do passo D3b (seção 30; a auditoria na tela, da Fase E); o importador, a
-CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
+LGPD é do passo D3b (seção 30; a auditoria na tela, da Fase E); o importador e a
+CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (contratos no fim).
 
 ### Onde fica
 
@@ -6462,7 +6493,7 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
   quem o envia é o próprio batimento, e o e-mail sai pela fila `mail` do mesmo
   worker. Enquanto isso, quem denuncia é o `/api/health` (503) e o aviso
   vermelho de Configurações. O monitoramento externo do `/api/health` entra no
-  DEPLOY.md (D4).
+  DEPLOY.md (passo D4b).
 
 ### Jobs falhados e "Tentar de novo"
 
@@ -6523,7 +6554,7 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
   apagado na falha, retenção de 14 dias (`BACKUP_RETENTION_DAYS`) só depois de
   um dump bem-sucedido. O web **não** roda `pg_dump`: não há "Fazer backup
   agora" na tela; o vazio diz o comando ("docker compose exec backup backup.sh
-  once"), que entra no DEPLOY.md (D4).
+  once"), que entra no DEPLOY.md (passo D4b).
 - **Lista** (`listBackups`, `viewAny` em Setting): `BACKUP_PATH` (volume
   `backups` montado só leitura no web), só nomes da allowlist estrita
   (`parseBackupFilename`: o formato acima, com data e hora que existem, até 64
@@ -6545,7 +6576,7 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
   cabeçalhos; sem corpo (HEAD ou arquivo de 0 byte) o arquivo aberto é
   fechado na hora, sem esperar o coletor de lixo.
 - **O backup só copia o banco.** A mídia e os PDFs ficam no volume `storage`;
-  o backup desse volume entra no DEPLOY.md (PENDENCIAS, passo D4).
+  o backup desse volume entra no DEPLOY.md (PENDENCIAS, passo D4b).
 
 ### `/api/health` e `/api/health/live`
 
@@ -6565,6 +6596,10 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
 - As duas passam pelo proxy sem usuários (AUTH-105, fluxo de instalação).
 
 ### Retenção (`limpar-logs`, 02:50 UTC)
+
+Desde o passo D4a a mesma execução apaga também os pedidos de redefinição de
+senha vencidos (`password_reset_tokens` com mais de 60 min; seção 31,
+pendência 2 da D3b).
 
 - `publish_logs` > 90 dias, `activity_log` > 365 dias e `report_requests`
   falhos > 7 dias (pela `updated_at`; o expurgo opcional da seção 28), com o
@@ -6642,13 +6677,15 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
   necessário e só sai da lista; a miniatura (e os outros jobs que acham o
   registro sumido) termina `skipped`, sem recriar arquivo nem linha. A tela de
   auditoria não existe no Laravel (só a exportação): fica → Fase E.
-- **D4 — importador:** **não** copie `system_heartbeats` (a primeira execução
+- **D4 — importador — cumprido no passo D4a (seção 31):** **não** copie `system_heartbeats` (a primeira execução
   do worker cria a linha `scheduler`; copiar o batimento velho do Laravel
   daria um "worker parado" falso no primeiro batimento), nem `failed_jobs`,
   `jobs` ou `cache` (o BullMQ não tem equivalente), nem os backups
   `banco-*.sql.gz` (o formato da allowlist é outro). `activity_log` vem
   inteira; a poda corta o que já passou de 365 dias.
-- **D4 — CLI de manutenção** (o console `/manutencao` do Laravel):
+- **D4 — CLI de manutenção** (o console `/manutencao` do Laravel) — **cumprido
+  no passo D4a (seção 31)**, com os nomes do Laravel (`system:healthcheck`,
+  `logs:cleanup`, `queue:failed`, `queue:retry`):
   `healthcheck` → enfileirar o job `heartbeat` (fila `system`; ou chamar
   `runHeartbeat({ logger })`); `backup` → `docker compose exec backup
   backup.sh once`; limpar logs → enfileirar `cleanup-logs` ou chamar
@@ -6656,7 +6693,7 @@ CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
   um contexto de owner) ou o `job.retry('failed')` do BullMQ; `queue-drain`,
   `cache-clear`/`cache-build` e `schedule-run` não têm equivalente (worker
   persistente, sem cache de config).
-- **D4 — DEPLOY.md:** os backups ficam no volume `backups` (`/backups` no
+- **D4b — DEPLOY.md:** os backups ficam no volume `backups` (`/backups` no
   serviço `backup`, `/data/backups` só leitura no `web`); restaurar com
   `gunzip -c recjota-….sql.gz | docker compose exec -T postgres psql -U … -d …`;
   baixar uma cópia por semana para fora do servidor; backup do volume
@@ -6768,7 +6805,9 @@ cliente arquivado ou excluído.
   (uma fotografia consistente do cliente, com `idle_in_transaction_session_timeout` de 10 min);
   quem fecha a aba aborta o zip (`ExportAborted`), a transação é desfeita e a conexão volta ao
   pool. No máximo 3 exportações ao mesmo tempo por processo (`exportBusy`, 429) e 5 por pessoa a
-  cada 10 min (`clientExport`, 429 com `Retry-After`).
+  cada 10 min (`clientExport`, 429 com `Retry-After`); a vaga do processo é conferida e
+  reservada **antes** do limite por pessoa (passo D4a): a recusa "Há outras exportações sendo
+  geradas agora" não gasta uma das 5.
 - **Autorização:** mesma origem (senão 403), sessão (sem ela, 401 em JSON para o `fetch` ou o
   login), usuário do portal 403, cliente pelo ULID sem escopo (inexistente ou **arquivado → 404**,
   decisão: o route binding do Laravel também não acha o arquivado), `update` na ClientPolicy
@@ -6776,7 +6815,10 @@ cliente arquivado ou excluído.
   página de erro em pt-BR sem JavaScript.
 - **Auditoria `export` antes do primeiro byte (divergência, CLIENTES-289):** com `arquivo` (o
   nome do .zip); por isso ela aparece no próprio `auditoria.json`. No Laravel o registro vinha
-  depois de montar o arquivo.
+  depois de montar o arquivo. Desde o passo D4a ela é gravada numa transação curta que trava o
+  cliente com `FOR KEY SHARE` (só o não arquivado e não excluído): a exclusão definitiva
+  (`FOR UPDATE`) espera esse commit e leva a linha junto; se a exclusão chegou antes, o cliente
+  sumiu e a resposta é 404 — nenhuma auditoria `export` sobra de um cliente apagado.
 - **Resposta:** `application/zip`, `Content-Disposition: attachment` (RFC 6266, `filename` e
   `filename*`), `Cache-Control: no-store`, `nosniff`. Nome `dados-{slug}-{AAAAMMDD-HHMMSS}.zip` em
   UTC, com o slug do `Str::slug`.
@@ -6808,11 +6850,14 @@ cliente arquivado ou excluído.
 - **Notas internas (decisão, CLIENTES-288):** o zip leva os comentários internos e o registro
   técnico das publicações, como o Laravel; a tela avisa para revisar antes de entregar ao
   cliente.
-- **Exportação durante a exclusão (corrida):** a exclusão não espera o zip (a exportação lê numa
-  fotografia `REPEATABLE READ` sem travar o cliente). O zip termina sem erro com os JSON da
-  fotografia (de antes da exclusão) e sem os arquivos que a exclusão já apagou (miniaturas e PDFs
-  lidos depois dela simplesmente faltam; o `relatorios.json`, escrito antes, ainda cita o PDF).
-  Quem pediu a exportação antes da exclusão recebe o que havia; nada fica no banco nem no disco.
+- **Exportação durante a exclusão (corrida):** a primeira leitura da fotografia
+  `REPEATABLE READ` confere de novo que o cliente existe — excluído entre a auditoria e ela, a
+  resposta é 404 antes do primeiro byte (passo D4a). Depois disso a exclusão não espera o zip: o
+  zip termina sem erro com os JSON da fotografia (de antes da exclusão, mesmo os escritos depois
+  dela — o teste encadeia a exclusão logo depois de `posts.json` e falha com `READ COMMITTED`) e
+  sem os arquivos que a exclusão já apagou (miniaturas e PDFs lidos depois dela faltam, e o
+  `relatorios.json` escrito depois disso não cita o PDF ausente). Nada fica no banco (nem a
+  auditoria `export`) nem no disco.
 - **Tela:** com JavaScript, o botão pede com `fetch` e entrega o arquivo ao navegador (a recusa
   aparece junto do botão; durante a espera, "Gerando o .zip…", ocupado e focável); sem
   JavaScript, o formulário vai direto à rota e o navegador baixa.
@@ -6855,7 +6900,14 @@ cliente arquivado ou excluído.
   espera a exclusão e falha pela chave estrangeira. Antes, a leitura sem trava não via o vínculo
   pendente e o `DELETE` esperava por ele e apagava a pessoa assim mesmo, com o vínculo novo. Duas
   exclusões com uma pessoa em comum também ficam em fila: a segunda vê que o vínculo da primeira
-  saiu e a apaga (antes, as duas a deixavam, sem cliente nenhum).
+  saiu e a apaga (antes, as duas a deixavam, sem cliente nenhum). **Pessoa do portal já
+  desativada (decisão do passo D4a, CLIENTES-036/193, AUTH-283):** exclusiva do cliente, ela
+  também sai de vez (melhor para a LGPD), mas não conta em `pessoas`/`pessoas_removidas` nem na
+  mensagem — no Laravel o `$client->users()` aplicava o SoftDeletes e ela nem aparecia. Os
+  pedidos de redefinição de senha (`password_reset_tokens`, por e-mail, sem chave estrangeira)
+  das pessoas removidas saem na mesma transação (`lower(email)`); os vencidos de qualquer
+  pessoa saem na retenção diária (seção 29). Convites de outro cliente que a pessoa mandou ou
+  aceitou ficam, com `invited_by`/`accepted_user_id` nulos (AUTH-212).
 - **Notificações (decisão, CLIENTES-271):** saem as dos usuários removidos e as de quem fica que
   apontam para o cliente (`client_ulid`, `post_ulid` de um post dele, `report_ulid` de um PDF
   dele) — o nome e os links não sobrevivem ao cliente.
@@ -6863,7 +6915,8 @@ cliente arquivado ou excluído.
   dos registros dele que o webapp audita (`client_setting`, `post`, `social_account`,
   `cloud_connection`, inclusive o consentimento da nuvem), as com `properties.client_id` e as dos
   usuários removidos. Fica **um** registro `erase` (`logName` Client, sem alvo) com
-  `{ client_id, nome, pessoas_removidas }` e quem excluiu: a prestação de contas de que a
+  `{ client_id, client_ulid, nome, pessoas_removidas }` (fixado com `toEqual` no teste) e quem
+  excluiu: a prestação de contas de que a
   exclusão aconteceu, podada aos 365 dias como o resto (seção 29), com `client_ulid` para a tela
   saber depois que o cliente daquele endereço foi excluído. Nenhum "deleted" automático por linha
   apagada em cascata.
@@ -6948,9 +7001,9 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
 - Tela de auditoria → Fase E.
 
-### Contratos para o D4
+### Contratos para o D4 (cumpridos no passo D4a, seção 31; o DEPLOY.md fica para o D4b)
 
-- **Importador:** traz `activity_log` inteira, inclusive os registros das exclusões feitas no
+- **Importador — cumprido:** traz `activity_log` inteira, inclusive os registros das exclusões feitas no
   Laravel — a poda corta o que passou de 365 dias. Cliente excluído no Laravel simplesmente não vem; cliente arquivado vem com
   `deleted_at`. Usuário do portal que o Laravel deixou em soft delete por uma exclusão LGPD
   (`deleted_at` preenchido e sem vínculo) **não** deve ser importado (aqui ele teria saído de
@@ -6958,12 +7011,13 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   copiar `clients/{id}` ou de ligar o worker: a varredura só toca ids que a sequência já
   entregou e sem linha; pastas de clientes que o Laravel apagou e deixou no disco (ele apagava os
   arquivos antes do banco, e não apagava os PDFs) saem sozinhas uma hora depois.
-- **CLI de exclusão:** `eraseClient(id, { causerId: null, logger })` funciona também para um
+- **CLI de exclusão — cumprido (`clients:erase`, pelo `deleteClientData` com o
+  `systemContext()`, pedindo o nome):** `eraseClient(id, { causerId: null, logger })` funciona também para um
   cliente arquivado (a tela só o alcança numa aba aberta antes do arquivamento); devolve
   `{ name, files, people }`.
 - **CLI de exportação:** não há (a tela cobre o cliente ativo). Para um arquivado, o caminho é
   desarquivar e exportar pela tela.
-- **DEPLOY.md:** a exportação de um cliente grande leva minutos numa resposta só: o proxy (Caddy)
+- **DEPLOY.md (passo D4b):** a exportação de um cliente grande leva minutos numa resposta só: o proxy (Caddy)
   não pode cortar por tempo de leitura/escrita nem guardar a resposta em buffer.
 
 ### Testes
@@ -6997,3 +7051,388 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   a 390 px com um nome comprido; gestor vê só "Exportar" (e a rota aberta por GET volta à página),
   criador não vê a seção.
 - Dependências: nenhuma nova (o archiver já estava, seção 14).
+
+## 31. Fase D — importador do Laravel e CLI de manutenção: como ficou e decisões
+
+Passo D4a. O passo D4 foi dividido: aqui o importador dos dados do Laravel, a CLI de manutenção
+no container e as pendências que a D3b deixou; o guia de implantação (`docs/DEPLOY.md`), o
+manual (`docs/MANUAL.md`) e a conferência com as APIs reais no dia da troca são do passo D4b,
+que usa os contratos do fim desta seção.
+
+### Onde fica
+
+- `src/server/modules/import/` (testável sem processo filho): `laravel-crypto.ts` (o
+  `Encrypter` do Laravel: `parseLaravelKey(s)`, `decryptLaravelString`), `convert.ts` (tipos do
+  MySQL → Postgres), `rules.ts` (migrations esperadas, papel principal, pedido pendente que
+  fica, marca `publish_unconfirmed`, caminho de arquivo, polimórficas, auditoria),
+  `mysql-source.ts` (mysql2: `openLaravelSource`, `keysetBatches`), `tables.ts` (o mapeamento
+  tabela a tabela, `TABLE_SPECS`, e as tabelas que não entram, `NOT_IMPORTED_TABLES`),
+  `files.ts` (cópia dos arquivos), `report.ts` (relatório em pt-BR), `importer.ts`
+  (`runImport`, a orquestração) e `command.ts` (`parseImportArgs`, `importCommand`,
+  `IMPORT_HELP`, `IMPORT_ENV_VARIABLES`).
+- `scripts/import-laravel.ts` → `dist/import-laravel.js` no bundle do worker
+  (`node /app/worker/dist/import-laravel.js` no container); fora do Docker,
+  `npm run import:laravel -- …`.
+- `src/server/modules/cli/commands.ts` (`COMMANDS`, `runCli`, `CLI_HELP`, `EXIT`) e
+  `scripts/cli.ts` → `dist/cli.js` (`node /app/worker/dist/cli.js <comando>`; fora do Docker,
+  `npm run cli -- <comando>`). `scripts/build-worker.mjs` empacota os dois (e aceita
+  `WORKER_OUT_DIR`, que o teste de fumaça usa para não sobrescrever o `dist/`).
+- `src/server/auth/password.ts`: `verifyPassword` também verifica o hash bcrypt do Laravel
+  (seção 4.1).
+- Fixtures do Laravel em `tests/fixtures/laravel/` (`schema.sql` = o DDL depois do
+  `php artisan migrate` contra o MariaDB; `data.sql` = linhas de um pouco de tudo gravadas pelos
+  models do Laravel; `crypto.json` = payloads do cast `encrypted` com uma APP_KEY de teste fixa
+  e um hash do `Hash::make`; `manifest.json` = ids e textos em claro de teste). Regerar:
+  `composer install` na raiz, `npm run services:up` e `bash scripts/parity/laravel-fixtures.sh`
+  (usa `scripts/parity/laravel-fixtures.php`). O CI não roda PHP: os testes só leem os arquivos.
+- `scripts/services.sh` sobe um MariaDB local opcional (porta 33069, só 127.0.0.1, dados em
+  `.tmp/mysql`); `tests/helpers/laravel-mysql.ts` cria um banco por teste com o DDL do Laravel
+  (`LARAVEL_TEST_MYSQL_URL`, padrão `mysql://root@127.0.0.1:33069`).
+
+### Importador: ordem e garantias
+
+1. **Pré-checagem**, nesta ordem e antes de ler qualquer linha: conexão com o Postgres (erro
+   limpo pelo `db-errors.ts`); trava de sessão `pg_try_advisory_lock(7401010)` (`IMPORT_LOCK`:
+   uma importação de cada vez; a segunda recusa na hora); Postgres migrado (a última migration
+   do `drizzle/meta/_journal.json` aplicada); para importar ou simular, **worker parado**
+   (batimento `scheduler` com menos de 20 min recusa: o worker publicaria e coletaria com os
+   dados pela metade) e **Postgres vazio** (nenhuma linha em nenhuma tabela que o importador
+   grava, inclusive `users`: um proprietário criado pela tela de primeiro acesso também recusa,
+   com o que fazer); conexão com o MySQL (sessão `READ ONLY`, `time_zone` =
+   `LARAVEL_DB_TIME_ZONE`, datas como texto, JSON como texto; URL com `%` mal codificado e
+   conexão que cai no meio da leitura respondem com o que fazer); tabela `migrations` do Laravel
+   igual à lista esperada (`EXPECTED_LARAVEL_MIGRATIONS`, as 25 de `../database/migrations`:
+   faltando ou sobrando, diz quais); e a chave decifra um valor cifrado de verdade (senão recusa
+   com a mensagem do MAC, sem gravar nada).
+2. **`--simular`:** lê e converte tudo como na importação (tipos, enums, chaves estrangeiras,
+   decifragem, arquivos presentes na pasta do `--arquivos`), imprime o relatório e não grava
+   nada. Erro na simulação sai com código 1 e "a importação de verdade recusaria".
+3. **Gravação numa transação só** no Postgres, com os ids e ULIDs do Laravel
+   (`OVERRIDING SYSTEM VALUE`): os caminhos `clients/{id}` continuam valendo e as chaves batem.
+   O MySQL é lido por chave (`id > último`, lotes de 500), tabela a tabela na ordem das chaves
+   estrangeiras (`TABLE_SPECS`), nunca uma tabela inteira na memória; a autorreferência que
+   aponta para frente (ex.: post derivado de outro ainda não lido) espera e entra no fim da
+   tabela, inteira, sem UPDATE (um UPDATE em `posts` somaria `lock_version`). Dentro da
+   transação: `lock_timeout` de 30 s, a trava `FIRST_OWNER_LOCK` (a tela de primeiro acesso e o
+   `create-owner` esperam o commit e depois recusam, porque `users` tem gente) e uma segunda
+   conferência de banco vazio. Qualquer erro no relatório (enum desconhecido, MAC errado,
+   referência obrigatória quebrada) ou queda no meio desfaz tudo: nada fica no Postgres.
+4. **`setval`** de todas as sequências para o maior entre `max(id)` e o `AUTO_INCREMENT − 1`
+   do MySQL, **dentro da transação**, antes de qualquer arquivo e antes de o worker subir: a
+   varredura de pastas órfãs (seção 30) só toca ids que a sequência já entregou, e um id
+   apagado no Laravel não volta a ser usado.
+5. **Arquivos, depois do commit:** a raiz do disco do Laravel é `<pasta>/private` quando existe
+   (o disco `local` do Laravel 11+), senão a própria `<pasta>`. Cada caminho do banco (logo,
+   original, miniatura e preview da mídia, capa do post, PDF do relatório) passa por
+   `checkLaravelPath` (relativo, dentro de `clients/{id do dono}/`, sem `..`, `.`, barra
+   invertida, NUL ou controle) e é aberto sem seguir link simbólico em nenhum ponto
+   (`O_NOFOLLOW` e `realpath` da pasta igual à esperada; link para fora → recusado). A gravação
+   em `STORAGE_PATH` é atômica (`<destino>.<ulid>.importacao.part` + `fsync` + `link`, que não
+   sobrescreve); arquivo igual já presente (tamanho e SHA-256) é pulado; diferente no destino é
+   mantido e avisado (conflito); faltando no Laravel vira aviso (a tela já mostra
+   "indisponível" ou o 404 que manda gerar de novo). Falha de disco ou leitura deixa os dados
+   gravados e sai com código 1, dizendo para rodar `--so-arquivos`, que retoma sem precisar do
+   MySQL nem da chave. Um processo morto no meio da cópia deixa só o `.importacao.part` (nunca o
+   nome final pela metade); a próxima cópia daquele destino apaga esses temporários antes de
+   copiar (só o importador usa esse sufixo — o armazenamento do webapp grava `.<ulid>.part` — e
+   a trava `IMPORT_LOCK` garante um importador por vez) e o relatório os conta. **Mídia excluída
+   no Laravel** (`deleted_at`) não é procurada nem copiada: o `DeleteMediaAsset` apaga os
+   arquivos antes do soft delete, e contá-la como "faltando" esconderia o que falta de verdade
+   (o relatório diz quantas são; a linha entra com os caminhos como estão).
+6. **Derivados (decisão):** o Laravel grava as mesmas miniaturas e previews WebP (320 e 1080
+   px) no mesmo layout da seção 7, então eles são copiados como estão. Mídia sem derivado no
+   Laravel (vídeo sem ffmpeg na hospedagem, imagem que falhou) entra com
+   `processing_status = pending` e os caminhos de derivado nulos; o worker os gera — a limpeza
+   de hora em hora reenfileira até 200 pendentes por vez, e `cli media:derivatives` enfileira
+   todos de uma vez. Original que chegou mas cujo derivado sumiu no disco também volta a
+   `pending` (`requeueMissingDerivatives`).
+7. **Relatório em pt-BR:** por tabela, lidas, importadas (ou "válidas" na simulação) e puladas
+   com o motivo; avisos agrupados (datas corrigidas, NUL removido, 2FA descartado, arquivos que
+   faltam, controles removidos) com até alguns ids; erros que recusam; as tabelas do framework
+   que não entram, com a contagem; o fuso da sessão do MySQL usado na leitura (para o operador
+   conferir com o de produção); os arquivos (copiados, já presentes, faltando, recusados, em
+   conflito, mídias excluídas, temporários apagados); e o próximo passo.
+8. **Depois do commit**, o cache da marca da agência no Redis (`settings:agency`, 1 h) é
+   apagado, com a versão subindo junto (`invalidateAgencySettingsCache`): o web fica no ar
+   durante a importação e a tela de login lida antes do commit gravaria o nome e a cor padrão
+   por até 1 h. Redis fora do ar não desfaz nada; o relatório traz o `redis-cli DEL`. Só contagens e ids: nenhum nome, e-mail, token, hash ou URL. Código de saída 0
+   só com tudo certo; 1 em qualquer falha ou uso errado, com a mensagem do que fazer.
+
+### Mapeamento (decisões)
+
+- **Tipos:** `DATETIME`/`TIMESTAMP` em texto UTC sem fuso → `timestamptz`. Todas as datas do
+  Laravel são `TIMESTAMP` (o `timestamps()`), que o MySQL guarda em UTC e converte pelo fuso da
+  sessão: o Laravel grava o texto UTC (`APP_TIMEZONE=UTC`) numa sessão com o fuso do servidor —
+  ele **não** fixa o fuso da sessão (`config/database.php` não tem `timezone`, e o
+  `MySqlConnector` só roda `SET time_zone` com essa chave) —, e o `mysqldump` (e o phpMyAdmin com
+  "Dump TIMESTAMP columns in UTC", o padrão) leva os instantes em UTC para o MariaDB temporário.
+  Por isso a leitura usa `LARAVEL_DB_TIME_ZONE` = o fuso das sessões do MySQL de **produção**
+  (`@@global.time_zone`, ou `@@system_time_zone` quando o global é `SYSTEM`): assim o texto volta
+  igual ao que o Laravel gravou. Fuso errado desloca todas as datas em horas sem nenhum erro (a
+  simulação não tem como perceber), então o relatório imprime o fuso usado; data zerada (`0000-00-00`) ou
+  inválida → nulo com aviso (em coluna obrigatória: `created_at`, depois o início da
+  importação, com aviso); `tinyint(1)` → boolean; JSON em texto → `jsonb`; decimal em texto →
+  número; inteiro fora da faixa → erro na chave, nulo com aviso na contagem; NUL em texto ou
+  JSON (o Postgres recusa) → removido com aviso; controles inseguros no texto (C0 menos
+  tabulação e quebras de linha, DEL, C1 e os de direção do Unicode — o que o
+  `stripUnsafeCharacters` tira da entrada do webapp) → removidos com aviso (um `ESC [2J` num nome
+  de cliente gravado pelo Laravel limparia o terminal de quem roda a CLI); o caminho de arquivo
+  não é "consertado" (a checagem o recusa inteiro); emoji e acentos ficam. O JSON só perde o NUL
+  (a tela escapa o resto). `created_at`/
+  `updated_at` nulos no MySQL recebem o início da importação (as colunas são `NOT NULL` aqui,
+  seção 3.1).
+- **Enum desconhecido** → recusa com tabela, coluna, id e os valores aceitos; nada é gravado
+  em silêncio. Polimórficas (`App\Models\Post` → `post`) e tipos de notificação (classe PHP →
+  nome curto, `LARAVEL_NOTIFICATION_CLASSES`) pelo mesmo mapa do webapp.
+- **Cast `encrypted`** (`social_accounts`, `cloud_connections`): payload base64 JSON
+  `{iv, value, mac, tag}` em AES-256-CBC com MAC HMAC-SHA256 sobre `iv + value`, comparado em
+  tempo constante, com a `LARAVEL_APP_KEY` e depois as `LARAVEL_PREVIOUS_KEYS` (o `getAllKeys`
+  do Laravel); recifrado com `encryptSecret` (AES-256-GCM, a `APP_KEY` nova). MAC errado ou
+  chave errada recusa a importação inteira; o MAC precisa ser exatamente os 64 dígitos hex
+  minúsculos do `hash_hmac` (maiúsculas ou sobra no fim não conferem, como no `hash_equals`). Um
+  texto decifrado que é serialização do PHP (`s:17:"…";`, gravado com `Crypt::encrypt`) entra
+  como está, igual ao que o Laravel usava, com aviso. `two_factor_*` e `remember_token` não são copiados
+  (o webapp não tem 2FA nem "lembrar-me"; o relatório diz quantos foram descartados).
+- **Senhas:** o hash bcrypt (`$2y$12$`) entra como está; o login o verifica e regrava em
+  argon2id (seção 4.1). Hash bcrypt malformado (fora de `$2?$NN$` + 53 caracteres) ou de custo
+  diferente de 12 entra com aviso; o login gasta com ele o mesmo bcrypt de custo 12 de mentira
+  do e-mail inexistente (o malformado é recusado sem calcular; o de custo menor roda junto com
+  um de custo 12), então o tempo não revela a conta. `users.role` sai do `model_has_roles` (o primeiro papel na ordem do id
+  do papel, como o `primaryRole()`).
+- **Pedido de aprovação:** só o pendente mais recente por (`post_id`, `post_version`) entra
+  (seção 21); os outros nasceram da corrida e são pulados com o motivo.
+- **Ajuste da agência repetido (decisão):** o único (`key`, `client_id`) do MySQL aceita várias
+  linhas com `client_id` nulo, e o `Settings::set` do Laravel faz `updateOrCreate` sem trava —
+  dois salvamentos juntos gravam duas linhas `agency.name`. O índice do webapp é `NULLS NOT
+  DISTINCT` e recusaria a segunda no meio da transação. Fica a de **maior id** — o valor que o
+  Laravel mostrava (o `Settings::all()` faz `pluck('value', 'key')`, que fica com a última linha
+  lida, na ordem do índice) —; as outras são puladas com aviso e os ids, nos dois modos. É o
+  único índice único do webapp mais estrito que o do MySQL entre as tabelas importadas (o
+  parcial de `approvals` está acima; `report_requests` não vem do Laravel).
+- **Linha órfã:** `post_media` e `metrics_post` são lidas com `LEFT JOIN` em `posts` (o JOIN
+  traz o cliente do caminho da capa e a conta da máscara do `raw`): a linha cujo post sumiu
+  com as chaves do MySQL desligadas é lida, contada e recusada pela chave obrigatória, em vez de
+  sumir em silêncio.
+- **Posts:** `lock_version` 0; a marca `publish_meta.publish_unconfirmed = true` (seção 25) vai
+  para o post com container e sem `external_post_id` que está (a) "Falhou" com a última falha
+  da etapa `publish` que não é recusa da Meta (ou sem log que decida), ou (b) "Publicando" com a
+  checagem de status FINISHED como último log.
+- **Links mágicos e convites:** o webapp guarda o SHA-256 do token como o Laravel, então o link
+  pendente continua abrindo (testado); o relatório confere o formato do hash.
+- **Métricas, relatórios e auditoria:** `metrics_*.raw` passa pela máscara de segredos, e
+  `publish_logs.request`/`response` também (tokens e `access_token=` em URL; divergência: o
+  Laravel guardava o que o `PublishLogger` gravou);
+  `reports.path` pela checagem de caminho; `report_requests` não existe no Laravel;
+  `activity_log` vem inteira, com a chave `token` do consentimento da nuvem virando
+  `token_mascarado` (seção 26) e chaves sensíveis fora; os `erase` antigos (sem `client_ulid`)
+  ficam como estão.
+- **LGPD (seção 30):** o usuário do portal que o Laravel deixou em soft delete numa exclusão
+  de cliente (`deleted_at` e nenhum vínculo) não entra, nem as notificações e a auditoria
+  dele; aqui ele teria saído de vez e o e-mail fica livre.
+- **Chave estrangeira quebrada no Laravel:** coluna anulável fica nula com aviso; obrigatória
+  recusa. Linha cujo pai foi pulado (ex.: notificação da pessoa removida) é pulada com o motivo.
+- **Não entram:** `sessions` (todos entram de novo), `password_reset_tokens` (decisão: o token
+  do Laravel é bcrypt e o webapp guarda SHA-256; o pedido vale 60 min — a pessoa pede de novo),
+  `system_heartbeats`, `failed_jobs`, `jobs`, `job_batches`, `cache`, `cache_locks`,
+  `migrations`, as tabelas de permissão do spatie (a matriz vive no código) e os backups
+  `banco-*.sql.gz`. `personal_access_tokens` não existe no Laravel (sem Sanctum: nenhuma
+  migration a cria). Um teste confere que toda tabela do DDL do Laravel entra ou tem o motivo.
+- **Sem flag de substituir (decisão):** o importador só roda em banco vazio. Para recomeçar, a
+  mensagem manda apagar e recriar o banco (`dropdb`/`createdb` no container do Postgres, o web
+  reaplica as migrations ao subir) — nada de apagar tabela por tabela. O guia manda importar
+  antes de abrir a tela de primeiro acesso.
+
+### Segredos
+
+`LARAVEL_APP_KEY`, a `LARAVEL_DATABASE_URL` (com a senha), tokens decifrados, cifras e hashes
+de senha ou de link nunca aparecem na saída, no relatório, no log ou em mensagem de erro (erro
+do mysql2 ou do pg passa pelo `db-errors.ts`; a URL nunca é ecoada). A CLI loga em nível `warn`
+no stderr; a saída normal é só o texto em pt-BR. Testado com um usuário MySQL de senha
+conhecida, URL com senha errada e chave errada.
+
+### CLI de manutenção (o console `/manutencao` e os comandos Artisan)
+
+| Comando | Faz |
+|---|---|
+| `system:healthcheck` (`healthcheck`) | enfileira o batimento na fila `system` (o worker grava; mesmo efeito do agendador, CLIENTES-274) |
+| `reports:monthly [--mes=AAAA-MM] [--sem-envio]` | `dispatchMonthlyReports` (mês validado com Zod antes; padrão o mês anterior) |
+| `metrics:sync-accounts [--dia=AAAA-MM-DD]` | um `sync-account-metrics` por conta conectada para o dia (UTC, já terminado; padrão ontem) |
+| `metrics:sync-posts [--dias=30] [--limite=200]` | `dispatchPostMetrics` com os limites (até 365 dias, 5.000 posts) |
+| `logs:cleanup` (`activitylog:clean`, `model:prune`) | `runLogRetention` (publish_logs 90 dias, auditoria 365, pedidos de PDF falhos 7, redefinições de senha vencidas) |
+| `queue:failed` | os jobs falhados (a lista de Configurações → Saúde) |
+| `queue:retry <fila:id> …` | `retryFailedJob` em nome do primeiro owner ativo (a tela e a CLI ao mesmo tempo devolvem o job uma vez só) |
+| `clients:erase <ULID> [--confirmar="Nome"]` | `deleteClientData` com o `systemContext()` (também o arquivado); sem `--confirmar`, pergunta o nome no terminal; fora de um terminal, recusa |
+| `media:cleanup-temp [--orfaos]` | a limpeza de hora em hora (temporários, pendentes velhos, pastas órfãs); o `--orfaos` do Laravel é aceito e não muda nada (as órfãs sempre saem) |
+| `media:derivatives [--limite=N]` | enfileira a miniatura de toda mídia `pending` (depois da importação) |
+
+Sem equivalente (código 3, com a explicação): `queue-drain`/`queue:work` (o worker é
+permanente), `cache-clear`/`optimize:clear` e `cache-build`/`optimize` (sem cache de
+configuração), `schedule-run`/`schedule:run` (os agendadores vivem no worker), `backup`
+(`docker compose exec backup backup.sh once`), `migrate` (o web aplica ao subir), `sync-roles`
+e as rotinas do agendador. Esses aceitam e ignoram as opções de sempre do Laravel
+(`backup:database --reter=14`, `tokens:refresh --dias=10`, `approvals:remind --horas=24`…): a
+resposta é a explicação com o código 3, nunca "opção inválida". Códigos de saída: 0 feito, 1
+falhou (com o que fazer), 2 uso errado (argumento inválido, comando desconhecido; nada
+enfileirado; a mensagem cita o nome digitado, inclusive o apelido do Laravel, e o comando
+daqui), 3 sem equivalente. `<comando> --help` (ou `-h`, `--ajuda`) mostra o uso. Tudo com
+`systemContext()`; argumentos validados com Zod antes de enfileirar (`--mes` e `--dia` com o ano
+entre 2000 e 2100: o ano 0000 chegaria ao Postgres e viraria erro inesperado); texto livre limpo
+(`stripUnsafeCharacters`); a saída escapa os controles de terminal dos dados que imprime (nome
+de cliente, erro de job: `ESC` vira `\x1B` visível); fila fora do ar responde 1 com a mensagem
+do Redis. O importador aceita `--ajuda`, `--help` e `-h`; sem o ambiente do webapp, lista as
+variáveis que faltam (sem valor) e manda rodar pelo container do worker.
+
+### Pendências da D3b resolvidas aqui
+
+1. **Exportação durante a exclusão:** a auditoria `export` é gravada numa transação curta que
+   trava o cliente com `FOR KEY SHARE` (só o não arquivado e não excluído) — a exclusão, com
+   `FOR UPDATE`, espera o commit e leva a linha junto; cliente sumido antes → 404. A fotografia
+   `REPEATABLE READ` confere de novo que o cliente existe antes de devolver a resposta (404 antes
+   do primeiro byte). Nenhuma auditoria sobra de cliente apagado (seção 30).
+2. **`password_reset_tokens` da pessoa removida:** a exclusão apaga, na mesma transação, os
+   pedidos dos e-mails das pessoas exclusivas (`lower(email)`, lidos com a trava); a retenção
+   diária (seção 29) apaga também os pedidos vencidos de qualquer e-mail.
+3. **Limite da exportação:** a vaga do processo (3 ao mesmo tempo) é conferida e reservada
+   antes do limite por pessoa; a recusa "Há outras exportações…" não gasta uma das 5.
+4. **Pessoa do portal já desativada (decisão):** sai de vez junto (melhor para a LGPD), mas não
+   conta em `pessoas`/`pessoas_removidas` nem na mensagem — no Laravel ela nem aparecia.
+5. **Fotografia da exportação:** o teste encadeia a exclusão logo depois de `posts.json` e
+   confere os JSON seguintes; com `READ COMMITTED` ele falha.
+6. **Convites de outro cliente:** `invited_by`/`accepted_user_id` da pessoa removida viram
+   nulos e o convite continua (testado).
+7. **O `erase`** guarda `{client_id, client_ulid, nome, pessoas_removidas}`, fixado com
+   `toEqual` no teste; o `client_ulid` é o que o `clientWasErased` usa.
+
+### Decisões registradas
+
+- Importador em banco vazio, sem flag de substituir; uma transação só; ids e ULIDs do Laravel;
+  `setval` dentro da transação; arquivos depois do commit, atômicos, idempotentes e retomáveis.
+- Worker parado e primeiro acesso esperando durante a importação; uma importação de cada vez.
+- Derivados copiados quando existem; os que faltam ficam `pending` para o worker.
+- `password_reset_tokens`, sessões e 2FA não entram; bcrypt verificado no login.
+- Pessoa do portal desativada sai na exclusão sem contar; reset de senha da pessoa removida e
+  os vencidos saem.
+- CLI com os nomes do Laravel, códigos de saída 0/1/2/3 e o que não tem equivalente explicado
+  (com as opções do Laravel aceitas); saída sem controles de terminal crus.
+- `LARAVEL_DB_TIME_ZONE` = o fuso das sessões do MySQL de produção (o Laravel não o fixa),
+  impresso no relatório.
+- Ajuste da agência repetido: fica o de maior id; mídia excluída no Laravel: arquivos não
+  procurados; controles inseguros do texto removidos com aviso; cache da marca limpo depois do
+  commit; temporários `.importacao.part` de uma cópia interrompida apagados na retomada.
+
+### Contratos para o D4b
+
+**Variáveis novas** (no `.env.example`, vazias; só o importador as lê e nunca são gravadas no
+`.env` de produção): `LARAVEL_DATABASE_URL` (`mysql://usuario:senha@host:porta/banco` da cópia
+do MySQL, com os caracteres especiais da senha codificados: `%` → `%25`, `@` → `%40`),
+`LARAVEL_APP_KEY` (a `APP_KEY` do `.env` do Laravel, `base64:…`), `LARAVEL_PREVIOUS_KEYS` (as
+`APP_PREVIOUS_KEYS`, se houver, separadas por vírgula) e `LARAVEL_DB_TIME_ZONE` (o fuso das
+sessões do MySQL de **produção**: o Laravel não o fixa — `config/database.php` não tem
+`timezone` — e vale o do servidor da hospedagem; sai do phpMyAdmin do Laravel com
+`SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP())`: o
+deslocamento, como `-03:00`, ou o nome do fuso, como `America/Sao_Paulo`, se o servidor tem
+horário de verão; vazio = `+00:00`). A `APP_KEY` do webapp é **outra**, nova
+(`openssl rand -base64 32`).
+
+**Segredos fora da linha de comando:** a URL com a senha e a chave nunca vão como
+`-e VAR='valor'` (iriam para o histórico do shell e para o `ps` do processo do docker). O
+DEPLOY.md manda gravá-las num arquivo só do root (`install -m 600 /dev/null
+/root/importacao.env` e um editor, ou `read -rs` para cada valor), carregá-lo no shell sem
+passar pelo histórico (`set -a; . /root/importacao.env; set +a`) e passar ao container só os
+**nomes** (`-e LARAVEL_DATABASE_URL -e LARAVEL_APP_KEY -e LARAVEL_PREVIOUS_KEYS
+-e LARAVEL_DB_TIME_ZONE`: sem `=valor`, o docker lê do ambiente do shell — o `--env-file` do
+compose é de interpolação do arquivo, não do container); no passo 11, `shred -u` no arquivo e
+`unset` nas variáveis.
+
+**Sequência do dia da troca** (o DEPLOY.md descreve; `<…>` são os valores da instalação):
+
+1. Antes: VPS pronta com o `.env` do webapp (APP_KEY nova, `APP_DOMAIN`, senhas),
+   `docker compose build` e o DNS ainda no Laravel.
+2. Parar o Laravel: tirar o cron do hPanel (nada mais drena fila nem publica) e deixar o site
+   em manutenção — nenhuma escrita no MySQL a partir daqui.
+3. Exportar o MySQL (`mysqldump --single-transaction --default-character-set=utf8mb4
+   --no-tablespaces <banco> > laravel.sql`, que leva os `TIMESTAMP` em UTC por padrão; ou o
+   phpMyAdmin com utf8mb4 e "Dump TIMESTAMP columns in UTC" marcado) e baixar a pasta
+   `storage/app` inteira (com `private/`); anotar a `APP_KEY` (e as `APP_PREVIOUS_KEYS`) do
+   `.env` do Laravel e o fuso das sessões do MySQL de produção, rodando no phpMyAdmin do Laravel
+   `SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP());` (é o valor
+   de `LARAVEL_DB_TIME_ZONE`).
+4. Na VPS: `docker compose up -d postgres redis web` (o web aplica as migrations; o worker fica
+   parado); **não** abrir a tela de primeiro acesso.
+5. MariaDB temporário com o dump, na rede do compose:
+   `docker run -d --name laravel-mysql --network <projeto>_default -e MARIADB_ROOT_PASSWORD=<senha>
+   -e MARIADB_DATABASE=laravel -v "$PWD/laravel.sql:/docker-entrypoint-initdb.d/laravel.sql:ro"
+   mariadb:10.11` (esperar o "ready for connections" no `docker logs`).
+6. A pasta `storage/app` extraída em `/srv/laravel-storage` (só leitura no container).
+7. Simular, com as variáveis no arquivo 0600 (`/root/importacao.env`:
+   `LARAVEL_DATABASE_URL=mysql://root:<senha>@laravel-mysql:3306/laravel`,
+   `LARAVEL_APP_KEY=<APP_KEY do Laravel>`, `LARAVEL_DB_TIME_ZONE=<fuso da produção, do passo 3>`)
+   carregadas no shell (`set -a; . /root/importacao.env; set +a`):
+   `docker compose run --rm --no-deps -e LARAVEL_DATABASE_URL -e LARAVEL_APP_KEY
+   -e LARAVEL_PREVIOUS_KEYS -e LARAVEL_DB_TIME_ZONE -v /srv/laravel-storage:/import/laravel:ro
+   worker node /app/worker/dist/import-laravel.js --simular --arquivos=/import/laravel` — código
+   0 e o relatório sem erros; conferir a linha "Fuso da sessão do MySQL" e uma data conhecida (um
+   post agendado) contra a tela do Laravel; com erro, corrigir no Laravel e exportar de novo.
+8. Importar: o mesmo comando sem `--simular`. Dados, sequências e arquivos numa execução; o
+   relatório diz o que foi importado e pulado. Arquivos que falharam (código 1 depois do commit)
+   ou cópia interrompida: `docker compose run --rm --no-deps -v
+   /srv/laravel-storage:/import/laravel:ro worker node /app/worker/dist/import-laravel.js
+   --so-arquivos --arquivos=/import/laravel` (não precisa do MySQL nem da chave; apaga os
+   `.importacao.part` que a cópia interrompida deixou). Recomeçar do zero: a mensagem do
+   importador traz o `dropdb`/`createdb`.
+9. Ligar o worker: `docker compose up -d worker`; depois
+   `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` para as
+   miniaturas pendentes.
+10. Recadastrar os callbacks e o webhook (Meta, Google, Microsoft; PENDENCIAS) e virar o DNS.
+11. Limpar: `docker rm -f laravel-mysql`, `shred -u /root/importacao.env`, `unset` das
+    variáveis `LARAVEL_*` no shell, apagar `laravel.sql` e `/srv/laravel-storage` (depois de
+    conferir).
+
+**O que conferir depois:** o relatório (contagens por tabela batem com o Laravel; avisos
+lidos); um login com a senha antiga de uma pessoa da agência e de uma do portal (o hash vira
+argon2id); `/api/health` 200 depois do primeiro batimento e Configurações → Saúde sem alerta;
+Integrações com as contas conectadas (tokens decifrados e recifrados) e uma renovação de token;
+a biblioteca com as miniaturas (as pendentes somem em minutos); um post agendado publicando na
+hora; posts "Publicando"/"Falhou" com a marca `publish_unconfirmed` olhados um a um antes de
+"Publicar de novo"; os PDFs dos relatórios baixando; `cli queue:failed` vazio; um link mágico
+pendente abrindo.
+
+**Outros contratos:** a exportação LGPD de um cliente grande leva minutos numa resposta só (o
+Caddy não pode cortar nem guardar em buffer, seção 30); o backup do volume `storage` e o
+monitoramento externo do `/api/health` (seção 29); as chaves VAPID.
+
+### Testes
+
+- Unitários (`tests/unit/import/`): decifragem com os payloads do PHP (chave atual e anterior,
+  MAC adulterado, formato), conversões de tipo (datas zeradas, NUL, JSON, inteiros, booleanos),
+  migrations esperadas = a pasta do Laravel, papel principal, pedido pendente que fica, as duas
+  regras do `publish_unconfirmed`, caminho de arquivo, auditoria, ajuste da agência repetido,
+  controles no texto, MAC fora do formato do PHP e serialização do PHP; o mapeamento contra o
+  DDL real (toda tabela tem destino ou motivo, colunas nos dois sentidos, anulabilidade, padrões
+  e chaves com as colunas do índice casadas por prefixo de coluna, FKs em ordem, enums
+  conferidos, segredos recifrados); argumentos e ambiente do importador (`--help`/`-h`, ambiente
+  do webapp inválido), a URL do MySQL (`%` mal codificado) e a queda da conexão; o
+  `.env.example`.
+- Integração com MariaDB e Postgres reais (`tests/integration/import/importer.test.ts`): importa
+  tudo e confere tabela a tabela, sequências e arquivos; login com a senha bcrypt e regravação;
+  link mágico e convite pendentes abrindo; `--simular`; banco não vazio; chave errada e MAC
+  adulterado sem nada gravado; queda no meio sem nada gravado; `--so-arquivos`; caminho
+  malicioso e link simbólico; NUL e data zerada; enum desconhecido; FK quebrada; nenhum segredo
+  no relatório e no log; duas importações juntas; worker ligado; primeiro acesso durante a
+  importação; ajuste da agência repetido nos dois modos; linha órfã de `post_media` e
+  `metrics_post` nos dois modos; controles de terminal no texto; cache da marca limpo depois do
+  commit (e o Redis fora); falha de cópia no meio (pasta bloqueada) e a retomada; temporários de
+  uma cópia interrompida apagados; conexão do MySQL morta no meio (`KILL`); bcrypt malformado e
+  token serializado; o fuso no relatório. No CI os testes falham sem o MariaDB (serviço `mariadb:10.11` no workflow);
+  localmente, sem ele, pulam com a mensagem de como subir (`npm run services:up`).
+- CLI (`tests/integration/cli/cli.test.ts`): cada comando chamado como função com argv (as
+  opções do Laravel nos comandos sem equivalente, `--orfaos`, o nome digitado na opção inválida,
+  `--help` por comando, `--mes` fora de 2000–2100, controles de terminal escapados na saída); e
+  `tests/integration/cli/bundle.test.ts`, que constrói o bundle numa pasta temporária e roda
+  `cli.js` e `import-laravel.js` (inclusive uma simulação de verdade com o MariaDB).
+- LGPD: `tests/integration/lgpd/export-races.test.ts` (exclusão entre achar o cliente e a
+  auditoria; exclusão esperando a auditoria) e os casos novos de `export.test.ts`,
+  `erase.test.ts` e `tests/integration/system/retention.test.ts`.
+- E2E: `tests/e2e/importacao.spec.ts` (o usuário importado entra pela tela com a senha antiga,
+  o hash vira argon2id).
+- Dependências: `@node-rs/bcrypt` (seção 14); `mysql2` já estava.

@@ -39,9 +39,10 @@ import {
   tasks,
   users,
 } from '@/server/db/schema';
-import { DomainError, describeWait, RateLimitedError } from '@/server/lib/errors';
+import { DomainError, describeWait, NotFoundError, RateLimitedError } from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { findClientByUlid } from '@/server/modules/clients/queries';
+import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import { getStorage } from '@/server/storage';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
@@ -612,28 +613,11 @@ export async function startClientExport(
   const client = await findClientByUlid(clientUlid);
   assertCan(ctx, clientPolicy, 'update', client);
   const actorId = ctx.user?.id ?? null;
-  const limit = await consumeRateLimit(RATE_LIMITS.clientExport, `user:${actorId ?? 'sistema'}`);
-  if (limit.limited) {
-    throw new RateLimitedError(
-      limit.retryAfterSeconds,
-      LGPD_MESSAGES.exportRateLimited(
-        describeWait(Math.max(1, Math.ceil(limit.retryAfterSeconds))),
-      ),
-    );
-  }
+  // A vaga do processo é conferida e reservada **antes** do limite por pessoa: a recusa "Há
+  // outras exportações sendo geradas agora" não gasta uma das 5 exportações dos 10 minutos.
   if (activeExports >= EXPORT_MAX_CONCURRENT) {
     throw new DomainError(LGPD_MESSAGES.exportBusy, { code: 'export_busy', status: 429 });
   }
-  const filename = exportFilename(client.name, now);
-  await recordActivity({
-    logName: 'Client',
-    description: 'Dados do cliente exportados (LGPD)',
-    event: 'export',
-    subject: { type: MorphType.Client, id: client.id },
-    causerId: actorId,
-    properties: { arquivo: filename },
-  });
-
   activeExports += 1;
   let released = false;
   const release = () => {
@@ -642,37 +626,103 @@ export async function startClientExport(
       activeExports -= 1;
     }
   };
-  const archive = new ZipArchive({ zlib: { level: 6 } });
-  archive.on('warning', (warning) => log.warn({ err: warning }, 'Exportação LGPD: aviso do zip'));
-  const work = withTransaction(
-    async (tx) => {
-      // Valor fixo do código (não vem de fora): SET não aceita parâmetro.
-      await tx.execute(
-        sql.raw(`set local idle_in_transaction_session_timeout = '${IDLE_IN_TRANSACTION_TIMEOUT}'`),
+  try {
+    const limit = await consumeRateLimit(RATE_LIMITS.clientExport, `user:${actorId ?? 'sistema'}`);
+    if (limit.limited) {
+      throw new RateLimitedError(
+        limit.retryAfterSeconds,
+        LGPD_MESSAGES.exportRateLimited(
+          describeWait(Math.max(1, Math.ceil(limit.retryAfterSeconds))),
+        ),
       );
-      await writeArchive(archive, tx, ctx, client, now, log);
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' },
-  );
-  work
-    .then(() =>
-      log.info({ client_id: client.id, bytes: archive.pointer() }, 'Exportação LGPD gerada'),
-    )
-    .catch((error: unknown) => {
-      if (!archive.destroyed) {
-        archive.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+    const filename = exportFilename(client.name, now);
+    // Auditoria `export` numa transação curta que trava o cliente (`FOR KEY SHARE`, só o que
+    // não foi arquivado nem excluído): a exclusão definitiva (`FOR UPDATE`) espera este commit
+    // e leva a linha junto com a auditoria do cliente; se a exclusão chegou antes, o cliente
+    // sumiu e a resposta é 404 — nenhum registro sobra de um cliente apagado.
+    await withTransaction(async (tx) => {
+      const [locked] = await tx
+        .select({ id: clients.id })
+        .from(clients)
+        .where(and(eq(clients.id, client.id), isNull(clients.deletedAt)))
+        .for('key share');
+      if (locked === undefined) {
+        throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
       }
-      log.warn(
-        { err: error, client_id: client.id },
-        'Exportação LGPD interrompida (aba fechada, conexão caída ou erro): o zip saiu incompleto',
+      await recordActivity(
+        {
+          logName: 'Client',
+          description: 'Dados do cliente exportados (LGPD)',
+          event: 'export',
+          subject: { type: MorphType.Client, id: client.id },
+          causerId: actorId,
+          properties: { arquivo: filename },
+        },
+        tx,
       );
-    })
-    .finally(release);
-  archive.once('close', release);
-  archive.once('error', () => {
-    // O erro já fez a transação ser desfeita (o `once` de cada entrada rejeita); só registra.
-  });
-  return { filename, stream: zipResponseStream(archive) };
+    });
+
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    archive.on('warning', (warning) => log.warn({ err: warning }, 'Exportação LGPD: aviso do zip'));
+    let snapshotReady: (exists: boolean) => void = () => undefined;
+    const ready = new Promise<boolean>((resolve) => {
+      snapshotReady = resolve;
+    });
+    const work = withTransaction(
+      async (tx) => {
+        // Valor fixo do código (não vem de fora): SET não aceita parâmetro.
+        await tx.execute(
+          sql.raw(
+            `set local idle_in_transaction_session_timeout = '${IDLE_IN_TRANSACTION_TIMEOUT}'`,
+          ),
+        );
+        // A primeira leitura abre a fotografia (REPEATABLE READ) e confere, nela, que o cliente
+        // ainda existe: excluído entre a auditoria e aqui, a resposta é 404 antes do 1º byte.
+        const [still] = await tx
+          .select({ id: clients.id })
+          .from(clients)
+          .where(and(eq(clients.id, client.id), isNull(clients.deletedAt)));
+        snapshotReady(still !== undefined);
+        if (still === undefined) {
+          return false;
+        }
+        await writeArchive(archive, tx, ctx, client, now, log);
+        return true;
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+    work
+      .then((produced) => {
+        if (produced) {
+          log.info({ client_id: client.id, bytes: archive.pointer() }, 'Exportação LGPD gerada');
+        }
+      })
+      .catch((error: unknown) => {
+        if (!archive.destroyed) {
+          archive.destroy(error instanceof Error ? error : new Error(String(error)));
+        }
+        log.warn(
+          { err: error, client_id: client.id },
+          'Exportação LGPD interrompida (aba fechada, conexão caída ou erro): o zip saiu incompleto',
+        );
+      })
+      .finally(release);
+    archive.once('close', release);
+    archive.once('error', () => {
+      // O erro já fez a transação ser desfeita (o `once` de cada entrada rejeita); só registra.
+    });
+    // Erro antes da fotografia (o banco recusou): a resposta é o erro, não um zip vazio.
+    const exists = await Promise.race([ready, work.then(() => false)]);
+    if (!exists) {
+      if (!archive.destroyed) archive.destroy();
+      throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
+    }
+    return { filename, stream: zipResponseStream(archive) };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /**

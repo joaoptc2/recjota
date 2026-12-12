@@ -116,6 +116,39 @@ export function supersededPendingApprovals(rows: readonly PendingApprovalRow[]):
   );
 }
 
+export interface SettingRow {
+  id: number;
+  key: string;
+  clientId: number | null;
+}
+
+/**
+ * Ajustes da agência repetidos (`settings` com a mesma `key` e `client_id` nulo). O único
+ * (`key`, `client_id`) do MySQL aceita várias linhas com `client_id` nulo, e o `Settings::set` do
+ * Laravel faz `updateOrCreate` sem trava — dois salvamentos ao mesmo tempo gravam duas linhas. O
+ * índice do webapp é `NULLS NOT DISTINCT` (ARQUITETURA §3.1) e recusaria a segunda. Fica a de
+ * **maior id**: é o valor que o Laravel mostrava (o `Settings::all()` faz `pluck('value', 'key')`,
+ * que fica com a última linha lida, na ordem do índice (`key`, `client_id`, `id`)). Os ajustes de
+ * cliente (`client_id` preenchido) não repetem: o único do MySQL vale para eles. Devolve os ids que
+ * ficam de fora.
+ */
+export function supersededAgencySettings(rows: readonly SettingRow[]): Set<number> {
+  const latest = new Map<string, number>();
+  for (const row of rows) {
+    if (row.clientId !== null) {
+      continue;
+    }
+    const current = latest.get(row.key);
+    if (current === undefined || row.id > current) {
+      latest.set(row.key, row.id);
+    }
+  }
+  const keep = new Set(latest.values());
+  return new Set(
+    rows.filter((row) => row.clientId === null && !keep.has(row.id)).map((row) => row.id),
+  );
+}
+
 export interface PublishLogView {
   stage: string;
   succeeded: boolean;
@@ -192,6 +225,7 @@ export function checkLaravelPath(raw: string, clientId: number): PathCheck {
   if (raw.length > 1024) {
     return { ok: false, reason: 'caminho longo demais' };
   }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: recusa controles no caminho vindo do banco
   if (/[\u0000-\u001f\u007f\\]/.test(raw)) {
     return { ok: false, reason: 'caminho com caractere de controle ou barra invertida' };
   }

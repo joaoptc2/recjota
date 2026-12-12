@@ -98,11 +98,31 @@ function parsePayload(payload: string): Payload {
   return record as unknown as Payload;
 }
 
+/** O MAC como o `hash_hmac('sha256', …)` do PHP o grava: 64 dígitos hex minúsculos, nada mais. */
+const MAC_HEX = /^[0-9a-f]{64}$/;
+
 function macMatches(payload: Payload, key: Buffer): boolean {
-  const expected = createHmac('sha256', key).update(payload.iv + payload.value).digest();
-  const given = Buffer.from(payload.mac, 'hex');
-  // MAC malformado (tamanho errado) nunca confere; a comparação é em tempo constante.
-  return given.length === expected.length && timingSafeEqual(given, expected);
+  // O `hash_equals` do Laravel compara o texto: maiúsculas ou sobra depois dos 64 dígitos não
+  // conferem. O `Buffer.from(…, 'hex')` aceitaria as duas coisas (e pararia no primeiro
+  // caractere que não é hex), então o formato é conferido antes.
+  if (!MAC_HEX.test(payload.mac)) {
+    return false;
+  }
+  const expected = createHmac('sha256', key)
+    .update(payload.iv + payload.value)
+    .digest();
+  // A comparação é em tempo constante.
+  return timingSafeEqual(Buffer.from(payload.mac, 'hex'), expected);
+}
+
+/**
+ * O texto decifrado parece uma serialização do PHP (`s:17:"…";`, `i:1;`, `a:2:{…}`, `O:8:"…"`,
+ * `b:1;`, `d:1.5;`, `N;`)? O cast `encrypted` usa `encryptString` (sem serializar); um valor
+ * gravado com `Crypt::encrypt()` volta serializado, e o Laravel o usava assim mesmo (o
+ * importador avisa e grava como está).
+ */
+export function looksPhpSerialized(text: string): boolean {
+  return /^(?:N;$|[sibadO]:[0-9.eE+-]*[:;])/.test(text);
 }
 
 /**

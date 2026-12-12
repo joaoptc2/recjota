@@ -34,9 +34,12 @@ import { describe, expect, it } from 'vitest';
  *    checagens 1, 2 e 4).
  * 6. Nenhuma nota "No webapp" fica vazia. Nas checagens 1 e 2, nota vazia
  *    também não conta como nota.
- * 7. Nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D4"):
- *    "→ Fase D" sozinho não diz se o item é das métricas (D1), do PDF (D2),
- *    da saúde/LGPD (D3) ou do importador e do deploy (D4).
+ * 7. Nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D3",
+ *    "passo D4a" ou "passo D4b"): "→ Fase D" sozinho não diz se o item é das
+ *    métricas (D1), do PDF (D2), da saúde/LGPD (D3), do importador e da CLI
+ *    (D4a) ou do guia de implantação, do manual e da conferência com as APIs
+ *    reais (D4b). Depois da divisão do D4, "passo D4" sem a letra também é
+ *    pego, com ou sem "Fase D" antes.
  *
  * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
  * listas reais (nenhum problema) e em texto montado com o defeito (o
@@ -279,14 +282,17 @@ function emptyNoteProblems(items: Item[]): string[] {
   );
 }
 
-/** "Fase D" sem ", passo D1" a ", passo D4" logo depois. */
-const PHASE_D_WITHOUT_STEP = /Fase D(?!, passo D[1-4]\b)/;
+/** "Fase D" sem ", passo D1" a ", passo D3", ", passo D4a" ou ", passo D4b" logo depois. */
+const PHASE_D_WITHOUT_STEP = /Fase D(?!, passo D(?:[1-3]|4[ab])\b)/;
+
+/** "passo D4" sem a letra da parte (o D4 foi dividido em D4a e D4b). */
+const BARE_STEP_D4 = /passo D4(?![ab]\b)/;
 
 /** Checagem 7. */
 function phaseDWithoutStepProblems(items: Item[]): string[] {
   return items.flatMap((item) =>
     webappNotes(item)
-      .filter((note) => PHASE_D_WITHOUT_STEP.test(note))
+      .filter((note) => PHASE_D_WITHOUT_STEP.test(note) || BARE_STEP_D4.test(note))
       .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
   );
 }
@@ -353,13 +359,14 @@ describe('listas de paridade', () => {
     expect(emptyNoteProblems(items)).toEqual([]);
   });
 
-  it('nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D4")', () => {
-    // Piso só para provar que a regex ainda acha as notas: depois do passo D3b, as que sobram
-    // são as do D4 (importador, CLI e deploy), umas duas dezenas.
+  it('nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D3", "passo D4a" ou "passo D4b")', () => {
+    // Piso só para provar que a regex ainda acha as notas: as de D1 a D3 que citam o passo e as
+    // que o D4a mandou para o D4b (guia de implantação, manual, APIs reais).
     expect(
-      items.filter((item) => webappNotes(item).some((note) => /Fase D, passo D[1-4]\b/.test(note)))
-        .length,
-    ).toBeGreaterThan(10);
+      items.filter((item) =>
+        webappNotes(item).some((note) => /Fase D, passo D(?:[1-3]|4[ab])\b/.test(note)),
+      ).length,
+    ).toBeGreaterThan(5);
     expect(phaseDWithoutStepProblems(items)).toEqual([]);
   });
 });
@@ -507,7 +514,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     );
   });
 
-  it('checagem 7: "Fase D" sem o passo é pego; com ", passo D1" a ", passo D4" passa', () => {
+  it('checagem 7: "Fase D" sem o passo é pego, e "passo D4" sem a letra também; com ", passo D1" a ", passo D3", ", passo D4a" ou ", passo D4b" passa', () => {
     const { items: parsed, problems } = parse([
       '- [ ] TESTE-001 — item',
       '  - **No webapp:** o batimento → Fase D.',
@@ -527,6 +534,16 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '  - **No webapp:** → Fase D, passo D5.',
       '- [ ] TESTE-009 — item',
       '  - **No webapp:** → Fase C, passo C1; o resto → Fase E.',
+      '- [ ] TESTE-010 — item',
+      '  - **No webapp:** o monitor externo entra no DEPLOY.md (Fase D, passo D4b).',
+      '- [x] TESTE-011 — item',
+      '  - **No webapp:** a CLI do container (Fase D, passo D4a) faz isso.',
+      '- [ ] TESTE-012 — item',
+      '  - **No webapp:** conferir com a Meta real no passo D4 (PENDENCIAS).',
+      '- [ ] TESTE-013 — item',
+      '  - **No webapp:** → Fase D, passo D4c.',
+      '- [ ] TESTE-014 — item',
+      '  - **No webapp:** fica para o passo D4.',
     ]);
     expect(problems).toEqual([]);
     expect(phaseDWithoutStepProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
@@ -534,7 +551,11 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'TESTE-002',
       'TESTE-003',
       'TESTE-004',
+      'TESTE-006',
       'TESTE-008',
+      'TESTE-012',
+      'TESTE-013',
+      'TESTE-014',
     ]);
   });
 });

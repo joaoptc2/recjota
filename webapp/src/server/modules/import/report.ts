@@ -32,12 +32,27 @@ interface TableStats {
 }
 
 export interface FileStats {
+  /** Copiados agora. */
   copied: number;
+  /** Já estavam no destino, iguais (retomada). */
   alreadyPresent: number;
+  /** `--simular`: existem na pasta do Laravel e podem ser copiados. */
+  found: number;
   missing: number;
   refused: number;
+  /** Destino com um arquivo diferente (mantido). */
+  conflict: number;
   failed: number;
-  derivativesQueued: number;
+  /** Mídias que ficaram `pending` para o worker gerar a miniatura. */
+  pendingDerivatives: number;
+  /**
+   * Mídias excluídas no Laravel (`deleted_at`) com caminho de arquivo: o `DeleteMediaAsset` do
+   * Laravel apaga os arquivos antes do soft delete, então eles não são procurados nem copiados
+   * (contá-los como "faltando" esconderia os que faltam de verdade).
+   */
+  deletedMedia: number;
+  /** Temporários (`.importacao.part`) de uma cópia interrompida, apagados antes de copiar de novo. */
+  partialsRemoved: number;
 }
 
 export class ImportReport implements IssueSink {
@@ -48,10 +63,14 @@ export class ImportReport implements IssueSink {
   readonly files: FileStats = {
     copied: 0,
     alreadyPresent: 0,
+    found: 0,
     missing: 0,
     refused: 0,
+    conflict: 0,
     failed: 0,
-    derivativesQueued: 0,
+    pendingDerivatives: 0,
+    deletedMedia: 0,
+    partialsRemoved: 0,
   };
   readonly fileIssues = new Map<string, Issue>();
   outcome: 'ok' | 'failed' = 'ok';
@@ -59,6 +78,8 @@ export class ImportReport implements IssueSink {
   failure: string | null = null;
   /** Linhas finais (o que foi feito com os dados e o próximo passo). */
   readonly notes: string[] = [];
+  /** Fuso da sessão de leitura do MySQL (`LARAVEL_DB_TIME_ZONE`), para o operador conferir. */
+  sourceTimeZone: string | null = null;
 
   constructor(readonly mode: ImportMode) {}
 
@@ -138,9 +159,9 @@ function idList(issue: Issue): string {
   return ` (${issue.ids.map((id) => (typeof id === 'number' ? `#${id}` : id)).join(', ')}${rest > 0 ? ` e mais ${rest}` : ''})`;
 }
 
-function issueLines(issues: Map<string, Issue>): string[] {
+function issueLines(issues: Map<string, Issue>, unit = 'linha(s)'): string[] {
   return [...issues.values()].map(
-    (issue) => `  - ${issue.table}: ${issue.message} — ${issue.count} linha(s)${idList(issue)}`,
+    (issue) => `  - ${issue.table}: ${issue.message} — ${issue.count} ${unit}${idList(issue)}`,
   );
 }
 
@@ -155,6 +176,11 @@ export function formatImportReport(report: ImportReport): string {
   const lines: string[] = [];
   lines.push('Importação do Laravel — relatório');
   lines.push(`Modo: ${MODE_LABEL[report.mode]}`);
+  if (report.sourceTimeZone !== null) {
+    lines.push(
+      `Fuso da sessão do MySQL (LARAVEL_DB_TIME_ZONE): ${report.sourceTimeZone} — as datas TIMESTAMP do Laravel são lidas neste fuso; ele tem de ser o fuso das sessões do MySQL de produção (SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP()) no phpMyAdmin do Laravel).`,
+    );
+  }
   if (report.tables.size > 0) {
     lines.push('');
     lines.push('Tabelas (lidas → importadas; puladas com o motivo):');
@@ -162,7 +188,12 @@ export function formatImportReport(report: ImportReport): string {
       const skipped = [...stats.skipped.entries()]
         .map(([reason, count]) => `${count} ${reason}`)
         .join('; ');
-      const verb = report.mode === 'simulate' ? 'importaria' : 'importadas';
+      const verb =
+        report.mode === 'simulate'
+          ? 'importaria(m)'
+          : report.outcome === 'failed'
+            ? 'válida(s) (nada gravado)'
+            : 'importada(s)';
       lines.push(
         `  - ${table}: ${stats.read} lida(s), ${stats.imported} ${verb}${skipped === '' ? '' : `, puladas: ${skipped}`}`,
       );
@@ -177,17 +208,34 @@ export function formatImportReport(report: ImportReport): string {
       );
     }
   }
-  if (report.mode !== 'simulate' || report.files.missing + report.files.copied > 0) {
-    const f = report.files;
-    if (f.copied + f.alreadyPresent + f.missing + f.refused + f.failed > 0) {
-      lines.push('');
-      lines.push(
-        `Arquivos: ${f.copied} copiado(s), ${f.alreadyPresent} já presente(s) e iguais, ${f.missing} faltando no Laravel, ${f.refused} recusado(s), ${f.failed} com falha na cópia; ${f.derivativesQueued} miniatura(s) para o worker gerar.`,
-      );
-    }
+  const f = report.files;
+  const fileTotal =
+    f.copied + f.alreadyPresent + f.found + f.missing + f.refused + f.conflict + f.failed;
+  if (fileTotal > 0) {
+    lines.push('');
+    lines.push(
+      report.mode === 'simulate'
+        ? `Arquivos (conferidos na pasta do Laravel): ${f.found} encontrado(s), ${f.missing} faltando, ${f.refused} recusado(s), ${f.failed} ilegível(is).`
+        : `Arquivos: ${f.copied} copiado(s), ${f.alreadyPresent} já presente(s) e iguais, ${f.missing} faltando no Laravel, ${f.refused} recusado(s), ${f.conflict} diferente(s) no destino (mantido), ${f.failed} com falha na cópia.`,
+    );
+  }
+  if (f.deletedMedia > 0) {
+    lines.push(
+      `Mídias excluídas no Laravel: ${f.deletedMedia} (os arquivos não são procurados nem copiados: o Laravel os apaga ao excluir a mídia).`,
+    );
+  }
+  if (f.partialsRemoved > 0) {
+    lines.push(
+      `Temporários de uma cópia interrompida apagados: ${f.partialsRemoved} (.importacao.part ao lado do destino).`,
+    );
+  }
+  if (f.pendingDerivatives > 0) {
+    lines.push(
+      `Miniaturas: ${f.pendingDerivatives} mídia(s) ficaram para o worker gerar (depois de ligar o worker: cli media:derivatives).`,
+    );
   }
   if (report.fileIssues.size > 0) {
-    lines.push(...issueLines(report.fileIssues));
+    lines.push(...issueLines(report.fileIssues, 'arquivo(s)'));
   }
   if (report.warnings.size > 0) {
     lines.push('');

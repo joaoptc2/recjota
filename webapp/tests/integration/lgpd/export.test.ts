@@ -1,5 +1,6 @@
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { ZipArchive } from 'archiver';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -350,11 +351,31 @@ describe('exportação LGPD do cliente', () => {
     expect(exports).toEqual([]);
   });
 
-  it('limite contra abuso: a 6ª exportação em 10 minutos recebe 429 com o que fazer; quem só abre e cancela o download devolve a conexão (CLIENTES-303)', async () => {
+  it('limite contra abuso: a 6ª exportação em 10 minutos recebe 429 com o que fazer; a recusa por "outras exportações sendo geradas" não gasta vaga; quem só abre e cancela o download devolve a conexão (CLIENTES-303)', async () => {
     const client = await createClient({ name: 'Limite' });
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
-    for (let i = 0; i < 5; i++) {
+    // Três abertas e não lidas ocupam as vagas do processo (EXPORT_MAX_CONCURRENT).
+    const open: Response[] = [];
+    for (let i = 0; i < 3; i++) {
+      const response = await exportRequest(client.ulid);
+      expect(response.status).toBe(200);
+      open.push(response);
+    }
+    // Recusadas por ocupação: não contam no limite por pessoa (antes, cada uma gastava uma das 5).
+    for (let i = 0; i < 3; i++) {
+      const busy = await exportRequest(client.ulid, { accept: 'application/json' });
+      expect(busy.status).toBe(429);
+      expect(((await busy.json()) as { message: string }).message).toBe(
+        'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
+      );
+    }
+    for (const response of open) {
+      await response.body?.cancel();
+    }
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+    // Restam 2 das 5: a 4ª e a 5ª saem; a 6ª é barrada pelo limite por pessoa.
+    for (let i = 0; i < 2; i++) {
       const response = await exportRequest(client.ulid);
       expect(response.status).toBe(200);
       await response.body?.cancel();
@@ -495,42 +516,61 @@ describe('exportação LGPD do cliente', () => {
     }
   });
 
-  it('exportação durante a exclusão definitiva: a exclusão não espera o zip; o zip termina sem erro com a fotografia dos JSON (de antes da exclusão) e sem os arquivos que ela já apagou (miniaturas e PDF); nada fica do cliente no banco nem no disco', async () => {
+  it('exportação durante a exclusão definitiva: a exclusão não espera o zip; o zip termina sem erro com a fotografia dos JSON (de antes da exclusão, mesmo os gerados depois dela) e sem os arquivos que ela já apagou (miniaturas e PDF); nada fica do cliente no banco nem no disco', async () => {
     const seeded = await seedClientWithEverything(storage.root());
     await signIn(seeded.gestor.id);
     const { eraseClient } = await import('@/server/modules/lgpd/erase');
-    const original = localStorage.openForRead.bind(localStorage);
-    let erasedAt: number | null = null;
-    // Encadeado no zip (sem relógio): quando ele vai ler a primeira miniatura, a exclusão roda
-    // inteira (banco e arquivos).
-    vi.spyOn(localStorage, 'openForRead').mockImplementation(async (relative) => {
-      if (erasedAt === null) {
-        erasedAt = Date.now();
-        await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+    const original = ZipArchive.prototype.append;
+    let erased = false;
+    // Encadeado no zip (sem relógio): logo depois de posts.json sair, na hora de acrescentar a
+    // entrada seguinte (campanhas.json, ainda não lida do banco), a exclusão roda inteira (banco e
+    // arquivos). Os JSON seguintes só saem certos porque a leitura é uma fotografia
+    // REPEATABLE READ: em READ COMMITTED eles viriam vazios.
+    vi.spyOn(ZipArchive.prototype, 'append').mockImplementation(function (
+      this: ZipArchive,
+      source: Parameters<ZipArchive['append']>[0],
+      entry: Parameters<ZipArchive['append']>[1],
+    ) {
+      if (!erased && entry?.name === 'campanhas.json') {
+        erased = true;
+        void eraseClient(seeded.client.id, { causerId: seeded.owner.id }).then(
+          () => original.call(this, source, entry),
+          (error: unknown) => this.destroy(error as Error),
+        );
+        return this;
       }
-      return original(relative);
+      return original.call(this, source, entry);
     });
     const response = await exportRequest(seeded.client.ulid);
     expect(response.status).toBe(200);
     const zip = await zipOf(response);
 
-    expect(erasedAt).not.toBeNull();
-    // A fotografia: os JSON saem completos, como estavam quando a exportação começou.
+    expect(erased).toBe(true);
+    // A fotografia: os JSON saem completos, como estavam quando a exportação começou — inclusive
+    // os gerados depois da exclusão.
     expect(zip.has('LEIA-ME.txt')).toBe(true);
     expect(zip.names.filter((name) => name.endsWith('.json'))).toHaveLength(20);
     expect(zip.json<Array<{ caption: string }>>('posts.json').map((p) => p.caption)).toEqual([
       'Post exportado',
       'Post na lixeira',
     ]);
-    // Os arquivos que a exclusão apagou ficam de fora, sem erro (o relatorios.json, escrito antes,
-    // ainda cita o PDF).
+    expect(zip.json<unknown[]>('campanhas.json').length).toBeGreaterThan(0);
+    expect(zip.json<unknown[]>('midias.json').length).toBeGreaterThan(0);
+    expect(zip.json<unknown[]>('relatorios.json').length).toBeGreaterThan(0);
+    expect(zip.json<unknown[]>('auditoria.json').length).toBeGreaterThan(0);
+    // Os arquivos que a exclusão apagou ficam de fora, sem erro; o relatorios.json, escrito
+    // depois que o PDF saiu do disco, não cita entrada que o zip não tem (arquivo null).
     expect(zip.names.filter((name) => name.startsWith('miniaturas/'))).toEqual([]);
     expect(zip.names.filter((name) => name.startsWith('relatorios/'))).toEqual([]);
     expect(
       zip.json<Array<{ arquivo: string | null }>>('relatorios.json').map((r) => r.arquivo),
-    ).toEqual([`relatorios/relatorio-2026-11-${seeded.reportUlid}.pdf`]);
-    // E a exclusão aconteceu de fato: nada do cliente no banco nem no disco.
+    ).toEqual([null]);
+    // E a exclusão aconteceu de fato: nada do cliente no banco (nem a auditoria "export") nem
+    // no disco.
     expect(await getDb().select().from(clients).where(eq(clients.id, seeded.client.id))).toEqual(
+      [],
+    );
+    expect(await getDb().select().from(activityLog).where(eq(activityLog.event, 'export'))).toEqual(
       [],
     );
     for (const relative of Object.values(seeded.files)) {

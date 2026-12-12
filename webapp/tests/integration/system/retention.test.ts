@@ -1,7 +1,13 @@
 import { asc, eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { activityLog, publishLogs, ReportRequestStatus, reportRequests } from '@/server/db/schema';
+import {
+  activityLog,
+  passwordResetTokens,
+  publishLogs,
+  ReportRequestStatus,
+  reportRequests,
+} from '@/server/db/schema';
 import { JobName } from '@/server/jobs/queues';
 import { schedulers } from '@/server/jobs/schedulers';
 import { runLogRetention } from '@/server/modules/system/retention';
@@ -97,6 +103,7 @@ describe('limpar-logs', () => {
       publishLogs: 1,
       auditLog: 2,
       failedReportRequests: 1,
+      expiredPasswordResets: 0,
       incomplete: [],
     });
     const logs = await getDb().select({ id: publishLogs.id }).from(publishLogs);
@@ -123,7 +130,33 @@ describe('limpar-logs', () => {
       publishLogs: 0,
       auditLog: 0,
       failedReportRequests: 0,
+      expiredPasswordResets: 0,
       incomplete: [],
+    });
+  });
+
+  it('pedidos de redefinição de senha vencidos (mais de 60 minutos) saem; o ainda válido e o do limite exato ficam; contagem no log', async () => {
+    const MINUTE = 60_000;
+    await getDb()
+      .insert(passwordResetTokens)
+      .values([
+        { email: 'vencido@exemplo.test', token: 'hash-vencido', createdAt: ago(61 * MINUTE) },
+        { email: 'antigo@exemplo.test', token: 'hash-antigo', createdAt: ago(40 * DAY) },
+        { email: 'limite@exemplo.test', token: 'hash-limite', createdAt: ago(60 * MINUTE) },
+        { email: 'valido@exemplo.test', token: 'hash-valido', createdAt: ago(5 * MINUTE) },
+      ]);
+    const log = captureLogger();
+
+    const outcome = await runLogRetention({ now: NOW, logger: log.logger });
+
+    expect(outcome.expiredPasswordResets).toBe(2);
+    const left = await getDb()
+      .select({ email: passwordResetTokens.email })
+      .from(passwordResetTokens)
+      .orderBy(asc(passwordResetTokens.email));
+    expect(left.map((row) => row.email)).toEqual(['limite@exemplo.test', 'valido@exemplo.test']);
+    expect(log.withMessage('Limpeza: pedidos de redefinição de senha vencidos')[0]).toMatchObject({
+      removidos: 2,
     });
   });
 

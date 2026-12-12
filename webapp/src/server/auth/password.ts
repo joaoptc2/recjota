@@ -46,6 +46,16 @@ export function isLegacyHash(hashed: string): boolean {
   return LEGACY_BCRYPT.test(hashed);
 }
 
+/**
+ * Hash bcrypt bem formado: `$2a$`/`$2b$`/`$2x$`/`$2y$`, custo de 04 a 31 e os 53 caracteres do
+ * base64 do bcrypt (sal de 22 + hash de 31), 60 no total — o que o `password_hash` do PHP grava.
+ * Fora disso o verificador recusa na hora (o importador avisa).
+ */
+export function isWellFormedLegacyHash(hashed: string): boolean {
+  const match = /^\$2[abxy]\$(\d{2})\$[./A-Za-z0-9]{53}$/.exec(hashed);
+  return match !== null && Number(match[1]) >= 4 && Number(match[1]) <= 31;
+}
+
 /** Custo de um hash bcrypt (`$2y$12$…` → 12); `null` se não for bcrypt. */
 export function legacyHashCost(hashed: string): number | null {
   const match = /^\$2[abxy]\$(\d{2})\$/.exec(hashed);
@@ -75,20 +85,40 @@ async function burnBcrypt(plain: string): Promise<void> {
   }
 }
 
-/** Verificação bcrypt que nunca lança: hash malformado ou recusado = `false`. */
+/**
+ * Verificação bcrypt que nunca lança e gasta pelo menos um bcrypt de custo 12:
+ * - hash malformado (`isWellFormedLegacyHash`: o verificador recusa antes de calcular, com
+ *   `false` ou lançando): gasta o bcrypt de mentira e devolve `false` — como o e-mail inexistente;
+ * - custo menor que 12 (ex.: `$2y$10$`, `$2y$04$`): o de verdade e o de mentira em paralelo, e o
+ *   tempo é o do de custo 12. Custo maior não tem como encurtar (o importador avisa).
+ */
 async function verifyLegacy(hashed: string, plain: string): Promise<boolean> {
-  try {
-    return await verifyBcrypt(plain, hashed);
-  } catch {
+  if (!isWellFormedLegacyHash(hashed)) {
+    // O verificador devolve `false` (ou lança) sem calcular nada.
+    await burnBcrypt(plain);
     return false;
   }
+  const cost = legacyHashCost(hashed) ?? 0;
+  const real = (async () => {
+    try {
+      return await verifyBcrypt(plain, hashed);
+    } catch {
+      await burnBcrypt(plain);
+      return false;
+    }
+  })();
+  if (cost >= LEGACY_BCRYPT_COST) {
+    return real;
+  }
+  const [valid] = await Promise.all([real, burnBcrypt(plain)]);
+  return valid;
 }
 
 /**
  * Confere a senha. Nunca lança por hash malformado: devolve `false` (o login responde com a
- * mensagem genérica). Os três caminhos — argon2id, bcrypt do Laravel e hash malformado (que gasta
- * como o e-mail inexistente) — fazem o mesmo trabalho: um argon2id e um bcrypt de custo 12, em
- * paralelo, um deles de mentira.
+ * mensagem genérica). Os três caminhos — argon2id, bcrypt do Laravel e hash malformado (argon2 ou
+ * bcrypt, que gasta como o e-mail inexistente) — fazem o mesmo trabalho: um argon2id e um bcrypt
+ * de custo 12, em paralelo, um deles (ou os dois) de mentira.
  */
 export async function verifyPassword(hashed: string, plain: string): Promise<boolean> {
   if (isLegacyHash(hashed)) {

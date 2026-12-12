@@ -24,7 +24,9 @@
     "db:seed": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/seed.ts",
     "services:up": "bash scripts/services.sh up",
     "services:down": "bash scripts/services.sh down",
-    "create-owner": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/create-owner.ts"
+    "create-owner": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/create-owner.ts",
+    "import:laravel": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/import-laravel.ts",
+    "cli": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/cli.ts"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",

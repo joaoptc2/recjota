@@ -33,6 +33,20 @@ export interface SourceConfig {
   database: string;
 }
 
+const ENCODE_HINT =
+  'Na URL, codifique os caracteres especiais do usuário e da senha: % vira %25, @ vira %40, : vira %3A, / vira %2F, # vira %23 e ? vira %3F.';
+
+/** `decodeURIComponent` que não lança: `%` sem dois dígitos hex vira erro com a dica (sem o valor). */
+function decodePart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new LaravelSourceError(
+      `LARAVEL_DATABASE_URL tem um "%" que não forma um caractere codificado. ${ENCODE_HINT}`,
+    );
+  }
+}
+
 /** `mysql://usuario:senha@host:porta/banco` (ou `mariadb://`) → partes; inválida → erro sem a URL. */
 export function parseLaravelDatabaseUrl(value: string): SourceConfig {
   let url: URL;
@@ -40,7 +54,7 @@ export function parseLaravelDatabaseUrl(value: string): SourceConfig {
     url = new URL(value);
   } catch {
     throw new LaravelSourceError(
-      'LARAVEL_DATABASE_URL inválida: use mysql://usuario:senha@host:porta/banco (o banco temporário com a cópia do MySQL do Laravel).',
+      `LARAVEL_DATABASE_URL inválida: use mysql://usuario:senha@host:porta/banco (o banco temporário com a cópia do MySQL do Laravel). ${ENCODE_HINT}`,
     );
   }
   if (url.protocol !== 'mysql:' && url.protocol !== 'mariadb:') {
@@ -48,7 +62,7 @@ export function parseLaravelDatabaseUrl(value: string): SourceConfig {
       'LARAVEL_DATABASE_URL precisa começar com mysql:// (ou mariadb://).',
     );
   }
-  const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
+  const database = decodePart(url.pathname.replace(/^\//, ''));
   if (database === '' || url.hostname === '') {
     throw new LaravelSourceError(
       'LARAVEL_DATABASE_URL sem host ou sem o nome do banco: use mysql://usuario:senha@host:porta/banco.',
@@ -57,8 +71,8 @@ export function parseLaravelDatabaseUrl(value: string): SourceConfig {
   return {
     host: url.hostname,
     port: url.port === '' ? 3306 : Number(url.port),
-    user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
+    user: decodePart(url.username),
+    password: decodePart(url.password),
     database,
   };
 }
@@ -70,6 +84,30 @@ export interface LaravelSource {
   /** O próximo AUTO_INCREMENT (ids que o Laravel já entregou), ou `null` se não informado. */
   autoIncrement(table: string): Promise<number | null>;
   close(): Promise<void>;
+}
+
+const LOST_CODES = new Set([
+  'PROTOCOL_CONNECTION_LOST',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'ER_CONNECTION_KILLED',
+  'ER_SERVER_SHUTDOWN',
+  'PROTOCOL_SEQUENCE_TIMEOUT',
+]);
+
+/** A conexão caiu (servidor parado, `KILL`, rede) — não é um erro da consulta. */
+export function isConnectionLost(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const { code, fatal } = error as { code?: unknown; fatal?: unknown };
+  return (
+    fatal === true ||
+    (typeof code === 'string' && LOST_CODES.has(code)) ||
+    /closed state|connection lost/i.test(error.message)
+  );
 }
 
 /** Nome de tabela ou coluna conhecido (do código), entre crases. */
@@ -117,13 +155,25 @@ export async function openLaravelSource(url: string, timeZone: string): Promise<
       { cause: error },
     );
   }
+  let lost = false;
+  // Sem ouvinte, a queda da conexão ociosa derrubaria o processo com a mensagem crua.
+  connection.on('error', () => {
+    lost = true;
+  });
   const run = async <T extends SourceRow>(sql: string, params: unknown[] = []): Promise<T[]> => {
     try {
       const [rows] = await connection.query<RowDataPacket[]>(sql, params);
       return rows as unknown as T[];
     } catch (error) {
+      if (lost || isConnectionLost(error)) {
+        lost = true;
+        throw new LaravelSourceError(
+          `A conexão com o MySQL do Laravel caiu no meio da leitura (${safeDatabaseErrorMessage(error)}). Confira se o banco temporário continua no ar (docker ps; docker logs laravel-mysql) e rode de novo.`,
+          { cause: error },
+        );
+      }
       throw new LaravelSourceError(
-        `Falha ao ler o MySQL do Laravel (${safeDatabaseErrorMessage(error)}).`,
+        `Falha ao ler o MySQL do Laravel (${safeDatabaseErrorMessage(error)}). Confira se LARAVEL_DATABASE_URL aponta para a cópia do banco do Laravel em produção (exportada inteira, com utf8mb4) e rode de novo.`,
         { cause: error },
       );
     }

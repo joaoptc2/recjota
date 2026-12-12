@@ -59,12 +59,27 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      # O MySQL do Laravel para os testes do importador (Fase D, passo D4a):
+      # cada teste cria um banco próprio com o DDL de tests/fixtures/laravel/.
+      # No CI esses testes falham sem ele (não pulam).
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
 
     env:
       # Os testes clonam um banco por processo a partir de DATABASE_URL e usam
       # prefixos próprios no Redis (tests/helpers/db.ts).
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota
       REDIS_URL: redis://localhost:6379
+      LARAVEL_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306
       NEXT_TELEMETRY_DISABLED: '1'
 
     steps:
@@ -290,6 +305,29 @@ jobs:
           test "$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc 'select count(*) > 0 from drizzle.__drizzle_migrations')" = t
           # Banco vazio: o start imprime o link de primeiro acesso com a chave.
           docker logs web 2>&1 | grep -q "Primeiro acesso: $CI_APP_URL/primeiro-acesso?chave="
+
+      - name: CLI de manutenção e importador do Laravel na imagem (ajuda e recusa sem configuração)
+        run: |
+          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci node /app/worker/dist/cli.js ajuda | grep -q 'clients:erase'
+          set +e
+          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci node /app/worker/dist/cli.js queue-drain
+          drain=$?
+          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci node /app/worker/dist/import-laravel.js --simular --arquivos=/tmp
+          missing=$?
+          set -e
+          # queue-drain explica o equivalente (3); o importador sem LARAVEL_* recusa (1) sem tocar
+          # em nada.
+          test "$drain" = 3
+          test "$missing" = 1
+          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            recjota-webapp:ci node /app/worker/dist/import-laravel.js --ajuda | grep -q -- '--simular'
 
       - name: Worker (sobe e encerra limpo com SIGTERM)
         run: |
