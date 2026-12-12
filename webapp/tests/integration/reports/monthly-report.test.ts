@@ -873,8 +873,9 @@ describe('envio do dia 1 (send-monthly-reports)', () => {
     const first = await scenario({ name: 'Cliente A' });
     const middle = await scenario({ name: 'Cliente B' });
     const last = await scenario({ name: 'Cliente C' });
-    // O INSERT em report_requests do cliente do meio é recusado (erro de banco ou FK de um
-    // cliente apagado de vez no meio do laço, como a LGPD da D3b vai permitir).
+    // O INSERT em report_requests do cliente do meio é recusado (erro de banco). O cliente
+    // excluído de vez no meio do laço (LGPD) não cai aqui: é só pulado
+    // (tests/integration/lgpd/erase.test.ts, "corrida com o envio do dia 1…").
     await getDb().execute(
       sql.raw(`
         create or replace function zz_recusa_pedido() returns trigger as $$

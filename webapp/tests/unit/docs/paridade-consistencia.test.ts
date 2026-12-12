@@ -354,10 +354,12 @@ describe('listas de paridade', () => {
   });
 
   it('nota que cita a Fase D diz o passo ("Fase D, passo D1" a "passo D4")', () => {
+    // Piso só para provar que a regex ainda acha as notas: depois do passo D3b, as que sobram
+    // são as do D4 (importador, CLI e deploy), umas duas dezenas.
     expect(
       items.filter((item) => webappNotes(item).some((note) => /Fase D, passo D[1-4]\b/.test(note)))
         .length,
-    ).toBeGreaterThan(100);
+    ).toBeGreaterThan(10);
     expect(phaseDWithoutStepProblems(items)).toEqual([]);
   });
 });

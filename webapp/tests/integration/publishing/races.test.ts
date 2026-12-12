@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { NotificationType, posts, socialAccounts } from '@/server/db/schema';
+import { clients, NotificationType, posts, socialAccounts } from '@/server/db/schema';
 import type { SocialPublisher } from '@/server/integrations/instagram/publisher';
 import { resetEnvCache } from '@/server/lib/env';
 import {
@@ -318,6 +318,33 @@ describe('o post muda no meio do caminho', () => {
     ).toHaveLength(1);
     expect(await notificationsOf(NotificationType.PostPublished)).toHaveLength(0);
     http.assertDone();
+  });
+
+  it('cliente excluído de vez (LGPD) enquanto o container é criado: o job termina sem exceção ("failed:container", a falha não acha o post), sem seguir a cadeia, sem recriar post, log nem aviso', async () => {
+    const setup = await publishablePost({ now: NOW, clientName: 'Padaria Excluída' });
+    mockQuota(http, setup.account.externalId);
+    mockCreateContainer(http, setup.account.externalId);
+    const { eraseClient } = await import('@/server/modules/lgpd/erase');
+    const publisher = hooked(harness.deps(NOW).publisher, {
+      // A exclusão roda inteira (banco e arquivos) enquanto o job fala com a Meta.
+      createContainer: async () => {
+        await eraseClient(setup.client.id, { causerId: null });
+      },
+    });
+    const result = await runCreateContainer(
+      { postId: setup.post.id, version: 1 },
+      harness.deps(NOW, { publisher }),
+    );
+    expect(result.outcome).toBe('failed:container');
+    expect(result.followUps).toEqual([]);
+    expect(harness.enqueued).toEqual([]);
+    expect(await getDb().select().from(posts).where(eq(posts.id, setup.post.id))).toEqual([]);
+    expect(await logsOf(setup.post.id)).toEqual([]);
+    expect(await notificationsOf(NotificationType.PostPublishFailed)).toEqual([]);
+    expect(await getDb().select().from(clients).where(eq(clients.id, setup.client.id))).toEqual([]);
+    expect(
+      await getDb().select().from(socialAccounts).where(eq(socialAccounts.id, setup.account.id)),
+    ).toEqual([]);
   });
 
   it('conta expira durante a criação do container (outro job recebeu 190): a checagem seguinte falha de vez', async () => {

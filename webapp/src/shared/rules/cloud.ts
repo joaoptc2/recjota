@@ -262,6 +262,9 @@ export const CLOUD_MESSAGES = Object.freeze({
     'Esta conexão de nuvem não existe mais. Atualize a página para ver as conexões como estão agora.',
   clientGone:
     'O cliente desta conexão não existe mais (foi removido enquanto a autorização acontecia). Confira a lista de clientes.',
+  /** Importação cujo cliente foi arquivado ou excluído de vez (LGPD) no meio (ARQUITETURA §30). */
+  importClientGone:
+    'O cliente foi arquivado ou excluído enquanto o arquivo era importado; nada entrou na biblioteca. Confira a lista de clientes.',
 
   // Seletor (MIDIA-198 a MIDIA-203)
   brokenDefault: 'Esta conexão precisa ser refeita.',

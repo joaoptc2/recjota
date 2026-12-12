@@ -3,6 +3,7 @@ import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { CLOUD_MESSAGES } from './rules/cloud';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
+import { LGPD_MESSAGES } from './rules/lgpd';
 import { LOGO_MESSAGES } from './schemas/clients';
 
 /**
@@ -39,6 +40,9 @@ export const PANEL_NOTICES = Object.freeze({
   'instagram-conectado': INSTAGRAM_CONNECTION_MESSAGES.connectedGeneric,
   // Idem para a nuvem (Google Drive e OneDrive, seção 26).
   'nuvem-conectada': CLOUD_MESSAGES.connectedGeneric,
+  // Exclusão LGPD (§30): sem o aviso com texto (Redis fora), e o clique repetido.
+  'cliente-excluido': 'Cliente excluído definitivamente. Isto não pode ser desfeito.',
+  'cliente-ja-excluido': LGPD_MESSAGES.alreadyDeleted,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
@@ -155,5 +159,7 @@ export const CLIENT_ROUTES = Object.freeze({
   edit: (ulid: string) => `/painel/clientes/${encodeURIComponent(ulid)}/editar`,
   /** Logo: GET entrega a imagem; POST recebe o envio (multipart, campo `logo`). */
   logo: (ulid: string) => `/api/clientes/${encodeURIComponent(ulid)}/logo`,
+  /** Exportação LGPD (POST; o .zip sai em stream, §30). */
+  exportData: (ulid: string) => `/painel/clientes/${encodeURIComponent(ulid)}/exportar-dados`,
   settings: '/painel/configuracoes',
 });

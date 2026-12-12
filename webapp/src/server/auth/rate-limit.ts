@@ -77,6 +77,11 @@ export const RATE_LIMITS = Object.freeze({
    * clique devolve um job à fila; no Laravel não havia limite.
    */
   failedJobRetry: { name: 'failed-job-retry', max: 30, windowMs: 10 * MINUTE },
+  /**
+   * Exportação LGPD do cliente (§30), por usuário: 5 a cada 10 minutos. Cada uma lê todo o
+   * cliente e segura uma conexão do banco enquanto o .zip sai; no Laravel não havia limite.
+   */
+  clientExport: { name: 'client-export', max: 5, windowMs: 10 * MINUTE },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

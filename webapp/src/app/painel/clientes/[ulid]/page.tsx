@@ -8,11 +8,11 @@ import {
   reenviarConvite,
   removerAcesso,
 } from '@/app/_actions/users';
+import { ClientDataSection } from '@/components/clients/client-data-section';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { CloudConnectionsSection } from '@/components/integrations/cloud-connections-section';
 import { InstagramAccountsSection } from '@/components/integrations/instagram-accounts-section';
 import { BackLink } from '@/components/layout/back-link';
-import { FutureSection } from '@/components/layout/future-section';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
@@ -53,8 +53,9 @@ function YesNo({ value }: { value: boolean }) {
 
 /**
  * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-138 a CLIENTES-149,
- * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio). Os
- * bloco de módulo futuro (LGPD) diz o que vem e quando, sem inventar dado.
+ * TELAS-120 a TELAS-125): `view` no cliente (403 para cliente alheio).
+ * "Dados do cliente (LGPD)" (exportar o .zip e excluir de vez, seção 30) aparece para quem pode
+ * editar o cliente; a exclusão, só para quem pode excluí-lo (o proprietário).
  * "Contas conectadas" (Instagram, seção 24) e "Arquivos na nuvem" (Google Drive e
  * OneDrive, seção 26) são blocos reais desde a Fase C, com o retorno do OAuth no
  * alerta do topo (`?retorno=`). "Últimos posts" (CLIENTES-145, TELAS-123): os
@@ -289,15 +290,12 @@ export default async function ClientPage({
             )}
 
             {detail.permissions.update && (
-              <FutureSection
-                title="Dados do cliente (LGPD)"
-                module="A exportação e a exclusão de dados"
-                verb="chegam"
-                phase="D"
-                className="lg:col-span-3"
-              >
-                Exportar tudo o que o sistema guarda sobre este cliente, ou apagar de vez.
-              </FutureSection>
+              <ClientDataSection
+                clientUlid={detail.ulid}
+                clientName={detail.name}
+                exportUrl={CLIENT_ROUTES.exportData(detail.ulid)}
+                canDelete={detail.permissions.delete}
+              />
             )}
 
             <section className="card lg:col-span-3" aria-labelledby="pessoas">

@@ -6,6 +6,7 @@ import { getDb } from '@/server/db/client';
 import { mediaAssets } from '@/server/db/schema';
 import { enqueue, JobName, jobIdFor } from '@/server/jobs/queues';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
+import { sweepOrphanClientFolders } from '@/server/modules/lgpd/erase';
 import { getStorage } from '@/server/storage';
 import { MediaProcessingStatus } from '@/shared/enums';
 import { isVideoMime, MEDIA_DERIVATIVES } from '@/shared/rules/media';
@@ -31,7 +32,9 @@ import { derivativeRelativePath } from './rules';
  * - `cleanup-temp-media` (agendamento `limpar-temporarios`, de hora em
  *   hora): apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio
  *   interrompido, temporário esquecido) e reenfileira as mídias que ficaram
- *   `pending` (o enfileiramento falhou no envio, ou o worker morreu).
+ *   `pending` (o enfileiramento falhou no envio, ou o worker morreu); por
+ *   fim, recolhe as pastas `clients/{id}` de cliente excluído que a exclusão
+ *   definitiva não conseguiu apagar (`sweepOrphanClientFolders`, §30).
  */
 
 /** Temporários sem mudança há mais que isto saem na limpeza horária. */
@@ -166,6 +169,8 @@ export async function generateMediaDerivatives(
 export interface CleanupOutcome {
   removedTemporary: number;
   requeued: number;
+  /** Pastas `clients/{id}` de cliente excluído recolhidas (ARQUITETURA §30). */
+  orphanFolders: number;
 }
 
 /** Limpeza horária (`limpar-temporarios`). */
@@ -183,9 +188,10 @@ export async function cleanupTemporaryMedia(
     await enqueueDerivatives(asset.id, bucket);
     requeued++;
   }
+  const orphanFolders = await sweepOrphanClientFolders({ now, logger: log });
   log.info(
-    { removedTemporary, requeued },
-    `${removedTemporary} arquivo(s) temporário(s) removido(s); ${requeued} mídia(s) reenfileirada(s) para gerar a miniatura.`,
+    { removedTemporary, requeued, orphanFolders },
+    `${removedTemporary} arquivo(s) temporário(s) removido(s); ${requeued} mídia(s) reenfileirada(s) para gerar a miniatura; ${orphanFolders} pasta(s) de cliente excluído recolhida(s).`,
   );
-  return { removedTemporary, requeued };
+  return { removedTemporary, requeued, orphanFolders };
 }

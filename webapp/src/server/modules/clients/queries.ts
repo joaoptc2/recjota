@@ -60,6 +60,25 @@ export async function findClientByUlid(ulid: string, db: DbOrTx = getDb()): Prom
 }
 
 /**
+ * Cliente por ULID, sem escopo de tenant e **também o arquivado** (soft delete): só para a
+ * exclusão definitiva (LGPD, ARQUITETURA §30), que apaga de vez o cliente arquivado no meio do
+ * caminho em vez de dizer que ele "já tinha sido excluído". ULID malformado ou inexistente → 404.
+ */
+export async function findClientByUlidWithArchived(
+  ulid: string,
+  db: DbOrTx = getDb(),
+): Promise<ClientRow> {
+  if (!isUlid(ulid)) {
+    throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
+  }
+  const [client] = await db.select().from(clients).where(eq(clients.ulid, ulid)).limit(1);
+  if (client === undefined) {
+    throw new NotFoundError(CLIENT_MESSAGES.clientNotFound);
+  }
+  return client;
+}
+
+/**
  * Cliente escolhido num formulário (tarefa, campanha, briefing, evento), por
  * ULID e sem escopo: malformado (até com NUL), inexistente ou arquivado vira
  * erro **no campo** (`field`), não página de 404; o cliente que existe e a
@@ -151,6 +170,8 @@ export interface ClientDetail {
   approval: ApprovalSettingsView;
   permissions: {
     update: boolean;
+    /** Exclusão definitiva (LGPD, §30): só o proprietário (`delete` na ClientPolicy). */
+    delete: boolean;
     editSettings: boolean;
     manageTeam: boolean;
   };
@@ -183,6 +204,7 @@ export async function getClientDetail(ctx: RequestContext, ulid: string): Promis
     approval: approvalSettingsView(settingsRow ?? null),
     permissions: {
       update: can(ctx, clientPolicy, 'update', client),
+      delete: can(ctx, clientPolicy, 'delete', client),
       editSettings: canEditSettings(ctx, client.id, settingsRow !== undefined),
       manageTeam: can(ctx, clientPolicy, 'manageTeam', client),
     },

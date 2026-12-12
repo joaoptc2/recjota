@@ -34,6 +34,7 @@ import { createClient, createPost, createSocialAccount } from '../../helpers/fac
 import { type FetchMock, mockFetch } from '../../helpers/http';
 import { captureLogger } from '../../helpers/log-capture';
 import { useInlineMail } from '../../helpers/mail';
+import { setupTemporaryStorage } from '../../helpers/media';
 
 // tests/Feature/Reports/MetricsCollectionTest.php (jobs e comandos) com Postgres e Redis reais e o
 // fetch interceptado pelas fixtures reais (METRICAS-023 a METRICAS-029, METRICAS-086 a
@@ -50,6 +51,8 @@ const DAY = 86_400_000;
 
 let http: FetchMock;
 let log: ReturnType<typeof captureLogger>;
+// A exclusão LGPD (corrida com a coleta) apaga a pasta do cliente: armazenamento só deste arquivo.
+setupTemporaryStorage('rj-metrics-collection-');
 
 beforeEach(async () => {
   await resetDb();
@@ -789,6 +792,51 @@ describe('coleta de um post', () => {
     };
     expect(await syncPostMetrics({ postId: other.id }, deps(NOW, unpublishing))).toBe('gone');
     expect(await postRows(other.id)).toEqual([]);
+  });
+
+  it('cliente excluído de vez (LGPD) durante a coleta da conta ou a do post: "gone", nenhuma linha recriada (nem métrica, nem conta, nem post), sem exceção', async () => {
+    const { eraseClient } = await import('@/server/modules/lgpd/erase');
+    const real = getSocialInsights({ logger: log.logger });
+    stubAccountCalls();
+    stubMediaCalls();
+
+    // Conta: a exclusão roda inteira enquanto a coleta fala com a Meta.
+    const first = await account();
+    const erasingAccount: SocialInsights = {
+      accountSnapshot: (a) => real.accountSnapshot(a),
+      accountDailyInsights: async (a, day) => {
+        const result = await real.accountDailyInsights(a, day);
+        await eraseClient(first.clientId, { causerId: null });
+        return result;
+      },
+      mediaInsights: (a, p) => real.mediaInsights(a, p),
+      confirmInsightsPermission: (a, day) => real.confirmInsightsPermission(a, day),
+    };
+    expect(
+      await syncAccountMetrics(
+        { socialAccountId: first.id, date: YESTERDAY },
+        deps(NOW, erasingAccount),
+      ),
+    ).toBe('gone');
+    expect(await dailyRows(first.id)).toEqual([]);
+    expect(
+      await getDb().select().from(socialAccounts).where(eq(socialAccounts.id, first.id)),
+    ).toEqual([]);
+
+    // Post: idem, durante os insights da mídia.
+    const second = await account();
+    const post = await publishedPost(second.id, second.clientId);
+    const erasingPost: SocialInsights = {
+      ...erasingAccount,
+      mediaInsights: async (a, p) => {
+        const result = await real.mediaInsights(a, p);
+        await eraseClient(second.clientId, { causerId: null });
+        return result;
+      },
+    };
+    expect(await syncPostMetrics({ postId: post.id }, deps(NOW, erasingPost))).toBe('gone');
+    expect(await postRows(post.id)).toEqual([]);
+    expect(await getDb().select().from(posts).where(eq(posts.id, post.id))).toEqual([]);
   });
 
   it('duas coletas ao mesmo tempo do mesmo post e dia gravam uma linha só; Reel grava as visualizações de vídeo', async () => {

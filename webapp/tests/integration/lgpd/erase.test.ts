@@ -1,0 +1,786 @@
+import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { excluirCliente } from '@/app/_actions/clients';
+import { getDb, getPool, withTransaction } from '@/server/db/client';
+import {
+  activityLog,
+  clients,
+  clientUser,
+  MorphType,
+  mediaAssets,
+  notifications,
+  posts,
+  pushSubscriptions,
+  reports,
+  sessions,
+  users,
+} from '@/server/db/schema';
+import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
+import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
+import { takeFlash } from '@/server/lib/flash';
+import { logger } from '@/server/lib/logger';
+import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
+import { eraseClient, sweepOrphanClientFolders } from '@/server/modules/lgpd/erase';
+import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
+import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
+import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
+import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
+import type { PdfRenderer } from '@/server/modules/reports/pdf';
+import { lockReportMonth, openReportRequest } from '@/server/modules/reports/records';
+import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
+import { localStorage } from '@/server/storage';
+import { MediaProcessingStatus, RoleName } from '@/shared/enums';
+import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
+import { clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
+import { startWorker, type WorkerHandle } from '@/worker/main';
+import { contextFor } from '../../helpers/auth';
+import { resetDb, resetRedis } from '../../helpers/db';
+import {
+  createClient,
+  createMediaAsset,
+  createSocialAccount,
+  createUser,
+} from '../../helpers/factories';
+import { createFailedJobs, obliterateQueues } from '../../helpers/failed-jobs';
+import { seedClientWithEverything } from '../../helpers/lgpd';
+import { captureLogger } from '../../helpers/log-capture';
+import { jpeg, setupTemporaryStorage, signIn } from '../../helpers/media';
+import { redirectTarget, resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+
+/**
+ * Exclusão definitiva do cliente (`DeleteClientData` + `ClientDataController::destroy` do
+ * Laravel; ARQUITETURA §30), com Postgres e Redis reais e arquivos de verdade num STORAGE_PATH
+ * temporário: o que sai (linhas, arquivos, pessoas, notificações, auditoria), o que fica (o outro
+ * cliente, a equipe, quem tem outro cliente), a confirmação, a policy, corridas com os jobs que
+ * gravam arquivo do cliente e a varredura das pastas que sobram.
+ */
+
+const storage = setupTemporaryStorage('rj-lgpd-erase-');
+const HOUR = 60 * 60 * 1000;
+let handle: WorkerHandle | undefined;
+
+async function exists(relative: string): Promise<boolean> {
+  try {
+    await access(path.join(storage.root(), relative));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Arquivos (não pastas) sob um caminho relativo; pasta ausente → 0. */
+async function filesUnder(relative: string): Promise<number> {
+  try {
+    const entries = await readdir(path.join(storage.root(), relative), {
+      recursive: true,
+      withFileTypes: true,
+    });
+    return entries.filter((entry) => entry.isFile()).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** Tabelas do schema com a coluna pedida (para conferir que nenhuma linha sobrou). */
+async function tablesWithColumn(column: string): Promise<string[]> {
+  const result = await getPool().query<{ table_name: string }>(
+    `select table_name from information_schema.columns
+      where table_schema = 'public' and column_name = $1 order by table_name`,
+    [column],
+  );
+  return result.rows.map((row) => row.table_name);
+}
+
+async function rowsReferencing(column: string, id: number): Promise<Record<string, number>> {
+  const leftovers: Record<string, number> = {};
+  for (const table of await tablesWithColumn(column)) {
+    const result = await getPool().query<{ n: string }>(
+      `select count(*)::text as n from public."${table}" where "${column}" = $1`,
+      [id],
+    );
+    const count = Number(result.rows[0]?.n ?? 0);
+    if (count > 0) leftovers[table] = count;
+  }
+  return leftovers;
+}
+
+async function eraseEvents() {
+  return getDb().select().from(activityLog).where(eq(activityLog.event, 'erase'));
+}
+
+describe('exclusão definitiva do cliente (LGPD)', () => {
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+    resetFakeRequest();
+    // Os ids recomeçam a cada teste (RESTART IDENTITY): a pasta clients/{id} do teste anterior
+    // não pode somar arquivos à contagem deste.
+    for (const entry of await readdir(storage.root())) {
+      await rm(path.join(storage.root(), entry), { recursive: true, force: true });
+    }
+  });
+
+  afterEach(async () => {
+    await handle?.stop();
+    handle = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('owner exclui: o cliente e tudo dele saem (nenhuma linha com client_id, filhas em cascata), os arquivos (original, derivados, da lixeira, logo, PDF, temporário da nuvem, sobra) e a pasta; o outro cliente fica intacto (CLIENTES-034 a CLIENTES-037)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const ctx = await contextFor(seeded.owner);
+
+    // Confirmação aparada (CLIENTES-093): espaços em volta não impedem.
+    const result = await deleteClientData(ctx, seeded.client.ulid, {
+      confirmacao: '  Padaria Central  ',
+    });
+
+    // 7 arquivos em clients/{id} (original, miniatura, preview, sobra, miniatura da lixeira, logo,
+    // PDF) + o download da nuvem em tmp/ = 8 que existiam e saíram; 1 pessoa do portal.
+    expect(result).toEqual({ name: 'Padaria Central', files: 8, people: 1 });
+    for (const [label, relative] of Object.entries(seeded.files)) {
+      expect(await exists(relative), label).toBe(false);
+    }
+    expect(await exists(`clients/${seeded.client.id}`)).toBe(false);
+    expect(await exists(seeded.otherFiles.thumb)).toBe(true);
+    expect(await exists(seeded.otherFiles.pdf)).toBe(true);
+
+    const db = getDb();
+    expect(await db.select().from(clients).where(eq(clients.id, seeded.client.id))).toEqual([]);
+    expect(await rowsReferencing('client_id', seeded.client.id)).toEqual({});
+    // Filhas sem client_id (versões, comentários, log de publicação, métricas, mídia do post).
+    expect(await rowsReferencing('post_id', seeded.post.id)).toEqual({});
+    expect(await rowsReferencing('post_id', seeded.deletedPost.id)).toEqual({});
+
+    // O outro cliente: linha, post, mídia e relatório.
+    expect(await db.select().from(clients).where(eq(clients.id, seeded.other.id))).toHaveLength(1);
+    const otherPosts = await db.select().from(posts).where(eq(posts.clientId, seeded.other.id));
+    expect(otherPosts.map((post) => post.caption)).toEqual([seeded.otherCaption]);
+    expect(
+      await db.select().from(mediaAssets).where(eq(mediaAssets.id, seeded.otherAsset.id)),
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(reports).where(eq(reports.clientId, seeded.other.id)),
+    ).toHaveLength(1);
+  });
+
+  it('pessoas: a do portal só deste cliente sai de vez (sessões, push, notificações; o e-mail pode ser convidado de novo); quem tem outro cliente e a equipe da agência ficam; notificações de quem fica que apontam para o cliente saem, as outras ficam (CLIENTES-193, CLIENTES-271)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    await db.insert(notifications).values({
+      type: 'ApprovalDecided',
+      notifiableType: MorphType.User,
+      notifiableId: seeded.gestor.id,
+      data: { cliente: 'Outro Cliente Secreto', post_ulid: '01J00000000000000000000000' },
+    });
+
+    await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+
+    const exclusive = seeded.exclusivePortalUser.id;
+    expect(await db.select().from(users).where(eq(users.id, exclusive))).toEqual([]);
+    expect(await db.select().from(sessions).where(eq(sessions.userId, exclusive))).toEqual([]);
+    expect(
+      await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, exclusive)),
+    ).toEqual([]);
+
+    // Ficam: equipe, owner e o visualizador com outro cliente (ainda vinculado a ele).
+    for (const user of [seeded.owner, seeded.gestor, seeded.creator, seeded.sharedPortalUser]) {
+      expect(await db.select().from(users).where(eq(users.id, user.id)), user.email).toHaveLength(
+        1,
+      );
+    }
+    expect(
+      await db
+        .select()
+        .from(clientUser)
+        .where(
+          and(
+            eq(clientUser.userId, seeded.sharedPortalUser.id),
+            eq(clientUser.clientId, seeded.other.id),
+          ),
+        ),
+    ).toHaveLength(1);
+
+    // Notificações: só a do gestor que não fala deste cliente.
+    const left = await db.select().from(notifications);
+    expect(left.map((row) => [row.notifiableId, row.data])).toEqual([
+      [
+        seeded.gestor.id,
+        { cliente: 'Outro Cliente Secreto', post_ulid: '01J00000000000000000000000' },
+      ],
+    ]);
+
+    // O e-mail volta a ser livre (divergência de AUTH-213: o usuário sai, não fica desativado).
+    const again = await createUser({
+      role: RoleName.ClientViewer,
+      email: seeded.exclusivePortalUser.email,
+      clients: [seeded.other],
+    });
+    expect(again.email).toBe(seeded.exclusivePortalUser.email);
+  });
+
+  it('usuário do portal com vínculo a um cliente arquivado fica (o arquivado conta como vínculo: divergência de CLIENTES-194); só o exclusivo sai', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    await db.update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, seeded.other.id));
+
+    const result = await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+
+    expect(result.people).toBe(1);
+    expect(
+      await db.select().from(users).where(eq(users.id, seeded.sharedPortalUser.id)),
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(clientUser).where(eq(clientUser.userId, seeded.sharedPortalUser.id)),
+    ).toEqual([expect.objectContaining({ clientId: seeded.other.id })]);
+    expect(
+      await db.select().from(users).where(eq(users.id, seeded.exclusivePortalUser.id)),
+    ).toEqual([]);
+  });
+
+  it('corrida com um vínculo novo: outra aba liga a pessoa exclusiva a outro cliente e confirma enquanto a exclusão roda; a pessoa fica, com o vínculo novo e as sessões (a exclusão trava os usuários antes de decidir quem é exclusivo)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    const person = seeded.exclusivePortalUser;
+    const linker = await getPool().connect();
+    let committed = false;
+    try {
+      await linker.query('begin');
+      await linker.query('insert into client_user (client_id, user_id, role) values ($1, $2, $3)', [
+        seeded.other.id,
+        person.id,
+        RoleName.ClientViewer,
+      ]);
+      const linkerPid = (await linker.query<{ pid: number }>('select pg_backend_pid() as pid'))
+        .rows[0]?.pid;
+      const erasing = eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+      // Encadeado pelo banco, não pelo relógio: a exclusão parou numa trava (a do vínculo que
+      // ainda não foi confirmado) — só então o vínculo é confirmado.
+      await vi.waitFor(
+        async () => {
+          const waiting = await getPool().query<{ n: number }>(
+            `select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock' and pid <> $1`,
+            [linkerPid],
+          );
+          expect(waiting.rows[0]?.n ?? 0).toBeGreaterThan(0);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      await linker.query('commit');
+      committed = true;
+      const result = await erasing;
+
+      expect(result.people).toBe(0);
+      expect(await db.select().from(users).where(eq(users.id, person.id))).toHaveLength(1);
+      expect(
+        (await db.select().from(clientUser).where(eq(clientUser.userId, person.id))).map(
+          (row) => row.clientId,
+        ),
+      ).toEqual([seeded.other.id]);
+      expect(await db.select().from(sessions).where(eq(sessions.userId, person.id))).toHaveLength(
+        1,
+      );
+      const [erase] = await eraseEvents();
+      expect(erase?.properties).toMatchObject({ pessoas_removidas: 0 });
+    } finally {
+      if (!committed) await linker.query('rollback').catch(() => undefined);
+      linker.release();
+    }
+  });
+
+  it('duas exclusões com um usuário do portal em comum (cada uma de um cliente, ao mesmo tempo): no fim ele sai, contado uma vez — nunca fica sem cliente nenhum', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    const outcomes = await Promise.all([
+      eraseClient(seeded.client.id, { causerId: seeded.owner.id }),
+      eraseClient(seeded.other.id, { causerId: seeded.owner.id }),
+    ]);
+    // Em qualquer ordem: a exclusiva e a compartilhada saem, cada uma contada uma vez.
+    expect(outcomes.reduce((sum, outcome) => sum + outcome.people, 0)).toBe(2);
+    for (const user of [seeded.sharedPortalUser, seeded.exclusivePortalUser]) {
+      expect(await db.select().from(users).where(eq(users.id, user.id)), user.email).toEqual([]);
+    }
+    expect(await db.select().from(clients)).toEqual([]);
+    expect(await eraseEvents()).toHaveLength(2);
+  });
+
+  it('auditoria: saem as linhas do cliente, dos registros dele (post, conta, nuvem) e da pessoa removida; fica um único "erase" com client_id, nome e pessoas_removidas, por quem excluiu; a do outro cliente fica (CLIENTES-038, CLIENTES-301, MIDIA-404)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    await db.insert(activityLog).values({
+      logName: 'Client',
+      description: 'updated',
+      event: 'updated',
+      subjectType: MorphType.Client,
+      subjectId: seeded.other.id,
+      properties: { attributes: { name: 'Outro Cliente Secreto' } },
+    });
+
+    await deleteClientData(await contextFor(seeded.owner), seeded.client.ulid, {
+      confirmacao: 'Padaria Central',
+    });
+
+    const rows = await db.select().from(activityLog);
+    expect(rows.map((row) => row.event).sort()).toEqual(['erase', 'updated']);
+    expect(rows.find((row) => row.event === 'updated')?.subjectId).toBe(seeded.other.id);
+    const [erase] = await eraseEvents();
+    expect(erase).toMatchObject({
+      logName: 'Client',
+      description: 'Cliente e todos os seus dados excluídos definitivamente (LGPD)',
+      subjectType: null,
+      subjectId: null,
+      causerType: MorphType.User,
+      causerId: seeded.owner.id,
+      properties: { client_id: seeded.client.id, nome: 'Padaria Central', pessoas_removidas: 1 },
+    });
+  });
+
+  it('confirmação: nome diferente (até em maiúsculas), vazio, só espaços, com NUL ou maior que 255 → erro no campo com a mensagem, sem 500 e nada apagado (CLIENTES-093, CLIENTES-094)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const ctx = await contextFor(seeded.owner);
+    const cases: Array<[string | null, string]> = [
+      ['padaria central', LGPD_MESSAGES.confirmMismatch],
+      ['Padaria', LGPD_MESSAGES.confirmMismatch],
+      ['Padaria\u0000', LGPD_MESSAGES.confirmMismatch],
+      ['x'.repeat(300), LGPD_MESSAGES.confirmMismatch],
+      ['', LGPD_MESSAGES.confirmRequired],
+      ['   ', LGPD_MESSAGES.confirmRequired],
+      [null, LGPD_MESSAGES.confirmRequired],
+    ];
+    for (const [typed, message] of cases) {
+      const error = await deleteClientData(ctx, seeded.client.ulid, { confirmacao: typed }).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error, String(typed)).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).fieldErrors.confirmacao, String(typed)).toEqual([message]);
+    }
+    expect(
+      await getDb().select().from(clients).where(eq(clients.id, seeded.client.id)),
+    ).toHaveLength(1);
+    expect(await exists(seeded.files.original)).toBe(true);
+    expect(await eraseEvents()).toEqual([]);
+
+    // Pela Server Action: o erro volta com o valor digitado limpo e cortado (o campo não perde).
+    await signIn(seeded.owner.id);
+    const form = new FormData();
+    form.set('confirmacao', `Padaria\u0000 ${'y'.repeat(400)}`);
+    const failure = await deleteClientDataAction(seeded.client.ulid, form);
+    expect(failure).toMatchObject({
+      ok: false,
+      status: 422,
+      errors: { confirmacao: [LGPD_MESSAGES.confirmMismatch] },
+    });
+    const kept = (failure as { values?: { confirmacao?: string } }).values?.confirmacao ?? '';
+    expect(kept).not.toContain('\u0000');
+    expect(kept.length).toBe(255);
+  });
+
+  it('só o owner (delete): admin e gestor → 403 mesmo com o nome certo e antes de olhar a confirmação; criador e portal também (também no cliente arquivado); cliente inexistente → 404 (CLIENTES-127)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const admin = await createUser({ role: RoleName.Admin });
+    for (const user of [admin, seeded.gestor, seeded.creator, seeded.exclusivePortalUser]) {
+      const ctx = await contextFor(user);
+      for (const confirmacao of ['Padaria Central', 'nome errado', '']) {
+        await expect(
+          deleteClientData(ctx, seeded.client.ulid, { confirmacao }),
+          `${user.email} ${confirmacao}`,
+        ).rejects.toBeInstanceOf(ForbiddenError);
+      }
+    }
+    expect(
+      await getDb().select().from(clients).where(eq(clients.id, seeded.client.id)),
+    ).toHaveLength(1);
+
+    const owner = await contextFor(seeded.owner);
+    await expect(
+      deleteClientData(owner, '01HZZZZZZZZZZZZZZZZZZZZZZZ', { confirmacao: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      deleteClientData(owner, 'nao-e-ulid\u0000', { confirmacao: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    // Arquivado: a policy continua valendo (só o owner).
+    await getDb()
+      .update(clients)
+      .set({ deletedAt: new Date() })
+      .where(eq(clients.id, seeded.client.id));
+    for (const user of [admin, seeded.gestor]) {
+      await expect(
+        deleteClientData(await contextFor(user), seeded.client.ulid, {
+          confirmacao: 'Padaria Central',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+    }
+    expect(await exists(seeded.files.original)).toBe(true);
+    expect(await eraseEvents()).toEqual([]);
+  });
+
+  it('cliente arquivado entre a abertura da página e o envio (aba velha, outra pessoa): a Server Action exclui de vez (linhas, pessoa exclusiva e arquivos saem) e volta com a mensagem de excluído — nunca "já tinha sido excluído" sem apagar nada; endereço que nunca existiu → "não encontrado" no formulário, sem dizer que excluiu (CLIENTES-034, CLIENTES-095)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const db = getDb();
+    await db.update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, seeded.client.id));
+    await signIn(seeded.owner.id);
+    const form = new FormData();
+    form.set('confirmacao', 'Padaria Central');
+
+    const outcome = await excluirCliente(seeded.client.ulid, null, form).catch((e: unknown) => e);
+    const target = redirectTarget(outcome) ?? '';
+    expect(target).not.toContain('cliente-ja-excluido');
+    const match = /^\/painel\/clientes\?retorno=([^&]+)$/.exec(target);
+    expect(match, target).not.toBeNull();
+    const flash = await takeFlash(seeded.owner.id, decodeURIComponent(match?.[1] ?? ''));
+    expect(flash?.message).toBe(clientErasedMessage('Padaria Central', 8, 1));
+    expect(await db.select().from(clients).where(eq(clients.id, seeded.client.id))).toEqual([]);
+    expect(await db.select().from(posts).where(eq(posts.clientId, seeded.client.id))).toEqual([]);
+    expect(
+      await db.select().from(users).where(eq(users.id, seeded.exclusivePortalUser.id)),
+    ).toEqual([]);
+    for (const relative of Object.values(seeded.files)) {
+      expect(await exists(relative), relative).toBe(false);
+    }
+    const [erase] = await eraseEvents();
+    expect(erase?.properties).toMatchObject({
+      client_id: seeded.client.id,
+      client_ulid: seeded.client.ulid,
+    });
+
+    // De novo (aba velha): agora sim, "já tinha sido excluído" — há o registro da exclusão.
+    const again = await excluirCliente(seeded.client.ulid, null, form).catch((e: unknown) => e);
+    expect(redirectTarget(again)).toBe(withPanelNotice(CLIENT_ROUTES.list, 'cliente-ja-excluido'));
+
+    // Um endereço que nunca existiu (ou malformado, com NUL) não ganha a garantia de exclusão.
+    for (const ulid of ['01HZZZZZZZZZZZZZZZZZZZZZZZ', 'nao-e-ulid\u0000']) {
+      const missing = await deleteClientDataAction(ulid, form);
+      expect(missing, ulid).toMatchObject({
+        ok: false,
+        status: 404,
+        message: expect.stringContaining('Não encontramos este cliente'),
+      });
+      expect(JSON.stringify(missing)).not.toContain('cliente-ja-excluido');
+    }
+    expect(await eraseEvents()).toHaveLength(1);
+  });
+
+  it('Server Action: volta para /painel/clientes com a mensagem do Laravel (aviso de leitura única); de novo (clique duplo, outra aba): volta para a lista com "já tinha sido excluído" (CLIENTES-095)', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    await signIn(seeded.owner.id);
+    const form = new FormData();
+    form.set('confirmacao', 'Padaria Central');
+
+    const first = await excluirCliente(seeded.client.ulid, null, form).catch((e: unknown) => e);
+    const target = redirectTarget(first) ?? '';
+    const match = /^\/painel\/clientes\?retorno=([^&]+)$/.exec(target);
+    expect(match, target).not.toBeNull();
+    const flash = await takeFlash(seeded.owner.id, decodeURIComponent(match?.[1] ?? ''));
+    expect(flash).toMatchObject({
+      tone: 'success',
+      message: clientErasedMessage('Padaria Central', 8, 1),
+    });
+    expect(flash?.message).toBe(
+      'Cliente "Padaria Central" excluído definitivamente: 8 arquivo(s) e 1 usuário(s) do portal removidos. Isto não pode ser desfeito.',
+    );
+
+    const second = await excluirCliente(seeded.client.ulid, null, form).catch((e: unknown) => e);
+    expect(redirectTarget(second)).toBe(withPanelNotice(CLIENT_ROUTES.list, 'cliente-ja-excluido'));
+    expect(await eraseEvents()).toHaveLength(1);
+  });
+
+  it('duas exclusões ao mesmo tempo (duas abas, duas pessoas): uma exclui, a outra recebe "não encontrado"; um único erase', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const secondOwner = await createUser({ role: RoleName.Owner });
+    const outcomes = await Promise.allSettled([
+      deleteClientData(await contextFor(seeded.owner), seeded.client.ulid, {
+        confirmacao: 'Padaria Central',
+      }),
+      deleteClientData(await contextFor(secondOwner), seeded.client.ulid, {
+        confirmacao: 'Padaria Central',
+      }),
+    ]);
+    const fulfilled = outcomes.filter((outcome) => outcome.status === 'fulfilled');
+    const rejected = outcomes.filter((outcome) => outcome.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(NotFoundError);
+    expect(await eraseEvents()).toHaveLength(1);
+    expect(await getDb().select().from(clients).where(eq(clients.id, seeded.client.id))).toEqual(
+      [],
+    );
+  });
+
+  it('o banco recusa no meio: nada sai (nem linha, nem pessoa, nem arquivo, nem auditoria); depois, tentar de novo exclui', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    const pool = getPool();
+    await pool.query(`create or replace function zz_recusa_exclusao() returns trigger language plpgsql as $$
+      begin raise exception 'exclusão recusada no teste'; end; $$`);
+    await pool.query(
+      'create trigger zz_recusa_exclusao before delete on clients for each row execute function zz_recusa_exclusao()',
+    );
+    const db = getDb();
+    const auditBefore = (await db.select().from(activityLog)).length;
+    try {
+      await expect(eraseClient(seeded.client.id, { causerId: seeded.owner.id })).rejects.toThrow();
+      expect(await db.select().from(clients).where(eq(clients.id, seeded.client.id))).toHaveLength(
+        1,
+      );
+      expect(
+        await db.select().from(users).where(eq(users.id, seeded.exclusivePortalUser.id)),
+      ).toHaveLength(1);
+      expect((await db.select().from(notifications)).length).toBe(3);
+      expect((await db.select().from(activityLog)).length).toBe(auditBefore);
+      for (const relative of Object.values(seeded.files)) {
+        expect(await exists(relative), relative).toBe(true);
+      }
+    } finally {
+      await pool.query('drop trigger if exists zz_recusa_exclusao on clients');
+      await pool.query('drop function if exists zz_recusa_exclusao()');
+    }
+    const result = await eraseClient(seeded.client.id, { causerId: seeded.owner.id });
+    expect(result).toEqual({ name: 'Padaria Central', files: 8, people: 1 });
+    expect(await eraseEvents()).toHaveLength(1);
+  });
+
+  it('arquivo que não sai depois do commit fica para a limpeza de hora em hora: a pasta clients/{id} sem cliente sai depois de 1 h sem mudança (também a do cliente mais novo); a do arquivado e a de um id que nunca existiu ficam', async () => {
+    const seeded = await seedClientWithEverything(storage.root());
+    // O cliente mais novo (maior id) é o que sai: a varredura usa a sequência, não o maior id.
+    const newest = await createClient({ name: 'Cliente Mais Novo' });
+    await mkdir(path.join(storage.root(), `clients/${newest.id}/derivados`), { recursive: true });
+    await writeFile(path.join(storage.root(), `clients/${newest.id}/derivados/x.webp`), 'X');
+    await getDb()
+      .update(clients)
+      .set({ deletedAt: new Date() })
+      .where(eq(clients.id, seeded.other.id));
+    await mkdir(path.join(storage.root(), 'clients/999999'), { recursive: true });
+    await writeFile(path.join(storage.root(), 'clients/999999/nao-mexer.txt'), 'importado');
+
+    const removeTree = vi
+      .spyOn(localStorage, 'removeTree')
+      .mockRejectedValueOnce(Object.assign(new Error('permissão negada'), { code: 'EACCES' }))
+      .mockRejectedValueOnce(Object.assign(new Error('permissão negada'), { code: 'EACCES' }));
+    const first = await eraseClient(seeded.client.id, { causerId: null });
+    const second = await eraseClient(newest.id, { causerId: null });
+    // Só o temporário da nuvem (fora da pasta) saiu; a pasta ficou.
+    expect(first.files).toBe(1);
+    expect(second.files).toBe(0);
+    expect(await filesUnder(`clients/${seeded.client.id}`)).toBe(7);
+    removeTree.mockRestore();
+
+    // Ainda dentro da hora de carência: nada sai.
+    expect(await sweepOrphanClientFolders({ now: new Date() })).toBe(0);
+    // Na limpeza de hora em hora, 2 h depois: saem as duas pastas sem cliente.
+    const outcome = await cleanupTemporaryMedia(new Date(Date.now() + 2 * HOUR), logger);
+    expect(outcome.orphanFolders).toBe(2);
+    expect(await exists(`clients/${seeded.client.id}`)).toBe(false);
+    expect(await exists(`clients/${newest.id}`)).toBe(false);
+    // Arquivado (soft delete) e id que a sequência nunca entregou ficam.
+    expect(await exists(seeded.otherFiles.thumb)).toBe(true);
+    expect(await exists('clients/999999/nao-mexer.txt')).toBe(true);
+    // Idempotente.
+    expect(await sweepOrphanClientFolders({ now: new Date(Date.now() + 3 * HOUR) })).toBe(0);
+  });
+
+  it('corrida com a miniatura: o cliente sai enquanto o worker grava os derivados; o job vê a mídia sumida e apaga o que gravou; a pasta vazia que sobra a limpeza leva', async () => {
+    const client = await createClient({ name: 'Cliente da Corrida' });
+    const original = `clients/${client.id}/midia/original.jpg`;
+    await mkdir(path.dirname(path.join(storage.root(), original)), { recursive: true });
+    await writeFile(path.join(storage.root(), original), await jpeg(640, 800));
+    const asset = await createMediaAsset({
+      clientId: client.id,
+      localPath: original,
+      processingStatus: MediaProcessingStatus.Pending,
+    });
+
+    const realWrite = localStorage.write.bind(localStorage);
+    let erased = false;
+    vi.spyOn(localStorage, 'write').mockImplementation(async (relative, content) => {
+      if (!erased) {
+        erased = true;
+        // A exclusão inteira (commit e arquivos) acontece entre o render e a gravação.
+        await eraseClient(client.id, { causerId: null });
+      }
+      return realWrite(relative, content);
+    });
+
+    expect(await generateMediaDerivatives(asset.id)).toBe('skipped');
+    expect(erased).toBe(true);
+    expect(await filesUnder(`clients/${client.id}`)).toBe(0);
+    expect(await getDb().select().from(mediaAssets).where(eq(mediaAssets.id, asset.id))).toEqual(
+      [],
+    );
+    expect(await sweepOrphanClientFolders({ now: new Date(Date.now() + 2 * HOUR) })).toBe(1);
+    expect(await exists(`clients/${client.id}`)).toBe(false);
+  });
+
+  it('corrida com o PDF mensal: o cliente sai enquanto o Chromium imprime; a gravação vê o pedido sumido, apaga o PDF e não cria relatório', async () => {
+    const client = await createClient({ name: 'Cliente do PDF' });
+    await createSocialAccount({ clientId: client.id });
+    const month = '2026-11';
+    const request = await withTransaction(async (tx) => {
+      await lockReportMonth(tx, client.id, month);
+      return (
+        await openReportRequest(tx, {
+          clientId: client.id,
+          month,
+          requestedBy: null,
+          send: true,
+          now: new Date(),
+        })
+      ).request;
+    });
+    const renderer: PdfRenderer = {
+      async render() {
+        await eraseClient(client.id, { causerId: null });
+        return { pdf: Buffer.from(`%PDF-1.4\n${'x'.repeat(2000)}\n%%EOF`), blockedRequests: [] };
+      },
+    };
+    const outcome = await runGenerateMonthlyReport(
+      { clientId: client.id, month, send: true, requestId: request.id, generatedBy: null },
+      { logger, renderer },
+    );
+    expect(['superseded', 'client_unavailable']).toContain(outcome);
+    expect(await getDb().select().from(reports).where(eq(reports.clientId, client.id))).toEqual([]);
+    expect(await filesUnder(`clients/${client.id}`)).toBe(0);
+  });
+
+  it('corrida com o envio do dia 1: o cliente do meio é excluído de vez enquanto o laço enfileira o anterior; ele é só pulado (uma linha no resultado), sem pedido recriado e sem deixar o job falho; os outros entram na fila', async () => {
+    const make = async (name: string) => {
+      const client = await createClient({ name, timezone: 'America/Sao_Paulo' });
+      await createSocialAccount({ clientId: client.id });
+      return client;
+    };
+    const first = await make('Cliente A');
+    const middle = await make('Cliente B');
+    const last = await make('Cliente C');
+    const queue = getQueue(QueueName.Reports);
+    await queue.obliterate({ force: true });
+    const original = queue.addBulk.bind(queue);
+    let calls = 0;
+    // Encadeado na chamada (sem depender de relógio): ao enfileirar o primeiro, a exclusão do
+    // cliente do meio roda inteira.
+    vi.spyOn(queue, 'addBulk').mockImplementation(async (list) => {
+      calls += 1;
+      if (calls === 1) {
+        await eraseClient(middle.id, { causerId: null });
+      }
+      return original(list);
+    });
+    const log = captureLogger();
+    const result = await dispatchMonthlyReports({
+      now: new Date('2026-10-01T09:00:00.000Z'),
+      logger: log.logger,
+    });
+    expect(result.queued).toBe(2);
+    expect(result.skipped).toBe(1);
+    expect(result.lines).toContain(
+      'Cliente B: cliente excluído ou arquivado durante o envio; nada a enviar.',
+    );
+    const jobs = await queue.getJobs(['waiting', 'prioritized', 'delayed']);
+    expect(jobs.map((job) => (job.data as { clientId: number }).clientId).sort()).toEqual(
+      [first.id, last.id].sort(),
+    );
+    expect(
+      await getPool().query('select 1 from report_requests where client_id = $1', [middle.id]),
+    ).toMatchObject({ rowCount: 0 });
+    expect(log.withMessage('Relatório mensal: cliente ficou de fora do envio')).toEqual([]);
+    await queue.obliterate({ force: true });
+  });
+
+  it('"Tentar de novo" num job falho de cliente excluído termina limpo: o PDF diz que não é mais necessário e só sai da lista; a miniatura volta à fila e termina sem gravar nada (sem 500, sem laço, sem arquivo ou linha recriados)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const client = await createClient({ name: 'Cliente com Job Falho' });
+    await createSocialAccount({ clientId: client.id });
+    const month = '2026-11';
+    const request = await withTransaction(async (tx) => {
+      await lockReportMonth(tx, client.id, month);
+      return (
+        await openReportRequest(tx, {
+          clientId: client.id,
+          month,
+          requestedBy: null,
+          send: false,
+          now: new Date(),
+        })
+      ).request;
+    });
+    const original = `clients/${client.id}/midia/original.jpg`;
+    await mkdir(path.dirname(path.join(storage.root(), original)), { recursive: true });
+    await writeFile(path.join(storage.root(), original), await jpeg(320, 400));
+    const asset = await createMediaAsset({
+      clientId: client.id,
+      localPath: original,
+      processingStatus: MediaProcessingStatus.Pending,
+    });
+    const neverRender: PdfRenderer = {
+      async render() {
+        throw new Error('Chromium caiu');
+      },
+    };
+    const [pdfJob, thumbJob] = await createFailedJobs([
+      {
+        name: JobName.GenerateMonthlyReport,
+        payload: {
+          clientId: client.id,
+          month,
+          send: false,
+          requestId: request.id,
+          generatedBy: null,
+        },
+        before: (data, context) =>
+          runGenerateMonthlyReport(data as never, {
+            logger: context.logger,
+            renderer: neverRender,
+          }),
+      },
+      {
+        name: JobName.GenerateMediaDerivatives,
+        payload: { assetId: asset.id },
+        message: 'disco cheio',
+      },
+    ]);
+
+    await eraseClient(client.id, { causerId: owner.id });
+
+    const ctx = await contextFor(owner);
+    const pdfRetry = await retryFailedJob(ctx, { ref: `${QueueName.Reports}:${pdfJob?.id}` });
+    expect(pdfRetry.message).toBe(
+      `Job generate-monthly-report (${pdfJob?.id}) devolvido à fila reports, mas o PDF desse mês já foi pedido de novo ou não é mais necessário: ele só sai desta lista. Acompanhe o PDF em Relatórios ("Gerar PDF" pede outro).`,
+    );
+    const thumbRetry = await retryFailedJob(ctx, { ref: `${QueueName.Default}:${thumbJob?.id}` });
+    expect(thumbRetry.message).toContain('devolvido à fila default');
+
+    handle = await startWorker({
+      processors: {
+        [JobName.GenerateMonthlyReport]: (data, context) =>
+          runGenerateMonthlyReport(data, { logger: context.logger, renderer: neverRender }),
+        [JobName.GenerateMediaDerivatives]: (data, context) =>
+          generateMediaDerivatives(data.assetId, context.logger),
+      },
+      schedulers: [],
+      queues: [QueueName.Reports, QueueName.Default],
+    });
+    await vi.waitFor(
+      async () => {
+        const reportsJob = await getQueue(QueueName.Reports).getJob(String(pdfJob?.id));
+        const defaultJob = await getQueue(QueueName.Default).getJob(String(thumbJob?.id));
+        expect(reportsJob?.returnvalue).toBe('skipped');
+        expect(defaultJob?.returnvalue).toBe('skipped');
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    expect(await getQueue(QueueName.Reports).getFailedCount()).toBe(0);
+    expect(await getQueue(QueueName.Default).getFailedCount()).toBe(0);
+    expect(await getDb().select().from(reports).where(eq(reports.clientId, client.id))).toEqual([]);
+    expect(await getDb().select().from(mediaAssets).where(eq(mediaAssets.id, asset.id))).toEqual(
+      [],
+    );
+    expect(await filesUnder(`clients/${client.id}`)).toBe(0);
+    expect(
+      (await getDb().execute(sql`select count(*)::int as n from clients where id = ${client.id}`))
+        .rows[0],
+    ).toEqual({ n: 0 });
+  });
+});

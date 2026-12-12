@@ -121,6 +121,20 @@ test('o portal não tem configurações nem integrações: as duas rotas respond
   }
 });
 
+test('rotas que no Laravel davam o 405 em inglês, abertas pela barra de endereços: /sair e /redefinir-senha sem token dão o 404 em pt-BR, no molde das outras páginas de erro (TELAS-403)', async ({
+  page,
+}) => {
+  for (const path of ['/sair', '/redefinir-senha']) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(404);
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Página não encontrada' }),
+    ).toBeVisible();
+    await expect(page.getByText('O endereço não existe ou o registro foi removido.')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
+  }
+});
+
 test('criador não vê Integrações nem Configurações e recebe 403 ao abrir pela URL', async ({
   page,
 }) => {

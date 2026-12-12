@@ -520,6 +520,148 @@ describe('batimento do worker (runHeartbeat)', () => {
     expect(quiet.failedJobs).toBe(0);
   });
 
+  it('dois batimentos sobrepostos com o alerta do primeiro recusado devagar: o segundo espera o primeiro (não registra "já enviado" nem avança a janela) e o terceiro manda o alerta, uma vez só', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    await seedBeat(minutesBefore(5));
+    expect((await runHeartbeat({ now: NOW, logger: log.logger })).failedJobs).toBe(0);
+    const [job] = await createFailedJobs([{ name: JobName.CleanupTempMedia, payload: {} }]);
+    await setFailedAt(QueueName.Default, String(job?.id), new Date(NOW.getTime() + 2 * 60_000));
+    // O banco recusa a linha do alerta depois de 1,5 s: o primeiro batimento fica com a trava de
+    // 12 h na mão, sem ter comitado, enquanto o segundo começa.
+    await getDb().execute(
+      sql.raw(`
+        create or replace function zz_recusa_devagar() returns trigger as $$
+        begin perform pg_sleep(1.5); raise exception 'gravação recusada'; end $$ language plpgsql;
+        create trigger zz_recusa_devagar before insert on notifications
+          for each row execute function zz_recusa_devagar();
+      `),
+    );
+    let first: Awaited<ReturnType<typeof runHeartbeat>>;
+    let second: Awaited<ReturnType<typeof runHeartbeat>>;
+    try {
+      const firstRun = runHeartbeat({
+        now: new Date(NOW.getTime() + 5 * 60_000),
+        logger: log.logger,
+      });
+      // Encadeado, sem depender de relógio: o segundo só começa quando o primeiro já está dentro
+      // do INSERT do alerta (preso no pg_sleep do gatilho). A espera exclui a própria conexão e a
+      // própria consulta, que também contém o padrão e estaria "ativa" enquanto roda.
+      for (let i = 0; i < 400; i++) {
+        const busy = await getDb().execute(
+          sql`select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state = 'active' and query ilike '%insert into "notifications"%' and query not ilike '%pg_stat_activity%'`,
+        );
+        if (busy.rows.length > 0) break;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const secondRun = runHeartbeat({
+        now: new Date(NOW.getTime() + 5 * 60_000 + 6_000),
+        logger: log.logger,
+      });
+      [first, second] = await Promise.all([firstRun, secondRun]);
+    } finally {
+      await getDb().execute(
+        sql.raw(
+          'drop trigger if exists zz_recusa_devagar on notifications; drop function if exists zz_recusa_devagar();',
+        ),
+      );
+    }
+    expect(first.alerts.jobs_falhados).toBe('failed');
+    // O segundo não viu a trava de 12 h do primeiro (que ainda podia falhar): esperou e contou.
+    expect(second.alerts.jobs_falhados).not.toBe('cooldown');
+    expect(second.lines).not.toContain(
+      'Alerta "jobs_falhados" já enviado nas últimas 12h; não repetido.',
+    );
+    expect(await alertRows(owner.id)).toEqual([]);
+
+    const third = await runHeartbeat({
+      now: new Date(NOW.getTime() + 10 * 60_000),
+      logger: log.logger,
+    });
+    expect(third.failedJobs).toBe(1);
+    expect(third.alerts.jobs_falhados).toBe('sent');
+    expect(kindsOf(await alertRows(owner.id))).toEqual(['jobs_falhados']);
+    expect(mailsTo(owner.email)).toHaveLength(1);
+    const quiet = await runHeartbeat({
+      now: new Date(NOW.getTime() + 15 * 60_000),
+      logger: log.logger,
+    });
+    expect(quiet.failedJobs).toBe(0);
+    expect(kindsOf(await alertRows(owner.id))).toEqual(['jobs_falhados']);
+  });
+
+  it('batimento que espera além do prazo (outro preso com a trava): sai sem gravar, sem contar e sem avançar a janela, com uma linha curta no log', async () => {
+    await createUser({ role: RoleName.Owner });
+    await seedBeat(minutesBefore(5));
+    const { getPool } = await import('@/server/db/client');
+    const holder = await getPool().connect();
+    try {
+      await holder.query('select pg_advisory_lock(hashtextextended($1, 0))', [
+        'system-heartbeat:run:scheduler',
+      ]);
+      const outcome = await runHeartbeat({ now: NOW, logger: log.logger, lockWaitMs: 50 });
+      expect(outcome.skipped).toBe(true);
+      expect(outcome.failedJobs).toBeNull();
+      expect(log.text()).toContain('Batimento ignorado: outro batimento ainda está em andamento.');
+      // Nada gravado: o batimento continua o semeado.
+      expect((await beatRow())?.lastRunAt?.toISOString()).toBe(minutesBefore(5).toISOString());
+      await whenRedisReady(getRedis());
+      expect(await getRedis().zscore(failedWindowKey(), 'fim')).toBeNull();
+    } finally {
+      await holder.query('select pg_advisory_unlock_all()');
+      holder.release();
+    }
+  });
+
+  it('o unlock da trava falha com a conexão viva: a conexão é descartada (o Postgres solta a trava) em vez de voltar ao pool presa; o batimento seguinte, em outra conexão, não espera nem sai "ignorado"', async () => {
+    await createUser({ role: RoleName.Owner });
+    await seedBeat(minutesBefore(5));
+    const { getPool } = await import('@/server/db/client');
+    const pool = getPool();
+    const originalConnect = pool.connect.bind(pool);
+    // Só a conexão do primeiro batimento recusa o unlock (a consulta falha, a conexão segue viva).
+    const spy = vi.spyOn(pool, 'connect').mockImplementationOnce(async () => {
+      const client = await originalConnect();
+      const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = (
+        ...args: unknown[]
+      ) =>
+        typeof args[0] === 'string' && args[0].includes('pg_advisory_unlock')
+          ? Promise.reject(new Error('unlock recusado no teste'))
+          : query(...args);
+      return client;
+    });
+    const advisoryHeld = async () =>
+      (
+        await pool.query<{ n: number }>(
+          `select count(*)::int as n from pg_locks where locktype = 'advisory' and granted`,
+        )
+      ).rows[0]?.n ?? 0;
+    try {
+      const first = await runHeartbeat({ now: NOW, logger: log.logger });
+      expect(first.skipped).not.toBe(true);
+      expect(log.text()).toContain(
+        'Batimento: não foi possível soltar a trava (a conexão é descartada)',
+      );
+      // A trava sai com a conexão descartada (o fim da sessão no servidor é assíncrono).
+      await vi.waitFor(async () => expect(await advisoryHeld()).toBe(0), { timeout: 5_000 });
+    } finally {
+      spy.mockRestore();
+    }
+    // Outra conexão segura a do pool ocupada: o batimento seguinte pega uma conexão nova.
+    const busy = await pool.connect();
+    try {
+      const second = await runHeartbeat({
+        now: new Date(NOW.getTime() + 5 * 60_000),
+        logger: log.logger,
+        lockWaitMs: 200,
+      });
+      expect(second.skipped).not.toBe(true);
+      expect(second.failedJobs).not.toBeNull();
+    } finally {
+      busy.release();
+    }
+  });
+
   it('o banco recusa o alerta de jobs falhados na primeira contagem (sem janela guardada): o começo da janela fica guardado e o batimento seguinte conta a falha e manda o alerta', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     await seedBeat(minutesBefore(5));

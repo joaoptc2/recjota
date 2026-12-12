@@ -9,7 +9,7 @@ import { cloudConnectionPolicy } from '@/server/authz/policies/cloud-connection'
 import { assertCan } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
-import { cloudConnections, mediaAssets, mediaFolders } from '@/server/db/schema';
+import { clients, cloudConnections, mediaAssets, mediaFolders } from '@/server/db/schema';
 import {
   CloudApiError,
   CloudDownloadTooLargeError,
@@ -308,7 +308,7 @@ export async function runCloudImport(
     }
     const client = await findConnectionClient(data.clientId).catch(() => null);
     if (client === null) {
-      throw new ImportRefused(CLOUD_MESSAGES.clientGone);
+      throw new ImportRefused(CLOUD_MESSAGES.importClientGone);
     }
     const factory =
       deps.storage ?? ((provider: CloudProvider) => getCloudStorage(provider, { logger }));
@@ -416,6 +416,18 @@ export async function runCloudImport(
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended(${`media-upload:${data.clientId}:${downloaded.sha256}`}, 0))`,
       );
+      // O cliente segue ativo até o commit (FOR KEY SHARE: a exclusão definitiva, que trava a
+      // linha com FOR UPDATE, espera este commit ou é esperada; ARQUITETURA §30). Excluído ou
+      // arquivado no meio do download → recusa com a mensagem, e o `catch` apaga os derivados.
+      const [alive] = await tx
+        .select({ id: clients.id })
+        .from(clients)
+        .where(and(eq(clients.id, data.clientId), isNull(clients.deletedAt)))
+        .for('key share')
+        .limit(1);
+      if (alive === undefined) {
+        throw new ImportRefused(CLOUD_MESSAGES.importClientGone);
+      }
       // Já vinculado com o mesmo conteúdo (outro import terminou antes, ou só os metadados
       // mudaram) → o existente. Conteúdo diferente → segue e cria a versão nova (MIDIA-400).
       const current = await findLinkedAsset(tx, data, file.id);

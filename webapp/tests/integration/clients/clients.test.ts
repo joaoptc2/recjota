@@ -163,7 +163,12 @@ describe('clientes: lista e detalhe', () => {
     });
     // Cor vazia conta como ausente (CLIENTES-308).
     expect(detail.primaryColor).toBeNull();
-    expect(detail.permissions).toEqual({ update: true, editSettings: true, manageTeam: true });
+    expect(detail.permissions).toEqual({
+      update: true,
+      delete: true,
+      editSettings: true,
+      manageTeam: true,
+    });
 
     const configured = await makeClient({
       settings: { approvalDeadlineHours: 24, autoPublishOnApproval: true, minApprovals: 2 },
@@ -185,11 +190,13 @@ describe('clientes: lista e detalhe', () => {
     const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
     expect((await getClientDetail(await contextFor(criador), client.ulid)).permissions).toEqual({
       update: false,
+      delete: false,
       editSettings: false,
       manageTeam: false,
     });
     expect((await getClientDetail(await contextFor(gestor), client.ulid)).permissions).toEqual({
       update: true,
+      delete: false,
       editSettings: true,
       manageTeam: true,
     });

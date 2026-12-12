@@ -6,8 +6,6 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
 ## Fase D — Operação
 
-- LGPD: mídia de cliente excluído (definitivo ou soft-deleted) ainda é
-  servida em alguns caminhos.
 - Importador do Laravel: aceitar hashes bcrypt; recusar tabela de usuários não
   vazia; importar só o pedido de aprovação pendente mais recente por
   (`post_id`, `post_version`) por causa do índice da migration 0003;
@@ -25,10 +23,12 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   volta). Ainda processando (IN_PROGRESS, só o container criado), sem marca.
   Sem a marca, a primeira reconsulta que cair depois do prazo descarta o
   container como no Laravel, e o retry pode publicar em dobro.
-- LGPD (passo D3): a exclusão do cliente apaga `reports` e `report_requests`
-  pelas FKs, mas não os PDFs em `STORAGE_PATH/clients/{id}/relatorios/`;
-  apagá-los (e incluí-los na exportação) com `reportPathsOfClients` (§28,
-  "Contratos para o D3/D4").
+- Importador (passo D4), LGPD (§30, "Contratos para o D4"): não importar o
+  usuário do portal que o Laravel deixou em soft delete numa exclusão de
+  cliente; acertar as sequências (`setval`) antes de copiar `clients/{id}` ou
+  de ligar o worker (a varredura de pastas órfãs usa a sequência de
+  `clients`). `docs/DEPLOY.md`: o proxy não corta nem guarda em buffer a
+  resposta longa da exportação do .zip.
 - Importador (passo D4): copiar os PDFs dos relatórios do Laravel
   (`storage/app/<path>`) para `STORAGE_PATH/<path>`, no mesmo caminho relativo
   (reescrevendo-o se o id do cliente mudar); `report_requests` não se importa
@@ -59,10 +59,6 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   (§26): `/api/oauth/google/callback` no Google Cloud (o `GOOGLE_REDIRECT_URI`)
   e `/api/oauth/microsoft/callback` no Entra ID (o `MS_REDIRECT_URI`); no
   Laravel eram `/oauth/{google|microsoft}/callback`.
-- LGPD: a exclusão do cliente apaga também os downloads da nuvem para
-  publicar (`STORAGE_PATH/tmp/nuvem-<ulid>.bin`, CLIENTES-302) e decide a
-  auditoria com alvo `CloudConnection` (MIDIA-404); a exportação lista
-  `conexoes_nuvem` sem tokens (§26).
 
 ## Fase E — Revisão
 
@@ -119,6 +115,15 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   `publish_meta.unanswered_at`) até PUBLISHED, ERROR ou EXPIRED e, nesse
   caso, não descartá-lo na recusa da segunda chamada, com teste que segue a
   sequência prazo → FINISHED → recusa 100 → "Publicar de novo".
+
+- LGPD, exportação (ARQUITETURA §30, "O .zip passa pela memória do
+  navegador"): com JavaScript, o botão lê o .zip inteiro (`response.blob()`)
+  antes de salvar. Trocar por download nativo em stream — o POST do formulário
+  depois de uma pré-checagem que não consome o limite, ou uma URL GET de uso
+  único — com e2e que confere o download e a recusa (429) na própria tela.
+- TELAS-400: "Entrar", "Salvar dados da agência" e "Enviar convite" já mostram
+  "Entrando…", "Salvando…" e "Enviando…" (`SubmitButton`), mas nenhum teste
+  segura o envio para conferir o estado pendente e o foco; acrescentar ao e2e.
 
 ### Menores da última verificação da Fase B (aprovada)
 

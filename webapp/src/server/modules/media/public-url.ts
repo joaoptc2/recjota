@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
-import { cloudConnections, mediaAssets } from '@/server/db/schema';
+import { clients, cloudConnections, mediaAssets } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { DomainError } from '@/server/lib/errors';
 import { signPayload, verifySignedPayload } from '@/server/lib/signed-url';
@@ -269,7 +269,8 @@ export type PublicMediaResolution =
  * Valida o token de `/m/<token>.<ext>` e acha o arquivo: assinatura,
  * propósito e formato (senão 404), vencimento (vencido → 410), extensão
  * **presente** e igual à do MIME assinado (a URL emitida sempre a leva, como
- * a cópia da ponte do Laravel; sem ela → 404), mídia não excluída, de origem
+ * a cópia da ponte do Laravel; sem ela → 404), mídia não excluída e de cliente
+ * ativo (arquivado ou excluído → 404, §30), de origem
  * `upload` com o original no disco ou da nuvem com o download da publicação em
  * `STORAGE_PATH/tmp` (senão 404). Roda sem usuário: contexto
  * de sistema.
@@ -298,6 +299,9 @@ export async function resolvePublicMedia(
   const [asset] = await getDb()
     .select({ source: mediaAssets.source, localPath: mediaAssets.localPath })
     .from(mediaAssets)
+    // Cliente arquivado ou excluído: o link para de servir (arquivado não publica, INSTAGRAM-364;
+    // excluído leva a mídia junto). ARQUITETURA §30.
+    .innerJoin(clients, and(eq(clients.id, mediaAssets.clientId), isNull(clients.deletedAt)))
     .where(
       and(
         tenantScope(systemContext(), mediaAssets.clientId),

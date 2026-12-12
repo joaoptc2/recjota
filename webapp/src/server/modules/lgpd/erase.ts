@@ -1,0 +1,340 @@
+import 'server-only';
+import { readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { and, asc, eq, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
+import { recordActivity } from '@/server/audit';
+import { systemContext } from '@/server/authz/context';
+import { tenantScope } from '@/server/authz/tenancy';
+import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
+import {
+  activityLog,
+  clients,
+  clientUser,
+  MorphType,
+  mediaAssets,
+  notifications,
+  postMedia,
+  posts,
+  reports,
+  users,
+} from '@/server/db/schema';
+import { NotFoundError } from '@/server/lib/errors';
+import { type Logger, logger as rootLogger } from '@/server/lib/logger';
+import { cloudPublishTempRelative } from '@/server/modules/media/public-url';
+import { reportPathsOfClients } from '@/server/modules/reports/queries';
+import { getStorage, resolveStoragePath } from '@/server/storage';
+import { MediaSource, UserType } from '@/shared/enums';
+import { LGPD_MESSAGES } from '@/shared/rules/lgpd';
+import { clientAuditCondition } from './records';
+
+/**
+ * Exclusão definitiva do cliente (`DeleteClientData` do Laravel; ARQUITETURA §30), o núcleo sem
+ * autorização (o caso de uso `deleteClientData` autoriza; a CLI do D4 chama este com o cliente
+ * que já resolveu).
+ *
+ * **Ordem (decisão, divergência de CLIENTES-192):** primeiro a transação — trava a linha do
+ * cliente (`FOR UPDATE`: duas exclusões ao mesmo tempo viram uma, e a segunda recebe "já
+ * excluído"), lê os caminhos dos arquivos, apaga pessoas, notificações e auditoria e o cliente
+ * (as chaves estrangeiras levam o resto), grava o `erase` — e **só depois do commit** os
+ * arquivos. No Laravel os arquivos saíam antes: uma falha no banco deixava linhas apontando para
+ * arquivos apagados. Aqui, uma falha no banco não apaga nada (dá para tentar de novo), e um
+ * arquivo que não sai depois do commit (disco, permissão, processo morto no meio) fica numa
+ * pasta `clients/{id}` sem cliente, que a varredura de hora em hora (`sweepOrphanClientFolders`)
+ * recolhe. Job que grava arquivo do cliente depois da exclusão (miniatura, PDF, importação da
+ * nuvem) apaga o que gravou ao ver que o cliente sumiu; a pasta vazia que sobrar, a varredura leva.
+ */
+
+export interface EraseResult {
+  name: string;
+  /** Arquivos que existiam e foram apagados (não caminhos tentados, divergência de CLIENTES-035). */
+  files: number;
+  /** Usuários do portal removidos (só pertenciam a este cliente). */
+  people: number;
+}
+
+export function clientFolder(clientId: number): string {
+  return `clients/${clientId}`;
+}
+
+function insideClientFolder(relative: string, clientId: number): boolean {
+  const normalized = path.posix.normalize(relative.replaceAll('\\', '/'));
+  return normalized.startsWith(`${clientFolder(clientId)}/`);
+}
+
+/** Arquivos do cliente lidos na transação (antes de o banco esquecê-los). */
+async function filesOfClient(tx: DbOrTx, clientId: number, logoPath: string | null) {
+  const assets = await tx
+    .select({
+      ulid: mediaAssets.ulid,
+      source: mediaAssets.source,
+      localPath: mediaAssets.localPath,
+      thumb: mediaAssets.localThumbPath,
+      preview: mediaAssets.localPreviewPath,
+    })
+    .from(mediaAssets)
+    // Também as mídias na lixeira (soft delete), sem escopo: contexto de sistema explícito.
+    .where(
+      and(tenantScope(systemContext(), mediaAssets.clientId), eq(mediaAssets.clientId, clientId)),
+    );
+  const covers = await tx
+    .select({ cover: postMedia.coverPath })
+    .from(postMedia)
+    .innerJoin(posts, eq(posts.id, postMedia.postId))
+    .where(and(eq(posts.clientId, clientId), isNotNull(postMedia.coverPath)));
+  const paths = new Set<string>();
+  for (const asset of assets) {
+    for (const value of [asset.localPath, asset.thumb, asset.preview]) {
+      if (value) paths.add(value);
+    }
+    if (asset.source === MediaSource.GoogleDrive || asset.source === MediaSource.OneDrive) {
+      // O download da nuvem para publicar (CLIENTES-302): fora de `clients/{id}`.
+      paths.add(cloudPublishTempRelative(asset.ulid));
+    }
+  }
+  for (const row of covers) {
+    if (row.cover) paths.add(row.cover);
+  }
+  for (const value of await reportPathsOfClients([clientId], tx)) {
+    paths.add(value);
+  }
+  if (logoPath) paths.add(logoPath);
+  return [...paths];
+}
+
+/** Apaga os arquivos depois do commit; o que falhar fica para a varredura (só registra). */
+export async function eraseClientFiles(
+  clientId: number,
+  paths: readonly string[],
+  log: Logger = rootLogger,
+): Promise<number> {
+  const storage = getStorage();
+  let removed = 0;
+  for (const relative of paths) {
+    if (insideClientFolder(relative, clientId)) {
+      continue; // sai com a pasta inteira, abaixo (contado lá)
+    }
+    try {
+      if (await storage.remove(relative)) removed += 1;
+    } catch (error) {
+      log.warn(
+        { err: error, client_id: clientId },
+        'Exclusão LGPD: arquivo não apagado (fica para a limpeza)',
+      );
+    }
+  }
+  try {
+    removed += await storage.removeTree(clientFolder(clientId));
+  } catch (error) {
+    log.warn(
+      { err: error, client_id: clientId },
+      'Exclusão LGPD: pasta do cliente não apagada (a varredura de hora em hora tenta de novo)',
+    );
+  }
+  return removed;
+}
+
+export async function eraseClient(
+  clientId: number,
+  options: { causerId: number | null; logger?: Logger },
+): Promise<EraseResult> {
+  const log = options.logger ?? rootLogger;
+  const outcome = await withTransaction(async (tx) => {
+    const [client] = await tx
+      .select({
+        id: clients.id,
+        ulid: clients.ulid,
+        name: clients.name,
+        logoPath: clients.logoPath,
+      })
+      .from(clients)
+      .where(eq(clients.id, clientId))
+      .for('update')
+      .limit(1);
+    if (client === undefined) {
+      throw new NotFoundError(LGPD_MESSAGES.alreadyDeleted);
+    }
+    const paths = await filesOfClient(tx, client.id, client.logoPath);
+
+    // Pessoas: usuário do portal sem vínculo com outro cliente (arquivado conta como vínculo:
+    // divergência de CLIENTES-194). Agência e quem tem outro cliente ficam.
+    //
+    // Primeiro **trava** os candidatos (todos os usuários do portal deste cliente, na ordem do id),
+    // e só depois decide quem é exclusivo, numa instrução nova: um vínculo com outro cliente que
+    // outra aba gravou e ainda não confirmou segura a linha do usuário (a chave estrangeira de
+    // `client_user`), então o `FOR UPDATE` espera esse commit e a contagem seguinte já o enxerga —
+    // a pessoa fica. Um vínculo que chegar depois da trava espera a exclusão e falha pela chave
+    // estrangeira, em vez de a pessoa sumir com o vínculo novo (sem a trava, a leitura não via o
+    // vínculo pendente e o `DELETE` esperava por ele e apagava assim mesmo). Duas exclusões com um
+    // usuário em comum também ficam em fila: a segunda vê que o vínculo da primeira saiu e o apaga.
+    const candidates = await tx
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(
+        clientUser,
+        and(eq(clientUser.userId, users.id), eq(clientUser.clientId, client.id)),
+      )
+      .where(eq(users.type, UserType.Client))
+      .orderBy(asc(users.id))
+      .for('update', { of: users });
+    const otherLink = tx
+      .select({ one: sql`1` })
+      .from(clientUser)
+      .where(and(eq(clientUser.userId, users.id), ne(clientUser.clientId, client.id)));
+    const exclusiveIds =
+      candidates.length === 0
+        ? []
+        : (
+            await tx
+              .select({ id: users.id })
+              .from(users)
+              .where(
+                and(
+                  inArray(
+                    users.id,
+                    candidates.map((row) => row.id),
+                  ),
+                  notExists(otherLink),
+                ),
+              )
+          ).map((row) => row.id);
+
+    // Notificações: as dos removidos e as de quem fica que apontam para este cliente (o nome e
+    // os links para posts e PDFs que deixam de existir; divergência de CLIENTES-271).
+    await tx
+      .delete(notifications)
+      .where(
+        or(
+          exclusiveIds.length > 0
+            ? and(
+                eq(notifications.notifiableType, MorphType.User),
+                inArray(notifications.notifiableId, exclusiveIds),
+              )
+            : sql`false`,
+          sql`${notifications.data} ->> 'client_ulid' = ${client.ulid}`,
+          sql`${notifications.data} ->> 'post_ulid' in (select ${posts.ulid} from ${posts} where ${posts.clientId} = ${client.id})`,
+          sql`${notifications.data} ->> 'report_ulid' in (select ${reports.ulid} from ${reports} where ${reports.clientId} = ${client.id})`,
+        ),
+      );
+
+    // Auditoria: a do cliente e dos registros dele (o mesmo conjunto que a exportação leva) e a
+    // dos usuários removidos (CLIENTES-301, MIDIA-404). Fica só o `erase`, gravado abaixo.
+    await tx
+      .delete(activityLog)
+      .where(
+        or(
+          clientAuditCondition(client.id),
+          exclusiveIds.length > 0
+            ? and(
+                eq(activityLog.subjectType, MorphType.User),
+                inArray(activityLog.subjectId, exclusiveIds),
+              )
+            : sql`false`,
+        ),
+      );
+
+    // Usuários removidos de vez (decisão, divergência de CLIENTES-193/AUTH-213): sessões e
+    // inscrições de push saem em cascata; o e-mail pode ser convidado de novo.
+    if (exclusiveIds.length > 0) {
+      await tx.delete(users).where(inArray(users.id, exclusiveIds));
+    }
+
+    // O cliente: as chaves estrangeiras em cascata levam o resto (CLIENTES-037).
+    await tx.delete(clients).where(eq(clients.id, client.id));
+
+    await recordActivity(
+      {
+        logName: 'Client',
+        description: 'Cliente e todos os seus dados excluídos definitivamente (LGPD)',
+        event: 'erase',
+        subject: null,
+        causerId: options.causerId,
+        properties: {
+          client_id: client.id,
+          // O ULID distingue, depois, "já tinha sido excluído" de um endereço que nunca existiu.
+          client_ulid: client.ulid,
+          nome: client.name,
+          pessoas_removidas: exclusiveIds.length,
+        },
+      },
+      tx,
+    );
+    return { name: client.name, paths, people: exclusiveIds.length };
+  });
+
+  const files = await eraseClientFiles(clientId, outcome.paths, log);
+  log.info(
+    { client_id: clientId, arquivos: files, pessoas: outcome.people },
+    'Exclusão LGPD: cliente excluído definitivamente',
+  );
+  return { name: outcome.name, files, people: outcome.people };
+}
+
+/** Pastas sem mudança há menos que isto ficam para a próxima varredura (gravação em andamento). */
+export const ORPHAN_FOLDER_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Varredura de pastas `clients/{id}` sem cliente (idempotente; na limpeza de hora em hora,
+ * `limpar-temporarios`): recolhe o que a exclusão não conseguiu apagar depois do commit e o que
+ * um job gravou depois dela. Só apaga a pasta de um id que **já existiu** (até o último id que a
+ * sequência de `clients` entregou) e não existe mais — inclusive arquivado (soft delete) fica — e
+ * que não muda há uma hora. Devolve quantas pastas saíram.
+ */
+export async function sweepOrphanClientFolders(
+  options: { now?: Date; logger?: Logger; db?: DbOrTx } = {},
+): Promise<number> {
+  const now = options.now ?? new Date();
+  const log = options.logger ?? rootLogger;
+  const db = options.db ?? getDb();
+  let entries: string[];
+  try {
+    entries = await readdir(resolveStoragePath('clients'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 0;
+    }
+    throw error;
+  }
+  const ids = entries.filter((name) => /^[1-9]\d{0,17}$/.test(name)).map(Number);
+  if (ids.length === 0) {
+    return 0;
+  }
+  // Maior id já entregue pela sequência (não só o maior que existe: o cliente mais novo pode ter
+  // sido o excluído). Antes de a importação do D4 acertar a sequência, ela fica baixa e as pastas
+  // copiadas do Laravel não são tocadas.
+  const result = await db.execute<{ highest: string | null }>(
+    sql`select greatest(coalesce((select max(${clients.id}) from ${clients}), 0), coalesce(pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass), 0))::text as highest`,
+  );
+  const highest = Number(result.rows[0]?.highest ?? 0);
+  const existing = new Set(
+    (await db.select({ id: clients.id }).from(clients).where(inArray(clients.id, ids))).map(
+      (row) => row.id,
+    ),
+  );
+  let removed = 0;
+  for (const id of ids) {
+    if (existing.has(id) || id > highest) {
+      continue;
+    }
+    const relative = clientFolder(id);
+    try {
+      const info = await stat(resolveStoragePath(relative));
+      if (now.getTime() - info.mtime.getTime() < ORPHAN_FOLDER_GRACE_MS) {
+        continue;
+      }
+      const files = await getStorage().removeTree(relative);
+      removed += 1;
+      log.info(
+        { client_id: id, arquivos: files },
+        'Pasta de cliente excluído recolhida pela limpeza',
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log.warn(
+          { err: error, client_id: id },
+          'Não foi possível recolher a pasta de cliente excluído',
+        );
+      }
+    }
+  }
+  return removed;
+}

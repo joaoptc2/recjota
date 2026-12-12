@@ -9,7 +9,11 @@ import SettingsPage from '@/app/painel/configuracoes/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { clients, systemHeartbeats } from '@/server/db/schema';
+import { getRedis } from '@/server/jobs/queues';
+import { putFlash } from '@/server/lib/flash';
+import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
 import { ClientStatus, RoleName } from '@/shared/enums';
+import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
 import { HEARTBEAT_NAME } from '@/shared/rules/system-health';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -225,14 +229,98 @@ describe('telas de clientes', () => {
     expect(page).toContain('Últimos posts');
     expect(page).toContain('Nenhum post ainda');
     expect(page).toContain('/painel/posts/novo?cliente=');
-    expect(page).toContain('A exportação e a exclusão de dados chegam na Fase D da nova versão');
-    expect(page).not.toContain('dados chega na');
+    // Desde o passo D3b a LGPD é de verdade (§30): o owner exporta e exclui.
+    expect(page).not.toContain('A exportação e a exclusão de dados chegam');
+    expect(page).toContain('Dados do cliente (LGPD)');
+    expect(page).toContain(
+      'Exportar tudo que o sistema guarda sobre este cliente, ou apagar de vez.',
+    );
+    expect(page).toContain(`action="/painel/clientes/${client.ulid}/exportar-dados"`);
+    expect(page).toContain('Exportar dados (.zip)');
+    // As notas internas vão no zip (decisão, CLIENTES-288): a tela avisa.
+    expect(page).toContain(
+      'O arquivo inclui os comentários internos da equipe e o registro técnico das publicações: revise antes de entregar ao cliente.',
+    );
+    expect(page).toContain(
+      'Exclusão definitiva: posts, mídias, relatórios, contas e os usuários do portal que só pertencem a este cliente. Não pode ser desfeita.',
+    );
+    expect(page).toContain('Digite o nome do cliente para confirmar');
+    expect(page).toContain('placeholder="Acme Café"');
+    expect(page).toContain('maxLength="255"');
+    expect(page).toContain('Excluir definitivamente');
     expect(page).toContain('Pessoas com acesso');
     expect(page).toContain('Aprovador do cliente');
     expect(page).toContain('Visualizador do cliente');
     expect(page).toContain('>Desativado</span>');
     expect(page).toContain('convite@acme.test');
     expect(page).toContain('Convidar pessoa');
+  });
+
+  it('lista depois da exclusão definitiva: o aviso de leitura única (?retorno=) com a mensagem do Laravel; o aviso fixo sem Redis; id alheio não mostra nada (CLIENTES-095)', async () => {
+    await createClient({ name: 'Cliente que fica' });
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const message =
+      'Cliente "Padaria Central" excluído definitivamente: 8 arquivo(s) e 1 usuário(s) do portal removidos. Isto não pode ser desfeito.';
+    const id = await putFlash(owner.id, { tone: 'success', message });
+    const page = await html(ClientsPage({ searchParams: Promise.resolve({ retorno: id ?? '' }) }));
+    expect(page).toContain('excluído definitivamente: 8 arquivo(s) e 1 usuário(s)');
+    expect(page).toContain('Cliente que fica');
+    // Leitura única: a segunda abertura não mostra de novo.
+    const again = await html(ClientsPage({ searchParams: Promise.resolve({ retorno: id ?? '' }) }));
+    expect(again).not.toContain('excluído definitivamente: 8');
+
+    // Id alheio: o aviso de outra pessoa (outro owner) não aparece para quem abre o link.
+    const otherOwner = await createUser({ role: RoleName.Owner });
+    const foreign = await putFlash(otherOwner.id, {
+      tone: 'success',
+      message: 'Cliente "Segredo Alheio" excluído definitivamente: 3 arquivo(s).',
+    });
+    const foreignPage = await html(
+      ClientsPage({ searchParams: Promise.resolve({ retorno: foreign ?? '' }) }),
+    );
+    expect(foreignPage).not.toContain('Segredo Alheio');
+    expect(foreignPage).toContain('Cliente que fica');
+
+    // Redis fora na hora de guardar o aviso: a exclusão volta com a chave fixa, e a lista mostra
+    // o texto genérico (sem o nome e as contagens, que só cabem no aviso de leitura única).
+    const doomed = await createClient({ name: 'Padaria Que Sai' });
+    const redisSet = vi
+      .spyOn(getRedis(), 'set')
+      .mockRejectedValueOnce(new Error('Redis fora no teste'));
+    const form = new FormData();
+    form.set('confirmacao', 'Padaria Que Sai');
+    const result = await deleteClientDataAction(doomed.ulid, form);
+    redisSet.mockRestore();
+    expect(result).toMatchObject({
+      ok: true,
+      redirectTo: withPanelNotice(CLIENT_ROUTES.list, 'cliente-excluido'),
+    });
+    const fixedDeleted = await html(
+      ClientsPage({ searchParams: Promise.resolve({ aviso: 'cliente-excluido' }) }),
+    );
+    expect(fixedDeleted).toContain('Cliente excluído definitivamente. Isto não pode ser desfeito.');
+    expect(fixedDeleted).not.toContain('Padaria Que Sai');
+
+    const fixed = await html(
+      ClientsPage({ searchParams: Promise.resolve({ aviso: 'cliente-ja-excluido' }) }),
+    );
+    expect(fixed).toContain('Este cliente já tinha sido excluído');
+  });
+
+  it('LGPD por papel: gestor e admin exportam mas não veem a exclusão (só o owner, `delete`); criador não vê a seção (CLIENTES-127, CLIENTES-150)', async () => {
+    const client = await createClient({ name: 'Acme' });
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    const admin = await createUser({ role: RoleName.Admin });
+    for (const user of [gestor, admin]) {
+      await signIn(user.id);
+      const page = await html(detail(client.ulid));
+      expect(page, user.email).toContain('Dados do cliente (LGPD)');
+      expect(page, user.email).toContain('Exportar dados (.zip)');
+      expect(page, user.email).not.toContain('Excluir definitivamente');
+      expect(page, user.email).not.toContain('Digite o nome do cliente para confirmar');
+      expect(page, user.email).not.toContain('Exclusão definitiva:');
+    }
   });
 
   it('detalhe para o criador: sem editar, sem LGPD, sem convidar; sem vínculo, estado vazio que diz o próximo passo', async () => {

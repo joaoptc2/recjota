@@ -83,10 +83,29 @@ export async function dispatchMonthlyReports(options: {
   let failed = 0;
   for (const client of eligible) {
     const outbox = new MailOutbox();
-    let outcome: 'already_sent' | 'queued';
+    let outcome: 'already_sent' | 'queued' | 'gone';
     try {
       outcome = await withTransaction(async (tx) => {
         await lockReportMonth(tx, client.id, month);
+        // O cliente ainda existe (e não foi arquivado) desde a lista do começo do laço? A trava
+        // `FOR KEY SHARE` faz a exclusão definitiva (LGPD, `FOR UPDATE`) esperar este pedido —
+        // que ela leva em cascata — ou, se ela já terminou, o cliente sumido é só pulado: nada
+        // a enviar, sem contar como falha (o job do dia 1 não fica falho por isso).
+        const [alive] = await tx
+          .select({ id: clients.id })
+          .from(clients)
+          .where(
+            and(
+              tenantScope(systemContext(), clients.id),
+              eq(clients.id, client.id),
+              isNull(clients.deletedAt),
+            ),
+          )
+          .for('key share')
+          .limit(1);
+        if (alive === undefined) {
+          return 'gone' as const;
+        }
         if (send) {
           const existing = await findMonthReport(tx, client.id, month);
           if (existing?.sentAt != null) {
@@ -105,8 +124,8 @@ export async function dispatchMonthlyReports(options: {
         return 'queued' as const;
       });
     } catch (error) {
-      // Um cliente que falha (erro de banco, cliente apagado de vez no meio do laço) não deixa
-      // os seguintes sem relatório: registra quem ficou de fora e segue; no fim o job falha
+      // Um cliente que falha (erro de banco, Redis) não deixa os seguintes sem relatório (o
+      // cliente apagado de vez ou arquivado no meio do laço não chega aqui: é pulado acima): registra quem ficou de fora e segue; no fim o job falha
       // com a contagem, para o alerta de jobs falhados (o erro passa pela limpeza do logger).
       failed += 1;
       options.logger.error(
@@ -118,6 +137,11 @@ export async function dispatchMonthlyReports(options: {
     if (outcome === 'already_sent') {
       skipped += 1;
       lines.push(`${client.name}: relatório de ${label} já enviado.`);
+      continue;
+    }
+    if (outcome === 'gone') {
+      skipped += 1;
+      lines.push(`${client.name}: cliente excluído ou arquivado durante o envio; nada a enviar.`);
       continue;
     }
     const flushed = await outbox.flush();

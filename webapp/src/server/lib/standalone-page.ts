@@ -11,7 +11,7 @@ import { getEnv } from './env';
  */
 
 export interface StandalonePage {
-  status: 403 | 404 | 503;
+  status: 403 | 404 | 429 | 503;
   heading: string;
   message: string;
   /** "O que fazer". */

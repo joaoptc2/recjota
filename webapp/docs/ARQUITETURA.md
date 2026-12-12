@@ -470,7 +470,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 | lembrar-aprovacoes | de hora em hora | lembrete único 24 h antes do prazo |
 | renovar-tokens | diário 03:00 | renova tokens do Instagram que vencem em 10 dias |
 | renovar-tokens-nuvem | diário 03:20 | força a renovação de toda conexão Drive/OneDrive `connected` (mantém vivo o refresh token da Microsoft); acesso perdido → `expired` + aviso ao gestor (seção 26) |
-| limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido e downloads da nuvem que sobraram, `tmp/nuvem-*`, seção 26) e reenfileira as miniaturas de mídia que ficaram `pending` |
+| limpar-temporarios | de hora em hora | apaga de `STORAGE_PATH/tmp` o que não muda há 6 h (envio interrompido e downloads da nuvem que sobraram, `tmp/nuvem-*`, seção 26), reenfileira as miniaturas de mídia que ficaram `pending` e recolhe as pastas `clients/{id}` de cliente excluído de vez que sobraram (`sweepOrphanClientFolders`, seção 30) |
 | limpar-sessoes | diário 02:40 | apaga as sessões vencidas (`purgeExpiredSessions`, em `src/server/auth/session-cleanup.ts`, que o worker carrega sem `next/headers`) e, em cascata, as inscrições de avisos presas a elas; idempotente (Fase B, bloco 3: a função existia desde a Fase A sem agendamento, e a sessão de quem não voltava ficava para sempre) |
 | coletar-metricas-contas | diário 04:10 | `dispatch-account-metrics` (fila `metrics`): um `sync-account-metrics` por conta do Instagram conectada, com o dia anterior em UTC (seção 27) |
 | coletar-metricas-posts | diário 04:40 | `dispatch-post-metrics` (fila `metrics`): um `sync-post-metrics` por post publicado nos últimos 30 dias, até 200 (seção 27) |
@@ -638,7 +638,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   ffmpeg. A grade mostra "Processando…" até a miniatura chegar.
 - Entrega autenticada por `/api/midia/[ulid]/{miniatura,preview,original}`
   com a policy (`view` na mídia; outro cliente → 403); `Cache-Control:
-  private, max-age=3600`, `nosniff`, `Range` (206/416) para o vídeo.
+  private, max-age=3600`, `nosniff`, `Range` (206/416) para o vídeo. Mídia de
+  cliente arquivado → 404 antes da policy (até para owner e admin), como a
+  `/m/` abaixo; cliente excluído de vez leva a mídia junto (seção 30).
 - Para a Meta: `/m/<token>.<ext>` com token HMAC (propósito `media-public`,
   `ulid` + MIME, vencimento no início da hora + 7 h: vale de 6 a 7 h e a
   mesma URL sai na reexecução do job dentro da hora), `Content-Type` exato,
@@ -762,8 +764,16 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options: SAMEORIGIN`.
 - Rate limit em login, link mágico, webhooks.
 - Webhook do Instagram valida assinatura HMAC (`X-Hub-Signature-256`).
-- LGPD: exportação em zip e exclusão definitiva por cliente, retenção de logs,
-  consentimento registrado na conexão de contas.
+- LGPD: exportação em zip (em stream, sem segredo nenhum: nem a coluna cifrada
+  sai) e exclusão definitiva por cliente (transação primeiro, arquivos depois do
+  commit, varredura de hora em hora), retenção de logs, consentimento
+  registrado na conexão de contas — seção 30. Todo caminho de arquivo da
+  exportação abre por `openForRead` (pasta real dentro de `STORAGE_PATH`,
+  `O_NOFOLLOW`: link simbólico para fora não entra) e o nome de cada entrada
+  do zip é montado pelo ULID conferido (sem zip-slip); apagar é idempotente
+  (`remove`/`removeTree`: ENOENT não é erro, link simbólico sai sem seguir).
+  Mídia, `/m/<token>`, logo, PDF, seletores, link mágico e portal de cliente
+  arquivado ou excluído respondem 404.
 - **Erro do banco nunca leva os valores da consulta ao log** (Fase B, bloco
   3, pendência do D3): o `DrizzleQueryError` traz os parâmetros em `params`,
   na mensagem ("Failed query: …\nparams: …") e no `stack`, e o erro do pg traz
@@ -1514,7 +1524,7 @@ Decisões e diferenças em relação ao Laravel:
   outras chaves de `brand_colors` ficam). `created_by` = quem cadastrou.
   Auditoria `created`/`updated` com as colunas do Client (CLIENTES-010). Não
   há arquivar nem excluir pela tela: a exclusão definitiva é a da LGPD
-  (Fase D).
+  (seção 30).
 - **`client_settings` continua opcional** (CLIENTES-015): cadastrar o
   cliente não cria a linha. "Editar configuração" a cria na primeira
   gravação (ClientSettingPolicy `update` no cliente e, sem linha, `create`) e
@@ -1531,9 +1541,10 @@ Decisões e diferenças em relação ao Laravel:
 - **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
   cliente" (situação, documento, início do contrato, cor, logo, observações;
   no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
-  (LGPD: Fase D, só para quem tem `update`, CLIENTES-128; os "Últimos
+  (a LGPD, só para quem tem `update`, CLIENTES-128, virou bloco real no passo
+  D3b, seção 30; os "Últimos
   posts" saíram daqui no passo C1, seção 18, as contas do Instagram no passo
-  C1 da Fase C, seção 24, e a nuvem no passo C3, seção 26) aparecem
+  C1 da Fase C, seção 24, e a nuvem no passo C3, seção 26) apareciam
   como `FutureSection`, dizendo o que virá e quando (o verbo concorda com o
   módulo: `verb` = "chega" ou "chegam" em `FutureSection` e `ComingSoon`, por
   `arrivalTitle`; um "chega" fixo dava "A exportação e a exclusão de dados
@@ -1961,10 +1972,9 @@ Decisões e diferenças em relação ao Laravel:
   reexecução do job na mesma hora recebe a mesma URL (como a cópia válida
   era reaproveitada, MIDIA-112) e a URL vale ao menos 6 h. Vencida → 410;
   adulterada, de outro propósito, sem extensão ou com extensão trocada, ou
-  de mídia excluída → 404. Mídia de cliente excluído (soft delete) continua
-  sendo entregue (pela rota autenticada a quem alcança todos os clientes, e
-  pela `/m/`), como no Laravel; o que fazer com ela fica para a exclusão
-  LGPD da Fase D. Mídia da nuvem: a conexão é conferida (mensagens de MIDIA-173 e
+  de mídia excluída → 404. Mídia de cliente arquivado (soft delete) era
+  entregue (pela rota autenticada a quem alcança todos os clientes, e pela
+  `/m/`), como no Laravel; desde o passo D3b, 404 nas duas (seção 30). Mídia da nuvem: a conexão é conferida (mensagens de MIDIA-173 e
   MIDIA-174) e o original é baixado pelo leitor da nuvem (seção 26).
 - **Pastas ganharam tela** (no Laravel só o modelo e a policy, MIDIA-037,
   MIDIA-393): criar (dentro da pasta aberta), renomear, excluir (as
@@ -5531,10 +5541,10 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   nuvem que falha por instabilidade é transitório, e `isPermanentPublishError`
   respeita a classificação (MIDIA-267). Quem lançar `MediaBridgeError` novo
   continua permanente por padrão.
-- **LGPD (Fase D):** a exportação lista `conexoes_nuvem` sem tokens; a
-  exclusão precisa apagar também `STORAGE_PATH/tmp/nuvem-<ulid>.bin` das
-  mídias do cliente (CLIENTES-302) e decidir a auditoria com alvo
-  `CloudConnection` (MIDIA-404).
+- **LGPD — cumprido (seção 30):** a exportação lista `conexoes_nuvem` sem
+  tokens; a exclusão apaga também `STORAGE_PATH/tmp/nuvem-<ulid>.bin` das
+  mídias do cliente (CLIENTES-302) e a auditoria com alvo `CloudConnection`
+  (MIDIA-404).
 
 ### Testes
 
@@ -5850,8 +5860,8 @@ publish_logs, nem no Redis (payload dos jobs), nem no raw").
   `relatorios-mensais` foi registrado). Os contratos do PDF para o D3 e o D4
   estão lá.
 - **D3 (LGPD, saúde, auditoria):** a exportação LGPD inclui `metrics_post` e
-  `metrics_account_daily` (decidir o `raw`: o Laravel tira; METRICAS-272); a
-  exclusão do cliente apaga as métricas pelas FKs dos posts e contas. Saúde:
+  `metrics_account_daily` sem o `raw`, como o Laravel (METRICAS-272; seção
+  30); a exclusão do cliente apaga as métricas pelas FKs dos posts e contas. Saúde:
   a coleta não grava alerta (como o Laravel); conta marcada `expired` pela
   coleta aparece "Token expirado" em Integrações, que já lê
   `connection_status`.
@@ -6249,10 +6259,9 @@ nem no payload: só ids e o mês").
     `status = 'failed'` e `updated_at` > 7 dias.
   - LGPD: `reportPathsOfClients(clientIds)` (`src/server/modules/reports/queries.ts`)
     devolve os caminhos dos PDFs para a exportação e a exclusão. A exclusão do
-    cliente apaga `reports` e `report_requests` pelas FKs (`cascade`), mas
-    **não** os arquivos: o D3 apaga `clients/{id}/relatorios/` (ou cada caminho
-    da lista) junto com a mídia. A exportação inclui as linhas de `reports`
-    (sem o caminho, se quiser) e os PDFs.
+    cliente apaga `reports` e `report_requests` pelas FKs (`cascade`) e, desde
+    o passo D3b, os arquivos (seção 30); a exportação inclui as linhas de
+    `reports` (sem o caminho) e os PDFs.
   - Auditoria: gerar/enviar não grava auditoria (o Laravel também não);
     `generated_by`, `generated_at` e `sent_at` ficam no próprio relatório.
   - Backup: o `backup.sh` só copia o banco (`pg_dump`); os PDFs, como a
@@ -6325,8 +6334,8 @@ nem no payload: só ids e o mês").
 Passo D3a da Fase D: o batimento do worker com os alertas de sistema, a lista
 de jobs falhados com "Tentar de novo", os backups do banco em Configurações, o
 `/api/health` com a paridade do `HealthController` e a retenção dos logs. A
-LGPD e a auditoria na tela são do passo D3b; o importador, a CLI de manutenção
-e o DEPLOY.md, do D4 (contratos no fim).
+LGPD é do passo D3b (seção 30; a auditoria na tela, da Fase E); o importador, a
+CLI de manutenção e o DEPLOY.md, do D4 (contratos no fim).
 
 ### Onde fica
 
@@ -6394,6 +6403,24 @@ e o DEPLOY.md, do D4 (contratos no fim).
   - tokens: contas do Instagram `connected` de todos os clientes
     (`systemContext()`), com `token_expires_at` ≤ agora + 3 dias (inclusive já
     vencidas) → `expiringTokensAlert`.
+- **Uma execução por vez (decisão, pendência da D3a resolvida na D3b):** a
+  execução inteira (gravar o batimento, conferir e avisar) segura uma trava de
+  sessão do Postgres (`pg_advisory_lock`, chave `system-heartbeat:run:scheduler`)
+  numa conexão própria do pool. Antes, dois batimentos sobrepostos (a subida do
+  worker junto do agendado, ou um batimento lento) perdiam o alerta de jobs
+  falhados: o segundo achava a trava de 12 h do primeiro (ainda sem comitar),
+  registrava "já enviado nas últimas 12h", avançava a janela, e o primeiro, ao
+  ter o alerta recusado, soltava a trava — a falha daquele intervalo não era
+  avisada nunca. Agora o segundo espera o primeiro terminar (até 45 s,
+  `lock_timeout`) e vê a janela e a trava como o primeiro as deixou; quem
+  espera mais que isso (outro preso com a trava) sai sem gravar, sem contar e
+  sem avançar a janela, com uma linha curta no log ("Batimento ignorado: outro
+  batimento ainda está em andamento.") — o próximo, 5 min depois, confere.
+  A trava de sessão sai no `pg_advisory_unlock` e, se o processo morrer, com a
+  conexão. Se o `pg_advisory_unlock` falhar com a conexão viva, ela é
+  descartada (`client.release(true)`) em vez de voltar ao pool: o Postgres solta
+  a trava ao fechar a sessão; devolvida, ela seguraria a trava e os batimentos
+  seguintes, em outra conexão, sairiam "ignorados" depois de esperar 45 s.
 - **Alertas:** `notifySystemAlert` (seção 23) numa transação com o
   `MailOutbox` (e-mail depois do commit) e a linha `alerta_sistema` em
   `notifications`. Só owners ativos da agência; no máximo um por tipo a cada
@@ -6585,7 +6612,9 @@ e o DEPLOY.md, do D4 (contratos no fim).
 
 - Batimento a cada 5 min e na subida do worker, na fila própria `system`;
   parado acima de 20 min; nome `scheduler`; nunca regride; "nunca bateu" com
-  aviso âmbar próprio; texto do worker parado sem afirmar que nada saiu.
+  aviso âmbar próprio; texto do worker parado sem afirmar que nada saiu;
+  uma execução por vez (trava de sessão do Postgres; quem espera mais de 45 s
+  sai sem gravar nada).
 - Trava de 12 h gravada depois de achar owner (APROVACAO-335) e solta
   (compare-and-delete) quando o alerta não comita; aviso de worker parado que
   não saiu fica guardado para o batimento seguinte.
@@ -6606,11 +6635,13 @@ e o DEPLOY.md, do D4 (contratos no fim).
 
 ### Contratos para a D3b/D4
 
-- **D3b (LGPD, auditoria na tela):** a auditoria já é podada aos 365 dias no
-  `limpar-logs` (`pruneAuditLog`); a tela de auditoria só lê. A exclusão LGPD
-  apaga `reports`/`report_requests` pelas FKs e os arquivos por
-  `reportPathsOfClients` (seção 28); jobs falhados de um cliente excluído
-  continuam na lista até sair por idade (o payload só tem ids).
+- **D3b (LGPD) — cumprido (seção 30):** a exclusão apaga `reports`/`report_requests`
+  pelas FKs e os arquivos por `reportPathsOfClients`; jobs falhados de um
+  cliente excluído continuam na lista até sair por idade (o payload só tem
+  ids), e "Tentar de novo" num deles termina limpo: o PDF diz que não é mais
+  necessário e só sai da lista; a miniatura (e os outros jobs que acham o
+  registro sumido) termina `skipped`, sem recriar arquivo nem linha. A tela de
+  auditoria não existe no Laravel (só a exportação): fica → Fase E.
 - **D4 — importador:** **não** copie `system_heartbeats` (a primeira execução
   do worker cria a linha `scheduler`; copiar o batimento velho do Laravel
   daria um "worker parado" falso no primeiro batimento), nem `failed_jobs`,
@@ -6642,7 +6673,9 @@ e o DEPLOY.md, do D4 (contratos no fim).
   prefixo do processo de teste):
   `tests/integration/system/heartbeat.test.ts` (batimento na subida e na
   fila `system`, primeira execução, parado → alerta uma vez em 12 h,
-  execuções simultâneas sem regredir, janela dos falhados que só avança
+  execuções simultâneas sem regredir, dois batimentos sobrepostos com o
+  alerta do primeiro recusado devagar — o segundo espera e o terceiro manda o
+  alerta uma vez — e o que espera além do prazo sai sem gravar, janela dos falhados que só avança
   depois de contar, e-mail com link secreto contado à parte com o texto
   próprio, alerta recusado pelo banco que sai no batimento seguinte — falhados
   com e sem janela guardada e worker parado —, tokens, sem owner, fila
@@ -6683,3 +6716,284 @@ e o DEPLOY.md, do D4 (contratos no fim).
   novo antes de soltá-la (sem a trava, `--repeat-each=10 --workers=4` dava
   "nunca" na conferência do batimento).
 - Dependências: nenhuma nova.
+
+## 30. Fase D — LGPD: exportação e exclusão definitiva, como ficou e decisões
+
+Passo D3b. No Laravel: `ExportClientData` (zip num arquivo temporário, `deleteFileAfterSend`),
+`DeleteClientData` (arquivos primeiro, depois uma transação) e `ClientDataController`
+(`POST /painel/clientes/{client}/exportar`, `DELETE /painel/clientes/{client}`), com o bloco
+"Dados do cliente (LGPD)" no fim da página do cliente. Aqui as mesmas duas ações, com o zip em
+stream, a ordem da exclusão invertida (banco primeiro) e os caminhos de mídia fechados para o
+cliente arquivado ou excluído.
+
+### Onde fica
+
+- `src/shared/rules/lgpd.ts`: textos do Blade, mensagens novas (o que aconteceu e o que fazer),
+  `clientErasedMessage`, `deleteConfirmQuestion`, `CONFIRMATION_MAX` (255, o tamanho do nome) e
+  `confirmationMatches` (puro, usado no servidor).
+- `src/server/modules/lgpd/export-rows.ts` (puro): colunas que nunca saem
+  (`EXPORT_SECRET_COLUMNS`, `EXPORT_OMITTED_BY_TABLE`), `exportRow`, `auditEntry`,
+  `exportFilename`, `exportReadme`, nomes das entradas (`thumbnailEntryName`,
+  `reportEntryName`), `jsonArrayChunks`.
+- `src/server/modules/lgpd/records.ts`: `clientAuditCondition` (a auditoria "do cliente", a
+  mesma para exportar e para apagar) e `clientWasErased` (há o `erase` deste ULID?).
+- `src/server/modules/lgpd/export.ts`: `startClientExport` (autoriza, limita, audita e devolve o
+  stream), `zipResponseStream` (o archiver como Web Stream, por `pull`), `activeExportCount`; `export-request.ts`: `handleClientExport` (mesma origem, sessão,
+  cabeçalhos, recusa em JSON ou página); rota `POST /painel/clientes/[ulid]/exportar-dados`.
+- `src/server/modules/lgpd/erase.ts`: `eraseClient` (o núcleo, sem autorização),
+  `eraseClientFiles`, `sweepOrphanClientFolders`, `ORPHAN_FOLDER_GRACE_MS`;
+  `actions/delete-client-data.ts` (`deleteClientData`, o caso de uso); `form-actions.ts`
+  (`deleteClientDataAction`); Server Action `excluirCliente` em `src/app/_actions/clients.ts`.
+- `src/server/storage`: `openForRead` (pasta real dentro de `STORAGE_PATH`, `O_NOFOLLOW`; link
+  simbólico, pasta ou ausente → `null`), `remove` e `removeTree` (idempotentes: ENOENT não é erro;
+  link simbólico sai sem seguir; a raiz é recusada).
+- Tela: `src/components/clients/client-data-section.tsx` na página do cliente; o aviso da
+  exclusão na lista de clientes (`PageFeedbackProvider`).
+
+### Exportação
+
+- **Em stream, na requisição (decisão, CLIENTES-303/CLIENTES-270):** nada é gravado no servidor.
+  O route handler devolve o `ZipArchive` do archiver (deflate nível 6) como `ReadableStream`
+  montado à mão (`zipResponseStream`): cada parte é pedida pelo `pull` ao iterador do archiver, e o
+  `cancel` destrói o archiver. **Não** `Readable.toWeb`: o archiver 8 usa o `readable-stream` da
+  comunidade, que ainda emite um `data` agendado depois de destruído, e o `toWeb` do Node chamava
+  `controller.enqueue` num controller já fechado — um `uncaughtException` (`ERR_INVALID_STATE`) a
+  cada aba fechada no meio do download, no servidor do Next;
+  cada entrada só é acrescentada quando a anterior saiu (`appendAndWait`), os JSON são escritos
+  em partes (`jsonArrayChunks`) a partir de lotes de 200 linhas por chave (keyset) — os filhos de
+  cada lote de posts em 7 consultas, **uma de cada vez** (todas na mesma conexão da transação: o
+  `pg` avisa, e no pg@9 recusa, consulta nova com outra em andamento) —, e as
+  miniaturas e PDFs são lidos do disco em partes, um por vez. Nada vai inteiro para a memória:
+  com a conexão lenta, o servidor para de ler. Tudo numa transação `REPEATABLE READ READ ONLY`
+  (uma fotografia consistente do cliente, com `idle_in_transaction_session_timeout` de 10 min);
+  quem fecha a aba aborta o zip (`ExportAborted`), a transação é desfeita e a conexão volta ao
+  pool. No máximo 3 exportações ao mesmo tempo por processo (`exportBusy`, 429) e 5 por pessoa a
+  cada 10 min (`clientExport`, 429 com `Retry-After`).
+- **Autorização:** mesma origem (senão 403), sessão (sem ela, 401 em JSON para o `fetch` ou o
+  login), usuário do portal 403, cliente pelo ULID sem escopo (inexistente ou **arquivado → 404**,
+  decisão: o route binding do Laravel também não acha o arquivado), `update` na ClientPolicy
+  (criador e gestor de outro cliente → 403). Recusa em JSON (`{ message }`) para o botão, ou a
+  página de erro em pt-BR sem JavaScript.
+- **Auditoria `export` antes do primeiro byte (divergência, CLIENTES-289):** com `arquivo` (o
+  nome do .zip); por isso ela aparece no próprio `auditoria.json`. No Laravel o registro vinha
+  depois de montar o arquivo.
+- **Resposta:** `application/zip`, `Content-Disposition: attachment` (RFC 6266, `filename` e
+  `filename*`), `Cache-Control: no-store`, `nosniff`. Nome `dados-{slug}-{AAAAMMDD-HHMMSS}.zip` em
+  UTC, com o slug do `Str::slug`.
+- **Conteúdo:** os JSON do Laravel (`cliente`, `configuracoes`, `pessoas`, `contas_sociais`,
+  `conexoes_nuvem`, `posts` com `versoes`, `midias`, `aprovacoes`, `links_de_aprovacao`,
+  `comentarios`, `metricas` e `log_de_publicacao`, `campanhas`, `midias`, `tarefas`,
+  `briefings`, `eventos_de_agenda`, `relatorios`, `metricas_da_conta`, `auditoria`) e os que
+  faltavam (decisão, CLIENTES-269): `comentarios_de_briefings`, `links_de_aprovacao_em_lote`,
+  `pastas_de_midia`, `conjuntos_de_hashtags`, `convites`, `ajustes_do_cliente`. Posts e mídias
+  levam também os da lixeira (como o Laravel, `withTrashed`); o resto, só os ativos. O
+  `LEIA-ME.txt` é o do Laravel com o nome da agência no fim e a linha da pasta `relatorios/`. As
+  miniaturas vão em `miniaturas/{ulid}.webp` (também das mídias na lixeira) e os **PDFs dos
+  relatórios** em `relatorios/relatorio-AAAA-MM-{ulid}.pdf` (divergência: o Laravel não os
+  levava), citados pelo campo `arquivo` de `relatorios.json`. Nada de outro cliente: toda
+  consulta passa por `tenantScope` e pelo id do cliente.
+- **Valores (decisão, CLIENTES-287):** colunas em snake_case como o `getAttributes()` do Laravel,
+  datas em ISO 8601 UTC (`+00:00`), dias `AAAA-MM-DD`, booleanos e JSON de verdade (no MySQL
+  saíam crus). Ordem: os filhos de cada post seguem as relações do `Post` do Laravel —
+  `comentarios` pela data, do mais novo (`latest()`), `log_de_publicacao` por id decrescente,
+  `versoes` da mais nova, `aprovacoes` pelo pedido mais recente, `midias` pela posição —; o resto,
+  pelo id. Os ids continuam (CLIENTES-191): ligam os arquivos entre si.
+- **Nunca sai:** as colunas do Laravel (`access_token`, `refresh_token`, `password`,
+  `remember_token`, `token_hash`, `raw`) e as do webapp (`two_factor_*`, `endpoint`, `p256dh`,
+  `auth`) — a coluna inteira, nem cifrada —, o hash do link mágico e do convite (`token`), os
+  caminhos internos do disco (`logo_path`, `local_*_path`, `path`, `cover_path`; decisão,
+  CLIENTES-304), e as respostas da API (`publish_logs`, `publish_meta`) passam de novo pela
+  máscara de segredos. Um teste unitário percorre todas as tabelas do schema: coluna com cara de
+  segredo ou caminho que não esteja fora precisa de motivo na lista de liberadas.
+- **Notas internas (decisão, CLIENTES-288):** o zip leva os comentários internos e o registro
+  técnico das publicações, como o Laravel; a tela avisa para revisar antes de entregar ao
+  cliente.
+- **Exportação durante a exclusão (corrida):** a exclusão não espera o zip (a exportação lê numa
+  fotografia `REPEATABLE READ` sem travar o cliente). O zip termina sem erro com os JSON da
+  fotografia (de antes da exclusão) e sem os arquivos que a exclusão já apagou (miniaturas e PDFs
+  lidos depois dela simplesmente faltam; o `relatorios.json`, escrito antes, ainda cita o PDF).
+  Quem pediu a exportação antes da exclusão recebe o que havia; nada fica no banco nem no disco.
+- **Tela:** com JavaScript, o botão pede com `fetch` e entrega o arquivo ao navegador (a recusa
+  aparece junto do botão; durante a espera, "Gerando o .zip…", ocupado e focável); sem
+  JavaScript, o formulário vai direto à rota e o navegador baixa.
+- **O .zip passa pela memória do navegador (decisão, → Fase E):** o `fetch` lê a resposta
+  inteira (`response.blob()`) antes de entregar o arquivo; o servidor continua em stream (188 MB de
+  zip com cerca de 40 MB de pico de memória). O zip leva só miniaturas (WebP de 320 px, na faixa
+  de 15–40 KB) e os PDFs mensais, não os originais: na casa das dezenas de MB para uma biblioteca
+  de centenas de mídias, o que cabe no celular. Trocar por um download nativo em stream (o POST do
+  formulário com uma pré-checagem sem consumir o limite, ou uma URL GET de uso único) fica para a
+  revisão (PENDENCIAS, Fase E).
+
+### Exclusão definitiva
+
+- **Ordem da autorização:** cliente pelo ULID, também o arquivado (inexistente → 404), **depois a
+  policy** (`delete`: só o owner; admin e gestor → 403 mesmo com o nome certo, CLIENTES-127),
+  **depois a confirmação**: limpa de controles (o NUL não dá 500), aparada, no máximo 255;
+  vazia → "Digite o nome do cliente no campo…" (no Laravel, a chave crua `validation.required`,
+  CLIENTES-094); diferente do nome exato → a mensagem do Laravel (CLIENTES-093) e nada sai.
+- **Banco primeiro, arquivos depois do commit (decisão, divergência de CLIENTES-192):** numa
+  transação, `SELECT … FOR UPDATE` no cliente (duas exclusões ao mesmo tempo viram uma; a outra
+  recebe "não encontrado" e volta à lista com "já tinha sido excluído"), as pessoas travadas
+  (abaixo), os caminhos dos arquivos
+  (originais, miniaturas e previews de todas as mídias, inclusive da lixeira; o download da nuvem
+  `tmp/nuvem-<ulid>.bin`; capas; PDFs pelo `reportPathsOfClients`; a logo), as pessoas, as
+  notificações, a auditoria, o cliente (as chaves estrangeiras em cascata levam o resto) e o
+  registro `erase`. Só depois do commit os arquivos saem (os de fora de `clients/{id}` um a um,
+  depois a pasta inteira). Banco que recusa no meio: nada sai, nem arquivo, e tentar de novo
+  funciona. Arquivo que não sai depois do commit (disco, permissão, processo morto): fica na
+  pasta sem cliente, que a varredura recolhe. O número de arquivos é o dos que existiam e saíram
+  (divergência de CLIENTES-035, que contava caminhos tentados).
+- **Pessoas (decisão, divergência de CLIENTES-193/AUTH-213/CLIENTES-305):** usuário do portal
+  sem vínculo com outro cliente (um cliente arquivado conta como vínculo, CLIENTES-194) é
+  **apagado de vez** (no Laravel, soft delete: o e-mail ficava preso); sessões, inscrições de
+  push e vínculos saem em cascata, e o e-mail pode ser convidado de novo. Equipe da agência e
+  quem tem outro cliente ficam. **Corrida (correção):** os candidatos (usuários do portal deste
+  cliente) são travados primeiro (`FOR UPDATE OF users`, na ordem do id) e só depois uma
+  instrução nova decide quem é exclusivo. Um vínculo com outro cliente que outra aba gravou e
+  ainda não confirmou segura a linha do usuário (a chave estrangeira de `client_user`): a trava
+  espera o commit e a contagem já o vê — a pessoa fica. Um vínculo que chega depois da trava
+  espera a exclusão e falha pela chave estrangeira. Antes, a leitura sem trava não via o vínculo
+  pendente e o `DELETE` esperava por ele e apagava a pessoa assim mesmo, com o vínculo novo. Duas
+  exclusões com uma pessoa em comum também ficam em fila: a segunda vê que o vínculo da primeira
+  saiu e a apaga (antes, as duas a deixavam, sem cliente nenhum).
+- **Notificações (decisão, CLIENTES-271):** saem as dos usuários removidos e as de quem fica que
+  apontam para o cliente (`client_ulid`, `post_ulid` de um post dele, `report_ulid` de um PDF
+  dele) — o nome e os links não sobrevivem ao cliente.
+- **Auditoria (decisão, CLIENTES-038, CLIENTES-301, MIDIA-404):** saem as linhas do cliente, as
+  dos registros dele que o webapp audita (`client_setting`, `post`, `social_account`,
+  `cloud_connection`, inclusive o consentimento da nuvem), as com `properties.client_id` e as dos
+  usuários removidos. Fica **um** registro `erase` (`logName` Client, sem alvo) com
+  `{ client_id, nome, pessoas_removidas }` e quem excluiu: a prestação de contas de que a
+  exclusão aconteceu, podada aos 365 dias como o resto (seção 29), com `client_ulid` para a tela
+  saber depois que o cliente daquele endereço foi excluído. Nenhum "deleted" automático por linha
+  apagada em cascata.
+- **Volta:** para `/painel/clientes` com a mensagem do Laravel ("Cliente "X" excluído
+  definitivamente: N arquivo(s) e M usuário(s) do portal removidos. Isto não pode ser
+  desfeito.") como aviso de leitura única (`?retorno=`); com o Redis fora, o aviso fixo
+  `cliente-excluido`. Cliente que não existe mais: "já tinha sido excluído" **só** se há o
+  `erase` dele (`clientWasErased`, pelo `client_ulid`); endereço que nunca existiu (ou
+  malformado) volta "não encontrado" no formulário — nunca a garantia de uma exclusão que não
+  aconteceu.
+- **Cliente arquivado no meio do caminho (decisão, CLIENTES-034/CLIENTES-095):** arquivado depois
+  de a página abrir (aba velha, outra pessoa, a CLI), ele é excluído de vez como o ativo — a
+  pessoa confirmou o nome, e a tela não chega a um arquivado por outro caminho (a página dele é
+  404). No Laravel o route binding dava 404; a versão anterior daqui dizia "já tinha sido
+  excluído" sem apagar nada. A policy vale igual (só o owner).
+- **Varredura (`sweepOrphanClientFolders`, no `limpar-temporarios`):** apaga a pasta
+  `clients/{id}` de um id que **a sequência de `clients` já entregou** (não só até o maior id
+  que existe: o cliente mais novo pode ter sido o excluído) e que não existe mais — o arquivado
+  fica — e que não muda há 1 h (gravação em andamento). Idempotente.
+- **Corridas com os jobs:** miniatura (o `UPDATE` condicional não acha a mídia: apaga os
+  derivados que gravou), PDF mensal (o pedido sumiu na cascata: `superseded`, o PDF sai),
+  importação da nuvem (`FOR KEY SHARE` no cliente dentro da transação: a exclusão espera o
+  commit ou a importação recusa com "O cliente foi arquivado ou excluído enquanto o arquivo era
+  importado…" e apaga os derivados), publicação em voo (a exclusão roda enquanto o job fala com a
+  Meta: o job termina sem exceção com `failed:container` — a falha não acha o post e não grava
+  nada —, sem seguir a cadeia nem recriar post, log ou aviso; cliente arquivado não publica,
+  INSTAGRAM-364), coleta de métricas (a conta ou o post sumiu durante a chamada: `gone`, nenhuma
+  linha recriada), envio do dia 1 (o cliente é relido com `FOR KEY SHARE` na transação de cada
+  pedido: excluído ou arquivado no meio do laço, é pulado com uma linha no resultado e não conta
+  como falha — antes, a chave estrangeira derrubava o job do dia 1 e gerava o alerta de jobs
+  falhados; se a exclusão chega durante a transação, ela espera o pedido, que sai na cascata, e o
+  job dele acha o pedido sumido), exportação (acima). A pasta vazia que um job recriar, a
+  varredura leva. "Tentar de novo" num job falho de cliente excluído termina limpo (seção 29).
+- **Tela:** só quem tem `delete` vê o aviso em vermelho, o campo (sem autocompletar,
+  `maxlength` 255, o nome como exemplo) e "Excluir definitivamente". Enviar (botão ou Enter no
+  campo) abre um diálogo acessível no lugar do `confirm()` do Blade (CLIENTES-096); o foco volta
+  a quem o abriu. A recusa leva o foco ao campo, com o erro ligado a ele; sem conexão, o aviso
+  junto do botão (tentar de novo é seguro). Fechar o diálogo (Cancelar, Esc, X) devolve o foco
+  **na hora** (`flushSync` e o foco no mesmo instante): o Radix só o devolve num `setTimeout`
+  depois de desmontar, e nesse intervalo o foco ficava no `<body>`. Durante o envio, "Excluindo…",
+  ocupado e focável. O botão de perigo (`btn-danger`, branco sobre rose-600), o aviso
+  (rose-700/rose-300), a pergunta e o botão do diálogo e o erro do campo (rose-600/rose-400) passam
+  de 4,5:1 nos dois temas (conferido no e2e).
+
+### Caminhos fechados para cliente arquivado ou excluído
+
+| Caminho | Arquivado | Excluído de vez |
+| --- | --- | --- |
+| `/api/midia/<ulid>/<variante>` | 404 antes da policy (novo; owner e admin alcançavam) | 404 (a mídia saiu) |
+| `/m/<token>` | 404 (novo; arquivado não publica) | 404 e o arquivo não existe |
+| `/api/clientes/<ulid>/logo` | 404 (`findClientByUlid`) | 404 |
+| `/relatorios/<ulid>/baixar` | 404 (seção 28) | 404 |
+| seletores de mídia e da nuvem | recusam (`findClientByUlid`, seção 26) | idem |
+| link mágico | recusa (seção 21) | o link saiu na cascata |
+| portal | sem o cliente (seção 22) | o usuário exclusivo saiu |
+
+### Auditoria na tela
+
+As listas de paridade não pedem tela de auditoria: o Laravel só a exporta (`auditoria.json`).
+Uma tela de auditoria por cliente fica → Fase E (CLIENTES-072).
+
+### Segredos
+
+Nada de token no zip (nem a coluna cifrada), no log da exportação ou da exclusão (só ids,
+contagens e nome do arquivo), na auditoria `export`/`erase` (nome do arquivo, nome do cliente,
+contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes do log.
+
+### Decisões registradas
+
+- Exportação síncrona em stream, numa fotografia `REPEATABLE READ`, com limite por pessoa e por
+  processo; cliente arquivado → 404; auditoria `export` antes do primeiro byte; valores
+  normalizados; PDFs e os JSON que faltavam no zip; caminhos internos e hashes de link fora.
+- Exclusão com o banco primeiro e os arquivos depois do commit, varredura de hora em hora pela
+  sequência; usuário exclusivo do portal apagado de vez, decidido depois de travar os candidatos;
+  notificações e auditoria do cliente fora, com um único `erase` (com `client_ulid`); contagem de
+  arquivos de verdade; cliente arquivado no meio do caminho excluído de vez; "já tinha sido
+  excluído" só com o `erase` do endereço.
+- Exportação: Web Stream por `pull` (sem `Readable.toWeb`), filhos dos posts em sequência e na
+  ordem do Laravel; exportação e exclusão não se esperam (o zip sai com a fotografia, sem os
+  arquivos já apagados); o .zip pela memória do navegador → Fase E.
+- Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
+- Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
+- Tela de auditoria → Fase E.
+
+### Contratos para o D4
+
+- **Importador:** traz `activity_log` inteira, inclusive os registros das exclusões feitas no
+  Laravel — a poda corta o que passou de 365 dias. Cliente excluído no Laravel simplesmente não vem; cliente arquivado vem com
+  `deleted_at`. Usuário do portal que o Laravel deixou em soft delete por uma exclusão LGPD
+  (`deleted_at` preenchido e sem vínculo) **não** deve ser importado (aqui ele teria saído de
+  vez, e o e-mail fica livre). Importe as linhas e acerte as sequências (`setval`) **antes** de
+  copiar `clients/{id}` ou de ligar o worker: a varredura só toca ids que a sequência já
+  entregou e sem linha; pastas de clientes que o Laravel apagou e deixou no disco (ele apagava os
+  arquivos antes do banco, e não apagava os PDFs) saem sozinhas uma hora depois.
+- **CLI de exclusão:** `eraseClient(id, { causerId: null, logger })` funciona também para um
+  cliente arquivado (a tela só o alcança numa aba aberta antes do arquivamento); devolve
+  `{ name, files, people }`.
+- **CLI de exportação:** não há (a tela cobre o cliente ativo). Para um arquivado, o caminho é
+  desarquivar e exportar pela tela.
+- **DEPLOY.md:** a exportação de um cliente grande leva minutos numa resposta só: o proxy (Caddy)
+  não pode cortar por tempo de leitura/escrita nem guardar a resposta em buffer.
+
+### Testes
+
+- Unitário: `tests/unit/lgpd/rules.test.ts` (todas as tabelas do schema sem coluna de segredo
+  exportada, linha normalizada e mascarada, alvo da auditoria, nome do .zip com o `Str::slug`,
+  LEIA-ME, entradas só com ULID, JSON em partes igual ao inteiro, confirmação exata, textos).
+- Integração (Postgres e Redis reais, arquivos num `STORAGE_PATH` temporário, zip lido por
+  `tests/helpers/zip.ts`, cliente com um pouco de tudo em `tests/helpers/lgpd.ts`):
+  `tests/integration/lgpd/export.test.ts` (conteúdo dos JSON contra o Laravel, com os excluídos
+  de fora e a ordem dos filhos do Laravel, nenhum segredo procurado no zip, nada de outro cliente,
+  autorização, limite, stream com contrapressão e cancelamento, aba fechada num servidor HTTP com o
+  `pipeToNodeResponse` do Next sem exceção solta, exportação durante a exclusão, zip grande
+  completo, link simbólico de fora) e `tests/integration/lgpd/erase.test.ts` (arquivos e pasta,
+  cascatas, pessoas, vínculo novo gravado durante a exclusão, duas exclusões com uma pessoa em
+  comum, notificações, auditoria com um `erase`, confirmação, policy, Server Action com o aviso,
+  cliente arquivado no meio do caminho, duas exclusões juntas, banco que recusa, varredura,
+  corridas com miniatura, PDF e envio do dia 1, "Tentar de novo" de job falho de cliente
+  excluído); `tests/integration/publishing/races.test.ts` e
+  `tests/integration/metrics/collection.test.ts` (exclusão durante a publicação e a coleta);
+  `tests/integration/media/delivery.test.ts` (mídia e `/m/` de cliente arquivado e excluído →
+  404); `tests/integration/cloud/import.test.ts` (cliente excluído no meio da importação);
+  `tests/integration/clients/pages.test.ts` (seção por papel, aviso na lista, aviso alheio, Redis
+  fora); `tests/integration/system/heartbeat.test.ts` (batimentos sobrepostos, unlock que falha).
+- E2E (`tests/e2e/lgpd.spec.ts`, celular e desktop, com um owner próprio por teste e uma
+  exportação por vez entre os workers): owner baixa o .zip com o nome e os JSON ("Gerando o .zip…"
+  focável com a resposta segurada), contraste nos dois temas (botão, aviso, diálogo, erro do
+  campo), cancela o diálogo por clique e por Esc (a trilha do foco nunca passa pelo `<body>`), erra
+  o nome (erro uma vez, no campo, com o foco), confirma pelo Enter ("Excluindo…" com a resposta
+  segurada) e volta à lista com a mensagem e sem o cliente (404 na página dele), nada alarga a tela
+  a 390 px com um nome comprido; gestor vê só "Exportar" (e a rota aberta por GET volta à página),
+  criador não vê a seção.
+- Dependências: nenhuma nova (o archiver já estava, seção 14).

@@ -9,6 +9,7 @@ import {
   saveClientSettingsAction,
   updateClientAction,
 } from '@/server/modules/clients/form-actions';
+import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 
 /**
@@ -53,6 +54,15 @@ export async function removerLogoCliente(clientUlid: string) {
   const result = await removeClientLogoAction(clientUlid);
   if (result.ok) {
     refresh();
+  }
+  return result;
+}
+
+/** "Excluir definitivamente" (LGPD, §30): no sucesso, volta para a lista de clientes com o aviso. */
+export async function excluirCliente(clientUlid: string, _previous: FormState, formData: FormData) {
+  const result = await deleteClientDataAction(clientUlid, formData);
+  if (result.ok) {
+    redirect(result.redirectTo ?? CLIENT_ROUTES.list);
   }
   return result;
 }

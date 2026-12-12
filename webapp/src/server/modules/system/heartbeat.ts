@@ -3,7 +3,7 @@ import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
-import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
+import { type DbOrTx, getDb, getPool, withTransaction } from '@/server/db/client';
 import { clients, socialAccounts, systemHeartbeats } from '@/server/db/schema';
 import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
@@ -189,6 +189,8 @@ export interface HeartbeatOutcome {
   expiringTokens: number | null;
   alerts: Partial<Record<SystemAlertKind, AlertOutcome>>;
   status: 'ok' | 'erro';
+  /** Outro batimento estava em andamento além da espera: este não gravou nem contou nada. */
+  skipped?: true;
   /** As linhas do comando do Laravel (sem segredo), para o log e o resultado do job. */
   lines: string[];
 }
@@ -196,6 +198,8 @@ export interface HeartbeatOutcome {
 export interface HeartbeatDeps {
   now?: Date;
   logger: Logger;
+  /** Espera máxima pela trava do batimento (padrão `HEARTBEAT_RUN_LOCK_WAIT_MS`; testes encurtam). */
+  lockWaitMs?: number;
 }
 
 /**
@@ -250,7 +254,84 @@ async function clearPendingStopped(): Promise<void> {
   await pendingStoppedCommand((redis) => redis.del(pendingStoppedAlertKey()));
 }
 
+/** Chave da trava de sessão que serializa o batimento inteiro (outra que a do `recordBeat`). */
+const RUN_LOCK_KEY = `system-heartbeat:run:${HEARTBEAT_NAME}`;
+
+/**
+ * Quanto um batimento espera o outro, em andamento, terminar (`lock_timeout` da conexão da
+ * trava). Cobre o pior caso de uma execução normal (cada conferência tem prazo de ~1,5 s; os
+ * alertas são transações curtas); passou disso, a outra está presa e esta sai sem contar.
+ */
+export const HEARTBEAT_RUN_LOCK_WAIT_MS = 45_000;
+
+/** Resultado de quem não pegou a trava: nada contado, nada avançado, nada gravado. */
+function skippedOutcome(): HeartbeatOutcome {
+  return {
+    previousRunAt: null,
+    workerWasStopped: false,
+    failedJobs: null,
+    failedLinkMails: null,
+    expiringTokens: null,
+    alerts: {},
+    status: 'ok',
+    skipped: true,
+    lines: ['Outro batimento ainda está em andamento; este não contou nada.'],
+  };
+}
+
+/**
+ * Batimento do worker, **serializado por inteiro**: uma trava de sessão do Postgres
+ * (`pg_advisory_lock`, numa conexão só dela, solta no `finally` e, se o processo morrer, junto
+ * com a conexão) envolve gravar o batimento, contar, avisar e avançar a janela. Sem ela, um
+ * batimento que começava enquanto outro ainda gravava o alerta encontrava a trava de 12 h
+ * ocupada, registrava "já enviado" e avançava a janela dos falhados; se a transação do primeiro
+ * falhava depois, ele soltava a trava de 12 h, mas a janela já tinha passado da falha e o owner
+ * nunca era avisado (§29). Quem chega com outro em andamento espera até
+ * `HEARTBEAT_RUN_LOCK_WAIT_MS` e então roda vendo o resultado do primeiro (como antes, a
+ * segunda execução vê a primeira como anterior); se a espera estoura, sai sem contar nem
+ * avançar a janela e deixa uma linha curta no log.
+ */
 export async function runHeartbeat(deps: HeartbeatDeps): Promise<HeartbeatOutcome> {
+  const client = await getPool().connect();
+  let locked = false;
+  try {
+    try {
+      const waitMs = Math.max(1, Math.trunc(deps.lockWaitMs ?? HEARTBEAT_RUN_LOCK_WAIT_MS));
+      await client.query(`set lock_timeout = ${waitMs}`);
+      await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [RUN_LOCK_KEY]);
+      locked = true;
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== '55P03') {
+        throw error;
+      }
+      deps.logger.warn('Batimento ignorado: outro batimento ainda está em andamento.');
+      return skippedOutcome();
+    } finally {
+      await client.query('reset lock_timeout').catch(() => undefined);
+    }
+    return await runHeartbeatLocked(deps);
+  } finally {
+    // Se a trava não sai (a consulta do unlock falhou com a conexão viva), a conexão é
+    // descartada em vez de voltar ao pool: o Postgres solta a trava de sessão quando ela fecha.
+    // Devolvida ao pool, ela seguraria a trava e os batimentos seguintes, em outra conexão,
+    // esperariam o prazo inteiro e sairiam "ignorados" até ela ser reciclada.
+    let discard = false;
+    if (locked) {
+      await client
+        .query('select pg_advisory_unlock(hashtextextended($1, 0))', [RUN_LOCK_KEY])
+        .catch((error: unknown) => {
+          discard = true;
+          deps.logger.warn(
+            { err: error },
+            'Batimento: não foi possível soltar a trava (a conexão é descartada)',
+          );
+        });
+    }
+    client.release(discard);
+  }
+}
+
+async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome> {
   const started = Date.now();
   const now = deps.now ?? new Date();
   const log = deps.logger;

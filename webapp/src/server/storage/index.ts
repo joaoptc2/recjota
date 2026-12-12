@@ -1,6 +1,17 @@
 import 'server-only';
-import { createReadStream } from 'node:fs';
-import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, createReadStream, type Dirent, type Stats } from 'node:fs';
+import {
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { getEnv } from '@/server/lib/env';
@@ -49,6 +60,23 @@ export interface FileStorage {
   temporaryPath(prefix: string, extension?: string): Promise<string>;
   /** Apaga de `tmp/` o que não muda há mais que `olderThanMs`; devolve quantos saíram. */
   purgeTemporary(olderThanMs: number, now?: Date): Promise<number>;
+  /**
+   * Abre um arquivo para leitura **sem seguir link simbólico** e só se ele estiver de fato
+   * dentro de `STORAGE_PATH` (pasta resolvida com `realpath`, arquivo com `O_NOFOLLOW`); ausente,
+   * link simbólico ou o que não for arquivo comum → `null`. Quem recebe fecha o handle (o
+   * `createReadStream` do handle fecha sozinho ao terminar).
+   */
+  openForRead(relative: string): Promise<{ handle: FileHandle; size: number } | null>;
+  /**
+   * Apaga um arquivo e diz se ele existia (para contar o que saiu). Ausente → `false`, não é
+   * erro; outra falha lança (quem chama decide).
+   */
+  remove(relative: string): Promise<boolean>;
+  /**
+   * Apaga uma pasta inteira (sem seguir link simbólico) e devolve quantos arquivos havia nela.
+   * Ausente → 0.
+   */
+  removeTree(relative: string): Promise<number>;
 }
 
 const TEMP_DIR = 'tmp';
@@ -84,6 +112,41 @@ function isInsideTemp(absolute: string): boolean {
 
 async function ensureParent(absolute: string): Promise<void> {
   await mkdir(path.dirname(absolute), { recursive: true, mode: 0o750 });
+}
+
+/** A pasta (absoluta) está dentro de `STORAGE_PATH` depois de resolver os links? */
+async function realDirectoryInsideRoot(absoluteDirectory: string): Promise<boolean> {
+  let base: string;
+  let real: string;
+  try {
+    base = await realpath(root());
+    real = await realpath(absoluteDirectory);
+  } catch {
+    return false;
+  }
+  const relativeToBase = path.relative(base, real);
+  return relativeToBase === '' || !escapes(relativeToBase);
+}
+
+async function countFiles(absolute: string): Promise<number> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(absolute, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 0;
+    }
+    throw error;
+  }
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      total += await countFiles(path.join(absolute, entry.name));
+    } else {
+      total += 1;
+    }
+  }
+  return total;
 }
 
 export const localStorage: FileStorage = {
@@ -174,6 +237,67 @@ export const localStorage: FileStorage = {
       }
     }
     return removed;
+  },
+
+  async openForRead(relative) {
+    const absolute = resolveStoragePath(relative);
+    if (!(await realDirectoryInsideRoot(path.dirname(absolute)))) {
+      return null;
+    }
+    let handle: FileHandle;
+    try {
+      handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR' || code === 'EISDIR') {
+        return null;
+      }
+      throw error;
+    }
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      await handle.close();
+      return null;
+    }
+    return { handle, size: info.size };
+  },
+
+  async remove(relative) {
+    const absolute = resolveStoragePath(relative);
+    try {
+      await lstat(absolute);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return false;
+      }
+      throw error;
+    }
+    await rm(absolute, { force: true });
+    return true;
+  },
+
+  async removeTree(relative) {
+    const absolute = resolveStoragePath(relative);
+    if (path.relative(root(), absolute) === '') {
+      throw new Error('Não é permitido apagar a pasta inteira do armazenamento.');
+    }
+    let info: Stats;
+    try {
+      info = await lstat(absolute);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return 0;
+      }
+      throw error;
+    }
+    if (!info.isDirectory()) {
+      // Link simbólico ou arquivo no lugar da pasta: apaga só a entrada, sem seguir.
+      await rm(absolute, { force: true });
+      return info.isSymbolicLink() ? 0 : 1;
+    }
+    const files = await countFiles(absolute);
+    await rm(absolute, { recursive: true, force: true });
+    return files;
   },
 };
 

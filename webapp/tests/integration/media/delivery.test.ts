@@ -6,8 +6,9 @@ import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HEAD as mediaHead, GET as mediaRoute } from '@/app/api/midia/[ulid]/[variante]/route';
 import { getDb } from '@/server/db/client';
-import { mediaAssets } from '@/server/db/schema';
+import { clients, mediaAssets } from '@/server/db/schema';
 import { signPayload } from '@/server/lib/signed-url';
+import { eraseClient } from '@/server/modules/lgpd/erase';
 import { publicMediaResponse } from '@/server/modules/media/public-media-response';
 import {
   issuePublicMediaUrl,
@@ -147,6 +148,39 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     expect((await get('nao-e-ulid', 'original')).status).toBe(404);
     expect((await get(deleted.ulid, 'original')).status).toBe(404);
     expect((await get(missing.ulid, 'original')).status).toBe(404);
+  });
+
+  it('mídia de cliente arquivado → 404 até para o owner (que alcança todos os clientes), antes da policy; cliente excluído de vez → 404 (ARQUITETURA §30)', async () => {
+    const client = await createClient();
+    const other = await createClient();
+    const owner = await createUser({ role: RoleName.Owner });
+    const stranger = await createUser({ role: RoleName.Gestor, clients: [other] });
+    const asset = await storedAsset(
+      await png(),
+      { clientId: client.id },
+      {
+        thumb: Buffer.from('MINIATURA'),
+        preview: Buffer.from('PREVIEW'),
+      },
+    );
+    await signIn(owner.id);
+    expect((await get(asset.ulid, 'miniatura')).status).toBe(200);
+
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, client.id));
+    for (const variante of ['miniatura', 'preview', 'original']) {
+      expect((await get(asset.ulid, variante)).status, variante).toBe(404);
+    }
+    // Quem nem alcança o cliente recebe o mesmo 404 (o arquivado não existe para as telas).
+    await signIn(stranger.id);
+    expect((await get(asset.ulid, 'original')).status).toBe(404);
+
+    // Desarquivado volta a servir; excluído de vez (LGPD) some com a mídia.
+    await getDb().update(clients).set({ deletedAt: null }).where(eq(clients.id, client.id));
+    await signIn(owner.id);
+    expect((await get(asset.ulid, 'original')).status).toBe(200);
+    await eraseClient(client.id, { causerId: owner.id });
+    expect((await get(asset.ulid, 'original')).status).toBe(404);
+    expect((await get(asset.ulid, 'miniatura')).status).toBe(404);
   });
 
   it('usuário do portal vê a mídia do próprio cliente; não a de outro (MIDIA-184, MIDIA-369)', async () => {
@@ -366,6 +400,28 @@ describe('ponte pública /m/<token> (Meta), sem cópia de arquivo', () => {
     const gone = await fetchPublic(valid);
     expect(gone.status).toBe(404);
     expect(gone.headers.get('x-robots-tag')).toBe('noindex, nofollow, noarchive');
+  });
+
+  it('cliente arquivado: a URL já emitida para de servir (404) e volta ao desarquivar; cliente excluído de vez: 404 e o arquivo não existe mais (ARQUITETURA §30)', async () => {
+    const client = await createClient();
+    const content = await png(40, 40);
+    const asset = await storedAsset(content, { clientId: client.id });
+    const issued = (await issuePublicMediaUrl(asset)).url;
+    expect((await fetchPublic(issued)).status).toBe(200);
+
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, client.id));
+    const archived = await fetchPublic(issued);
+    expect(archived.status).toBe(404);
+    expect(archived.headers.get('x-robots-tag')).toBe('noindex, nofollow, noarchive');
+
+    await getDb().update(clients).set({ deletedAt: null }).where(eq(clients.id, client.id));
+    expect((await fetchPublic(issued)).status).toBe(200);
+
+    await eraseClient(client.id, { causerId: null });
+    expect((await fetchPublic(issued)).status).toBe(404);
+    await expect(readFile(path.join(storage.root(), asset.localPath ?? ''))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 
   it('MIME fora da allowlist da Meta (texto, WebP, GIF) é recusado com a mensagem, antes de emitir a URL (MIDIA-170, MIDIA-247, MIDIA-298)', async () => {

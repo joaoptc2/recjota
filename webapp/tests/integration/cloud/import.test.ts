@@ -17,6 +17,7 @@ import {
   requestCloudImport,
   runCloudImport,
 } from '@/server/modules/cloud/import';
+import { eraseClient } from '@/server/modules/lgpd/erase';
 import { createMediaFolder } from '@/server/modules/media/actions/folders';
 import { detectMime, renderDerivatives } from '@/server/modules/media/media-tools';
 import { getStorage } from '@/server/storage';
@@ -467,6 +468,40 @@ describe('importação', () => {
       expect(redis).not.toContain(secret);
       expect(log.text()).not.toContain(secret);
     }
+  });
+
+  it('cliente excluído de vez (LGPD) enquanto o arquivo era importado: a transação vê o cliente sumido, recusa com a mensagem, apaga os derivados gravados e nada entra na biblioteca (ARQUITETURA §30)', async () => {
+    const { client, ctx, google } = await setup();
+    const { statuses, job } = await requestOne(ctx, google.ulid);
+    mockGoogleFile();
+    mockGoogleDownload(await jpeg(640, 800));
+    const real = vi.mocked(renderDerivatives).getMockImplementation();
+    vi.mocked(renderDerivatives).mockImplementationOnce(async (...args) => {
+      // A exclusão inteira (commit e arquivos) acontece entre o download e a gravação.
+      await eraseClient(client.id, { causerId: null });
+      if (real === undefined) throw new Error('sem implementação real');
+      return real(...args);
+    });
+
+    expect(await runCloudImport(job as CloudImportJob, { logger: captureLogger().logger })).toBe(
+      'failed',
+    );
+    expect(await getDb().select().from(mediaAssets)).toEqual([]);
+    const leftovers = existsSync(path.join(storage.root(), `clients/${client.id}`))
+      ? readdirSync(path.join(storage.root(), `clients/${client.id}`), { recursive: true }).filter(
+          (entry) => /\.webp$/.test(String(entry)),
+        )
+      : [];
+    expect(leftovers).toEqual([]);
+    expect(tempFiles()).toEqual([]);
+    expect(await cloudImportStatuses(ctx, { ids: [statuses[0]?.id] })).toEqual([
+      {
+        id: statuses[0]?.id,
+        state: 'failed',
+        name: 'banner-promocao.jpg',
+        message: CLOUD_MESSAGES.importClientGone,
+      },
+    ]);
   });
 
   it('o mesmo arquivo de novo, sem mudança no provedor (data e tamanho), devolve o existente sem baixar, com "já estava na biblioteca" (MIDIA-085, MIDIA-349)', async () => {

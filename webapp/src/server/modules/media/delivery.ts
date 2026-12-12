@@ -1,12 +1,16 @@
 import 'server-only';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { mediaAssetPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
+import { getDb } from '@/server/db/client';
+import { clients } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import type { MediaVariant } from '@/shared/media-routes';
 import { isImageMime } from '@/shared/rules/media';
 import { findMediaAssetByUlid } from './queries';
+import { MEDIA_MESSAGES } from './rules';
 
 export interface MediaFile {
   relativePath: string;
@@ -32,7 +36,10 @@ const MISSING_FILE = 'O arquivo desta mídia não está no servidor.';
  * - preview: `local_preview_path`, com o mesmo fallback;
  * - original: `local_path` com o `mime_type` (ou `application/octet-stream`).
  *
- * Caminho nulo ou arquivo ausente no disco → 404.
+ * Caminho nulo ou arquivo ausente no disco → 404. Mídia de cliente arquivado também é 404, antes
+ * da policy (o arquivado não existe para as telas, como no route binding do Laravel; owner e admin,
+ * que alcançam todos os clientes, também recebem 404; ARQUITETURA §30). Cliente excluído de vez
+ * leva a mídia junto (cascata) → 404.
  */
 export async function resolveMediaFile(
   ctx: RequestContext,
@@ -40,6 +47,14 @@ export async function resolveMediaFile(
   variant: MediaVariant,
 ): Promise<MediaFile> {
   const asset = await findMediaAssetByUlid(assetUlid);
+  const [client] = await getDb()
+    .select({ id: clients.id })
+    .from(clients)
+    .where(and(eq(clients.id, asset.clientId), isNull(clients.deletedAt)))
+    .limit(1);
+  if (client === undefined) {
+    throw new NotFoundError(MEDIA_MESSAGES.assetNotFound);
+  }
   assertCan(ctx, mediaAssetPolicy, 'view', asset);
 
   const originalType = asset.mimeType ?? 'application/octet-stream';
