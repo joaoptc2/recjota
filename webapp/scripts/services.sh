@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Sobe/para o Postgres 16 e o Redis 7 locais usados em desenvolvimento e nos
-# testes. Dados ficam em webapp/.tmp (fora do git).
+# testes e, quando o binário existe, o MariaDB que os testes do importador do
+# Laravel leem. Dados ficam em webapp/.tmp (fora do git).
 #
-#   bash scripts/services.sh up      # sobe os dois (idempotente)
-#   bash scripts/services.sh down    # para os dois
+#   bash scripts/services.sh up      # sobe todos (idempotente)
+#   bash scripts/services.sh down    # para todos
 #   bash scripts/services.sh status  # mostra se estão no ar
 #
 # Postgres: porta 54329, só 127.0.0.1, autenticação trust (apenas local).
 # Redis:    porta 63799, só 127.0.0.1.
-# Rodando como root, o Postgres é iniciado como o usuário 'postgres'.
+# MariaDB:  porta 33069, só 127.0.0.1, usuário root sem senha (apenas local),
+#           dados em .tmp/mysql. Opcional: sem o mariadbd instalado, o `up`
+#           avisa e segue (os testes do importador pulam fora do CI).
+# Rodando como root, o Postgres é iniciado como o usuário 'postgres' e o
+# MariaDB como o usuário 'mysql'.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +25,12 @@ PG_PORT="${PG_PORT:-54329}"
 PG_DB="${PG_DB:-recjota}"
 REDIS_DIR="$TMP_DIR/redis"
 REDIS_PORT="${REDIS_PORT:-63799}"
+MYSQL_DIR="$TMP_DIR/mysql"
+MYSQL_DATA="$MYSQL_DIR/data"
+MYSQL_SOCK="$MYSQL_DIR/mysqld.sock"
+MYSQL_PID="$MYSQL_DIR/mysqld.pid"
+MYSQL_LOG="$MYSQL_DIR/mysqld.log"
+MYSQL_PORT="${MYSQL_PORT:-33069}"
 
 find_pg_bin() {
   if [[ -n "${PG_BIN:-}" ]]; then
@@ -149,20 +160,112 @@ redis_down() {
   fi
 }
 
+find_mariadbd() {
+  if [[ -n "${MARIADBD_BIN:-}" ]]; then
+    echo "$MARIADBD_BIN"
+  elif command -v mariadbd >/dev/null 2>&1; then
+    command -v mariadbd
+  elif [[ -x /usr/sbin/mariadbd ]]; then
+    echo /usr/sbin/mariadbd
+  else
+    echo ""
+  fi
+}
+
+mysql_running() {
+  command -v mariadb-admin >/dev/null 2>&1 &&
+    mariadb-admin --protocol=tcp -h 127.0.0.1 -P "$MYSQL_PORT" -u root ping >/dev/null 2>&1
+}
+
+mysql_up() {
+  local bin
+  bin="$(find_mariadbd)"
+  if [[ -z "$bin" ]]; then
+    echo "MariaDB não encontrado (opcional: só os testes do importador do Laravel o usam e pulam sem ele)." >&2
+    echo "  Para instalar: apt-get update && apt-get install -y --no-install-recommends mariadb-server mariadb-client" >&2
+    echo "  ou defina MARIADBD_BIN com o caminho do mariadbd." >&2
+    return 0
+  fi
+  if mysql_running; then
+    echo "MariaDB já está no ar na porta $MYSQL_PORT."
+    return
+  fi
+  mkdir -p "$MYSQL_DIR"
+  local as_user=()
+  if [[ "$(id -u)" == "0" ]]; then
+    as_user=(--user=mysql)
+    chown mysql:mysql "$MYSQL_DIR"
+  fi
+  if [[ ! -d "$MYSQL_DATA/mysql" ]]; then
+    echo "Criando os dados do MariaDB em $MYSQL_DATA..."
+    mkdir -p "$MYSQL_DATA"
+    if [[ "$(id -u)" == "0" ]]; then
+      chown mysql:mysql "$MYSQL_DATA"
+    fi
+    mariadb-install-db --no-defaults "${as_user[@]}" --datadir="$MYSQL_DATA" \
+      --auth-root-authentication-method=normal --skip-test-db >"$MYSQL_DIR/install.log" 2>&1 || {
+      echo "Não foi possível criar os dados do MariaDB. Veja $MYSQL_DIR/install.log." >&2
+      exit 1
+    }
+  fi
+  echo "Subindo o MariaDB na porta $MYSQL_PORT..."
+  # Só desenvolvimento/testes: 127.0.0.1, utf8mb4_unicode_ci e UTC como na produção do Laravel.
+  "$bin" --no-defaults "${as_user[@]}" \
+    --datadir="$MYSQL_DATA" \
+    --bind-address=127.0.0.1 \
+    --port="$MYSQL_PORT" \
+    --socket="$MYSQL_SOCK" \
+    --pid-file="$MYSQL_PID" \
+    --log-error="$MYSQL_LOG" \
+    --character-set-server=utf8mb4 \
+    --collation-server=utf8mb4_unicode_ci \
+    --default-time-zone=+00:00 \
+    --skip-name-resolve \
+    --innodb-flush-log-at-trx-commit=2 \
+    --max-connections=200 \
+    >/dev/null 2>&1 &
+  for _ in $(seq 1 100); do
+    if mysql_running; then
+      return
+    fi
+    sleep 0.2
+  done
+  echo "O MariaDB não respondeu. Veja o log em $MYSQL_LOG." >&2
+  exit 1
+}
+
+mysql_down() {
+  if mysql_running; then
+    echo "Parando o MariaDB..."
+    mariadb-admin --protocol=tcp -h 127.0.0.1 -P "$MYSQL_PORT" -u root shutdown >/dev/null 2>&1 || true
+  elif [[ -n "$(find_mariadbd)" ]]; then
+    echo "MariaDB não está no ar."
+  fi
+}
+
 status() {
   if pg_running; then echo "Postgres: no ar (porta $PG_PORT)"; else echo "Postgres: parado"; fi
   if redis_running; then echo "Redis: no ar (porta $REDIS_PORT)"; else echo "Redis: parado"; fi
+  if mysql_running; then
+    echo "MariaDB: no ar (porta $MYSQL_PORT)"
+  elif [[ -n "$(find_mariadbd)" ]]; then
+    echo "MariaDB: parado"
+  else
+    echo "MariaDB: não instalado (opcional, só para os testes do importador)"
+  fi
 }
 
 case "${1:-}" in
   up)
     pg_up
     redis_up
+    mysql_up
     status
     ;;
   down)
     pg_down
     redis_down
+    mysql_down
     ;;
   status)
     status
