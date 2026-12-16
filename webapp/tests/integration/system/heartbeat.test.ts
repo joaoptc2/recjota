@@ -241,7 +241,7 @@ describe('batimento do worker (runHeartbeat)', () => {
       },
     ]);
     await setFailedAt(QueueName.Default, String(recent?.id), minutesBefore(2));
-    await setFailedAt(QueueName.Mail, String(old?.id), minutesBefore(180));
+    await setFailedAt(QueueName.Push, String(old?.id), minutesBefore(180));
     await seedBeat(minutesBefore(10));
     const result = await runHeartbeat({ now: NOW, logger: log.logger });
     expect(result.failedJobs).toBe(1);

@@ -29,6 +29,7 @@ import {
   hasUnconfirmedPublish,
   isQuotaExhausted,
   type MediaContainerData,
+  PUBLISH_UNANSWERED_AT_META_KEY,
   PUBLISH_UNCONFIRMED_META_KEY,
   PUBLISHING_ENGINE,
   PUBLISHING_MESSAGES,
@@ -192,9 +193,28 @@ function withUnconfirmedMark(): SQL {
   return sql`coalesce(${posts.publishMeta}, '{}'::jsonb) || jsonb_build_object(${PUBLISH_UNCONFIRMED_META_KEY}::text, true)`;
 }
 
-/** `publish_meta` sem a marca de `media_publish` sem resposta (o resto fica; vazio vira nulo). */
-function withoutUnconfirmedMark(): SQL {
-  return sql`nullif(${posts.publishMeta} - ${PUBLISH_UNCONFIRMED_META_KEY}::text, '{}'::jsonb)`;
+/**
+ * A reconsulta respondeu FINISHED: a marca de `media_publish` sem resposta sai (o
+ * `publish-container` a grava de novo antes de chamar), mas, se ela existia, fica o registro de
+ * que uma chamada neste container ficou sem resposta (`unanswered_at`, o instante da primeira):
+ * a Meta pode ainda estar processando aquela chamada, e a recusa da próxima não prova que nada
+ * saiu (Fase E, §25). O resto do JSON fica; vazio vira nulo.
+ */
+function unconfirmedToUnanswered(now: Date): SQL {
+  return sql`case when (${posts.publishMeta} ->> ${PUBLISH_UNCONFIRMED_META_KEY}::text) = 'true'
+    then (${posts.publishMeta} - ${PUBLISH_UNCONFIRMED_META_KEY}::text) || jsonb_build_object(
+      ${PUBLISH_UNANSWERED_AT_META_KEY}::text,
+      coalesce(${posts.publishMeta} ->> ${PUBLISH_UNANSWERED_AT_META_KEY}::text, ${now.toISOString()}::text))
+    else nullif(${posts.publishMeta} - ${PUBLISH_UNCONFIRMED_META_KEY}::text, '{}'::jsonb)
+  end`;
+}
+
+/**
+ * `publish_meta` sem as marcas de `media_publish` sem resposta (a marca e o `unanswered_at`): a
+ * resposta veio com o id da mídia, o post saiu. O resto fica; vazio vira nulo.
+ */
+function withoutPublishMarks(): SQL {
+  return sql`nullif(${posts.publishMeta} - ${PUBLISH_UNCONFIRMED_META_KEY}::text - ${PUBLISH_UNANSWERED_AT_META_KEY}::text, '{}'::jsonb)`;
 }
 
 /** Solta o lock só se ainda é o que este job pôs (`locked_at` igual). */
@@ -751,10 +771,11 @@ export async function runCheckContainerStatus(
     if (ContainerStatusCode.isReady(status.code)) {
       // Sem próxima checagem durante o media_publish; FINISHED vale mesmo depois do prazo. A
       // reconsulta respondeu que nada saiu deste container: a marca de um media_publish sem
-      // resposta sai junto (o publish-container a grava de novo antes de chamar), M10.
+      // resposta sai junto (o publish-container a grava de novo antes de chamar), M10 — mas fica
+      // o `unanswered_at`, porque a chamada sem resposta pode estar em andamento na Meta (§25).
       const saved = await updatePublishing(touched, {
         containerNextCheckAt: null,
-        publishMeta: withoutUnconfirmedMark(),
+        publishMeta: unconfirmedToUnanswered(now),
       });
       if (saved !== null) {
         followUps.push(postJob(JobName.PublishContainer, post.id, input.version));
@@ -932,7 +953,7 @@ export async function runPublishContainer(
       // sai: a resposta veio.
       const saved = await updatePublishing(
         current,
-        { externalPostId: mediaId, publishMeta: withoutUnconfirmedMark() },
+        { externalPostId: mediaId, publishMeta: withoutPublishMarks() },
         [isNull(posts.externalPostId)],
       );
       await recordPublishSuccess(db, current, PublishStage.Publish, request, { id: mediaId });

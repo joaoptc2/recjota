@@ -1,6 +1,6 @@
-import type { Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { agencyUser } from './dashboard-helpers';
-import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import { DEMO, DEMO_PASSWORD, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { withDatabase } from './planning-helpers';
 
 const AGENCY_AREAS = [
@@ -70,6 +70,66 @@ test('owner demo entra, cai no painel e vê toda a navegação', async ({ page }
     await expect(page.getByRole('heading', { level: 2, name: 'Saúde do sistema' })).toBeVisible();
     await expect(page.getByText(/chega na Fase [BCD] da nova versão/)).toHaveCount(0);
   }
+});
+
+/** Entra pela tela (o "Entrar" só depois de o React ligar o formulário: navegação suave). */
+async function enterHydrated(page: Page, email: string): Promise<void> {
+  const submit = page.getByRole('button', { name: 'Entrar' });
+  await waitForHydration(submit);
+  await page.getByLabel('E-mail').fill(email);
+  await page.getByLabel('Senha').fill(DEMO_PASSWORD);
+  await submit.click();
+}
+
+function focusIsOnBody(page: Page): Promise<boolean> {
+  return page.evaluate(() => document.activeElement === document.body);
+}
+
+test('depois de entrar, o foco vai ao título da página (painel, destino do ?voltar= e portal), na navegação suave e na página inteira, nunca fica no <body>; outra página aberta antes da do destino não rouba o foco (§15)', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  // Navegação suave para o painel: o "Entrar" some e o foco vai ao título.
+  await page.goto('/entrar');
+  await enterHydrated(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Painel' })).toBeFocused();
+  expect(await focusIsOnBody(page)).toBe(false);
+  expect((await context.cookies()).map((cookie) => cookie.name)).not.toContain(
+    'rj_focus_after_login',
+  );
+
+  // Destino guardado pelo ?voltar=.
+  await context.clearCookies();
+  await page.goto('/painel/clientes');
+  await expect(page).toHaveURL(/\/entrar\?voltar=%2Fpainel%2Fclientes$/);
+  await enterHydrated(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel\/clientes$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Clientes' })).toBeFocused();
+
+  // Página inteira: o formulário enviado sem o JavaScript da tela (antes da hidratação), como
+  // o envio nativo; a página do portal carrega do zero e o foco vai ao título mesmo assim.
+  await context.clearCookies();
+  await page.route('**/_next/static/chunks/**', (route) => route.abort());
+  await page.goto('/entrar');
+  await page.getByLabel('E-mail').fill(DEMO.acmeAdmin.email);
+  await page.getByLabel('Senha').fill(DEMO_PASSWORD);
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  await expect(page).toHaveURL(/\/portal$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Seu painel' })).toBeFocused();
+
+  // Aviso de outra página (o destino não chegou antes de a pessoa abrir outra): só é descartado.
+  await context.addCookies([
+    { name: 'rj_focus_after_login', value: encodeURIComponent('/portal'), url: baseURL },
+  ]);
+  await page.goto('/portal/aprovacoes');
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect
+    .poll(async () => (await context.cookies()).map((cookie) => cookie.name))
+    .not.toContain('rj_focus_after_login');
+  expect(await focusIsOnBody(page)).toBe(true);
 });
 
 test('login com senha errada mostra a mensagem do Laravel e continua em /entrar', async ({
@@ -266,4 +326,128 @@ test('sem conexão: "Entrar" volta com o e-mail (a senha nunca), e "Sair" avisa 
   await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
   await expect(page).toHaveURL(/\/painel$/);
   await page.unrouteAll({ behavior: 'wait' });
+});
+
+/**
+ * Segura as Server Actions enviadas para `pathname` (POST com `Next-Action`) até `release()`;
+ * conta quantas saíram. O resto passa direto.
+ */
+async function holdServerActions(
+  page: Page,
+  pathname: string,
+): Promise<{ release: () => void; count: () => number }> {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sent = 0;
+  await page.route(
+    (url) => url.pathname === pathname,
+    async (route: Route) => {
+      const request = route.request();
+      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+        await route.fallback();
+        return;
+      }
+      sent++;
+      await held;
+      await route.continue();
+    },
+  );
+  return { release: () => release(), count: () => sent };
+}
+
+/** O botão de envio enquanto a ação não responde: texto de espera, ocupado, focado e sem 2º envio. */
+async function expectPendingSubmit(
+  page: Page,
+  pending: ReturnType<Page['getByRole']>,
+  label: string,
+  held: { count: () => number },
+): Promise<void> {
+  await expect(pending).toHaveText(label);
+  await expect(pending).toHaveAttribute('aria-busy', 'true');
+  await expect(pending).toHaveAttribute('aria-disabled', 'true');
+  await expect(pending).toBeFocused();
+  // O clique de novo (duplo clique) não envia outra vez. `force`: o Playwright espera o botão
+  // `aria-disabled` ficar disponível antes de clicar; aqui o clique é justamente o recusado.
+  await pending.click({ force: true });
+  await expect(pending).toBeFocused();
+  expect(held.count(), 'um envio só').toBe(1);
+  expect(await focusIsOnBody(page)).toBe(false);
+}
+
+test('enquanto a ação não responde (envio segurado), "Entrar", "Salvar dados da agência" e "Enviar convite" mostram "Entrando…", "Salvando…" e "Enviando…", ocupados e com o foco, e o segundo clique não envia de novo (TELAS-400)', async ({
+  page,
+}, testInfo) => {
+  // "Entrar".
+  await page.goto('/entrar');
+  const enter = page.getByRole('button', { name: 'Entrar' });
+  await waitForHydration(enter);
+  await page.getByLabel('E-mail').fill(DEMO.owner.email);
+  await page.getByLabel('Senha').fill(DEMO_PASSWORD);
+  const login = await holdServerActions(page, '/entrar');
+  try {
+    await enter.click();
+    await expectPendingSubmit(
+      page,
+      page.getByRole('button', { name: 'Entrando…' }),
+      'Entrando…',
+      login,
+    );
+    login.release();
+    await expect(page).toHaveURL(/\/painel$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Painel' })).toBeFocused();
+  } finally {
+    login.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+
+  // "Salvar dados da agência" (com a cor inválida: nada muda no banco compartilhado).
+  await page.goto('/painel/configuracoes');
+  const save = page.getByRole('button', { name: 'Salvar dados da agência' });
+  await waitForHydration(save);
+  await page.getByRole('textbox', { name: 'Cor primária' }).fill('roxo');
+  const branding = await holdServerActions(page, '/painel/configuracoes');
+  try {
+    await save.click();
+    await expectPendingSubmit(
+      page,
+      page.getByRole('button', { name: 'Salvando…' }),
+      'Salvando…',
+      branding,
+    );
+    branding.release();
+    await expect(
+      page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
+    ).toBeVisible();
+    await expect(save).toBeFocused();
+  } finally {
+    branding.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+
+  // "Enviar convite" (equipe da agência), com um e-mail só deste teste.
+  const email = `telas400-${testInfo.project.name}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@agencia.test`;
+  const invite = page.getByTestId('invite-form');
+  const send = invite.getByRole('button', { name: 'Enviar convite' });
+  await waitForHydration(send);
+  await invite.getByLabel('E-mail').fill(email);
+  const invitation = await holdServerActions(page, '/painel/configuracoes');
+  try {
+    await send.click();
+    await expectPendingSubmit(
+      page,
+      invite.getByRole('button', { name: 'Enviando…' }),
+      'Enviando…',
+      invitation,
+    );
+    invitation.release();
+    await expect(
+      page.getByText(`Convite enviado para ${email}. O link vale por 7 dias.`),
+    ).toBeVisible();
+    await expect(send).toBeFocused();
+  } finally {
+    invitation.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });

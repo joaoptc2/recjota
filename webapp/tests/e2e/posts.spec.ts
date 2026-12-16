@@ -4,6 +4,7 @@ import pg from 'pg';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
 import { textContrast } from './contrast-helpers';
+import { agencyUser } from './dashboard-helpers';
 import {
   DEMO,
   E2E_POSTS,
@@ -1342,5 +1343,100 @@ test('textos secundários legíveis (4,5:1) no claro e no escuro: selo e chip "C
       await expect(chip).toContainText(`Cancelado ${tag}`);
       await expectReadable(`chip do post cancelado no Mês (${scheme})`, await textContrast(chip));
     }
+  }
+});
+
+test('composer: o envio de arquivos que termina com a biblioteca do post fechada mostra o andamento e as recusas junto da mídia do post, numa região viva, uma vez só, sem tirar o foco do botão nem alargar a tela, legível nos dois temas (Fase E, §26)', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const client = await planningClient(`Cliente Envio fechado ${suffix()}`);
+  const gestor = await agencyUser('gestor', [client.id]);
+  await login(page, gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/posts/novo?cliente=${client.ulid}`);
+  const library = page.getByRole('button', { name: 'Escolher da biblioteca' });
+  await waitForHydration(library);
+  await library.click();
+  const picker = page.getByTestId('media-picker');
+  const input = picker.locator('input[type="file"]');
+  await waitForHydration(input);
+  // A biblioteca terminou de carregar (o "Carregando a biblioteca…" também é role=status, dentro
+  // do mesmo media-picker): só então o envio começa, e a região do envio é procurada dentro da
+  // própria área do envio.
+  await expect(picker.getByText('Carregando a biblioteca…')).toHaveCount(0);
+  const insideArea = picker.getByTestId('upload-area');
+
+  // Os envios ficam segurados até a biblioteca fechar: o resultado só chega com ela fechada.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/midia/enviar**', async (route) => {
+    await held;
+    await route.continue();
+  });
+  try {
+    // Nomes longos sem espaço (o que a pessoa escolheu): quebram em vez de alargar a tela.
+    const good = `aceita_${'a'.repeat(90)}_${suffix()}.png`;
+    const bad = `recusada_${'r'.repeat(90)}_${suffix()}.png`;
+    await input.setInputFiles([
+      { name: good, mimeType: 'image/png', buffer: await uniquePng() },
+      // O navegador aceita (o tipo informado é PNG); o servidor recusa pela assinatura.
+      { name: bad, mimeType: 'image/png', buffer: Buffer.from(`não é imagem ${suffix()}`) },
+    ]);
+    await expect(insideArea.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
+    const close = page.getByRole('button', { name: 'Fechar biblioteca' });
+    await close.click();
+    await expect(picker).toBeHidden();
+    await expect(library).toBeFocused();
+
+    // Fechada: o andamento fica junto da mídia do post, fora da biblioteca escondida.
+    const outside = page.getByTestId('post-importacoes-nuvem');
+    await expect(outside.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
+    await expect(outside.getByRole('progressbar', { name: `Envio de ${good}` })).toBeVisible();
+    await expect(outside.getByRole('progressbar', { name: `Envio de ${bad}` })).toBeVisible();
+    const area = outside.getByTestId('upload-area');
+    await expect(area).toHaveAttribute('aria-live', 'polite');
+    await expectNoHorizontalOverflow(page);
+
+    // Os envios terminam com a biblioteca fechada: a recusa e o aceito aparecem ali, anunciados,
+    // e a mídia aceita entra no post; o foco continua no botão.
+    release();
+    const refusal = area.getByTestId('upload-error');
+    await expect(refusal).toBeVisible({ timeout: 30_000 });
+    await expect(area.getByTestId('upload-ok')).toBeVisible({ timeout: 30_000 });
+    await expect(area.getByRole('status')).toHaveCount(0);
+    await expect(page.getByTestId('selected-media')).toHaveCount(1, { timeout: 20_000 });
+    await expect(library).toBeFocused();
+    await expect(page.getByTestId('upload-error')).toHaveCount(1);
+    await expectNoHorizontalOverflow(page);
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      if (scheme === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+      }
+      expect(await textContrast(refusal), `recusa do envio (${scheme})`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(
+        await textContrast(area.getByTestId('upload-ok')),
+        `envio aceito (${scheme})`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    // Reaberta: o resultado volta para dentro da biblioteca, sem repetir do lado de fora.
+    await library.click();
+    await expect(picker.getByTestId('upload-error')).toBeVisible();
+    await expect(outside.getByTestId('upload-area')).toHaveCount(0);
+    await expect(page.getByTestId('upload-error')).toHaveCount(1);
+    await expect(close).toBeFocused();
+  } finally {
+    // Nenhuma requisição fica presa, mesmo se uma conferência acima falhar antes da liberação.
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
   }
 });

@@ -17,6 +17,9 @@ import { SubmitButton } from '@/components/ui/submit-button';
 import {
   CONFIRMATION_MAX,
   deleteConfirmQuestion,
+  EXPORT_NONCE_FIELD,
+  EXPORT_PRECHECK_HEADER,
+  EXPORT_STARTED_COOKIE,
   LGPD_MESSAGES,
   LGPD_TEXTS,
 } from '@/shared/rules/lgpd';
@@ -57,19 +60,6 @@ export function ClientDataSection({
 
 type ExportFeedback = { tone: 'success' | 'error'; message: string } | null;
 
-/** Nome do download no `Content-Disposition` (RFC 6266: o `filename*` em UTF-8 primeiro). */
-function downloadName(header: string | null): string {
-  const extended = /filename\*=UTF-8''([^;]+)/i.exec(header ?? '')?.[1];
-  if (extended !== undefined) {
-    try {
-      return decodeURIComponent(extended);
-    } catch {
-      // cai no nome simples
-    }
-  }
-  return /filename="([^"]+)"/i.exec(header ?? '')?.[1] ?? 'dados.zip';
-}
-
 /** A recusa do servidor em JSON (`{ message }`), ou o texto pelo status. */
 async function refusalMessage(response: Response): Promise<string> {
   if (response.headers.get('content-type')?.includes('application/json')) {
@@ -85,15 +75,80 @@ async function refusalMessage(response: Response): Promise<string> {
   return response.status === 401 ? LGPD_MESSAGES.exportSignedOut : LGPD_MESSAGES.exportUnavailable;
 }
 
+/** Quanto esperar o cookie do download que começou antes de liberar o botão. */
+const STARTED_WAIT_MS = 120_000;
+const STARTED_POLL_MS = 250;
+
+/** Valor aleatório da página (letras, dígitos, `-` e `_`), devolvido no cookie do download. */
+function newNonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+}
+
+function startedCookieValue(): string | null {
+  const prefix = `${EXPORT_STARTED_COOKIE}=`;
+  const part = document.cookie
+    .split(';')
+    .map((item) => item.trim())
+    .find((item) => item.startsWith(prefix));
+  return part === undefined ? null : part.slice(prefix.length);
+}
+
+function clearStartedCookie(): void {
+  const secure = window.isSecureContext ? '; Secure' : '';
+  // biome-ignore lint/suspicious/noDocumentCookie: a Cookie Store API não existe no Safari do iPhone antigo nem no Firefox; o valor é fixo
+  document.cookie = `${EXPORT_STARTED_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
+}
+
 /**
- * "Exportar dados (.zip)": com JavaScript, pede o zip com `fetch` e entrega o arquivo ao
- * navegador (o servidor monta em stream; a recusa — limite, permissão, servidor fora — aparece
- * aqui, junto do botão, sem sair da página); sem JavaScript, o formulário vai direto ao route
- * handler e o navegador baixa (como o Blade). O botão continua focável durante a espera.
+ * "Exportar dados (.zip)" com **download nativo** (Fase E, ARQUITETURA §30): com JavaScript, o
+ * botão pede a pré-checagem (o mesmo POST, `EXPORT_PRECHECK_HEADER`), que não consome nada; a
+ * recusa — limite (429), permissão, servidor fora — aparece aqui, junto do botão, sem sair da
+ * página. Passou, o formulário é enviado de verdade e o navegador baixa o .zip em stream: nada
+ * passa pela memória da página (antes, o `fetch` lia o arquivo inteiro com `response.blob()`).
+ * O envio leva um valor aleatório (`EXPORT_NONCE_FIELD`) que a resposta devolve num cookie curto:
+ * quando ele chega, o download começou e o botão volta com o aviso. Sem JavaScript, o formulário
+ * vai direto ao route handler e o navegador baixa (como o Blade). O botão continua focável
+ * durante a espera.
  */
 function ClientExport({ url }: { url: string }) {
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<ExportFeedback>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const nonceRef = useRef<HTMLInputElement>(null);
+  const timer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) {
+        window.clearInterval(timer.current);
+      }
+    },
+    [],
+  );
+
+  /** Espera o cookie do download com o valor desta página (ou desiste depois do prazo). */
+  function waitForDownload(nonce: string) {
+    const deadline = Date.now() + STARTED_WAIT_MS;
+    timer.current = window.setInterval(() => {
+      const started = startedCookieValue() === nonce;
+      if (!started && Date.now() < deadline) {
+        return;
+      }
+      if (timer.current !== null) {
+        window.clearInterval(timer.current);
+        timer.current = null;
+      }
+      if (started) {
+        clearStartedCookie();
+        setFeedback({ tone: 'success', message: LGPD_TEXTS.exportStarted });
+      }
+      setPending(false);
+    }, STARTED_POLL_MS);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -102,46 +157,41 @@ function ClientExport({ url }: { url: string }) {
     }
     setPending(true);
     setFeedback(null);
+    let response: Response;
     try {
-      let response: Response;
-      try {
-        response = await fetch(url, {
-          method: 'POST',
-          headers: { Accept: 'application/zip, application/json' },
-          credentials: 'same-origin',
-        });
-      } catch {
-        setFeedback({ tone: 'error', message: LGPD_MESSAGES.exportOffline });
-        return;
-      }
-      if (!response.ok) {
-        setFeedback({ tone: 'error', message: await refusalMessage(response) });
-        return;
-      }
-      let blob: Blob;
-      try {
-        blob = await response.blob();
-      } catch {
-        setFeedback({ tone: 'error', message: LGPD_MESSAGES.exportInterrupted });
-        return;
-      }
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = downloadName(response.headers.get('content-disposition'));
-      link.hidden = true;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
-      setFeedback({ tone: 'success', message: LGPD_TEXTS.exportStarted });
-    } finally {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { Accept: 'application/json', [EXPORT_PRECHECK_HEADER]: '1' },
+        credentials: 'same-origin',
+      });
+    } catch {
+      setFeedback({ tone: 'error', message: LGPD_MESSAGES.exportOffline });
       setPending(false);
+      return;
     }
+    if (!response.ok) {
+      setFeedback({ tone: 'error', message: await refusalMessage(response) });
+      setPending(false);
+      return;
+    }
+    const form = formRef.current;
+    const nonceInput = nonceRef.current;
+    if (form === null || nonceInput === null) {
+      setPending(false);
+      return;
+    }
+    const nonce = newNonce();
+    nonceInput.value = nonce;
+    clearStartedCookie();
+    // O envio nativo (não passa pelo `onSubmit`): a resposta com `attachment` vira download e a
+    // página continua onde está.
+    form.submit();
+    waitForDownload(nonce);
   }
 
   return (
-    <form action={url} method="post" onSubmit={submit} className="min-w-0 space-y-3">
+    <form ref={formRef} action={url} method="post" onSubmit={submit} className="min-w-0 space-y-3">
+      <input ref={nonceRef} type="hidden" name={EXPORT_NONCE_FIELD} defaultValue="" />
       <p className="text-sm">{LGPD_TEXTS.exportDescription}</p>
       <p className="text-xs text-slate-600 dark:text-slate-300">
         {LGPD_TEXTS.exportInternalNotice}

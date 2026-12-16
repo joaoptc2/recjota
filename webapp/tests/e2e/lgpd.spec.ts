@@ -1,12 +1,14 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { Download, Page } from '@playwright/test';
+import { Redis } from 'ioredis';
 import pg from 'pg';
 import { ulid as newUlid } from 'ulid';
 import { readZip } from '../helpers/zip';
 import { textContrast } from './contrast-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { planningClient, suffix, withDatabase } from './planning-helpers';
-import { E2E_DATABASE_URL } from './run-env';
+import { E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
 
 /**
  * "Dados do cliente (LGPD)" na página do cliente (ARQUITETURA §30), no celular (390 px) e no
@@ -262,6 +264,82 @@ test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e excl
   // A página do cliente excluído não existe mais.
   const gone = await page.goto(`/painel/clientes/${client.ulid}`);
   expect(gone?.status()).toBe(404);
+});
+
+/**
+ * Enche o limite de exportações da pessoa (5 em 10 min, `RATE_LIMITS.clientExport`) direto no
+ * Redis do e2e, como se ela tivesse acabado de exportar 5 vezes; devolve a limpeza.
+ */
+async function fillExportRateLimit(userId: number): Promise<() => Promise<void>> {
+  const key = `${E2E_RUN_NAME}:rl:client-export:${createHash('sha256').update(`user:${userId}`).digest('hex')}`;
+  const redis = new Redis(E2E_REDIS_URL, { maxRetriesPerRequest: null });
+  const now = Date.now();
+  await redis.zadd(key, ...Array.from({ length: 5 }, (_, i) => [now, `e2e-${i}`]).flat());
+  await redis.pexpire(key, 10 * 60_000);
+  return async () => {
+    await redis.del(key);
+    await redis.quit();
+  };
+}
+
+test('exportação por download nativo (Fase E, §30): o .zip vem do envio do formulário, em stream (não de um blob lido pela página), e a recusa do limite (429) aparece na própria tela, com o foco no botão e sem download', async ({
+  page,
+  baseURL,
+}) => {
+  const client = await planningClient(`Zz LGPD nativo ${suffix()}`);
+  const email = await ownerOfTest();
+  const userId = await withDatabase(async (db) => {
+    const { rows } = await db.query<{ id: string }>('select id from users where email = $1', [
+      email,
+    ]);
+    return Number(rows[0]?.id);
+  });
+  await login(page, email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const clientPath = `/painel/clientes/${client.ulid}`;
+  await page.goto(clientPath);
+  const section = page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
+  const exportButton = section.getByRole('button', { name: 'Exportar dados (.zip)' });
+  await waitForHydration(exportButton);
+
+  const download = await oneExportAtATime(async (): Promise<Download> => {
+    const downloading = page.waitForEvent('download');
+    await exportButton.click();
+    return downloading;
+  });
+  // O navegador baixou a resposta do POST nativo, não um `blob:` montado pela página.
+  expect(download.url()).toBe(`${baseURL}${clientPath}/exportar-dados`);
+  expect(download.suggestedFilename()).toMatch(/^dados-zz-lgpd-nativo-.+-\d{8}-\d{6}\.zip$/);
+  const zip = readZip(await readFile(await download.path()));
+  expect(zip.json<{ ulid: string }>('cliente.json')).toMatchObject({ ulid: client.ulid });
+  const feedback = section.getByTestId('client-export-feedback');
+  await expect(feedback).toHaveText(
+    'O download do .zip começou. Confira a pasta de downloads do aparelho.',
+  );
+  await expect(exportButton).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`${clientPath}$`));
+
+  // Limite por pessoa esgotado: a pré-checagem recusa e a mensagem aparece aqui, junto do botão.
+  const cleanup = await fillExportRateLimit(userId);
+  try {
+    let downloads = 0;
+    page.on('download', () => {
+      downloads += 1;
+    });
+    await exportButton.click();
+    await expect(feedback).toHaveText(
+      /^Muitas exportações em pouco tempo\. Aguarde \d+ minutos? e exporte de novo\.$/,
+    );
+    await expect(feedback).toHaveAttribute('role', 'alert');
+    await expect(exportButton).toBeFocused();
+    await expect(exportButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page).toHaveURL(new RegExp(`${clientPath}$`));
+    expect(await textContrast(feedback)).toBeGreaterThanOrEqual(4.5);
+    expect(downloads).toBe(0);
+    await noHorizontalScroll(page);
+  } finally {
+    await cleanup();
+  }
 });
 
 test('gestor vê "Exportar dados (.zip)" e não vê a exclusão; criador não vê a seção', async ({

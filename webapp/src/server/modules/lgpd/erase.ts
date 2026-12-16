@@ -8,15 +8,26 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
 import {
   activityLog,
+  approvalLinks,
+  approvals,
+  briefs,
+  calendarEvents,
+  campaigns,
+  clientSettings,
   clients,
   clientUser,
+  cloudConnections,
   MorphType,
   mediaAssets,
+  mediaFolders,
   notifications,
   passwordResetTokens,
   postMedia,
   posts,
+  reportRequests,
   reports,
+  socialAccounts,
+  tasks,
   users,
 } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
@@ -134,12 +145,42 @@ export async function eraseClientFiles(
   return removed;
 }
 
+/**
+ * Linhas do cliente que algum caso de uso trava (`FOR UPDATE`) antes de gravar outra linha que
+ * aponta para o cliente — a chave estrangeira pede `FOR KEY SHARE` na linha do cliente —, na
+ * ordem dos módulos: o post antes do link e do pedido de aprovação (ARQUITETURA §21) e antes da
+ * conta (falha de publicação). A exclusão trava todas elas **antes** do cliente: com o cliente
+ * travado primeiro, o envio para aprovação que já segurava o post esperava o cliente para gravar
+ * o pedido, e a exclusão esperava o post para apagá-lo — impasse (`40P01`), e o Postgres abortava
+ * um dos dois (§30, "Ordem das travas").
+ */
+const CLIENT_ROWS_LOCK_ORDER = [
+  posts,
+  approvalLinks,
+  approvals,
+  socialAccounts,
+  cloudConnections,
+  mediaFolders,
+  mediaAssets,
+  tasks,
+  briefs,
+  campaigns,
+  calendarEvents,
+  reportRequests,
+  clientSettings,
+] as const;
+
 export async function eraseClient(
   clientId: number,
   options: { causerId: number | null; logger?: Logger },
 ): Promise<EraseResult> {
   const log = options.logger ?? rootLogger;
   const outcome = await withTransaction(async (tx) => {
+    for (const table of CLIENT_ROWS_LOCK_ORDER) {
+      await tx.execute(
+        sql`select ${table.id} from ${table} where ${table.clientId} = ${clientId} order by ${table.id} for update`,
+      );
+    }
     const [client] = await tx
       .select({
         id: clients.id,

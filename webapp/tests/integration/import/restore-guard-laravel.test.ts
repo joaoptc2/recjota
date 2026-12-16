@@ -29,6 +29,7 @@ import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/d
 import { transitionPost } from '@/server/modules/posts/transition';
 import { RESTORE_LIST_PATH } from '@/server/modules/publishing/restore-guard';
 import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
+import { changeUserRole } from '@/server/modules/users/actions/change-user-role';
 import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
@@ -68,6 +69,7 @@ const NC001 = '01K000000000000000000NC001';
 const ANA = '01K000000000000000000AA001';
 const BRUNO = '01K000000000000000000AA002';
 const CARLA = '01K000000000000000000AA003';
+const DAVI = '01K000000000000000000AA004';
 
 function cli() {
   const out: string[] = [];
@@ -686,5 +688,82 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     await expect(acceptInvitation(manifest.invitation_token, form)).rejects.toBeInstanceOf(
       NotFoundError,
     );
+  });
+  it('papéis mudados no sistema novo (E1, §32): o plano de volta diz quem e imprime o SQL que, no MariaDB do Laravel, rebaixa o papel (model_has_roles, também de quem tem dois papéis lá, e client_user); a dona do Laravel rebaixada por uma dona que só existe no sistema novo continua dona lá; a promoção não vai; a conferência fica vazia', async () => {
+    await importLaravel();
+    const when = new Date('2026-11-15T13:30:00Z');
+    const ana = await contextFor(await userByUlid(ANA));
+    await changeUserRole(ana, BRUNO, { role: RoleName.Criador }, when);
+    await changeUserRole(ana, CARLA, { role: RoleName.Criador }, when);
+    await changeUserRole(ana, DAVI, { role: RoleName.Gestor }, when);
+    const nova = await createUser({ name: 'Nova Dona', role: RoleName.Owner });
+    await changeUserRole(await contextFor(nova), ANA, { role: RoleName.Admin }, when);
+
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(
+      rollback.out.some((line) =>
+        line.startsWith(
+          `${CARLA}  Carla Gestora  rebaixado(a) no sistema novo: Gestor de contas → Criador de conteúdo → o SQL rebaixa no Laravel também`,
+        ),
+      ),
+    ).toBe(true);
+    expect(rollback.out).toContain(
+      `${DAVI}  Davi Criador  promovido(a) no sistema novo: Criador de conteúdo → Gestor de contas → no Laravel continua Criador de conteúdo (menos acesso; o Laravel não muda papel pela tela)`,
+    );
+    expect(
+      rollback.out.some(
+        (line) =>
+          line.startsWith(
+            `${ANA}  Ana Dona  rebaixado(a) no sistema novo: Proprietário → Administrador`,
+          ) &&
+          line.includes(
+            'o proprietário só se outro, fora da lista, continua proprietário ativo lá',
+          ),
+      ),
+    ).toBe(true);
+    const statements = rollback.out.filter((line) => /^(UPDATE|DELETE|INSERT) /.test(line));
+    const check = rollback.out.find((line) => line.startsWith('SELECT ')) ?? '';
+    const connection = await mysql.createConnection(laravel.url);
+    try {
+      const rolesOf = async (ulid: string) => {
+        const [rows] = await connection.query(
+          "SELECT r.name FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id JOIN users u ON u.id = mhr.model_id WHERE mhr.model_type = 'App\\\\Models\\\\User' AND u.ulid = ? ORDER BY r.name",
+          [ulid],
+        );
+        return (rows as Array<{ name: string }>).map((row) => row.name);
+      };
+      const memberRoles = async (ulid: string) => {
+        const [rows] = await connection.query(
+          'SELECT DISTINCT cu.role FROM client_user cu JOIN users u ON u.id = cu.user_id WHERE u.ulid = ?',
+          [ulid],
+        );
+        return (rows as Array<{ role: string }>).map((row) => row.role);
+      };
+      expect(await rolesOf(BRUNO)).toEqual(['admin', 'gestor']);
+      expect(await rolesOf(CARLA)).toEqual(['gestor']);
+      const [pending] = await connection.query(check);
+      // Antes do SQL, a conferência acusa os dois rebaixados (a Ana não: seria a última dona).
+      expect((pending as Array<{ ulid: string }>).map((row) => row.ulid).sort()).toEqual(
+        [BRUNO, CARLA].sort(),
+      );
+      for (const statement of statements) {
+        await connection.query(statement);
+      }
+      expect((await connection.query(check))[0]).toEqual([]);
+      expect(await rolesOf(BRUNO)).toEqual(['criador']);
+      expect(await rolesOf(CARLA)).toEqual(['criador']);
+      expect(await memberRoles(CARLA)).toEqual(['criador']);
+      expect(await rolesOf(ANA)).toEqual(['owner']);
+      expect(await rolesOf(DAVI)).toEqual(['criador']);
+      // Rodar o SQL de novo não muda nada (idempotente).
+      for (const statement of statements) {
+        await connection.query(statement);
+      }
+      expect(await rolesOf(BRUNO)).toEqual(['criador']);
+      expect((await connection.query(check))[0]).toEqual([]);
+    } finally {
+      await connection.end();
+    }
   });
 });

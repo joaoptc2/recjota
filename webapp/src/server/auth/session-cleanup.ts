@@ -33,3 +33,15 @@ export async function runSessionCleanup(
   logger.info({ removed }, 'Sessões vencidas apagadas');
   return { removed };
 }
+
+/**
+ * Encerra **todas** as sessões (o `cli sessions:end-all`): quem estava no painel ou no portal entra
+ * de novo (a senha não muda). Para o banco que voltou sem a lista do `posts:before-restore`
+ * (DEPLOY.md 8.4): as sessões dele são as da hora do backup, e a de quem saiu ou foi desativado
+ * depois voltaria a valer. As inscrições de avisos do aparelho saem junto (chave estrangeira em
+ * cascata, seção 23). Idempotente: rodar de novo encerra só as sessões abertas desde então.
+ */
+export async function endAllSessions(db: DbOrTx = getDb()): Promise<number> {
+  const deleted = await db.delete(sessions).returning({ id: sessions.id });
+  return deleted.length;
+}

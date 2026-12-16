@@ -43,6 +43,8 @@ export const QUEUE_CONCURRENCY: Record<QueueName, number> = {
   publishing: 2,
   metrics: 2,
   mail: 5,
+  // Avisos no aparelho: envio curto (prazo de 10 s por envio, §23), longe da fila do e-mail.
+  push: 5,
   default: 2,
   // Um PDF por vez: cada geração sobe um Chromium (~150 MB de memória) por alguns segundos.
   reports: 1,

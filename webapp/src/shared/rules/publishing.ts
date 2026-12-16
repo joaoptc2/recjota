@@ -458,6 +458,31 @@ export function retryWouldDuplicate(post: { lastError: string | null }): boolean
  */
 export const PUBLISH_UNCONFIRMED_META_KEY = 'publish_unconfirmed';
 
+/**
+ * Chave de `publish_meta` com o instante (ISO, UTC) em que um `media_publish` neste container
+ * ficou sem resposta (Fase E, ARQUITETURA §25, "Publicação em dobro por clique"). Diferente da
+ * marca acima, ela **não sai** com a reconsulta FINISHED: a Meta pode ainda estar processando a
+ * chamada sem resposta quando a reconsulta já lê FINISHED, e a segunda chamada no mesmo container
+ * é recusada (a Meta não publica o mesmo container duas vezes). Enquanto ela existe, a recusa de
+ * uma chamada seguinte não prova que nada saiu, e a reconsulta seguinte que não responde não diz
+ * nada sobre o container: o tratador mantém o container com a marca de
+ * `media_publish` sem resposta em vez de descartá-lo, e o "Publicar de novo" cego continua
+ * proibido. Sai com o container (PUBLISHED, ERROR, EXPIRED, edição do conteúdo, container
+ * vencido) e com o id da mídia gravado.
+ */
+export const PUBLISH_UNANSWERED_AT_META_KEY = 'unanswered_at';
+
+/** Algum `media_publish` neste container ficou sem resposta (ARQUITETURA, seção 25)? */
+export function hasUnansweredPublish(post: {
+  externalContainerId: string | null;
+  publishMeta: Record<string, unknown> | null;
+}): boolean {
+  return (
+    post.externalContainerId !== null &&
+    typeof post.publishMeta?.[PUBLISH_UNANSWERED_AT_META_KEY] === 'string'
+  );
+}
+
 /** O container do post tem a marca de `media_publish` sem resposta (ARQUITETURA, seção 25)? */
 export function hasUnconfirmedPublish(post: {
   externalContainerId: string | null;

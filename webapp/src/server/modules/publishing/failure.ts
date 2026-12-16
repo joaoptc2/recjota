@@ -15,7 +15,9 @@ import { hasUsableContainer } from '@/shared/rules/post-lifecycle';
 import {
   attemptsExhaustedMessage,
   failureOutcome,
+  hasUnansweredPublish,
   hasUnconfirmedPublish,
+  PUBLISH_UNANSWERED_AT_META_KEY,
   PUBLISH_UNCONFIRMED_META_KEY,
 } from '@/shared/rules/publishing';
 import { cleanMultilineText } from '@/shared/rules/text';
@@ -40,7 +42,11 @@ import { type EnginePostRow, lockEnginePost } from './records';
  *   marca de que o `media_publish` pode ter saído (`publishOutcomeUnknown`: a página troca o
  *   "Publicar de novo" pelo que conferir, M10/ARQUITETURA §25). Com a recusa da Meta (HTTP 4xx:
  *   limite de chamadas, código desconhecido) o post não saiu: o container fica sem a marca para
- *   o retry automático e, na 6ª, sai como no Laravel. O container marcado fica também quando a
+ *   o retry automático e, na 6ª, sai como no Laravel — a não ser que uma chamada anterior no
+ *   mesmo container tenha ficado sem resposta (`publish_meta.unanswered_at`, Fase E): aí a recusa
+ *   não prova que nada saiu, e o container fica com a marca, transitória ou definitiva (a Meta
+ *   pode estar publicando a chamada anterior). O container marcado (ou só com o
+ *   `unanswered_at`, devolvido com a marca) fica também quando a
  *   falha não diz nada sobre ele (`containerUnaffected`: a reconsulta do status ficou sem
  *   resposta ou foi recusada pela conta, ou a conta do post deixou de valer) e ele ainda vale:
  *   só a reconsulta responde se a Meta publicou, e descartá-lo levaria o retry (ou o "Publicar
@@ -134,24 +140,52 @@ export async function handlePublishFailure(
       transientOnPublish &&
       mediaPublishUnanswered(input.error) &&
       (outcome.definitive || hasUsableContainer(current, now));
+    // A Meta respondeu e recusou esta chamada, mas uma anterior no mesmo container ficou sem
+    // resposta (`unanswered_at`, Fase E, §25): a recusa (a Meta não publica o mesmo container
+    // duas vezes; código 100, por exemplo) não prova que nada saiu — aquela chamada pode ter
+    // publicado depois de a reconsulta ler FINISHED. O container fica com a marca, transitória
+    // ou definitiva (permanente, 6ª): a página troca o "Publicar de novo" pelo que conferir e o
+    // retry, ou o calendário, reconsulta em vez de chamar às cegas.
+    const refusedAfterUnanswered =
+      input.stage === PublishStage.Publish &&
+      current.externalContainerId !== null &&
+      !mediaPublishUnanswered(input.error) &&
+      hasUnansweredPublish(current) &&
+      (outcome.definitive || hasUsableContainer(current, now));
     // A Meta respondeu e recusou (4xx: limite de chamadas, código desconhecido): o post não
     // saiu. O container fica para o retry automático, sem a marca; esgotada (6ª), sai como no
     // Laravel e o "Publicar de novo" continua valendo.
     const refusedOnPublish =
+      !refusedAfterUnanswered &&
       transientOnPublish &&
       !mediaPublishUnanswered(input.error) &&
       !outcome.definitive &&
       hasUsableContainer(current, now);
     // A reconsulta do container marcado não respondeu (ou a conta caiu antes dela): ele fica,
     // transitória ou definitiva — o próximo retry, ou o reagendamento depois de reconectar,
-    // o reconsulta; o vencido sai no `enterPublishing` (INSTAGRAM-225).
+    // o reconsulta; o vencido sai no `enterPublishing` (INSTAGRAM-225). Vale também para o
+    // container que só guarda o instante de uma chamada sem resposta (`unanswered_at`: uma
+    // reconsulta FINISHED tirou a marca, mas o `publish-container` seguinte não rodou — processo
+    // ou Redis caiu — e a rede de segurança o reconsultou): a Meta pode estar publicando aquela
+    // chamada, e descartá-lo levaria o retry a criar outro e publicar em dobro (Fase E, §25). A
+    // marca volta, para o "Publicar de novo" cego continuar proibido na falha definitiva.
     const unconfirmedUnanswered =
       input.stage !== PublishStage.Publish &&
       input.containerUnaffected === true &&
-      hasUnconfirmedPublish(current) &&
+      (hasUnconfirmedPublish(current) || hasUnansweredPublish(current)) &&
       hasUsableContainer(current, now);
-    const keptContainer = unconfirmedOnPublish || refusedOnPublish || unconfirmedUnanswered;
+    const keptContainer =
+      unconfirmedOnPublish || refusedAfterUnanswered || refusedOnPublish || unconfirmedUnanswered;
     const { [PUBLISH_UNCONFIRMED_META_KEY]: _mark, ...unmarkedMeta } = current.publishMeta ?? {};
+    // Chamada sem resposta (agora ou antes): a marca e o instante da primeira (`unanswered_at`).
+    const unconfirmedMeta = {
+      ...unmarkedMeta,
+      [PUBLISH_UNCONFIRMED_META_KEY]: true,
+      [PUBLISH_UNANSWERED_AT_META_KEY]:
+        typeof unmarkedMeta[PUBLISH_UNANSWERED_AT_META_KEY] === 'string'
+          ? unmarkedMeta[PUBLISH_UNANSWERED_AT_META_KEY]
+          : now.toISOString(),
+    };
     const after = await transitionPost(tx, current, PostStatus.Failed, {
       publishAttempts: outcome.attempts,
       lastError: message,
@@ -160,8 +194,10 @@ export async function handlePublishFailure(
       containerNextCheckAt: null,
       lockedAt: null,
       lockedBy: null,
-      ...(unconfirmedOnPublish
-        ? { publishMeta: { ...unmarkedMeta, [PUBLISH_UNCONFIRMED_META_KEY]: true } }
+      ...(unconfirmedOnPublish ||
+      refusedAfterUnanswered ||
+      (unconfirmedUnanswered && !hasUnconfirmedPublish(current))
+        ? { publishMeta: unconfirmedMeta }
         : refusedOnPublish
           ? { publishMeta: Object.keys(unmarkedMeta).length === 0 ? null : unmarkedMeta }
           : keptContainer

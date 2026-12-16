@@ -293,6 +293,11 @@ export const COMPOSER_MESSAGES = Object.freeze({
    * "Recarregar" ao lado recarrega a página inteira.
    */
   reloadingSlow: 'Está demorando. Recarregue a página para ver a versão atual.',
+  /**
+   * A releitura terminou sem dados mais novos (VC-02): não está mais carregando nem
+   * demorando; o botão "Recarregar" ao lado recarrega a página inteira.
+   */
+  reloadFailed: 'Não deu para carregar a versão atual do post. Recarregue a página para continuar.',
 });
 
 /**

@@ -44,11 +44,13 @@ import {
 } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
+import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
 import { eraseClient } from '@/server/modules/lgpd/erase';
 import { recordPostVersion } from '@/server/modules/posts/persistence';
 import { transitionPost } from '@/server/modules/posts/transition';
 import { readHeartbeat } from '@/server/modules/system/heartbeat';
+import { OWNER_GUARD_LOCK } from '@/server/modules/users/rules';
 import { ApprovalStatus, ConnectionStatus, PostStatus } from '@/shared/enums';
 import { CLOUD_MESSAGES } from '@/shared/rules/cloud';
 import { isLocked, requiresApproval } from '@/shared/rules/post-lifecycle';
@@ -58,10 +60,13 @@ import {
   guardPlan,
   IMPORT_MARK_NAME,
   isPostUlid,
+  isRoleDemotion,
   membershipKey,
   parseMembershipKey,
+  parseRoleChangeKey,
   type RestorePoint,
   type RevokedAccess,
+  roleChangeKey,
 } from '@/shared/rules/restore-guard';
 import { WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
 import { type StoredRestoreList, writeRestoreList } from './restore-list';
@@ -312,6 +317,36 @@ export async function listRevokedAccess(
         sql`not exists (select 1 from ${clientUser} where ${clientUser.clientId} = ${clients.id} and ${clientUser.userId} = ${users.id})`,
       ),
     );
+  // O papel no ponto é o "antes" do primeiro `role_changed` depois dele; o de agora, o da pessoa.
+  const oldRole = sql<string>`${activityLog.properties} -> 'old' ->> 'role'`;
+  const roleRows = await db
+    .select({
+      user: users.ulid,
+      current: users.role,
+      atPoint: sql<
+        string | null
+      >`(array_agg(${oldRole} order by ${activityLog.createdAt}, ${activityLog.id}))[1]`,
+    })
+    .from(activityLog)
+    .innerJoin(
+      users,
+      and(eq(users.id, activityLog.subjectId), isNull(users.deletedAt), isNotNull(users.role)),
+    )
+    .where(
+      and(
+        eq(activityLog.event, 'role_changed'),
+        eq(activityLog.subjectType, MorphType.User),
+        since(activityLog.createdAt, at),
+      ),
+    )
+    .groupBy(users.id, users.ulid, users.role)
+    .orderBy(asc(users.id));
+  const roleChanges: string[] = [];
+  for (const row of roleRows) {
+    if (RoleName.is(row.atPoint) && RoleName.is(row.current) && row.atPoint !== row.current) {
+      roleChanges.push(roleChangeKey(row.user, row.atPoint, row.current));
+    }
+  }
   return {
     approvalLinks: ulids(approvalLinkRows),
     invitations: ulids(invitationRows),
@@ -322,7 +357,34 @@ export async function listRevokedAccess(
     memberships: membershipRows
       .map((row) => membershipKey(row.user, row.client))
       .sort((a, b) => a.localeCompare(b)),
+    roleChanges,
   };
+}
+
+/** Os papéis mudados da lista, para o `posts:before-restore` dizer quem (nome e papéis). */
+export async function describeRoleChanges(
+  keys: readonly string[],
+): Promise<Array<{ ulid: string; name: string | null; from: RoleName; to: RoleName }>> {
+  const changes = keys.flatMap((key) => {
+    const change = parseRoleChangeKey(key);
+    return change === null ? [] : [change];
+  });
+  const names = new Map<string, string>();
+  for (const part of chunks(changes.map((change) => change.user))) {
+    const rows = await getDb()
+      .select({ ulid: users.ulid, name: users.name })
+      .from(users)
+      .where(inArray(users.ulid, part));
+    for (const row of rows) {
+      names.set(row.ulid, row.name);
+    }
+  }
+  return changes.map((change) => ({
+    ulid: change.user,
+    name: names.get(change.user) ?? null,
+    from: change.from,
+    to: change.to,
+  }));
 }
 
 /**
@@ -606,6 +668,25 @@ export interface RevocationResult {
   missing: number;
   /** Das ausentes, as pessoas: entraram depois do ponto (o convite delas é revogado). */
   missingPeople: number;
+  /**
+   * Rebaixamentos de papel reaplicados ("Mudar papel": o papel global, os vínculos, os links do
+   * aprovador que deixou de ser e o registro `role_changed`).
+   */
+  roleChanges: number;
+  /**
+   * Papéis da lista que não foram reaplicados, a refazer pela tela: a promoção (o banco restaurado
+   * dá menos acesso; quem ainda deve ter o papel maior o recebe de novo pela tela) e o rebaixamento
+   * do último proprietário ativo.
+   */
+  rolesToRedo: Array<{
+    ulid: string;
+    name: string;
+    /** O papel no banco restaurado. */
+    current: RoleName;
+    /** O papel que a pessoa tinha depois do ponto. */
+    wanted: RoleName;
+    reason: 'promotion' | 'lastOwner';
+  }>;
   /** Sessões encerradas (todas: as do banco restaurado são as da hora do ponto). */
   sessions: number;
 }
@@ -648,11 +729,203 @@ export async function reapplyRevocations(
       keptOwners: 0,
       missing: 0,
       missingPeople: 0,
+      roleChanges: 0,
+      rolesToRedo: [],
       sessions: 0,
     };
     const valid = (list: readonly string[]) => [
       ...new Set(list.map((ulid) => ulid.toUpperCase()).filter(isPostUlid)),
     ];
+
+    // A ordem das travas da tela (ARQUITETURA §21): a trava dos proprietários (a do "Desativar" e
+    // do "Mudar papel"), as pessoas, os acessos a cliente e só então os links — o "Remover acesso"
+    // e o "Desativar" travam a pessoa ou o acesso antes de revogar os links dela. Com os links
+    // primeiro, uma tela no ar ao mesmo tempo (o web ligado antes da hora) caía em impasse.
+    await tx.execute(sql`select pg_advisory_xact_lock(${OWNER_GUARD_LOCK})`);
+
+    const people: Array<typeof users.$inferSelect> = [];
+    for (const part of chunks(valid(revoked.people))) {
+      const rows = await tx.select().from(users).where(inArray(users.ulid, part)).for('update');
+      result.missingPeople += part.length - rows.length;
+      result.missing += part.length - rows.length;
+      people.push(...rows.filter((row) => row.isActive));
+    }
+    if (people.some((person) => person.role === RoleName.Owner)) {
+      // Nunca o último proprietário ativo (a mesma regra do "Desativar"): no banco restaurado, quem
+      // desativou o dono pode nem existir (criado depois do ponto).
+      const [otherOwner] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.isActive, true),
+            eq(users.role, RoleName.Owner),
+            isNull(users.deletedAt),
+            people.length > 0
+              ? sql`${users.id} not in (${sql.join(
+                  people.map((person) => sql`${person.id}`),
+                  sql`, `,
+                )})`
+              : undefined,
+          ),
+        )
+        .limit(1);
+      if (otherOwner === undefined) {
+        const owners = people.filter((person) => person.role === RoleName.Owner);
+        result.keptOwners = owners.length;
+        people.splice(0, people.length, ...people.filter((p) => p.role !== RoleName.Owner));
+      }
+    }
+    for (const person of people) {
+      assertCan(ctx, userPolicy, 'update', {
+        id: person.id,
+        type: person.type,
+        clientIds: await linkedClientIds(person.id, tx),
+      });
+      const [after] = await tx
+        .update(users)
+        .set({ isActive: false })
+        .where(eq(users.id, person.id))
+        .returning();
+      await auditModelChange(
+        {
+          model: 'User',
+          event: 'updated',
+          subjectId: person.id,
+          before: person,
+          after,
+          causer: ctx,
+        },
+        tx,
+      );
+      result.people += 1;
+    }
+
+    // Os papéis mudados depois do ponto, pela regra do "Mudar papel": o rebaixamento volta; a
+    // promoção e o rebaixamento do último proprietário ativo ficam para a tela (`rolesToRedo`).
+    for (const key of new Set(revoked.roleChanges)) {
+      const change = parseRoleChangeKey(key);
+      if (change === null) {
+        continue;
+      }
+      const [person] = await tx
+        .select()
+        .from(users)
+        .where(and(eq(users.ulid, change.user), isNull(users.deletedAt)))
+        .limit(1)
+        .for('update');
+      if (person === undefined) {
+        result.missingPeople += 1;
+        result.missing += 1;
+        continue;
+      }
+      const current = person.role;
+      if (current === null || current === change.to) {
+        continue;
+      }
+      if (!isRoleDemotion(current, change.to)) {
+        result.rolesToRedo.push({
+          ulid: person.ulid,
+          name: person.name,
+          current,
+          wanted: change.to,
+          reason: 'promotion',
+        });
+        continue;
+      }
+      if (current === RoleName.Owner && person.isActive) {
+        const [otherOwner] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              sql`${users.id} <> ${person.id}`,
+              eq(users.isActive, true),
+              eq(users.role, RoleName.Owner),
+              isNull(users.deletedAt),
+            ),
+          )
+          .limit(1);
+        if (otherOwner === undefined) {
+          result.rolesToRedo.push({
+            ulid: person.ulid,
+            name: person.name,
+            current,
+            wanted: change.to,
+            reason: 'lastOwner',
+          });
+          continue;
+        }
+      }
+      assertCan(ctx, userPolicy, 'update', {
+        id: person.id,
+        type: person.type,
+        clientIds: await linkedClientIds(person.id, tx),
+      });
+      await tx.update(users).set({ role: change.to }).where(eq(users.id, person.id));
+      const linked = await tx
+        .update(clientUser)
+        .set({ role: change.to })
+        .where(eq(clientUser.userId, person.id))
+        .returning({ clientId: clientUser.clientId });
+      if (current === RoleName.ClientAdmin) {
+        await revokeValidLinksOfEmail(tx, {
+          email: person.email,
+          clientIds: linked.map((row) => row.clientId),
+          now,
+        });
+      }
+      await recordActivity(
+        {
+          logName: 'User',
+          description: 'Papel alterado',
+          event: 'role_changed',
+          subject: { type: MorphType.User, id: person.id },
+          causerId: null,
+          properties: { attributes: { role: change.to }, old: { role: current } },
+        },
+        tx,
+      );
+      result.roleChanges += 1;
+    }
+
+    for (const key of new Set(revoked.memberships)) {
+      const pair = parseMembershipKey(key);
+      if (pair === null) {
+        continue;
+      }
+      const [row] = await tx
+        .select({ id: clientUser.id, role: clientUser.role, userId: users.id, client: clients })
+        .from(clientUser)
+        .innerJoin(users, eq(users.id, clientUser.userId))
+        .innerJoin(clients, eq(clients.id, clientUser.clientId))
+        .where(
+          and(
+            eq(users.ulid, pair.user),
+            eq(clients.ulid, pair.client),
+            tenantScope(ctx, clients.id),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (row === undefined) {
+        continue;
+      }
+      assertCan(ctx, clientPolicy, 'manageTeam', row.client);
+      await tx.delete(clientUser).where(eq(clientUser.id, row.id));
+      await recordActivity(
+        {
+          logName: 'Client',
+          description: 'Acesso ao cliente removido',
+          event: 'member_removed',
+          subject: { type: MorphType.Client, id: row.client.id },
+          causerId: null,
+          properties: { user_id: row.userId, role: row.role },
+        },
+        tx,
+      );
+      result.memberships += 1;
+    }
 
     for (const part of chunks(valid(revoked.approvalLinks))) {
       const rows = await tx
@@ -779,102 +1052,6 @@ export async function reapplyRevocations(
         );
         result.cloudConnections += 1;
       }
-    }
-
-    const people: Array<typeof users.$inferSelect> = [];
-    for (const part of chunks(valid(revoked.people))) {
-      const rows = await tx.select().from(users).where(inArray(users.ulid, part)).for('update');
-      result.missingPeople += part.length - rows.length;
-      result.missing += part.length - rows.length;
-      people.push(...rows.filter((row) => row.isActive));
-    }
-    if (people.some((person) => person.role === RoleName.Owner)) {
-      // Nunca o último proprietário ativo (a mesma regra do "Desativar"): no banco restaurado, quem
-      // desativou o dono pode nem existir (criado depois do ponto).
-      const [otherOwner] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(
-          and(
-            eq(users.isActive, true),
-            eq(users.role, RoleName.Owner),
-            isNull(users.deletedAt),
-            people.length > 0
-              ? sql`${users.id} not in (${sql.join(
-                  people.map((person) => sql`${person.id}`),
-                  sql`, `,
-                )})`
-              : undefined,
-          ),
-        )
-        .limit(1);
-      if (otherOwner === undefined) {
-        const owners = people.filter((person) => person.role === RoleName.Owner);
-        result.keptOwners = owners.length;
-        people.splice(0, people.length, ...people.filter((p) => p.role !== RoleName.Owner));
-      }
-    }
-    for (const person of people) {
-      assertCan(ctx, userPolicy, 'update', {
-        id: person.id,
-        type: person.type,
-        clientIds: await linkedClientIds(person.id, tx),
-      });
-      const [after] = await tx
-        .update(users)
-        .set({ isActive: false })
-        .where(eq(users.id, person.id))
-        .returning();
-      await auditModelChange(
-        {
-          model: 'User',
-          event: 'updated',
-          subjectId: person.id,
-          before: person,
-          after,
-          causer: ctx,
-        },
-        tx,
-      );
-      result.people += 1;
-    }
-
-    for (const key of new Set(revoked.memberships)) {
-      const pair = parseMembershipKey(key);
-      if (pair === null) {
-        continue;
-      }
-      const [row] = await tx
-        .select({ id: clientUser.id, role: clientUser.role, userId: users.id, client: clients })
-        .from(clientUser)
-        .innerJoin(users, eq(users.id, clientUser.userId))
-        .innerJoin(clients, eq(clients.id, clientUser.clientId))
-        .where(
-          and(
-            eq(users.ulid, pair.user),
-            eq(clients.ulid, pair.client),
-            tenantScope(ctx, clients.id),
-          ),
-        )
-        .limit(1)
-        .for('update');
-      if (row === undefined) {
-        continue;
-      }
-      assertCan(ctx, clientPolicy, 'manageTeam', row.client);
-      await tx.delete(clientUser).where(eq(clientUser.id, row.id));
-      await recordActivity(
-        {
-          logName: 'Client',
-          description: 'Acesso ao cliente removido',
-          event: 'member_removed',
-          subject: { type: MorphType.Client, id: row.client.id },
-          causerId: null,
-          properties: { user_id: row.userId, role: row.role },
-        },
-        tx,
-      );
-      result.memberships += 1;
     }
 
     const ended = await tx.delete(sessions).returning({ id: sessions.id });

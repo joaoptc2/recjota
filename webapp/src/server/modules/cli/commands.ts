@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { toAuthUser } from '@/server/auth/auth-user';
+import { endAllSessions } from '@/server/auth/session-cleanup';
 import { buildRequestContext, systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
@@ -31,6 +32,7 @@ import {
   type ClientGuardResult,
   currentDatabaseIsEmpty,
   databaseFailure,
+  describeRoleChanges,
   discardRestoreList,
   type ErasedClient,
   type GuardCandidate,
@@ -63,6 +65,7 @@ import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/r
 import { utcDay } from '@/shared/rules/metrics';
 import {
   GUARD_TEXT,
+  isRoleDemotion,
   laravelRollbackSql,
   parseRestorePoint,
   RESTORE_LIST_MAX_AGE_HOURS,
@@ -74,6 +77,7 @@ import {
   revokedAccessCount,
   revokedAccessCounts,
   revokedAccessSummary,
+  roleChangeCounts,
 } from '@/shared/rules/restore-guard';
 import { SYSTEM_HEALTH_TEXT, WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
 
@@ -252,6 +256,30 @@ function revocationLine(result: RevocationResult, point: RestorePoint): string {
   return `Acessos retirados ${point.after}, retirados de novo: ${revokedAccessSummary(result)}. ${result.sessions} sessão(ões) encerrada(s): todos entram de novo.${owners}${missing}${accepted}`;
 }
 
+/** Uma linha por papel da lista que não foi reaplicado (`posts:after-restore`): refazer pela tela. */
+function roleToRedoLine(
+  role: RevocationResult['rolesToRedo'][number],
+  point: RestorePoint,
+): string {
+  const now = RoleName.label(role.current);
+  const wanted = RoleName.label(role.wanted);
+  return role.reason === 'lastOwner'
+    ? `${role.ulid}  ${role.name}  continua ${now}: ${point.after} passou a ${wanted}, mas seria o último proprietário ativo — mude o papel pela tela (Configurações › "Usuários da agência") depois de cadastrar outro proprietário.`
+    : `${role.ulid}  ${role.name}  voltou a ${now} com o banco (${point.after} passou a ${wanted}, um papel maior): se ainda deve ser ${wanted}, mude o papel pela tela (Configurações › "Usuários da agência").`;
+}
+
+/** Uma linha por papel mudado na lista do `posts:before-restore`. */
+function roleChangeLine(
+  change: { ulid: string; name: string | null; from: RoleName; to: RoleName },
+  point: RestorePoint,
+): string {
+  const atPoint = RoleName.label(change.from);
+  const after = isRoleDemotion(change.from, change.to)
+    ? `Com o banco, voltaria a ser ${atPoint}: o posts:after-restore o rebaixa de novo.`
+    : `Com o banco, volta a ${atPoint} (menos acesso): o posts:after-restore mostra para você refazer pela tela.`;
+  return `${change.ulid}  ${change.name ?? 'pessoa'}  papel mudado ${point.since}: ${atPoint} → ${RoleName.label(change.to)}. ${after}`;
+}
+
 /** Resumo de uma lista (descartada, somada). */
 function listSize(list: StoredRestoreList): string {
   return `${list.published.length + list.changed.length} post(s), ${list.erasedClients.length} cliente(s) e ${revokedAccessCount(list.revoked)} acesso(s) retirado(s)`;
@@ -296,7 +324,7 @@ async function refuseWithWorkerRunning(io: CliIo, now: Date, what: string): Prom
 
 /** O caminho sem a lista (o banco antigo se perdeu): o que conferir antes de ligar o worker. */
 const WITHOUT_LIST =
-  'antes de ligar o worker, rode cli posts:due --sem-lista e confira no perfil do cliente no Instagram cada post que ele mostra (também os que aguardam aprovação, os sem data e os rascunhos); o que já está lá, cancele com posts:cancel --ja-publicado <ULID>; exclua de novo (clients:erase) os clientes excluídos definitivamente depois do backup; e refaça pela tela o que a agência retirou depois dele (contas desconectadas, pessoas desativadas, acessos removidos, links e convites revogados), que voltou a valer (DEPLOY.md, 8.4)';
+  'antes de ligar o worker, rode cli posts:due --sem-lista e confira no perfil do cliente no Instagram cada post que ele mostra (também os que aguardam aprovação, os sem data e os rascunhos); o que já está lá, cancele com posts:cancel --ja-publicado <ULID>; exclua de novo (clients:erase) os clientes excluídos definitivamente depois do backup; encerre todas as sessões com cli sessions:end-all (as do banco restaurado são as da hora do backup: a de quem saiu ou foi desativado depois voltaria a valer); e refaça pela tela o que a agência retirou depois dele (contas desconectadas, pessoas desativadas, acessos removidos, papéis rebaixados, links e convites revogados), que voltou a valer — os convites aceitos depois do backup voltam pendentes, com o link do e-mail valendo: revogue-os em "Convites pendentes" e convide de novo quem ainda deve entrar (DEPLOY.md, 8.4)';
 
 const intOption = (name: string, max: number) =>
   z
@@ -903,6 +931,9 @@ export const COMMANDS: readonly CliCommand[] = [
       if (revokedText !== null) {
         io.out(revokedText);
       }
+      for (const change of await describeRoleChanges(revoked.roleChanges)) {
+        io.out(terminalSafe(roleChangeLine(change, point)));
+      }
       const saved = await saveRestoreList(
         point,
         desde,
@@ -925,10 +956,22 @@ export const COMMANDS: readonly CliCommand[] = [
       const { list } = saved;
       const next = `${CLI_RUN} posts:after-restore --desde=${shellArg(desde)}`;
       const revokedCount = revokedAccessCount(list.revoked);
+      // A promoção não é acesso retirado: o banco a desfaz (papel menor) e o after-restore só a
+      // lista para refazer pela tela.
+      const { promotions } = roleChangeCounts(list.revoked);
+      const revokedPart =
+        promotions > 0
+          ? `, ${revokedCount} acesso(s) retirado(s) e ${promotions} papel(is) promovido(s) a refazer pela tela`
+          : ` e ${revokedCount} acesso(s) retirado(s)`;
       io.out(
-        list.published.length + list.changed.length + list.erasedClients.length + revokedCount === 0
+        list.published.length +
+          list.changed.length +
+          list.erasedClients.length +
+          revokedCount +
+          promotions ===
+          0
           ? `${CLI_TEXT.listSaved} (vazia): nenhum post foi publicado nem alterado, nenhum cliente foi excluído e nenhum acesso foi retirado ${point.since}. Depois de restaurar, antes de ligar o worker, rode mesmo assim: ${next}`
-          : `${CLI_TEXT.listSaved}: ${list.published.length} post(s) publicado(s) ou cancelado(s), ${list.changed.length} alterado(s), ${list.erasedClients.length} cliente(s) excluído(s) e ${revokedCount} acesso(s) retirado(s) ${point.since}. Depois de restaurar, antes de ligar o worker, rode: ${next}`,
+          : `${CLI_TEXT.listSaved}: ${list.published.length} post(s) publicado(s) ou cancelado(s), ${list.changed.length} alterado(s), ${list.erasedClients.length} cliente(s) excluído(s)${revokedPart} ${point.since}. Depois de restaurar, antes de ligar o worker, rode: ${next}`,
       );
       return EXIT.ok;
     },
@@ -995,6 +1038,9 @@ export const COMMANDS: readonly CliCommand[] = [
       if (revokedAccessCount(read.list.revoked) > 0 || revocations.sessions > 0) {
         io.out(revocationLine(revocations, point));
       }
+      for (const role of revocations.rolesToRedo) {
+        io.out(terminalSafe(roleToRedoLine(role, point)));
+      }
       const count = (kind: GuardResult['kind']) =>
         applied.posts.filter((result) => result.kind === kind).length;
       const reErased = applied.clients.filter((result) => result.kind === 'erased').length;
@@ -1005,7 +1051,8 @@ export const COMMANDS: readonly CliCommand[] = [
         revocations.instagramAccounts +
         revocations.cloudConnections +
         revocations.people +
-        revocations.memberships;
+        revocations.memberships +
+        revocations.roleChanges;
       io.out(
         `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança, ${reErased} cliente(s) excluído(s) de novo, ${reRevoked} acesso(s) retirado(s) de novo e ${revocations.sessions} sessão(ões) encerrada(s). Agora confira o posts:due antes de ligar o worker.`,
       );
@@ -1068,6 +1115,16 @@ export const COMMANDS: readonly CliCommand[] = [
           `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${revokedAccessSummary(revokedAccessCounts(revoked))} → o SQL os retira no Laravel também.`,
         );
       }
+      for (const change of await describeRoleChanges(revoked.roleChanges)) {
+        const name = change.name ?? 'pessoa';
+        io.out(
+          terminalSafe(
+            isRoleDemotion(change.from, change.to)
+              ? `${change.ulid}  ${name}  rebaixado(a) no sistema novo: ${RoleName.label(change.from)} → ${RoleName.label(change.to)} → o SQL rebaixa no Laravel também${change.from === RoleName.Owner ? ' (o proprietário só se outro, fora da lista, continua proprietário ativo lá; se não, a conferência não o acusa: mude-o depois de cadastrar outro)' : ''}`
+              : `${change.ulid}  ${name}  promovido(a) no sistema novo: ${RoleName.label(change.from)} → ${RoleName.label(change.to)} → no Laravel continua ${RoleName.label(change.from)} (menos acesso; o Laravel não muda papel pela tela)`,
+          ),
+        );
+      }
       const owners = await ownersAmong(revoked.people);
       if (owners > 0) {
         io.out(
@@ -1080,6 +1137,20 @@ export const COMMANDS: readonly CliCommand[] = [
       }
       io.out('Depois rode esta conferência: ela não pode devolver nenhuma linha.');
       io.out(sqlText.check);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'sessions:end-all',
+    usage: 'sessions:end-all',
+    summary:
+      'Encerra todas as sessões: todo mundo (equipe e clientes) entra de novo, com a mesma senha. Use depois de restaurar um backup sem a lista do posts:before-restore (DEPLOY.md, 8.4): as sessões do banco restaurado são as da hora do backup, e a de quem saiu ou foi desativado depois voltaria a valer. Rodar de novo só encerra as sessões abertas desde então.',
+    async run(_values, _positionals, io, deps) {
+      const ended = await endAllSessions();
+      deps.logger.info({ ended }, 'Todas as sessões encerradas pela CLI');
+      io.out(
+        `${ended} sessão(ões) encerrada(s): todos (equipe e clientes) entram de novo, com a mesma senha. Os avisos neste aparelho de cada um voltam a ser ligados depois de entrar.`,
+      );
       return EXIT.ok;
     },
   },

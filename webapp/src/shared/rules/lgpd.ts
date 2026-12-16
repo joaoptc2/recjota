@@ -29,6 +29,30 @@ export function deleteConfirmQuestion(clientName: string): string {
   return `Excluir ${clientName} e TODOS os seus dados? Não há como desfazer.`;
 }
 
+/**
+ * Download nativo do .zip (Fase E, ARQUITETURA §30): com JavaScript, o botão primeiro pede a
+ * **pré-checagem** (o mesmo POST com este cabeçalho e `Accept: application/json`), que confere
+ * sessão, permissão, cliente, a vaga do processo e o limite por pessoa **sem consumir nada** e
+ * responde 204 ou a recusa em JSON, mostrada junto do botão. Passou, o formulário é enviado de
+ * verdade (POST nativo): o navegador baixa o .zip em stream, sem passar pela memória da página.
+ */
+export const EXPORT_PRECHECK_HEADER = 'x-recjota-export-check';
+
+/**
+ * Campo escondido do formulário com um valor aleatório da página (só letras, dígitos, `-` e `_`):
+ * a resposta do .zip o devolve no cookie `EXPORT_STARTED_COOKIE`, curto e sem segredo, e é por ele
+ * que a página sabe que o download começou (o envio nativo não avisa a página).
+ */
+export const EXPORT_NONCE_FIELD = 'aviso_download';
+export const EXPORT_STARTED_COOKIE = 'rj_export_started';
+export const EXPORT_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+
+/**
+ * Teto do corpo do envio da exportação (o formulário só manda `EXPORT_NONCE_FIELD`): o servidor
+ * lê o corpo só depois de autorizar e para no teto, com 413 (Fase E, ARQUITETURA §30).
+ */
+export const EXPORT_FORM_MAX_BYTES = 1024;
+
 export const LGPD_MESSAGES = Object.freeze({
   /** CLIENTES-093 (texto do Laravel). */
   confirmMismatch:
@@ -41,6 +65,17 @@ export const LGPD_MESSAGES = Object.freeze({
     `Muitas exportações em pouco tempo. Aguarde ${wait} e exporte de novo.`,
   exportBusy:
     'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
+  /**
+   * "O que fazer" da página de erro do limite (429) da exportação: o tempo de espera é o da
+   * mensagem acima dele (`exportRateLimited`, `exportBusy`), não o "um minuto" do 429 genérico.
+   */
+  exportWaitTodo:
+    'Volte à página do cliente e clique em "Exportar dados (.zip)" de novo depois do tempo de espera indicado acima. Nenhum dado foi exportado.',
+  /** Corpo maior do que o formulário da exportação manda (413). */
+  exportTooLarge:
+    'O pedido de exportação chegou com mais dados do que a página do cliente envia, então foi recusado.',
+  exportTooLargeTodo:
+    'Volte à página do cliente e clique em "Exportar dados (.zip)" de novo. Nenhum dado foi exportado.',
   exportUnavailable:
     'Não foi possível começar a exportação agora (o banco ou a fila do servidor não respondeu). Aguarde alguns instantes e tente de novo; se continuar, avise o responsável pelo servidor.',
   /** O download começou, mas parou no meio (rede ou servidor). */

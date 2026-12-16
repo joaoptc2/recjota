@@ -7,11 +7,20 @@ import {
   POST as exportRoute,
   GET as exportRouteGet,
 } from '@/app/painel/clientes/[ulid]/exportar-dados/route';
+import { ERROR_CONTENT } from '@/components/errors/error-content';
+import { inspectRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
 import { getDb, getPool } from '@/server/db/client';
 import { activityLog, clients, mediaAssets, reports } from '@/server/db/schema';
 import { activeExportCount } from '@/server/modules/lgpd/export';
 import { localStorage } from '@/server/storage';
 import { RoleName } from '@/shared/enums';
+import {
+  EXPORT_FORM_MAX_BYTES,
+  EXPORT_NONCE_FIELD,
+  EXPORT_PRECHECK_HEADER,
+  EXPORT_STARTED_COOKIE,
+  LGPD_MESSAGES,
+} from '@/shared/rules/lgpd';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createMediaAsset, createUser } from '../../helpers/factories';
 import { seedClientWithEverything } from '../../helpers/lgpd';
@@ -30,14 +39,85 @@ vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHea
 const storage = setupTemporaryStorage('rj-lgpd-export-');
 const ORIGIN = 'http://localhost:3000';
 
-function exportRequest(ulid: string, init: { accept?: string; origin?: string | null } = {}) {
+function exportRequest(
+  ulid: string,
+  init: { accept?: string; origin?: string | null; precheck?: boolean; nonce?: string } = {},
+) {
   const headers: Record<string, string> = {};
   if (init.origin !== null) headers.origin = init.origin ?? ORIGIN;
   if (init.accept !== undefined) headers.accept = init.accept;
+  if (init.precheck) headers[EXPORT_PRECHECK_HEADER] = '1';
+  const body =
+    init.nonce === undefined
+      ? undefined
+      : new URLSearchParams({ [EXPORT_NONCE_FIELD]: init.nonce });
   return exportRoute(
-    new Request(`${ORIGIN}/painel/clientes/${ulid}/exportar-dados`, { method: 'POST', headers }),
+    new Request(`${ORIGIN}/painel/clientes/${ulid}/exportar-dados`, {
+      method: 'POST',
+      headers,
+      body,
+    }),
     { params: Promise.resolve({ ulid }) },
   );
+}
+
+/**
+ * Corpo em partes de `total` bytes (urlencoded, um campo enorme) que conta quanto o servidor
+ * puxou: para provar que a recusa não lê o resto (Fase E, §30).
+ */
+function countingBody(total: number) {
+  const chunk = new Uint8Array(64 * 1024).fill(0x61);
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`${EXPORT_NONCE_FIELD}=`));
+    },
+    pull(controller) {
+      if (pulled >= total) {
+        controller.close();
+        return;
+      }
+      pulled += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  });
+  return { stream, pulled: () => pulled };
+}
+
+/** O envio do formulário com um corpo qualquer (sem JavaScript: a página de erro). */
+function rawExportRequest(
+  ulid: string,
+  body: ReadableStream<Uint8Array>,
+  extraHeaders: Record<string, string> = {},
+) {
+  return exportRoute(
+    new Request(`${ORIGIN}/painel/clientes/${ulid}/exportar-dados`, {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        'content-type': 'application/x-www-form-urlencoded',
+        ...extraHeaders,
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit),
+    { params: Promise.resolve({ ulid }) },
+  );
+}
+
+/** O texto como a página de erro o escreve (com as aspas e o & escapados). */
+function escapeHtmlText(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+/** A pré-checagem do botão (download nativo, Fase E): o POST com o cabeçalho, em JSON. */
+function precheckRequest(ulid: string) {
+  return exportRequest(ulid, { accept: 'application/json', precheck: true });
 }
 
 async function zipOf(response: Response) {
@@ -385,6 +465,179 @@ describe('exportação LGPD do cliente', () => {
     expect(((await limited.json()) as { message: string }).message).toMatch(
       /^Muitas exportações em pouco tempo\. Aguarde \d+ minutos? e exporte de novo\.$/,
     );
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+  });
+
+  it('download nativo (Fase E): a pré-checagem do botão responde 204 sem consumir nada (nem vaga, nem limite, nem auditoria) e recusa como a exportação — 429 do limite e da ocupação, 403, 404 e 401 em JSON; o envio do formulário devolve o valor da página no cookie curto do download começado', async () => {
+    const client = await createClient({ name: 'Download Nativo' });
+    const owner = await createUser({ role: RoleName.Owner });
+    const creator = await createUser({ role: RoleName.Criador, clients: [client] });
+    await signIn(owner.id);
+
+    // Passou: 204, e nada foi gasto.
+    for (let i = 0; i < 7; i++) {
+      const ok = await precheckRequest(client.ulid);
+      expect(ok.status).toBe(204);
+      expect(ok.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(activeExportCount()).toBe(0);
+    expect((await inspectRateLimit(RATE_LIMITS.clientExport, `user:${owner.id}`)).attempts).toBe(0);
+    expect(await getDb().select().from(activityLog).where(eq(activityLog.event, 'export'))).toEqual(
+      [],
+    );
+
+    // O envio do formulário com o valor da página: o .zip, e o cookie curto com o mesmo valor.
+    const nonce = 'pagina_Ab-12_cd34EF56';
+    const real = await exportRequest(client.ulid, { nonce });
+    expect(real.status).toBe(200);
+    expect(real.headers.get('content-type')).toBe('application/zip');
+    const cookie = real.headers.get('set-cookie') ?? '';
+    expect(cookie).toContain(`${EXPORT_STARTED_COOKIE}=${nonce};`);
+    expect(cookie).toMatch(/Path=\//);
+    expect(cookie).toMatch(/Max-Age=120/);
+    expect(cookie).toMatch(/SameSite=Lax/);
+    expect(cookie).not.toMatch(/HttpOnly/i);
+    expect((await zipOf(real)).has('cliente.json')).toBe(true);
+    // Valor fora do formato (o que voltaria no cabeçalho): ignorado, sem cookie.
+    const odd = await exportRequest(client.ulid, { nonce: 'x; Path=/; HttpOnly' });
+    expect(odd.status).toBe(200);
+    expect(odd.headers.get('set-cookie')).toBeNull();
+    await odd.body?.cancel();
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+
+    // Limite por pessoa esgotado (2 usadas acima + 3): a pré-checagem recusa com o que fazer.
+    for (let i = 0; i < 3; i++) {
+      const response = await exportRequest(client.ulid);
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+    }
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+    const limited = await precheckRequest(client.ulid);
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { message: string }).message).toMatch(
+      /^Muitas exportações em pouco tempo\. Aguarde \d+ minutos? e exporte de novo\.$/,
+    );
+    expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
+
+    // Ocupação do processo (outra pessoa, com vaga no limite): 429 sem gastar.
+    const other = await createUser({ role: RoleName.Admin });
+    resetFakeRequest();
+    await signIn(other.id);
+    const open: Response[] = [];
+    for (let i = 0; i < 3; i++) {
+      open.push(await exportRequest(client.ulid));
+    }
+    const busy = await precheckRequest(client.ulid);
+    expect(busy.status).toBe(429);
+    expect(((await busy.json()) as { message: string }).message).toBe(
+      'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
+    );
+    for (const response of open) {
+      await response.body?.cancel();
+    }
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+
+    // Permissão, cliente e sessão: as mesmas recusas, em JSON.
+    resetFakeRequest();
+    await signIn(creator.id);
+    expect((await precheckRequest(client.ulid)).status).toBe(403);
+    resetFakeRequest();
+    await signIn(owner.id);
+    expect((await precheckRequest('01J0000000000000000000NADA')).status).toBe(404);
+    resetFakeRequest();
+    const anonymous = await precheckRequest(client.ulid);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get('content-type')).toContain('application/json');
+  });
+
+  it('o corpo do envio só é lido depois da autorização e com teto (Fase E, §30): quem não pode exportar recebe 403 sem que o servidor leia o que mandou; Content-Length acima do teto ou envio em partes que passa dele recebe 413 sem ler o resto, sem auditoria, vaga nem limite gasto', async () => {
+    const client = await createClient({ name: 'Corpo Grande' });
+    const creator = await createUser({ role: RoleName.Criador, clients: [client] });
+    const owner = await createUser({ role: RoleName.Owner });
+    const TOTAL = 64 * 1024 * 1024;
+
+    // Criador (sem `update` no cliente) manda 64 MB em partes: 403, e o corpo não foi lido.
+    await signIn(creator.id);
+    const fromCreator = countingBody(TOTAL);
+    const denied = await rawExportRequest(client.ulid, fromCreator.stream);
+    expect(denied.status).toBe(403);
+    expect(fromCreator.pulled()).toBeLessThan(1024 * 1024);
+
+    // Quem pode exportar, com Content-Length acima do teto: 413 sem ler nada.
+    resetFakeRequest();
+    await signIn(owner.id);
+    const declared = countingBody(TOTAL);
+    const tooLargeDeclared = await rawExportRequest(client.ulid, declared.stream, {
+      'content-length': String(EXPORT_FORM_MAX_BYTES + 1),
+    });
+    expect(tooLargeDeclared.status).toBe(413);
+    expect(declared.pulled()).toBeLessThan(1024 * 1024);
+
+    // Em partes, sem Content-Length: para de ler assim que passa do teto. A página diz o que
+    // aconteceu e o que fazer, com o link de volta ao cliente.
+    const chunked = countingBody(TOTAL);
+    const tooLarge = await rawExportRequest(client.ulid, chunked.stream);
+    expect(tooLarge.status).toBe(413);
+    expect(chunked.pulled()).toBeLessThan(1024 * 1024);
+    const page = await tooLarge.text();
+    expect(page).toContain(LGPD_MESSAGES.exportTooLarge);
+    expect(page).toContain(escapeHtmlText(LGPD_MESSAGES.exportTooLargeTodo));
+    expect(page).toContain(`/painel/clientes/${client.ulid}`);
+
+    // Nada foi gasto nem registrado.
+    expect(activeExportCount()).toBe(0);
+    expect((await inspectRateLimit(RATE_LIMITS.clientExport, `user:${owner.id}`)).attempts).toBe(0);
+    expect(await getDb().select().from(activityLog).where(eq(activityLog.event, 'export'))).toEqual(
+      [],
+    );
+
+    // O formulário de verdade (só o valor da página) continua cabendo no teto.
+    const nonce = 'pagina_Ab-12_cd34EF56';
+    const ok = await exportRequest(client.ulid, { nonce });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie') ?? '').toContain(`${EXPORT_STARTED_COOKIE}=${nonce};`);
+    await ok.body?.cancel();
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+  });
+
+  it('a página do 429 da exportação (sem JavaScript, ou a corrida da pré-checagem com o limite) diz o que fazer com o tempo de espera da própria mensagem, não o "Aguarde um minuto" do 429 genérico (Fase E, §30)', async () => {
+    const client = await createClient({ name: 'Limite na Página' });
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    for (let i = 0; i < 5; i++) {
+      const response = await exportRequest(client.ulid);
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+    }
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+    const limited = await exportRequest(client.ulid, { nonce: 'pagina_Ab-12_cd34EF56' });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('content-type')).toContain('text/html');
+    const html = await limited.text();
+    expect(html).toMatch(
+      /Muitas exportações em pouco tempo\. Aguarde \d+ minutos? e exporte de novo\./,
+    );
+    expect(html).toContain(escapeHtmlText(LGPD_MESSAGES.exportWaitTodo));
+    expect(html).not.toContain(ERROR_CONTENT[429].whatToDo);
+    expect(html).toContain(`/painel/clientes/${client.ulid}`);
+
+    // Ocupação do processo (outra pessoa): a mesma página, com o tempo da mensagem dela.
+    const other = await createUser({ role: RoleName.Admin });
+    resetFakeRequest();
+    await signIn(other.id);
+    const open: Response[] = [];
+    for (let i = 0; i < 3; i++) {
+      open.push(await exportRequest(client.ulid));
+    }
+    const busy = await exportRequest(client.ulid);
+    expect(busy.status).toBe(429);
+    const busyHtml = await busy.text();
+    expect(busyHtml).toContain(LGPD_MESSAGES.exportBusy);
+    expect(busyHtml).toContain(escapeHtmlText(LGPD_MESSAGES.exportWaitTodo));
+    expect(busyHtml).not.toContain(ERROR_CONTENT[429].whatToDo);
+    for (const response of open) {
+      await response.body?.cancel();
+    }
     await vi.waitFor(() => expect(activeExportCount()).toBe(0));
   });
 

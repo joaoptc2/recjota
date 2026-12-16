@@ -6,6 +6,7 @@ import { resolveStoragePath } from '@/server/storage';
 import {
   isMembershipKey,
   isPostUlid,
+  isRoleChangeKey,
   mergeRevokedAccess,
   NO_REVOKED_ACCESS,
   RESTORE_LIST_MAX_AGE_HOURS,
@@ -31,6 +32,8 @@ const revokedSchema = z
     cloudConnections: ulidList.default([]),
     people: ulidList.default([]),
     memberships: z.array(z.string().refine(isMembershipKey)).max(100_000).default([]),
+    /** A lista guardada antes dos papéis entrarem nela não tem o campo: nenhum. */
+    roleChanges: z.array(z.string().refine(isRoleChangeKey)).max(100_000).default([]),
   })
   .default({
     approvalLinks: [],
@@ -40,6 +43,7 @@ const revokedSchema = z
     cloudConnections: [],
     people: [],
     memberships: [],
+    roleChanges: [],
   });
 
 const storedListSchema = z.object({
@@ -187,6 +191,7 @@ export async function saveRestoreList(
       cloudConnections: string[];
       people: string[];
       memberships: string[];
+      roleChanges: string[];
     },
     appliedAt: null,
   };
@@ -256,7 +261,7 @@ export function shellArg(value: string): string {
  * lista sairia sem o que mudou depois do ponto). O mesmo texto em todo lugar que a lê.
  */
 export function restoreInvalidMessage(): string {
-  return `A lista do posts:before-restore guardada no volume storage (${RESTORE_LIST_PATH}) está ilegível (arquivo danificado ou editado à mão): não dá para saber o que ela protege, e o worker não publica nada enquanto ela estiver lá. Se o banco não voltou (você não restaurou nem recomeçou a importação), descarte-a: ${CLI_RUN} posts:before-restore --descartar. Se voltou, não há lista: siga como na última caixa da trava da 8.4 do DEPLOY.md — ${CLI_RUN} posts:due --sem-lista, confira no Instagram cada post que ele mostra e cancele o que já está lá com posts:cancel --ja-publicado <ULID>, exclua de novo os clientes excluídos e refaça pela tela os acessos retirados — e só então a descarte.`;
+  return `A lista do posts:before-restore guardada no volume storage (${RESTORE_LIST_PATH}) está ilegível (arquivo danificado ou editado à mão): não dá para saber o que ela protege, e o worker não publica nada enquanto ela estiver lá. Se o banco não voltou (você não restaurou nem recomeçou a importação), descarte-a: ${CLI_RUN} posts:before-restore --descartar. Se voltou, não há lista: siga como na última caixa da trava da 8.4 do DEPLOY.md — ${CLI_RUN} posts:due --sem-lista, confira no Instagram cada post que ele mostra e cancele o que já está lá com posts:cancel --ja-publicado <ULID>, exclua de novo os clientes excluídos, encerre todas as sessões com ${CLI_RUN} sessions:end-all (as do banco restaurado são as da hora do backup) e refaça pela tela os acessos retirados (também os papéis rebaixados; os convites aceitos depois do backup voltam pendentes, com o link do e-mail valendo: revogue-os em "Convites pendentes") — e só então a descarte.`;
 }
 
 /**

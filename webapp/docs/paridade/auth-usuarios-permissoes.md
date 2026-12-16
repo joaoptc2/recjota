@@ -501,8 +501,8 @@ owner desativa owner e o último owner ativo nunca é desativado.
   - **No webapp:** `tests/integration/auth/login.test.ts`: "5 falhas por minuto por e-mail+IP: a 6ª é barrada mesmo com a senha certa" alterna "alvo@…" e "ALVO@…" no mesmo contador.
 - [ ] AUTH-204 — Conta inativa com senha correta não consome nem zera o contador de tentativas. — fonte: app/Http/Requests/Auth/LoginRequest.php:45-61
   - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência → Fase E (triagem final da paridade; PENDENCIAS).
-- [ ] AUTH-205 — Usuário excluído (soft delete) que tenta entrar recebe "E-mail ou senha incorretos." (o provedor de usuários ignora excluídos). — fonte: app/Models/User.php:32; app/Http/Requests/Auth/LoginRequest.php:45-50
-  - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência → Fase E (triagem final da paridade; PENDENCIAS).
+- [x] AUTH-205 — Usuário excluído (soft delete) que tenta entrar recebe "E-mail ou senha incorretos." (o provedor de usuários ignora excluídos). — fonte: app/Models/User.php:32; app/Http/Requests/Auth/LoginRequest.php:45-50
+  - **No webapp:** ver AUTH-054: o usuário excluído recebe "E-mail ou senha incorretos.", a mesma mensagem da senha errada (`tests/integration/auth/login.test.ts`: "senha errada, e-mail inexistente e usuário excluído têm a mesma mensagem genérica").
 - [ ] AUTH-206 — Redefinir senha não checa `is_active`: conta desativada consegue trocar a senha, mas o login continua recusado. — fonte: app/Http/Controllers/Auth/PasswordResetController.php:51-59; app/Http/Requests/Auth/LoginRequest.php:53-59
   - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência → Fase E (triagem final da paridade; PENDENCIAS).
 - [ ] AUTH-207 — Redefinir senha troca o `remember_token`, mas não encerra sessões já abertas em outros dispositivos (o código não as apaga). — fonte: app/Http/Controllers/Auth/PasswordResetController.php:53-58
@@ -551,8 +551,8 @@ owner desativa owner e o último owner ativo nunca é desativado.
 
 - [ ] AUTH-227 — `test_tela_de_login_responde`: GET `/entrar` → 200 com "Entrar". — fonte: tests/Feature/Auth/AuthenticationTest.php:25
   - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência → Fase E (triagem final da paridade; PENDENCIAS).
-- [ ] AUTH-228 — `test_usuario_da_agencia_entra_e_cai_no_painel`: gestor com senha correta → redireciona para `/painel`, fica autenticado e `last_login_at` é preenchido. — fonte: tests/Feature/Auth/AuthenticationTest.php:30
-  - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência → Fase E (triagem final da paridade; PENDENCIAS).
+- [x] AUTH-228 — `test_usuario_da_agencia_entra_e_cai_no_painel`: gestor com senha correta → redireciona para `/painel`, fica autenticado e `last_login_at` é preenchido. — fonte: tests/Feature/Auth/AuthenticationTest.php:30
+  - **No webapp:** ver TELAS-016: o gestor com a senha certa vai para `/painel`, a sessão fica ativa e `last_login_at` é gravado (`tests/integration/auth/login.test.ts`: "usuário da agência entra, cai no painel e grava last_login_at e a sessão (só o hash)").
 - [x] AUTH-229 — `test_usuario_do_cliente_entra_e_cai_no_portal`: client_admin → redireciona para `/portal`. — fonte: tests/Feature/Auth/AuthenticationTest.php:43
   - **No webapp:** `tests/integration/auth/login.test.ts`: "usuário do cliente cai no portal".
 - [ ] AUTH-230 — `test_senha_errada_nao_autentica`: senha errada → erro no campo `email`, continua visitante. — fonte: tests/Feature/Auth/AuthenticationTest.php:53

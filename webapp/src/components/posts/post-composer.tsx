@@ -3,6 +3,7 @@
 import { ArrowLeft, ArrowRight, ImageOff, LoaderCircle, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import {
+  type FocusEvent,
   type FormEvent,
   type ReactNode,
   type Ref,
@@ -232,17 +233,76 @@ const RELOAD_SLOW_MS = 8_000;
 let reloadFocusPath: string | null = null;
 
 /**
+ * Enquanto a tela de releitura está montada (VC-01): o clique comum num link do próprio app
+ * para no `window` (fase de captura) antes de chegar ao `<Link>` do Next, e o navegador segue
+ * o link sozinho, como página inteira; Voltar e Avançar recarregam o endereço que o histórico
+ * já mostra. A navegação suave ficaria esperando a releitura. Clique com modificador (nova
+ * aba), link com `target`, `download`, de outra origem ou só de âncora na mesma página
+ * (o "Pular para o conteúdo") seguem como sempre. Devolve a função que desfaz.
+ */
+function leaveByFullNavigation(): () => void {
+  const onClick = (event: MouseEvent) => {
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      !(event.target instanceof Element)
+    ) {
+      return;
+    }
+    const anchor = event.target.closest('a[href]');
+    if (
+      !(anchor instanceof HTMLAnchorElement) ||
+      (anchor.target !== '' && anchor.target !== '_self') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+    const url = new URL(anchor.href);
+    const samePage =
+      url.pathname === window.location.pathname && url.search === window.location.search;
+    if (url.origin !== window.location.origin || (samePage && url.hash !== '')) {
+      return;
+    }
+    event.stopPropagation();
+  };
+  const onPopState = () => {
+    window.location.reload();
+  };
+  window.addEventListener('click', onClick, true);
+  window.addEventListener('popstate', onPopState);
+  return () => {
+    window.removeEventListener('click', onClick, true);
+    window.removeEventListener('popstate', onPopState);
+  };
+}
+
+/**
  * Releitura do composer restaurado pelo histórico com dados velhos (VS-03): pede ao servidor
  * a versão atual (`router.refresh()`) e, enquanto ela não chega, mostra só "Carregando a
  * versão atual do post…", nunca o formulário velho. Com os dados novos a página remonta o
  * composer (a `key` leva versão e token), e o formulário aparece já com o post como está:
  * nada foi digitado, nada se perde. Passados 8 s sem resposta, acrescenta "Está demorando.
  * Recarregue a página para ver a versão atual." com o botão "Recarregar" (recarga completa);
- * a releitura continua correndo e, se chegar, troca o aviso pelo formulário atual. A mesma
- * mensagem aparece de imediato se a releitura terminar sem trazer dados mais novos (falhou:
- * o composer continua montado com os dados velhos). Antes, depois dos 8 s, o formulário velho
- * aparecia e a resposta tardia o trocava sem aviso, apagando o que a pessoa tivesse escrito
- * (LS-1). Falha de rede no `refresh()` o próprio Next resolve recarregando a página inteira.
+ * a releitura continua correndo e, se chegar, troca o aviso pelo formulário atual. Se a
+ * releitura terminar sem trazer dados mais novos (falhou: o composer continua montado com os
+ * dados velhos), a tela diz isso de imediato, com o mesmo botão: "Não deu para carregar a
+ * versão atual do post…", sem "Carregando…" nem "Está demorando" (VC-02). Antes, depois dos
+ * 8 s, o formulário velho aparecia e a resposta tardia o trocava sem aviso, apagando o que a
+ * pessoa tivesse escrito (LS-1). Falha de rede no `refresh()` o próprio Next resolve
+ * recarregando a página inteira.
+ *
+ * Enquanto esta tela está montada, a navegação **suave** do app não sai do lugar: a transição
+ * do `router.refresh()` segura as seguintes do roteador até a resposta (o link "Post", o menu,
+ * o Avançar do navegador ficavam esperando, VC-01). Por isso, aqui, o clique num link do app
+ * segue pelo navegador (página inteira: o clique não chega ao `<Link>`), e o Voltar/Avançar
+ * recarrega o endereço novo. A tela não tem o que perder: nada foi digitado nela.
+ *
+ * Foco (Fase E, VC-02): o Voltar monta esta tela com o foco no `<body>`; ela o leva à região
+ * `role="status"` e, quando o "Recarregar" aparece, ao botão. Daí a remontagem com os dados
+ * novos o passa à situação do post (`reloadFocusPath`), nunca ao `<body>`.
  */
 function ComposerReload() {
   const router = useRouter();
@@ -273,33 +333,68 @@ function ComposerReload() {
     const timer = setTimeout(() => setSlow(true), RELOAD_SLOW_MS);
     return () => clearTimeout(timer);
   }, []);
+  useEffect(() => leaveByFullNavigation(), []);
   const stuck = slow || failed;
+  const regionRef = useRef<HTMLDivElement>(null);
+  const reloadRef = useRef<HTMLButtonElement>(null);
+  // O Voltar do navegador deixa o foco no <body> (a tela do histórico é montada sem ninguém
+  // focado): ele vai para a região que diz o que está acontecendo, em vez de ficar perdido
+  // (ARQUITETURA §15). Quem já está em outro controle continua lá.
+  useEffect(() => {
+    if (isFocusUnclaimed(document.activeElement, document.body, [])) {
+      regionRef.current?.focus();
+    }
+  }, []);
+  // Apareceu o "Recarregar" (prazo de 8 s ou releitura que terminou sem novidade): o foco que
+  // estava na região, ou perdido, passa para ele — é a ação que resta (VC-02).
+  useEffect(() => {
+    if (stuck && isFocusUnclaimed(document.activeElement, document.body, [regionRef.current])) {
+      reloadRef.current?.focus();
+    }
+  }, [stuck]);
+  /** O foco que está nesta tela passa ao formulário que a substitui (`reloadFocusPath`). */
+  const keepFocusPath = () => {
+    reloadFocusPath = window.location.pathname;
+  };
+  const dropFocusPath = (event: FocusEvent<HTMLElement>) => {
+    // Só o foco que foi para outro controle da página; o que some com a tela (a resposta
+    // remontou o composer) não tem destino e fica para o formulário.
+    if (event.relatedTarget !== null) {
+      reloadFocusPath = null;
+    }
+  };
   return (
     <div className="min-w-0 space-y-3" data-testid="composer-reloading">
-      <div role="status" className="space-y-1 text-sm text-slate-600 dark:text-slate-400">
-        <p className="flex items-center gap-2">
-          {!failed && <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />}
-          {COMPOSER_MESSAGES.reloadingRestored}
-        </p>
-        {stuck && <p data-testid="composer-reload-slow">{COMPOSER_MESSAGES.reloadingSlow}</p>}
+      <div
+        ref={regionRef}
+        tabIndex={-1}
+        role="status"
+        onFocus={keepFocusPath}
+        onBlur={dropFocusPath}
+        className="space-y-1 text-sm text-slate-600 outline-none dark:text-slate-400"
+      >
+        {failed ? (
+          <p data-testid="composer-reload-failed">{COMPOSER_MESSAGES.reloadFailed}</p>
+        ) : (
+          <>
+            <p className="flex items-center gap-2">
+              <LoaderCircle aria-hidden="true" size={16} className="animate-spin" />
+              {COMPOSER_MESSAGES.reloadingRestored}
+            </p>
+            {slow && <p data-testid="composer-reload-slow">{COMPOSER_MESSAGES.reloadingSlow}</p>}
+          </>
+        )}
       </div>
       {stuck && (
         <Button
+          ref={reloadRef}
           type="button"
           variant="secondary"
           onClick={() => {
             window.location.reload();
           }}
-          onFocus={() => {
-            reloadFocusPath = window.location.pathname;
-          }}
-          onBlur={(event) => {
-            // Só o foco que foi para outro controle da página; o que some com o botão (a
-            // resposta tardia remontou o composer) não tem destino e fica para o formulário.
-            if (event.relatedTarget !== null) {
-              reloadFocusPath = null;
-            }
-          }}
+          onFocus={keepFocusPath}
+          onBlur={dropFocusPath}
         >
           Recarregar
         </Button>
@@ -396,9 +491,9 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
   const [pickerMounted, setPickerMounted] = useState(false);
   /**
    * Lugar, fora da biblioteca escondida, em que as importações da nuvem (e o aviso "sem
-   * conexão") aparecem enquanto ela está fechada: a falha de uma importação que termina depois
-   * de fechar fica visível e é anunciada, junto da mídia do post. Aberta, a lista volta para
-   * dentro dela (um lugar só por vez).
+   * conexão") e o andamento e as recusas do envio de arquivos aparecem enquanto ela está
+   * fechada: a falha que termina depois de fechar fica visível e é anunciada, junto da mídia do
+   * post. Aberta, as listas voltam para dentro dela (um lugar só por vez).
    */
   const [cloudImportsOutlet, setCloudImportsOutlet] = useState<HTMLDivElement | null>(null);
   const [autosave, setAutosave] = useState<AutosaveStatus>({ kind: 'idle' });

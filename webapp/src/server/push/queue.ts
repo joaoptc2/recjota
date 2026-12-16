@@ -6,7 +6,7 @@ import { getPushConfig } from './config';
 import { usersWithSubscriptions } from './subscriptions';
 
 /**
- * Enfileira os pushes (job `send-push`, fila `mail`) — chamado pela
+ * Enfileira os pushes (job `send-push`, fila `push`, própria desde a Fase E, §8.1) — chamado pela
  * `MailOutbox` **depois do commit**, como os e-mails. Com o push desligado
  * (sem chaves VAPID) nada é enfileirado; quem não tem aparelho inscrito também
  * não gera job. Falha do Redis vai para o log: o que já foi gravado continua.

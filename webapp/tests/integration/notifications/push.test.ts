@@ -64,7 +64,10 @@ async function rowsOf(userId: number) {
 }
 
 async function pushJobs() {
-  const jobs = await getQueue(QueueName.Mail).getJobs(['waiting', 'delayed']);
+  // Fila própria do push desde a Fase E (§8.1): nada de `send-push` na `mail`.
+  const mail = await getQueue(QueueName.Mail).getJobs(['waiting', 'delayed']);
+  expect(mail.filter((job) => job.name === JobName.SendPush)).toEqual([]);
+  const jobs = await getQueue(QueueName.Push).getJobs(['waiting', 'delayed']);
   return jobs.filter((job) => job.name === JobName.SendPush).map((job) => job.data);
 }
 

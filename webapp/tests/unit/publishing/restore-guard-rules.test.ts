@@ -1,20 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { PostStatus } from '@/shared/enums';
+import { PostStatus, RoleName } from '@/shared/enums';
 import {
   guardPlan,
   isMembershipKey,
+  isRoleChangeKey,
+  isRoleDemotion,
   laravelRollbackSql,
   membershipKey,
   mergeRevokedAccess,
   NO_REVOKED_ACCESS,
   parseMembershipKey,
   parseRestorePoint,
+  parseRoleChangeKey,
   RESTORE_POINT_FUTURE,
   RESTORE_POINT_HELP,
   readRestorePoint,
   revokedAccessCount,
   revokedAccessCounts,
   revokedAccessSummary,
+  roleChangeCounts,
+  roleChangeKey,
 } from '@/shared/rules/restore-guard';
 
 /**
@@ -175,6 +180,7 @@ describe('laravelRollbackSql', () => {
       cloudConnections: [G],
       people: [U],
       memberships: [membershipKey(U, C), "x') OR 1=1 --:y"],
+      roleChanges: [],
     });
     // O proprietário só sai se outro, fora da lista, continua ativo no Laravel (a contagem numa
     // tabela derivada com agregação: o MySQL recusa ler no UPDATE a tabela atualizada).
@@ -231,5 +237,66 @@ describe('acessos retirados', () => {
     expect(revokedAccessSummary(revokedAccessCounts(NO_REVOKED_ACCESS))).toBe(
       'nenhum acesso retirado',
     );
+  });
+});
+
+describe('papéis mudados depois do ponto (E1, §32)', () => {
+  it('a chave é pessoa:de:para em maiúsculas, só com papéis que existem; rebaixar é ir para um papel menor do mesmo tipo (promoção e troca de tipo não são)', () => {
+    const U = '01k0000000000000000000aa01';
+    const key = roleChangeKey(U, RoleName.Gestor, RoleName.Criador);
+    expect(key).toBe(`${U.toUpperCase()}:gestor:criador`);
+    expect(isRoleChangeKey(key)).toBe(true);
+    expect(parseRoleChangeKey(key)).toEqual({
+      user: U.toUpperCase(),
+      from: RoleName.Gestor,
+      to: RoleName.Criador,
+    });
+    expect(isRoleChangeKey(`${A}:gestor:rei`)).toBe(false);
+    expect(isRoleChangeKey(`${A}:gestor`)).toBe(false);
+    expect(parseRoleChangeKey(`${A}:dono:criador`)).toBeNull();
+
+    expect(isRoleDemotion(RoleName.Owner, RoleName.Admin)).toBe(true);
+    expect(isRoleDemotion(RoleName.Admin, RoleName.Gestor)).toBe(true);
+    expect(isRoleDemotion(RoleName.Gestor, RoleName.Criador)).toBe(true);
+    expect(isRoleDemotion(RoleName.ClientAdmin, RoleName.ClientViewer)).toBe(true);
+    expect(isRoleDemotion(RoleName.Criador, RoleName.Gestor)).toBe(false);
+    expect(isRoleDemotion(RoleName.ClientViewer, RoleName.ClientAdmin)).toBe(false);
+    expect(isRoleDemotion(RoleName.Gestor, RoleName.Gestor)).toBe(false);
+    // De um tipo para outro não é rebaixar (a tela não faz; a lista não reaplica).
+    expect(isRoleDemotion(RoleName.Gestor, RoleName.ClientViewer)).toBe(false);
+  });
+
+  it('somar listas guarda uma mudança por pessoa — o papel do ponto da mais antiga e o atual da mais nova —, tira a ida e volta ao mesmo papel e conta no resumo', () => {
+    const older = {
+      ...NO_REVOKED_ACCESS,
+      roleChanges: [
+        roleChangeKey(A, RoleName.Gestor, RoleName.Criador),
+        roleChangeKey(B, RoleName.Admin, RoleName.Gestor),
+      ],
+    };
+    const newer = {
+      ...NO_REVOKED_ACCESS,
+      roleChanges: [
+        roleChangeKey(A, RoleName.Criador, RoleName.Admin),
+        roleChangeKey(B, RoleName.Gestor, RoleName.Admin),
+      ],
+    };
+    const merged = mergeRevokedAccess(older, newer);
+    expect(merged.roleChanges).toEqual([roleChangeKey(A, RoleName.Gestor, RoleName.Admin)]);
+    // A promoção não é acesso retirado (o banco a desfaz; o after-restore só a lista).
+    expect(roleChangeCounts(merged)).toEqual({ demotions: 0, promotions: 1 });
+    expect(revokedAccessCount(merged)).toBe(0);
+    expect(revokedAccessSummary(revokedAccessCounts(merged))).toBe('nenhum acesso retirado');
+    const withDemotion = mergeRevokedAccess(merged, {
+      ...NO_REVOKED_ACCESS,
+      roleChanges: [roleChangeKey(B, RoleName.Admin, RoleName.Criador)],
+    });
+    expect(roleChangeCounts(withDemotion)).toEqual({ demotions: 1, promotions: 1 });
+    expect(revokedAccessCount(withDemotion)).toBe(1);
+    expect(revokedAccessSummary(revokedAccessCounts(withDemotion))).toBe(
+      '1 papel(is) rebaixado(s)',
+    );
+    // Somar a mesma lista de novo não muda nada.
+    expect(mergeRevokedAccess(merged, merged).roleChanges).toEqual(merged.roleChanges);
   });
 });

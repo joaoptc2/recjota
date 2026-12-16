@@ -11,7 +11,7 @@ import { subscriptionsOf } from './subscriptions';
 import { deliverWebPush } from './transport';
 
 /**
- * Processador do job `send-push` (fila `mail`, uma tentativa): manda o aviso
+ * Processador do job `send-push` (fila `push`, uma tentativa): manda o aviso
  * a cada aparelho inscrito do usuário. O serviço respondeu 404/410 → a
  * inscrição morreu (o navegador a cancelou, o app foi desinstalado) e é
  * apagada. Outra recusa ou falha de rede vai para o log com o host do serviço

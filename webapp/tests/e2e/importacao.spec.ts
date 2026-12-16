@@ -55,6 +55,8 @@ test('usuário importado do Laravel entra pela tela com a senha antiga (hash bcr
   await login(page, user.email, laravel.bcrypt.plaintext);
   await expect(page).toHaveURL(/\/painel$/);
   await expect(page).toHaveTitle('Painel — Agência Demo');
+  // O foco vai ao título da página, como em todo login (ARQUITETURA §15), nunca ao <body>.
+  await expect(page.getByRole('heading', { level: 1, name: 'Painel' })).toBeFocused();
   await expect.poll(() => passwordHashOf(user.id)).toMatch(/^\$argon2id\$/);
 
   // Outra sessão (cookies limpos): a mesma senha entra, agora pelo hash novo.

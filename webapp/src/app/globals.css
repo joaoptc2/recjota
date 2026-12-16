@@ -26,7 +26,11 @@
 
   /* Altura da navegação inferior (painel < 1024 px, portal < 640 px). */
   --spacing-bottomnav: 4.25rem;
-  /* Altura do cabeçalho fixo (sticky) do painel no celular (< 1024 px; 53 px medidos). */
+  /*
+   * Altura do cabeçalho fixo (sticky) do painel no celular (< 1024 px). Fonte única: o
+   * cabeçalho usa `h-topbar` e o `scroll-padding-top` abaixo lê a mesma variável; em rem,
+   * acompanha o tamanho de letra escolhido no navegador.
+   */
   --spacing-topbar: 3.5rem;
 }
 

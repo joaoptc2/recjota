@@ -14,8 +14,16 @@ import {
 } from '@/server/jobs/queues';
 
 describe('definições de job', () => {
-  it('todo job pertence a uma das quatro filas', () => {
-    expect(QUEUE_NAMES).toEqual(['publishing', 'metrics', 'mail', 'default', 'reports', 'system']);
+  it('todo job pertence a uma das filas declaradas (o push tem a sua, fora da `mail`)', () => {
+    expect(QUEUE_NAMES).toEqual([
+      'publishing',
+      'metrics',
+      'mail',
+      'default',
+      'push',
+      'reports',
+      'system',
+    ]);
     for (const name of Object.values(JobName)) {
       expect(QUEUE_NAMES).toContain(jobDefinitions[name].queue);
     }

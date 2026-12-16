@@ -1,11 +1,21 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createSession, validateSessionToken } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { activityLog, clients, mediaAssets, posts, publishLogs, users } from '@/server/db/schema';
+import {
+  activityLog,
+  clients,
+  mediaAssets,
+  posts,
+  publishLogs,
+  sessions,
+  users,
+} from '@/server/db/schema';
 import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
 import { parseEnv } from '@/server/lib/env';
 import { CLI_TEXT, type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
 import { dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
+import { restoreInvalidMessage } from '@/server/modules/publishing/restore-list';
 import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
 import { readQueueHealth } from '@/server/modules/system/failed-jobs';
 import { RoleName } from '@/shared/enums';
@@ -715,5 +725,53 @@ describe('posts:due e posts:cancel (antes de ligar o worker depois de restaurar 
     expect(locked.err[0]).toContain('O worker está publicando este post agora');
     const [row] = await getDb().select().from(posts).where(eq(posts.id, restored.id));
     expect(row?.status).toBe('scheduled');
+  });
+});
+
+describe('sessions:end-all (banco restaurado sem a lista do posts:before-restore)', () => {
+  it('sessions:end-all encerra todas as sessões — equipe e clientes, com as inscrições de avisos delas —, a senha continua a mesma e rodar de novo encerra só as abertas desde então; a ajuda e o caminho sem a lista o citam (E1, §32)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const client = await createClient();
+    const viewer = await createUser({ role: RoleName.ClientViewer, clients: [client] });
+    const sessionsBefore = [
+      await createSession(owner.id, {}, { now: NOW }),
+      await createSession(owner.id, {}, { now: NOW }),
+      await createSession(viewer.id, {}, { now: NOW }),
+    ];
+    const passwordBefore = (
+      await getDb().select({ hash: users.password }).from(users).where(eq(users.id, viewer.id))
+    )[0]?.hash;
+
+    const first = cli();
+    expect(await first.run('sessions:end-all')).toBe(EXIT.ok);
+    expect(first.out).toEqual([
+      '3 sessão(ões) encerrada(s): todos (equipe e clientes) entram de novo, com a mesma senha. Os avisos neste aparelho de cada um voltam a ser ligados depois de entrar.',
+    ]);
+    for (const { token } of sessionsBefore) {
+      expect(await validateSessionToken(token, { now: NOW })).toEqual({ status: 'none' });
+    }
+    expect(await getDb().select().from(sessions)).toEqual([]);
+    expect(
+      (await getDb().select({ hash: users.password }).from(users).where(eq(users.id, viewer.id)))[0]
+        ?.hash,
+    ).toBe(passwordBefore);
+    expect(first.log.text()).not.toContain(sessionsBefore[0]?.token ?? '-');
+
+    // Rodar de novo: só a sessão aberta depois do primeiro.
+    const reopened = await createSession(owner.id, {}, { now: NOW });
+    const again = cli();
+    expect(await again.run('sessions:end-all')).toBe(EXIT.ok);
+    expect(again.out[0]).toMatch(/^1 sessão\(ões\) encerrada\(s\)/);
+    expect(await validateSessionToken(reopened.token, { now: NOW })).toEqual({ status: 'none' });
+    const none = cli();
+    expect(await none.run('sessions:end-all')).toBe(EXIT.ok);
+    expect(none.out[0]).toMatch(/^0 sessão\(ões\) encerrada\(s\)/);
+
+    const help = cli();
+    expect(await help.run('ajuda')).toBe(EXIT.ok);
+    expect(help.out.join('\n')).toContain('sessions:end-all');
+    expect(restoreInvalidMessage()).toContain('sessions:end-all');
+    expect(restoreInvalidMessage()).toContain('"Convites pendentes"');
+    expect(restoreInvalidMessage()).toContain('papéis rebaixados');
   });
 });

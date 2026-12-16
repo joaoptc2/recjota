@@ -16,6 +16,7 @@ import {
   START_OVER,
 } from '@/server/modules/import/importer';
 import { VAPID_GENERATE_COMMAND } from '@/server/push/config';
+import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
 
 /**
  * Conferência do guia de implantação (docs/DEPLOY.md) e do manual de uso (docs/MANUAL.md)
@@ -1061,6 +1062,40 @@ const ROLLBACK_PASTE = /cole e execute os comandos que o passo \d+ imprimiu/;
 const LARAVEL_DOWN =
   /storage\/framework\/down|\b(?:arquivo|manuten[cç][aã]o|storage\/framework)\b[^\n]{0,80}?`?\bdown\b|`?\bdown\b`?[^\n]{0,80}?\b(?:arquivo|manuten[cç][aã]o|storage\/framework)\b/gi;
 
+/**
+ * A saída da manutenção do Laravel em qualquer redação (E1): além do arquivo `down` (acima), o
+ * `` `down` `` sozinho, "tire (o Laravel) da manutenção" / "sair do modo de manutenção" (não
+ * negado: a trava diz "não tire … sem conferir"), "desfaça o 6.3" (o passo que pôs o Laravel em
+ * manutenção) e o `php artisan up`.
+ */
+const MAINTENANCE_EXIT = [
+  LARAVEL_DOWN,
+  /`down`/g,
+  /(?<!\b(?:não|nunca)\s)\b(?:tir(?:e|ar|ando|a)|sa(?:ia|ir|indo|i))\b[^\n.]{0,40}?\bmanuten[cç][aã]o\b/gi,
+  /\bdesfa(?:ça|zer|zendo|z)\b[^\n.]{0,20}?\b6\.3\b/gi,
+  /\bartisan\s+up\b/gi,
+];
+
+/**
+ * A regra invertida perto da saída da manutenção: tirar o Laravel dela "antes do SQL" (do passo
+ * 3, da trava, da conferência), "sem conferir", ou o SQL "depois de tirar".
+ */
+const INVERTED_EXIT_RULE =
+  /\bantes\s+d[eoa]s?\s+(?:rodar\s+|colar\s+|executar\s+)?(?:o\s+|a\s+)?(?:SQL|passo\s+[23]\b|trava|confer|`?SELECT)|(?<!\b(?:não|nunca)\b[^\n]{0,60})\bsem\s+conferir\b|\b(?:SQL|SELECT|passo\s+3)\b[^\n.]{0,60}?\bdepois\s+d[eoa]\s+(?:tirar|sair|apagar|remover)\b/i;
+
+function maintenanceExits(body: string, from: number): number[] {
+  const found = new Set<number>();
+  for (const pattern of MAINTENANCE_EXIT) {
+    for (const match of body.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      if (from >= 0 && index > from) {
+        found.add(index);
+      }
+    }
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
 function rollbackOrderProblems(text: string): Problem[] {
   const { body, offset } = section(text, /^### 6\.\d+ Plano de volta/m);
   if (body === '') {
@@ -1081,9 +1116,26 @@ function rollbackOrderProblems(text: string): Problem[] {
   // `down` no lugar"), com qualquer verbo e caixa: apagar ou remover o arquivo antes do SQL ou da
   // trava tira o Laravel da manutenção antes da hora.
   const stepsStart = body.search(/^1\. /m);
-  const downs = [...body.matchAll(LARAVEL_DOWN)]
-    .map((match) => match.index ?? 0)
-    .filter((index) => stepsStart >= 0 && index > stepsStart);
+  // Uma linha por saída (o arquivo e a frase na mesma linha contam uma vez).
+  const downs: number[] = [];
+  for (const index of maintenanceExits(body, stepsStart)) {
+    const lineStart = body.lastIndexOf('\n', index);
+    if (!downs.some((seen) => body.lastIndexOf('\n', seen) === lineStart)) {
+      downs.push(index);
+    }
+  }
+  // A regra invertida no parágrafo da saída: "tire da manutenção antes do SQL", "sem conferir",
+  // "o SQL depois de tirar".
+  for (const down of downs) {
+    const start = Math.max(body.lastIndexOf('\n\n', down), down - 200, 0);
+    const endBlank = body.indexOf('\n\n', down);
+    const end = Math.min(endBlank < 0 ? body.length : endBlank, down + 200);
+    if (INVERTED_EXIT_RULE.test(body.slice(start, end))) {
+      problems.push(
+        `${at(down)}: o plano de volta manda tirar o Laravel da manutenção antes do SQL do posts:laravel-rollback ou sem a conferência da trava (regra invertida)`,
+      );
+    }
+  }
   if (listing >= 0 && (stop < 0 || stop > listing)) {
     problems.push(
       `${at(listing)}: a lista do posts:laravel-rollback sai antes de parar o web e o worker (o que mudar no sistema novo depois dela não entra no SQL)`,
@@ -1170,6 +1222,9 @@ const PROD_RESTORE = /gunzip -c[^\n]*\|\s*psql\b(?![^\n]*recjota_teste)[^\n]*/g;
  * `--ja-publicado` e os clientes excluídos de novo); e o worker só depois dela. Toda restauração do
  * guia contra o banco de produção fica na 8.4 (a volta de versão, 10.3, manda para ela).
  */
+const LOST_BOX_PROBLEM =
+  'a trava da restauração não tem a caixa do banco antigo perdido (posts:due --sem-lista, posts:cancel --ja-publicado, clients:erase dos clientes excluídos, sessions:end-all, os acessos retirados depois do backup e os convites aceitos depois dele)';
+
 function restoreOrderProblems(text: string): Problem[] {
   const { body, offset } = section(text, /^### 8\.4 /m);
   if (body === '') {
@@ -1298,11 +1353,13 @@ function restoreOrderProblems(text: string): Problem[] {
     !/cli\.js posts:due --sem-lista\b/.test(lost) ||
     !/cli\.js posts:cancel --ja-publicado\b/.test(lost) ||
     !/cli\.js clients:erase\b/.test(lost) ||
-    !/o que a agência retirou depois do\s+backup/.test(lost)
+    // As sessões do banco restaurado são as da hora do backup (a de quem saiu ou foi desativado
+    // depois volta a valer) e os convites aceitos depois dele voltam pendentes com o link valendo.
+    !/cli\.js sessions:end-all\b/.test(lost) ||
+    !/o que a agência retirou depois do\s+backup/.test(lost) ||
+    !/convites aceitos depois do backup[\s\S]{0,120}revogue-os em "Convites\s+pendentes"/.test(lost)
   ) {
-    problems.push(
-      `${at(trava)}: a trava da restauração não tem a caixa do banco antigo perdido (posts:due --sem-lista, posts:cancel --ja-publicado, clients:erase dos clientes excluídos e os acessos retirados depois do backup)`,
-    );
+    problems.push(`${at(trava)}: ${LOST_BOX_PROBLEM}`);
   }
   for (const start of workerStarts(body)) {
     if (start.bare || !gated || start.index < trava) {
@@ -1323,8 +1380,20 @@ function restoreOrderProblems(text: string): Problem[] {
   if (trava >= 0 && !site.some((up) => up.index > trava)) {
     problems.push(`${at(trava)}: a restauração não sobe o site de novo depois da trava`);
   }
+  // Os papéis mudados depois do backup entram na lista (o after-restore rebaixa de novo o
+  // rebaixado e mostra o promovido para refazer pela tela): o guia não pode dizer que eles ficam
+  // de fora — só as senhas trocadas ficam (Fase E, §32).
+  for (const match of body.matchAll(ROLES_OUTSIDE_LIST)) {
+    problems.push(`${at(match.index ?? 0)}: ${ROLES_OUTSIDE_LIST_PROBLEM}`);
+  }
   return problems;
 }
+
+/** Uma frase que põe os papéis mudados fora da lista do `posts:before-restore`. */
+const ROLES_OUTSIDE_LIST =
+  /[^.]*\bpap(?:é|e)is\b[^.]*\b(?:não entram na|não entra na|ficam fora da|fora da) lista\b[^.]*/gi;
+const ROLES_OUTSIDE_LIST_PROBLEM =
+  'a 8.4 diz que os papéis mudados ficam fora da lista (o posts:after-restore rebaixa de novo os rebaixados e mostra os promovidos; só as senhas trocadas ficam de fora)';
 
 /**
  * Backup e restauração do volume `storage` (8.2 e 8.5): a pasta `manutencao` (a lista do
@@ -1371,6 +1440,18 @@ function storageRestoreProblems(text: string): Problem[] {
       problems.push(
         `${at(tar)}: a restauração do storage extrai sem parar o web e o worker antes (docker compose stop web worker)`,
       );
+    }
+    // E1 (§32): o primeiro `up` depois do stop vem depois do tar — um `up` no meio liga o web e o
+    // worker de novo com o volume pela metade (e a lista do before-restore pode estar trocada).
+    if (stop >= 0 && tar > stop) {
+      for (const up of [...siteUps(body), ...workerStarts(body)]) {
+        if (up.index > stop && up.index < tar) {
+          problems.push(
+            `${at(up.index)}: "${up.command}" liga o web ou o worker entre o stop e o tar da restauração do storage (o primeiro up vem depois do tar)`,
+          );
+          break;
+        }
+      }
     }
     if (
       !/\bantes\s+do\s+passo\s+1\s+da\s+8\.4\b[\s\S]{0,120}?\bdepois\s+da\s+trava\b[\s\S]{0,60}?\bnunca\s+no\s+meio\b/.test(
@@ -1535,6 +1616,18 @@ function startOverProblems(text: string): Problem[] {
       `${at(0)}: o recomeçar não avisa que, no 6.7 refeito, o worker ainda aparece no ps (é esperado: o passo 1 o para)`,
     );
   }
+  // Com o banco recriado vazio, o migrate.js imprime o link de primeiro acesso: aberto, cria um
+  // proprietário e a reimportação recusa o banco com dados (E1, §32).
+  if (
+    migrate >= 0 &&
+    !/`Primeiro acesso:?`[\s\S]{0,160}\bignore\b/.test(
+      body.slice(migrate, apply >= 0 ? apply : undefined),
+    )
+  ) {
+    problems.push(
+      `${at(migrate)}: o recomeçar não diz para ignorar o link "Primeiro acesso" que o migrate.js imprime no banco vazio (a reimportação traz os usuários)`,
+    );
+  }
   for (const start of workerStarts(body)) {
     problems.push(`${at(start.index)}: "${start.command}" liga o worker dentro do recomeçar`);
   }
@@ -1664,7 +1757,42 @@ function conferenceProblems(text: string): Problem[] {
       problems.push(`${DEPLOY}:${lineOf(text, offset)}: a conferência (6.12) não tem ${what}`);
     }
   }
+  // O post agendado que não saiu: a publicação suspensa (lista do posts:before-restore pendente ou
+  // ilegível) é uma das causas, e o aviso dela e o posts:due dizem o que rodar (E1, §32).
+  const scheduled = items.find((item) => /post agendado/.test(item) && /na hora/.test(item));
+  if (scheduled !== undefined && !citesSuspendedPublishing(scheduled)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(text, offset)}: a conferência (6.12) não manda olhar, se o post agendado não sair, o aviso "${SUSPENDED_PUBLISHING}" e o posts:due`,
+    );
+  }
   return problems;
+}
+
+/** O título do aviso vermelho da publicação suspensa, como a tela mostra (antes do ":"). */
+const SUSPENDED_PUBLISHING = SYSTEM_HEALTH_TEXT.publishingSuspendedTitle.split(':')[0] ?? '';
+
+function citesSuspendedPublishing(text: string): boolean {
+  return text.includes(`"${SUSPENDED_PUBLISHING}"`) && /cli\.js posts:due\b/.test(text);
+}
+
+/**
+ * A linha "Posts agendados não saem" da solução de problemas (12) cita a publicação suspensa: o
+ * aviso vermelho "A publicação está suspensa" e o `posts:due`, que diz o que rodar (E1, §32).
+ */
+function troubleshootingSuspendedProblems(text: string): Problem[] {
+  const { body, offset } = section(text, /^## 12\. /m);
+  const row = /^\| Posts agendados não saem \|[^\n]*/m.exec(body);
+  if (row === null) {
+    return [
+      `${DEPLOY}:${lineOf(text, offset)}: a seção 12 não tem a linha "Posts agendados não saem"`,
+    ];
+  }
+  if (!citesSuspendedPublishing(row[0])) {
+    return [
+      `${DEPLOY}:${lineOf(text, offset + row.index)}: a linha "Posts agendados não saem" (12) não cita o aviso "${SUSPENDED_PUBLISHING}" e o posts:due`,
+    ];
+  }
+  return [];
 }
 
 /**
@@ -2220,6 +2348,7 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
       ...cutoverTravaProblems(deployText),
       ...dateCheckProblems(deployText),
       ...conferenceProblems(deployText),
+      ...troubleshootingSuspendedProblems(deployText),
     ]).toEqual([]);
   });
 
@@ -2264,6 +2393,7 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
         cloudConnections: [],
         people: [],
         memberships: [],
+        roleChanges: [],
       },
       appliedAt: null,
     });
@@ -2820,6 +2950,45 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         `${DEPLOY}:${line + 1}: o Laravel sai da manutenção antes da trava do plano de volta`,
       ]);
     }
+    // E1 (§32): a saída da manutenção por paráfrase — sem o arquivo `down` perto de "arquivo" ou
+    // "manutenção" — antes do SQL também é pega.
+    for (const text of [
+      '2b. Tire o Laravel do modo de manutenção, para o portal voltar logo.',
+      '2b. Desfaça o 6.3 para o site voltar.',
+      '2b. No terminal do hPanel, rode `php artisan up`.',
+      '2b. Apague o `down`.',
+    ]) {
+      const lines = good.split('\n');
+      lines.splice(2, 0, text);
+      expect(rollbackOrderProblems(rollback(lines.join('\n'))), text).toEqual([
+        `${DEPLOY}:4: o Laravel sai da manutenção (storage/framework/down) antes do SQL do posts:laravel-rollback (uma tela aberta antes decidiria o pedido antigo)`,
+        `${DEPLOY}:4: o Laravel sai da manutenção antes da trava do plano de volta`,
+      ]);
+    }
+    // E1 (§32): a regra invertida no lugar certo do texto — tirar da manutenção "antes do passo 3",
+    // o SQL "depois de tirar" e a trava que manda tirar "sem conferir".
+    const inverted = (line: number) =>
+      `${DEPLOY}:${line}: o plano de volta manda tirar o Laravel da manutenção antes do SQL do posts:laravel-rollback ou sem a conferência da trava (regra invertida)`;
+    const STEP_FIVE =
+      '5. No Laravel, apague só o arquivo `storage/framework/down`. O cron continua desligado.';
+    expect(
+      variant(
+        STEP_FIVE,
+        '5. Antes do passo 3, tire o Laravel da manutenção: apague só o arquivo `storage/framework/down`.',
+      ),
+    ).toEqual([inverted(10)]);
+    expect(
+      variant(
+        STEP_FIVE,
+        '5. Rode o SQL do passo 3 depois de tirar o Laravel da manutenção (apague o arquivo `storage/framework/down`).',
+      ),
+    ).toEqual([inverted(10)]);
+    expect(
+      variant(
+        '**Trava — não tire o Laravel da manutenção sem conferir:**',
+        '**Trava — tire o Laravel da manutenção sem conferir:**',
+      ),
+    ).toEqual([inverted(5)]);
     // Depois do SQL e da trava, a mesma redação passa (e o "arquivo `down` no lugar" da abertura
     // não conta).
     expect(
@@ -2894,6 +3063,24 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     ).toEqual([
       `${DEPLOY}:8: a restauração do storage extrai sem parar o web e o worker antes (docker compose stop web worker)`,
     ]);
+    // E1 (§32): um `up` (ou `start`) entre o stop e o tar liga o web ou o worker com o volume pela
+    // metade; o primeiro up vem depois do tar.
+    for (const up of [
+      'docker compose up -d web',
+      'docker compose up -d worker',
+      'docker compose start web worker',
+      'docker compose up -d',
+    ]) {
+      expect(
+        variant(
+          `docker compose stop web worker\n${RESTORE_TAR}`,
+          `docker compose stop web worker\n${up}\n${RESTORE_TAR}`,
+        ),
+        up,
+      ).toEqual([
+        `${DEPLOY}:9: "${up}" liga o web ou o worker entre o stop e o tar da restauração do storage (o primeiro up vem depois do tar)`,
+      ]);
+    }
     // Sem a ordem com a 8.4: no meio dela, o "up -d web worker" do fim liga tudo antes do
     // after-restore.
     expect(
@@ -2910,7 +3097,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     const restore = (body: string, before = '') =>
       [before, '### 8.4 Restaurar o banco', body, '### 8.5 Outro'].join('\n').replace(/^\n/, '');
     const cli = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
-    const lostBox = `- [ ] Só se disse \`${CLI_TEXT.noList}\`: ${cli} posts:due --sem-lista, cancele com ${cli} posts:cancel --ja-publicado <ULID>, ${cli} clients:erase <ULID do cliente> e refaça pela tela o que a agência retirou depois do backup.`;
+    const lostBox = `- [ ] Só se disse \`${CLI_TEXT.noList}\`: ${cli} posts:due --sem-lista, cancele com ${cli} posts:cancel --ja-publicado <ULID>, ${cli} clients:erase <ULID do cliente>, encerre as sessões com ${cli} sessions:end-all e refaça pela tela o que a agência retirou depois do backup; os convites aceitos depois do backup voltam pendentes: revogue-os em "Convites pendentes".`;
     const MIGRATE = 'docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js';
     const good = [
       'docker compose stop web worker',
@@ -2955,15 +3142,17 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(without('docker compose stop web worker', 'docker compose stop worker')).toEqual([
       `${DEPLOY}:3: a restauração faz a lista sem parar o web e o worker juntos (docker compose stop web worker)`,
     ]);
-    // A caixa do banco antigo perdido sem os acessos retirados depois do backup (voltaram a valer).
-    expect(
-      without(
-        lostBox,
-        lostBox.replace(' e refaça pela tela o que a agência retirou depois do backup', ''),
-      ),
-    ).toEqual([
-      `${DEPLOY}:15: a trava da restauração não tem a caixa do banco antigo perdido (posts:due --sem-lista, posts:cancel --ja-publicado, clients:erase dos clientes excluídos e os acessos retirados depois do backup)`,
-    ]);
+    // A caixa do banco antigo perdido sem os acessos retirados depois do backup (voltaram a valer),
+    // sem encerrar as sessões da hora do backup ou sem os convites aceitos depois dele (E1, §32).
+    const lostProblem15 = `${DEPLOY}:15: ${LOST_BOX_PROBLEM}`;
+    for (const cut of [
+      ' e refaça pela tela o que a agência retirou depois do backup',
+      `encerre as sessões com ${cli} sessions:end-all e `,
+      '; os convites aceitos depois do backup voltam pendentes: revogue-os em "Convites pendentes"',
+    ]) {
+      expect(lostBox).toContain(cut);
+      expect(without(lostBox, lostBox.replace(cut, '')), cut).toEqual([lostProblem15]);
+    }
     expect(without(good[1] ?? '')).toEqual([
       `${DEPLOY}:9: a restauração não guarda, com o worker parado e antes do psql, a lista do que mudou desde o backup (posts:before-restore)`,
       `${DEPLOY}:7: a restauração apaga o banco sem a trava que exige o "${CLI_TEXT.listSaved}" do posts:before-restore (ou o "${CLI_TEXT.noList}" do banco antigo perdido)`,
@@ -3041,7 +3230,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     ]);
     // Q2: a trava sem a caixa do servidor perdido (ou com a caixa antiga, só os que aguardam
     // aprovação com a data passada).
-    const lostProblem = `${DEPLOY}:15: a trava da restauração não tem a caixa do banco antigo perdido (posts:due --sem-lista, posts:cancel --ja-publicado, clients:erase dos clientes excluídos e os acessos retirados depois do backup)`;
+    const lostProblem = `${DEPLOY}:15: ${LOST_BOX_PROBLEM}`;
     expect(without(lostBox)).toEqual([lostProblem]);
     expect(
       without(
@@ -3103,6 +3292,29 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         restore('docker compose stop web worker\ndocker compose up -d web worker'),
       ),
     ).toEqual([`${DEPLOY}:1: a restauração não tem o psql do dump`]);
+  });
+
+  it('restauração (8.4): dizer que os papéis mudados depois do backup ficam fora da lista (o after-restore rebaixa de novo o rebaixado e mostra o promovido) é citado; só as senhas ficam de fora', () => {
+    const real = read(DEPLOY);
+    expect(restoreOrderProblems(real)).toEqual([]);
+    const start = real.indexOf('Os papéis mudados depois do backup entram na lista');
+    expect(start).toBeGreaterThan(0);
+    const wrong = real.replace(
+      /Os papéis mudados depois do backup entram na lista:[\s\S]*?troque de\snovo\./,
+      'Papéis mudados e senhas trocadas depois do backup também voltam\ncomo eram e não entram na lista: refaça em Configurações › "Usuários da\nagência" e peça a quem trocou a senha que troque de novo.',
+    );
+    expect(wrong).not.toBe(real);
+    const problems = restoreOrderProblems(wrong);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(
+      /^docs\/DEPLOY\.md:\d+: a 8\.4 diz que os papéis mudados ficam fora da lista/,
+    );
+    // Também com outra redação.
+    const other = real.replace(
+      'Os papéis mudados depois do backup entram na lista:',
+      'Os papéis mudados ficam fora da lista:',
+    );
+    expect(restoreOrderProblems(other)).toHaveLength(1);
   });
 
   it('volta de versão e teste mensal: git checkout de uma versão, 10.3 sem git reset --hard, sem conferir a migration, sem mandar seguir o 8.4 inteiro (ou só um passo dele, ou com um up -d no ramo com migration), e createdb recjota_teste sem o dropdb --if-exists antes são citados', () => {
@@ -3177,6 +3389,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'docker compose exec postgres createdb -U recjota recjota',
       'docker compose exec redis redis-cli FLUSHALL',
       MIGRATE,
+      'Com o banco vazio, ele imprime `Primeiro acesso:` e um link — ignore esse link.',
       '3. Importe de novo.',
       `4. ${cli} posts:after-restore --desde=importacao`,
       `${cli} posts:due`,
@@ -3215,11 +3428,29 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(variant(MIGRATE, `${MIGRATE}\ndocker compose up -d caddy`)).toEqual([
       `${DEPLOY}:11: "docker compose up -d caddy" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
     ]);
+    // E1 (§32): sem dizer para ignorar o link de primeiro acesso do migrate.js no banco vazio,
+    // quem o abre cria um proprietário e a reimportação recusa o banco com dados.
+    expect(
+      variant(
+        'Com o banco vazio, ele imprime `Primeiro acesso:` e um link — ignore esse link.',
+        null,
+      ),
+    ).toEqual([
+      `${DEPLOY}:10: o recomeçar não diz para ignorar o link "Primeiro acesso" que o migrate.js imprime no banco vazio (a reimportação traz os usuários)`,
+    ]);
+    expect(
+      variant(
+        'Com o banco vazio, ele imprime `Primeiro acesso:` e um link — ignore esse link.',
+        'Com o banco vazio, ele imprime `Primeiro acesso:` e um link: abra-o e crie o proprietário.',
+      ),
+    ).toEqual([
+      `${DEPLOY}:10: o recomeçar não diz para ignorar o link "Primeiro acesso" que o migrate.js imprime no banco vazio (a reimportação traz os usuários)`,
+    ]);
     expect(variant(`4. ${cli} posts:after-restore --desde=importacao`, null)).toEqual([
       `${DEPLOY}:8: o recomeçar não aplica a lista (posts:after-restore --desde=importacao) e confere o posts:due depois de reimportar`,
     ]);
     expect(variant('**Trava — antes de ligar o worker de novo**', null)).toEqual([
-      `${DEPLOY}:13: falta a trava, depois do posts:after-restore e do posts:due, que exige o "${CLI_TEXT.restoreDone}"`,
+      `${DEPLOY}:14: falta a trava, depois do posts:after-restore e do posts:due, que exige o "${CLI_TEXT.restoreDone}"`,
     ]);
     expect(
       variant(
@@ -3227,7 +3458,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         '- [ ] Cada ULID respondeu cancelado (ou "não seria publicado pelo worker").',
       ),
     ).toEqual([
-      `${DEPLOY}:13: falta a trava, depois do posts:after-restore e do posts:due, que exige o "${CLI_TEXT.restoreDone}"`,
+      `${DEPLOY}:14: falta a trava, depois do posts:after-restore e do posts:due, que exige o "${CLI_TEXT.restoreDone}"`,
     ]);
     // Q1: a trava sem a caixa do posts:due (fica só o "Pronto").
     expect(
@@ -3236,7 +3467,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         null,
       ),
     ).toEqual([
-      `${DEPLOY}:14: a trava do recomeçar não exige o posts:due sem nada (ou só com o que foi conferido no Instagram)`,
+      `${DEPLOY}:15: a trava do recomeçar não exige o posts:due sem nada (ou só com o que foi conferido no Instagram)`,
     ]);
     // Seguir para o dropdb sem dizer que a lista tem de ter sido guardada.
     expect(
@@ -3492,10 +3723,50 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       );
     const goodItems = [
       'No serviço de monitoramento externo, troque o endereço `/health` por `https://<seu-domínio>/api/health`.',
-      'O primeiro post agendado depois da troca saiu na hora: virou "Publicado".',
+      'O primeiro post agendado depois da troca saiu na hora: virou "Publicado". Se não: o aviso "A publicação está suspensa" e o docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due.',
       'Uma renovação de token: o "Token vence em" passou a perto de 60.',
     ];
     expect(conferenceProblems(conference(goodItems))).toEqual([]);
+    // E1 (§32): o post agendado que não sai sem a causa "publicação suspensa" (o aviso e o
+    // posts:due).
+    for (const cut of [
+      ' o aviso "A publicação está suspensa" e o',
+      ' e o docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due',
+    ]) {
+      const items = goodItems.map((item) => item.replace(cut, ''));
+      expect(items).not.toEqual(goodItems);
+      expect(conferenceProblems(conference(items)), cut).toEqual([
+        `${DEPLOY}:1: a conferência (6.12) não manda olhar, se o post agendado não sair, o aviso "A publicação está suspensa" e o posts:due`,
+      ]);
+    }
+    const troubleshooting = (row: string) =>
+      [
+        '## 12. Solução de problemas',
+        '| Sintoma | Causa | O que fazer |',
+        '|---|---|---|',
+        row,
+        '## 13. Fim',
+      ].join('\n');
+    const goodRow =
+      '| Posts agendados não saem | worker parado ou publicação suspensa (o aviso vermelho "A publicação está suspensa") | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` |';
+    expect(troubleshootingSuspendedProblems(troubleshooting(goodRow))).toEqual([]);
+    for (const row of [
+      goodRow.replace(
+        ' ou publicação suspensa (o aviso vermelho "A publicação está suspensa")',
+        '',
+      ),
+      goodRow.replace(
+        '`docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due`',
+        'Saúde do sistema',
+      ),
+    ]) {
+      expect(troubleshootingSuspendedProblems(troubleshooting(row)), row).toEqual([
+        `${DEPLOY}:4: a linha "Posts agendados não saem" (12) não cita o aviso "A publicação está suspensa" e o posts:due`,
+      ]);
+    }
+    expect(troubleshootingSuspendedProblems(troubleshooting('| Outro | x | y |'))).toEqual([
+      `${DEPLOY}:1: a seção 12 não tem a linha "Posts agendados não saem"`,
+    ]);
     expect(conferenceProblems(conference(['`/api/health` → 200.']))).toEqual([
       `${DEPLOY}:1: a conferência (6.12) não tem a troca do monitor de /health para /api/health`,
       `${DEPLOY}:1: a conferência (6.12) não tem o primeiro post agendado saindo na hora`,

@@ -124,8 +124,9 @@ export function MediaPicker({
   cloud?: CloudPickerData | null;
   /**
    * Com a biblioteca do post fechada (montada, escondida): onde o seletor da nuvem mostra as
-   * importações e o aviso "sem conexão", fora do contêiner escondido (`CloudPicker`), e onde
-   * aparece o aviso de que o arquivo que entrou na biblioteca não foi para o post (M19).
+   * importações e o aviso "sem conexão", fora do contêiner escondido (`CloudPicker`), onde o
+   * envio de arquivos mostra o andamento e as recusas (`MediaUploader`, Fase E) e onde aparece
+   * o aviso de que o arquivo que entrou na biblioteca não foi para o post (M19).
    */
   cloudImportsOutlet?: HTMLElement | null;
 }) {
@@ -222,6 +223,7 @@ export function MediaPicker({
           folderUlid={null}
           folderName={null}
           onStored={onStored}
+          resultsOutlet={cloudImportsOutlet}
         />
       )}
       {cloud !== null && (

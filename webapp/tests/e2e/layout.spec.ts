@@ -204,6 +204,26 @@ test('celular: o foco pelo Tab nunca fica atrás da barra inferior nem do cabeç
   });
   expect.soft(scrollPadding.top).not.toBe('auto');
   expect.soft(scrollPadding.bottom).not.toBe('auto');
+  // Fonte única (`--spacing-topbar`): o cabeçalho sticky tem a altura do `scroll-padding-top`
+  // menos a folga de 0,25rem, também com a letra maior escolhida no navegador (20 px).
+  for (const rootFontSize of ['', '20px']) {
+    const topbar = await page.evaluate((fontSize) => {
+      document.documentElement.style.fontSize = fontSize;
+      const root = getComputedStyle(document.documentElement);
+      const rem = Number.parseFloat(root.fontSize);
+      const header = document.querySelector('header');
+      return {
+        header: header?.getBoundingClientRect().height ?? 0,
+        expected: Number.parseFloat(root.scrollPaddingTop) - 0.25 * rem,
+      };
+    }, rootFontSize);
+    expect
+      .soft(topbar.header, `cabeçalho com letra ${rootFontSize || 'padrão'}`)
+      .toBeCloseTo(topbar.expected, 1);
+  }
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '';
+  });
 
   // Quadro de tarefas com muitas tarefas: os botões "Mover a tarefa…" de cada cartão.
   for (let index = 1; index <= 30; index += 1) {

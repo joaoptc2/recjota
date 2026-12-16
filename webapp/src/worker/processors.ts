@@ -27,6 +27,7 @@ import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import { runHeartbeat } from '@/server/modules/system/heartbeat';
 import { runLogRetention } from '@/server/modules/system/retention';
+import { processPasswordResetRequest } from '@/server/modules/users/actions/request-password-reset';
 import { processSendPush } from '@/server/push/processor';
 
 /**
@@ -52,6 +53,8 @@ export type ProcessorRegistry = { [N in JobName]?: JobProcessor<N> };
 export const processors: ProcessorRegistry = {
   [JobName.SendMail]: processSendMail,
   [JobName.SendPush]: processSendPush,
+  // "Esqueci a senha" (SEC-04): o trabalho que dependia de o e-mail existir sai da requisição.
+  [JobName.RequestPasswordReset]: (data, { logger }) => processPasswordResetRequest(data, logger),
   [JobName.GenerateMediaDerivatives]: (data, { logger }) =>
     generateMediaDerivatives(data.assetId, logger),
   [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),

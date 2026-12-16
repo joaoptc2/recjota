@@ -1,6 +1,7 @@
 import type { Page, Request, Route } from '@playwright/test';
 import { clientUser, connectedAccount, postState, readyPost } from './approval-helpers';
-import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import { textContrast } from './contrast-helpers';
+import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
@@ -26,6 +27,23 @@ const CONFLICT =
   'Este post mudou depois que esta tela abriu, em outra aba, por outra pessoa, por um envio para aprovação ou por uma decisão do cliente';
 
 const SLOW_RELOAD = 'Está demorando. Recarregue a página para ver a versão atual.';
+
+const FAILED_RELOAD =
+  'Não deu para carregar a versão atual do post. Recarregue a página para continuar.';
+
+/** O foco do teclado não caiu no `<body>` (nem sumiu): está num elemento da página. */
+async function expectFocusNotOnBody(page: Page, where: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const active = document.activeElement;
+          return active === null || active === document.body ? 'BODY' : active.tagName;
+        }),
+      { message: `foco depois de ${where}` },
+    )
+    .not.toBe('BODY');
+}
 
 /**
  * Segura a releitura do composer (o `router.refresh()`: GET da tela de edição com o cabeçalho
@@ -164,6 +182,36 @@ async function saveAndLeaveComposer(page: Page, tag: string, label: string) {
   return { post, editPath };
 }
 
+/**
+ * Da página do post (navegação suave): abre o composer pelo "Editar post", grava `text` (a aba
+ * passa a ter uma versão mais nova que a guardada pelo roteador), sai pelo "Post" e volta com
+ * o Voltar do navegador, com a releitura segurada. Devolve o controle da releitura.
+ */
+async function backToHeldReload(page: Page, postPath: string, editPath: string, text: string) {
+  const editLink = page.getByRole('link', { name: 'Editar post' });
+  await waitForHydration(editLink);
+  await editLink.click();
+  await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+  const caption = page.getByLabel('Legenda');
+  await waitForHydration(caption);
+  await caption.fill(text);
+  const save = page.getByRole('button', { name: 'Salvar rascunho' });
+  await save.scrollIntoViewIfNeeded();
+  await save.click();
+  await expect(page.getByTestId('save-feedback')).toHaveText('Rascunho salvo.');
+  const backLink = page.getByRole('link', { name: 'Post', exact: true }).first();
+  await waitForHydration(backLink);
+  await backLink.click();
+  await expect(page).toHaveURL(new RegExp(`${postPath}$`));
+  await expect(page.getByTestId('approval-panel')).toBeVisible();
+  const reload = await holdComposerReload(page, editPath);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+  await reload.requested;
+  await expect(page.getByTestId('composer-reloading')).toBeVisible();
+  return reload;
+}
+
 test('composer: depois de "Enviar para aprovação", o Voltar do navegador mostra o post como ficou e salvar não dá 409', async ({
   page,
 }) => {
@@ -253,6 +301,9 @@ test('composer: salvar, sair pela página do post e Voltar: o composer relê o p
   const restored = page.getByLabel('Legenda');
   await expect(restored).toHaveValue(`Salvo ${tag} versão 2`);
   await expect(page.getByTestId('composer-reloading')).toHaveCount(0);
+  // O Voltar não deixa o foco no <body>: ele passa pela releitura e chega à situação do post.
+  await expect(status).toBeFocused();
+  await expectFocusNotOnBody(page, 'Voltar com releitura');
   await waitForHydration(restored);
   await restored.fill(`Salvo ${tag} versão 3`);
   const saveAgain = page.getByRole('button', { name: 'Salvar rascunho' });
@@ -378,6 +429,9 @@ test.describe('releitura do composer lenta ou com falha', () => {
       // Nada do formulário velho (versão 1) enquanto a releitura não chega.
       await expect(page.getByLabel('Legenda')).toHaveCount(0);
       await expect(page.getByTestId('composer-status')).toHaveCount(0);
+      // O foco do Voltar (no <body>) vai para a região que diz o que está acontecendo.
+      await expect(reloading.getByRole('status')).toBeFocused();
+      await expectFocusNotOnBody(page, 'Voltar com a releitura segurada');
 
       const slow = page.getByTestId('composer-reload-slow');
       await expect(slow).toHaveText(SLOW_RELOAD, { timeout: 20_000 });
@@ -386,6 +440,8 @@ test.describe('releitura do composer lenta ou com falha', () => {
       await expect(reloading.getByRole('status')).toContainText(SLOW_RELOAD);
       const reloadButton = reloading.getByRole('button', { name: 'Recarregar' });
       await expect(reloadButton).toBeVisible();
+      // Com o aviso de demora, o foco que estava na região passa para a ação que resta.
+      await expect(reloadButton).toBeFocused();
       await expect(page.getByLabel('Legenda')).toHaveCount(0);
       await expect(page.getByTestId('composer-status')).toHaveCount(0);
       await expectNoHorizontalOverflow(page);
@@ -457,7 +513,7 @@ test.describe('releitura do composer lenta ou com falha', () => {
     }
   });
 
-  test('composer: releitura do Voltar que termina sem dados mais novos: o aviso e "Recarregar" aparecem de imediato, sem o ícone girando, e nunca o formulário velho (LS-1)', async ({
+  test('composer: releitura do Voltar que termina sem dados mais novos: o aviso de falha, sem "Carregando…" nem "Está demorando", e "Recarregar" aparecem de imediato, sem o ícone girando, e nunca o formulário velho (LS-1, VC-02)', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -494,15 +550,37 @@ test.describe('releitura do composer lenta ou com falha', () => {
       await expect(page).toHaveURL(new RegExp(`${editPath}$`));
       await reload.replayed;
       const reloading = page.getByTestId('composer-reloading');
-      await expect(page.getByTestId('composer-reload-slow')).toHaveText(SLOW_RELOAD);
+      // A releitura terminou: a tela diz que não deu, não que ainda está carregando (VC-02).
+      await expect(page.getByTestId('composer-reload-failed')).toHaveText(FAILED_RELOAD);
+      await expect(reloading.getByRole('status')).toHaveText(FAILED_RELOAD);
+      await expect(reloading).not.toContainText('Carregando');
+      await expect(reloading).not.toContainText('Está demorando');
+      await expect(page.getByTestId('composer-reload-slow')).toHaveCount(0);
       // O ícone girando é o da espera: a releitura já terminou, não é o prazo de 8 s.
       await expect(reloading.locator('.animate-spin')).toHaveCount(0);
-      await expect(reloading.getByRole('status')).toContainText(SLOW_RELOAD);
       const reloadButton = reloading.getByRole('button', { name: 'Recarregar' });
       await expect(reloadButton).toBeVisible();
+      // O foco do Voltar não fica no <body>: vai para o "Recarregar", a ação que resta.
+      await expect(reloadButton).toBeFocused();
+      await expectFocusNotOnBody(page, 'releitura que terminou sem novidade');
       await expect(caption).toHaveCount(0);
       await expect(status).toHaveCount(0);
       await expectNoHorizontalOverflow(page);
+      // O texto da falha é legível (4,5:1) no claro e no escuro.
+      const failedText = page.getByTestId('composer-reload-failed');
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        if (scheme === 'dark') {
+          await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+        } else {
+          await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+        }
+        expect(
+          await textContrast(failedText),
+          `aviso de falha da releitura (${scheme})`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
 
       await waitForHydration(reloadButton);
       await reloadButton.click();
@@ -544,5 +622,56 @@ test.describe('releitura do composer lenta ou com falha', () => {
     } finally {
       await reload.stop();
     }
+  });
+  test('composer: com a releitura do Voltar sem resposta, o Avançar do navegador, o link "Post" e o menu levam à outra página na hora (página inteira), sem esperar a releitura nem perder o que foi gravado (VC-01)', async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const tag = suffix();
+    const label = 'Releitura presa';
+    const { post, editPath } = await saveAndLeaveComposer(page, tag, label);
+    const postPath = `/painel/posts/${post.ulid}`;
+
+    // O Avançar do navegador, com a releitura segurada até o fim.
+    let reload = await holdComposerReload(page, editPath);
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${editPath}$`));
+      await reload.requested;
+      await expect(page.getByTestId('composer-reloading')).toBeVisible();
+      await expect(page.getByTestId('composer-reloading').getByRole('status')).toBeFocused();
+      await page.goForward();
+      await expect(page).toHaveURL(new RegExp(`${postPath}$`));
+      await expect(page.getByTestId('approval-panel')).toBeVisible();
+      await expect(page.getByTestId('composer-reloading')).toHaveCount(0);
+    } finally {
+      await reload.stop();
+    }
+
+    // O link "Post" do topo da tela de edição.
+    reload = await backToHeldReload(page, postPath, editPath, `${label} ${tag} versão 3`);
+    try {
+      const backLink = page.getByRole('link', { name: 'Post', exact: true }).first();
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`${postPath}$`));
+      await expect(page.getByTestId('approval-panel')).toBeVisible();
+    } finally {
+      await reload.stop();
+    }
+
+    // Um item do menu (a barra inferior no celular, a lateral no desktop).
+    reload = await backToHeldReload(page, postPath, editPath, `${label} ${tag} versão 4`);
+    try {
+      const menu = page.getByRole('navigation', {
+        name: isMobile(page) ? 'Navegação inferior' : 'Navegação principal',
+      });
+      await menu.getByRole('link', { name: 'Calendário' }).click();
+      await expect(page).toHaveURL(/\/painel\/calendario$/);
+      await expect(page.getByRole('heading', { level: 1, name: 'Calendário' })).toBeVisible();
+    } finally {
+      await reload.stop();
+    }
+    // Nada do que a aba gravou se perdeu.
+    expect((await postState(post.ulid)).version).toBe(4);
   });
 });

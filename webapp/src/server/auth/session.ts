@@ -5,6 +5,10 @@ import { type DbOrTx, getDb } from '@/server/db/client';
 import { sessions, users } from '@/server/db/schema';
 import { randomToken, sha256Hex } from '@/server/lib/crypto';
 import { getEnv } from '@/server/lib/env';
+import {
+  FOCUS_AFTER_LOGIN_COOKIE,
+  FOCUS_AFTER_LOGIN_MAX_AGE_SECONDS,
+} from '@/shared/focus-after-login';
 import { type AuthUser, authUserColumns } from './auth-user';
 
 /**
@@ -330,6 +334,28 @@ export async function replaceSessionCookie(token: string, expiresAt: Date): Prom
   if (previous !== null && previous !== token) {
     await deleteSessionByToken(previous);
   }
+}
+
+/**
+ * Depois de entrar (login, aceite de convite, primeiro acesso), a tela de destino leva o foco ao
+ * título da página: o botão que enviou some com a navegação e o foco caía no `<body>` (ARQUITETURA
+ * §15). O cookie curto guarda só o caminho de destino (sem segredo; o `FocusAfterLogin` do layout
+ * raiz o lê e apaga). Só a tela com esse caminho move o foco: outra página aberta antes de a do
+ * destino chegar apenas descarta o cookie.
+ */
+export async function markFocusAfterLogin(destination: string): Promise<void> {
+  (await cookies()).set({
+    name: FOCUS_AFTER_LOGIN_COOKIE,
+    // O caminho cru: o Next codifica o valor (encodeURIComponent) ao montar o Set-Cookie, e o
+    // `FocusAfterLogin` decodifica uma vez. Codificar aqui também dava `%252F` no cabeçalho, e o
+    // destino lido (`%2Fpainel`) nunca batia com o endereço.
+    value: destination,
+    httpOnly: false,
+    secure: getEnv().NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: FOCUS_AFTER_LOGIN_MAX_AGE_SECONDS,
+  });
 }
 
 export async function clearSessionCookie(): Promise<void> {

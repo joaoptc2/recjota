@@ -3,6 +3,7 @@ import { headers } from 'next/headers';
 import { connection } from 'next/server';
 import type { ReactNode } from 'react';
 import { ServiceWorkerRegistration } from '@/components/pwa/service-worker-registration';
+import { FocusAfterLogin } from '@/components/ui/focus-after-login';
 import { ToastProvider } from '@/components/ui/toast';
 import { getShellBranding } from '@/server/modules/shell/queries';
 import { THEME_INIT_SCRIPT } from '@/shared/theme';
@@ -61,6 +62,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       <body className="min-h-full font-sans">
         <ToastProvider>{children}</ToastProvider>
         <ServiceWorkerRegistration />
+        {/* Foco no título da página depois de entrar (§15). */}
+        <FocusAfterLogin />
       </body>
     </html>
   );

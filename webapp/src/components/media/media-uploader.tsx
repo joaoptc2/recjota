@@ -3,6 +3,7 @@
 import { CircleAlert, CircleCheck, Upload } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { buttonClasses, unavailableProps } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { MEDIA_ROUTES, UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
@@ -101,6 +102,13 @@ function sendFile(url: string, file: File, onProgress: (ratio: number) => void) 
  * ULIDs guardados — inclusive o da duplicata que já existia — e a mídia
  * entra já escolhida no post (MIDIA-391; no Laravel o arquivo enviado
  * entrava na grade sem ser marcado); a tela não é recarregada.
+ *
+ * Com a biblioteca do post fechada (montada, escondida com `hidden`), o andamento e o resultado
+ * do envio vão para `resultsOutlet`, o mesmo lugar das importações da nuvem, junto da mídia do
+ * post (Fase E, ARQUITETURA §26 "Importação"): lá dentro, a recusa de um envio que terminava
+ * com a biblioteca fechada ficava escondida e não era anunciada. A região viva vai junto (um
+ * lugar só por vez); o foco fica onde a pessoa está (o botão da biblioteca), nada o move. Na
+ * tela Biblioteca, sem `resultsOutlet`, tudo fica junto do botão "Enviar arquivos".
  */
 export function MediaUploader({
   clientUlid,
@@ -109,10 +117,16 @@ export function MediaUploader({
   firstPageHref,
   onFirstPage,
   onStored,
+  resultsOutlet = null,
 }: {
   clientUlid: string;
   folderUlid: string | null;
   folderName: string | null;
+  /**
+   * Onde mostrar o andamento e o resultado do envio enquanto o uploader está escondido (a
+   * biblioteca do post fechada no composer). Nulo: junto do botão, como sempre.
+   */
+  resultsOutlet?: HTMLElement | null;
   /** Endereço da página 1 com os filtros atuais (o envio aparece no início). */
   firstPageHref?: string;
   onFirstPage?: boolean;
@@ -188,6 +202,69 @@ export function MediaUploader({
     }
   }
 
+  // Junto do botão ou, com a biblioteca do post fechada, em `resultsOutlet` (um lugar só).
+  const results = (
+    <div aria-live="polite" className="min-w-0" data-testid="upload-area">
+      {busy && (
+        <p className="mt-3 text-sm text-slate-500 dark:text-slate-400" role="status">
+          Enviando e gerando miniaturas…
+        </p>
+      )}
+      {items.length > 0 && (
+        <ul className="mt-3 space-y-2" aria-label="Resultado do envio" data-testid="upload-results">
+          {items.map((item) => (
+            <li
+              key={item.key}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate font-medium" title={item.name}>
+                  {item.name}
+                </span>
+                <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
+                  {humanSize(item.size)}
+                </span>
+              </div>
+              {(item.state === 'uploading' || item.state === 'waiting') && (
+                <progress
+                  className="mt-1.5 h-1.5 w-full overflow-hidden rounded accent-brand-600"
+                  max={1}
+                  value={item.progress}
+                  aria-label={`Envio de ${item.name}`}
+                >
+                  {Math.round(item.progress * 100)}%
+                </progress>
+              )}
+              {item.message !== undefined && item.state !== 'uploading' && (
+                <p
+                  className={cn(
+                    'mt-1 flex items-start gap-1.5 text-xs',
+                    item.state === 'error'
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : 'text-emerald-700 dark:text-emerald-300',
+                  )}
+                  data-testid={item.state === 'error' ? 'upload-error' : 'upload-ok'}
+                >
+                  {item.state === 'error' ? (
+                    <CircleAlert aria-hidden="true" size={14} className="mt-px shrink-0" />
+                  ) : (
+                    <CircleCheck aria-hidden="true" size={14} className="mt-px shrink-0" />
+                  )}
+                  {/*
+                    O texto num elemento próprio que pode encolher e quebrar em qualquer
+                    ponto: solto no flex, ele vira item anônimo com min-width:auto e um
+                    nome longo sem espaço (o da duplicata) alargava a página a 390 px.
+                  */}
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{item.message}</span>
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
   return (
     <div>
       <div className="flex flex-wrap items-center gap-3">
@@ -224,69 +301,7 @@ export function MediaUploader({
           Para enviar arquivos, ative o JavaScript do navegador e recarregue a página.
         </p>
       </noscript>
-      <div aria-live="polite">
-        {busy && (
-          <p className="mt-3 text-sm text-slate-500 dark:text-slate-400" role="status">
-            Enviando e gerando miniaturas…
-          </p>
-        )}
-        {items.length > 0 && (
-          <ul
-            className="mt-3 space-y-2"
-            aria-label="Resultado do envio"
-            data-testid="upload-results"
-          >
-            {items.map((item) => (
-              <li
-                key={item.key}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-medium" title={item.name}>
-                    {item.name}
-                  </span>
-                  <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
-                    {humanSize(item.size)}
-                  </span>
-                </div>
-                {(item.state === 'uploading' || item.state === 'waiting') && (
-                  <progress
-                    className="mt-1.5 h-1.5 w-full overflow-hidden rounded accent-brand-600"
-                    max={1}
-                    value={item.progress}
-                    aria-label={`Envio de ${item.name}`}
-                  >
-                    {Math.round(item.progress * 100)}%
-                  </progress>
-                )}
-                {item.message !== undefined && item.state !== 'uploading' && (
-                  <p
-                    className={cn(
-                      'mt-1 flex items-start gap-1.5 text-xs',
-                      item.state === 'error'
-                        ? 'text-rose-700 dark:text-rose-300'
-                        : 'text-emerald-700 dark:text-emerald-300',
-                    )}
-                    data-testid={item.state === 'error' ? 'upload-error' : 'upload-ok'}
-                  >
-                    {item.state === 'error' ? (
-                      <CircleAlert aria-hidden="true" size={14} className="mt-px shrink-0" />
-                    ) : (
-                      <CircleCheck aria-hidden="true" size={14} className="mt-px shrink-0" />
-                    )}
-                    {/*
-                      O texto num elemento próprio que pode encolher e quebrar em qualquer
-                      ponto: solto no flex, ele vira item anônimo com min-width:auto e um
-                      nome longo sem espaço (o da duplicata) alargava a página a 390 px.
-                    */}
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{item.message}</span>
-                  </p>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {resultsOutlet === null ? results : createPortal(results, resultsOutlet)}
     </div>
   );
 }

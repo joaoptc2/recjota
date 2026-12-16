@@ -40,6 +40,7 @@ import {
   restoreInvalidMessage,
 } from '@/server/modules/publishing/restore-guard';
 import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
+import { changeUserRole } from '@/server/modules/users/actions/change-user-role';
 import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
@@ -370,6 +371,13 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     expect(missing.err[0]).toContain('cli posts:due --sem-lista');
     expect(missing.err[0]).toContain('posts:cancel --ja-publicado <ULID>');
     expect(missing.err[0]).toContain('exclua de novo (clients:erase)');
+    // Sem a lista, o banco restaurado traz as sessões, os papéis e os convites da hora do backup
+    // (E1, §32): encerrar todas as sessões e revogar os convites aceitos depois dele.
+    expect(missing.err[0]).toContain('encerre todas as sessões com cli sessions:end-all');
+    expect(missing.err[0]).toContain('papéis rebaixados');
+    expect(missing.err[0]).toContain(
+      'os convites aceitos depois do backup voltam pendentes, com o link do e-mail valendo: revogue-os em "Convites pendentes"',
+    );
     for (const argv of [
       ['posts:before-restore'],
       ['posts:before-restore', '--desde=ontem'],
@@ -922,6 +930,126 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     );
     const [kept] = await getDb().select().from(users).where(eq(users.id, first.id));
     expect(kept?.isActive).toBe(true);
+  });
+
+  it('papel mudado depois do backup (E1, §32): o before-restore diz quem mudou (papel antes e depois); restaurado, o after-restore reaplica os rebaixamentos pela regra do "Mudar papel" — o vínculo acompanha, o aprovador que deixou de ser perde o link e a auditoria registra — e mostra a promoção para refazer pela tela; rodar de novo não muda nada', async () => {
+    const { s, post: awaiting, token } = await awaitingPost();
+    if (s.approver === undefined) {
+      throw new Error('cenário sem aprovador');
+    }
+    const owner = await createUser({ name: 'Olga Dona', role: RoleName.Owner });
+    const ownerCtx = await contextFor(owner);
+    await getPool().query('update posts set updated_at = $1', [at('07:30')]);
+    await getPool().query('update users set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+
+    // Depois do backup: o aprovador passa a visualizador, o gestor a criador e a criadora a gestora.
+    await changeUserRole(ownerCtx, s.approver.ulid, { role: RoleName.ClientViewer }, at('09:00'));
+    await changeUserRole(ownerCtx, s.gestor.ulid, { role: RoleName.Criador }, at('09:05'));
+    await changeUserRole(ownerCtx, s.criador.ulid, { role: RoleName.Gestor }, at('09:10'));
+
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(before.out).toContain(
+      `${s.approver.ulid}  Marcos da Acme  papel mudado desde 2026-12-05 08:30 UTC: Aprovador do cliente → Visualizador do cliente. Com o banco, voltaria a ser Aprovador do cliente: o posts:after-restore o rebaixa de novo.`,
+    );
+    expect(before.out).toContain(
+      `${s.gestor.ulid}  Gabriel Gestor  papel mudado desde 2026-12-05 08:30 UTC: Gestor de contas → Criador de conteúdo. Com o banco, voltaria a ser Gestor de contas: o posts:after-restore o rebaixa de novo.`,
+    );
+    expect(before.out).toContain(
+      `${s.criador.ulid}  Carla Criadora  papel mudado desde 2026-12-05 08:30 UTC: Criador de conteúdo → Gestor de contas. Com o banco, volta a Criador de conteúdo (menos acesso): o posts:after-restore mostra para você refazer pela tela.`,
+    );
+    // A promoção não é acesso retirado nem é reaplicada: o resumo conta só os rebaixamentos (que
+    // o after-restore retira de novo) e diz à parte o que fica para refazer pela tela.
+    const revokedSummary = before.out.find((line) => line.startsWith('Acessos retirados'));
+    expect(revokedSummary).toContain(
+      'que voltariam a valer com o banco: 1 link(s) de aprovação revogado(s) e 2 papel(is) rebaixado(s). O posts:after-restore os retira de novo.',
+    );
+    expect(before.out.at(-1)).toContain(
+      ', 3 acesso(s) retirado(s) e 1 papel(is) promovido(s) a refazer pela tela desde 2026-12-05 08:30 UTC.',
+    );
+
+    await restore(dump);
+    await resetRedis();
+    // Tudo voltou com o banco: o aprovador decidiria pelo link do e-mail.
+    const roleOf = async (id: number) =>
+      (await getDb().select().from(users).where(eq(users.id, id)))[0]?.role;
+    expect(await roleOf(s.approver.id)).toBe(RoleName.ClientAdmin);
+    expect(await roleOf(s.gestor.id)).toBe(RoleName.Gestor);
+
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    // O link do aprovador sai junto com o rebaixamento (a regra do "Mudar papel"): na volta dos
+    // links ele já está revogado.
+    expect(after.out.find((line) => line.startsWith('Acessos retirados'))).toContain(
+      'retirados de novo: 2 papel(is) rebaixado(s).',
+    );
+    expect(after.out).toContain(
+      `${s.criador.ulid}  Carla Criadora  voltou a Criador de conteúdo com o banco (depois de 2026-12-05 08:30 UTC passou a Gestor de contas, um papel maior): se ainda deve ser Gestor de contas, mude o papel pela tela (Configurações › "Usuários da agência").`,
+    );
+    expect(await roleOf(s.approver.id)).toBe(RoleName.ClientViewer);
+    expect(await roleOf(s.gestor.id)).toBe(RoleName.Criador);
+    expect(await roleOf(s.criador.id)).toBe(RoleName.Criador);
+    const links = await getDb().select().from(clientUser);
+    expect(links.find((row) => row.userId === s.approver?.id)?.role).toBe(RoleName.ClientViewer);
+    expect(links.find((row) => row.userId === s.gestor.id)?.role).toBe(RoleName.Criador);
+    // O visualizador não decide pelo link que já tinha recebido.
+    await expect(
+      decideByMagicLink(token, { postUlid: awaiting.ulid, decision: 'approved' }, at('10:05')),
+    ).rejects.toThrow();
+    expect((await reloadPost(awaiting)).status).toBe(PostStatus.AwaitingClient);
+    const audit = await getDb()
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.event, 'role_changed'));
+    expect(
+      audit
+        .filter((row) => row.causerId === null)
+        .map((row) => row.subjectId)
+        .sort(),
+    ).toEqual([s.gestor.id, s.approver.id].sort());
+
+    // De novo: os rebaixamentos já estão aplicados; a promoção continua sendo da tela.
+    const again = cli();
+    expect(await again.run('posts:after-restore', `--desde=${BACKUP}`)).toBe(EXIT.ok);
+    expect(again.out.at(-1)).toContain('0 acesso(s) retirado(s) de novo');
+    expect(await roleOf(s.criador.id)).toBe(RoleName.Criador);
+  });
+
+  it('o último proprietário ativo nunca perde o papel no after-restore: quem o rebaixou não existe no banco restaurado; a saída diz que ele continua proprietário e o que fazer', async () => {
+    await approvalScenario();
+    const first = await createUser({ name: 'Primeira Dona', role: RoleName.Owner });
+    await getPool().query('update users set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+    const second = await createUser({ name: 'Segunda Dona', role: RoleName.Owner });
+    await changeUserRole(
+      await contextFor(second),
+      first.ulid,
+      { role: RoleName.Admin },
+      at('09:00'),
+    );
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(before.out).toContain(
+      `${first.ulid}  Primeira Dona  papel mudado desde 2026-12-05 08:30 UTC: Proprietário → Administrador. Com o banco, voltaria a ser Proprietário: o posts:after-restore o rebaixa de novo.`,
+    );
+    await restore(dump);
+    await resetRedis();
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out).toContain(
+      `${first.ulid}  Primeira Dona  continua Proprietário: depois de 2026-12-05 08:30 UTC passou a Administrador, mas seria o último proprietário ativo — mude o papel pela tela (Configurações › "Usuários da agência") depois de cadastrar outro proprietário.`,
+    );
+    const [kept] = await getDb().select().from(users).where(eq(users.id, first.id));
+    expect(kept).toMatchObject({ role: RoleName.Owner, isActive: true });
   });
 
   it('com a lista pendente o motor não publica nada (despachante e rede de segurança suspensos, com o que rodar no log) e o posts:due não libera o worker; aplicada, ou descartada com --descartar, a publicação volta', async () => {

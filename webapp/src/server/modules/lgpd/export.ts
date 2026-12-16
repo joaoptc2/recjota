@@ -4,7 +4,7 @@ import { ZipArchive } from 'archiver';
 import { and, asc, desc, eq, gt, inArray, isNull, type SQL, sql } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { recordActivity } from '@/server/audit';
-import { consumeRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
+import { consumeRateLimit, inspectRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
 import type { RequestContext } from '@/server/authz/context';
 import { clientPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
@@ -594,6 +594,33 @@ async function writeArchive(
       },
     );
   });
+}
+
+/**
+ * Pré-checagem do botão (download nativo, Fase E, §30): as mesmas recusas de
+ * `startClientExport` — cliente inexistente ou arquivado (404), sem `update` (403), vaga do
+ * processo ocupada e limite por pessoa esgotado (429) — **sem consumir nada**: nem a vaga, nem uma
+ * das 5 exportações, nem auditoria. Passou, a página envia o formulário de verdade; a exportação
+ * confere tudo de novo (uma corrida entre as duas leva à página de erro do envio sem JavaScript).
+ */
+export async function precheckClientExport(ctx: RequestContext, clientUlid: string): Promise<void> {
+  const client = await findClientByUlid(clientUlid);
+  assertCan(ctx, clientPolicy, 'update', client);
+  if (activeExports >= EXPORT_MAX_CONCURRENT) {
+    throw new DomainError(LGPD_MESSAGES.exportBusy, { code: 'export_busy', status: 429 });
+  }
+  const limit = await inspectRateLimit(
+    RATE_LIMITS.clientExport,
+    `user:${ctx.user?.id ?? 'sistema'}`,
+  );
+  if (limit.limited) {
+    throw new RateLimitedError(
+      limit.retryAfterSeconds,
+      LGPD_MESSAGES.exportRateLimited(
+        describeWait(Math.max(1, Math.ceil(limit.retryAfterSeconds))),
+      ),
+    );
+  }
 }
 
 /**

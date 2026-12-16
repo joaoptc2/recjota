@@ -28,6 +28,7 @@
  */
 
 import { PostStatus } from '../enums/post-status';
+import { RoleName } from '../enums/role-name';
 import { parseBackupFilename } from './system-health';
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -236,6 +237,13 @@ export interface RevokedAccess {
   people: readonly string[];
   /** Acessos a um cliente removidos ("Remover acesso"), como `ULID da pessoa:ULID do cliente`. */
   memberships: readonly string[];
+  /**
+   * Papéis mudados ("Mudar papel", `role_changed` da auditoria), um por pessoa, como
+   * `ULID:papel no ponto:papel atual` (`roleChangeKey`). Com o banco de volta, a pessoa volta ao
+   * papel do ponto: o rebaixado depois dele teria de novo o papel maior. O `posts:after-restore`
+   * reaplica o rebaixamento (nunca tirando o último proprietário ativo) e imprime o resto.
+   */
+  roleChanges: readonly string[];
 }
 
 export const REVOKED_KINDS = [
@@ -246,6 +254,7 @@ export const REVOKED_KINDS = [
   'cloudConnections',
   'people',
   'memberships',
+  'roleChanges',
 ] as const satisfies ReadonlyArray<keyof RevokedAccess>;
 
 export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
@@ -256,6 +265,7 @@ export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
   cloudConnections: [],
   people: [],
   memberships: [],
+  roleChanges: [],
 });
 
 const MEMBERSHIP = /^([0-9A-HJKMNP-TV-Z]{26}):([0-9A-HJKMNP-TV-Z]{26})$/;
@@ -273,17 +283,107 @@ export function parseMembershipKey(value: string): { user: string; client: strin
   return match === null ? null : { user: match[1] ?? '', client: match[2] ?? '' };
 }
 
+const ROLE_CHANGE = new RegExp(
+  `^([0-9A-HJKMNP-TV-Z]{26}):(${RoleName.values.join('|')}):(${RoleName.values.join('|')})$`,
+);
+
+export function roleChangeKey(userUlid: string, from: RoleName, to: RoleName): string {
+  return `${userUlid.toUpperCase()}:${from}:${to}`;
+}
+
+export function isRoleChangeKey(value: string): boolean {
+  return ROLE_CHANGE.test(value);
+}
+
+export function parseRoleChangeKey(
+  value: string,
+): { user: string; from: RoleName; to: RoleName } | null {
+  const match = ROLE_CHANGE.exec(value);
+  if (match === null) {
+    return null;
+  }
+  return { user: match[1] ?? '', from: match[2] as RoleName, to: match[3] as RoleName };
+}
+
+/**
+ * Ordem dos papéis de cada tipo (o que cada um pode, `Permission::forRole()`): proprietário >
+ * administrador > gestor > criador; aprovador > visualizador. Rebaixar é ir para um papel menor do
+ * mesmo tipo.
+ */
+const ROLE_RANK: Readonly<Record<RoleName, number>> = {
+  owner: 4,
+  admin: 3,
+  gestor: 2,
+  criador: 1,
+  client_admin: 2,
+  client_viewer: 1,
+};
+
+export function isRoleDemotion(from: RoleName, to: RoleName): boolean {
+  return RoleName.userType(from) === RoleName.userType(to) && ROLE_RANK[to] < ROLE_RANK[from];
+}
+
+/**
+ * Um registro por pessoa: o papel no ponto vem da lista mais antiga, o atual da mais nova (a
+ * pessoa mudada de novo entre as duas voltas).
+ */
+function mergeRoleChanges(a: readonly string[], b: readonly string[]): string[] {
+  const byUser = new Map<string, { from: RoleName; to: RoleName }>();
+  for (const key of [...a, ...b]) {
+    const change = parseRoleChangeKey(key);
+    if (change === null) {
+      continue;
+    }
+    const known = byUser.get(change.user);
+    byUser.set(change.user, { from: known?.from ?? change.from, to: change.to });
+  }
+  return [...byUser.entries()]
+    .filter(([, change]) => change.from !== change.to)
+    .map(([user, change]) => roleChangeKey(user, change.from, change.to));
+}
+
 /** Os dois conjuntos somados, sem repetir (a lista que volta duas vezes). */
 export function mergeRevokedAccess(a: RevokedAccess, b: RevokedAccess): RevokedAccess {
   const merged = {} as Record<keyof RevokedAccess, string[]>;
   for (const kind of REVOKED_KINDS) {
-    merged[kind] = [...new Set([...a[kind], ...b[kind]])];
+    merged[kind] =
+      kind === 'roleChanges'
+        ? mergeRoleChanges(a[kind], b[kind])
+        : [...new Set([...a[kind], ...b[kind]])];
   }
   return merged;
 }
 
+/**
+ * Acessos retirados da lista: o que o `posts:after-restore` retira de novo (e o SQL do
+ * `posts:laravel-rollback` retira no Laravel). Dos papéis mudados, só os rebaixamentos: a promoção
+ * não volta a valer com o banco (a pessoa volta ao papel menor) e só é listada para refazer pela
+ * tela (`roleChangeCounts`).
+ */
 export function revokedAccessCount(revoked: RevokedAccess): number {
-  return REVOKED_KINDS.reduce((total, kind) => total + revoked[kind].length, 0);
+  const counts = revokedAccessCounts(revoked);
+  return REVOKED_KINDS.reduce((total, kind) => total + counts[kind], 0);
+}
+
+/** Papéis mudados da lista: rebaixamentos (reaplicados) e promoções (só listadas). */
+export function roleChangeCounts(revoked: RevokedAccess): {
+  demotions: number;
+  promotions: number;
+} {
+  let demotions = 0;
+  let promotions = 0;
+  for (const key of revoked.roleChanges) {
+    const change = parseRoleChangeKey(key);
+    if (change === null || change.from === change.to) {
+      continue;
+    }
+    if (isRoleDemotion(change.from, change.to)) {
+      demotions += 1;
+    } else {
+      promotions += 1;
+    }
+  }
+  return { demotions, promotions };
 }
 
 const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
@@ -294,6 +394,7 @@ const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
   cloudConnections: 'conexão(ões) de nuvem desfeita(s)',
   people: 'pessoa(s) desativada(s)',
   memberships: 'acesso(s) a cliente removido(s)',
+  roleChanges: 'papel(is) rebaixado(s)',
 };
 
 /** "2 link(s) de aprovação revogado(s) e 1 pessoa(s) desativada(s)": só os tipos que há. */
@@ -309,10 +410,12 @@ export function revokedAccessSummary(
   return `${parts.slice(0, -1).join(', ')} e ${parts.at(-1)}`;
 }
 
+/** Contagem por tipo dos acessos retirados (dos papéis, só os rebaixamentos: `revokedAccessCount`). */
 export function revokedAccessCounts(revoked: RevokedAccess): Record<keyof RevokedAccess, number> {
   const counts = {} as Record<keyof RevokedAccess, number>;
   for (const kind of REVOKED_KINDS) {
-    counts[kind] = revoked[kind].length;
+    counts[kind] =
+      kind === 'roleChanges' ? roleChangeCounts(revoked).demotions : revoked[kind].length;
   }
   return counts;
 }
@@ -457,6 +560,40 @@ export function laravelRollbackSql(
     checks.push(
       `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN (${sqlList(people)}) AND ${removable(`(${otherOwners('u2')})`)}`,
     );
+  }
+  // Os rebaixamentos de papel (o Laravel não muda papel pela tela, AUTH-312: o papel de lá é o da
+  // importação). O papel de lá fica em `model_has_roles` (Spatie, às vezes com mais de um) e no
+  // `client_user.role`: troca os dois. O proprietário rebaixado só perde o papel se outro, fora da
+  // lista (nem desativado nem rebaixado), continua proprietário ativo lá — como o "Desativar".
+  const demotions = revoked.roleChanges.flatMap((key) => {
+    const change = parseRoleChangeKey(key);
+    return change !== null && isRoleDemotion(change.from, change.to) ? [change] : [];
+  });
+  if (demotions.length > 0) {
+    const userType = "'App\\\\Models\\\\User'";
+    const ownerRoles = `SELECT mhr.model_id FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id WHERE r.name = 'owner' AND mhr.model_type = ${userType}`;
+    const leaving = valid([
+      ...people,
+      ...demotions.filter((change) => change.from === RoleName.Owner).map((change) => change.user),
+    ]);
+    const otherOwners = (alias: string) =>
+      `SELECT COUNT(*) AS n FROM users ${alias} WHERE ${alias}.is_active = 1 AND ${alias}.deleted_at IS NULL AND ${alias}.ulid NOT IN (${sqlList(leaving)}) AND ${alias}.id IN (${ownerRoles})`;
+    for (const change of demotions) {
+      const guard =
+        change.from === RoleName.Owner
+          ? ` AND (SELECT n FROM (${otherOwners('u')}) AS outros_donos) > 0`
+          : '';
+      const person = `SELECT id FROM users WHERE ulid = '${change.user}'`;
+      statements.push(
+        `DELETE FROM model_has_roles WHERE model_type = ${userType} AND model_id IN (${person})${guard};`,
+        `INSERT INTO model_has_roles (role_id, model_type, model_id) SELECT r.id, ${userType}, p.id FROM roles r, users p WHERE r.name = '${change.to}' AND r.guard_name = 'web' AND p.ulid = '${change.user}'${guard} AND NOT EXISTS (SELECT 1 FROM model_has_roles x WHERE x.model_type = ${userType} AND x.model_id = p.id AND x.role_id = r.id);`,
+        `UPDATE client_user SET role = '${change.to}' WHERE user_id IN (${person})${guard};`,
+      );
+      const checkGuard = change.from === RoleName.Owner ? ` AND (${otherOwners('u2')}) > 0` : '';
+      checks.push(
+        `SELECT p.ulid, 'papel antigo' FROM users p WHERE p.ulid = '${change.user}' AND (EXISTS (SELECT 1 FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id WHERE mhr.model_type = ${userType} AND mhr.model_id = p.id AND r.name <> '${change.to}') OR EXISTS (SELECT 1 FROM client_user cu WHERE cu.user_id = p.id AND cu.role <> '${change.to}'))${checkGuard}`,
+      );
+    }
   }
   if (memberships.length > 0) {
     const pairs = memberships.map(({ user, client }) => `('${user}', '${client}')`).join(', ');

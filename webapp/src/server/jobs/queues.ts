@@ -17,6 +17,11 @@ export const QueueName = {
   Metrics: 'metrics',
   Mail: 'mail',
   Default: 'default',
+  /**
+   * Avisos no aparelho (Web Push, §23): fila própria desde a Fase E (§8.1). Na `mail`, um SMTP
+   * lento ocupava as vagas e atrasava os avisos; aqui o push não espera atrás do e-mail.
+   */
+  Push: 'push',
   /** PDF dos relatórios (Chromium): um por vez no worker (ARQUITETURA §28). */
   Reports: 'reports',
   /**
@@ -43,6 +48,8 @@ export const JobName = {
   // e-mail e push
   SendMail: 'send-mail',
   SendPush: 'send-push',
+  /** "Esqueci a senha": procura a pessoa, gera o token e manda o e-mail (SEC-04, §15). */
+  RequestPasswordReset: 'request-password-reset',
   // rotinas
   RemindPendingApprovals: 'remind-pending-approvals',
   RefreshSocialTokens: 'refresh-social-tokens',
@@ -95,8 +102,13 @@ export const jobDefinitions = {
       data: z.record(z.string(), z.unknown()).default({}),
     }),
   },
-  [JobName.SendPush]: {
+  [JobName.RequestPasswordReset]: {
     queue: QueueName.Mail,
+    // Só o e-mail digitado (já validado e normalizado); nunca o token, gerado no worker.
+    schema: z.object({ email: z.string().trim().min(1).max(255) }).strict(),
+  },
+  [JobName.SendPush]: {
+    queue: QueueName.Push,
     // Aviso no aparelho (`src/server/push`): caminho do próprio site, nunca link com token.
     schema: z.object({
       userId: id,

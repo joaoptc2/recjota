@@ -317,6 +317,18 @@ Diferenças em relação ao Laravel, e por quê:
   quem foi importado e ainda não entrou. Testes: `tests/integration/auth/legacy-password.test.ts`,
   `tests/unit/auth/password-timing.test.ts` e o e2e
   `tests/e2e/importacao.spec.ts` (o usuário importado entra pela tela).
+- **"Esqueci a senha" com o mesmo tempo para e-mail com e sem conta**
+  (SEC-04, Fase E): a requisição só valida o e-mail e enfileira o job
+  `request-password-reset` (fila `mail`), o mesmo trabalho para e-mail
+  existente, inexistente ou excluído, e responde a mesma mensagem; quem
+  procura a pessoa, gera o token (trava de 60 s, idempotente) e enfileira o
+  e-mail com o link é o worker (`processPasswordResetRequest`). Antes, o
+  e-mail com conta fazia mais três idas ao banco e uma ao Redis na própria
+  requisição, e o tempo dizia se ele tinha conta. Redis fora: o
+  enfileiramento falha igual para todos (log) e a resposta não muda. Testes:
+  `tests/integration/auth/password-reset-timing.test.ts` ("a requisição só
+  enfileira o pedido, igual nos dois caminhos…" e "e-mail com conta e sem
+  conta levam tempos parecidos (medianas de várias rodadas, faixa larga)").
 - **Senha vazada** (`uncompromised`) só em produção, pelo Have I Been Pwned
   com k-anonimato, falhando aberto (como o framework).
 - **E-mail sem diferenciar maiúsculas:** login, redefinição, convite e aceite
@@ -468,10 +480,12 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 ## 6. Jobs e agendamento (worker)
 
-- Filas BullMQ: `publishing`, `metrics`, `mail`, `default`, `reports` (o PDF
-  do relatório mensal, concorrência **1**: um Chromium por vez; seção 28) e
-  `system` (só o batimento, concorrência **1**: nunca espera atrás de ffmpeg,
-  importação ou limpeza na `default`; seção 29).
+- Filas BullMQ: `publishing`, `metrics`, `mail`, `push` (só o `send-push`,
+  concorrência 5: o aviso no aparelho não espera atrás de um SMTP lento na
+  `mail`; seção 8.1), `default`, `reports` (o PDF do relatório mensal,
+  concorrência **1**: um Chromium por vez; seção 28) e `system` (só o
+  batimento, concorrência **1**: nunca espera atrás de ffmpeg, importação ou
+  limpeza na `default`; seção 29).
   Payload validado com zod. Uma tentativa na fila (`attempts: 1`): retry de
   negócio fica no banco.
 - Agendadores registrados no start do worker (idempotentes), em UTC:
@@ -683,7 +697,8 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 - Web Push (pacote `web-push`, chaves VAPID opcionais no `.env`) para o PWA:
   aprovador recebe push de "post aguardando aprovação"; a equipe, as decisões
   e (Fase C) as falhas de publicação. Envio pelo job `send-push` na fila
-  `mail`; inscrição que responde 404/410 é apagada (seção 23).
+  própria `push` (Fase E, 8.1; antes ia na `mail`); inscrição que responde
+  404/410 é apagada (seção 23).
 - Mensagem pronta de WhatsApp: link `wa.me` com texto pré-preenchido.
 
 ### 8.1 Como ficou (Fase A, passo 3)
@@ -704,8 +719,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   servidor no meio do envio e **40 s para o envio inteiro**, em vez dos
   padrões do nodemailer (2 min e **10 min**, sem prazo total): um SMTP lento,
   mudo ou com a porta descartada por firewall prendia cada `send-mail` por
-  minutos, e cinco envios presos ocupavam as 5 vagas da fila `mail`, que leva
-  também os `send-push`. O prazo de silêncio (`socketTimeout`) é de
+  minutos, e cinco envios presos ocupavam as 5 vagas da fila `mail` (que,
+  até a Fase E, levava também os `send-push`; hoje eles têm a fila `push`,
+  abaixo). O prazo de silêncio (`socketTimeout`) é de
   inatividade: limita cada pausa, não a conversa. Um servidor lento que
   responde cada passo (saudação, EHLO, MAIL, RCPT, DATA, fim da mensagem)
   pouco antes dos 30 s passaria de 3 min só com ele. Quem garante o teto é o
@@ -729,8 +745,14 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   testes usam SMTPs falsos, mudos ou lentos a cada passo, com prazos de
   milissegundos); os dois primeiros alongam até 15 s e 30 s e o total não
   passa de 40 s (`SMTP_TIMEOUT_LIMITS`); acima disso o `.env` é recusado na
-  leitura. Fila própria para o push fica como evolução: com os prazos, um
-  SMTP ruim atrasa os avisos em no máximo ~40 s por vaga. `render.tsx` só roda
+  leitura. **O push tem fila própria** (`push`, concorrência 5; Fase E): antes
+  o `send-push` dividia as 5 vagas da `mail`, e cinco envios presos num SMTP
+  ruim seguravam os avisos no aparelho por até ~40 s cada. O job, a tentativa
+  única e o envio depois do commit são os mesmos; o "Tentar de novo" da Saúde
+  devolve o job falho à fila `push` (`tests/integration/notifications/push-queue.test.ts`:
+  "o send-push entra na fila `push` (nunca na `mail`), que o worker escuta com
+  5 vagas" e "o send-push que falha conta na Saúde do sistema e volta pela
+  fila `push` no "Tentar de novo""). `render.tsx` só roda
   no worker e nos testes: `react-dom/server` não funciona na camada de
   Server Components — página e Server Action só chamam `sendMail`.
 - **Marca de entregue** (passo D3a, seção 29): depois de entregar, o
@@ -1084,9 +1106,9 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   `globals.css` dá ao `html` um `scroll-padding` só na faixa em que cada
   barra existe, pela casca da página (`data-shell` em `AgencyShell` e
   `PortalShell`, lido com `:has()`): no painel abaixo de 64rem,
-  `scroll-padding-top` = cabeçalho (`--spacing-topbar`, 3,5rem; 53 px
-  medidos) e `scroll-padding-bottom` = barra inferior (`--spacing-bottomnav`)
-  + `env(safe-area-inset-bottom)`, os dois com 0,25rem de folga para o
+  `scroll-padding-top` = cabeçalho (`--spacing-topbar`, 3,5rem) e
+  `scroll-padding-bottom` = barra inferior (`--spacing-bottomnav`) +
+  `env(safe-area-inset-bottom)`, os dois com 0,25rem de folga para o
   contorno do foco; no portal, só o de baixo e só abaixo de 40rem (o
   cabeçalho do portal rola com a página, e entre 640 e 1024 px não há barra
   inferior: nada de espaço sobrando ao rolar). O roteador do Next também lê o
@@ -1096,7 +1118,15 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   cliente, do quadro de tarefas com 30 tarefas (e Shift+Tab de volta) e de
   `/portal` e `/portal/aprovacoes` com 8 posts aguardando, e confere que o
   focado está inteiro entre o cabeçalho e a barra; a 800 px, o portal fica
-  sem `scroll-padding`. Descartado: rolar à mão no `focus` de cada
+  sem `scroll-padding`. **Fonte única da altura do cabeçalho**
+  (Fase E): o cabeçalho do painel no celular tem a altura de
+  `--spacing-topbar` (`h-topbar`, `agency-shell.tsx`), não a do conteúdo
+  (antes era `py-2`, 53 px medidos, que a variável fixa de 3,5rem só
+  acompanhava de perto: 53 contra 56 px com a fonte padrão e 66 contra
+  70 com a fonte do navegador em 20 px, fora a folga); os dois leem a mesma
+  variável, em rem, e mudam juntos (`layout.spec.ts`, B-25: o cabeçalho tem
+  o `scroll-padding-top` menos a folga, com a fonte padrão e com 20 px).
+  Descartado: rolar à mão no `focus` de cada
   componente (não pega o Tab nem o foco que o próprio navegador move); o
   tratamento do campo de várias linhas, abaixo, é um só, no `document`, e
   pega os dois. **Campo de várias linhas** (T-02): para o `<textarea>` o
@@ -1399,6 +1429,25 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     tarefas"/"Só as minhas" do quadro de tarefas (B-24: a `key` do cliente e
     do filtro ficou só no quadro, `TaskBoardBody`; o filtro e o "Nova tarefa"
     continuam montados).
+  - **Depois de entrar** (Fase E): o "Entrar", o "Criar conta" do convite e
+    o do primeiro acesso somem com a navegação para o painel, o portal ou o
+    destino do `?voltar=`, e o foco caía no `<body>`. A Server Action que
+    cria a sessão grava o cookie curto `rj_focus_after_login` (60 s, só o
+    caminho de destino, legível pelo navegador; `markFocusAfterLogin` em
+    `src/server/auth/session.ts`, que grava o caminho cru: o Next já o
+    codifica no `Set-Cookie`, e codificar antes dava `%252F`, um destino que
+    nunca batia com o endereço) e o `FocusAfterLogin`
+    (`src/components/ui/focus-after-login.tsx`), montado uma vez no layout
+    raiz, o consome na primeira tela depois do login: se ela é o destino e o
+    foco se perdeu, leva o foco ao título da página (o `<h1>` do conteúdo;
+    sem ele, o `<main>`), na navegação suave e na página inteira (o
+    formulário enviado antes da hidratação). Quem já foi para outro controle
+    continua onde está, e outra página aberta antes da do destino só descarta
+    o cookie. Cookie em vez de parâmetro na URL: a URL do destino fica a do
+    `?voltar=`, e recarregar não move o foco de novo (e2e `acesso.spec.ts`:
+    "depois de entrar, o foco vai ao título da página (painel, destino do
+    ?voltar= e portal)…"; `importacao.spec.ts` confere o título do painel
+    focado no login com a senha antiga).
   Descartado: devolver o foco "ao `<body>` e deixar o leitor de tela se virar"
   (o que havia), e trocar todo `disabled` por `aria-disabled` (o botão que já
   nasce indisponível entraria na ordem do Tab sem motivo). Os e2e conferem
@@ -2378,13 +2427,38 @@ Decisões e diferenças em relação ao Laravel:
   ver a versão atual." (na mesma região `role="status"`) e o botão
   "Recarregar", que recarrega a página inteira; a releitura continua
   correndo, e a resposta que chegar depois troca o aviso pelo formulário
-  atual (nada foi digitado, nada se perde). O mesmo aviso, com o botão,
-  aparece de imediato se a releitura terminar sem trazer dados mais novos.
+  atual (nada foi digitado, nada se perde). Se a releitura terminar sem
+  trazer dados mais novos, a tela troca o "Carregando…" por um texto próprio
+  (VC-02, Fase E): "Não deu para carregar a versão atual do post. Recarregue
+  a página para continuar." (`COMPOSER_MESSAGES.reloadFailed`), de imediato,
+  com o "Recarregar" e sem o ícone girando nem o "Está demorando" (antes a
+  falha repetia o aviso de espera, como se ainda estivesse carregando).
+  **Sair enquanto a releitura não responde** (VC-01, Fase E): o
+  `router.refresh()` pendente segura as navegações suaves seguintes do
+  roteador (a transição do React fica presa à do refresh), e o link "Post",
+  o menu e o Avançar do navegador esperavam a resposta — sem resposta, nada
+  acontecia. Enquanto a tela de releitura está montada,
+  `leaveByFullNavigation` (em `post-composer.tsx`) escuta, na fase de
+  captura, o clique comum (botão esquerdo, sem tecla) num link do próprio
+  site sem `target` nem `download` e para a propagação antes do roteador do
+  Next: o navegador faz a navegação completa para o destino. O
+  Voltar/Avançar (`popstate`) recarrega a página inteira no endereço novo.
+  A tela de releitura não tem o que perder (o formulário velho nunca
+  aparece). Descartado: registrar como risco residual (o "Recarregar" era a
+  única saída e a tela não dizia isso) e trocar todo o roteador da casca por
+  navegação completa (as outras telas não têm o refresh pendente).
   Falha de rede na releitura o Next 16 trata recarregando a página inteira
   (navegação completa no lugar da suave), e aparece o formulário atual.
   Quem estava com o foco no "Recarregar" quando a resposta chega vai para a
   situação do post ("Rascunho … versão N", `tabIndex=-1`), em vez de cair
-  no `<body>` (seção 15). Antes, sem resposta em 8 s, o formulário velho
+  no `<body>` (seção 15). **Foco do Voltar** (Fase E, VC-02): o Voltar do
+  navegador monta a tela de releitura com o foco no `<body>`; ela o leva à
+  própria região `role="status"` (`tabIndex=-1`) e, quando o "Recarregar"
+  aparece (prazo de 8 s ou releitura que terminou sem novidade), ao botão —
+  só o foco perdido ou o que ela mesma pôs na região, nunca o de quem já
+  está em outro controle. Com o foco na região ou no botão, a resposta que
+  remonta o composer o leva à situação do post (`reloadFocusPath`): o
+  Voltar comum também termina com o foco ali, não no `<body>`. Antes, sem resposta em 8 s, o formulário velho
   aparecia e a resposta tardia remontava o composer sem aviso, apagando o
   que tivesse sido digitado nele (no celular com conexão ruim). Não cobre a
   gravação feita por outra aba ou outra pessoa (aí a recusa acima é a
@@ -2407,8 +2481,11 @@ Decisões e diferenças em relação ao Laravel:
   e a releitura segura por mais de 8 s: o aviso com "Recarregar" sem o
   formulário velho, a resposta tardia trazendo o formulário atual com o
   foco na situação do post, o "Recarregar" fazendo a recarga completa, a
-  releitura que termina sem dados mais novos (o aviso de imediato, sem o
-  ícone girando) e a releitura derrubada na rede); unitário
+  releitura que termina sem dados mais novos (o texto de falha de imediato,
+  sem "Carregando…" nem o ícone girando, com o foco no "Recarregar" e o
+  texto legível nos dois temas, VC-02), a releitura derrubada na
+  rede e, com a releitura sem resposta, o Avançar, o link "Post" e o menu
+  levando à outra página na hora, VC-01); unitário
   `tests/unit/posts/composer-rules.test.ts` (`composerDataBehindSavedHere`,
   `newComposerOverSavedPost`).
 - **Edição (UpdatePost):** campo vazio limpa o valor gravado e lista de mídia
@@ -3472,7 +3549,32 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   erro, ou o lembrete parava e os outros pedidos da hora ficavam sem aviso.)
   Não há retentativa automática de `40P01`/`40001` no `withTransaction`: com
   a ordem única não há ciclo, e repetir uma transação com efeitos em memória
-  (a `MailOutbox`) pediria refazer o caso de uso inteiro. Os testes
+  (a `MailOutbox`) pediria refazer o caso de uso inteiro. **Decisão final
+  (Fase E):** mantida, com a ordem conferida nos caminhos que vieram depois
+  dela. (1) A exclusão LGPD (`eraseClient`) travava o cliente
+  (`FOR UPDATE`) e depois apagava os filhos; um caso de uso do mesmo cliente
+  que já tinha travado o post e inseria um filho (o `INSERT` em `approvals`
+  pede `FOR KEY SHARE` no cliente pela chave estrangeira) fechava o ciclo —
+  impasse provado no "Enviar para aprovação" ao mesmo tempo. Agora ela trava
+  primeiro, por id, as linhas do cliente nas tabelas filhas
+  (`CLIENT_ROWS_LOCK_ORDER`: posts, links e pedidos de aprovação, contas,
+  conexões de nuvem, pastas, mídias, tarefas, briefings, campanhas, eventos,
+  pedidos de relatório, configurações) e só depois o cliente: o mesmo
+  sentido dos casos de uso (post antes do cliente), e o envio que chega
+  depois recebe "não existe" (`tests/integration/lgpd/erase-lock-order.test.ts`).
+  (2) O `posts:after-restore` (§32) pega a trava consultiva do último
+  proprietário (`OWNER_GUARD_LOCK`, a mesma do "Mudar papel" e do
+  "Desativar") antes de tudo e segue pessoas → papéis → vínculos → links →
+  convites → contas → sessões; antes, ele travava o link e depois a pessoa,
+  e o "Remover acesso" e o "Mudar papel" do mesmo aprovador faziam o inverso
+  (`tests/integration/cli/restore-guard-lock-order.test.ts`). (3) A
+  exportação LGPD só lê (a trava de chave do cliente dura uma consulta) e o
+  importador roda num banco vazio com o site parado, atrás da trava
+  consultiva dele: nenhum dos dois entra em ciclo. Risco residual
+  registrado: uma tabela filha nova fora do `CLIENT_ROWS_LOCK_ORDER` volta a
+  abrir o ciclo com a exclusão; o impasse, se vier, aborta só uma das
+  transações (a pessoa vê o erro genérico e repete), sem dado pela metade.
+  Os testes
   `tests/integration/approvals/lock-order.test.ts` enfileiram as transações
   numa ordem exata (uma conexão à parte segura uma trava;
   `waitForLockWaiters` espera os casos de uso pararem nela) e falham com o
@@ -4116,7 +4218,7 @@ no portal). Onde mora cada coisa:
   `integrations.ts`, `reports.ts`, `system.ts`, `actions/push-subscriptions.ts`
   e `form-actions.ts`; `src/server/push/` — `config.ts` (VAPID do `.env`),
   `subscriptions.ts`, `queue.ts`, `transport.ts` e `processor.ts` (job
-  `send-push` na fila `mail`, registrado em `src/worker/processors.ts`). Os
+  `send-push` na fila `push` desde a Fase E, registrado em `src/worker/processors.ts`). Os
   sete templates em `src/server/mail/templates/operational.ts` (dados, assunto
   e texto puro) e `operational-mails.tsx` (JSX).
 - **Telas**: `src/app/painel/page.tsx`, o botão
@@ -4410,7 +4512,8 @@ no portal). Onde mora cada coisa:
 - Mês do volume no fuso de cada cliente (o mesmo cálculo do portal).
 - Indicadores levam à fila; o painel ganhou atalhos e o prazo de decisão.
 - Notificação in-app só gravada, sem tela, como no Laravel.
-- Push sempre pela fila (`send-push` na fila `mail`), nunca na requisição,
+- Push sempre pela fila (`send-push` na fila própria `push` desde a Fase E;
+  antes na `mail`), nunca na requisição,
   com uma tentativa por job (`attempts: 1`, como todo job): push perdido não
   é refeito — o e-mail é o canal garantido.
 - Push desligado não é erro de boot; é aviso no log e estado na tela.
@@ -4433,7 +4536,21 @@ no portal). Onde mora cada coisa:
   `Notification.permission` é sempre "denied", mesmo com a permissão
   concedida pelo contexto. `tests/e2e/avisos.spec.ts` usa o Chromium
   completo (`launchOptions.executablePath`), que o `npx playwright install
-  chromium` do CI também instala.
+  chromium` do CI também instala. **Limite registrado (Fase E):** nem o
+  Chromium completo no modo headless novo consegue um `PushSubscription` de
+  verdade — `pushManager.subscribe()` termina em `AbortError: Registration
+  failed - permission denied` com a permissão concedida (conferido com o
+  shell e com o Chromium completo, nesta máquina e sem rede), e a inscrição
+  real ainda dependeria do serviço de push do Google, que os testes não
+  podem chamar. Por isso o e2e troca o `PushManager` do navegador por um
+  falso (`fakePushManager`) e confere o caminho do webapp na tela
+  (permissão, inscrição gravada amarrada à sessão, "Sair" que a apaga); o
+  envio VAPID pelo worker é conferido na integração com o `fetch`
+  interceptado (`tests/integration/notifications/push.test.ts`: "201
+  entrega e marca o uso; 404 e 410 apagam a inscrição; 500 fica para a
+  próxima (cabeçalhos VAPID, corpo cifrado, TTL de 1 dia)"). A chegada no
+  aparelho de verdade é conferida no dia da troca (DEPLOY.md, roteiro 11.7:
+  Android e iPhone).
 
 ### Contratos para os próximos passos
 
@@ -5022,9 +5139,41 @@ na fila, uma tentativa.
   publica o mesmo container duas vezes, mas a recusa dessa segunda chamada é
   lida como "não saiu" — com o retry automático, a reconsulta seguinte acha
   PUBLISHED; na recusa permanente ou na 6ª, o container sai e o "Publicar de
-  novo" fica à mão. A janela já existe no Laravel e depende de um clique;
-  fechá-la pede guardar no container que houve uma chamada sem resposta até
-  PUBLISHED, ERROR ou EXPIRED (PENDENCIAS, Fase E).
+  novo" ficava à mão. A janela já existe no Laravel e dependia de um
+  clique. **Fechada na Fase E** ("Publicação em dobro por clique"): o
+  `media_publish` sem resposta grava também o instante em
+  `publish_meta.unanswered_at` (`PUBLISH_UNANSWERED_AT_META_KEY`,
+  `hasUnansweredPublish`), que, diferente da marca de "sem resposta", **não
+  sai** com a reconsulta FINISHED. Enquanto ele existe, a recusa de uma
+  chamada seguinte no mesmo container não prova que nada saiu: o tratador
+  mantém o container com a marca em vez de descartá-lo, o "Publicar de
+  novo" cego é recusado com o que conferir (409) e o calendário, depois de
+  conferido o perfil, devolve o post à fila com o mesmo container — a
+  reconsulta acha PUBLISHED e não cria outro. O mesmo vale quando a
+  reconsulta seguinte não responde (rede, conta que caiu) depois do prazo
+  de processamento: o `publish-container` enfileirado depois do FINISHED
+  pode não rodar (processo ou Redis caiu), a rede de segurança reconsulta
+  o post e, se essa reconsulta cair, o tratador mantém o container com só
+  o `unanswered_at` como mantém o marcado, devolvendo a marca
+  (`hasUnconfirmedPublish || hasUnansweredPublish` no
+  `unconfirmedUnanswered`): o retry o reconsulta, e na falha definitiva o
+  "Publicar de novo" cego continua recusado. O instante sai com o
+  container (PUBLISHED, ERROR, EXPIRED, edição do conteúdo, container
+  vencido) e com o id da mídia gravado. Sem chamada anterior sem resposta,
+  a recusa permanente continua descartando o container e o "Publicar de
+  novo" continua valendo (nada saiu). Testes:
+  `tests/integration/publishing/resilience.test.ts` ("publicação em dobro
+  por clique (§25, Fase E): prazo do media_publish → reconsulta FINISHED →
+  a segunda chamada é recusada (código 100) → …", "publicação em dobro (§25,
+  Fase E): depois da reconsulta FINISHED o publish-container enfileirado se
+  perde (processo ou Redis caiu); …", "publicação em dobro (§25, Fase E): a
+  reconsulta que cai na 6ª tentativa depois de um FINISHED mantém o
+  container…", "sem chamada anterior sem
+  resposta, a recusa permanente do media_publish continua descartando o
+  container…" e "com o id da mídia gravado, as duas marcas (sem resposta e
+  o instante) saem do publish_meta"). Continua aberto o resto do risco
+  residual acima (edição do conteúdo, mais de 24 h, importado sem marca),
+  em que o container novo não tem como saber do antigo.
 - **O container de um `media_publish` sem resposta só sai quando alguém
   responde (decisão, M10):** a marca `publish_meta.publish_unconfirmed`
   (`PUBLISH_UNCONFIRMED_META_KEY`, `hasUnconfirmedPublish`) quer dizer "o
@@ -5441,7 +5590,17 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   lista continua numa região viva. Ao reabrir, voltam para dentro da
   biblioteca: um lugar só por vez, sem repetir a mensagem. Antes, a falha de
   uma importação que terminava com a biblioteca fechada não aparecia nem era
-  anunciada (M19). O mesmo portal leva o aviso do `MediaPicker` de que o
+  anunciada (M19). **O envio de arquivos também** (Fase E): o `MediaUploader` da
+  biblioteca do post recebe o mesmo contêiner (`resultsOutlet`) e, com a
+  biblioteca fechada, leva para lá o andamento e as recusas do envio, com a
+  região viva junto (um lugar só por vez; ao reabrir, voltam para junto do
+  "Enviar arquivos"); o foco fica onde a pessoa está, nada o move. Antes, o
+  envio que terminava com a biblioteca fechada deixava a recusa escondida no
+  `<div hidden>` até reabrir. Na tela Biblioteca, sem o contêiner, tudo fica
+  junto do botão (e2e `posts.spec.ts`: "composer: o envio de arquivos que
+  termina com a biblioteca do post fechada mostra o andamento e as recusas
+  junto da mídia do post, numa região viva, uma vez só, sem tirar o foco do
+  botão nem alargar a tela, legível nos dois temas (Fase E, §26)"). O mesmo portal leva o aviso do `MediaPicker` de que o
   arquivo entrou na biblioteca mas a leitura que o põe no post caiu
   (`picker-stored-notice`, `role="alert"`): fechada, ele diz para abrir
   "Escolher da biblioteca" e escolher o arquivo lá; aberta, aponta para a
@@ -6890,16 +7049,37 @@ cliente arquivado ou excluído.
   sem os arquivos que a exclusão já apagou (miniaturas e PDFs lidos depois dela faltam, e o
   `relatorios.json` escrito depois disso não cita o PDF ausente). Nada fica no banco (nem a
   auditoria `export`) nem no disco.
-- **Tela:** com JavaScript, o botão pede com `fetch` e entrega o arquivo ao navegador (a recusa
-  aparece junto do botão; durante a espera, "Gerando o .zip…", ocupado e focável); sem
-  JavaScript, o formulário vai direto à rota e o navegador baixa.
-- **O .zip passa pela memória do navegador (decisão, → Fase E):** o `fetch` lê a resposta
-  inteira (`response.blob()`) antes de entregar o arquivo; o servidor continua em stream (188 MB de
-  zip com cerca de 40 MB de pico de memória). O zip leva só miniaturas (WebP de 320 px, na faixa
-  de 15–40 KB) e os PDFs mensais, não os originais: na casa das dezenas de MB para uma biblioteca
-  de centenas de mídias, o que cabe no celular. Trocar por um download nativo em stream (o POST do
-  formulário com uma pré-checagem sem consumir o limite, ou uma URL GET de uso único) fica para a
-  revisão (PENDENCIAS, Fase E).
+- **Tela — download nativo em stream (decisão, Fase E):** com JavaScript, o botão faz antes uma
+  **pré-checagem** (o mesmo `POST` com o cabeçalho `x-recjota-export-check`, `precheckClientExport`):
+  ela passa pela mesma autorização, pelo limite e pela vaga, sem consumir nada (nem a vaga, nem o
+  limite, nem a auditoria), e responde 204 — ou a recusa em JSON (429 do limite e da ocupação,
+  403, 404, 401), que aparece junto do botão com o foco nele. Com o 204, o botão envia o próprio
+  formulário (`form.submit()`): o navegador baixa o .zip direto da resposta, em stream, sem a
+  página ler o arquivo; a resposta devolve no cookie curto `rj_export_started` o valor que a página
+  mandou (`aviso_download`), e é por ele que a tela sabe que o download começou e tira o "Gerando o
+  .zip…" (ocupado e focável durante a espera). Sem JavaScript, o formulário vai direto à rota e o
+  navegador baixa, como antes. Antes, o `fetch` lia a resposta inteira (`response.blob()`) antes
+  de entregar o arquivo — o zip passava pela memória do navegador. Descartado: a URL `GET` de uso
+  único (pede guardar um token por download e abre o .zip para quem tiver o link no histórico).
+  Testes: `tests/integration/lgpd/export.test.ts` ("download nativo (Fase E): a pré-checagem do
+  botão responde 204 sem consumir nada…") e e2e `tests/e2e/lgpd.spec.ts` ("exportação por download
+  nativo (Fase E, §30): o .zip vem do envio do formulário, em stream (não de um blob lido pela
+  página), e a recusa do limite (429) aparece na própria tela…"). O servidor continua em stream
+  (188 MB de zip com cerca de 40 MB de pico de memória).
+- **O corpo do envio só é lido depois da autorização, com teto (decisão, Fase E):** o envio do
+  formulário passa primeiro pela pré-checagem (`precheckClientExport`: sessão, permissão, cliente,
+  vaga e limite, sem consumir nada) e só então lê o corpo, com `readBodyWithLimit` e o teto
+  `EXPORT_FORM_MAX_BYTES` (1 KB; o formulário só manda o `aviso_download`): `Content-Length` maior,
+  ou um envio em partes que passa do teto, recebe 413 ("Pedido de exportação inválido", com o que
+  fazer e o link de volta), sem ler o resto. Antes, um criador sem `update` (ou um ULID qualquer)
+  mandava até o teto do Caddy (1 GB; o proxy do Next guarda até 3 MB) e o processo o guardava
+  antes do 403. A página do 429 (sem JavaScript, ou a corrida em que a pré-checagem passa e o
+  envio bate no limite) tem "O que fazer" próprio (`LGPD_MESSAGES.exportWaitTodo`: voltar e
+  exportar de novo depois do tempo de espera da mensagem), em vez do "Aguarde um minuto… link de
+  aprovação" do 429 genérico, que contradizia os 10 minutos da mensagem. Testes:
+  `tests/integration/lgpd/export.test.ts` ("o corpo do envio só é lido depois da autorização e com
+  teto (Fase E, §30): …" e "a página do 429 da exportação (sem JavaScript, ou a corrida da
+  pré-checagem com o limite) diz o que fazer com o tempo de espera da própria mensagem…").
 
 ### Exclusão definitiva
 
@@ -6909,8 +7089,10 @@ cliente arquivado ou excluído.
   vazia → "Digite o nome do cliente no campo…" (no Laravel, a chave crua `validation.required`,
   CLIENTES-094); diferente do nome exato → a mensagem do Laravel (CLIENTES-093) e nada sai.
 - **Banco primeiro, arquivos depois do commit (decisão, divergência de CLIENTES-192):** numa
-  transação, `SELECT … FOR UPDATE` no cliente (duas exclusões ao mesmo tempo viram uma; a outra
-  recebe "não encontrado" e volta à lista com "já tinha sido excluído"), as pessoas travadas
+  transação, `SELECT … FOR UPDATE` nas linhas do cliente nas tabelas filhas e só depois no
+  cliente (a ordem dos casos de uso, post antes do cliente: seção 21, decisão final da Fase E;
+  duas exclusões ao mesmo tempo viram uma; a outra recebe "não encontrado" e volta à lista com
+  "já tinha sido excluído"), as pessoas travadas
   (abaixo), os caminhos dos arquivos
   (originais, miniaturas e previews de todas as mídias, inclusive da lixeira; o download da nuvem
   `tmp/nuvem-<ulid>.bin`; capas; PDFs pelo `reportPathsOfClients`; a logo), as pessoas, as
@@ -7037,7 +7219,7 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   excluído" só com o `erase` do endereço.
 - Exportação: Web Stream por `pull` (sem `Readable.toWeb`), filhos dos posts em sequência e na
   ordem do Laravel; exportação e exclusão não se esperam (o zip sai com a fotografia, sem os
-  arquivos já apagados); o .zip pela memória do navegador → Fase E.
+  arquivos já apagados); o .zip já não passa pela memória do navegador (download nativo, Fase E).
 - Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
 - Tela de auditoria → Fase E.
@@ -7882,9 +8064,9 @@ qualquer tamanho de mídia.
     tokens nulos, `status = 'revoked'`, `is_active = 0` — que o `EnsureUserIsActive` confere — e o
     `DELETE` em `client_user`, o único) e a conferência, um `SELECT` só com as partes unidas por
     `UNION ALL`; rodado no MariaDB com o esquema e os dados do Laravel. Limites registrados:
-    papéis mudados e senhas trocadas depois do ponto voltam como eram e não entram na lista (o
-    guia manda refazer pela tela e pedir a troca de senha de novo); a conexão de nuvem da agência
-    (sem cliente) não tem "Desconectar" e fica de fora.
+    senhas trocadas depois do ponto voltam como eram e não entram na lista (o guia manda pedir a
+    troca de novo); a conexão de nuvem da agência (sem cliente) não tem "Desconectar" e fica de
+    fora. (Os papéis mudados entraram na Fase E, abaixo.)
   - *A lista de outro ponto soma:* o `saveRestoreList` substituía a lista não aplicada de outro
     ponto, e a recusa "outro ponto" do after-restore mandava rodar o `posts:before-restore` com o
     `--desde` novo — no banco já restaurado, que guardava uma lista vazia por cima da boa (o backup
@@ -7969,6 +8151,62 @@ qualquer tamanho de mídia.
   (Fase E) ou que não se aplica — e a checagem 8, item [ ] sem nota: os 205 itens abertos que
   estavam sem nota ganharam uma — 195 de triagem → Fase E (sem teste que os cite nem conferência
   item a item), 9 da ponte `media-tmp` "não se aplica" e APROVACAO-184 com o roteiro do e-mail.
+
+- **Fase E (revisão), proteção ao voltar o banco** — cada item com teste que falha sem ele
+  (provado com o código de antes) ou checagem da documentação provada por mutação no DEPLOY.md
+  real:
+  - *Papel mudado depois do ponto:* o `posts:before-restore` lia da auditoria só o
+    `member_removed`, e o papel rebaixado (o gestor que virou criador, o admin que virou gestor)
+    voltava com o banco, com o acesso maior. Agora `RevokedAccess.roleChanges` guarda, por pessoa,
+    o papel de antes do primeiro `role_changed` desde o ponto e o de depois do último
+    (`ULID:de:para`, `mergeRoleChanges`; ida e volta ao mesmo papel some). O after-restore, com a
+    trava consultiva do último proprietário (a do "Mudar papel" e do "Desativar") pega antes de
+    tudo, **reaplica só os rebaixamentos** (`isRoleDemotion`: mesmo tipo de usuário e papel menor;
+    `users.role`, `client_user.role`, revoga os links do e-mail de quem deixa de ser
+    `client_admin` e audita `role_changed` sem autor) e **imprime** o que não reaplica: a promoção
+    (o banco devolve o papel menor; refazer pela tela, se ainda vale) e o rebaixamento do último
+    proprietário ativo (nunca é feito). O before-restore lista cada mudança e, no resumo dos
+    acessos retirados ("O posts:after-restore os retira de novo"), conta só os rebaixamentos
+    (`papel(is) rebaixado(s)`, `revokedAccessCounts`/`roleChangeCounts`): a promoção aparece à
+    parte, "papel(is) promovido(s) a refazer pela tela" na linha da lista guardada, porque o
+    after-restore não a reaplica (antes ela entrava como acesso retirado que ele "retira de
+    novo"; teste "papel mudado depois do backup (E1, §32): …" e, no unitário, "somar listas
+    guarda uma mudança por pessoa…"); o
+    `posts:laravel-rollback` imprime o SQL que rebaixa no Laravel também — `DELETE`/`INSERT` em
+    `model_has_roles` (o spatie, papel por pessoa; o Laravel não muda papel pela tela) e `UPDATE
+    client_user`, com a guarda do último proprietário numa tabela derivada (o MySQL não lê a tabela
+    que altera, erro 1093) — e a conferência devolve quem ainda está com o papel antigo; a
+    promoção ele só lista (no Laravel a pessoa continua com o papel menor). Testes:
+    `tests/integration/cli/restore-guard.test.ts` ("papel mudado depois do backup (E1, §32): …" e
+    "o último proprietário ativo nunca perde o papel no after-restore: …"),
+    `tests/integration/import/restore-guard-laravel.test.ts` ("papéis mudados no sistema novo (E1,
+    §32): …", no MariaDB) e `tests/unit/publishing/restore-guard-rules.test.ts`.
+  - *Ordem das travas do after-restore:* ver seção 21 (decisão final da Fase E);
+    `tests/integration/cli/restore-guard-lock-order.test.ts`.
+  - *Sem a lista (banco antigo perdido):* o `WITHOUT_LIST` da CLI, a `restoreInvalidMessage` e a
+    última caixa da trava da 8.4 não falavam das sessões nem dos convites aceitos depois do backup.
+    Agora mandam encerrar todas as sessões com o comando novo `cli sessions:end-all`
+    (`endAllSessions`; as do banco restaurado são as da hora do backup, e a de quem saiu ou foi
+    desativado depois voltaria a valer; rodar de novo encerra só as abertas desde então) e revogar
+    em "Convites pendentes" os convites aceitos depois do backup (voltam pendentes, com o link do
+    e-mail valendo), além de rebaixar de novo os papéis. Testes:
+    `tests/integration/cli/cli.test.ts` ("sessions:end-all encerra todas as sessões — equipe e
+    clientes, …") e a caixa do banco perdido na checagem da 8.4.
+  - *Recomeçar do zero:* o `migrate.js` num banco vazio imprime o link de primeiro acesso; o passo
+    2 do 6.9 manda ignorá-lo (um proprietário criado por ele faria o importador recusar o banco
+    com dados), e a checagem do recomeçar exige isso.
+  - *Checagens da documentação endurecidas:* no 6.14, a saída da manutenção por paráfrase antes
+    do SQL ("tire do modo de manutenção", "desfaça o 6.3", `php artisan up`, o `` `down` ``
+    sozinho) e a regra invertida (tirar "antes do passo 3", o SQL "depois de tirar", a trava que
+    manda tirar "sem conferir") são pegas; o 6.12 e a linha "Posts agendados não saem" da seção 12
+    precisam citar o aviso "A publicação está suspensa" (o título lido de `SYSTEM_HEALTH_TEXT`) e
+    o `posts:due`; na 8.5, nenhum `up`/`start` do `web` ou do `worker` entre o `stop` e o `tar`.
+    Cada uma provada por mutação no DEPLOY.md real (a checagem da base deixava passar). Na 8.4,
+    a frase que põe os papéis mudados fora da lista ("Papéis mudados … não entram na lista",
+    "ficam fora da lista") é citada: eles entram nela (o after-restore rebaixa de novo o
+    rebaixado e mostra o promovido); só as senhas trocadas ficam de fora (teste "restauração
+    (8.4): dizer que os papéis mudados depois do backup ficam fora da lista … é citado; só as
+    senhas ficam de fora").
 
 ### O que fica para a Fase E
 

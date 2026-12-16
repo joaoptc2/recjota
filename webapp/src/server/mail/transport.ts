@@ -63,9 +63,10 @@ export function clearSentMail(): void {
 /**
  * Prazos do SMTP (B-15, VS-01). Sem eles valiam os do nodemailer: 2 min para conectar e
  * **10 min** de silêncio do servidor, e um SMTP lento, mudo ou com a porta descartada por
- * firewall prendia cada job `send-mail` por minutos. A fila `mail` tem 5 vagas e leva também os
- * `send-push`: cinco envios presos paravam e-mails e avisos no aparelho, e no encerramento o
- * job era abandonado aos 48 s (`jobsTimeoutMs`) e voltava como travado (e-mail repetido).
+ * firewall prendia cada job `send-mail` por minutos. A fila `mail` tem 5 vagas (até a Fase E levava
+ * também os `send-push`, que hoje têm a fila `push`, §8.1): cinco envios presos paravam os e-mails,
+ * e no encerramento o job era abandonado aos 48 s (`jobsTimeoutMs`) e voltava como travado
+ * (e-mail repetido).
  *
  * - `connectionTimeout` (10 s): conectar, com o DNS e a saudação inclusos (o nodemailer 10
  *   limita os dois pelo que resta dele).

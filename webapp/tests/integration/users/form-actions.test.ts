@@ -15,6 +15,7 @@ import {
   toggleUserActiveAction,
 } from '@/server/modules/users/form-actions';
 import { RoleName } from '@/shared/enums';
+import { FOCUS_AFTER_LOGIN_COOKIE } from '@/shared/focus-after-login';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createInvitation, createUser, FACTORY_PASSWORD } from '../../helpers/factories';
 import { useInlineMail } from '../../helpers/mail';
@@ -111,6 +112,47 @@ describe('funções para Server Actions (usuários)', () => {
     expect(fakeRequest.cookies.has(SESSION_COOKIE)).toBe(true);
     const missing = await acceptInvitationAction('b'.repeat(64), form({ name: 'X' }));
     expect(missing).toMatchObject({ ok: false, status: 404 });
+  });
+
+  it('as três entradas (login, aceite de convite, primeiro acesso) gravam o aviso de foco com o destino: cookie curto, sem segredo, legível pelo navegador (§15)', async () => {
+    const focusCookie = () => fakeRequest.cookies.get(FOCUS_AFTER_LOGIN_COOKIE);
+    await createUser({ role: RoleName.Gestor, email: 'g@agencia.test' });
+    await loginAction(
+      form({ email: 'g@agencia.test', password: FACTORY_PASSWORD, voltar: '/painel/clientes' }),
+    );
+    expect(focusCookie()?.value).toBe('/painel/clientes');
+    expect(focusCookie()?.options).toMatchObject({
+      httpOnly: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 60,
+    });
+
+    resetFakeRequest();
+    const failed = await loginAction(form({ email: 'g@agencia.test', password: 'errada' }));
+    expect(failed.ok).toBe(false);
+    expect(focusCookie()).toBeUndefined();
+
+    resetFakeRequest();
+    const { token } = await createInvitation({ email: 'novo@agencia.test', role: RoleName.Gestor });
+    await acceptInvitationAction(
+      token,
+      form({ name: 'Novo', password: 'senha-123-ok', passwordConfirmation: 'senha-123-ok' }),
+    );
+    expect(focusCookie()?.value).toBe('/painel');
+
+    await resetDb();
+    resetFakeRequest();
+    await createFirstOwnerAction(
+      form({
+        name: 'Ana',
+        email: 'ana@agencia.test',
+        password: 'senha-longa-1',
+        passwordConfirmation: 'senha-longa-1',
+        chave: firstAccessKey(),
+      }),
+    );
+    expect(focusCookie()?.value).toBe('/painel');
   });
 
   it('ações autenticadas usam o usuário do cookie; sem sessão redirecionam para o login', async () => {

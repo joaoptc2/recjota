@@ -4,6 +4,7 @@ import { getRequestMeta } from '@/server/auth/request-meta';
 import {
   clearSessionCookie,
   createSession,
+  markFocusAfterLogin,
   readSessionToken,
   replaceSessionCookie,
 } from '@/server/auth/session';
@@ -60,6 +61,7 @@ export async function loginAction(formData: FormData): Promise<ActionResult> {
       meta,
     );
     await replaceSessionCookie(result.token, result.session.expiresAt);
+    await markFocusAfterLogin(result.redirectTo);
     return { ok: true, redirectTo: result.redirectTo };
   } catch (error) {
     return actionFailure(error, { values: emailValue(formData) });
@@ -120,6 +122,7 @@ export async function acceptInvitationAction(
       meta,
     );
     await replaceSessionCookie(result.token, result.session.expiresAt);
+    await markFocusAfterLogin(result.redirectTo);
     return { ok: true, redirectTo: result.redirectTo };
   } catch (error) {
     return actionFailure(error, { values: name === undefined ? {} : { name: name.trim() } });
@@ -144,6 +147,7 @@ export async function createFirstOwnerAction(formData: FormData): Promise<Action
     const result = await createFirstOwner(fields);
     const { token, session } = await createSession(result.user.id, meta);
     await replaceSessionCookie(token, session.expiresAt);
+    await markFocusAfterLogin(ROUTES.agencyHome);
     return { ok: true, redirectTo: ROUTES.agencyHome };
   } catch (error) {
     return actionFailure(error, {
