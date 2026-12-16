@@ -386,9 +386,12 @@ describe.skipIf(skip)('importador do Laravel', () => {
     expect(report.outcome).toBe('failed');
     expect(report.failure).toContain('O banco do webapp já tem dados (users)');
     expect(report.failure).toContain(START_OVER);
-    // Recomeçar zera também o Redis e, se o worker já ligou, manda listar o que ele publicou.
+    // Recomeçar zera também o Redis e guarda, antes de apagar, a lista do que o sistema novo
+    // publicou ou mudou, para aplicá-la depois da reimportação (ARQUITETURA §32).
     expect(START_OVER).toContain('docker compose exec redis redis-cli FLUSHALL');
-    expect(START_OVER).toContain('se o worker já ligou, antes de apagar liste os posts');
+    expect(START_OVER).toContain('posts:before-restore --desde=importacao');
+    expect(START_OVER).toContain('posts:after-restore --desde=importacao');
+    expect(START_OVER.indexOf('posts:before-restore')).toBeLessThan(START_OVER.indexOf('dropdb'));
     expect((await getDb().select({ id: users.id }).from(users)).map((row) => row.id)).toEqual([
       owner.id,
     ]);

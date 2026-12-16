@@ -144,8 +144,10 @@ isto".
 posts parados com o cliente, as publicações com falha, as contas cujo acesso
 vai vencer, as suas tarefas e as próximas publicações. Cada bloco vazio diz o
 que acontece quando houver algo. No fim da tela fica o botão "Avisos neste
-aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app)),
-para quem recebe avisos.
+aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app))
+para quem recebe avisos da agência: o Gestor e o Criador ligados a algum
+cliente, e o Proprietário e o Administrador só enquanto algum cliente estiver
+sem gestor (são eles que recebem, então, o aviso de publicação com falha).
 
 ---
 
@@ -162,8 +164,9 @@ para quem recebe avisos.
 4. Escolha a "Situação": "Ativo", "Pausado" ou "Encerrado".
 5. Clique em "Cadastrar cliente" ("Cancelar" volta sem salvar).
 
-**Editar.** Na página do cliente, "Editar cliente" abre os dados, a "Logo"
-("Enviar logo", "Remover logo") e a "Configuração de aprovação".
+**Editar.** Na página do cliente, "Editar cliente" abre os dados (mude o que
+precisar e clique em "Salvar dados do cliente"), a "Logo" ("Enviar logo",
+"Remover logo") e a "Configuração de aprovação".
 
 **Configuração de aprovação.** Em "Editar configuração":
 
@@ -204,8 +207,9 @@ no topo da tela.
 - **Enviar:** clique em "Enviar arquivos". São aceitos JPEG, PNG, WebP, GIF,
   MP4 e MOV, até 100 MB por arquivo. Logo depois do envio aparece "A miniatura
   está sendo gerada e aparece em instantes.".
-- **Pastas:** "Nova pasta", "Renomear" e "Excluir pasta". "Todas as mídias"
-  mostra tudo; "Sem pasta" mostra o que não está em nenhuma.
+- **Pastas:** "Nova pasta" (dê o nome e clique em "Criar pasta"), "Renomear"
+  ("Salvar nome") e "Excluir pasta". "Todas as mídias" mostra tudo; "Sem pasta"
+  mostra o que não está em nenhuma.
 - **Buscar:** use "Buscar" (pelo nome do arquivo) e "Tipo", e clique em
   "Filtrar".
 - **Mover ou excluir vários:** marque os arquivos (ou "Selecionar todas desta
@@ -313,9 +317,11 @@ O "Calendário" mostra os posts e eventos do cliente escolhido.
 3. "Todas as tarefas" e "Só as minhas" alternam o que aparece.
 
 **Campanhas.** Agrupam os posts de um lançamento ou de uma data. Em
-"Campanhas", clique em "Nova campanha" e preencha "Nome", "Objetivo
-(opcional)", "Início (opcional)", "Fim (opcional)" e "Cor". Em cada campanha,
-"Ver no calendário" filtra o calendário por ela e "Editar" muda os dados.
+"Campanhas", clique em "Nova campanha", preencha "Nome", "Objetivo
+(opcional)", "Início (opcional)", "Fim (opcional)" e "Cor" e clique em "Criar
+campanha". Em cada campanha,
+"Ver no calendário" filtra o calendário por ela e "Editar" muda os dados
+("Salvar campanha").
 
 **Briefings.** Registram o que o cliente pediu. Em "Briefings", clique em
 "Novo briefing", preencha "Título" e "Briefing (opcional)" e clique em
@@ -325,8 +331,9 @@ O "Calendário" mostra os posts e eventos do cliente escolhido.
 **Eventos do calendário.** Reuniões, prazos e datas comemorativas. Clique em
 "Novo evento" e preencha "Título", "Tipo" ("Reunião", "Prazo", "Campanha",
 "Data comemorativa" ou "Outro"), "Dia" e, se quiser, "Começa às (opcional)",
-"Termina às (opcional)", "Local (opcional)" e "Descrição (opcional)". No
-evento, "Editar evento" e "Excluir evento".
+"Termina às (opcional)", "Local (opcional)" e "Descrição (opcional)", e
+clique em "Criar evento". No evento, "Editar evento" (com "Salvar evento") e
+"Excluir evento".
 
 ---
 
@@ -462,7 +469,9 @@ entender um post que não saiu; "Fechar histórico" fecha a lista.
 no computador:
 
 - na agência, quando um cliente decide um post que você acompanha e quando uma
-  publicação no Instagram falha (o botão fica no fim do "Painel");
+  publicação no Instagram falha (o botão fica no fim do "Painel"). Ele aparece
+  para o Gestor e o Criador ligados a algum cliente; para o Proprietário e o
+  Administrador, só enquanto algum cliente estiver sem gestor;
 - no portal, quando um post precisa da sua aprovação (só para o "Aprovador do
   cliente", em "Seu painel").
 

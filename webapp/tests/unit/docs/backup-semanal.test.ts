@@ -233,14 +233,30 @@ describe('backup semanal do DEPLOY.md (8.2), rodado com o disco simulado', () =>
   });
 
   it('a conta do disco do guia (seção 1) cobre o pico: o volume, as duas cópias semanais e a cifrada da 8.3', () => {
-    expect(deploy).toContain('40 GB + 4× o tamanho da pasta `storage/app` do Laravel');
-    expect(weeklyScript()).toContain('precisa_kb=$((volume_kb + 2097152))');
-    // Logo depois do backup (duas cópias), cabe a cópia cifrada da 8.3 com 2 GB de folga, para
-    // qualquer mídia, enquanto o sistema couber nos 40 GB menos a folga.
-    for (const volumeGb of [5, 30, 200]) {
-      const free = 40 + 4 * volumeGb - 15 - 3 * volumeGb;
-      expect(free - volumeGb, `${volumeGb} GB`).toBeGreaterThanOrEqual(2);
+    // Os números vêm do guia e do script, não deste teste: a base e o múltiplo da mídia (seção 1),
+    // a folga que o script exige e quantas cópias ficam depois de cada execução.
+    const disk =
+      /\| Disco \| \d+ GB SSD \| (\d+) GB \+ (\d+)× o tamanho da pasta `storage\/app` do Laravel \|/.exec(
+        deploy,
+      );
+    const slackKb = /^precisa_kb=\$\(\(volume_kb \+ (\d+)\)\)$/m.exec(weeklyScript());
+    const keep = /\| sort -r \| tail -n \+(\d+) \| xargs -r rm -f --$/m.exec(weeklyScript());
+    expect(disk, 'linha do disco na seção 1').not.toBeNull();
+    expect(slackKb, 'folga do script').not.toBeNull();
+    expect(keep, 'retenção do script').not.toBeNull();
+    const baseGb = Number(disk?.[1]);
+    const multiple = Number(disk?.[2]);
+    const slackGb = Number(slackKb?.[1]) / GB;
+    // `tail -n +N` apaga a partir da N-ésima: ficam N-1 antes da nova, N depois dela.
+    const copiesAfter = Number(keep?.[1]);
+    const systemGb = 15; // o sistema, as imagens, os logs e 14 dias de backup do banco
+    // Logo depois do backup, com a mídia no volume e as cópias semanais, cabe a cópia cifrada da
+    // 8.3 (do tamanho de uma cópia) com a folga do script — para qualquer tamanho de mídia.
+    for (const volumeGb of [5, 30, 200, 1000]) {
+      const free = baseGb + multiple * volumeGb - systemGb - volumeGb - copiesAfter * volumeGb;
+      expect(free - volumeGb, `${volumeGb} GB de mídia`).toBeGreaterThanOrEqual(slackGb);
     }
+    expect([baseGb, multiple, slackGb, copiesAfter]).toEqual([40, 4, 2, 2]);
   });
 });
 

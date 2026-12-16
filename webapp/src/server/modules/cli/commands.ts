@@ -16,8 +16,20 @@ import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-da
 import { clientWasErased } from '@/server/modules/lgpd/records';
 import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
 import { dispatchAccountMetrics, dispatchPostMetrics } from '@/server/modules/metrics/collection';
-import { cancelDuePost } from '@/server/modules/publishing/actions/cancel-due-post';
+import {
+  CANCEL_DUE_MESSAGES,
+  cancelDuePost,
+} from '@/server/modules/publishing/actions/cancel-due-post';
 import { type DuePost, listPostsDueForPublishing } from '@/server/modules/publishing/queries';
+import {
+  applyRestoreList,
+  type GuardCandidate,
+  type GuardResult,
+  listGuardCandidates,
+  protectPost,
+  readRestoreList,
+  saveRestoreList,
+} from '@/server/modules/publishing/restore-guard';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import {
   FailedJobGoneError,
@@ -28,6 +40,14 @@ import { runLogRetention } from '@/server/modules/system/retention';
 import { MediaProcessingStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
+import {
+  GUARD_TEXT,
+  laravelRollbackSql,
+  parseRestorePoint,
+  RESTORE_LIST_MAX_AGE_HOURS,
+  RESTORE_POINT_HELP,
+  type RestorePoint,
+} from '@/shared/rules/restore-guard';
 import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
 
 /**
@@ -136,6 +156,52 @@ function duePostLine(post: DuePost): string {
   return `${post.ulid}  ${post.clientName}  ${account}  ${PostType.label(post.type)}  ${PostStatus.label(post.status)}  ${when}  "${excerpt}"`;
 }
 
+const utcMinute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+/** O comando completo da CLI no shell da VPS (o worker parado: `run`, não `exec`). */
+const CLI_RUN = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
+
+/** Uma linha da lista do `posts:before-restore`. */
+function candidateLine(candidate: GuardCandidate): string {
+  const client = candidate.clientName ?? 'cliente excluído';
+  const now = `situação agora: ${PostStatus.label(candidate.status)}${candidate.deleted ? ', excluído' : ''}`;
+  return candidate.group === 'published' && candidate.publishedAt !== null
+    ? `${candidate.ulid}  ${client}  publicado em ${utcMinute(candidate.publishedAt)} (${now})`
+    : `${candidate.ulid}  ${client}  alterado em ${utcMinute(candidate.updatedAt)} (${now})`;
+}
+
+/** Uma linha do `posts:after-restore`. */
+function guardResultLine(result: GuardResult, point: RestorePoint): string {
+  if (result.kind === 'missing') {
+    return `${result.ulid}  não existe no banco restaurado (criado ${point.after}): nada a fazer.`;
+  }
+  const head = `${result.ulid}  ${result.clientName ?? 'cliente excluído'}`;
+  switch (result.kind) {
+    case 'canceled':
+      return `${head}  publicado ${point.after}: estava "${PostStatus.label(result.previousStatus)}", agora "Cancelado" (links de aprovação revogados).`;
+    case 'drafted':
+      return `${head}  alterado ${point.after}: estava "${PostStatus.label(result.previousStatus)}", voltou a "Rascunho" (links de aprovação revogados) — a equipe confere e reenvia pela tela.`;
+    case 'unchanged':
+      return `${head}  ${GUARD_TEXT.reason[result.reason]}: nada a fazer.`;
+    case 'locked':
+      return `${head}  o worker está publicando este post agora: pare o worker (docker compose stop worker) e rode de novo daqui a 15 minutos.`;
+  }
+}
+
+/** Lê o `--desde` do posts:before-restore e do posts:after-restore. */
+function restorePointOption(values: Values, io: CliIo, now: Date): RestorePoint | null {
+  const raw = values.desde;
+  if (typeof raw !== 'string') {
+    io.err(`Informe o ponto para o qual o banco volta: ${RESTORE_POINT_HELP}`);
+    return null;
+  }
+  const point = parseRestorePoint(raw, now);
+  if (point === null) {
+    io.err(RESTORE_POINT_HELP);
+  }
+  return point;
+}
+
 const intOption = (name: string, max: number) =>
   z
     .string()
@@ -206,6 +272,10 @@ export const CLI_TEXT = Object.freeze({
     `${count} post(s) sairiam assim que o worker ligar. Confira cada um no perfil do cliente no Instagram: o que já está lá, cancele antes de ligar o worker (cli posts:cancel <ULID>); o que não está sai normalmente. Um Story some do perfil depois de 24 h: não o confira pelo perfil (DEPLOY.md, 8.4).`,
   postNotFound:
     'Post não encontrado: confira o ULID (a lista de cli posts:due, ou o código do endereço /painel/posts/<ULID>).',
+  /** O começo da última linha do posts:after-restore que deu certo (a trava do DEPLOY.md cita). */
+  restoreDone: 'Pronto: nenhum post da lista volta a sair pelo worker',
+  /** O posts:laravel-rollback sem nada a fazer (o DEPLOY.md, 6.14, cita). */
+  rollbackNothing: 'Nada a fazer no Laravel',
   artisanOptions: (flags: readonly string[]) =>
     `${flags.join(', ')}: opções do Artisan que não mudam nada aqui (a CLI sempre responde em texto, sem perguntas além da confirmação da exclusão).`,
 });
@@ -607,12 +677,129 @@ export const COMMANDS: readonly CliCommand[] = [
     },
   },
   {
-    name: 'posts:cancel',
-    usage: 'posts:cancel <ULID do post>',
+    name: 'posts:before-restore',
+    usage:
+      'posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz | "AAAA-MM-DD HH:MM" | importacao>',
     summary:
-      'Tira da fila um post que o worker publicaria (agora, como os da lista de posts:due, ou na data marcada) e que já está no Instagram (depois de restaurar um backup ou de recomeçar a importação): ele fica "Cancelado" e o worker não o publica de novo.',
+      'Antes de restaurar um backup do banco ou de recomeçar a importação (com o banco ainda atual e o worker parado): lista e guarda os posts publicados ou alterados desde o ponto para o qual o banco volta, para o posts:after-restore protegê-los.',
+    options: { desde: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const now = deps.now();
+      const point = restorePointOption(values, io, now);
+      if (point === null) {
+        return EXIT.usage;
+      }
+      const candidates = await listGuardCandidates(systemContext(), point);
+      for (const candidate of candidates) {
+        io.out(candidateLine(candidate));
+      }
+      const list = await saveRestoreList(point, candidates, now);
+      const next = `${CLI_RUN} posts:after-restore --desde=${String(values.desde).trim()}`;
+      io.out(
+        candidates.length === 0
+          ? `Nenhum post foi publicado nem alterado ${point.since}. A lista (vazia) foi guardada. Depois de restaurar, antes de ligar o worker, rode mesmo assim: ${next}`
+          : `Lista guardada: ${list.published.length} post(s) publicado(s) e ${list.changed.length} alterado(s) ${point.since}. Depois de restaurar, antes de ligar o worker, rode: ${next}`,
+      );
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'posts:after-restore',
+    usage: 'posts:after-restore --desde=<o mesmo do posts:before-restore>',
+    summary:
+      'Depois de restaurar (ou de reimportar), antes de ligar o worker: aplica a lista do posts:before-restore — o publicado depois do ponto fica "Cancelado", o alterado volta a "Rascunho", e os links de aprovação deles são revogados.',
+    options: { desde: { type: 'string' } },
+    async run(values, _positionals, io, deps) {
+      const now = deps.now();
+      const point = restorePointOption(values, io, now);
+      if (point === null) {
+        return EXIT.usage;
+      }
+      const before = `${CLI_RUN} posts:before-restore --desde=${String(values.desde).trim()}`;
+      const read = await readRestoreList(point, now);
+      if (read.kind !== 'ok') {
+        const why = {
+          missing: `Nenhuma lista guardada para ${point.label}.`,
+          invalid: 'A lista guardada está ilegível.',
+          other_point:
+            read.kind === 'other_point'
+              ? `A lista guardada é de outro ponto (${read.list.pointLabel}); o --desde pediu ${point.label}: confira o --desde.`
+              : '',
+          expired:
+            read.kind === 'expired'
+              ? `A lista guardada foi feita em ${utcMinute(new Date(read.list.createdAt))}, há mais de ${RESTORE_LIST_MAX_AGE_HOURS} horas: o que mudou depois dela não está nela.`
+              : '',
+        }[read.kind];
+        io.err(
+          `${why} A lista sai do banco antigo, antes de restaurar: ${before}. Se o banco antigo não existe mais (servidor perdido), não há lista: antes de ligar o worker, confira no perfil do cliente no Instagram cada post do posts:due e os que aguardam aprovação com a data já passada, e cancele o que já está lá com posts:cancel --ja-publicado <ULID> (DEPLOY.md, 8.4).`,
+        );
+        return EXIT.failed;
+      }
+      const results = await applyRestoreList(systemContext(), read.list, now);
+      for (const result of results) {
+        io.out(guardResultLine(result, point));
+      }
+      const locked = results.filter((result) => result.kind === 'locked').length;
+      if (locked > 0) {
+        io.err(
+          `${locked} post(s) travado(s) pelo worker: não ligue o worker. Pare-o (docker compose stop worker) e rode este comando de novo daqui a 15 minutos.`,
+        );
+        return EXIT.failed;
+      }
+      const count = (kind: GuardResult['kind']) =>
+        results.filter((result) => result.kind === kind).length;
+      io.out(
+        `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança. Agora confira o posts:due antes de ligar o worker.`,
+      );
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'posts:laravel-rollback',
+    usage: 'posts:laravel-rollback',
+    summary:
+      'Plano de volta ao Laravel: lista o que o sistema novo publicou ou mudou desde a importação e imprime o SQL que, no phpMyAdmin do Laravel, cancela o publicado, devolve o resto a rascunho e revoga os links de aprovação deles — antes de recriar o cron do Laravel.',
+    async run(_values, _positionals, io) {
+      const point = parseRestorePoint('importacao', new Date()) as RestorePoint;
+      const candidates = await listGuardCandidates(systemContext(), point);
+      const published = candidates.filter((c) => c.group === 'published');
+      const changed = candidates.filter((c) => c.group === 'changed');
+      const sqlText = laravelRollbackSql(
+        published.map((c) => c.ulid),
+        changed.map((c) => c.ulid),
+      );
+      if (sqlText === null) {
+        io.out(
+          `${CLI_TEXT.rollbackNothing}: o sistema novo não publicou nem mudou nenhum post desde a importação.`,
+        );
+        return EXIT.ok;
+      }
+      io.out(`O que o sistema novo publicou ou mudou desde a importação (${candidates.length}):`);
+      for (const candidate of candidates) {
+        const client = candidate.clientName ?? 'cliente excluído';
+        io.out(
+          candidate.group === 'published' && candidate.publishedAt !== null
+            ? `${candidate.ulid}  ${client}  publicado pelo sistema novo em ${utcMinute(candidate.publishedAt)} → no Laravel fica "Cancelado"`
+            : `${candidate.ulid}  ${client}  mudou no sistema novo (agora: ${PostStatus.label(candidate.status)}${candidate.deleted ? ', excluído' : ''}; agendamento: ${candidate.scheduledAt === null ? 'sem data' : utcMinute(candidate.scheduledAt)}) → no Laravel volta a "Rascunho": reagende lá o que ainda deve sair`,
+        );
+      }
+      io.out('Cole no phpMyAdmin do Laravel (aba SQL) e execute:');
+      for (const statement of sqlText.statements) {
+        io.out(statement);
+      }
+      io.out('Depois rode esta conferência: ela não pode devolver nenhuma linha.');
+      io.out(sqlText.check);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'posts:cancel',
+    usage: 'posts:cancel <ULID do post> [--ja-publicado]',
+    summary:
+      'Tira da fila um post que o worker publicaria (agora, como os da lista de posts:due, ou na data marcada) e que já está no Instagram: ele fica "Cancelado" e o worker não o publica de novo. Com --ja-publicado, cancela de qualquer situação (também "Aguardando cliente" ou rascunho) e revoga os links de aprovação.',
+    options: { 'ja-publicado': { type: 'boolean' } },
     positionals: true,
-    async run(_values, positionals, io, deps) {
+    async run(values, positionals, io, deps) {
       const parsed = z
         .string()
         .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/i, {
@@ -629,6 +816,31 @@ export const COMMANDS: readonly CliCommand[] = [
         return EXIT.usage;
       }
       const ulid = parsed.data.toUpperCase();
+      if (values['ja-publicado'] === true) {
+        const result = await protectPost(
+          systemContext(),
+          { postUlid: ulid, group: 'published', manual: true },
+          deps.now(),
+        );
+        switch (result.kind) {
+          case 'missing':
+            io.err(CLI_TEXT.postNotFound);
+            return EXIT.failed;
+          case 'locked':
+            io.err(CANCEL_DUE_MESSAGES.locked);
+            return EXIT.failed;
+          case 'unchanged':
+            io.out(
+              `Post ${result.ulid} (${result.clientName ?? 'cliente excluído'}) ${GUARD_TEXT.reason[result.reason]}: o worker não o publica; nada a fazer.`,
+            );
+            return EXIT.ok;
+          default:
+            io.out(
+              `Post ${result.ulid} (${result.clientName ?? 'cliente excluído'}) cancelado: estava "${PostStatus.label(result.previousStatus)}"; agora fica "Cancelado" (não volta pela tela) e os links de aprovação dele foram revogados. O worker não o publica, e o cliente não o aprova de novo.`,
+            );
+            return EXIT.ok;
+        }
+      }
       try {
         const result = await cancelDuePost(systemContext(), { postUlid: ulid }, deps.now());
         io.out(

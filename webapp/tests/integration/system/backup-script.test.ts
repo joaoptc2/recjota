@@ -113,6 +113,67 @@ describe('docker/backup.sh', () => {
     }
   });
 
+  it('restaurar um backup de antes de uma migration nova (DEPLOY.md 8.4, também na volta de versão do 10.3): por cima do banco atual o psql para no meio (a tabela nova referencia uma antiga e o DROP do dump não a conhece); no banco apagado e recriado ele volta inteiro e a tabela nova some', async () => {
+    await createClient({ name: 'Padaria de antes da atualização' });
+    await run('sh', [SCRIPT, 'once'], { env: pgEnv(), timeout: 60_000 });
+    const [file] = (await readdir(dir)).filter((name) => parseBackupFilename(name) !== null);
+    const dump = gunzipSync(readFileSync(path.join(dir, file ?? '')));
+    const restored = `${new URL(getEnv().DATABASE_URL).pathname.slice(1)}_volta`;
+    const admin = new pg.Client({ connectionString: getEnv().DATABASE_URL });
+    await admin.connect();
+    const recreate = async () => {
+      await admin.query(`drop database if exists "${restored}" with (force)`);
+      await admin.query(`create database "${restored}"`);
+    };
+    const psql = async (database: string) => {
+      const child = execFile('psql', ['-q', '-v', 'ON_ERROR_STOP=1'], { env: pgEnv(database) });
+      let stderr = '';
+      child.stderr?.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.stdin?.end(dump);
+      const code = await new Promise<number | null>((resolve) => child.on('exit', resolve));
+      return { code, stderr };
+    };
+    const query = async (sql: string) => {
+      const client = new pg.Client({
+        connectionString: getEnv().DATABASE_URL.replace(/\/[^/?]+(\?|$)/, `/${restored}$1`),
+      });
+      await client.connect();
+      try {
+        return (await client.query(sql)).rows;
+      } finally {
+        await client.end();
+      }
+    };
+    try {
+      // O banco na versão de antes, e depois a atualização com uma migration nova que referencia
+      // tabelas antigas (como a 0007_report_requests, que aponta para clients e users).
+      await recreate();
+      expect((await psql(restored)).code).toBe(0);
+      await query(
+        'create table zz_tabela_nova (id bigserial primary key, client_id bigint references clients(id), user_id bigint references users(id))',
+      );
+      // Por cima: o psql para no meio (o DEPLOY.md não faz assim).
+      const over = await psql(restored);
+      expect(over.code).not.toBe(0);
+      expect(over.stderr).toMatch(/cannot drop constraint \w+_pkey/);
+      // Recriado, como o DEPLOY.md manda: volta inteiro, e a tabela da versão nova some.
+      await recreate();
+      const fresh = await psql(restored);
+      expect(fresh.code, fresh.stderr).toBe(0);
+      expect(await query("select to_regclass('public.zz_tabela_nova') as nova")).toEqual([
+        { nova: null },
+      ]);
+      expect((await query('select name from clients')).map((row) => row.name)).toEqual([
+        'Padaria de antes da atualização',
+      ]);
+    } finally {
+      await admin.query(`drop database if exists "${restored}" with (force)`);
+      await admin.end();
+    }
+  });
+
   it('falha do pg_dump: sai com erro, não deixa arquivo parcial, não roda a retenção e diz o que conferir (CLIENTES-062, CLIENTES-107, CLIENTES-291)', async () => {
     await oldFile('recjota-20200101-023000.sql.gz', 30);
     const env = { ...pgEnv(), PGPORT: '1' };

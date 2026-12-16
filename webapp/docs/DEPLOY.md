@@ -548,11 +548,13 @@ num horário sem posts agendados (o calendário do Laravel mostra).
   valendo depois.
 - Baixe o TTL do registro A de `<seu-domínio>` para 300 segundos.
 - Anote, para conferir as datas depois da importação (fim do 6.9): no Laravel,
-  abra um post **agendado** e um já **publicado** e anote de cada um o código do
-  fim do endereço da página (`/painel/posts/<ULID>`: 26 letras e números) e o
-  horário UTC do campo "Agendamento" (o que vem depois do travessão:
-  `… — <data> <hora> UTC`). No dia, o Laravel fica em manutenção e essa tela não
-  abre mais.
+  abra dois posts com data no campo "Agendamento" — um **agendado** e um já
+  **publicado** — e anote de cada um o código do fim do endereço da página
+  (`/painel/posts/<ULID>`: 26 letras e números) e o horário UTC do campo
+  "Agendamento" (o que vem depois do travessão: `… — <data> <hora> UTC`). Um post
+  publicado ao aprovar, sem data, mostra só `—` ali e não serve: escolha outro
+  publicado ou, se nenhum tiver data, um segundo agendado. No dia, o Laravel fica
+  em manutenção e essa tela não abre mais.
 
 ### 6.3 Parar o Laravel (antes de qualquer outra coisa)
 
@@ -787,8 +789,9 @@ docker compose exec postgres psql -U recjota recjota -c "select ulid, status, to
 ```
 
 - Para conferir: as duas linhas mostram, em `agendamento_utc`, o mesmo horário
-  UTC anotado do Laravel (6.2). Com outro `POSTGRES_USER`/`POSTGRES_DB` no
-  `.env`, troque `recjota` pelos seus (aqui e abaixo).
+  UTC anotado do Laravel (6.2) — nunca vazio (vazio é um post sem data: anote
+  outro). Com outro `POSTGRES_USER`/`POSTGRES_DB` no `.env`, troque `recjota`
+  pelos seus (aqui e abaixo).
 - Se diferem em horas: o `LARAVEL_DB_TIME_ZONE` está errado. Corrija no arquivo
   de segredos (6.6) com o fuso certo (6.4), carregue de novo e recomece do zero
   (abaixo). O worker não ligou: nada foi publicado.
@@ -797,27 +800,25 @@ docker compose exec postgres psql -U recjota recjota -c "select ulid, status, to
 
 Para apagar o que foi importado (dados errados, datas deslocadas) e importar de
 novo. A recusa do importador "O banco do webapp já tem dados" traz os mesmos
-comandos.
+comandos. Os passos são sempre os mesmos, com ou sem o worker já ligado.
 
-1. **Só se o worker já ligou** (depois do 6.11): o que ele publicou desde a
-   troca não está no dump do Laravel, voltaria "Agendado" (ou "Falhou", ou
-   "Publicando") na reimportação e sairia de novo no Instagram. Antes de
-   apagar, pare o worker e liste esses posts (troque o marcador pelo dia
-   anterior ao da troca, no formato `AAAA-MM-DD`):
-
-   ```bash
-   docker compose stop worker
-   docker compose exec postgres psql -U recjota recjota -c "select p.ulid, c.name as cliente, p.type as tipo, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<dia-anterior-à-troca>' order by p.published_at"
-   ```
-
-   Guarde a coluna `ulid`. O resto do que foi feito no sistema novo desde a
-   troca (posts criados ou editados, aprovações, mídias enviadas, pessoas,
-   contas reconectadas) se perde, como no plano de volta (6.14); contas com o
-   token renovado pelo sistema novo podem pedir "Reconectar".
-2. Apague e recrie o banco, zere o Redis e suba só o `web`:
+1. Pare o `web` e o `worker` e guarde a lista do que o sistema novo já publicou
+   ou mudou desde a importação (se o worker nunca ligou, ela sai vazia):
 
    ```bash
    docker compose stop web worker
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao
+   ```
+
+   A reimportação traz cada post como estava no Laravel: um publicado pelo
+   sistema novo voltaria "Agendado" ou "Aguardando cliente" e sairia de novo no
+   Instagram. A lista fica no volume `storage`, que o `dropdb` não apaga. O resto
+   do que foi feito no sistema novo desde a troca (posts criados, aprovações,
+   mídias enviadas, pessoas, contas reconectadas) se perde, como no plano de volta
+   (6.14); contas com o token renovado pelo sistema novo podem pedir "Reconectar".
+2. Apague e recrie o banco, zere o Redis e suba só o `web`:
+
+   ```bash
    docker compose exec postgres dropdb -U recjota recjota
    docker compose exec postgres createdb -U recjota recjota
    docker compose exec redis redis-cli FLUSHALL
@@ -829,18 +830,21 @@ comandos.
    cada post e mídia com os mesmos ids que a reimportação traz, e fariam o
    despacho e as miniaturas deles não saírem.
 3. Importe de novo (o comando do começo deste 6.9) e confira as datas.
-4. Se o passo 1 listou posts, tire cada um da fila (um por vez) e veja o que
-   ainda sairia:
+4. Aplique a lista e veja o que ainda sairia:
 
    ```bash
-   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID>
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
    ```
 
+   O `posts:after-restore` deixa "Cancelado" cada post que o sistema novo já
+   publicou (de qualquer situação, também "Aguardando cliente") e volta a
+   "Rascunho" o que ele mudou, e revoga os links de aprovação deles; a equipe
+   confere os rascunhos e reenvia o que ainda deve sair.
+
 **Trava — antes de ligar o worker de novo** (e depois, a do 6.11):
 
-- [ ] Cada `ulid` do passo 1 respondeu `cancelado` no `posts:cancel` (ou "não
-  seria publicado pelo worker": a reimportação o trouxe como rascunho).
+- [ ] O `posts:after-restore` terminou com `Pronto: nenhum post da lista volta a sair pelo worker`.
 - [ ] O `posts:due` mostra `Nenhum post seria publicado agora` ou só posts que
   você conferiu que não estão no Instagram (um Story some do perfil em 24 h:
   veja o 8.4).
@@ -964,46 +968,42 @@ Não cancele o plano da Hostinger antes disso.
 Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
 
 1. Na VPS: `docker compose stop worker` (para de publicar na hora).
-2. Ainda no sistema novo (o `web` continua no ar), anote o que foi feito desde
-   a troca: tudo isso **não existe** no banco do Laravel e se perde — posts
-   criados ou editados, aprovações e comentários, mídias enviadas, pessoas
-   convidadas, contas conectadas ou reconectadas. E liste **cada post
-   publicado** pelo sistema novo (troque o marcador pelo dia anterior ao da
-   troca, no formato `AAAA-MM-DD`; dias a mais não fazem mal, o passo 5 só mexe
-   no que o Laravel ainda publicaria):
+2. Ainda no sistema novo (o `web` continua no ar), gere a lista e o SQL para o
+   Laravel:
 
    ```bash
-   docker compose exec backup psql -c "select p.ulid, c.name as cliente, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<dia-anterior-à-troca>' order by p.published_at"
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback
    ```
 
-   Guarde a coluna `ulid`: para o Laravel, esses posts nunca saíram.
+   O comando lista cada post que o sistema novo publicou ou mudou desde a
+   importação e imprime o SQL que, no Laravel, deixa "Cancelado" o que já está
+   no Instagram (de qualquer situação, também "Aguardando cliente": senão o link
+   antigo o aprova e o cron do Laravel o publica de novo), volta a "Rascunho" o
+   que o sistema novo mudou (cancelou, excluiu, editou, reagendou ou aprovou: o
+   Laravel tem a versão antiga e a publicaria na data antiga) e revoga os links
+   de aprovação deles. Guarde a saída inteira. O resto do que foi feito desde a
+   troca não existe no banco do Laravel e se perde (posts criados, comentários,
+   mídias enviadas, pessoas convidadas, contas conectadas ou reconectadas):
+   anote.
 3. Volte o registro A do DNS para a Hostinger e espere o
    `dig +short <seu-domínio>` mostrar o IP dela. Volte o webhook da Meta para
    `https://<seu-domínio>/webhooks/instagram`.
 4. No Laravel (Gerenciador de Arquivos do hPanel): apague só o arquivo
    `storage/framework/down`. O site volta; o cron **continua desligado**, então
    nada é publicado ainda.
-5. No phpMyAdmin do Laravel (aba **SQL**), tire esses posts da fila do
-   Laravel, trocando a lista pelos `ulid` do passo 2:
-
-   ```sql
-   UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL
-   WHERE ulid IN ('<ulid-1>', '<ulid-2>')
-     AND status IN ('approved', 'scheduled', 'failed', 'publishing');
-   ```
-
-   Sem isso, o cron do Laravel publica de novo o que ele ainda tem como
-   aprovado, agendado, falho com nova tentativa ou "Publicando". É SQL porque
-   nenhuma tela do Laravel leva a "Cancelado" (editar o post tira da fila só o
-   aprovado e o agendado, não o falho nem o "Publicando"). Esses posts ficam
-   "Cancelado" no Laravel; avise os clientes.
+5. No phpMyAdmin do Laravel (aba **SQL**), cole e execute os `UPDATE` que o
+   passo 2 imprimiu, todos de uma vez, e depois o `SELECT` de conferência que ele
+   imprimiu em seguida. Se o passo 2 disse `Nada a fazer no Laravel`, pule este
+   passo. Avise a equipe: os posts que voltaram a "Rascunho" e ainda devem sair
+   precisam ser reagendados no Laravel, pelas telas dele; os "Cancelado" já estão
+   no Instagram.
 
 **Trava — não recrie o cron sem conferir:**
 
 - [ ] O worker da VPS está parado (`docker compose ps` não lista o `worker`
   rodando).
-- [ ] No phpMyAdmin, a mesma lista não devolve nenhuma linha:
-  `SELECT ulid, status FROM posts WHERE ulid IN ('<ulid-1>', '<ulid-2>') AND status IN ('approved', 'scheduled', 'failed', 'publishing');`
+- [ ] O `SELECT` de conferência do passo 2, no phpMyAdmin, não devolve nenhuma
+  linha (ou o passo 2 disse `Nada a fazer no Laravel`).
 
 6. Recrie a tarefa no hPanel › Tarefas Cron (a mesma que foi apagada no 6.3).
 7. Contas reconectadas ou com o token renovado pelo sistema novo podem pedir
@@ -1192,76 +1192,88 @@ abrir um arquivo cifrado: `gpg -o storage-<data>.tar.gz -d storage-<data>.tar.gz
 
 ### 8.4 Restaurar o banco
 
-Cuidado: substitui o banco inteiro pelo do backup. E volta cada post ao estado
-da hora do backup: um post publicado **depois** dela volta "Agendado" (ou
-"Falhou" com nova tentativa, ou "Publicando") e seria publicado de novo no
-Instagram assim que o worker ligasse — ou na data marcada, se saiu antes da
-hora. Por isso a restauração é feita com o worker parado e só termina depois da
-trava abaixo. Para restaurar um backup trazido de fora, copie antes para o
-volume: `docker compose cp recjota-<data>.sql.gz backup:/backups/`.
+Cuidado: substitui o banco inteiro pelo do backup, e cada post volta ao estado
+da hora do backup. Um post publicado **depois** dela volta "Agendado",
+"Aguardando cliente" ou rascunho e sairia de novo pelo worker ou por uma nova
+aprovação do cliente; um post cancelado, excluído ou editado depois dela volta
+como era e sairia na data antiga. Por isso a restauração começa guardando, com o
+banco atual, a lista do que mudou desde o backup, e o worker só liga depois de
+aplicá-la. Para restaurar um backup trazido de fora, copie antes para o volume:
+`docker compose cp recjota-<data>.sql.gz backup:/backups/`.
 
-Pare o `web` e o `worker` e, **se o banco atual ainda abre** (o caso de voltar
-uma versão, 10.3), liste o que foi publicado desde a hora do backup: é a lista
-exata do que não pode sair de novo. Troque o marcador pela data e a hora do
-nome do arquivo (`recjota-AAAAMMDD-HHMMSS.sql.gz`, em UTC) no formato
-`AAAA-MM-DD HH:MM`:
+1. Pare o `web` e o `worker` e guarde a lista do que foi publicado ou alterado
+   desde a hora do backup (o nome do arquivo é o ponto):
 
-```bash
-cd /srv/recjota/webapp
-docker compose stop web worker
-docker compose exec backup psql -c "select p.ulid, c.name as cliente, p.type as tipo, p.published_at from posts p join clients c on c.id = p.client_id where p.published_at >= '<data-e-hora-do-backup>+00' order by p.published_at"
-```
+   ```bash
+   cd /srv/recjota/webapp
+   docker compose stop web worker
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=recjota-<data>.sql.gz
+   ```
 
-Guarde a coluna `ulid` (se o banco não abre, pule o `psql`). Depois restaure,
-zere o Redis, suba só o `web` e veja o que o worker publicaria:
+   Se o banco atual não abre (o servidor foi perdido), esse comando falha: siga
+   sem ele e veja a última caixa da trava.
+2. Apague e recrie o banco e carregue o backup nele:
 
-```bash
-docker compose exec backup sh -c 'gunzip -c /backups/recjota-<data>.sql.gz | psql -v ON_ERROR_STOP=1'
-docker compose exec redis redis-cli FLUSHALL
-docker compose up -d web
-docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
-```
+   ```bash
+   docker compose exec postgres dropdb -U recjota recjota
+   docker compose exec postgres createdb -U recjota recjota
+   docker compose exec backup sh -c 'gunzip -c /backups/recjota-<data>.sql.gz | psql -v ON_ERROR_STOP=1'
+   ```
 
-O serviço `backup` já tem a conexão com o banco; o dump apaga e recria cada
-tabela. O `FLUSHALL` zera a fila do Redis: os jobs guardados de antes (os
-concluídos por 24 horas, os falhados por 14 dias) levam a chave de cada post e
-versão e atrapalhariam o despacho dos posts restaurados. Os agendadores voltam
-sozinhos quando o worker liga. O último comando lista o que o worker publicaria
-assim que ligar, com o formato de cada post (o `run` usa a imagem do worker só
-para a CLI; o worker não liga; com ele parado, o `exec worker` não funciona).
+   Recriar o banco é o que permite restaurar também um backup de antes de uma
+   versão nova (10.3): por cima do banco atual, as tabelas que a versão nova criou
+   fariam o `psql` parar no meio. O serviço `backup` já tem a conexão com o banco.
+   Com outro `POSTGRES_USER`/`POSTGRES_DB` no `.env`, troque `recjota` pelos seus.
+3. Zere o Redis, suba só o `web`, aplique a lista e veja o que o worker
+   publicaria:
+
+   ```bash
+   docker compose exec redis redis-cli FLUSHALL
+   docker compose up -d web
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-<data>.sql.gz
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
+   ```
+
+   O `FLUSHALL` zera a fila do Redis: os jobs guardados de antes (os concluídos
+   por 24 horas, os falhados por 14 dias) levam a chave de cada post e versão e
+   atrapalhariam o despacho dos posts restaurados. Os agendadores voltam sozinhos
+   quando o worker liga. O `posts:after-restore` deixa "Cancelado" o que foi
+   publicado depois do backup (de qualquer situação, também "Aguardando cliente")
+   e volta a "Rascunho" o que foi alterado, e revoga os links de aprovação deles;
+   a equipe confere os rascunhos e reenvia o que ainda deve sair. O `posts:due`
+   lista o que o worker publicaria assim que ligar, com o formato de cada post (o
+   `run` usa a imagem do worker só para a CLI; o worker não liga; com ele parado,
+   o `exec worker` não funciona).
 
 **Trava — antes de ligar o worker:**
 
-1. Cada `ulid` da lista de antes da restauração sai da fila, esteja ou não no
-   `posts:due` (um post publicado antes da hora volta agendado para uma data
-   que ainda não chegou):
-   `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID>`
-   — ele fica "Cancelado" no sistema.
-2. Para cada post que **ainda** aparece no `posts:due`, abra o perfil do
-   cliente no Instagram:
-   - se o post **já está lá** (saiu depois da hora do backup), cancele-o do
-     mesmo jeito;
-   - se **não está**, deixe: ele sai quando o worker ligar, como devia;
-   - um **Story** (o formato aparece na linha do `posts:due`) some do perfil 24 h
-     depois de publicado: restaurando mais de um dia depois, o perfil não serve
-     para conferir. Sem a lista de antes da restauração, veja o Arquivo de
-     stories no app do Instagram da conta (só a própria conta vê) ou pergunte ao
-     cliente antes de deixá-lo sair.
-
-- [ ] Todo `ulid` da lista de antes da restauração respondeu `cancelado` (ou
-  "não seria publicado pelo worker").
-- [ ] O `posts:due` de novo mostra `Nenhum post seria publicado agora` ou só
-  posts que você conferiu que não estão no Instagram.
+- [ ] O `posts:after-restore` terminou com `Pronto: nenhum post da lista volta a sair pelo worker`.
+- [ ] O `posts:due` mostra `Nenhum post seria publicado agora` ou só posts que
+  você conferiu, no perfil do cliente no Instagram, que não estão lá. O que já
+  está lá, cancele:
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID>`.
+  Um **Story** (o formato aparece na linha do `posts:due`) some do perfil 24 h
+  depois de publicado: restaurando mais de um dia depois, o perfil não serve
+  para conferir; veja o Arquivo de stories no app do Instagram da conta (só a
+  própria conta vê) ou pergunte ao cliente antes de deixá-lo sair.
+- [ ] Só se o banco antigo não abriu (sem lista, o `posts:after-restore`
+  recusa): confira no Instagram também os posts que aguardam aprovação com a data
+  já passada, e cancele o que já está lá com
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel --ja-publicado <ULID>`.
 
 ```bash
 docker compose up -d worker
 ```
 
-- Para conferir: o `psql` termina sem `ERROR`; o site abre e mostra os dados da
-  data do backup.
-- Se parar com `ERROR`: nada foi confirmado pela metade naquela instrução, mas
-  o banco pode ter ficado parcial. Restaure de novo de um backup bom (o worker
-  continua parado).
+- Para conferir: o site abre e mostra os dados da data do backup.
+- Se o `dropdb` disser que o banco está em uso: o `web` ou o `worker` ainda está
+  no ar (`docker compose ps`); pare-os e rode de novo.
+- Se o `psql` parar com `ERROR`: o banco ficou pela metade; repita o passo 2
+  inteiro com o mesmo backup (com o banco recriado, ele não depende do que havia
+  antes). Se parar de novo, o arquivo está danificado: repita o passo 2 com o
+  backup anterior e siga o passo 3 com o mesmo `--desde` de antes (a lista é do
+  ponto do backup danificado) — e confira no Instagram, como na última caixa da
+  trava, o que mudou entre os dois backups.
 
 ### 8.5 Restaurar o volume `storage`
 
@@ -1281,10 +1293,14 @@ banco).
 Restaure o backup mais recente num banco de teste, sem tocar no de produção:
 
 ```bash
-docker compose exec backup sh -c 'createdb recjota_teste && gunzip -c "$(ls -1t /backups/recjota-*.sql.gz | head -n 1)" | psql -q -v ON_ERROR_STOP=1 -d recjota_teste && psql -d recjota_teste -c "select count(*) as usuarios from users" && dropdb recjota_teste'
+docker compose exec backup sh -c 'dropdb --if-exists recjota_teste && createdb recjota_teste && gunzip -c "$(ls -1t /backups/recjota-*.sql.gz | head -n 1)" | psql -q -v ON_ERROR_STOP=1 -d recjota_teste && psql -d recjota_teste -c "select count(*) as usuarios from users" && dropdb recjota_teste'
 ```
 
-Para conferir: mostra o número de usuários e termina sem `ERROR`. Para o
+Para conferir: mostra o número de usuários e termina sem `ERROR`. Se der
+`ERROR`, o backup mais recente não restaura: avise quem mantém o sistema e teste
+o anterior (troque o `"$(ls … | head -n 1)"` por
+`/backups/recjota-<data>.sql.gz`); o banco de teste que sobrar sai sozinho no
+começo do próximo teste (`dropdb --if-exists`). Para o
 `storage`, liste um `.tar.gz`: `sudo tar -tzf /srv/recjota-backups/storage-<data>.tar.gz | head`.
 Confira também o backup semanal (`sudo tail -n 5 /var/log/recjota-backup.log`)
 e o espaço em disco: no `df -h`, a linha do `/` com menos de 80% em uso e o
@@ -1370,8 +1386,12 @@ mensagem diz o que usar). As opções globais do Artisan (`-q`, `-v`, `-n`,
 | Limpar temporários e reenfileirar miniaturas pendentes | `docker compose exec worker node /app/worker/dist/cli.js media:cleanup-temp` |
 | Gerar todas as miniaturas pendentes (depois da importação) | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
 | Exclusão definitiva (LGPD) de um cliente, também arquivado; pede o nome digitado | `docker compose exec worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>` |
+| Antes de restaurar um backup do banco (8.4) ou de recomeçar a importação (6.9): guardar a lista do que foi publicado ou alterado desde o ponto para o qual o banco volta | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz ou importacao>` |
+| Depois de restaurar ou de reimportar, antes de ligar o worker: aplicar a lista (o publicado fica "Cancelado", o alterado volta a "Rascunho", os links de aprovação deles são revogados) | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=<o mesmo de antes>` |
 | Ver o que o worker publicaria assim que ligar, com o formato de cada post (depois de restaurar um backup, 8.4, ou de recomeçar a importação, 6.9) | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` |
 | Tirar da fila um post que já está no Instagram, da lista do `posts:due` ou agendado para depois (fica "Cancelado") | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID do post>` |
+| Cancelar um post que já está no Instagram e voltou a aguardar aprovação ou a rascunho (sem a lista do `posts:before-restore`); revoga os links de aprovação dele | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID do post> --ja-publicado` |
+| Plano de volta ao Laravel (6.14): a lista do que o sistema novo publicou ou mudou e o SQL para o phpMyAdmin do Laravel | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback` |
 
 O `<ULID do cliente>` é o código de 26 letras e números do endereço da página
 do cliente (`/painel/clientes/<ULID>`). A exclusão não pode ser desfeita: faça
@@ -1401,21 +1421,27 @@ o `worker`; o `web` aplica as migrations novas ao subir; o worker termina os
 jobs em andamento antes de sair (até 90 s).
 
 - Para conferir: todos `running`, o `web` `(healthy)` e o `/api/health` 200.
-- Se a versão nova quebrar, volte o código (`git log --oneline` mostra as
-  versões) com o worker parado:
+- Se a versão nova quebrar, volte o código para a versão anterior com o worker
+  parado (`git log --oneline` mostra as versões, da mais nova para a mais antiga;
+  o código da versão é o do começo da linha):
 
   ```bash
   docker compose stop web worker
-  git checkout <versão-anterior>
+  git log --oneline
+  git diff --stat <versão-anterior> -- drizzle
+  git reset --hard <versão-anterior>
   docker compose build
   ```
 
-  Sem migration nova, suba tudo: `docker compose up -d`. Se a versão nova
-  tinha migration, o código antigo não conhece as tabelas novas: restaure o
-  backup do banco feito antes da atualização seguindo o 8.4 inteiro — o banco
-  atual ainda abre, então ele lista antes o que foi publicado desde o backup,
-  sobe só o `web` e manda cancelar esses posts e conferir o `posts:due` antes de
-  ligar o worker (o que foi publicado desde o backup não pode sair de novo).
+  O `git diff` mostra se a versão nova tinha migration (arquivos novos em
+  `drizzle/`). O `git reset --hard` volta o ramo para a versão anterior (o `.env`
+  e o que não está no Git ficam). Sem migration nova, suba tudo:
+  `docker compose up -d`. Com migration, o código antigo não conhece as tabelas
+  novas: restaure o backup do banco feito antes da atualização seguindo o 8.4
+  inteiro (ele guarda a lista do que mudou desde o backup, recria o banco e só
+  libera o worker depois da trava).
+- Quando a correção sair, atualize como sempre (os comandos do começo deste
+  10.3): o `git pull` leva o ramo de volta à versão mais nova, já com a correção.
 
 ### 10.4 Reiniciar
 
@@ -1575,7 +1601,7 @@ e `instagram_business_manage_comments`, sem escopo próprio de insights.
 | O importador recusa "O worker do webapp está ligado ou foi desligado há pouco" | worker ligado agora ou nos últimos 20 min | `docker compose stop worker` e rode de novo a partir do horário da mensagem |
 | O importador recusa `--so-arquivos` | worker ligado | `docker compose stop worker`; espere o horário da mensagem |
 | Mídias importadas ficaram "falhou" (sem miniatura) | o worker foi ligado antes de os arquivos chegarem | `docker compose stop worker`; espere o horário que o importador disser; rode o `--so-arquivos` (6.9): a mídia com o original no volume (copiado agora ou já presente) volta a pendente; `docker compose up -d worker` e `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
-| Datas importadas deslocadas em horas | `LARAVEL_DB_TIME_ZONE` errado | antes de ligar o worker (a conferência do fim do 6.9 e a trava do 6.11): recomece do zero (6.9, "Recomeçar do zero", que também zera o Redis) com o fuso certo (6.4). Se o worker já ligou: o mesmo, com os passos 1 e 4 e a trava dele — liste antes de apagar o que o worker publicou e cancele depois de reimportar |
+| Datas importadas deslocadas em horas | `LARAVEL_DB_TIME_ZONE` errado | recomece do zero (6.9, "Recomeçar do zero") com o fuso certo (6.4): ele guarda antes de apagar a lista do que o sistema novo já publicou ou mudou, zera o Redis e aplica a lista depois de reimportar, com a trava antes do worker |
 | Disco cheio | mídia, backups ou imagens antigas | seção 10.5; leve os backups para fora (8.3) |
 | O backup semanal não foi feito | falta espaço (o script apaga as cópias antigas e, se mesmo assim não couber, para antes de encher o disco) ou o Docker estava fora | `sudo tail -n 5 /var/log/recjota-backup.log` diz o motivo; sem espaço, apague a cópia que sobrou em `/srv/recjota-backups` (`storage-<data>.tar.gz`) se ela já foi levada para fora (8.3), ou aumente o disco (10.5); rode `sudo /usr/local/sbin/recjota-backup-semanal.sh` |
 | `/api/health` 503 com `storage_writable` | disco cheio ou volume com problema | `df -h`; `docker compose logs web` |

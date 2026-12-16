@@ -35,7 +35,9 @@ import { newUlid } from '@/server/lib/ulid';
  * - `clients/<id>/midia/<ulid>-<nome-seguro>.<ext>` — originais;
  * - `clients/<id>/derivados/<ulid>-thumb.webp` e `-preview.webp`;
  * - `clients/<id>/logo-<ulid>.webp` — logo do cliente;
- * - `tmp/` — envios em andamento e temporários (limpos de hora em hora).
+ * - `tmp/` — envios em andamento e temporários (limpos de hora em hora);
+ * - `manutencao/lista-restauracao.json` — a lista do `cli posts:before-restore` (só ULIDs), que
+ *   sobrevive à restauração do banco (ARQUITETURA §32).
  */
 
 export interface StoredFileInfo {

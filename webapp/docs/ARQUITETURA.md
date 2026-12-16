@@ -7291,7 +7291,10 @@ conhecida, URL com senha errada e chave errada.
 | `media:cleanup-temp [--orfaos]` | a limpeza de hora em hora (temporários, pendentes velhos, pastas órfãs); o `--orfaos` do Laravel é aceito e não muda nada (as órfãs sempre saem) |
 | `media:derivatives [--limite=N]` | enfileira a miniatura de toda mídia `pending` (depois da importação) |
 | `posts:due [--limite=N]` | lista o que o despachante publicaria ao ligar o worker (`listPostsDueForPublishing`: o mesmo escopo `eligibleForPublishing`, sem o filtro do lock, menos a aprovação de outra versão); passo D4b, seção 32 |
-| `posts:cancel <ULID>` | `cancelDuePost`: tira da fila (→ "Cancelado") um post dessa lista que já está no Instagram, depois de restaurar um backup; recusa o que não sairia e o travado pelo motor; passo D4b, seção 32 |
+| `posts:cancel <ULID> [--ja-publicado]` | `cancelDuePost`: tira da fila (→ "Cancelado") um post dessa lista que já está no Instagram, depois de restaurar um backup; recusa o que não sairia e o travado pelo motor. Com `--ja-publicado`, `protectPost`: cancela de qualquer situação menos "Publicado" e "Cancelado" e revoga os links de aprovação; passo D4b, seção 32 |
+| `posts:before-restore --desde=<backup \| "AAAA-MM-DD HH:MM" \| importacao>` | `listGuardCandidates` + `saveRestoreList`: com o banco atual, guarda os ULIDs publicados ou alterados desde o ponto no volume `storage`; passo D4b, seção 32 |
+| `posts:after-restore --desde=<o mesmo>` | `applyRestoreList`: no banco restaurado, o publicado → "Cancelado", o alterado → "Rascunho", links revogados, versão nova e auditoria; passo D4b, seção 32 |
+| `posts:laravel-rollback` | a lista do que o sistema novo publicou ou mudou desde a importação e o SQL do plano de volta para o phpMyAdmin (`laravelRollbackSql`); passo D4b, seção 32 |
 
 Sem equivalente (código 3, com a explicação): `queue-drain`/`queue:work` (o worker é
 permanente), `cache-clear`/`optimize:clear` e `cache-build`/`optimize` (sem cache de
@@ -7521,22 +7524,31 @@ primeiro comando do importador; o worker — ligado por `up`/`start`/`restart`/`
 serviços; o ensaio com a faixa de passos que chega ao simular, citando o "Parar o Laravel", a
 importação e o 6.11 só para negá-los; a trava do 6.11 com o Laravel parado, a importação e os
 arquivos e as datas; a conferência (6.12) com a troca do monitor, o primeiro post agendado na hora
-e a renovação de token; o "Recomeçar do zero" com a lista do que o worker publicou antes do
-`dropdb`, o `FLUSHALL` antes do `web`, o `posts:cancel`, o `posts:due` e uma trava, sem ligar o
-worker; o plano de volta com o cron do Laravel por último — a primeira menção a recriá-lo, em
-qualquer passo — (depois de parar o worker, listar o que o sistema novo publicou, voltar o DNS,
-apagar o `down`, o `UPDATE` que cancela esses posts no Laravel — inclusive os falhos e os
-"Publicando" — e uma trava); a restauração (8.4) com o worker parado antes do `psql`, a lista do
-publicado desde o backup antes dele, o `FLUSHALL` antes do `web`, o `posts:due` pelo `run` e a
-trava com o `posts:cancel` e o aviso do Story antes do worker; nenhum `docker compose exec worker`
-com o worker parado; a limpeza com `docker rm -v` no MariaDB, `shred -u` (nunca `rm`) no arquivo
-de segredos e no dump e `unset` nas variáveis secretas; nenhum `docker run` com porta publicada,
-rede do host ou `--privileged`; as permissões (`chmod 600 .env`, `install -d -m 700` nas pastas da
-troca e dos backups — nunca `mkdir` —, o arquivo de segredos criado 0600, `umask 077` e
-`chmod 600` no script semanal e ele 0700); (9) a mesma tag **exata** (`x.y.z`) do Caddy no compose,
+e a renovação de token; a conferência das datas de ponta a ponta (anotar no 6.2, o `psql` do
+`agendamento_utc` no fim do 6.9 e a trava do 6.11); a trava de três caixas do 6.3; o ensaio que
+apaga os volumes do webapp; o "Recomeçar do zero" com o worker parado e a lista do
+`posts:before-restore --desde=importacao` antes do `dropdb`, o `FLUSHALL` antes do `web`, o
+`posts:after-restore` e o `posts:due` e uma trava com a linha "Pronto", sem ligar o worker; o
+plano de volta com o cron do Laravel por último — a primeira menção a recriá-lo, em qualquer
+passo — (depois de parar o worker, do `posts:laravel-rollback`, de voltar o DNS, de apagar o
+`down`, de rodar os `UPDATE` que ele imprimiu e de uma trava com o `SELECT` de conferência vazio),
+e nenhum `UPDATE` escrito à mão no guia; a restauração (8.4) com o worker parado, a lista do
+`posts:before-restore`, o banco apagado e recriado antes do `psql` (com `ON_ERROR_STOP=1`), o
+`FLUSHALL` antes do `web`, o `posts:after-restore` com o mesmo `--desde`, o `posts:due` pelo `run`
+e a trava com a linha "Pronto", o `posts:cancel` e o aviso do Story antes do worker; toda
+restauração do banco de produção dentro da 8.4; nenhuma trava que aceite "não seria publicado";
+nenhum `docker compose exec worker` com o worker parado; a limpeza com `docker rm -v` no MariaDB,
+`shred -u` (nunca `rm`) no arquivo de segredos e no dump e `unset` nas variáveis secretas; nenhum
+`docker run` com porta publicada, rede do host ou `--privileged`; as permissões e o servidor
+(`PasswordAuthentication no`, `ufw enable`, `chmod 600 .env`, `install -d -m 700` nas pastas da
+troca e dos backups — nunca `mkdir` —, o arquivo de segredos criado 0600 e nenhum `chmod`/`chown`
+que alargue a pasta da troca, `umask 077` e `chmod 600` no script semanal e ele 0700); a cópia
+para fora só cifrada (`gpg --symmetric` antes do `scp`, nada de `cp` ou `chmod 644`); o botão que
+conclui cada formulário (`submitLabel`) citado no MANUAL.md; (9) a mesma tag **exata** (`x.y.z`) do Caddy no compose,
 no CI e no script de logs (comentário não conta), numa versão que conhece as opções do Caddyfile
-(`write_idle`/`read_body_idle` a partir da 2.11.5); no Caddyfile nada de mudança no repasse da
-resposta (`response_buffers`, `flush_interval`) nem de prazo do transporte até o web
+(`write_idle`/`read_body_idle` a partir da 2.11.5); no Caddyfile a API `admin` no padrão
+(localhost) ou desligada, nada de mudança no repasse da resposta (`response_buffers`,
+`flush_interval`) nem de prazo do transporte até o web
 (`read_timeout`, `write_timeout`), e no bloco `timeouts` só `write_idle`, `read_body_idle`,
 `read_header` e `idle` com uma duração só (nem prazo total nem taxa mínima); (10) no compose, só o
 `caddy` publica portas, e nenhum serviço usa `network_mode`/`pid`/`ipc` do host nem roda
@@ -7552,7 +7564,9 @@ copiado do DEPLOY.md (só o destino e a pasta do compose trocados), com `docker`
 substitutos que simulam o disco (cada arquivo do destino guarda o tamanho que "ocupa"): o disco
 recomendado com as duas cópias antigas faz o backup; a mídia maior que o disco para sem encher,
 deixa a cópia mais recente e manda para a 10.5, e seguindo a 10.5 o backup roda; o tar que falha
-deixa só o `.part`, que sai na execução seguinte sem levar a última cópia boa.
+deixa só o `.part`, que sai na execução seguinte sem levar a última cópia boa; e a conta do disco
+lê do guia a base e o múltiplo da mídia (seção 1) e do script a folga e a retenção, para
+qualquer tamanho de mídia.
 
 ### Decisões registradas
 
@@ -7614,14 +7628,12 @@ deixa só o `.part`, que sai na execução seguinte sem levar a última cópia b
     dangling=true` vazia.
   - *Plano de volta em ordem possível:* parar o worker, listar no sistema novo (ainda no ar,
     `psql` no container `backup`) os posts publicados desde a troca, voltar o DNS, apagar só o
-    `down` (o site volta, o cron continua desligado), tirar esses posts da fila do Laravel com um
-    `UPDATE` no phpMyAdmin (→ `canceled`, limpando `next_attempt_at` e `locked_at`, só nos que
-    estão `approved`, `scheduled`, `failed` ou `publishing` — os quatro que o despachante do
-    Laravel pega, `Post::scopeEligibleForPublishing`), trava, e só então o cron. É SQL porque
-    nenhuma tela do Laravel leva a "Cancelado" e editar o post (`UpdatePost`) só devolve a
-    "Aguardando cliente" o aprovado e o agendado: o falho com nova tentativa e o "Publicando"
-    sairiam de novo. O `UPDATE` foi conferido no MariaDB com o esquema do Laravel
-    (`tests/fixtures/laravel/schema.sql`).
+    `down` (o site volta, o cron continua desligado), tirar esses posts da fila do Laravel com
+    SQL no phpMyAdmin, trava, e só então o cron. É SQL porque nenhuma tela do Laravel leva a
+    "Cancelado" e editar o post (`UpdatePost`) só devolve a "Aguardando cliente" o aprovado e o
+    agendado. O filtro desse primeiro `UPDATE` (só os quatro estados que o despachante pega)
+    deixava o "Aguardando cliente" para o link antigo aprovar; a terceira rodada (abaixo) troca a
+    lista e o `UPDATE` escritos à mão pelo `cli posts:laravel-rollback`.
   - *Restauração sem publicar em dobro:* o backup volta "Agendado" (ou "Falhou" com retry, ou
     "Publicando" sem container) o que foi publicado depois dele, e o despachante não tem piso de
     data. A restauração (8.4) e a volta de versão com migration (10.3) restauram com o worker
@@ -7632,7 +7644,8 @@ deixa só o `.part`, que sai na execução seguinte sem levar a última cópia b
     no Laravel ou aqui, levava a "Cancelado" (POSTS-323): os dois comandos são além do Laravel e
     só existem na CLI do container (o portal e as telas não mudam). "Recomeçar do zero" (6.9)
     também zera o Redis, pelo mesmo motivo. A lista prévia, o agendado futuro e o Story vieram na
-    segunda rodada (abaixo).
+    segunda rodada; a lista guardada pela CLI, o "Aguardando cliente", o alterado depois do ponto
+    e o banco recriado, na terceira (abaixo).
   - *Backups com permissão e espaço:* `/srv/recjota-backups` é 0700 do root, e tudo passa pelo
     script semanal (que roda como root, com `umask 077` e `chmod 600` no fim, porque o
     `docker compose cp` e o container do `tar` não seguem o `umask`); os `.gpg` vão para a pasta
@@ -7676,13 +7689,13 @@ deixa só o `.part`, que sai na execução seguinte sem levar a última cópia b
     post agendado e de um publicado na tela do Laravel (que mostra o UTC ao lado); depois do 6.9,
     um `psql` no container `postgres` mostra o `scheduled_at` em UTC desses dois, e a trava do
     6.11 só libera o worker com as datas batendo (o 6.8 não confere data: o `--simular` não grava).
-  - *Recomeçar do zero sem publicar em dobro:* se o worker já ligou, o que ele publicou volta
+  - *Recomeçar do zero sem publicar em dobro* (refeito na terceira rodada, abaixo): se o worker já ligou, o que ele publicou volta
     "Agendado" (ou "Falhou", ou "Publicando") na reimportação. O "#### Recomeçar do zero" (6.9)
     para o worker e lista no `psql` os publicados desde a troca **antes** do `dropdb`; depois de
     recriar o banco, zerar o Redis e reimportar, cancela cada um com `cli posts:cancel`, confere o
     `posts:due` e passa por uma trava antes da do 6.11. A recusa do importador ("O banco do webapp
     já tem dados", `START_OVER`) passou a trazer o `FLUSHALL` e a mandar para esse passo.
-  - *Restauração com a lista exata e o Story:* com o banco atual ainda legível (o caso de voltar
+  - *Restauração com a lista exata e o Story* (refeita na terceira rodada, abaixo): com o banco atual ainda legível (o caso de voltar
     uma versão, 10.3), a 8.4 lista no `psql`, com o worker já parado e antes de restaurar, os
     publicados desde a hora do backup, e a trava cancela cada um. O `cli posts:cancel` passou a
     aceitar também o post agendado para uma data que ainda não chegou (publicado antes da hora
@@ -7711,6 +7724,59 @@ deixa só o `.part`, que sai na execução seguinte sem levar a última cópia b
     "Recuperar senha" e o "Aceitar convite" são só o título da aba, que a checagem dos rótulos
     passou a ignorar); os filtros da fila e o "Histórico de publicação" das contas; o PDF mensal
     por e-mail só para quem o recebe (o visualizador do cliente o vê só no portal).
+- **Terceira rodada de ajustes do D4b** (verificação independente; cada item com teste que falha
+  sem ele ou checagem da documentação provada por mutação):
+  - *O banco que volta para trás, protegido pelo código* (substitui as listas por `psql` e o
+    `UPDATE` escrito à mão das rodadas anteriores): um post "Aguardando cliente" (ou em revisão,
+    ou com ajustes pedidos) no ponto para o qual o banco volta, aprovado e publicado depois,
+    voltava aguardando, com os links valendo; o `posts:cancel` o recusava ("não seria publicado
+    pelo worker") e a trava aceitava a recusa — o cliente aprovaria de novo e ele sairia em dobro.
+    E o que foi cancelado, excluído, editado ou reagendado depois do ponto voltava como era e
+    saía na data antiga. Agora, nos três caminhos: `cli posts:before-restore --desde=<ponto>`, com
+    o banco atual e o worker parado, acha o que foi **publicado** (`status = published` com
+    `published_at` ≥ ponto) e o que foi **alterado** (`lock_version` > 0 e `updated_at` ≥ ponto) e
+    guarda só os ULIDs em `manutencao/lista-restauracao.json` no volume `storage` (que o `dropdb`
+    e a restauração não tocam); depois de restaurar ou reimportar, `cli posts:after-restore
+    --desde=<o mesmo>` leva o publicado a "Cancelado" de qualquer situação menos "Publicado" e
+    "Cancelado" e o alterado a "Rascunho" (o rascunho e o reprovado ficam), sempre pelas
+    transições legais ("Publicando" passa por "Falhou"), com versão nova (o pedido pendente da
+    versão antiga não decide nem é lembrado; no rascunho a aprovação volta a ser pedida), os links
+    de aprovação revogados, a versão registrada ("Cancelado: já tinha sido publicado…") e a
+    auditoria. A lista vale só para o mesmo ponto (o nome do backup e a data e hora digitada são o
+    mesmo ponto) e por 24 horas; sem ela, a recusa manda rodar o `before-restore` com o banco
+    antigo ou, se ele se perdeu, conferir no Instagram e usar `cli posts:cancel --ja-publicado
+    <ULID>` (qualquer situação → "Cancelado", links revogados). O ponto `importacao` (recomeçar do
+    zero e plano de volta) não depende de relógio nem do fuso do MySQL: o importador grava
+    `lock_version` 0, e qualquer gravação do webapp o soma. No plano de volta, `cli
+    posts:laravel-rollback` imprime a lista e o SQL do phpMyAdmin: `canceled` para o publicado
+    (`status NOT IN ('published', 'canceled')`), `draft` para o alterado, `revoked_at` nos links e
+    `reminded_at` no pedido pendente (o lembrete do Laravel emitiria link novo), e o `SELECT` de
+    conferência que a trava exige vazio; o SQL rodou no MariaDB com o esquema e os dados do
+    Laravel (`tests/integration/import/restore-guard-laravel.test.ts`). O DEPLOY.md ficou mais
+    curto: os passos são os mesmos com ou sem o worker já ligado, e as travas exigem a linha
+    "Pronto: nenhum post da lista volta a sair pelo worker". Além do Laravel (nenhuma tela leva a
+    "Cancelado", POSTS-323): só a CLI do container, nunca a tela nem o portal.
+  - *Restaurar sempre num banco recriado:* o dump do `pg_dump --clean --if-exists` não conhece as
+    tabelas de uma versão mais nova; restaurado por cima de um banco migrado à frente (a volta de
+    versão com migration, 10.3), o `DROP CONSTRAINT …_pkey` falha por causa da chave estrangeira
+    da tabela nova e o `psql` para no meio, com as chaves originais já apagadas. A 8.4 apaga e
+    recria o banco (`dropdb`/`createdb`) antes do `psql -v ON_ERROR_STOP=1`; o teste restaura um
+    dump de antes de uma tabela nova com chave estrangeira por cima (falha) e num banco recriado
+    (volta inteiro) (`tests/integration/system/backup-script.test.ts`). A volta de versão (10.3)
+    só manda para a 8.4, com `git reset --hard <versão>` no ramo (sem cabeça solta: o próximo
+    `git pull` volta à versão mais nova) e o `git diff --stat <versão> -- drizzle` para saber se
+    havia migration.
+  - *Pequenos:* no 6.2, dois posts com data no "Agendamento" (o publicado ao aprovar mostra `—`);
+    o teste mensal (8.6) começa com `dropdb --if-exists recjota_teste`, sem travar no mês seguinte a
+    um teste que falhou; o MANUAL diz quem vê "Avisos neste aparelho" (Gestor e Criador ligados a
+    um cliente; Proprietário e Administrador só com cliente sem gestor) e o botão final de cada
+    formulário ("Criar campanha", "Criar evento", "Salvar dados do cliente", "Criar pasta"…), com
+    checagem que cita qualquer `submitLabel` ausente; a checagem da documentação passou a cobrir
+    a restauração fora da 8.4, as datas de ponta a ponta, as três caixas do 6.3, a cópia para
+    fora cifrada, `ufw enable`, `PasswordAuthentication no`, o `chmod` que alarga a pasta da troca,
+    o `admin` do Caddy, o ensaio que apaga os volumes, a volta de versão pelo `git reset --hard`
+    (nenhum `git checkout <versão>` no guia) e o `dropdb --if-exists` antes do `createdb
+    recjota_teste`; a conta do disco do backup semanal lê os números do guia.
 - **Paridade:** as notas que mandavam trabalho para o D4b passaram a citar o teste da
   documentação (CLIENTES-178, 187, 273, 274 e MIDIA-060, já [x]; POSTS-350 virou [x]) ou foram
   → Fase E, no roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa

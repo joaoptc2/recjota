@@ -21,7 +21,7 @@ import { cancelDuePostSchema } from '@/shared/schemas/publishing';
 
 export const CANCEL_DUE_MESSAGES = Object.freeze({
   notDue: (status: PostStatus) =>
-    `Este post não seria publicado pelo worker, nem agora nem na data marcada (situação: ${PostStatus.label(status)}): não há o que cancelar. A lista do que sairia agora está em cli posts:due.`,
+    `Este post não seria publicado pelo worker, nem agora nem na data marcada (situação: ${PostStatus.label(status)}): não há o que cancelar. A lista do que sairia agora está em cli posts:due. Se ele já está no Instagram (publicado depois do ponto para o qual o banco voltou), o cliente ainda pode aprová-lo de novo: cancele com cli posts:cancel --ja-publicado <ULID>.`,
   locked:
     'O worker está publicando este post agora. Pare o worker (docker compose stop worker), confira o perfil do cliente no Instagram e rode de novo daqui a 15 minutos, se ainda precisar.',
 });

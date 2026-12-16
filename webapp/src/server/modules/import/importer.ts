@@ -153,13 +153,15 @@ export const WORKER_AFTER_FILES =
   'Não ligue o worker antes de os arquivos chegarem: ele marcaria as mídias sem original como falhas e tentaria publicar posts sem o arquivo.';
 
 /**
- * Recomeçar do zero (DEPLOY.md, 6.9, "Recomeçar do zero"): apagar e recriar o banco, zerar o
- * Redis (os jobs guardados levam a chave de cada post e mídia com os mesmos ids que a
- * reimportação traz) e importar de novo, com o worker parado. Se o worker já ligou, o que ele
- * publicou volta "Agendado" na reimportação: o DEPLOY.md manda listar antes e cancelar depois.
+ * Recomeçar do zero (DEPLOY.md, 6.9, "Recomeçar do zero"): guardar a lista do que o sistema novo
+ * já publicou ou mudou (`cli posts:before-restore --desde=importacao`), apagar e recriar o banco,
+ * zerar o Redis (os jobs guardados levam a chave de cada post e mídia com os mesmos ids que a
+ * reimportação traz), importar de novo e, antes do worker, aplicar a lista
+ * (`cli posts:after-restore`): o publicado volta "Aguardando cliente" ou "Agendado" na
+ * reimportação e sairia de novo (ARQUITETURA §32).
  */
 export const START_OVER =
-  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": se o worker já ligou, antes de apagar liste os posts que ele publicou, para cancelá-los depois da reimportação (senão saem de novo no Instagram). Os comandos (no Docker): docker compose stop web worker; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose up -d web — o web aplica as migrations ao subir, e o worker continua parado. Depois rode a importação de novo, antes de abrir a tela de primeiro acesso.';
+  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": antes de apagar, guarde a lista do que o sistema novo já publicou ou mudou, para nada sair de novo no Instagram depois da reimportação. Os comandos (no Docker): docker compose stop web worker; docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose up -d web — o web aplica as migrations ao subir, e o worker continua parado. Depois rode a importação de novo, antes de abrir a tela de primeiro acesso, e só então, ainda com o worker parado: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao';
 
 type Db = NodePgDatabase<typeof schema>;
 
