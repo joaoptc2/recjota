@@ -833,19 +833,22 @@ está ligado desde o 6.11: no 6.7 refeito, o `docker compose ps` ainda mostra o
    (refaça em Configurações › "Usuários da agência" e peça a quem trocou a senha
    que troque de novo); contas com o token renovado pelo sistema novo podem pedir
    "Reconectar".
-2. Apague e recrie o banco, zere o Redis e suba só o `web`:
+2. Apague e recrie o banco, zere o Redis e crie as tabelas, sem subir o site:
 
    ```bash
    docker compose exec postgres dropdb -U recjota recjota
    docker compose exec postgres createdb -U recjota recjota
    docker compose exec redis redis-cli FLUSHALL
-   docker compose up -d web
+   docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js
    ```
 
    O `FLUSHALL` zera a fila: se o worker já tinha rodado, os jobs que ele
    guardou (os concluídos por 24 horas, os falhados por 14 dias) têm a chave de
    cada post e mídia com os mesmos ids que a reimportação traz, e fariam o
-   despacho e as miniaturas deles não saírem.
+   despacho e as miniaturas deles não saírem. O `migrate.js` cria as tabelas no
+   banco novo. O site fica fora do ar até a trava do fim: no banco reimportado,
+   o que o sistema novo retirou (o link revogado, a pessoa desativada) vale de
+   novo até o `posts:after-restore`.
 3. Importe de novo (o comando do começo deste 6.9) e confira as datas.
 4. Aplique a lista e veja o que ainda sairia:
 
@@ -861,7 +864,8 @@ está ligado desde o 6.11: no 6.7 refeito, o `docker compose ps` ainda mostra o
    que ele retirou e encerra todas as sessões (todos entram de novo); a equipe
    confere os rascunhos e reenvia o que ainda deve sair.
 
-**Trava — antes de ligar o worker de novo** (e depois, a do 6.11):
+**Trava — antes de subir o site e o worker de novo** (eles sobem no 6.11, com a
+trava de lá):
 
 - [ ] O `posts:after-restore` terminou com `Pronto: nenhum post da lista volta a sair pelo worker`.
 - [ ] O `posts:due` mostra `Nenhum post seria publicado agora` ou só posts que
@@ -902,20 +906,19 @@ No provedor de DNS, troque o registro A de `<seu-domínio>` para o
   (6.9).
 - [ ] As datas conferidas no fim do 6.9: o `agendamento_utc` dos dois posts é o
   horário UTC anotado do Laravel (6.2).
-- [ ] Se você recomeçou do zero (6.9) depois de o worker já ter ligado: o
-  `posts:after-restore --desde=importacao` terminou com
-  `Pronto: nenhum post da lista volta a sair pelo worker`, e o
-  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due`
-  não diz `Há uma lista do posts:before-restore` (com a lista pendente, o worker
-  liga mas não publica nada).
+- [ ] O `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due`
+  não diz `Há uma lista do posts:before-restore`. Se disser (você recomeçou do
+  zero, 6.9, e a lista não foi aplicada), rode o `posts:after-restore` que ele
+  mostra até o `Pronto: nenhum post da lista volta a sair pelo worker`: com a
+  lista pendente, o worker liga mas não publica nada.
 
 ```bash
 docker compose up -d caddy worker backup
 docker compose exec worker node /app/worker/dist/cli.js media:derivatives
 ```
 
-O primeiro comando sobe o Caddy (certificado HTTPS), o worker e o backup. O
-segundo enfileira as miniaturas que ficaram pendentes (vídeos e imagens sem
+O primeiro comando sobe o Caddy (certificado HTTPS), o worker e o backup (e o
+`web`, se estiver parado). O segundo enfileira as miniaturas que ficaram pendentes (vídeos e imagens sem
 miniatura no Laravel).
 
 - Para conferir: `docker compose ps` com todos `running`; em 1 a 2 minutos
@@ -939,7 +942,8 @@ Marque cada item; se algum falhar, veja a seção 12 antes de seguir.
   e recifrados).
 - [ ] O primeiro post agendado depois da troca saiu na hora: no calendário, ele
   virou "Publicado" no horário marcado, com "Ver no Instagram". Se continuar
-  "Agendado" depois da hora: Configurações › Saúde do sistema (o worker) e
+  "Agendado" depois da hora: Configurações › Saúde do sistema (o worker, e o
+  aviso vermelho "A publicação está suspensa", que diz o comando a rodar) e
   Integrações (a conta).
 - [ ] Uma renovação de token (no dia seguinte, depois das 03:00 UTC): em
   Integrações, uma conta cujo "Token vence em" estava abaixo de 10 dias passou a
@@ -1162,7 +1166,7 @@ docker compose exec -T backup backup.sh once
 ultimo=$(docker compose exec -T backup sh -c 'ls -1t /backups/recjota-*.sql.gz | head -n 1')
 docker compose cp "backup:$ultimo" "$destino/"
 nome="storage-$(date -u +%Y%m%d-%H%M%S).tar.gz"
-docker run --rm -v recjota_storage:/dados:ro -v "$destino":/destino alpine:3 tar --numeric-owner -czf "/destino/$nome.part" -C /dados .
+docker run --rm -v recjota_storage:/dados:ro -v "$destino":/destino postgres:16 tar --numeric-owner --exclude=./manutencao -czf "/destino/$nome.part" -C /dados .
 mv "$destino/$nome.part" "$destino/$nome"
 chmod 600 "$destino"/*
 echo "$(date -u '+%F %T UTC') backup semanal concluído: $(ls -1 "$destino" | wc -l) arquivo(s) em $destino."
@@ -1174,7 +1178,10 @@ nada depende da idade do arquivo); confere o espaço livre (o tamanho do volume
 e mais 2 GB) e, sem ele, para e registra o motivo; faz um backup do banco na
 hora e copia para a pasta; um container temporário lê o volume `storage` (só
 leitura) e grava o `.tar.gz` (com `.part` até terminar, para uma cópia pela
-metade nunca passar por inteira); deixa os arquivos só para o root
+metade nunca passar por inteira), sem a pasta `manutencao` (a lista do
+`posts:before-restore`, 8.4: restaurar o storage nunca a troca) — o `tar` é o
+da imagem do Postgres, a mesma do serviço `backup`, porque o do `alpine` não
+tem o `--exclude`; deixa os arquivos só para o root
 (`chmod 600`: o `docker compose cp` e o container não seguem o `umask` do
 script). Depois de cada execução ficam as duas últimas cópias de cada tipo.
 
@@ -1250,8 +1257,8 @@ tem aprova o post), a conta do Instagram desconectada (com o token: os posts
 dela sairiam), a pessoa desativada, o acesso a um cliente removido, o convite
 revogado, a nuvem desconectada e as sessões encerradas. Por isso a restauração
 começa guardando, com o banco atual, a lista do que mudou desde o backup, e o
-worker só liga depois de aplicá-la (enquanto ela não for aplicada, o worker não
-publica nada). Papéis mudados e senhas trocadas depois do backup também voltam
+site e o worker só voltam depois de aplicá-la (enquanto ela não for aplicada, o
+worker não publica nada). Papéis mudados e senhas trocadas depois do backup também voltam
 como eram e não entram na lista: refaça em Configurações › "Usuários da
 agência" e peça a quem trocou a senha por segurança que troque de novo. Para restaurar um backup trazido
 de fora, copie antes para o volume:
@@ -1294,20 +1301,24 @@ de fora, copie antes para o volume:
    versão nova (10.3): por cima do banco atual, as tabelas que a versão nova criou
    fariam o `psql` parar no meio. O serviço `backup` já tem a conexão com o banco.
    Com outro `POSTGRES_USER`/`POSTGRES_DB` no `.env`, troque `recjota` pelos seus.
-3. Zere o Redis, suba só o `web`, aplique a lista e veja o que o worker
-   publicaria:
+3. Zere o Redis, aplique as migrations e a lista, sem subir o site, e veja o
+   que o worker publicaria:
 
    ```bash
    docker compose exec redis redis-cli FLUSHALL
-   docker compose up -d web
+   docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-<data>.sql.gz
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
    ```
 
-   O `FLUSHALL` zera a fila do Redis: os jobs guardados de antes (os concluídos
-   por 24 horas, os falhados por 14 dias) levam a chave de cada post e versão e
-   atrapalhariam o despacho dos posts restaurados. Os agendadores voltam sozinhos
-   quando o worker liga. O `posts:after-restore` deixa "Cancelado" o que foi
+   O site continua fora do ar até a trava do fim: no banco restaurado, o que foi
+   retirado depois do backup (o link revogado, a pessoa desativada, as sessões)
+   vale de novo até o `posts:after-restore`. O `migrate.js` aplica as migrations
+   que o backup não tem (um backup de antes de uma versão nova, 10.3), o que o
+   `web` faria ao subir. O `FLUSHALL` zera a fila do Redis: os jobs guardados de
+   antes (os concluídos por 24 horas, os falhados por 14 dias) levam a chave de
+   cada post e versão e atrapalhariam o despacho dos posts restaurados. Os
+   agendadores voltam sozinhos quando o worker liga. O `posts:after-restore` deixa "Cancelado" o que foi
    publicado ou cancelado depois do backup (de qualquer situação, também
    "Aguardando cliente"), volta a "Rascunho" o que foi alterado, revoga os links
    de aprovação deles, exclui de novo os clientes excluídos depois do backup,
@@ -1318,7 +1329,7 @@ de fora, copie antes para o volume:
    `run` usa a imagem do worker só para a CLI; o worker não liga; com ele parado,
    o `exec worker` não funciona).
 
-**Trava — antes de ligar o worker:**
+**Trava — antes de subir o site e o worker:**
 
 - [ ] O `posts:after-restore` terminou com `Pronto: nenhum post da lista volta a sair pelo worker`.
 - [ ] O `posts:due` mostra `Nenhum post seria publicado agora` ou só posts que
@@ -1343,9 +1354,15 @@ de fora, copie antes para o volume:
   e convites) — antes de ligar o worker, desconecte ao menos as contas do
   Instagram desconectadas depois dele.
 
+Suba o site e, depois, o worker:
+
 ```bash
+docker compose up -d web
 docker compose up -d worker
 ```
+
+Sem a lista (a última caixa), entre os dois comandos refaça pela tela o que foi
+retirado depois do backup — ao menos desconecte as contas do Instagram.
 
 - Para conferir: o site abre e mostra os dados da data do backup.
 - Se o `dropdb` disser que o banco está em uso: o `web` ou o `worker` ainda está
@@ -1362,13 +1379,18 @@ docker compose up -d worker
 ```bash
 cd /srv/recjota/webapp
 docker compose stop web worker
-docker run --rm -v recjota_storage:/dados -v /srv/recjota-backups:/origem:ro alpine:3 tar --numeric-owner -xzf /origem/storage-<data>.tar.gz -C /dados
+docker run --rm -v recjota_storage:/dados -v /srv/recjota-backups:/origem:ro postgres:16 tar --numeric-owner --exclude=./manutencao -xzf /origem/storage-<data>.tar.gz -C /dados
 docker compose up -d web worker
 ```
 
-Para conferir: a biblioteca mostra as miniaturas e os PDFs baixam. Restaurar
-só o `storage` não muda o que o worker publica (o estado dos posts está no
-banco).
+A pasta `manutencao` (a lista do `posts:before-restore`, 8.4) fica de fora:
+uma cópia de antes não troca a lista de agora (o `--exclude` vale também para
+as cópias antigas, que a levavam). Para restaurar o banco e o `storage`, faça
+esta 8.5 antes do passo 1 da 8.4 ou depois da trava do fim dela, nunca no meio:
+o `up -d web worker` do fim ligaria o site e o worker antes do
+`posts:after-restore`.
+
+Para conferir: a biblioteca mostra as miniaturas e os PDFs baixam.
 
 ### 8.6 Testar a restauração (todo mês)
 
@@ -1401,7 +1423,7 @@ por e-mail ou celular quando a resposta não for **200**. É a única defesa
 quando o worker para: o e-mail de alerta do sistema sai pelo próprio worker e
 só chega quando ele volta.
 
-A resposta é JSON: `status` (`ok` ou `degraded`), `checked_at` e quatro
+A resposta é JSON: `status` (`ok` ou `degraded`), `checked_at` e cinco
 checagens, cada uma com `ok` e `detail`. Com qualquer uma falhando, 503:
 
 | Checagem com `ok: false` | O que quer dizer | O que fazer |
@@ -1410,6 +1432,7 @@ checagens, cada uma com `ok` e `detail`. Com qualquer uma falhando, 503:
 | `storage_writable` | não deu para gravar no volume `storage` | `df -h` (disco cheio?) |
 | `cron_heartbeat` | o worker não bate há mais de 20 min (`detail` = o último batimento) ou nunca bateu (`nunca executado`) | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
 | `redis` | o Redis não respondeu | `docker compose ps redis`; `docker compose logs redis` |
+| `publishing` | a publicação está suspensa (`detail` = `suspensa`): há uma lista do `posts:before-restore` não aplicada ou ilegível (8.4) | Configurações › Saúde do sistema mostra o comando; ou `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due`, que diz o que fazer |
 
 ### 9.2 `/api/health/live` (só para o Docker)
 
@@ -1676,7 +1699,7 @@ e `instagram_business_manage_comments`, sem escopo próprio de insights.
 | 502 no navegador | o `web` está reiniciando ou caiu | `docker compose ps web`; `docker compose logs --tail=100 web` |
 | Aviso vermelho "O worker não bate há mais de 20 minutos" | worker parado ou em erro | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
 | Aviso âmbar "O worker ainda não registrou nenhum batimento" | instalação nova, worker subindo | espere alguns minutos; se continuar, como acima |
-| Posts agendados não saem | worker parado, conta desconectada ou cota de 50 por dia | Saúde do sistema; Integrações; a mensagem na página do post |
+| Posts agendados não saem | worker parado, conta desconectada, cota de 50 por dia ou publicação suspensa (lista do `posts:before-restore` pendente ou ilegível: o aviso vermelho "A publicação está suspensa") | Saúde do sistema; Integrações; a mensagem na página do post; `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` (com a lista, diz o que rodar) |
 | E-mails não chegam | SMTP errado, `MAIL_DRIVER=log` ou sem SPF/DKIM | `docker compose logs worker | grep -i smtp`; seção 4 (E-mail); passo 11.8 |
 | "Avisos neste aparelho" indisponível | sem chaves VAPID | seção 4 (VAPID) e `docker compose up -d` |
 | Miniaturas não aparecem | worker parado ou mídia pendente | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |

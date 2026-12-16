@@ -1,10 +1,12 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
+import { getEnv } from '@/server/lib/env';
 import { CLI_TEXT } from '@/server/modules/cli/commands';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { obliterateQueues } from '../../helpers/failed-jobs';
@@ -81,6 +83,69 @@ describe('bundle do worker: CLI e importador', () => {
     expect(down.stderr).not.toContain(CLI_TEXT.noList);
     expect(down.stdout + down.stderr).not.toContain('senha-que-nao-aparece');
   }, 60_000);
+
+  it('entrypoint.sh de verdade: o comando de manutenção (cli.js) roda sem esperar o banco e diz o próprio erro — o banco que não existe dá "não há como guardar a lista" em segundos —; o comando do serviço (worker.js, server.js) espera o banco, não sobe sem ele e, com RUN_MIGRATIONS=1, aplica as migrations', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'rj-entrypoint-'));
+    try {
+      // O entrypoint da imagem, com o migrate.js do bundle no lugar do caminho da imagem.
+      const entrypoint = path.join(dir, 'entrypoint.sh');
+      const original = readFileSync(path.join(root, 'docker', 'entrypoint.sh'), 'utf8');
+      expect(original).toContain('node /app/worker/dist/migrate.js');
+      writeFileSync(
+        entrypoint,
+        original.replace('/app/worker/dist/migrate.js', path.join(outDir, 'migrate.js')),
+      );
+      // Os comandos dos serviços, de mentira: só dizem que subiram.
+      for (const name of ['worker.js', 'server.js']) {
+        writeFileSync(path.join(dir, name), "console.log('servico iniciado')\n");
+      }
+      const url = new URL(getEnv().DATABASE_URL);
+      url.pathname = `/recjota_nao_existe_${process.pid}`;
+      const sh = async (args: string[], env: Record<string, string>) => {
+        const started = Date.now();
+        try {
+          const result = await run('sh', [entrypoint, ...args], {
+            cwd: dir,
+            env: { ...process.env, LOG_LEVEL: 'silent', ...env },
+            timeout: 60_000,
+          });
+          return { code: 0, out: result.stdout + result.stderr, ms: Date.now() - started };
+        } catch (error) {
+          const failure = error as { code?: number; stdout?: string; stderr?: string };
+          const out = (failure.stdout ?? '') + (failure.stderr ?? '');
+          return { code: failure.code ?? -1, out, ms: Date.now() - started };
+        }
+      };
+
+      const maintenance = await sh(
+        ['node', path.join(outDir, 'cli.js'), 'posts:before-restore', '--desde=importacao'],
+        { DATABASE_URL: url.toString(), DATABASE_WAIT_TIMEOUT_MS: '8000' },
+      );
+      expect(maintenance.code, maintenance.out).toBe(1);
+      expect(maintenance.out).toContain(CLI_TEXT.noList);
+      expect(maintenance.out).not.toContain('Esperando o banco');
+      expect(maintenance.ms).toBeLessThan(8_000);
+
+      const serviceWithoutDb = await sh(['node', path.join(dir, 'worker.js')], {
+        DATABASE_URL: url.toString(),
+        DATABASE_WAIT_TIMEOUT_MS: '1000',
+      });
+      expect(serviceWithoutDb.code, serviceWithoutDb.out).toBe(1);
+      expect(serviceWithoutDb.out).toContain('[entrypoint] Esperando o banco...');
+      expect(serviceWithoutDb.out).not.toContain('servico iniciado');
+
+      const worker = await sh(['node', path.join(dir, 'worker.js')], {});
+      expect(worker.code, worker.out).toBe(0);
+      expect(worker.out).toContain('[entrypoint] Esperando o banco...');
+      expect(worker.out).toContain('servico iniciado');
+      const web = await sh(['node', 'server.js'], { RUN_MIGRATIONS: '1' });
+      expect(web.code, web.out).toBe(0);
+      expect(web.out).toContain('[entrypoint] Esperando o banco e aplicando as migrations...');
+      expect(web.out).toContain('servico iniciado');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   it('import-laravel.js: ajuda (0, também --help e -h), uso errado (1) e, com o MariaDB no ar, a simulação de verdade (0)', async () => {
     for (const flag of ['--ajuda', '--help', '-h']) {

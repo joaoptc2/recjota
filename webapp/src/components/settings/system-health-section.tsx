@@ -7,14 +7,15 @@ import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
 
 /**
  * "Saúde do sistema" de Configurações (a seção do Blade do `AgencySettings`, adaptada ao worker
- * e ao compose; ARQUITETURA §29): o batimento, os jobs falhados com "Tentar de novo", os tokens
+ * e ao compose; ARQUITETURA §29): a publicação suspensa pela lista do `posts:before-restore` (aviso
+ * vermelho com o comando, §32), o batimento, os jobs falhados com "Tentar de novo", os tokens
  * que vencem em 7 dias, o tamanho da fila e os backups do banco. Componente de servidor: só o
  * botão "Tentar de novo" é cliente (`ActionButton`, retorno no alerta do topo e foco resgatado).
  * Todo texto que vem do usuário, da API ou do disco (nome de job, erro, @, cliente, arquivo)
  * quebra em qualquer ponto (`min-w-0` + `overflow-wrap: anywhere`): a 390 px nada alarga a tela.
  */
 export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
-  const { heartbeat, queue, tokens, backups } = panel;
+  const { publishing, heartbeat, queue, tokens, backups } = panel;
   return (
     <section className="card" aria-labelledby="saude-do-sistema" data-testid="system-health">
       <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -23,6 +24,21 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">{SYSTEM_HEALTH_TEXT.subtitle}</p>
       </header>
+
+      {publishing.state !== 'ok' && (
+        <div
+          className="mx-4 mt-4 min-w-0 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm [overflow-wrap:anywhere] dark:border-rose-900 dark:bg-rose-950/60"
+          data-testid="publishing-suspended"
+        >
+          <p className="font-semibold text-rose-900 dark:text-rose-200">
+            {SYSTEM_HEALTH_TEXT.publishingSuspendedTitle}
+          </p>
+          <p className="mt-0.5 text-rose-800 dark:text-rose-300">{publishing.text}</p>
+          <code className="mt-2 block min-w-0 rounded bg-white/70 px-2 py-1 font-mono text-xs text-rose-950 [overflow-wrap:anywhere] dark:bg-black/30 dark:text-rose-100">
+            {publishing.command}
+          </code>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 p-4 sm:gap-4 lg:grid-cols-4">
         <Stat

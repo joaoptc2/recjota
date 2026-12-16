@@ -3,6 +3,12 @@ import type { RequestContext } from '@/server/authz/context';
 import { settingPolicy, systemHeartbeatPolicy } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
 import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates';
+import {
+  CLI_RUN,
+  restoreListArg,
+  restoreListState,
+  shellArg,
+} from '@/server/modules/publishing/restore-list';
 import { daysUntilTokenExpires } from '@/shared/rules/integrations';
 import {
   backupCountLabel,
@@ -22,7 +28,7 @@ import { connectedAccountsExpiringWithin, readHeartbeat } from './heartbeat';
 
 /**
  * O que a seção "Saúde do sistema" de Configurações mostra (o Blade do `AgencySettings`;
- * ARQUITETURA §29). Datas no fuso de **quem abriu** (o `display_datetime($x, auth()->user())` do
+ * ARQUITETURA §29), mais a publicação suspensa pela lista do `posts:before-restore` (§32). Datas no fuso de **quem abriu** (o `display_datetime($x, auth()->user())` do
  * Laravel: `users.timezone`, senão o padrão da agência), porque a tela é da agência e não de um
  * cliente. A tela não se atualiza sozinha (CLIENTES-277): os números são os de quando abriu ou
  * da última ação.
@@ -64,7 +70,17 @@ export type HealthBackupsView =
     }
   | { status: 'missing' | 'unreadable'; message: string };
 
+/**
+ * A publicação suspensa pela lista do `posts:before-restore` (ARQUITETURA §32): `ok`, ou o motivo
+ * (`pending`, `invalid`) com o texto e o comando a rodar no servidor.
+ */
+export type HealthPublishingView =
+  | { state: 'ok' }
+  | { state: 'pending' | 'invalid'; text: string; command: string };
+
 export interface SystemHealthPanel {
+  /** Vem primeiro: com a publicação suspensa, nada sai, por mais que o resto esteja verde. */
+  publishing: HealthPublishingView;
   heartbeat: HealthHeartbeatView;
   queue: HealthQueueView;
   tokens: HealthTokensView;
@@ -91,12 +107,28 @@ export async function getSystemHealthPanel(
   }
   const timeZone = resolveTimeZone(ctx.user?.timezone);
   const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
-  const [beat, queue, accounts, backups] = await Promise.all([
+  const [beat, queue, accounts, backups, restoreList] = await Promise.all([
     readHeartbeat(),
     readQueueHealth(),
     connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now),
     canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
+    restoreListState(),
   ]);
+
+  const publishing: HealthPublishingView =
+    restoreList.kind === 'pending'
+      ? {
+          state: 'pending',
+          text: SYSTEM_HEALTH_TEXT.publishingPendingText(restoreList.list.pointLabel),
+          command: `${CLI_RUN} posts:after-restore --desde=${shellArg(restoreListArg(restoreList.list))}`,
+        }
+      : restoreList.kind === 'invalid'
+        ? {
+            state: 'invalid',
+            text: SYSTEM_HEALTH_TEXT.publishingInvalidText,
+            command: `${CLI_RUN} posts:due`,
+          }
+        : { state: 'ok' };
 
   const lastRunAt = beat?.lastRunAt ?? null;
   const heartbeat: HealthHeartbeatView = {
@@ -164,6 +196,7 @@ export async function getSystemHealthPanel(
   }
 
   return {
+    publishing,
     heartbeat,
     queue: queueView,
     tokens,

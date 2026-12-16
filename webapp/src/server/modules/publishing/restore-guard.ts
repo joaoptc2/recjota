@@ -219,7 +219,10 @@ const since = (column: Parameters<typeof gte>[0], at: Date | null) =>
  * convites com `revoked_at`, contas do Instagram com `deleted_at` (o "Desconectar" apaga o token e
  * exclui a conta), conexões de nuvem desfeitas (`revoked` sem token), pessoas desativadas e acessos
  * a cliente removidos (o registro `member_removed` da auditoria, só do webapp) que continuam
- * removidos. Com o banco restaurado, tudo isso volta a valer.
+ * removidos. Com o banco restaurado, tudo isso volta a valer. E os convites **aceitos** depois do
+ * ponto, todos (`accepted_at`): a conta criada sai com o banco e o convite volta pendente — quem o
+ * recebeu entraria de novo, mesmo que tenha sido desativado ou perdido o acesso depois; quem ainda
+ * deve entrar recebe um convite novo.
  */
 export async function listRevokedAccess(
   ctx: RequestContext,
@@ -247,6 +250,18 @@ export async function listRevokedAccess(
         or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
         isNotNull(invitations.revokedAt),
         since(invitations.revokedAt, at),
+      ),
+    )
+    .orderBy(asc(invitations.id));
+  const acceptedRows = await db
+    .select({ ulid: invitations.ulid })
+    .from(invitations)
+    .where(
+      and(
+        or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
+        isNotNull(invitations.acceptedAt),
+        isNull(invitations.revokedAt),
+        since(invitations.acceptedAt, at),
       ),
     )
     .orderBy(asc(invitations.id));
@@ -300,6 +315,7 @@ export async function listRevokedAccess(
   return {
     approvalLinks: ulids(approvalLinkRows),
     invitations: ulids(invitationRows),
+    acceptedInvitations: ulids(acceptedRows),
     instagramAccounts: ulids(accountRows),
     cloudConnections: ulids(cloudRows),
     people: ulids(peopleRows),
@@ -307,6 +323,22 @@ export async function listRevokedAccess(
       .map((row) => membershipKey(row.user, row.client))
       .sort((a, b) => a.localeCompare(b)),
   };
+}
+
+/**
+ * Quantas pessoas da lista são proprietárias no banco atual: o aviso do `posts:laravel-rollback`
+ * (o SQL não desativa no Laravel o último proprietário ativo de lá).
+ */
+export async function ownersAmong(ulids: readonly string[]): Promise<number> {
+  let total = 0;
+  for (const part of chunks([...new Set(ulids.filter(isPostUlid))])) {
+    const [row] = await getDb()
+      .select({ total: count() })
+      .from(users)
+      .where(and(inArray(users.ulid, part), eq(users.role, RoleName.Owner)));
+    total += row?.total ?? 0;
+  }
+  return total;
 }
 
 /**
@@ -399,11 +431,13 @@ export async function recentWorkerHeartbeat(
 export {
   CLI_RUN,
   discardRestoreList,
-  pendingRestoreList,
   RESTORE_LIST_PATH,
   type ReadListResult,
+  type RestoreListState,
   readRestoreList,
+  restoreInvalidMessage,
   restoreListArg,
+  restoreListState,
   restorePendingMessage,
   type SavedRestoreList,
   type StoredRestoreList,
@@ -558,12 +592,20 @@ export interface RevocationResult {
   /** Quantos de cada tipo foram retirados de novo (os que já estavam retirados não contam). */
   approvalLinks: number;
   invitations: number;
+  acceptedInvitations: number;
   instagramAccounts: number;
   cloudConnections: number;
   people: number;
   memberships: number;
   /** Proprietários que a lista desativaria e ficaram ativos: seriam os últimos ativos. */
   keptOwners: number;
+  /**
+   * Itens da lista (links, convites, contas, nuvens, pessoas) que não existem no banco restaurado:
+   * criados depois do ponto, saíram com o banco — nada a retirar neles.
+   */
+  missing: number;
+  /** Das ausentes, as pessoas: entraram depois do ponto (o convite delas é revogado). */
+  missingPeople: number;
   /** Sessões encerradas (todas: as do banco restaurado são as da hora do ponto). */
   sessions: number;
 }
@@ -581,12 +623,13 @@ function chunks<T>(list: readonly T[]): T[][] {
 /**
  * Retira de novo, no banco restaurado (ou reimportado), os acessos que tinham sido retirados
  * depois do ponto (`RevokedAccess`), cada um com a policy da tela e o contexto de sistema, numa
- * transação só: revoga os links e os convites, desconecta as contas do Instagram (exclusão e token
- * apagado, auditadas como o "Desconectar") e as conexões de nuvem (token apagado, `revoked`),
- * desativa as pessoas (auditado; nunca o último proprietário ativo) e remove os acessos a cliente
- * (registrado como o "Remover acesso"). Por fim encerra **todas** as sessões: as do banco
- * restaurado são as da hora do ponto (a de quem saiu ou foi desativado depois voltaria a valer), e
- * todos entram de novo. O que não existe no banco restaurado (criado depois do ponto) fica de fora.
+ * transação só: revoga os links e os convites (também os aceitos depois do ponto, pendentes de
+ * novo), desconecta as contas do Instagram (exclusão e token apagado, auditadas como o
+ * "Desconectar") e as conexões de nuvem (token apagado, `revoked`), desativa as pessoas (auditado;
+ * nunca o último proprietário ativo) e remove os acessos a cliente (registrado como o "Remover
+ * acesso"). Por fim encerra **todas** as sessões: as do banco restaurado são as da hora do ponto (a
+ * de quem saiu ou foi desativado depois voltaria a valer), e todos entram de novo. O que não existe
+ * no banco restaurado (criado depois do ponto) fica de fora e é contado (`missing`).
  */
 export async function reapplyRevocations(
   ctx: RequestContext,
@@ -597,11 +640,14 @@ export async function reapplyRevocations(
     const result: RevocationResult = {
       approvalLinks: 0,
       invitations: 0,
+      acceptedInvitations: 0,
       instagramAccounts: 0,
       cloudConnections: 0,
       people: 0,
       memberships: 0,
       keptOwners: 0,
+      missing: 0,
+      missingPeople: 0,
       sessions: 0,
     };
     const valid = (list: readonly string[]) => [
@@ -625,27 +671,35 @@ export async function reapplyRevocations(
           .where(inArray(approvalLinks.id, ids));
       }
       result.approvalLinks += ids.length;
+      result.missing += part.length - rows.length;
     }
 
-    for (const part of chunks(valid(revoked.invitations))) {
-      const rows = await tx
-        .select()
-        .from(invitations)
-        .where(
-          and(
-            inArray(invitations.ulid, part),
-            or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
-          ),
-        )
-        .for('update');
-      for (const row of rows) {
-        assertCan(ctx, invitationPolicy, 'revoke', row);
+    // O revogado e o aceito depois do ponto: no banco restaurado, os dois estão pendentes (o aceito
+    // perdeu a conta que criou) — revogados. O que já está aceito ali (antes do ponto) fica.
+    for (const kind of ['invitations', 'acceptedInvitations'] as const) {
+      for (const part of chunks(valid(revoked[kind]))) {
+        const rows = await tx
+          .select()
+          .from(invitations)
+          .where(
+            and(
+              inArray(invitations.ulid, part),
+              or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
+            ),
+          )
+          .for('update');
+        for (const row of rows) {
+          assertCan(ctx, invitationPolicy, 'revoke', row);
+        }
+        const ids = rows
+          .filter((row) => row.revokedAt === null && row.acceptedAt === null)
+          .map((row) => row.id);
+        if (ids.length > 0) {
+          await tx.update(invitations).set({ revokedAt: now }).where(inArray(invitations.id, ids));
+        }
+        result[kind] += ids.length;
+        result.missing += part.length - rows.length;
       }
-      const ids = rows.filter((row) => row.revokedAt === null).map((row) => row.id);
-      if (ids.length > 0) {
-        await tx.update(invitations).set({ revokedAt: now }).where(inArray(invitations.id, ids));
-      }
-      result.invitations += ids.length;
     }
 
     for (const part of chunks(valid(revoked.instagramAccounts))) {
@@ -654,6 +708,7 @@ export async function reapplyRevocations(
         .from(socialAccounts)
         .where(and(inArray(socialAccounts.ulid, part), tenantScope(ctx, socialAccounts.clientId)))
         .for('update');
+      result.missing += part.length - rows.length;
       for (const row of rows) {
         assertCan(ctx, socialAccountPolicy, 'delete', row);
         if (row.deletedAt !== null && row.accessToken === null && row.refreshToken === null) {
@@ -688,6 +743,7 @@ export async function reapplyRevocations(
           ),
         )
         .for('update');
+      result.missing += part.length - rows.length;
       for (const row of rows) {
         // Só as conexões de cliente (a tela desconecta só elas: a da agência não tem "Desconectar").
         assertCan(ctx, cloudConnectionPolicy, 'delete', { ...row, clientId: row.clientId ?? 0 });
@@ -727,13 +783,10 @@ export async function reapplyRevocations(
 
     const people: Array<typeof users.$inferSelect> = [];
     for (const part of chunks(valid(revoked.people))) {
-      people.push(
-        ...(await tx
-          .select()
-          .from(users)
-          .where(and(inArray(users.ulid, part), eq(users.isActive, true)))
-          .for('update')),
-      );
+      const rows = await tx.select().from(users).where(inArray(users.ulid, part)).for('update');
+      result.missingPeople += part.length - rows.length;
+      result.missing += part.length - rows.length;
+      people.push(...rows.filter((row) => row.isActive));
     }
     if (people.some((person) => person.role === RoleName.Owner)) {
       // Nunca o último proprietário ativo (a mesma regra do "Desativar"): no banco restaurado, quem

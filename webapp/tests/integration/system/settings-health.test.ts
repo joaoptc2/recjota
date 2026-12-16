@@ -257,6 +257,51 @@ describe('seção Saúde do sistema', () => {
     expect(html).toContain('docker compose logs worker');
   });
 
+  it('publicação suspensa pela lista do posts:before-restore: o aviso vermelho vem primeiro, com o ponto e o comando do after-restore (pendente) ou o do posts:due (ilegível); sem lista ou aplicada, nada (ARQUITETURA §32)', async () => {
+    const storage = path.join(root, 'storage');
+    vi.stubEnv('STORAGE_PATH', storage);
+    resetEnvCache();
+    const owner = await createUser({ role: RoleName.Owner });
+    await beat(new Date());
+    await signIn(owner.id);
+    expect(section(await page())).not.toContain('data-testid="publishing-suspended"');
+    const ctx = await contextFor(owner);
+    expect((await getSystemHealthPanel(ctx, NOW))?.publishing).toEqual({ state: 'ok' });
+
+    const file = path.join(storage, 'manutencao', 'lista-restauracao.json');
+    await mkdir(path.dirname(file), { recursive: true });
+    const list = {
+      format: 1,
+      point: '2026-12-05T08:30:00.000Z',
+      pointLabel: '2026-12-05 08:30 UTC',
+      desde: 'recjota-20261205-083000.sql.gz',
+      createdAt: '2026-12-05T10:00:00.000Z',
+      published: [],
+      changed: [],
+      appliedAt: null,
+    };
+    await writeFile(file, JSON.stringify(list));
+    const pending = section(await page());
+    expect(pending.indexOf('data-testid="publishing-suspended"')).toBeLessThan(
+      pending.indexOf('data-testid="heartbeat-stat"'),
+    );
+    expect(pending).toContain('A publicação está suspensa: nenhum post sai pelo worker.');
+    expect(pending).toContain('posts:before-restore (2026-12-05 08:30 UTC) ainda não foi aplicada');
+    expect(pending).toContain(
+      'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-20261205-083000.sql.gz',
+    );
+
+    await writeFile(file, '{"format": 1, "danificada": ');
+    const invalid = section(await page());
+    expect(invalid).toContain('está ilegível');
+    expect(invalid).toContain(
+      'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due',
+    );
+
+    await writeFile(file, JSON.stringify({ ...list, appliedAt: '2026-12-05T11:00:00.000Z' }));
+    expect(section(await page())).not.toContain('data-testid="publishing-suspended"');
+  });
+
   it('sem settings.manage a seção nem é montada: getSystemHealthPanel devolve null para gestor e criador (AUTH-161, CLIENTES-120)', async () => {
     const client = await createClient();
     for (const role of [RoleName.Gestor, RoleName.Criador]) {

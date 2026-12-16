@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
-import { readFile, rename, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Locator, Page } from '@playwright/test';
 import { Queue } from 'bullmq';
@@ -16,7 +16,13 @@ import {
   suffix,
   withDatabase,
 } from './planning-helpers';
-import { E2E_BACKUP_PATH, E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
+import {
+  E2E_BACKUP_PATH,
+  E2E_DATABASE_URL,
+  E2E_REDIS_URL,
+  E2E_RUN_NAME,
+  E2E_STORAGE_PATH,
+} from './run-env';
 
 /**
  * Saúde do sistema em Configurações (Fase D, passo D3a; ARQUITETURA §29), no celular (390 px) e
@@ -32,6 +38,8 @@ import { E2E_BACKUP_PATH, E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from '
  *   têm contraste nos dois temas;
  * - no desktop, num teste próprio, os avisos do worker que nunca bateu (âmbar) e do worker parado
  *   (vermelho);
+ * - a publicação suspensa pela lista do `posts:before-restore` (pendente e ilegível): o aviso
+ *   vermelho com o comando, nos dois temas;
  * - gestor e criador recebem 403 na página e no download.
  *
  * Os dois projetos (e as repetições de `--repeat-each`) rodam ao mesmo tempo no mesmo banco e
@@ -65,6 +73,18 @@ async function withHeartbeatLock<T>(work: () => Promise<T>): Promise<T> {
   await client.connect();
   try {
     await client.query("select pg_advisory_lock(hashtextextended('e2e:saude:batimento', 0))");
+    return await work();
+  } finally {
+    await client.end();
+  }
+}
+
+/** Trava do Postgres com chave própria (a lista de restauração é um arquivo só no volume do e2e). */
+async function withLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [key]);
     return await work();
   } finally {
     await client.end();
@@ -354,6 +374,80 @@ test.describe('Saúde do sistema', () => {
         await beatNow();
       }
     });
+  });
+
+  test('publicação suspensa pela lista do posts:before-restore (pendente e ilegível): o aviso vermelho vem antes do batimento, com o comando a rodar, nos dois temas, com contraste e sem alargar a tela', async ({
+    page,
+  }) => {
+    // A lista é um arquivo só no volume do e2e: as duas instâncias do spec (celular e desktop)
+    // gravam, conferem e apagam dentro da mesma trava, e o arquivo sai no `finally` (enquanto
+    // existe, o despachante global do worker do e2e fica suspenso; nenhum spec depende dele).
+    const file = join(E2E_STORAGE_PATH, 'manutencao', 'lista-restauracao.json');
+    const pending = {
+      format: 1,
+      point: '2026-12-05T08:30:00.000Z',
+      pointLabel: '2026-12-05 08:30 UTC',
+      desde: 'recjota-20261205-083000.sql.gz',
+      createdAt: '2026-12-05T10:00:00.000Z',
+      published: [],
+      changed: [],
+      appliedAt: null,
+    };
+    await login(page, DEMO.owner.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await withLock('e2e:saude:lista-restauracao', async () => {
+      try {
+        await mkdir(dirname(file), { recursive: true });
+        for (const [content, command, cause] of [
+          [
+            JSON.stringify(pending),
+            'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-20261205-083000.sql.gz',
+            'posts:before-restore (2026-12-05 08:30 UTC) ainda não foi aplicada',
+          ],
+          [
+            '{"format": 1, "danificada": ',
+            'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due',
+            'está ilegível',
+          ],
+        ] as const) {
+          await writeFile(file, content);
+          for (const [scheme, label] of [
+            ['light', 'claro'],
+            ['dark', 'escuro'],
+          ] as const) {
+            await page.emulateMedia({ colorScheme: scheme });
+            const section = await openSettings(page);
+            const alert = section.getByTestId('publishing-suspended');
+            await expect(alert).toBeVisible();
+            await expect(alert).toContainText(
+              'A publicação está suspensa: nenhum post sai pelo worker.',
+            );
+            await expect(alert).toContainText(cause);
+            await expect(alert.locator('code')).toHaveText(command);
+            const before = await alert.evaluate((element) => {
+              const stat = document.querySelector('[data-testid="heartbeat-stat"]');
+              return stat !== null && (element.compareDocumentPosition(stat) & 4) !== 0;
+            });
+            expect(before, 'o aviso vem antes do batimento').toBe(true);
+            await expectContrast(
+              alert.locator('p').first(),
+              `publicação suspensa: título (${label})`,
+            );
+            await expectContrast(
+              alert.locator('p').nth(1),
+              `publicação suspensa: texto (${label})`,
+            );
+            await expectContrast(alert.locator('code'), `publicação suspensa: comando (${label})`);
+            await expectNoHorizontalOverflow(page);
+          }
+        }
+      } finally {
+        await rm(file, { force: true });
+      }
+    });
+    await page.emulateMedia({ colorScheme: 'light' });
+    const cleared = await openSettings(page);
+    await expect(cleared.getByTestId('publishing-suspended')).toHaveCount(0);
   });
 
   test('gestor e criador: 403 na página e no download do backup; o backup não vaza', async ({

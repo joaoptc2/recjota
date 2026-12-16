@@ -871,10 +871,15 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   (`/backups`) e montado **só leitura** no `web` (`BACKUP_PATH=/data/backups`),
   que só lista e entrega (seção 29). O backup cobre só o banco: a mídia e os
   PDFs ficam no volume `storage`, cujo backup está no DEPLOY.md (8.2: `tar` do volume
-  `recjota_storage` por um container `alpine:3`; 8.3: cópia semanal cifrada com `gpg` para fora
-  da VPS; 8.5 e 8.6: restaurar e testar a restauração todo mês).
+  `recjota_storage` pelo GNU tar da imagem `postgres:16`, com `--exclude=./manutencao` — a lista
+  do `posts:before-restore`, seção 32; 8.3: cópia semanal cifrada com `gpg` para fora
+  da VPS; 8.5 e 8.6: restaurar, com o mesmo `--exclude`, e testar a restauração todo mês).
 - Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`, `caddy_config`.
-- `docker/entrypoint.sh` roda as migrations no start do `web`.
+- `docker/entrypoint.sh` roda as migrations no start do `web` (`RUN_MIGRATIONS=1`) e faz o
+  `worker` esperar o banco — só para os serviços (`node server.js` e `node worker.js`). Os
+  comandos de manutenção (`cli.js`, `import-laravel.js`, `migrate.js`) passam direto: cada um
+  diz o que fazer com o banco fora, e o `migrate.js` aplica as migrations sem subir o site
+  (seção 32, sexta rodada).
 - **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
   com o Debian fixado de propósito (`ARG DEBIAN_RELEASE=trixie`): a tag
   flutuante `node:22-slim` troca de Debian sem aviso, mudando os pacotes apt
@@ -6610,8 +6615,10 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (seção 32).
   gravação atômica do storage, e confere que existe; checagem que devolve
   falso sem lançar sai `{ok: false, detail: "ok"}`, como no Laravel),
   `cron_heartbeat` (`detail` = o batimento em ISO 8601 com `+00:00` ou "nunca
-  executado") e `redis` (`PING`, a mais: a fila e o agendador dependem dele).
-  Cada checagem com 1,5 s, em paralelo; `detail` é o código ou o nome do
+  executado"), `redis` (`PING`, a mais: a fila e o agendador dependem dele) e
+  `publishing` (desde o D4b, a mais: "suspensa" enquanto a lista do `posts:before-restore` está
+  pendente ou ilegível no volume `storage` — o worker não publica nada —, sem o ponto nem o
+  caminho; seção 32). Cada checagem com 1,5 s, em paralelo; `detail` é o código ou o nome do
   erro, nunca a mensagem; nada de dado de cliente. Com o Redis ou o banco
   fora, responde 503 em menos de 3 s com o detalhe curto do que caiu. 200 "ok" ou 503
   "degraded", `checked_at` em ISO 8601. Não abre sessão nem devolve cookie
@@ -7752,7 +7759,7 @@ qualquer tamanho de mídia.
     versão antiga não decide nem é lembrado; no rascunho a aprovação volta a ser pedida), os links
     de aprovação revogados, a versão registrada ("Cancelado: já tinha sido publicado…") e a
     auditoria. A lista vale só para o mesmo ponto (o nome do backup e a data e hora digitada são o
-    mesmo ponto) e por 24 horas; sem ela, a recusa manda rodar o `before-restore` com o banco
+    mesmo ponto); a pendente não vence, e a já aplicada vale por 24 horas (sexta rodada); sem ela, a recusa manda rodar o `before-restore` com o banco
     antigo ou, se ele se perdeu, conferir no Instagram e usar `cli posts:cancel --ja-publicado
     <ULID>` (qualquer situação → "Cancelado", links revogados). O ponto `importacao` (recomeçar do
     zero e plano de volta) não depende de relógio nem do fuso do MySQL: o importador grava
@@ -7845,12 +7852,11 @@ qualquer tamanho de mídia.
     por `nextStepAfterReimport` (o `posts:after-restore` com o ponto da lista e o `posts:due`, sem
     a subida do worker); (2) a trava do 6.11 tem a caixa "Se você recomeçou do zero…", com o
     "Pronto" e o `posts:due` sem lista pendente; (3) enquanto há lista não aplicada
-    (`pendingRestoreList`, `restore-list.ts`), o despachante e a rede de segurança do motor não
+    (`pendingRestoreList`, hoje `restoreListState`, em `restore-list.ts`), o despachante e a rede de segurança do motor não
     publicam nada e dizem no log o que rodar ("Publicação suspensa…"), e o `posts:due` recusa
     (código 1) em vez de dizer "o worker pode ser ligado". Quem desistiu de restaurar descarta a
-    lista com `posts:before-restore --descartar` (o worker volta a publicar). Lista ilegível ou
-    disco que não responde não suspendem (o `posts:due` e o after-restore acusam a lista
-    ilegível): suspender por um arquivo corrompido pararia a agência sem caminho de volta.
+    lista com `posts:before-restore --descartar` (o worker volta a publicar). (A lista ilegível
+    não suspendia; desde a sexta rodada suspende, com o caminho de volta dito — abaixo.)
   - *Acessos retirados voltam com o banco:* a lista cobria posts e clientes excluídos, mas não o
     que foi **retirado** depois do ponto — o link de aprovação revogado (o cliente com ele aprovava
     e o post saía), a conta do Instagram desconectada (voltava com o token, e os posts dela
@@ -7901,6 +7907,60 @@ qualquer tamanho de mídia.
     papéis do MANUAL diz que "—" é "não pode" (o "Agendar para" aparece só de leitura para o
     Criador). A checagem do plano de volta pega qualquer menção a `storage/framework/down` nos
     passos antes do SQL ou da trava, com qualquer verbo e caixa.
+- **Sexta rodada de ajustes do D4b** (verificação independente; cada item com teste que falha
+  sem ele — provado com o código de antes — ou checagem da documentação provada por mutação):
+  - *Nenhuma janela pública antes do after-restore:* a 8.4 e o "Recomeçar do zero" subiam o `web`
+    para aplicar as migrations entre o banco restaurado (ou reimportado) e o `posts:after-restore`
+    — o link revogado, a pessoa desativada e a conta desconectada valiam de novo nesse intervalo.
+    Agora as migrations saem de `docker compose run --rm --no-deps worker node
+    /app/worker/dist/migrate.js` (o site continua parado), o after-restore roda, e só depois da
+    trava sobem o `web` e o `worker`; a mensagem do importador (o "Recomeçar do zero" e as
+    migrations que faltam) diz o mesmo. A checagem da documentação recusa qualquer subida do site
+    (`up`/`start`/`restart` de `web` ou `caddy`, ou `up` sem serviço) entre o `dropdb` e a trava e
+    exige o `migrate.js` entre o `createdb`/`psql` e o after-restore.
+  - *O entrypoint não intercepta a manutenção:* o `docker/entrypoint.sh` rodava o `--wait-only`
+    (esperar o banco até o prazo) antes de **qualquer** comando, e o `posts:before-restore` com o
+    banco perdido esperava e saía com "Esperando o banco…" em vez de "não há como guardar a
+    lista" — a mensagem que a trava da 8.4 aceita. Agora só `node server.js` e `node worker.js`
+    esperam; o teste roda o `entrypoint.sh` de verdade contra o bundle.
+  - *O convite aceito volta:* o convite enviado antes do ponto e aceito depois (a conta criada
+    sai com o banco) voltava válido, e quem o tinha (às vezes a pessoa desativada depois) entrava
+    de novo. Agora `RevokedAccess` tem `acceptedInvitations` (aceitos desde o ponto e não
+    revogados): o after-restore revoga o convite e diz para convidar de novo quem ainda deve
+    entrar; o `posts:laravel-rollback` inclui esses convites no `UPDATE invitations`. O
+    after-restore conta e diz quantos itens da lista não existem no banco restaurado (criados
+    depois do ponto: nada a retirar neles).
+  - *A lista pendente não vence e a ilegível fecha:* a lista não aplicada valia 24 h; depois
+    disso o after-restore a tratava como inexistente e o despachante voltava a publicar sem que
+    ela fosse aplicada. Agora a lista pendente vale com qualquer idade (só a já aplicada vence em
+    24 h, e de outro ponto conta como nenhuma). A lista ilegível (JSON danificado, formato
+    errado, erro de leitura que não seja "não existe") **suspende** a publicação
+    (`restoreListState` → `invalid`; o despachante e a rede de segurança dizem
+    `restoreInvalidMessage`), o `posts:due` recusa (com `--sem-lista` roda e lembra de descartar),
+    o before-restore recusa e o `--descartar` a remove — a mensagem manda descartar se o banco
+    não voltou, ou seguir a última caixa da trava da 8.4 se voltou, sem mandar rodar o
+    before-restore no banco restaurado.
+  - *Suspensão visível:* com a lista pendente ou ilegível, Configurações → Saúde do sistema
+    (owner e admin) mostra antes de tudo o aviso vermelho "A publicação está suspensa: nenhum post
+    sai pelo worker." com o comando a rodar (o after-restore com o ponto da lista, ou o
+    `posts:due`), e o `/api/health` responde 503 com `publishing` "suspensa" (seção 29). O DEPLOY
+    cita a causa no 6.12 e na linha "Posts agendados não saem" da seção 12; a caixa do 6.11
+    confere sempre o `posts:due` (sem o "depois de o worker já ter ligado").
+  - *O storage restaurado não troca a lista:* o `tar` da 8.2 levava a pasta `manutencao` e o da
+    8.5 a devolvia — a lista pendente trocada pela da cópia (ou apagada) e a suspensão caía antes
+    do after-restore. Os dois agora usam o GNU tar da imagem `postgres:16` (o do busybox do
+    `alpine` não tem `--exclude`) com `--exclude=./manutencao`, e a 8.5 diz que, junto com a 8.4,
+    vem antes do passo 1 dela ou depois da trava, nunca no meio (checado).
+  - *O último proprietário no Laravel:* o SQL do plano de volta desativava no Laravel todas as
+    pessoas da lista, inclusive o último proprietário ativo de lá (o passo 6 do plano precisa de
+    um). Agora o `UPDATE users` e a conferência poupam o proprietário (papel `owner` do spatie,
+    em `model_has_roles`) quando nenhum outro ativo fica de fora da lista, e a CLI avisa quantos
+    proprietários estão entre as pessoas desativadas; testado no MariaDB.
+  - *Textos:* a CLI manda desativar "pela tela (Configurações › "Usuários da agência")", o rótulo
+    que existe. A checagem do plano de volta pega o arquivo `down` com a pasta em trecho separado
+    ou sem a pasta ("remova o arquivo down"); a da ordem da troca exige a trava do 6.11 dentro da
+    própria subseção, antes do primeiro start do worker; a da trava do 6.11, o "não diz `Há uma
+    lista…`" antes do after-restore.
 - **Paridade:** as notas que mandavam trabalho para o D4b passaram a citar o teste da
   documentação (CLIENTES-178, 187, 273, 274 e MIDIA-060, já [x]; POSTS-350 virou [x]) ou foram
   → Fase E, no roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa

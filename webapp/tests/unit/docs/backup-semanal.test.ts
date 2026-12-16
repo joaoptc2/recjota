@@ -60,9 +60,9 @@ case "$*" in
     echo "/backups/recjota-$FAKE_STAMP.sql.gz" ;;
   "compose cp backup:/backups/"*)
     file=$(basename "$3"); echo 1024 > "$4/$file" ;;
-  "run --rm -v recjota_storage:/dados:ro -v "*" alpine:3 tar --numeric-owner -czf /destino/"*" -C /dados .")
+  "run --rm -v recjota_storage:/dados:ro -v "*" postgres:16 tar --numeric-owner --exclude=./manutencao -czf /destino/"*" -C /dados .")
     dest=$(echo "$6" | cut -d: -f1)
-    out=$(basename "\${11}")
+    out=$(basename "\${12}")
     if [ -n "\${FAKE_TAR_FAIL:-}" ]; then echo 123 > "$dest/$out"; echo "tar: falhou" >&2; exit 1; fi
     echo "$FAKE_VOLUME_KB" > "$dest/$out" ;;
   *)

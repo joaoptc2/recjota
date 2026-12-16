@@ -507,6 +507,10 @@ pendente tem "Reenviar" e "Cancelar".
 
 **"Saúde do sistema".** Mostra se o sistema está trabalhando por trás da tela:
 
+- Aviso vermelho no topo "A publicação está suspensa: nenhum post sai pelo
+  worker.": uma restauração do banco no servidor ainda não terminou. Nenhum
+  post sai até quem cuida do servidor rodar o comando que o aviso mostra:
+  avise-o.
 - "Último batimento do worker": o worker é a parte que publica, renova os
   acessos e envia e-mails. Ele registra um batimento assim que sobe e depois
   a cada 5 minutos. Sem batimento há mais de 20 minutos, a tela mostra o

@@ -18,6 +18,7 @@ import {
   users,
 } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
+import { NotFoundError } from '@/server/lib/errors';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { revokeApprovalLink } from '@/server/modules/approvals/actions/links';
 import { CLI_TEXT, type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
@@ -27,14 +28,16 @@ import { formatImportReport } from '@/server/modules/import/report';
 import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/disconnect-account';
 import { transitionPost } from '@/server/modules/posts/transition';
 import { RESTORE_LIST_PATH } from '@/server/modules/publishing/restore-guard';
+import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
 import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
 import { resolveStoragePath } from '@/server/storage';
-import { PostStatus } from '@/shared/enums';
+import { PostStatus, RoleName } from '@/shared/enums';
 import { GUARD_TEXT } from '@/shared/rules/restore-guard';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
+import { createUser } from '../../helpers/factories';
 import {
   createLaravelFixtureDb,
   type LaravelFixtureDb,
@@ -590,5 +593,98 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     } finally {
       rmSync(filesDir, { recursive: true, force: true });
     }
+  });
+
+  it('convite aceito no sistema novo e a dona do Laravel desativada por uma dona que só existe no sistema novo: o recomeçar revoga o convite (o link do e-mail não entra mais); no plano de volta, o SQL revoga no Laravel o convite pendente e não desativa a última proprietária ativa de lá, com o aviso — e a conferência fica vazia', async () => {
+    const report = await importLaravel();
+    // A validade do convite vem do Laravel: com a data do dia passando dela, o aceite falharia.
+    const later = () =>
+      getDb()
+        .update(invitations)
+        .set({ expiresAt: new Date(Date.now() + 7 * 86_400_000) })
+        .where(eq(invitations.ulid, NV001));
+    await later();
+    const password = 'senha-do-convite-1';
+    const form = { name: 'Novo Aprovador', password, passwordConfirmation: password };
+    await acceptInvitation(manifest.invitation_token, form);
+    // Uma dona nova (só no sistema novo) desativa a Ana, a única dona do Laravel.
+    const nova = await createUser({ name: 'Nova Dona', role: RoleName.Owner });
+    await toggleUserActive(await contextFor(nova), ANA, new Date('2026-11-15T13:30:00Z'));
+    expect(report.outcome).toBe('ok');
+
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(rollback.out).toContain(
+      'Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: 1 convite(s) aceito(s) (a conta criada sai com o banco) e 1 pessoa(s) desativada(s) → o SQL os retira no Laravel também.',
+    );
+    expect(rollback.out).toContain(
+      '1 proprietário(s) entre as pessoas desativadas: o SQL não desativa no Laravel o último proprietário ativo de lá (o passo 6 do plano de volta precisa de um), e a conferência não o acusa. Se ele ficar ativo sem dever, desative-o pela tela do Laravel depois de cadastrar outro proprietário.',
+    );
+    const statements = rollback.out.filter((line) => /^(UPDATE|DELETE) /.test(line));
+    const check = rollback.out.find((line) => line.startsWith('SELECT ')) ?? '';
+    const connection = await mysql.createConnection(laravel.url);
+    try {
+      const one = async (query: string, values: unknown[]) =>
+        ((await connection.query(query, values))[0] as Array<Record<string, unknown>>)[0];
+      const [pending] = await connection.query(check);
+      // Só o convite: a Ana, última dona ativa do Laravel, a conferência não acusa.
+      expect((pending as Array<{ ulid: string }>).map((row) => row.ulid)).toEqual([NV001]);
+      for (const statement of statements) {
+        await connection.query(statement);
+      }
+      const [left] = await connection.query(check);
+      expect(left).toEqual([]);
+      expect(
+        await one(
+          'SELECT revoked_at IS NOT NULL AS revoked, accepted_at FROM invitations WHERE ulid = ?',
+          [NV001],
+        ),
+      ).toEqual({ revoked: 1, accepted_at: null });
+      // A Ana continua ativa no Laravel: sem ela, ninguém faria o "Excluir definitivamente".
+      expect(await one('SELECT is_active FROM users WHERE ulid = ?', [ANA])).toEqual({
+        is_active: 1,
+      });
+      // Com outra dona ativa no Laravel, a Ana da lista sai.
+      await connection.query('UPDATE users SET is_active = 1 WHERE ulid = ?', [BRUNO]);
+      await connection.query(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) SELECT r.id, 'App\\\\Models\\\\User', u.id FROM roles r, users u WHERE r.name = 'owner' AND u.ulid = ?",
+        [BRUNO],
+      );
+      for (const statement of statements) {
+        await connection.query(statement);
+      }
+      expect(await one('SELECT is_active FROM users WHERE ulid = ?', [ANA])).toEqual({
+        is_active: 0,
+      });
+      expect((await connection.query(check))[0]).toEqual([]);
+    } finally {
+      await connection.end();
+    }
+
+    // Recomeçar do zero (com o Laravel intocado, sem o SQL acima): a reimportação traz o convite
+    // pendente de novo, e o after-restore o revoga.
+    await laravel.drop();
+    laravel = await createLaravelFixtureDb();
+    const before = cli();
+    expect(await before.run('posts:before-restore', '--desde=importacao'), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    await later();
+    const [reimported] = await getDb()
+      .select()
+      .from(invitations)
+      .where(eq(invitations.ulid, NV001));
+    expect(reimported).toMatchObject({ acceptedAt: null, revokedAt: null });
+    const after = cli();
+    expect(await after.run('posts:after-restore', '--desde=importacao'), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out[0]).toContain('convide de novo quem ainda deve entrar');
+    await expect(acceptInvitation(manifest.invitation_token, form)).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
   });
 });

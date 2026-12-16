@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm, unlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ import {
   users,
 } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
+import { NotFoundError } from '@/server/lib/errors';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { revokeApprovalLink } from '@/server/modules/approvals/actions/links';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
@@ -34,7 +35,11 @@ import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/d
 import { reschedulePost } from '@/server/modules/posts/actions/reschedule-post';
 import { transitionPost } from '@/server/modules/posts/transition';
 import { checkContainers, dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
-import { RESTORE_LIST_PATH } from '@/server/modules/publishing/restore-guard';
+import {
+  RESTORE_LIST_PATH,
+  restoreInvalidMessage,
+} from '@/server/modules/publishing/restore-guard';
+import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
 import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
@@ -326,27 +331,35 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     expect(again.out[0]).toContain('já está "Cancelado": nada a fazer.');
   });
 
-  it('a lista vale só para o mesmo ponto (também o nome do .gpg) e por 24 horas; sem lista, a mensagem manda rodar o before-restore com o banco antigo ou seguir pelo posts:due --sem-lista; --desde ausente, inválido ou no futuro é uso errado', async () => {
+  it('a lista vale só para o mesmo ponto (também o nome do .gpg); a já aplicada se confirma por 24 horas e, de outro ponto, não cobre a restauração; sem lista, a mensagem manda rodar o before-restore com o banco antigo se ainda não restaurou, ou seguir pelo posts:due --sem-lista; --desde ausente, inválido ou no futuro é uso errado', async () => {
     await approvalScenario();
     const empty = cli();
     expect(await empty.run('posts:before-restore', '--desde=2026-12-05 08:30')).toBe(EXIT.ok);
     expect(empty.out).toEqual([
       `Lista guardada (vazia): nenhum post foi publicado nem alterado, nenhum cliente foi excluído e nenhum acesso foi retirado desde 2026-12-05 08:30 UTC. Depois de restaurar, antes de ligar o worker, rode mesmo assim: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde="2026-12-05 08:30"`,
     ]);
+    // Pendente, a lista de outro ponto manda aplicá-la com o ponto dela.
+    const other = cli();
+    expect(await other.run('posts:after-restore', '--desde=2026-12-05 08:00')).toBe(EXIT.failed);
+    expect(other.err[0]).toContain(
+      'A lista guardada é de outro ponto (2026-12-05 08:30 UTC); o --desde pediu 2026-12-05 08:00 UTC',
+    );
     // O nome do backup com a mesma hora é o mesmo ponto — também o da cópia cifrada de fora.
     const same = cli();
     expect(await same.run('posts:after-restore', `--desde=${BACKUP}.gpg`)).toBe(EXIT.ok);
     expect(same.out).toEqual([
       'Pronto: nenhum post da lista volta a sair pelo worker. 0 cancelado(s), 0 de volta a rascunho, 0 sem mudança, 0 cliente(s) excluído(s) de novo, 0 acesso(s) retirado(s) de novo e 0 sessão(ões) encerrada(s). Agora confira o posts:due antes de ligar o worker.',
     ]);
-    const other = cli();
-    expect(await other.run('posts:after-restore', '--desde=2026-12-05 08:00')).toBe(EXIT.failed);
-    expect(other.err[0]).toContain(
-      'A lista guardada é de outro ponto (2026-12-05 08:30 UTC); o --desde pediu 2026-12-05 08:00 UTC',
-    );
     const late = cli(new Date(NOW.getTime() + 25 * 3_600_000));
     expect(await late.run('posts:after-restore', `--desde=${BACKUP}`)).toBe(EXIT.failed);
-    expect(late.err[0]).toContain('há mais de 24 horas');
+    expect(late.err[0]).toContain('já foi aplicada, há mais de 24 horas');
+    expect(late.err[0]).toContain('Se você ainda não restaurou, rode antes, com o banco antigo');
+    // A aplicada de outro ponto não cobre esta restauração: nada de "aplique-a com o ponto dela".
+    const appliedOther = cli();
+    expect(await appliedOther.run('posts:after-restore', '--desde=2026-12-05 08:00')).toBe(
+      EXIT.failed,
+    );
+    expect(appliedOther.err[0]).toContain('Nenhuma lista guardada para 2026-12-05 08:00 UTC.');
     await unlink(resolveStoragePath(RESTORE_LIST_PATH));
     const missing = cli();
     expect(await missing.run('posts:after-restore', `--desde=${BACKUP}`)).toBe(EXIT.failed);
@@ -371,6 +384,175 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     expect(future.err).toEqual([
       'O --desde (2026-12-06 08:00 UTC) está no futuro (agora são 2026-12-05 10:00 UTC): o ponto é a hora do backup restaurado, em UTC. Confira o nome do arquivo ou a data digitada.',
     ]);
+  });
+
+  it('lista pendente de qualquer idade (o before-restore na sexta, a restauração terminada no sábado): seguindo as mensagens, o after-restore a aplica, o publicado termina "Cancelado" e o posts:due libera', async () => {
+    const { post: awaiting, token } = await awaitingPost();
+    await getPool().query('update posts set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+    await decideByMagicLink(token, { postUlid: awaiting.ulid, decision: 'approved' }, at('09:00'));
+    await publish(awaiting, at('09:10'));
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`)).toBe(EXIT.ok);
+    await restore(dump);
+    await resetRedis();
+
+    const saturday = new Date(NOW.getTime() + 25 * 3_600_000);
+    const blocked = cli(saturday);
+    expect(await blocked.run('posts:due')).toBe(EXIT.failed);
+    const suggested = /(posts:after-restore --desde=\S+)/.exec(blocked.err[0] ?? '')?.[1];
+    expect(suggested).toBe(`posts:after-restore --desde=${BACKUP}`);
+    const applied = cli(saturday);
+    expect(await applied.run(...(suggested ?? '').split(' ')), applied.err.join()).toBe(EXIT.ok);
+    expect(applied.out.at(-1)).toMatch(/^Pronto: nenhum post da lista volta a sair pelo worker/);
+    expect((await reloadPost(awaiting)).status).toBe(PostStatus.Canceled);
+    const due = cli(saturday);
+    expect(await due.run('posts:due')).toBe(EXIT.ok);
+    expect(due.out).toEqual(['Nenhum post seria publicado agora: o worker pode ser ligado.']);
+  });
+
+  it('convite enviado antes do backup, aceito depois e a pessoa desativada: a conta some com o banco e o convite voltaria pendente; o before-restore o guarda, o after-restore o revoga e diz que a pessoa não existe no banco restaurado e quem convidar de novo — o link do e-mail não entra mais', async () => {
+    await approvalScenario();
+    const owner = await createUser({ name: 'Olga Dona', role: RoleName.Owner });
+    const { invitation, token } = await createInvitation({
+      type: UserType.Agency,
+      role: RoleName.Gestor,
+      email: 'ex-funcionario@agencia.test',
+    });
+    await getPool().query('update users set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+    // Depois do backup: a pessoa aceita o convite e, mais tarde, a dona a desativa.
+    const accepted = await acceptInvitation(token, {
+      name: 'Ex Funcionário',
+      password: 'senha-do-convite-1',
+      passwordConfirmation: 'senha-do-convite-1',
+    });
+    await toggleUserActive(await contextFor(owner), accepted.user.ulid, at('09:30'));
+
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(before.out[0]).toBe(
+      'Acessos retirados desde 2026-12-05 08:30 UTC, que voltariam a valer com o banco: 1 convite(s) aceito(s) (a conta criada sai com o banco) e 1 pessoa(s) desativada(s). O posts:after-restore os retira de novo.',
+    );
+    const stored = JSON.parse(await readFile(resolveStoragePath(RESTORE_LIST_PATH), 'utf8')) as {
+      revoked: { acceptedInvitations: string[]; people: string[] };
+    };
+    expect(stored.revoked.acceptedInvitations).toEqual([invitation.ulid]);
+    expect(stored.revoked.people).toEqual([accepted.user.ulid]);
+
+    await restore(dump);
+    await resetRedis();
+    // No banco restaurado, a conta não existe e o convite está pendente de novo.
+    expect(await getDb().select().from(users).where(eq(users.ulid, accepted.user.ulid))).toEqual(
+      [],
+    );
+    const [pending] = await getDb()
+      .select()
+      .from(invitations)
+      .where(eq(invitations.id, invitation.id));
+    expect(pending).toMatchObject({ acceptedAt: null, revokedAt: null });
+
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out[0]).toContain(
+      'retirados de novo: 1 convite(s) aceito(s) (a conta criada sai com o banco).',
+    );
+    // A linha final soma o convite aceito que acabou de ser revogado.
+    expect(after.out.at(-1)).toContain('1 acesso(s) retirado(s) de novo');
+    expect(after.out[0]).toContain(
+      '1 item(ns) da lista não existe(m) no banco restaurado (criados depois de 2026-12-05 08:30 UTC, entre eles 1 pessoa(s)): nada a retirar neles.',
+    );
+    expect(after.out[0]).toContain(
+      'Quem entrou por convite depois de 2026-12-05 08:30 UTC saiu com o banco (a conta foi criada depois) e o convite foi revogado: convide de novo quem ainda deve entrar (a equipe em Configurações › "Usuários da agência"; o cliente em "Convidar pessoa", na página do cliente).',
+    );
+    const [revoked] = await getDb()
+      .select()
+      .from(invitations)
+      .where(eq(invitations.id, invitation.id));
+    expect(revoked?.revokedAt).not.toBeNull();
+    // O link do e-mail não cria a conta de novo.
+    await expect(
+      acceptInvitation(token, {
+        name: 'Ex Funcionário',
+        password: 'senha-do-convite-1',
+        passwordConfirmation: 'senha-do-convite-1',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(
+      await getDb().select().from(users).where(eq(users.email, 'ex-funcionario@agencia.test')),
+    ).toEqual([]);
+  });
+
+  it('lista ilegível fecha: o motor não publica, o posts:due recusa (e o --sem-lista confere e lembra dela), o after-restore e o before-restore não a usam nem a sobrescrevem — nenhuma mensagem manda rodar o before-restore no banco já restaurado —; descartada com --descartar, a publicação volta', async () => {
+    const s = await approvalScenario();
+    const due = await createPost({
+      clientId: s.client.id,
+      socialAccountId: s.account.id,
+      state: 'scheduled',
+      scheduledAt: at('09:00'),
+    });
+    const listing = cli();
+    expect(await listing.run('posts:before-restore', `--desde=${BACKUP}`)).toBe(EXIT.ok);
+    // A lista danificada: um ULID que não é ULID (fora do schema).
+    const file = resolveStoragePath(RESTORE_LIST_PATH);
+    const list = JSON.parse(await readFile(file, 'utf8')) as { published: string[] };
+    list.published.push('nao-e-ulid');
+    await writeFile(file, JSON.stringify(list));
+    const damaged = await readFile(file, 'utf8');
+
+    const log = captureLogger();
+    const suspended = await dispatchDuePosts({
+      now: NOW,
+      logger: log.logger,
+      enqueue: async () => {
+        throw new Error('nada deveria ser enfileirado');
+      },
+    });
+    expect(suspended).toMatchObject({ suspended: true, dispatched: 0 });
+    expect(suspended.summary).toBe(`Publicação suspensa. ${restoreInvalidMessage()}`);
+    const net = await checkContainers({
+      now: NOW,
+      logger: captureLogger().logger,
+      enqueue: async () => {
+        throw new Error('nada deveria ser enfileirado');
+      },
+    });
+    expect(net).toMatchObject({ suspended: true, requeued: 0, resumed: 0 });
+
+    const blocked = cli();
+    expect(await blocked.run('posts:due')).toBe(EXIT.failed);
+    expect(blocked.err).toEqual([restoreInvalidMessage()]);
+    expect(restoreInvalidMessage()).toContain('posts:before-restore --descartar');
+    expect(restoreInvalidMessage()).toContain('posts:due --sem-lista');
+    expect(restoreInvalidMessage()).not.toContain('posts:before-restore --desde');
+    const withoutList = cli();
+    expect(await withoutList.run('posts:due', '--sem-lista')).toBe(EXIT.ok);
+    expect(withoutList.out[0]).toContain(due.ulid);
+    expect(withoutList.out.at(-1)).toContain(
+      'A lista ilegível do posts:before-restore continua no volume storage',
+    );
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`)).toBe(EXIT.failed);
+    expect(after.err).toEqual([restoreInvalidMessage()]);
+    const again = cli();
+    expect(await again.run('posts:before-restore', `--desde=${BACKUP}`)).toBe(EXIT.failed);
+    expect(again.err).toEqual([restoreInvalidMessage()]);
+    expect(await readFile(file, 'utf8')).toBe(damaged);
+
+    const discard = cli();
+    expect(await discard.run('posts:before-restore', '--descartar')).toBe(EXIT.ok);
+    expect(discard.out[0]).toMatch(/^Lista ilegível descartada\. O worker volta a publicar\./);
+    const released = await dispatchDuePosts({
+      now: NOW,
+      logger: captureLogger().logger,
+      enqueue: async () => undefined,
+    });
+    expect(released.suspended).toBeUndefined();
+    expect(released.lines[0]).toContain(`#${due.id} despachado`);
   });
 
   it('banco que volta duas vezes ao mesmo backup: a lista feita no banco recém-restaurado, antes do after-restore, soma-se à primeira (o publicado termina "Cancelado"); e o que o after-restore cancelou continua "Cancelado" na restauração seguinte, nunca "Rascunho"', async () => {
@@ -736,7 +918,7 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
       EXIT.ok,
     );
     expect(after.out[0]).toContain(
-      '1 proprietário(s) da lista continua(m) ativo(s): seria(m) o(s) último(s) ativo(s)',
+      '1 proprietário(s) da lista continua(m) ativo(s): seria(m) o(s) último(s) ativo(s) — desative pela tela (Configurações › "Usuários da agência") depois de cadastrar outro.',
     );
     const [kept] = await getDb().select().from(users).where(eq(users.id, first.id));
     expect(kept?.isActive).toBe(true);

@@ -16,7 +16,8 @@ import {
 /**
  * A lista do `posts:before-restore` no volume `storage` (ARQUITETURA §32): só o arquivo, sem banco —
  * o despachante e o importador a leem sem abrir conexão. A restauração do banco, o `dropdb` e a
- * reimportação não a apagam.
+ * reimportação não a apagam, e o backup e a restauração do volume (DEPLOY 8.2 e 8.5) deixam a
+ * pasta `manutencao` de fora (`--exclude=./manutencao`): uma cópia antiga não troca a lista.
  */
 export const RESTORE_LIST_PATH = 'manutencao/lista-restauracao.json';
 
@@ -25,6 +26,7 @@ const revokedSchema = z
   .object({
     approvalLinks: ulidList.default([]),
     invitations: ulidList.default([]),
+    acceptedInvitations: ulidList.default([]),
     instagramAccounts: ulidList.default([]),
     cloudConnections: ulidList.default([]),
     people: ulidList.default([]),
@@ -33,6 +35,7 @@ const revokedSchema = z
   .default({
     approvalLinks: [],
     invitations: [],
+    acceptedInvitations: [],
     instagramAccounts: [],
     cloudConnections: [],
     people: [],
@@ -66,15 +69,19 @@ export async function writeRestoreList(list: StoredRestoreList): Promise<void> {
 
 type RawList = { kind: 'missing' } | { kind: 'invalid' } | { kind: 'ok'; list: StoredRestoreList };
 
+/**
+ * A lista no disco: `missing` só quando o arquivo não existe. O arquivo que existe e não se lê
+ * (fora do schema, JSON quebrado, sem permissão, erro de disco) é `invalid`: não dá para saber o
+ * que ele protege, e quem o lê fecha (o motor não publica, o `posts:due` recusa).
+ */
 async function readRaw(): Promise<RawList> {
   let raw: string;
   try {
     raw = await readFile(resolveStoragePath(RESTORE_LIST_PATH), 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { kind: 'missing' };
-    }
-    throw error;
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { kind: 'missing' }
+      : { kind: 'invalid' };
   }
   try {
     const result = storedListSchema.safeParse(JSON.parse(raw));
@@ -84,14 +91,31 @@ async function readRaw(): Promise<RawList> {
   }
 }
 
+export type RestoreListState =
+  | { kind: 'none' }
+  | { kind: 'pending'; list: StoredRestoreList }
+  | { kind: 'invalid' };
+
 /**
- * A lista guardada que ainda não foi aplicada (de qualquer ponto e idade), ou `null`. Enquanto ela
- * existe, o despachante e a rede de segurança do motor não publicam nada (o banco pode ter voltado
- * sem o `posts:after-restore`), o `posts:due` não libera o worker e o importador manda aplicá-la.
+ * O que a lista impõe agora: `pending` (guardada e ainda não aplicada, de qualquer ponto e idade),
+ * `invalid` (existe e não se lê) ou `none` (não há, ou já foi aplicada). Com `pending` ou
+ * `invalid` o despachante e a rede de segurança do motor não publicam nada (o banco pode ter
+ * voltado sem o `posts:after-restore`), o `posts:due` não libera o worker, a Saúde do sistema
+ * mostra o aviso vermelho e o importador manda resolver antes do 6.11. Nunca lança: um erro
+ * inesperado também fecha (`invalid`).
  */
-export async function pendingRestoreList(): Promise<StoredRestoreList | null> {
-  const read = await readRaw();
-  return read.kind === 'ok' && read.list.appliedAt === null ? read.list : null;
+export async function restoreListState(): Promise<RestoreListState> {
+  try {
+    const read = await readRaw();
+    if (read.kind === 'invalid') {
+      return { kind: 'invalid' };
+    }
+    return read.kind === 'ok' && read.list.appliedAt === null
+      ? { kind: 'pending', list: read.list }
+      : { kind: 'none' };
+  } catch {
+    return { kind: 'invalid' };
+  }
 }
 
 /** O `--desde` que reproduz o ponto da lista (o digitado, ou o derivado da chave). */
@@ -158,6 +182,7 @@ export async function saveRestoreList(
     revoked: mergeRevokedAccess(mergedWith?.revoked ?? NO_REVOKED_ACCESS, content.revoked) as {
       approvalLinks: string[];
       invitations: string[];
+      acceptedInvitations: string[];
       instagramAccounts: string[];
       cloudConnections: string[];
       people: string[];
@@ -176,15 +201,24 @@ export type ReadListResult =
   | { kind: 'other_point'; list: StoredRestoreList }
   | { kind: 'expired'; list: StoredRestoreList };
 
-/** A lista do mesmo ponto, feita há menos de 24 h (a restauração vem logo depois dela). */
+/**
+ * A lista para o `posts:after-restore`. A pendente vale de qualquer idade (o banco voltou e ela não
+ * foi aplicada; o `posts:before-restore` também a soma de qualquer idade): do mesmo ponto, `ok`; de
+ * outro, `other_point` (aplique-a com o ponto dela). A já aplicada só se confirma de novo do mesmo
+ * ponto e até 24 h depois de feita (`expired` depois): de outro ponto ela não cobre esta restauração
+ * (`missing`).
+ */
 export async function readRestoreList(point: RestorePoint, now: Date): Promise<ReadListResult> {
   const read = await readRaw();
   if (read.kind !== 'ok') {
     return read;
   }
   const { list } = read;
+  if (list.appliedAt === null) {
+    return list.point === point.key ? { kind: 'ok', list } : { kind: 'other_point', list };
+  }
   if (list.point !== point.key) {
-    return { kind: 'other_point', list };
+    return { kind: 'missing' };
   }
   const age = now.getTime() - new Date(list.createdAt).getTime();
   if (age > RESTORE_LIST_MAX_AGE_HOURS * 3_600_000 || age < -60_000) {
@@ -194,17 +228,17 @@ export async function readRestoreList(point: RestorePoint, now: Date): Promise<R
 }
 
 /**
- * Apaga a lista não aplicada (`posts:before-restore --descartar`: a pessoa desistiu de restaurar e
- * o banco atual é o que estava no ar). Devolve a lista apagada, ou `null` se não havia nenhuma
- * pendente (a aplicada fica: o after-restore a confirma de novo).
+ * Apaga a lista que suspende a publicação (`posts:before-restore --descartar`): a não aplicada (a
+ * pessoa desistiu de restaurar e o banco atual é o que estava no ar) ou a ilegível (o banco não
+ * voltou, ou a conferência sem lista já foi feita). Devolve o que apagou, ou `none` se não havia
+ * nada (a aplicada fica: o after-restore a confirma de novo).
  */
-export async function discardRestoreList(): Promise<StoredRestoreList | null> {
-  const pending = await pendingRestoreList();
-  if (pending === null) {
-    return null;
+export async function discardRestoreList(): Promise<RestoreListState> {
+  const state = await restoreListState();
+  if (state.kind !== 'none') {
+    await rm(resolveStoragePath(RESTORE_LIST_PATH), { force: true });
   }
-  await rm(resolveStoragePath(RESTORE_LIST_PATH), { force: true });
-  return pending;
+  return state;
 }
 
 /** O comando completo da CLI no shell da VPS (o worker parado: `run`, não `exec`). */
@@ -213,6 +247,16 @@ export const CLI_RUN = 'docker compose run --rm --no-deps worker node /app/worke
 /** O valor como o shell o recebe inteiro (`"2026-12-05 08:30"` leva aspas). */
 export function shellArg(value: string): string {
   return /\s/.test(value) ? `"${value}"` : value;
+}
+
+/**
+ * A lista ilegível explicada: o que aconteceu, o que o sistema faz (não publica) e os dois
+ * caminhos — descartar (o banco não voltou) ou seguir sem a lista, como na última caixa da trava da
+ * 8.4, e só então descartar. Nunca manda rodar o `posts:before-restore` (no banco já restaurado, a
+ * lista sairia sem o que mudou depois do ponto). O mesmo texto em todo lugar que a lê.
+ */
+export function restoreInvalidMessage(): string {
+  return `A lista do posts:before-restore guardada no volume storage (${RESTORE_LIST_PATH}) está ilegível (arquivo danificado ou editado à mão): não dá para saber o que ela protege, e o worker não publica nada enquanto ela estiver lá. Se o banco não voltou (você não restaurou nem recomeçou a importação), descarte-a: ${CLI_RUN} posts:before-restore --descartar. Se voltou, não há lista: siga como na última caixa da trava da 8.4 do DEPLOY.md — ${CLI_RUN} posts:due --sem-lista, confira no Instagram cada post que ele mostra e cancele o que já está lá com posts:cancel --ja-publicado <ULID>, exclua de novo os clientes excluídos e refaça pela tela os acessos retirados — e só então a descarte.`;
 }
 
 /**

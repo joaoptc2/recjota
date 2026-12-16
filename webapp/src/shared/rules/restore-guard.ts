@@ -22,7 +22,8 @@
  * volta inteiro no banco restaurado (posts, conta conectada, pessoas): o `posts:after-restore`
  * refaz a exclusão. E os **acessos retirados** depois do ponto voltam a valer com o banco (links de
  * aprovação e convites revogados, contas do Instagram e conexões de nuvem desconectadas, pessoas
- * desativadas, acessos a cliente removidos — `RevokedAccess`): o `posts:after-restore` os retira de
+ * desativadas, acessos a cliente removidos — `RevokedAccess`), assim como o convite aceito depois
+ * dele (a conta criada some, e o convite volta pendente): o `posts:after-restore` os retira de
  * novo, e encerra todas as sessões (as do banco restaurado são as da hora do ponto).
  */
 
@@ -221,6 +222,12 @@ export interface RevokedAccess {
   approvalLinks: readonly string[];
   /** Convites revogados: quem os recebeu entraria com o acesso. */
   invitations: readonly string[];
+  /**
+   * Convites aceitos depois do ponto: a conta criada sai com o banco, e o convite volta pendente
+   * (sem `accepted_at`, dentro da validade) — quem o recebeu entraria de novo, mesmo desativado
+   * ou sem o acesso depois. São revogados todos; quem ainda deve entrar recebe um convite novo.
+   */
+  acceptedInvitations: readonly string[];
   /** Contas do Instagram desconectadas: voltariam com o token, e os posts delas sairiam. */
   instagramAccounts: readonly string[];
   /** Conexões de nuvem desfeitas: voltariam com o token. */
@@ -234,6 +241,7 @@ export interface RevokedAccess {
 export const REVOKED_KINDS = [
   'approvalLinks',
   'invitations',
+  'acceptedInvitations',
   'instagramAccounts',
   'cloudConnections',
   'people',
@@ -243,6 +251,7 @@ export const REVOKED_KINDS = [
 export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
   approvalLinks: [],
   invitations: [],
+  acceptedInvitations: [],
   instagramAccounts: [],
   cloudConnections: [],
   people: [],
@@ -280,6 +289,7 @@ export function revokedAccessCount(revoked: RevokedAccess): number {
 const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
   approvalLinks: 'link(s) de aprovação revogado(s)',
   invitations: 'convite(s) revogado(s)',
+  acceptedInvitations: 'convite(s) aceito(s) (a conta criada sai com o banco)',
   instagramAccounts: 'conta(s) do Instagram desconectada(s)',
   cloudConnections: 'conexão(ões) de nuvem desfeita(s)',
   people: 'pessoa(s) desativada(s)',
@@ -307,7 +317,11 @@ export function revokedAccessCounts(revoked: RevokedAccess): Record<keyof Revoke
   return counts;
 }
 
-/** Validade da lista do `posts:before-restore`: a restauração vem logo depois dela. */
+/**
+ * Por quanto tempo a lista **já aplicada** se confirma de novo (o `posts:after-restore` rodado
+ * outra vez logo depois). A lista pendente não vence: o banco voltou e ela não foi aplicada, de
+ * qualquer idade (o `posts:before-restore` também a soma de qualquer idade).
+ */
 export const RESTORE_LIST_MAX_AGE_HOURS = 24;
 
 const sqlList = (ulids: readonly string[]) => ulids.map((ulid) => `'${ulid}'`).join(', ');
@@ -329,10 +343,11 @@ const sqlList = (ulids: readonly string[]) => ulids.map((ulid) => `'${ulid}'`).j
  *  - os links de aprovação desses posts são revogados e o pedido pendente não é lembrado (o
  *    lembrete do Laravel emitiria um link novo);
  *  - os acessos que o sistema novo retirou (`RevokedAccess`) são retirados de novo no Laravel: os
- *    links e os convites revogados, as contas do Instagram desconectadas (`deleted_at` e o token
- *    apagado: o cron não as usa), as conexões de nuvem desfeitas, as pessoas desativadas
- *    (`is_active = 0`, que o `EnsureUserIsActive` confere a cada requisição) e os acessos a um
- *    cliente removidos (a linha de `client_user`, o único `DELETE`).
+ *    links e os convites revogados (e os aceitos no sistema novo, que no Laravel estão pendentes),
+ *    as contas do Instagram desconectadas (`deleted_at` e o token apagado: o cron não as usa), as
+ *    conexões de nuvem desfeitas, as pessoas desativadas (`is_active = 0`, que o
+ *    `EnsureUserIsActive` confere a cada requisição; nunca o último proprietário ativo do
+ *    Laravel) e os acessos a um cliente removidos (a linha de `client_user`, o único `DELETE`).
  * Só ULIDs válidos entram (o texto é colado no phpMyAdmin). `null` quando não há nada a fazer.
  * A conferência é um `SELECT` só (as partes unidas por `UNION ALL`) que não pode devolver linha.
  */
@@ -347,7 +362,8 @@ export function laravelRollbackSql(
   const erased = [...new Set(erasedClients.filter(isPostUlid))];
   const valid = (list: readonly string[]) => [...new Set(list.filter(isPostUlid))];
   const links = valid(revoked.approvalLinks);
-  const invitations = valid(revoked.invitations);
+  // O aceito depois da importação está pendente no Laravel: revogado junto com o revogado.
+  const invitations = valid([...revoked.invitations, ...revoked.acceptedInvitations]);
   const accounts = valid(revoked.instagramAccounts);
   const cloud = valid(revoked.cloudConnections);
   const people = valid(revoked.people);
@@ -427,9 +443,19 @@ export function laravelRollbackSql(
     );
   }
   if (people.length > 0) {
-    statements.push(`UPDATE users SET is_active = 0 WHERE ulid IN (${sqlList(people)});`);
+    // Nunca o último proprietário ativo do Laravel (a regra do "Desativar" e do after-restore): o
+    // proprietário da lista só sai se outro, fora dela, continua ativo — quem o desativou pode ser
+    // alguém que só existe no sistema novo. A contagem vem de uma tabela derivada com agregação
+    // (materializada: o MySQL recusa ler no UPDATE a própria tabela atualizada, erro 1093).
+    const owners = `SELECT mhr.model_id FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id WHERE r.name = 'owner' AND mhr.model_type = 'App\\\\Models\\\\User'`;
+    const otherOwners = (alias: string) =>
+      `SELECT COUNT(*) AS n FROM users ${alias} WHERE ${alias}.is_active = 1 AND ${alias}.deleted_at IS NULL AND ${alias}.ulid NOT IN (${sqlList(people)}) AND ${alias}.id IN (${owners})`;
+    const removable = (count: string) => `(id NOT IN (${owners}) OR ${count} > 0)`;
+    statements.push(
+      `UPDATE users SET is_active = 0 WHERE ulid IN (${sqlList(people)}) AND ${removable(`(SELECT n FROM (${otherOwners('u')}) AS outros_donos)`)};`,
+    );
     checks.push(
-      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN (${sqlList(people)})`,
+      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN (${sqlList(people)}) AND ${removable(`(${otherOwners('u2')})`)}`,
     );
   }
   if (memberships.length > 0) {

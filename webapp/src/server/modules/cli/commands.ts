@@ -38,12 +38,14 @@ import {
   listErasedClients,
   listGuardCandidates,
   listRevokedAccess,
-  pendingRestoreList,
+  ownersAmong,
   protectPost,
   type RevocationResult,
   readRestoreList,
   recentWorkerHeartbeat,
+  restoreInvalidMessage,
   restoreListArg,
+  restoreListState,
   restorePendingMessage,
   type StoredRestoreList,
   saveRestoreList,
@@ -237,9 +239,17 @@ function revokedLine(revoked: RevokedAccess, point: RestorePoint): string | null
 function revocationLine(result: RevocationResult, point: RestorePoint): string {
   const owners =
     result.keptOwners > 0
-      ? ` ${result.keptOwners} proprietário(s) da lista continua(m) ativo(s): seria(m) o(s) último(s) ativo(s) — desative pela tela (Configurações › Equipe) depois de cadastrar outro.`
+      ? ` ${result.keptOwners} proprietário(s) da lista continua(m) ativo(s): seria(m) o(s) último(s) ativo(s) — desative pela tela (Configurações › "Usuários da agência") depois de cadastrar outro.`
       : '';
-  return `Acessos retirados ${point.after}, retirados de novo: ${revokedAccessSummary(result)}. ${result.sessions} sessão(ões) encerrada(s): todos entram de novo.${owners}`;
+  const accepted =
+    result.acceptedInvitations > 0 || result.missingPeople > 0
+      ? ` Quem entrou por convite ${point.after} saiu com o banco (a conta foi criada depois) e o convite foi revogado: convide de novo quem ainda deve entrar (a equipe em Configurações › "Usuários da agência"; o cliente em "Convidar pessoa", na página do cliente).`
+      : '';
+  const missing =
+    result.missing > 0
+      ? ` ${result.missing} item(ns) da lista não existe(m) no banco restaurado (criados ${point.after}${result.missingPeople > 0 ? `, entre eles ${result.missingPeople} pessoa(s)` : ''}): nada a retirar neles.`
+      : '';
+  return `Acessos retirados ${point.after}, retirados de novo: ${revokedAccessSummary(result)}. ${result.sessions} sessão(ões) encerrada(s): todos entram de novo.${owners}${missing}${accepted}`;
 }
 
 /** Resumo de uma lista (descartada, somada). */
@@ -764,21 +774,33 @@ export const COMMANDS: readonly CliCommand[] = [
       }
       const limit = parsed.data.limite ?? 500;
       const withoutList = values['sem-lista'] === true;
-      // O banco voltou e a lista não foi aplicada: nada de "o worker pode ser ligado".
-      const pending = await pendingRestoreList();
-      if (pending !== null) {
-        io.err(restorePendingMessage(pending));
+      // O banco voltou e a lista não foi aplicada (ou existe e não se lê): nada de "o worker pode
+      // ser ligado". Com a ilegível, o --sem-lista roda (é o caminho sem a lista) e lembra dela.
+      const state = await restoreListState();
+      if (state.kind === 'pending') {
+        io.err(restorePendingMessage(state.list));
         return EXIT.failed;
       }
+      if (state.kind === 'invalid' && !withoutList) {
+        io.err(restoreInvalidMessage());
+        return EXIT.failed;
+      }
+      const invalidReminder =
+        state.kind === 'invalid'
+          ? `A lista ilegível do posts:before-restore continua no volume storage, e o worker não publica nada enquanto ela estiver lá: depois de conferir (e cancelar o que já está no Instagram), descarte-a com ${CLI_RUN} posts:before-restore --descartar.`
+          : null;
       const { posts, truncated } = withoutList
         ? await listPostsThatMayStillGoOut(systemContext(), limit)
         : await listPostsDueForPublishing(systemContext(), deps.now(), limit);
       if (posts.length === 0) {
         io.out(
           withoutList
-            ? 'Nenhum post pode sair: nada está agendado, aguardando aprovação, em revisão nem como rascunho. O worker pode ser ligado.'
+            ? `Nenhum post pode sair: nada está agendado, aguardando aprovação, em revisão nem como rascunho.${invalidReminder === null ? ' O worker pode ser ligado.' : ''}`
             : 'Nenhum post seria publicado agora: o worker pode ser ligado.',
         );
+        if (invalidReminder !== null) {
+          io.out(invalidReminder);
+        }
         return EXIT.ok;
       }
       for (const post of posts) {
@@ -791,6 +813,9 @@ export const COMMANDS: readonly CliCommand[] = [
       );
       if (truncated) {
         io.out(`Há mais de ${limit}: rode de novo com --limite maior para ver todos.`);
+      }
+      if (invalidReminder !== null) {
+        io.out(invalidReminder);
       }
       return EXIT.ok;
     },
@@ -813,9 +838,11 @@ export const COMMANDS: readonly CliCommand[] = [
         }
         const discarded = await discardRestoreList();
         io.out(
-          discarded === null
+          discarded.kind === 'none'
             ? 'Nenhuma lista pendente: nada a descartar.'
-            : `Lista descartada: a de ${discarded.pointLabel}, feita em ${utcMinute(new Date(discarded.createdAt))} (${listSize(discarded)}). O worker volta a publicar. Isto só vale se você desistiu de restaurar ou de recomeçar: com o banco já restaurado ou reimportado, a lista era o que impedia publicar em dobro — guarde-a de novo com o banco antigo, se ele ainda existir, e aplique-a com o posts:after-restore.`,
+            : discarded.kind === 'invalid'
+              ? 'Lista ilegível descartada. O worker volta a publicar. Isto só vale se o banco não voltou ou se você já conferiu sem a lista (a última caixa da trava da 8.4 do DEPLOY.md).'
+              : `Lista descartada: a de ${discarded.list.pointLabel}, feita em ${utcMinute(new Date(discarded.list.createdAt))} (${listSize(discarded.list)}). O worker volta a publicar. Isto só vale se você desistiu de restaurar ou de recomeçar: com o banco já restaurado ou reimportado, a lista era o que impedia publicar em dobro — guarde-a de novo com o banco antigo, se ele ainda existir, e aplique-a com o posts:after-restore.`,
         );
         return EXIT.ok;
       }
@@ -829,6 +856,12 @@ export const COMMANDS: readonly CliCommand[] = [
       let candidates: GuardCandidate[];
       let erased: ErasedClient[];
       let revoked: RevokedAccess;
+      // A lista que existe e não se lê não é sobrescrita: o banco pode já ter voltado, e ela era o
+      // que guardava o publicado (a mensagem diz quando descartá-la).
+      if ((await restoreListState()).kind === 'invalid') {
+        io.err(restoreInvalidMessage());
+        return EXIT.failed;
+      }
       try {
         if (await refuseWithWorkerRunning(io, now, 'enquanto a lista é feita')) {
           return EXIT.failed;
@@ -928,17 +961,19 @@ export const COMMANDS: readonly CliCommand[] = [
         );
         return EXIT.failed;
       }
+      if (read.kind === 'invalid') {
+        io.err(restoreInvalidMessage());
+        return EXIT.failed;
+      }
       if (read.kind !== 'ok') {
-        const why = {
-          missing: `Nenhuma lista guardada para ${point.label}.`,
-          invalid: 'A lista guardada está ilegível.',
-          expired:
-            read.kind === 'expired'
-              ? `A lista guardada foi feita em ${utcMinute(new Date(read.list.createdAt))}, há mais de ${RESTORE_LIST_MAX_AGE_HOURS} horas: o que mudou depois dela não está nela.`
-              : '',
-        }[read.kind];
+        // Sem lista para este ponto (nunca guardada, ou a aplicada de antes): a lista sai do banco
+        // antigo, antes de restaurar — com o banco já restaurado, não há mais de onde tirá-la.
+        const why =
+          read.kind === 'expired'
+            ? `A lista guardada (de ${read.list.pointLabel}, feita em ${utcMinute(new Date(read.list.createdAt))}) já foi aplicada, há mais de ${RESTORE_LIST_MAX_AGE_HOURS} horas: ela não cobre uma restauração nova.`
+            : `Nenhuma lista guardada para ${point.label}.`;
         io.err(
-          `${why} A lista sai do banco antigo, antes de restaurar: ${before}. Se o banco antigo não existe mais (servidor perdido), não há lista: ${WITHOUT_LIST}.`,
+          `${why} Se você ainda não restaurou, rode antes, com o banco antigo: ${before}. Se já restaurou sem ela (ou o banco antigo não existe mais), não há lista: ${WITHOUT_LIST}.`,
         );
         return EXIT.failed;
       }
@@ -966,6 +1001,7 @@ export const COMMANDS: readonly CliCommand[] = [
       const reRevoked =
         revocations.approvalLinks +
         revocations.invitations +
+        revocations.acceptedInvitations +
         revocations.instagramAccounts +
         revocations.cloudConnections +
         revocations.people +
@@ -1030,6 +1066,12 @@ export const COMMANDS: readonly CliCommand[] = [
       if (revokedAccessCount(revoked) > 0) {
         io.out(
           `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${revokedAccessSummary(revokedAccessCounts(revoked))} → o SQL os retira no Laravel também.`,
+        );
+      }
+      const owners = await ownersAmong(revoked.people);
+      if (owners > 0) {
+        io.out(
+          `${owners} proprietário(s) entre as pessoas desativadas: o SQL não desativa no Laravel o último proprietário ativo de lá (o passo 6 do plano de volta precisa de um), e a conferência não o acusa. Se ele ficar ativo sem dever, desative-o pela tela do Laravel depois de cadastrar outro proprietário.`,
         );
       }
       io.out('Cole no phpMyAdmin do Laravel (aba SQL) e execute todos os comandos:');
@@ -1145,7 +1187,7 @@ export const COMMANDS: readonly CliCommand[] = [
     'migrate',
     [],
     'Atualizar o banco (Laravel).',
-    'Sem equivalente na CLI: o web aplica as migrations ao subir (docker compose up -d web). À mão: node /app/worker/dist/migrate.js.',
+    'Sem equivalente na CLI: o web aplica as migrations ao subir (docker compose up -d web). À mão, sem subir o site: docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js.',
   ),
   equivalent(
     'sync-roles',

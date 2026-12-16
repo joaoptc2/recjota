@@ -19,7 +19,7 @@ import {
   dispatchSummary,
   PUBLISHING_ENGINE,
 } from '@/shared/rules/publishing';
-import { pendingRestoreList, restorePendingMessage } from './restore-list';
+import { restoreInvalidMessage, restoreListState, restorePendingMessage } from './restore-list';
 import { withTryAdvisoryLock } from './step-lock';
 
 /**
@@ -57,22 +57,20 @@ async function enqueueAll(deps: RoutineDeps, items: EnqueueItem[]): Promise<void
  * O banco voltou e a lista do `posts:before-restore` não foi aplicada (ARQUITETURA §32): o post que
  * já está no Instagram pode ter voltado "Agendado" ou "Aguardando cliente", o alterado com a data
  * antiga. Enquanto a lista existe, o motor não publica nada — o `posts:after-restore` é impossível
- * de pular. A mensagem (no log, a cada passada) diz o que rodar. Lista ilegível ou disco que não
- * responde não suspendem (o `posts:due` e o `posts:after-restore` acusam a lista ilegível).
+ * de pular. A lista que existe e não se lê também fecha (não dá para saber o que ela protege). A
+ * mensagem (no log, a cada passada; e o aviso vermelho da Saúde do sistema) diz o que rodar.
  */
 async function restoreSuspension(logger: Logger): Promise<string | null> {
-  try {
-    const pending = await pendingRestoreList();
-    if (pending === null) {
-      return null;
-    }
-    const message = `Publicação suspensa. ${restorePendingMessage(pending)}`;
-    logger.warn({ ponto: pending.pointLabel }, message);
-    return message;
-  } catch {
-    logger.warn('Não foi possível ler a lista de restauração no volume storage; publicação segue');
+  const state = await restoreListState();
+  if (state.kind === 'none') {
     return null;
   }
+  const message =
+    state.kind === 'pending'
+      ? `Publicação suspensa. ${restorePendingMessage(state.list)}`
+      : `Publicação suspensa. ${restoreInvalidMessage()}`;
+  logger.warn(state.kind === 'pending' ? { ponto: state.list.pointLabel } : {}, message);
+  return message;
 }
 
 export interface DispatchResult {

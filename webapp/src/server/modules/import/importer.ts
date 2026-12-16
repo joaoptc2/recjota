@@ -10,8 +10,9 @@ import { getEnv } from '@/server/lib/env';
 import { newUlid } from '@/server/lib/ulid';
 import {
   CLI_RUN,
-  pendingRestoreList,
+  restoreInvalidMessage,
   restoreListArg,
+  restoreListState,
   type StoredRestoreList,
   shellArg,
 } from '@/server/modules/publishing/restore-list';
@@ -180,7 +181,7 @@ export const WORKER_AFTER_FILES =
  * reimportação e sairia de novo (ARQUITETURA §32).
  */
 export const START_OVER =
-  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": antes de apagar, guarde a lista do que o sistema novo já publicou ou mudou, para nada sair de novo no Instagram depois da reimportação. Os comandos (no Docker): docker compose stop web worker; docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose up -d web — o web aplica as migrations ao subir, e o worker continua parado. Depois rode a importação de novo, antes de abrir a tela de primeiro acesso, e só então, ainda com o worker parado: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao';
+  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": antes de apagar, guarde a lista do que o sistema novo já publicou ou mudou, para nada sair de novo no Instagram depois da reimportação. Os comandos (no Docker): docker compose stop web worker; docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js — ele cria as tabelas sem subir o site, e o web e o worker continuam parados até a trava do fim. Depois rode a importação de novo e, ainda com os dois parados: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao';
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -422,16 +423,17 @@ async function copyFilesPhase(ctx: RunContext): Promise<void> {
 
 /**
  * O próximo passo do relatório: com uma lista do `posts:before-restore` pendente (recomeçar do
- * zero), o after-restore; senão, o fim do 6.9 e o 6.11. Sem ler a lista (disco), o after-restore
- * também — o posts:due diz se havia lista.
+ * zero), o after-restore; com a lista ilegível, o que fazer com ela (o worker não publica enquanto
+ * ela estiver lá); senão, o fim do 6.9 e o 6.11.
  */
 async function nextStep(): Promise<string> {
-  try {
-    const pending = await pendingRestoreList();
-    return pending === null ? NEXT_STEP_AFTER_IMPORT : nextStepAfterReimport(pending);
-  } catch {
-    return `Próximo passo: a lista do posts:before-restore no volume storage não pôde ser lida. Antes do 6.11, rode ${CLI_RUN} posts:due: se ele disser que há uma lista não aplicada, rode o posts:after-restore que ele mostra.`;
+  const state = await restoreListState();
+  if (state.kind === 'pending') {
+    return nextStepAfterReimport(state.list);
   }
+  return state.kind === 'invalid'
+    ? `Próximo passo: antes do 6.11, resolva a lista do posts:before-restore. ${restoreInvalidMessage()}`
+    : NEXT_STEP_AFTER_IMPORT;
 }
 
 /**
@@ -471,7 +473,7 @@ async function assertMigrated(client: pg.Client): Promise<void> {
   const last = Number(applied?.rows[0]?.last ?? 0);
   if (last < lastWhen) {
     throw new ImportAbort(
-      'O banco do webapp não está com todas as migrations aplicadas. Suba o web uma vez (docker compose up -d web: ele aplica as migrations) ou rode node /app/worker/dist/migrate.js, e tente de novo.',
+      'O banco do webapp não está com todas as migrations aplicadas. Aplique-as sem subir o site (docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js) e tente de novo.',
     );
   }
 }

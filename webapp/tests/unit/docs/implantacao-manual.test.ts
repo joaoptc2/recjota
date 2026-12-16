@@ -810,6 +810,56 @@ function workerStops(text: string): Array<{ index: number; command: string }> {
 }
 
 /**
+ * Comandos que põem o site no ar: `up`/`start`/`restart`/`create` com o `web`, o `caddy` ou o
+ * `worker` (os dois dependem do `web`, e o compose o sobe junto) ou sem serviço nenhum; o `run` de
+ * um serviço sem `--no-deps` (sobe as dependências, o `web` entre elas); e o container ligado
+ * direto pelo Docker (`docker start recjota-web-1`).
+ */
+function siteUps(text: string): Array<{ index: number; command: string }> {
+  const found: Array<{ index: number; command: string }> = [];
+  const joined = text.replace(/\\\n\s*/g, ' ');
+  for (const match of joined.matchAll(
+    /docker compose\s+(up|start|restart|create|run)\b([^\n]*)/g,
+  )) {
+    const sub = match[1] ?? '';
+    const rest = match[2] ?? '';
+    const end = COMMAND_END.exec(rest);
+    const args = end ? rest.slice(0, end.index) : rest;
+    const tokens = args.split(/\s+/).filter(Boolean);
+    const positionals: string[] = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index] ?? '';
+      if (token.startsWith('-')) {
+        if (VALUE_OPTIONS.has(token)) {
+          index += 1;
+        }
+        continue;
+      }
+      positionals.push(token.replace(/^["']|["'.,:]+$/g, ''));
+    }
+    const command = `docker compose ${sub}${args}`.trim();
+    const service = sub === 'run' ? positionals.slice(0, 1) : positionals;
+    const exposes =
+      sub === 'run'
+        ? !/(?:^|\s)--no-deps\b/.test(args) && service.length > 0
+        : service.length === 0 || service.some((name) => ['web', 'caddy', 'worker'].includes(name));
+    if (exposes) {
+      found.push({ index: match.index ?? 0, command });
+    }
+  }
+  for (const match of joined.matchAll(
+    /docker (?:container )?(?:start|restart|unpause)\b[^\n`;&|]*?\b[\w.-]*(?:web|caddy|worker)[\w.-]*/g,
+  )) {
+    found.push({ index: match.index ?? 0, command: match[0].trim() });
+  }
+  return found.sort((a, b) => a.index - b.index);
+}
+
+/** O `migrate.js` pelo `run --rm --no-deps`: as migrations sem subir o site. */
+const MIGRATE_WITHOUT_SITE =
+  /docker compose run --rm --no-deps worker node \/app\/worker\/dist\/migrate\.js\b/;
+
+/**
  * `docker compose exec worker …` com o worker parado não roda (o compose diz que o serviço não
  * está rodando): depois de um `stop` do worker, até a próxima subida dele, a CLI vai por
  * `run --rm --no-deps worker`. A seção 6 começa com o worker parado (ele só liga no 6.11); cada
@@ -897,10 +947,19 @@ function cutoverOrderProblems(text: string): Problem[] {
     }
   }
   const after = starts.filter((start) => !start.bare && start.index > lastImport);
+  // A trava vale na própria subseção do primeiro start: a de outro passo (a do "Recomeçar do
+  // zero", no 6.9) não confere o Laravel parado, as datas nem a lista pendente do 6.11.
+  const first = after[0]?.index ?? 0;
+  const ownStart = Math.max(
+    0,
+    ...[...body.matchAll(/^#{3,4} /gm)]
+      .map((match) => match.index ?? 0)
+      .filter((index) => index <= first),
+  );
   if (after.length === 0) {
     problems.push(`${DEPLOY}: a seção 6 não liga o worker depois da importação`);
-  } else if (!travas.some((trava) => trava > lastImport && trava < (after[0]?.index ?? 0))) {
-    problems.push(`${at(after[0]?.index ?? 0)}: falta a trava antes de ligar o worker`);
+  } else if (!travas.some((trava) => trava > Math.max(lastImport, ownStart) && trava < first)) {
+    problems.push(`${at(first)}: falta a trava antes de ligar o worker`);
   }
   problems.push(...rehearsalProblems(body, (index) => at(index)));
   return problems;
@@ -994,8 +1053,13 @@ const STOP_WEB_AND_WORKER = /docker compose stop (?:web worker|worker web)\b/;
 /** O passo que roda no phpMyAdmin o que o `posts:laravel-rollback` imprimiu (`UPDATE` e `DELETE`). */
 const ROLLBACK_PASTE = /cole e execute os comandos que o passo \d+ imprimiu/;
 
-/** Qualquer menção ao arquivo da manutenção do Laravel, com qualquer redação e caixa. */
-const LARAVEL_DOWN = /storage\/framework\/down/gi;
+/**
+ * Qualquer menção ao arquivo da manutenção do Laravel, com qualquer redação e caixa: o caminho
+ * inteiro, ou o arquivo `down` perto de "arquivo", "manutenção" ou `storage/framework` (na mesma
+ * linha, antes ou depois).
+ */
+const LARAVEL_DOWN =
+  /storage\/framework\/down|\b(?:arquivo|manuten[cç][aã]o|storage\/framework)\b[^\n]{0,80}?`?\bdown\b|`?\bdown\b`?[^\n]{0,80}?\b(?:arquivo|manuten[cç][aã]o|storage\/framework)\b/gi;
 
 function rollbackOrderProblems(text: string): Problem[] {
   const { body, offset } = section(text, /^### 6\.\d+ Plano de volta/m);
@@ -1088,16 +1152,6 @@ function rollbackOrderProblems(text: string): Problem[] {
   return problems;
 }
 
-/** Primeiro `docker compose up` que sobe o `web` (com ou sem outros serviços) depois de `from`. */
-function webUpAfter(body: string, from: number): number {
-  for (const match of body.matchAll(/docker compose up\b([^\n`]*)/g)) {
-    if ((match.index ?? 0) > from && /(?:^|\s)web(?:\s|$)/.test(match[1] ?? '')) {
-      return match.index ?? 0;
-    }
-  }
-  return -1;
-}
-
 /** `gunzip … | psql` contra o banco de produção (o teste mensal, no `recjota_teste`, não conta). */
 const PROD_RESTORE = /gunzip -c[^\n]*\|\s*psql\b(?![^\n]*recjota_teste)[^\n]*/g;
 
@@ -1141,7 +1195,9 @@ function restoreOrderProblems(text: string): Problem[] {
   const drop = body.search(/\bdropdb\b/);
   const create = body.search(/\bcreatedb\b/);
   const flush = body.search(/redis-cli FLUSHALL/);
-  const webUp = webUpAfter(body, restore);
+  const site = siteUps(body);
+  const webUp = site.find((up) => up.index > restore)?.index ?? -1;
+  const migrate = body.search(MIGRATE_WITHOUT_SITE);
   const apply = body.search(/cli\.js posts:after-restore --desde=/);
   const due = body.search(/cli\.js posts:due(?! --sem-lista)/);
   const travas = [...body.matchAll(/\*\*Trava\b/g)].map((match) => match.index ?? 0);
@@ -1192,6 +1248,12 @@ function restoreOrderProblems(text: string): Problem[] {
   }
   if (flush < restore || (webUp >= 0 && flush > webUp)) {
     problems.push(`${at(restore)}: falta o redis-cli FLUSHALL entre o psql e a subida do web`);
+  }
+  // As migrations que o backup não tem (de antes de uma versão nova), sem subir o site.
+  if (migrate < restore || (apply >= 0 && migrate > apply)) {
+    problems.push(
+      `${at(restore)}: a restauração não aplica as migrations sem subir o site (run --rm --no-deps worker … migrate.js) entre o psql e o posts:after-restore`,
+    );
   }
   const desde = (index: number) => /--desde=(\S+)/.exec(body.slice(index))?.[1] ?? '';
   if (apply < restore || (listing >= 0 && desde(apply) !== desde(listing))) {
@@ -1246,6 +1308,77 @@ function restoreOrderProblems(text: string): Problem[] {
     if (start.bare || !gated || start.index < trava) {
       problems.push(
         `${at(start.index)}: "${start.command}" liga o worker antes da trava do posts:due`,
+      );
+    }
+  }
+  // O site fora do ar do dropdb até a trava: no banco restaurado, o que foi retirado depois do
+  // backup (o link revogado, a pessoa desativada, as sessões) vale de novo até o after-restore.
+  for (const up of site) {
+    if (drop >= 0 && up.index > drop && (trava < 0 || up.index < trava)) {
+      problems.push(
+        `${at(up.index)}: "${up.command}" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
+      );
+    }
+  }
+  if (trava >= 0 && !site.some((up) => up.index > trava)) {
+    problems.push(`${at(trava)}: a restauração não sobe o site de novo depois da trava`);
+  }
+  return problems;
+}
+
+/**
+ * Backup e restauração do volume `storage` (8.2 e 8.5): a pasta `manutencao` (a lista do
+ * `posts:before-restore`) fica de fora dos dois `tar` (`--exclude=./manutencao`) — senão a 8.5
+ * troca a lista pendente pela da cópia, e a suspensão cai antes do after-restore —, com o `tar` do
+ * GNU (a imagem do Postgres; o do `alpine` não tem o `--exclude`). A 8.5 para o web e o worker
+ * antes de extrair e diz que, com a 8.4, vem antes do passo 1 dela ou depois da trava, nunca no
+ * meio (o `up -d web worker` do fim ligaria o site e o worker antes do after-restore).
+ */
+function storageRestoreProblems(text: string): Problem[] {
+  const problems: Problem[] = [];
+  for (const [heading, what, flag] of [
+    [/^### 8\.2 /m, 'o backup do storage (8.2)', /\s-czf\s/],
+    [/^### 8\.5 /m, 'a restauração do storage (8.5)', /\s-xzf\s/],
+  ] as const) {
+    const { body, offset } = section(text, heading);
+    const at = (index: number) => `${DEPLOY}:${lineOf(text, offset + Math.max(index, 0))}`;
+    const tars = [...body.matchAll(/docker run\b[^\n]*\btar\b[^\n]*/g)].filter((match) =>
+      flag.test(match[0]),
+    );
+    if (tars.length === 0) {
+      problems.push(`${at(0)}: ${what} não tem o tar do volume`);
+      continue;
+    }
+    for (const tar of tars) {
+      if (!/\s--exclude=\.\/manutencao(?:\s|$)/.test(tar[0])) {
+        problems.push(
+          `${at(tar.index ?? 0)}: ${what} leva a pasta manutencao (a lista do posts:before-restore): falta --exclude=./manutencao`,
+        );
+      }
+      if (/\balpine\b/.test(tar[0])) {
+        problems.push(
+          `${at(tar.index ?? 0)}: ${what} usa o tar do alpine, que não tem o --exclude`,
+        );
+      }
+    }
+  }
+  const { body, offset } = section(text, /^### 8\.5 /m);
+  if (body !== '') {
+    const at = (index: number) => `${DEPLOY}:${lineOf(text, offset + Math.max(index, 0))}`;
+    const tar = body.search(/docker run\b[^\n]*\btar\b[^\n]*\s-xzf\s/);
+    const stop = body.search(STOP_WEB_AND_WORKER);
+    if (stop < 0 || stop > tar) {
+      problems.push(
+        `${at(tar)}: a restauração do storage extrai sem parar o web e o worker antes (docker compose stop web worker)`,
+      );
+    }
+    if (
+      !/\bantes\s+do\s+passo\s+1\s+da\s+8\.4\b[\s\S]{0,120}?\bdepois\s+da\s+trava\b[\s\S]{0,60}?\bnunca\s+no\s+meio\b/.test(
+        body,
+      )
+    ) {
+      problems.push(
+        `${at(0)}: a 8.5 não diz que, junto com a 8.4, vem antes do passo 1 dela ou depois da trava, nunca no meio`,
       );
     }
   }
@@ -1331,7 +1464,7 @@ function startOverProblems(text: string): Problem[] {
   const drop = body.search(/\bdropdb\b/);
   const create = body.search(/\bcreatedb\b/);
   const flush = body.search(/redis-cli FLUSHALL/);
-  const webUp = webUpAfter(body, create);
+  const migrate = body.search(MIGRATE_WITHOUT_SITE);
   const apply = body.search(/cli\.js posts:after-restore --desde=importacao\b/);
   const due = body.search(/cli\.js posts:due/);
   const trava = body.search(/\*\*Trava\b/);
@@ -1344,8 +1477,24 @@ function startOverProblems(text: string): Problem[] {
       `${at(drop)}: o recomeçar não guarda, com o worker parado e antes do dropdb, a lista do que o sistema novo publicou ou mudou (posts:before-restore --desde=importacao)`,
     );
   }
-  if (flush < create || webUp < 0 || flush > webUp) {
-    problems.push(`${at(create)}: falta o redis-cli FLUSHALL entre o createdb e a subida do web`);
+  if (flush < create || (apply >= 0 && flush > apply)) {
+    problems.push(
+      `${at(create)}: falta o redis-cli FLUSHALL entre o createdb e o posts:after-restore`,
+    );
+  }
+  if (migrate < create || (apply >= 0 && migrate > apply)) {
+    problems.push(
+      `${at(create)}: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps worker … migrate.js) depois do createdb`,
+    );
+  }
+  // O site fica fora do ar até a trava (sobe no 6.11): no banco reimportado, o que o sistema novo
+  // retirou vale de novo até o after-restore.
+  for (const up of siteUps(body)) {
+    if (up.index > drop) {
+      problems.push(
+        `${at(up.index)}: "${up.command}" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
+      );
+    }
   }
   if (apply < create || due < apply) {
     problems.push(
@@ -1475,16 +1624,21 @@ function cutoverTravaProblems(text: string): Problem[] {
       'a importação com código 0 e a cópia dos arquivos sem falhas',
     ],
     [/datas conferidas/, 'as datas conferidas'],
-    [
-      new RegExp(
-        `recomeçou do zero[\\s\\S]*posts:after-restore[\\s\\S]*\`${CLI_TEXT.restoreDone}\`[\\s\\S]*cli\\.js posts:due[\\s\\S]*\`${CLI_TEXT.restorePending}\``,
-      ),
-      'o "Pronto" do posts:after-restore e o posts:due sem lista pendente de quem recomeçou do zero',
-    ],
   ] as const) {
     if (!pattern.test(trava)) {
       problems.push(`${DEPLOY}:${lineOf(text, offset)}: a trava do 6.11 não confere ${what}`);
     }
+  }
+  // A lista pendente, sempre (todo recomeço deixa uma, até vazia): a caixa do `posts:due` que
+  // "não diz" a recusa — com a negação, nunca "diz" — e, se disser, o after-restore até o "Pronto".
+  const box = trava.split(/\n- \[ \] /).find((item) => /cli\.js posts:due\b/.test(item));
+  const listBox = new RegExp(
+    `cli\\.js posts:due\`[\\s\\S]{0,40}?\\bnão\\s+diz\\s+\`${CLI_TEXT.restorePending}\`[\\s\\S]*posts:after-restore[\\s\\S]*\`${CLI_TEXT.restoreDone}\``,
+  );
+  if (box === undefined || !listBox.test(box) || /^\s*(?:-\s*\[ \]\s*)?Se\b/.test(box)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(text, offset)}: a trava do 6.11 não confere, sempre, o posts:due sem a lista pendente ("não diz \`${CLI_TEXT.restorePending}\`"; se disser, o posts:after-restore até o "${CLI_TEXT.restoreDone}")`,
+    );
   }
   return problems;
 }
@@ -2051,6 +2205,7 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
       ...rollbackOrderProblems(deployText),
       ...restoreOrderProblems(deployText),
       ...versionRollbackProblems(deployText),
+      ...storageRestoreProblems(deployText),
       ...cleanupProblems(deployText),
     ]).toEqual([]);
   });
@@ -2104,6 +2259,7 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
       revoked: {
         approvalLinks: [],
         invitations: [],
+        acceptedInvitations: [],
         instagramAccounts: [],
         cloudConnections: [],
         people: [],
@@ -2428,6 +2584,25 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(variant('**Trava — antes de ligar o worker, confira:**', 'Confira:')).toEqual([
       `${DEPLOY}:15: falta a trava antes de ligar o worker`,
     ]);
+    // DOCS-TESTE-LACUNAS-R6: a trava do "Recomeçar do zero" (6.9) não vale pela do 6.11 — o start
+    // subido para antes da trava da própria subseção é pego.
+    const startOver =
+      '#### Recomeçar do zero\n**Trava — antes de subir o site e o worker de novo**\n- [ ] Pronto.';
+    const withStartOver = base.replace(
+      '### 6.11 Virar o DNS e subir o resto',
+      `${startOver}\n### 6.11 Virar o DNS e subir o resto`,
+    );
+    expect(cutoverOrderProblems(withStartOver)).toEqual([]);
+    expect(
+      cutoverOrderProblems(
+        withStartOver
+          .replace('docker compose up -d caddy worker backup\n', '')
+          .replace(
+            '**Trava — antes de ligar o worker, confira:**',
+            'docker compose up -d caddy worker backup\n**Trava — antes de ligar o worker, confira:**',
+          ),
+      ),
+    ).toEqual([`${DEPLOY}:17: falta a trava antes de ligar o worker`]);
     expect(
       variant('**Trava — não siga sem conferir as três coisas:**', 'Confira as três coisas.'),
     ).toEqual([`${DEPLOY}:10: falta a trava de "Parar o Laravel" antes do importador`]);
@@ -2630,6 +2805,13 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       [3, '2b. Apague só o arquivo `storage/framework/down`, para o site voltar logo.'],
       [3, '2b. Remova o arquivo `storage/framework/down` do Laravel.'],
       [3, '2b. No Gerenciador de Arquivos, apague o STORAGE/FRAMEWORK/DOWN.'],
+      // DOCS-TESTE-REDACAO-DOWN-R6: a pasta e o arquivo em trechos separados, e o arquivo `down`
+      // sem a pasta.
+      [
+        3,
+        '2b. No Gerenciador de Arquivos do hPanel, entre em `storage/framework` e apague o arquivo `down`.',
+      ],
+      [3, '2b. Tire o Laravel da manutenção: remova o arquivo down.'],
     ] as const) {
       const lines = good.split('\n');
       lines.splice(2, 0, text);
@@ -2653,11 +2835,83 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     ]);
   });
 
+  it('backup e restauração do storage (8.2/8.5): sem o --exclude=./manutencao, com o tar do alpine, a 8.5 sem parar o web e o worker ou sem a ordem junto com a 8.4 são citados', () => {
+    const BACKUP_TAR =
+      'docker run --rm -v recjota_storage:/data:ro -v "$DIR":/backup postgres:16 tar --numeric-owner --exclude=./manutencao -czf "/backup/$OUT" -C /data .';
+    const RESTORE_TAR =
+      'docker run --rm -v recjota_storage:/data -v /opt/backups:/backup postgres:16 tar --numeric-owner --exclude=./manutencao -xzf /backup/storage-<data>.tar.gz -C /data';
+    const good = [
+      '## 8. Backup',
+      '### 8.2 Backup semanal',
+      BACKUP_TAR,
+      '### 8.4 Restaurar o banco',
+      '1. docker compose stop web worker',
+      '### 8.5 Restaurar o storage',
+      'Junto com a 8.4, faça esta 8.5 antes do passo 1 da 8.4 ou depois da trava do fim dela, nunca no meio:',
+      'docker compose stop web worker',
+      RESTORE_TAR,
+      'docker compose up -d web worker',
+      '### 8.6 Testar',
+    ].join('\n');
+    expect(storageRestoreProblems(good)).toEqual([]);
+    const variant = (from: string, to: string) => {
+      expect(good).toContain(from);
+      return storageRestoreProblems(good.replace(from, to));
+    };
+    // RESTAURAR-STORAGE-SOBRESCREVE-LISTA: o tar sem o --exclude leva (8.2) e devolve (8.5) a
+    // lista da cópia.
+    expect(variant(BACKUP_TAR, BACKUP_TAR.replace(' --exclude=./manutencao', ''))).toEqual([
+      `${DEPLOY}:3: o backup do storage (8.2) leva a pasta manutencao (a lista do posts:before-restore): falta --exclude=./manutencao`,
+    ]);
+    expect(variant(RESTORE_TAR, RESTORE_TAR.replace(' --exclude=./manutencao', ''))).toEqual([
+      `${DEPLOY}:9: a restauração do storage (8.5) leva a pasta manutencao (a lista do posts:before-restore): falta --exclude=./manutencao`,
+    ]);
+    // O --exclude de outra pasta não vale.
+    expect(
+      variant(
+        RESTORE_TAR,
+        RESTORE_TAR.replace('--exclude=./manutencao', '--exclude=./manutencao-velha'),
+      ),
+    ).toEqual([
+      `${DEPLOY}:9: a restauração do storage (8.5) leva a pasta manutencao (a lista do posts:before-restore): falta --exclude=./manutencao`,
+    ]);
+    // O tar do busybox (alpine) não tem o --exclude.
+    expect(variant(BACKUP_TAR, BACKUP_TAR.replace('postgres:16', 'alpine:3'))).toEqual([
+      `${DEPLOY}:3: o backup do storage (8.2) usa o tar do alpine, que não tem o --exclude`,
+    ]);
+    expect(variant(BACKUP_TAR, '')).toEqual([
+      `${DEPLOY}:2: o backup do storage (8.2) não tem o tar do volume`,
+    ]);
+    // A 8.5 que extrai com o web e o worker de pé, ou que para só depois.
+    expect(variant(`docker compose stop web worker\n${RESTORE_TAR}`, RESTORE_TAR)).toEqual([
+      `${DEPLOY}:8: a restauração do storage extrai sem parar o web e o worker antes (docker compose stop web worker)`,
+    ]);
+    expect(
+      variant(
+        `docker compose stop web worker\n${RESTORE_TAR}`,
+        `${RESTORE_TAR}\ndocker compose stop web worker`,
+      ),
+    ).toEqual([
+      `${DEPLOY}:8: a restauração do storage extrai sem parar o web e o worker antes (docker compose stop web worker)`,
+    ]);
+    // Sem a ordem com a 8.4: no meio dela, o "up -d web worker" do fim liga tudo antes do
+    // after-restore.
+    expect(
+      variant(
+        'Junto com a 8.4, faça esta 8.5 antes do passo 1 da 8.4 ou depois da trava do fim dela, nunca no meio:',
+        'Junto com a 8.4, faça esta 8.5 depois de restaurar o banco:',
+      ),
+    ).toEqual([
+      `${DEPLOY}:6: a 8.5 não diz que, junto com a 8.4, vem antes do passo 1 dela ou depois da trava, nunca no meio`,
+    ]);
+  });
+
   it('restauração (8.4): sem parar o worker, sem a lista do posts:before-restore, sem a trava da lista antes do dropdb (ou seguir sem ela com outra mensagem), sem recriar o banco, sem ON_ERROR_STOP, sem o FLUSHALL antes do web, sem o after-restore (ou com outro --desde), posts:due pelo exec, trava sem o "Pronto", sem o posts:due, sem posts:cancel, sem o aviso do Story ou sem a caixa do banco antigo perdido, worker ligado antes da trava e restauração fora da 8.4 são citados', () => {
     const restore = (body: string, before = '') =>
       [before, '### 8.4 Restaurar o banco', body, '### 8.5 Outro'].join('\n').replace(/^\n/, '');
     const cli = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
     const lostBox = `- [ ] Só se disse \`${CLI_TEXT.noList}\`: ${cli} posts:due --sem-lista, cancele com ${cli} posts:cancel --ja-publicado <ULID>, ${cli} clients:erase <ULID do cliente> e refaça pela tela o que a agência retirou depois do backup.`;
+    const MIGRATE = 'docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js';
     const good = [
       'docker compose stop web worker',
       `${cli} posts:before-restore --desde=recjota-<data>.sql.gz`,
@@ -2669,7 +2923,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'docker compose exec postgres createdb -U recjota recjota',
       "docker compose exec backup sh -c 'gunzip -c /backups/recjota-<data>.sql.gz | psql -v ON_ERROR_STOP=1'",
       'docker compose exec redis redis-cli FLUSHALL',
-      'docker compose up -d web',
+      MIGRATE,
       `${cli} posts:after-restore --desde=recjota-<data>.sql.gz`,
       `${cli} posts:due`,
       '**Trava — antes de ligar o worker:**',
@@ -2678,6 +2932,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       `- [ ] O que já está no Instagram: ${cli} posts:cancel <ULID>; um Story some do perfil 24 h depois.`,
       lostBox,
       '',
+      'docker compose up -d web',
       'docker compose up -d worker',
     ];
     expect(restoreOrderProblems(restore(good.join('\n')))).toEqual([]);
@@ -2794,14 +3049,35 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         `- [ ] Só se o banco antigo não abriu (\`${CLI_TEXT.noList}\`): confira os que aguardam aprovação com a data já passada e cancele com ${cli} posts:cancel --ja-publicado <ULID>.`,
       ),
     ).toEqual([lostProblem]);
+    expect(without(MIGRATE, `${MIGRATE}\ndocker start recjota-worker-1`)).toEqual([
+      `${DEPLOY}:13: "docker start recjota-worker-1" liga o worker antes da trava do posts:due`,
+      `${DEPLOY}:13: "docker start recjota-worker-1" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
+    ]);
+    // RESTAURAR-WEB-NO-AR-ANTES-DO-AFTER-RESTORE: o web subido para aplicar as migrations (o texto
+    // antigo), o Caddy ou o run sem --no-deps (sobe o web junto) põem o banco restaurado no ar
+    // antes da trava; sem o migrate.js, o backup de antes de uma versão nova quebra o after-restore.
+    expect(without(MIGRATE, 'docker compose up -d web')).toEqual([
+      `${DEPLOY}:10: a restauração não aplica as migrations sem subir o site (run --rm --no-deps worker … migrate.js) entre o psql e o posts:after-restore`,
+      `${DEPLOY}:12: "docker compose up -d web" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
+    ]);
+    expect(without(MIGRATE, `${MIGRATE}\ndocker compose up -d caddy`)).toEqual([
+      `${DEPLOY}:13: "docker compose up -d caddy" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
+    ]);
     expect(
       without(
-        'docker compose up -d web',
-        'docker compose up -d web\ndocker start recjota-worker-1',
+        `${cli} posts:after-restore --desde=recjota-<data>.sql.gz`,
+        'docker compose run --rm worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-<data>.sql.gz',
       ),
     ).toEqual([
-      `${DEPLOY}:13: "docker start recjota-worker-1" liga o worker antes da trava do posts:due`,
+      `${DEPLOY}:13: "docker compose run --rm worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-<data>.sql.gz" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
     ]);
+    expect(
+      restoreOrderProblems(
+        restore(
+          good.filter((line) => !/^docker compose up -d (?:web|worker)$/.test(line)).join('\n'),
+        ),
+      ),
+    ).toEqual([`${DEPLOY}:15: a restauração não sobe o site de novo depois da trava`]);
     // A volta de versão (10.3) com o próprio psql, sem a lista nem o banco recriado.
     expect(
       restoreOrderProblems(
@@ -2890,6 +3166,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
   it('recomeçar do zero: sem a lista antes do dropdb (com o worker parado), sem o FLUSHALL antes do web, sem o after-restore e o posts:due depois de reimportar, sem trava (ou trava sem o "Pronto"), com o worker ligado dentro dele, e trava que aceita "não seria publicado" são citados', () => {
     const startOver = (body: string) =>
       ['### 6.9 Importar', '#### Recomeçar do zero', body, '### 6.10 Outro'].join('\n');
+    const MIGRATE = 'docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js';
     const cli = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
     const good = [
       'Depois da limpeza (6.13), antes do passo 1, refaça o 6.4 a 6.7; no 6.7 refeito o `worker` ainda aparece no ps — é esperado, o passo 1 o para.',
@@ -2899,7 +3176,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '2. docker compose exec postgres dropdb -U recjota recjota',
       'docker compose exec postgres createdb -U recjota recjota',
       'docker compose exec redis redis-cli FLUSHALL',
-      'docker compose up -d web',
+      MIGRATE,
       '3. Importe de novo.',
       `4. ${cli} posts:after-restore --desde=importacao`,
       `${cli} posts:due`,
@@ -2926,7 +3203,17 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     expect(variant(good[2] ?? '', null)).toEqual([listing.replace(':7:', ':6:')]);
     expect(variant('1. docker compose stop web worker', '1. Guarde a lista.')).toEqual([listing]);
     expect(variant('docker compose exec redis redis-cli FLUSHALL', null)).toEqual([
-      `${DEPLOY}:8: falta o redis-cli FLUSHALL entre o createdb e a subida do web`,
+      `${DEPLOY}:8: falta o redis-cli FLUSHALL entre o createdb e o posts:after-restore`,
+    ]);
+    // JANELA-WEB-ANTES-DO-AFTER-RESTORE: o web subido para criar as tabelas (o texto antigo) põe o
+    // banco reimportado no ar antes do after-restore; sem o migrate.js, a reimportação não acha as
+    // tabelas.
+    expect(variant(MIGRATE, 'docker compose up -d web')).toEqual([
+      `${DEPLOY}:8: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps worker … migrate.js) depois do createdb`,
+      `${DEPLOY}:10: "docker compose up -d web" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
+    ]);
+    expect(variant(MIGRATE, `${MIGRATE}\ndocker compose up -d caddy`)).toEqual([
+      `${DEPLOY}:11: "docker compose up -d caddy" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
     ]);
     expect(variant(`4. ${cli} posts:after-restore --desde=importacao`, null)).toEqual([
       `${DEPLOY}:8: o recomeçar não aplica a lista (posts:after-restore --desde=importacao) e confere o posts:due depois de reimportar`,
@@ -2963,8 +3250,9 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       `${DEPLOY}:2: o recomeçar não diz que, depois da limpeza (6.13), é preciso refazer o 6.4 a 6.7 antes de apagar o banco`,
       `${DEPLOY}:2: o recomeçar não avisa que, no 6.7 refeito, o worker ainda aparece no ps (é esperado: o passo 1 o para)`,
     ]);
-    expect(variant('docker compose up -d web', 'docker compose up -d web worker')).toEqual([
-      `${DEPLOY}:10: "docker compose up -d web worker" liga o worker dentro do recomeçar`,
+    expect(variant(MIGRATE, `${MIGRATE}\ndocker compose up -d web worker`)).toEqual([
+      `${DEPLOY}:11: "docker compose up -d web worker" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
+      `${DEPLOY}:11: "docker compose up -d web worker" liga o worker dentro do recomeçar`,
     ]);
     expect(startOverProblems('### 6.9 Importar\nsem recomeçar\n')).toEqual([
       `${DEPLOY}: falta o "#### Recomeçar do zero" no 6.9`,
@@ -3161,7 +3449,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
         'docker compose up -d caddy worker backup',
         '```',
       ].join('\n');
-    const restarted = `- [ ] Se você recomeçou do zero: o \`posts:after-restore\` terminou com \`${CLI_TEXT.restoreDone}\` e o docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due não diz \`${CLI_TEXT.restorePending}\`.`;
+    const restarted = `- [ ] O \`docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due\`\n  não diz \`${CLI_TEXT.restorePending}\`. Se disser, rode o \`posts:after-restore\` que ele mostra até o \`${CLI_TEXT.restoreDone}\`.`;
     const goodTrava = [
       '- [ ] O Laravel continua parado.',
       '- [ ] A importação terminou com código 0 e a cópia dos arquivos sem falhas.',
@@ -3169,8 +3457,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       restarted,
     ].join('\n');
     expect(cutoverTravaProblems(cutover(goodTrava))).toEqual([]);
-    const recomecar =
-      'o "Pronto" do posts:after-restore e o posts:due sem lista pendente de quem recomeçou do zero';
+    const listProblem = `${DEPLOY}:1: a trava do 6.11 não confere, sempre, o posts:due sem a lista pendente ("não diz \`${CLI_TEXT.restorePending}\`"; se disser, o posts:after-restore até o "${CLI_TEXT.restoreDone}")`;
     expect(
       cutoverTravaProblems(
         cutover('- [ ] O Laravel continua parado.\n- [ ] A importação terminou com código 0.'),
@@ -3178,17 +3465,25 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     ).toEqual([
       `${DEPLOY}:1: a trava do 6.11 não confere a importação com código 0 e a cópia dos arquivos sem falhas`,
       `${DEPLOY}:1: a trava do 6.11 não confere as datas conferidas`,
-      `${DEPLOY}:1: a trava do 6.11 não confere ${recomecar}`,
+      listProblem,
     ]);
     // RECOMECAR-IMPORTADOR-PULA-AFTER-RESTORE: a trava com só as três caixas deixa o worker ligar
     // com a lista do recomeçar pendente; sem o "Pronto" ou sem o posts:due, também.
+    // DOCS-TESTE-LACUNAS-R6 e SUSPENSAO-INVISIVEL: a caixa com o sentido invertido ("diz" no
+    // lugar de "não diz") e a caixa só para quem recomeçou "depois de o worker já ter ligado" (todo
+    // recomeço deixa a lista) também.
     for (const box of [
       '',
       restarted.replace(`\`${CLI_TEXT.restoreDone}\``, 'sucesso'),
       restarted.replace('posts:due', 'posts:list'),
+      restarted.replace('não diz', 'diz'),
+      restarted.replace(
+        '- [ ] O ',
+        '- [ ] Se você recomeçou do zero depois de o worker já ter ligado, o ',
+      ),
     ]) {
       expect(cutoverTravaProblems(cutover(goodTrava.replace(restarted, box))), box).toEqual([
-        `${DEPLOY}:1: a trava do 6.11 não confere ${recomecar}`,
+        listProblem,
       ]);
     }
     const conference = (items: string[]) =>

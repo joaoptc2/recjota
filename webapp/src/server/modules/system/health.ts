@@ -4,6 +4,7 @@ import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { ServiceUnavailableError } from '@/server/lib/errors';
 import { HEALTH_CHECK_TIMEOUT_MS } from '@/server/lib/health';
 import { logger } from '@/server/lib/logger';
+import { restoreListState } from '@/server/modules/publishing/restore-list';
 import { getStorage } from '@/server/storage';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { isHeartbeatStale } from '@/shared/rules/system-health';
@@ -17,7 +18,11 @@ import { readHeartbeat } from './heartbeat';
  *   arquivo parcial + `rename`, então nada cresce e não sobra parcial) e confere que existe;
  * - `cron_heartbeat`: o batimento do worker com até 20 min (`detail` = o último em ISO 8601 ou
  *   "nunca executado");
- * - `redis`: `PING` (a fila e o agendador dependem dele; no Laravel não havia).
+ * - `redis`: `PING` (a fila e o agendador dependem dele; no Laravel não havia);
+ * - `publishing`: a publicação não está suspensa pela lista do `cli posts:before-restore`
+ *   (pendente ou ilegível: o banco voltou e o `posts:after-restore` não rodou; ARQUITETURA §32) —
+ *   `detail` "suspensa"; no Laravel não havia. O monitor externo alerta, e a Saúde do sistema diz
+ *   o comando.
  *
  * Cada checagem tem 1,5 s e rodam em paralelo (a resposta sai em ~1,5 s mesmo com tudo fora).
  * `detail` é curto e sem dado: "ok", o horário do batimento, o código do erro ou o nome dele
@@ -37,6 +42,7 @@ export interface SystemHealthReport {
     storage_writable: HealthCheck;
     cron_heartbeat: HealthCheck;
     redis: HealthCheck;
+    publishing: HealthCheck;
   };
 }
 
@@ -64,7 +70,7 @@ async function probe(name: string, check: () => Promise<HealthCheck>): Promise<H
 
 export async function checkSystemHealth(options: { now?: Date } = {}): Promise<SystemHealthReport> {
   const now = options.now ?? new Date();
-  const [database, storageWritable, heartbeat, redis] = await Promise.all([
+  const [database, storageWritable, heartbeat, redis, publishing] = await Promise.all([
     probe('database', async () => {
       await getPool().query('select 1');
       return { ok: true, detail: 'ok' };
@@ -89,8 +95,19 @@ export async function checkSystemHealth(options: { now?: Date } = {}): Promise<S
       await connection.ping();
       return { ok: true, detail: 'ok' };
     }),
+    probe('publishing', async () =>
+      (await restoreListState()).kind === 'none'
+        ? { ok: true, detail: 'ok' }
+        : { ok: false, detail: 'suspensa' },
+    ),
   ]);
-  const checks = { database, storage_writable: storageWritable, cron_heartbeat: heartbeat, redis };
+  const checks = {
+    database,
+    storage_writable: storageWritable,
+    cron_heartbeat: heartbeat,
+    redis,
+    publishing,
+  };
   const healthy = Object.values(checks).every((check) => check.ok);
   return { status: healthy ? 'ok' : 'degraded', checked_at: toLaravelIso8601(now), checks };
 }

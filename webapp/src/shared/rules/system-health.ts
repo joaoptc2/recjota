@@ -180,6 +180,15 @@ export const SYSTEM_HEALTH_TEXT = Object.freeze({
   workerNeverTitle: 'O worker ainda não registrou nenhum batimento.',
   workerNeverText:
     'Ele bate assim que sobe e depois a cada 5 minutos. Se este aviso continuar depois de alguns minutos, confira no servidor se o serviço worker está no ar ("docker compose ps worker") e o que ele registrou ("docker compose logs worker"): sem ele nada é publicado, renovado ou enviado.',
+  /**
+   * A publicação suspensa pela lista do `cli posts:before-restore` (ARQUITETURA §32): pendente (o
+   * banco voltou e o `posts:after-restore` não rodou) ou ilegível. Aviso vermelho, com o comando.
+   */
+  publishingSuspendedTitle: 'A publicação está suspensa: nenhum post sai pelo worker.',
+  publishingPendingText: (point: string) =>
+    `O banco voltou (restauração ou recomeço da importação) e a lista do posts:before-restore (${point}) ainda não foi aplicada. No servidor, pare o worker ("docker compose stop worker") e rode o comando abaixo; ele diz o que fazer em seguida (DEPLOY.md, 8.4). Só se o banco não voltou, descarte a lista com "posts:before-restore --descartar".`,
+  publishingInvalidText:
+    'A lista do posts:before-restore guardada no servidor está ilegível: não dá para saber o que ela protege. No servidor, rode o comando abaixo: ele diz o que fazer (DEPLOY.md, 8.4).',
   tokensTitle: `Tokens que vencem em ${TOKEN_PANEL_DAYS} dias`,
   tokensLink: 'Abrir saúde das integrações',
   failedTitle: 'Últimos jobs falhados',

@@ -160,32 +160,46 @@ describe('laravelRollbackSql', () => {
     );
   });
 
-  it('acessos retirados pelo sistema novo: revoga links e convites, desconecta contas (sem token) e nuvens, desativa pessoas e remove o acesso a cliente (o único DELETE); a conferência os cobre num SELECT só (UNION ALL); sozinhos já bastam para haver SQL, e só ULIDs válidos entram', () => {
+  it('acessos retirados pelo sistema novo: revoga links e convites (também os aceitos depois da importação), desconecta contas (sem token) e nuvens, desativa pessoas (nunca o último proprietário ativo do Laravel) e remove o acesso a cliente (o único DELETE); a conferência os cobre num SELECT só (UNION ALL); sozinhos já bastam para haver SQL, e só ULIDs válidos entram', () => {
     const L = '01K0000000000000000000AK01';
     const N = '01K0000000000000000000NV01';
     const S = '01K0000000000000000000SA01';
     const G = '01K0000000000000000000NC01';
     const U = '01K0000000000000000000AA01';
+    const NA = '01K0000000000000000000NV02';
     const result = laravelRollbackSql([], [], [], {
       approvalLinks: [L, L, "x') OR 1=1 -- "],
       invitations: [N],
+      acceptedInvitations: [NA, N],
       instagramAccounts: [S],
       cloudConnections: [G],
       people: [U],
       memberships: [membershipKey(U, C), "x') OR 1=1 --:y"],
     });
+    // O proprietário só sai se outro, fora da lista, continua ativo no Laravel (a contagem numa
+    // tabela derivada com agregação: o MySQL recusa ler no UPDATE a tabela atualizada).
+    const owners =
+      "SELECT mhr.model_id FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id WHERE r.name = 'owner' AND mhr.model_type = 'App\\\\Models\\\\User'";
     expect(result?.statements).toEqual([
       `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${L}');`,
-      `UPDATE invitations SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${N}');`,
+      `UPDATE invitations SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${N}', '${NA}');`,
       `UPDATE social_accounts SET deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()), access_token = NULL, refresh_token = NULL WHERE ulid IN ('${S}');`,
       `UPDATE cloud_connections SET access_token = NULL, refresh_token = NULL, token_expires_at = NULL, status = 'revoked' WHERE ulid IN ('${G}');`,
-      `UPDATE users SET is_active = 0 WHERE ulid IN ('${U}');`,
+      `UPDATE users SET is_active = 0 WHERE ulid IN ('${U}') AND (id NOT IN (${owners}) OR (SELECT n FROM (SELECT COUNT(*) AS n FROM users u WHERE u.is_active = 1 AND u.deleted_at IS NULL AND u.ulid NOT IN ('${U}') AND u.id IN (${owners})) AS outros_donos) > 0);`,
       `DELETE FROM client_user WHERE (user_id, client_id) IN (SELECT u.id, c.id FROM users u, clients c WHERE (u.ulid, c.ulid) IN (('${U}', '${C}')));`,
     ]);
     expect(result?.check.split(' UNION ALL ')).toHaveLength(6);
     expect(result?.check).toContain(
-      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN ('${U}')`,
+      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN ('${U}') AND (id NOT IN (${owners}) OR (SELECT COUNT(*) AS n FROM users u2 WHERE u2.is_active = 1 AND u2.deleted_at IS NULL AND u2.ulid NOT IN ('${U}') AND u2.id IN (${owners})) > 0)`,
     );
+    // O convite aceito depois da importação, sozinho, já basta para haver SQL (no Laravel, ele
+    // está pendente).
+    expect(
+      laravelRollbackSql([], [], [], { ...NO_REVOKED_ACCESS, acceptedInvitations: [NA] })
+        ?.statements,
+    ).toEqual([
+      `UPDATE invitations SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${NA}');`,
+    ]);
     expect(result?.check.endsWith(';')).toBe(true);
     // Com posts, a conferência dos posts vem primeiro e as dos acessos se somam a ela.
     const both = laravelRollbackSql([A], [], [], { ...NO_REVOKED_ACCESS, people: [U] });
