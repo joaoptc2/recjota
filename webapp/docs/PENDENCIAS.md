@@ -96,6 +96,28 @@ resultado volta para cá (resolvido ou com a correção a fazer).
   "Entrando…", "Salvando…" e "Enviando…" (`SubmitButton`), mas nenhum teste
   segura o envio para conferir o estado pendente e o foco; acrescentar ao e2e.
 
+- Proteção ao voltar o banco (§32), menores da última verificação da D4b:
+  - Papel rebaixado depois do ponto volta com o banco. O
+    `posts:before-restore` lê da auditoria só o `member_removed`. O
+    `role_changed` (papel antes e depois) não entra na lista, e o guia manda
+    refazer pela tela sem dizer quem mudou. Guardar os `role_changed` desde o
+    ponto e fazer o `posts:after-restore` reaplicar os rebaixamentos (sem
+    deixar a agência sem proprietário ativo) e imprimir os demais. O mesmo
+    vale para o SQL do `posts:laravel-rollback`, ou ao menos imprimir.
+  - Caminho sem lista (`WITHOUT_LIST` da CLI, última caixa da trava da 8.4,
+    `restoreInvalidMessage`): não fala dos convites aceitos depois do backup
+    (voltam pendentes) nem das sessões (continuam valendo). Acrescentar os
+    dois, com um comando da CLI que encerre todas as sessões.
+  - 6.9, passo 2: o `migrate.js` num banco vazio imprime o link de primeiro
+    acesso, e o guia não diz para ignorá-lo (a importação traz os usuários).
+  - Checagens da documentação (`tests/unit/docs/implantacao-manual.test.ts`):
+    - No 6.14, uma saída da manutenção por paráfrase antes do SQL do
+      `posts:laravel-rollback` passa. Exemplos: "tire do modo de manutenção",
+      "desfaça o 6.3", `php artisan up`, o `` `down` `` sozinho.
+    - O 6.12 e a linha "Posts agendados não saem" da seção 12 podem perder a
+      causa "A publicação está suspensa".
+    - Na 8.5, um `up` entre o stop e o tar passa.
+
 ### Menores da última verificação da Fase B (aprovada)
 
 - **VC-01:** enquanto a releitura do composer restaurado pelo Voltar não
