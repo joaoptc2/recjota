@@ -602,6 +602,47 @@ describe('posts:due e posts:cancel (antes de ligar o worker depois de restaurar 
     expect(await cli().run('posts:due', '--limite=zero')).toBe(EXIT.usage);
   });
 
+  it('posts:due --sem-lista (o banco antigo se perdeu, sem a lista do posts:before-restore) mostra também o que sairia depois ou por uma aprovação — agendado para depois, outra versão, aguardando o cliente com e sem data, rascunho —, e não o publicado, o cancelado, o excluído nem o de cliente arquivado', async () => {
+    const empty = cli();
+    expect(await empty.run('posts:due', '--sem-lista')).toBe(EXIT.ok);
+    expect(empty.out).toEqual([
+      'Nenhum post pode sair: nada está agendado, aguardando aprovação, em revisão nem como rascunho. O worker pode ser ligado.',
+    ]);
+    const { client, restored, retry, stuck, story, future, otherVersion } = await scenario();
+    const awaitingNoDate = await createPost({
+      clientId: client.id,
+      status: 'awaiting_client',
+      approvalStatus: 'pending',
+      scheduledAt: null,
+      caption: 'Sai assim que aprovado',
+    });
+    const draft = await createPost({ clientId: client.id, state: 'draft' });
+    await createPost({ clientId: client.id, status: 'canceled' });
+    const all = cli();
+    expect(await all.run('posts:due', '--sem-lista')).toBe(EXIT.ok);
+    const listed = all.out.slice(0, -1).map((line) => line.slice(0, 26));
+    for (const post of [
+      restored,
+      retry,
+      stuck,
+      story,
+      future,
+      otherVersion,
+      awaitingNoDate,
+      draft,
+    ]) {
+      expect(listed, post.ulid).toContain(post.ulid);
+    }
+    // 8 acima, e o publicando com container (o worker o reconsulta e pode publicá-lo).
+    expect(listed).toHaveLength(9);
+    expect(all.out.find((line) => line.startsWith(awaitingNoDate.ulid))).toContain(
+      'Aguardando cliente  sem data  "Sai assim que aprovado"',
+    );
+    expect(all.out.at(-1)).toBe(CLI_TEXT.mayStillGoOutFooter(9));
+    expect(all.out.at(-1)).toContain('cli posts:cancel --ja-publicado <ULID>');
+    expect(all.out.join('\n')).not.toContain('\u001b');
+  });
+
   it('posts:cancel tira da fila o agendado (vencido ou ainda por vir), o retry e o preso (este por Falhou → Cancelado), audita, e o despachante não os pega mais; recusa o que não sairia, ULID inválido e o inexistente', async () => {
     const { restored, retry, stuck, story, future, otherVersion } = await scenario();
     // O futuro: publicado antes da hora depois do backup, voltou agendado para uma data que ainda

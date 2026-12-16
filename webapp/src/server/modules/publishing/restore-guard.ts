@@ -1,39 +1,86 @@
 import 'server-only';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { and, asc, eq, gt, gte, isNull, or, type SQL, sql } from 'drizzle-orm';
-import { z } from 'zod';
-import { auditModelChange } from '@/server/audit';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm';
+import { auditModelChange, recordActivity } from '@/server/audit';
 import type { RequestContext } from '@/server/authz/context';
-import { postPolicy } from '@/server/authz/policies';
+import {
+  approvalLinkPolicy,
+  clientPolicy,
+  cloudConnectionPolicy,
+  invitationPolicy,
+  postPolicy,
+  socialAccountPolicy,
+  userPolicy,
+} from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
-import { tenantScope } from '@/server/authz/tenancy';
-import { getDb, withTransaction } from '@/server/db/client';
-import { approvalLinks, clients, posts } from '@/server/db/schema';
+import { RoleName } from '@/server/authz/roles';
+import { linkedClientIds, tenantScope } from '@/server/authz/tenancy';
+import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
+import {
+  activityLog,
+  approvalLinks,
+  clients,
+  clientUser,
+  cloudConnections,
+  invitations,
+  MorphType,
+  posts,
+  sessions,
+  socialAccounts,
+  systemHeartbeats,
+  users,
+} from '@/server/db/schema';
+import { NotFoundError } from '@/server/lib/errors';
+import type { Logger } from '@/server/lib/logger';
+import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
+import { eraseClient } from '@/server/modules/lgpd/erase';
 import { recordPostVersion } from '@/server/modules/posts/persistence';
 import { transitionPost } from '@/server/modules/posts/transition';
-import { resolveStoragePath } from '@/server/storage';
-import { ApprovalStatus, PostStatus } from '@/shared/enums';
+import { readHeartbeat } from '@/server/modules/system/heartbeat';
+import { ApprovalStatus, ConnectionStatus, PostStatus } from '@/shared/enums';
+import { CLOUD_MESSAGES } from '@/shared/rules/cloud';
 import { isLocked, requiresApproval } from '@/shared/rules/post-lifecycle';
 import {
   GUARD_TEXT,
   type GuardGroup,
   guardPlan,
+  IMPORT_MARK_NAME,
   isPostUlid,
-  RESTORE_LIST_MAX_AGE_HOURS,
+  membershipKey,
+  parseMembershipKey,
   type RestorePoint,
+  type RevokedAccess,
 } from '@/shared/rules/restore-guard';
+import { WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
+import { type StoredRestoreList, writeRestoreList } from './restore-list';
 
 /**
  * Proteção contra publicar em dobro quando o banco volta para trás (regras em
  * `src/shared/rules/restore-guard.ts`; DEPLOY.md 6.9, 6.14, 8.4 e 10.3; ARQUITETURA §32).
  *
- * 1. Com o banco **atual** (antes de restaurar ou de apagar): `listGuardCandidates` acha o que foi
- *    publicado ou alterado depois do ponto, e `saveRestoreList` guarda os ULIDs num arquivo do
- *    volume `storage` (que a restauração do banco não toca).
- * 2. Com o banco **restaurado** (antes de ligar o worker): `applyRestoreList` leva cada um ao
- *    estado seguro (`protectPost`): o publicado a "Cancelado", o alterado a "Rascunho", com os
- *    links de aprovação revogados, a versão nova e a auditoria.
+ * 1. Com o banco **atual** (antes de restaurar ou de apagar) e o worker parado:
+ *    `listGuardCandidates` acha o que foi publicado, cancelado ou alterado depois do ponto,
+ *    `listErasedClients` os clientes excluídos de vez (LGPD) depois dele, e `saveRestoreList`
+ *    guarda os ULIDs num arquivo do volume `storage` (que a restauração do banco não toca) —
+ *    somando-os aos de uma lista do mesmo ponto que ainda não foi aplicada (o banco que volta duas
+ *    vezes antes de ligar o worker) — e `listRevokedAccess` os acessos retirados depois dele.
+ * 2. Com o banco **restaurado** (antes de ligar o worker): `applyRestoreList` leva cada post ao
+ *    estado seguro (`protectPost`): o publicado e o cancelado a "Cancelado", o alterado a
+ *    "Rascunho", com os links de aprovação revogados, a versão nova e a auditoria; refaz a
+ *    exclusão dos clientes da lista (`reEraseClient`); retira de novo os acessos
+ *    (`reapplyRevocations`) e encerra todas as sessões.
  */
 
 export interface GuardCandidate {
@@ -48,9 +95,12 @@ export interface GuardCandidate {
 }
 
 /**
- * Publicado ou alterado depois do ponto, no banco atual (excluídos também: no banco restaurado
- * podem voltar vivos). Alterado = gravado pelo webapp (`lock_version` > 0: o trigger soma 1 a
- * cada UPDATE, e o importador grava 0) depois do ponto; na importação, qualquer gravação.
+ * Publicado, cancelado ou alterado depois do ponto, no banco atual (excluídos também: no banco
+ * restaurado podem voltar vivos). Alterado = gravado pelo webapp (`lock_version` > 0: o trigger
+ * soma 1 a cada UPDATE, e o importador grava 0) depois do ponto; na importação, qualquer gravação.
+ * O cancelado entra no grupo do publicado: no webapp só a CLI cancela, e sempre porque o post já
+ * está no Instagram (inclusive o `posts:after-restore` de uma volta anterior) — ele volta
+ * "Cancelado", nunca "Rascunho".
  */
 export async function listGuardCandidates(
   ctx: RequestContext,
@@ -84,10 +134,12 @@ export async function listGuardCandidates(
       (point.kind === 'import'
         ? row.lockVersion > 0
         : row.publishedAt !== null && row.publishedAt.getTime() >= point.at.getTime());
+    // Na lista só entra o cancelado gravado depois do ponto (`changed`).
+    const isCanceled = row.status === PostStatus.Canceled;
     return {
       ulid: row.ulid,
       clientName: row.clientName,
-      group: isPublished ? 'published' : 'changed',
+      group: isPublished || isCanceled ? 'published' : 'changed',
       status: row.status,
       deleted: row.deletedAt !== null,
       publishedAt: row.publishedAt,
@@ -97,86 +149,267 @@ export async function listGuardCandidates(
   });
 }
 
-/** A lista fica no volume `storage`: a restauração do banco e o `dropdb` não a apagam. */
-export const RESTORE_LIST_PATH = 'manutencao/lista-restauracao.json';
-
-const ulidList = z.array(z.string().refine(isPostUlid)).max(100_000);
-const storedListSchema = z.object({
-  format: z.literal(1),
-  point: z.string().max(64),
-  pointLabel: z.string().max(120),
-  createdAt: z.iso.datetime(),
-  published: ulidList,
-  changed: ulidList,
-  appliedAt: z.iso.datetime().nullable(),
-});
-export type StoredRestoreList = z.infer<typeof storedListSchema>;
-
-async function writeList(list: StoredRestoreList): Promise<void> {
-  const file = resolveStoragePath(RESTORE_LIST_PATH);
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const partial = `${file}.part`;
-  await writeFile(partial, `${JSON.stringify(list, null, 2)}\n`, { mode: 0o600 });
-  await rename(partial, file);
+export interface ErasedClient {
+  ulid: string;
+  name: string | null;
+  erasedAt: Date;
 }
 
-/** Guarda (substitui) a lista: só ULIDs, sem nome de cliente nem legenda. */
-export async function saveRestoreList(
-  point: RestorePoint,
-  candidates: readonly GuardCandidate[],
-  now: Date,
-): Promise<StoredRestoreList> {
-  const list: StoredRestoreList = {
-    format: 1,
-    point: point.key,
-    pointLabel: point.label,
-    createdAt: now.toISOString(),
-    published: candidates.filter((c) => c.group === 'published').map((c) => c.ulid),
-    changed: candidates.filter((c) => c.group === 'changed').map((c) => c.ulid),
-    appliedAt: null,
-  };
-  await writeList(list);
-  return list;
-}
-
-export type ReadListResult =
-  | { kind: 'ok'; list: StoredRestoreList }
-  | { kind: 'missing' }
-  | { kind: 'invalid' }
-  | { kind: 'other_point'; list: StoredRestoreList }
-  | { kind: 'expired'; list: StoredRestoreList };
-
-/** A lista do mesmo ponto, feita há menos de 24 h (a restauração vem logo depois dela). */
-export async function readRestoreList(point: RestorePoint, now: Date): Promise<ReadListResult> {
-  let raw: string;
-  try {
-    raw = await readFile(resolveStoragePath(RESTORE_LIST_PATH), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { kind: 'missing' };
+/**
+ * Clientes excluídos de vez (LGPD) depois do ponto: o registro `erase` que a exclusão deixa na
+ * auditoria (com o `client_ulid`, que só o webapp grava — o do Laravel importado não tem). No banco
+ * restaurado (ou reimportado), o cliente volta inteiro: posts agendados, conta conectada com o
+ * token, as pessoas removidas.
+ */
+export async function listErasedClients(point: RestorePoint): Promise<ErasedClient[]> {
+  const ulid = sql<string | null>`${activityLog.properties} ->> 'client_ulid'`;
+  const rows = await getDb()
+    .select({
+      ulid,
+      name: sql<string | null>`${activityLog.properties} ->> 'nome'`,
+      createdAt: activityLog.createdAt,
+    })
+    .from(activityLog)
+    .where(
+      and(
+        eq(activityLog.event, 'erase'),
+        eq(activityLog.logName, 'Client'),
+        sql`${ulid} is not null`,
+        point.kind === 'instant' ? gte(activityLog.createdAt, point.at) : undefined,
+      ),
+    )
+    .orderBy(asc(activityLog.createdAt), asc(activityLog.id));
+  const seen = new Map<string, ErasedClient>();
+  for (const row of rows) {
+    const key = (row.ulid ?? '').toUpperCase();
+    if (isPostUlid(key) && !seen.has(key)) {
+      seen.set(key, { ulid: key, name: row.name, erasedAt: row.createdAt });
     }
-    throw error;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { kind: 'invalid' };
-  }
-  const result = storedListSchema.safeParse(parsed);
-  if (!result.success) {
-    return { kind: 'invalid' };
-  }
-  const list = result.data;
-  if (list.point !== point.key) {
-    return { kind: 'other_point', list };
-  }
-  const age = now.getTime() - new Date(list.createdAt).getTime();
-  if (age > RESTORE_LIST_MAX_AGE_HOURS * 3_600_000 || age < -60_000) {
-    return { kind: 'expired', list };
-  }
-  return { kind: 'ok', list };
+  return [...seen.values()];
 }
+
+/**
+ * A hora da importação do Laravel (a linha `IMPORT_MARK_NAME` de `system_heartbeats`, gravada na
+ * transação da importação com o relógio do webapp); `null` sem ela.
+ */
+export async function importMark(db: DbOrTx = getDb()): Promise<Date | null> {
+  const [row] = await db
+    .select({ at: systemHeartbeats.lastRunAt })
+    .from(systemHeartbeats)
+    .where(eq(systemHeartbeats.name, IMPORT_MARK_NAME))
+    .limit(1);
+  return row?.at ?? null;
+}
+
+/**
+ * Desde quando contar os acessos retirados: a hora do backup; na importação, a marca do
+ * importador (sem ela, tudo o que está retirado — retirar de novo o que já veio retirado do Laravel
+ * não muda nada).
+ */
+async function revokedSince(point: RestorePoint): Promise<Date | null> {
+  return point.kind === 'instant' ? point.at : importMark();
+}
+
+const since = (column: Parameters<typeof gte>[0], at: Date | null) =>
+  at === null ? undefined : gte(column, at);
+
+/**
+ * Os acessos retirados depois do ponto, no banco atual (`RevokedAccess`): links de aprovação e
+ * convites com `revoked_at`, contas do Instagram com `deleted_at` (o "Desconectar" apaga o token e
+ * exclui a conta), conexões de nuvem desfeitas (`revoked` sem token), pessoas desativadas e acessos
+ * a cliente removidos (o registro `member_removed` da auditoria, só do webapp) que continuam
+ * removidos. Com o banco restaurado, tudo isso volta a valer.
+ */
+export async function listRevokedAccess(
+  ctx: RequestContext,
+  point: RestorePoint,
+): Promise<RevokedAccess> {
+  const at = await revokedSince(point);
+  const db = getDb();
+  const ulids = (rows: Array<{ ulid: string }>) => rows.map((row) => row.ulid);
+  const approvalLinkRows = await db
+    .select({ ulid: approvalLinks.ulid })
+    .from(approvalLinks)
+    .where(
+      and(
+        tenantScope(ctx, approvalLinks.clientId),
+        isNotNull(approvalLinks.revokedAt),
+        since(approvalLinks.revokedAt, at),
+      ),
+    )
+    .orderBy(asc(approvalLinks.id));
+  const invitationRows = await db
+    .select({ ulid: invitations.ulid })
+    .from(invitations)
+    .where(
+      and(
+        or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
+        isNotNull(invitations.revokedAt),
+        since(invitations.revokedAt, at),
+      ),
+    )
+    .orderBy(asc(invitations.id));
+  const accountRows = await db
+    .select({ ulid: socialAccounts.ulid })
+    .from(socialAccounts)
+    .where(
+      and(
+        tenantScope(ctx, socialAccounts.clientId),
+        isNotNull(socialAccounts.deletedAt),
+        since(socialAccounts.deletedAt, at),
+      ),
+    )
+    .orderBy(asc(socialAccounts.id));
+  const cloudRows = await db
+    .select({ ulid: cloudConnections.ulid })
+    .from(cloudConnections)
+    .where(
+      and(
+        isNotNull(cloudConnections.clientId),
+        tenantScope(ctx, cloudConnections.clientId),
+        eq(cloudConnections.status, ConnectionStatus.Revoked),
+        isNull(cloudConnections.accessToken),
+        since(cloudConnections.updatedAt, at),
+      ),
+    )
+    .orderBy(asc(cloudConnections.id));
+  const peopleRows = await db
+    .select({ ulid: users.ulid })
+    .from(users)
+    .where(and(eq(users.isActive, false), isNull(users.deletedAt), since(users.updatedAt, at)))
+    .orderBy(asc(users.id));
+  const removedUserId = sql<string>`${activityLog.properties} ->> 'user_id'`;
+  const membershipRows = await db
+    .selectDistinct({ user: users.ulid, client: clients.ulid })
+    .from(activityLog)
+    .innerJoin(clients, eq(clients.id, activityLog.subjectId))
+    .innerJoin(
+      users,
+      sql`${removedUserId} ~ '^[0-9]+$' and ${users.id} = (${removedUserId})::bigint`,
+    )
+    .where(
+      and(
+        eq(activityLog.event, 'member_removed'),
+        eq(activityLog.subjectType, MorphType.Client),
+        tenantScope(ctx, clients.id),
+        since(activityLog.createdAt, at),
+        sql`not exists (select 1 from ${clientUser} where ${clientUser.clientId} = ${clients.id} and ${clientUser.userId} = ${users.id})`,
+      ),
+    );
+  return {
+    approvalLinks: ulids(approvalLinkRows),
+    invitations: ulids(invitationRows),
+    instagramAccounts: ulids(accountRows),
+    cloudConnections: ulids(cloudRows),
+    people: ulids(peopleRows),
+    memberships: membershipRows
+      .map((row) => membershipKey(row.user, row.client))
+      .sort((a, b) => a.localeCompare(b)),
+  };
+}
+
+/**
+ * O banco atual não tem nenhum cliente nem post: não é o banco que esteve no ar depois do ponto
+ * (servidor novo, volume recriado). Uma lista tirada dele sairia vazia e mentiria.
+ */
+export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boolean> {
+  const [clientCount] = await getDb()
+    .select({ total: count() })
+    .from(clients)
+    .where(tenantScope(ctx, clients.id));
+  const [postCount] = await getDb()
+    .select({ total: count() })
+    .from(posts)
+    .where(tenantScope(ctx, posts.clientId));
+  return (clientCount?.total ?? 0) === 0 && (postCount?.total ?? 0) === 0;
+}
+
+/**
+ * Conexão que não se fez ou caiu: o Postgres está parado, subindo ou desligando (no Docker, o
+ * nome `postgres` nem resolve com o serviço parado). O banco pode estar inteiro: suba e rode de
+ * novo — nunca "siga sem a lista".
+ */
+const DOWN_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  '57P01',
+  '57P02',
+  '57P03',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+]);
+
+/**
+ * O Postgres respondeu e o banco do webapp não existe (`3D000`) ou não tem as tabelas (`42P01`:
+ * volume recriado, banco recriado sem as migrations) — o banco antigo se perdeu. Senha errada não
+ * entra: é o `.env` errado (cai no erro genérico, que manda conferir o banco).
+ */
+const MISSING_CODES = new Set(['3D000', '42P01']);
+
+export type DatabaseFailure = 'down' | 'missing';
+
+/**
+ * Por que o banco atual não abre: `down` (o Postgres não respondeu — parado, subindo) ou `missing`
+ * (respondeu, e o banco ou as tabelas não existem); `null` para qualquer outro erro. Procura o
+ * código no erro e nas causas (o Drizzle embrulha o do `pg`).
+ */
+export function databaseFailure(error: unknown): DatabaseFailure | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current instanceof Error; depth += 1) {
+    const { code } = current as { code?: unknown };
+    if (typeof code === 'string' && MISSING_CODES.has(code)) {
+      return 'missing';
+    }
+    if (typeof code === 'string' && DOWN_CODES.has(code)) {
+      return 'down';
+    }
+    if (/Connection terminated|timeout exceeded when trying to connect/i.test(current.message)) {
+      return 'down';
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+/**
+ * O worker bateu há menos de `WORKER_STALE_MINUTES` (a mesma regra do importador): ligado, ele
+ * publicaria e mudaria posts enquanto a lista é feita ou aplicada. `null` quando pode seguir; senão,
+ * o último batimento e o horário a partir do qual o comando aceita.
+ */
+export async function recentWorkerHeartbeat(
+  now: Date,
+): Promise<{ last: Date; retryAt: Date } | null> {
+  const last = (await readHeartbeat())?.lastRunAt ?? null;
+  const staleMs = WORKER_STALE_MINUTES * 60_000;
+  if (last === null || now.getTime() - last.getTime() >= staleMs) {
+    return null;
+  }
+  return { last, retryAt: new Date(last.getTime() + staleMs) };
+}
+
+export {
+  CLI_RUN,
+  discardRestoreList,
+  pendingRestoreList,
+  RESTORE_LIST_PATH,
+  type ReadListResult,
+  readRestoreList,
+  restoreListArg,
+  restorePendingMessage,
+  type SavedRestoreList,
+  type StoredRestoreList,
+  saveRestoreList,
+  shellArg,
+} from './restore-list';
 
 export type GuardResult =
   | {
@@ -289,16 +522,333 @@ export async function protectPost(
   });
 }
 
+export type ClientGuardResult =
+  | { kind: 'erased'; ulid: string; name: string; files: number; people: number }
+  | { kind: 'missing'; ulid: string };
+
 /**
- * Aplica a lista ao banco restaurado: primeiro os publicados, depois os alterados. Com algum post
- * travado, a lista continua guardada (rode de novo); senão, marca a aplicação (rodar outra vez
- * só confirma: tudo já está seguro).
+ * Refaz a exclusão definitiva (LGPD) de um cliente que voltou com o banco: o mesmo núcleo da tela
+ * e do `cli clients:erase` (`eraseClient`: transação, pessoas só dele, auditoria, depois os
+ * arquivos), autorizado pela policy com o contexto de sistema. Também o arquivado. Cliente que não
+ * existe no banco restaurado (criado depois do ponto, ou já excluído) → `missing`.
+ */
+export async function reEraseClient(
+  ctx: RequestContext,
+  clientUlid: string,
+  logger?: Logger,
+): Promise<ClientGuardResult> {
+  const ulid = clientUlid.toUpperCase();
+  try {
+    const client = await findClientByUlidWithArchived(ulid);
+    assertCan(ctx, clientPolicy, 'delete', client);
+    const result = await eraseClient(client.id, {
+      causerId: null,
+      ...(logger ? { logger } : {}),
+    });
+    return { kind: 'erased', ulid, name: result.name, files: result.files, people: result.people };
+  } catch (error) {
+    if (error instanceof NotFoundError) {
+      return { kind: 'missing', ulid };
+    }
+    throw error;
+  }
+}
+
+export interface RevocationResult {
+  /** Quantos de cada tipo foram retirados de novo (os que já estavam retirados não contam). */
+  approvalLinks: number;
+  invitations: number;
+  instagramAccounts: number;
+  cloudConnections: number;
+  people: number;
+  memberships: number;
+  /** Proprietários que a lista desativaria e ficaram ativos: seriam os últimos ativos. */
+  keptOwners: number;
+  /** Sessões encerradas (todas: as do banco restaurado são as da hora do ponto). */
+  sessions: number;
+}
+
+/** Em lotes: um `IN` com milhares de ULIDs passaria do limite de parâmetros do Postgres. */
+const CHUNK = 1000;
+function chunks<T>(list: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let index = 0; index < list.length; index += CHUNK) {
+    out.push(list.slice(index, index + CHUNK));
+  }
+  return out;
+}
+
+/**
+ * Retira de novo, no banco restaurado (ou reimportado), os acessos que tinham sido retirados
+ * depois do ponto (`RevokedAccess`), cada um com a policy da tela e o contexto de sistema, numa
+ * transação só: revoga os links e os convites, desconecta as contas do Instagram (exclusão e token
+ * apagado, auditadas como o "Desconectar") e as conexões de nuvem (token apagado, `revoked`),
+ * desativa as pessoas (auditado; nunca o último proprietário ativo) e remove os acessos a cliente
+ * (registrado como o "Remover acesso"). Por fim encerra **todas** as sessões: as do banco
+ * restaurado são as da hora do ponto (a de quem saiu ou foi desativado depois voltaria a valer), e
+ * todos entram de novo. O que não existe no banco restaurado (criado depois do ponto) fica de fora.
+ */
+export async function reapplyRevocations(
+  ctx: RequestContext,
+  revoked: RevokedAccess,
+  now: Date,
+): Promise<RevocationResult> {
+  return withTransaction(async (tx) => {
+    const result: RevocationResult = {
+      approvalLinks: 0,
+      invitations: 0,
+      instagramAccounts: 0,
+      cloudConnections: 0,
+      people: 0,
+      memberships: 0,
+      keptOwners: 0,
+      sessions: 0,
+    };
+    const valid = (list: readonly string[]) => [
+      ...new Set(list.map((ulid) => ulid.toUpperCase()).filter(isPostUlid)),
+    ];
+
+    for (const part of chunks(valid(revoked.approvalLinks))) {
+      const rows = await tx
+        .select()
+        .from(approvalLinks)
+        .where(and(inArray(approvalLinks.ulid, part), tenantScope(ctx, approvalLinks.clientId)))
+        .for('update');
+      for (const row of rows) {
+        assertCan(ctx, approvalLinkPolicy, 'revoke', row);
+      }
+      const ids = rows.filter((row) => row.revokedAt === null).map((row) => row.id);
+      if (ids.length > 0) {
+        await tx
+          .update(approvalLinks)
+          .set({ revokedAt: now })
+          .where(inArray(approvalLinks.id, ids));
+      }
+      result.approvalLinks += ids.length;
+    }
+
+    for (const part of chunks(valid(revoked.invitations))) {
+      const rows = await tx
+        .select()
+        .from(invitations)
+        .where(
+          and(
+            inArray(invitations.ulid, part),
+            or(isNull(invitations.clientId), tenantScope(ctx, invitations.clientId)),
+          ),
+        )
+        .for('update');
+      for (const row of rows) {
+        assertCan(ctx, invitationPolicy, 'revoke', row);
+      }
+      const ids = rows.filter((row) => row.revokedAt === null).map((row) => row.id);
+      if (ids.length > 0) {
+        await tx.update(invitations).set({ revokedAt: now }).where(inArray(invitations.id, ids));
+      }
+      result.invitations += ids.length;
+    }
+
+    for (const part of chunks(valid(revoked.instagramAccounts))) {
+      const rows = await tx
+        .select()
+        .from(socialAccounts)
+        .where(and(inArray(socialAccounts.ulid, part), tenantScope(ctx, socialAccounts.clientId)))
+        .for('update');
+      for (const row of rows) {
+        assertCan(ctx, socialAccountPolicy, 'delete', row);
+        if (row.deletedAt !== null && row.accessToken === null && row.refreshToken === null) {
+          continue;
+        }
+        await tx
+          .update(socialAccounts)
+          .set({
+            deletedAt: row.deletedAt ?? now,
+            accessToken: null,
+            refreshToken: null,
+            updatedAt: now,
+          })
+          .where(eq(socialAccounts.id, row.id));
+        await auditModelChange(
+          { model: 'SocialAccount', event: 'deleted', subjectId: row.id, before: row, causer: ctx },
+          tx,
+        );
+        result.instagramAccounts += 1;
+      }
+    }
+
+    for (const part of chunks(valid(revoked.cloudConnections))) {
+      const rows = await tx
+        .select()
+        .from(cloudConnections)
+        .where(
+          and(
+            inArray(cloudConnections.ulid, part),
+            isNotNull(cloudConnections.clientId),
+            tenantScope(ctx, cloudConnections.clientId),
+          ),
+        )
+        .for('update');
+      for (const row of rows) {
+        // Só as conexões de cliente (a tela desconecta só elas: a da agência não tem "Desconectar").
+        assertCan(ctx, cloudConnectionPolicy, 'delete', { ...row, clientId: row.clientId ?? 0 });
+        if (
+          row.status === ConnectionStatus.Revoked &&
+          row.accessToken === null &&
+          row.refreshToken === null
+        ) {
+          continue;
+        }
+        const [after] = await tx
+          .update(cloudConnections)
+          .set({
+            accessToken: null,
+            refreshToken: null,
+            tokenExpiresAt: null,
+            status: ConnectionStatus.Revoked,
+            lastError: CLOUD_MESSAGES.disconnectedLastError,
+            updatedAt: now,
+          })
+          .where(eq(cloudConnections.id, row.id))
+          .returning();
+        await auditModelChange(
+          {
+            model: 'CloudConnection',
+            event: 'updated',
+            subjectId: row.id,
+            before: row,
+            after,
+            causer: ctx,
+          },
+          tx,
+        );
+        result.cloudConnections += 1;
+      }
+    }
+
+    const people: Array<typeof users.$inferSelect> = [];
+    for (const part of chunks(valid(revoked.people))) {
+      people.push(
+        ...(await tx
+          .select()
+          .from(users)
+          .where(and(inArray(users.ulid, part), eq(users.isActive, true)))
+          .for('update')),
+      );
+    }
+    if (people.some((person) => person.role === RoleName.Owner)) {
+      // Nunca o último proprietário ativo (a mesma regra do "Desativar"): no banco restaurado, quem
+      // desativou o dono pode nem existir (criado depois do ponto).
+      const [otherOwner] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.isActive, true),
+            eq(users.role, RoleName.Owner),
+            isNull(users.deletedAt),
+            people.length > 0
+              ? sql`${users.id} not in (${sql.join(
+                  people.map((person) => sql`${person.id}`),
+                  sql`, `,
+                )})`
+              : undefined,
+          ),
+        )
+        .limit(1);
+      if (otherOwner === undefined) {
+        const owners = people.filter((person) => person.role === RoleName.Owner);
+        result.keptOwners = owners.length;
+        people.splice(0, people.length, ...people.filter((p) => p.role !== RoleName.Owner));
+      }
+    }
+    for (const person of people) {
+      assertCan(ctx, userPolicy, 'update', {
+        id: person.id,
+        type: person.type,
+        clientIds: await linkedClientIds(person.id, tx),
+      });
+      const [after] = await tx
+        .update(users)
+        .set({ isActive: false })
+        .where(eq(users.id, person.id))
+        .returning();
+      await auditModelChange(
+        {
+          model: 'User',
+          event: 'updated',
+          subjectId: person.id,
+          before: person,
+          after,
+          causer: ctx,
+        },
+        tx,
+      );
+      result.people += 1;
+    }
+
+    for (const key of new Set(revoked.memberships)) {
+      const pair = parseMembershipKey(key);
+      if (pair === null) {
+        continue;
+      }
+      const [row] = await tx
+        .select({ id: clientUser.id, role: clientUser.role, userId: users.id, client: clients })
+        .from(clientUser)
+        .innerJoin(users, eq(users.id, clientUser.userId))
+        .innerJoin(clients, eq(clients.id, clientUser.clientId))
+        .where(
+          and(
+            eq(users.ulid, pair.user),
+            eq(clients.ulid, pair.client),
+            tenantScope(ctx, clients.id),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (row === undefined) {
+        continue;
+      }
+      assertCan(ctx, clientPolicy, 'manageTeam', row.client);
+      await tx.delete(clientUser).where(eq(clientUser.id, row.id));
+      await recordActivity(
+        {
+          logName: 'Client',
+          description: 'Acesso ao cliente removido',
+          event: 'member_removed',
+          subject: { type: MorphType.Client, id: row.client.id },
+          causerId: null,
+          properties: { user_id: row.userId, role: row.role },
+        },
+        tx,
+      );
+      result.memberships += 1;
+    }
+
+    const ended = await tx.delete(sessions).returning({ id: sessions.id });
+    result.sessions = ended.length;
+    return result;
+  });
+}
+
+export interface AppliedRestoreList {
+  posts: GuardResult[];
+  clients: ClientGuardResult[];
+  /** `null` quando algum post estava travado (nada além dos posts foi aplicado: rode de novo). */
+  revocations: RevocationResult | null;
+}
+
+/**
+ * Aplica a lista ao banco restaurado: primeiro os publicados (e cancelados), depois os alterados,
+ * a exclusão dos clientes e, por fim, os acessos retirados e as sessões. Com algum post travado, a
+ * lista continua guardada (rode de novo) e o resto espera; senão, marca a aplicação (rodar outra
+ * vez só confirma: tudo já está seguro).
  */
 export async function applyRestoreList(
   ctx: RequestContext,
   list: StoredRestoreList,
   now: Date,
-): Promise<GuardResult[]> {
+  logger?: Logger,
+): Promise<AppliedRestoreList> {
   const results: GuardResult[] = [];
   for (const ulid of list.published) {
     results.push(await protectPost(ctx, { postUlid: ulid, group: 'published' }, now));
@@ -308,8 +858,14 @@ export async function applyRestoreList(
       results.push(await protectPost(ctx, { postUlid: ulid, group: 'changed' }, now));
     }
   }
-  if (!results.some((result) => result.kind === 'locked')) {
-    await writeList({ ...list, appliedAt: now.toISOString() });
+  if (results.some((result) => result.kind === 'locked')) {
+    return { posts: results, clients: [], revocations: null };
   }
-  return results;
+  const erased: ClientGuardResult[] = [];
+  for (const ulid of list.erasedClients) {
+    erased.push(await reEraseClient(ctx, ulid, logger));
+  }
+  const revocations = await reapplyRevocations(ctx, list.revoked, now);
+  await writeRestoreList({ ...list, appliedAt: now.toISOString() });
+  return { posts: results, clients: erased, revocations };
 }

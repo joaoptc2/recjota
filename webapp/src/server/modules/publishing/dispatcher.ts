@@ -19,6 +19,7 @@ import {
   dispatchSummary,
   PUBLISHING_ENGINE,
 } from '@/shared/rules/publishing';
+import { pendingRestoreList, restorePendingMessage } from './restore-list';
 import { withTryAdvisoryLock } from './step-lock';
 
 /**
@@ -52,9 +53,33 @@ async function enqueueAll(deps: RoutineDeps, items: EnqueueItem[]): Promise<void
   await enqueueMany(items);
 }
 
+/**
+ * O banco voltou e a lista do `posts:before-restore` não foi aplicada (ARQUITETURA §32): o post que
+ * já está no Instagram pode ter voltado "Agendado" ou "Aguardando cliente", o alterado com a data
+ * antiga. Enquanto a lista existe, o motor não publica nada — o `posts:after-restore` é impossível
+ * de pular. A mensagem (no log, a cada passada) diz o que rodar. Lista ilegível ou disco que não
+ * responde não suspendem (o `posts:due` e o `posts:after-restore` acusam a lista ilegível).
+ */
+async function restoreSuspension(logger: Logger): Promise<string | null> {
+  try {
+    const pending = await pendingRestoreList();
+    if (pending === null) {
+      return null;
+    }
+    const message = `Publicação suspensa. ${restorePendingMessage(pending)}`;
+    logger.warn({ ponto: pending.pointLabel }, message);
+    return message;
+  } catch {
+    logger.warn('Não foi possível ler a lista de restauração no volume storage; publicação segue');
+    return null;
+  }
+}
+
 export interface DispatchResult {
   /** `false` quando outra passada estava em andamento. */
   ran: boolean;
+  /** A lista do `posts:before-restore` não foi aplicada: nada foi despachado. */
+  suspended?: true;
   dispatched: number;
   skipped: number;
   lines: string[];
@@ -74,6 +99,10 @@ export async function dispatchDuePosts(
   options: { limit?: number } = {},
 ): Promise<DispatchResult> {
   const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.dispatchLimit));
+  const suspended = await restoreSuspension(deps.logger);
+  if (suspended !== null) {
+    return { ran: true, suspended: true, dispatched: 0, skipped: 0, lines: [], summary: suspended };
+  }
   const followUps: EnqueueItem[] = [];
   const locked = await withTryAdvisoryLock('publishing-routine:dispatch-due-posts', async () => {
     const rows = await getDb()
@@ -140,6 +169,8 @@ export async function dispatchDuePosts(
 
 export interface CheckContainersResult {
   ran: boolean;
+  /** A lista do `posts:before-restore` não foi aplicada: nada foi retomado. */
+  suspended?: true;
   /** Checagens de status reenfileiradas. */
   requeued: number;
   /** Publicações retomadas (estado preso de INSTAGRAM-347). */
@@ -165,6 +196,10 @@ export async function checkContainers(
   options: { limit?: number } = {},
 ): Promise<CheckContainersResult> {
   const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.checkContainersLimit));
+  const suspended = await restoreSuspension(deps.logger);
+  if (suspended !== null) {
+    return { ran: true, suspended: true, requeued: 0, resumed: 0, lines: [], summary: suspended };
+  }
   const followUps: EnqueueItem[] = [];
   const graceCutoff = new Date(deps.now.getTime() - PUBLISHING_ENGINE.safetyNetGraceSeconds * 1000);
   const locked = await withTryAdvisoryLock('publishing-routine:check-containers', async () => {

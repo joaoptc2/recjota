@@ -9,10 +9,18 @@ import { safeDatabaseErrorMessage } from '@/server/lib/db-errors';
 import { getEnv } from '@/server/lib/env';
 import { newUlid } from '@/server/lib/ulid';
 import {
+  CLI_RUN,
+  pendingRestoreList,
+  restoreListArg,
+  type StoredRestoreList,
+  shellArg,
+} from '@/server/modules/publishing/restore-list';
+import {
   agencySettingsCacheKey,
   invalidateAgencySettingsCache,
 } from '@/server/modules/settings/agency';
 import { FIRST_OWNER_LOCK } from '@/server/modules/users/actions/create-first-owner';
+import { IMPORT_MARK_NAME } from '@/shared/rules/restore-guard';
 import { HEARTBEAT_NAME, WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
 import {
   checkLaravelFile,
@@ -148,6 +156,17 @@ const NOTHING_WRITTEN = 'Nada foi gravado no banco do webapp.';
  */
 export const NEXT_STEP_AFTER_IMPORT =
   'Próximo passo: siga o DEPLOY.md, do fim do passo 6.9 (conferir as datas) ao 6.11 (virar o DNS, a trava, depois docker compose up -d caddy worker backup e docker compose exec worker node /app/worker/dist/cli.js media:derivatives). Não ligue o worker antes da trava do 6.11.';
+
+/**
+ * O passo seguinte quando há uma lista do `posts:before-restore` ainda não aplicada no volume
+ * `storage` (a reimportação do "Recomeçar do zero", DEPLOY.md 6.9): a reimportação trouxe cada
+ * post como estava no Laravel, e o que o sistema novo já publicou voltou "Aguardando cliente" ou
+ * "Agendado". Antes do 6.11, o `posts:after-restore` com o ponto da lista e o `posts:due` — a trava
+ * do recomeçar. O texto não cita a subida do worker: quem segue a saída não pula o after-restore.
+ */
+export function nextStepAfterReimport(list: StoredRestoreList): string {
+  return `Próximo passo: há a lista do posts:before-restore (${list.pointLabel}) ainda não aplicada — a reimportação trouxe de volta, como estavam no Laravel, os posts que o sistema novo já publicou ou mudou. Confira as datas (fim do passo 6.9 do DEPLOY.md) e, com o worker parado, rode ${CLI_RUN} posts:after-restore --desde=${shellArg(restoreListArg(list))} e depois ${CLI_RUN} posts:due: a trava do "Recomeçar do zero" (6.9) exige o "Pronto" do after-restore. Só então siga para o 6.11. Enquanto a lista não for aplicada, o worker não publica nada.`;
+}
 
 export const WORKER_AFTER_FILES =
   'Não ligue o worker antes de os arquivos chegarem: ele marcaria as mídias sem original como falhas e tentaria publicar posts sem o arquivo.';
@@ -307,6 +326,7 @@ export async function runImport(options: ImportOptions): Promise<ImportReport> {
         );
       }
       await resetSequences(ctx, source);
+      await markImport(client, ctx.state.importStart);
       await client.query('commit');
     } catch (error) {
       await client.query('rollback').catch(() => undefined);
@@ -397,7 +417,35 @@ async function copyFilesPhase(ctx: RunContext): Promise<void> {
     );
     return;
   }
-  ctx.report.notes.push(NEXT_STEP_AFTER_IMPORT);
+  ctx.report.notes.push(await nextStep());
+}
+
+/**
+ * O próximo passo do relatório: com uma lista do `posts:before-restore` pendente (recomeçar do
+ * zero), o after-restore; senão, o fim do 6.9 e o 6.11. Sem ler a lista (disco), o after-restore
+ * também — o posts:due diz se havia lista.
+ */
+async function nextStep(): Promise<string> {
+  try {
+    const pending = await pendingRestoreList();
+    return pending === null ? NEXT_STEP_AFTER_IMPORT : nextStepAfterReimport(pending);
+  } catch {
+    return `Próximo passo: a lista do posts:before-restore no volume storage não pôde ser lida. Antes do 6.11, rode ${CLI_RUN} posts:due: se ele disser que há uma lista não aplicada, rode o posts:after-restore que ele mostra.`;
+  }
+}
+
+/**
+ * A hora da importação, na mesma transação dos dados (`IMPORT_MARK_NAME` em `system_heartbeats`,
+ * que não vem do Laravel): o ponto `importacao` dos acessos retirados pelo sistema novo
+ * (ARQUITETURA §32). O relógio é o do webapp — o mesmo das revogações que vierem depois.
+ */
+async function markImport(client: pg.Client, at: Date): Promise<void> {
+  await client.query(
+    `insert into system_heartbeats (name, last_run_at, last_status, last_message)
+     values ($1, $2, 'ok', 'Importação do Laravel')
+     on conflict (name) do update set last_run_at = excluded.last_run_at, updated_at = now()`,
+    [IMPORT_MARK_NAME, at],
+  );
 }
 
 // ---------------------------------------------------------------------------

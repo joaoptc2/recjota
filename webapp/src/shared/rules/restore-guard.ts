@@ -10,11 +10,20 @@
  *  - **publicado** depois do ponto (já está no Instagram): no banco restaurado ele volta com o
  *    estado da hora do ponto ("Agendado", "Aguardando cliente", "Rascunho"…) e sairia de novo
  *    pelo worker ou por uma nova aprovação → vai para "Cancelado" pelas transições legais;
- *  - **alterado** depois do ponto, sem publicar (cancelado, excluído, editado, reagendado,
- *    aprovado, falhou…): o banco restaurado tem a versão antiga, que sairia na data antiga ou
- *    com o conteúdo antigo → volta a "Rascunho", para a equipe conferir e reenviar.
- * Nos dois casos os links de aprovação do post são revogados e a versão sobe (o pedido pendente
- * da versão antiga não decide nem é lembrado).
+ *  - **cancelado** depois do ponto: no webapp só a CLI cancela, e sempre porque o post já está no
+ *    Instagram (`posts:cancel`, `posts:cancel --ja-publicado` e o próprio `posts:after-restore`) →
+ *    entra com o publicado e volta "Cancelado" (nunca "Rascunho": a equipe o reenviaria e o
+ *    cliente o aprovaria de novo), também quando o banco volta duas vezes ao mesmo ponto;
+ *  - **alterado** depois do ponto, sem publicar (excluído, editado, reagendado, aprovado,
+ *    falhou…): o banco restaurado tem a versão antiga, que sairia na data antiga ou com o
+ *    conteúdo antigo → volta a "Rascunho", para a equipe conferir e reenviar.
+ * Nos três casos os links de aprovação do post são revogados e a versão sobe (o pedido pendente
+ * da versão antiga não decide nem é lembrado). O cliente excluído de vez (LGPD) depois do ponto
+ * volta inteiro no banco restaurado (posts, conta conectada, pessoas): o `posts:after-restore`
+ * refaz a exclusão. E os **acessos retirados** depois do ponto voltam a valer com o banco (links de
+ * aprovação e convites revogados, contas do Instagram e conexões de nuvem desconectadas, pessoas
+ * desativadas, acessos a cliente removidos — `RevokedAccess`): o `posts:after-restore` os retira de
+ * novo, e encerra todas as sessões (as do banco restaurado são as da hora do ponto).
  */
 
 import { PostStatus } from '../enums/post-status';
@@ -67,53 +76,74 @@ function instantPoint(at: Date): RestorePoint {
 }
 
 export const RESTORE_POINT_HELP =
-  '--desde precisa ser o nome do backup restaurado (recjota-AAAAMMDD-HHMMSS.sql.gz), uma data e hora em UTC ("AAAA-MM-DD HH:MM") ou importacao (recomeçar a importação do Laravel).';
+  '--desde precisa ser o nome do backup restaurado (recjota-AAAAMMDD-HHMMSS.sql.gz, também com .gpg no fim), uma data e hora em UTC ("AAAA-MM-DD HH:MM") ou importacao (recomeçar a importação do Laravel).';
+
+/** O `--desde` no futuro (o relógio da VPS está em UTC, seção 2.6 do DEPLOY.md). */
+export const RESTORE_POINT_FUTURE = (label: string, now: string) =>
+  `O --desde (${label}) está no futuro (agora são ${now}): o ponto é a hora do backup restaurado, em UTC. Confira o nome do arquivo ou a data digitada.`;
+
+export type RestorePointResult =
+  | { ok: true; point: RestorePoint }
+  | { ok: false; reason: 'format' }
+  | { ok: false; reason: 'future'; label: string };
 
 /**
- * Lê o `--desde`: `importacao`; o nome do arquivo do backup (com ou sem `/backups/`), cuja data e
- * hora (UTC) são as do começo do `pg_dump`; ou `AAAA-MM-DD HH:MM` (UTC). `null` para o resto,
- * para data que não existe e para ponto no futuro (`now`).
+ * Lê o `--desde`: `importacao`; o nome do arquivo do backup (com ou sem `/backups/`, com ou sem o
+ * `.gpg` da cópia de fora), cuja data e hora (UTC) são as do começo do `pg_dump`; ou
+ * `AAAA-MM-DD HH:MM` (UTC). Recusa o resto e data que não existe (`format`) e ponto no futuro
+ * (`future`, com o rótulo do ponto para a mensagem).
  */
-export function parseRestorePoint(raw: unknown, now: Date): RestorePoint | null {
+export function readRestorePoint(raw: unknown, now: Date): RestorePointResult {
   if (typeof raw !== 'string') {
-    return null;
+    return { ok: false, reason: 'format' };
   }
   const value = raw.trim();
   if (value.length === 0 || value.length > 120) {
-    return null;
+    return { ok: false, reason: 'format' };
   }
   if (/^importa(?:c|ç)(?:a|ã)o$/i.test(value)) {
-    return IMPORT_POINT;
+    return { ok: true, point: IMPORT_POINT };
   }
-  const base = value.slice(value.lastIndexOf('/') + 1);
+  const base = value.slice(value.lastIndexOf('/') + 1).replace(/\.gpg$/i, '');
   const backup = parseBackupFilename(base);
+  let at: Date;
   if (backup !== null) {
-    return backup.stampedAt.getTime() > now.getTime() ? null : instantPoint(backup.stampedAt);
+    at = backup.stampedAt;
+  } else {
+    const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(value);
+    if (match === null) {
+      return { ok: false, reason: 'format' };
+    }
+    const [year, month, day, hour, minute] = match.slice(1).map(Number) as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    at = new Date(Date.UTC(year, month - 1, day, hour, minute));
+    if (
+      at.getUTCFullYear() !== year ||
+      at.getUTCMonth() !== month - 1 ||
+      at.getUTCDate() !== day ||
+      at.getUTCHours() !== hour ||
+      at.getUTCMinutes() !== minute ||
+      year < 2000
+    ) {
+      return { ok: false, reason: 'format' };
+    }
   }
-  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(value);
-  if (match === null) {
-    return null;
+  const point = instantPoint(at);
+  if (at.getTime() > now.getTime()) {
+    return { ok: false, reason: 'future', label: point.label };
   }
-  const [year, month, day, hour, minute] = match.slice(1).map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  const at = new Date(Date.UTC(year, month - 1, day, hour, minute));
-  if (
-    at.getUTCFullYear() !== year ||
-    at.getUTCMonth() !== month - 1 ||
-    at.getUTCDate() !== day ||
-    at.getUTCHours() !== hour ||
-    at.getUTCMinutes() !== minute ||
-    year < 2000 ||
-    at.getTime() > now.getTime()
-  ) {
-    return null;
-  }
-  return instantPoint(at);
+  return { ok: true, point };
+}
+
+/** `readRestorePoint` sem o motivo: `null` para o que ele recusa. */
+export function parseRestorePoint(raw: unknown, now: Date): RestorePoint | null {
+  const result = readRestorePoint(raw, now);
+  return result.ok ? result.point : null;
 }
 
 export type GuardGroup = 'published' | 'changed';
@@ -174,50 +204,244 @@ export const GUARD_TEXT = Object.freeze({
   } as Record<'published' | 'canceled' | 'draft' | 'rejected' | 'deleted', string>,
 });
 
+/**
+ * A linha de `system_heartbeats` que o importador grava na transação da importação, com a hora (o
+ * relógio do webapp) em que ela começou: o ponto `importacao` dos acessos retirados (o que o
+ * sistema novo revogou, desconectou ou desativou tem data do relógio do webapp, sempre depois
+ * dela; o que veio do Laravel, antes). Sem a linha, conta tudo o que está retirado.
+ */
+export const IMPORT_MARK_NAME = 'laravel_import';
+
+/**
+ * Acessos retirados depois do ponto, que voltam a valer com o banco restaurado (ou reimportado) e
+ * o `posts:after-restore` retira de novo. Só ULIDs (o acesso a um cliente é `pessoa:cliente`).
+ */
+export interface RevokedAccess {
+  /** Links de aprovação revogados: o cliente com o link aprovaria o post. */
+  approvalLinks: readonly string[];
+  /** Convites revogados: quem os recebeu entraria com o acesso. */
+  invitations: readonly string[];
+  /** Contas do Instagram desconectadas: voltariam com o token, e os posts delas sairiam. */
+  instagramAccounts: readonly string[];
+  /** Conexões de nuvem desfeitas: voltariam com o token. */
+  cloudConnections: readonly string[];
+  /** Pessoas desativadas: entrariam de novo. */
+  people: readonly string[];
+  /** Acessos a um cliente removidos ("Remover acesso"), como `ULID da pessoa:ULID do cliente`. */
+  memberships: readonly string[];
+}
+
+export const REVOKED_KINDS = [
+  'approvalLinks',
+  'invitations',
+  'instagramAccounts',
+  'cloudConnections',
+  'people',
+  'memberships',
+] as const satisfies ReadonlyArray<keyof RevokedAccess>;
+
+export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
+  approvalLinks: [],
+  invitations: [],
+  instagramAccounts: [],
+  cloudConnections: [],
+  people: [],
+  memberships: [],
+});
+
+const MEMBERSHIP = /^([0-9A-HJKMNP-TV-Z]{26}):([0-9A-HJKMNP-TV-Z]{26})$/;
+
+export function membershipKey(userUlid: string, clientUlid: string): string {
+  return `${userUlid.toUpperCase()}:${clientUlid.toUpperCase()}`;
+}
+
+export function isMembershipKey(value: string): boolean {
+  return MEMBERSHIP.test(value);
+}
+
+export function parseMembershipKey(value: string): { user: string; client: string } | null {
+  const match = MEMBERSHIP.exec(value);
+  return match === null ? null : { user: match[1] ?? '', client: match[2] ?? '' };
+}
+
+/** Os dois conjuntos somados, sem repetir (a lista que volta duas vezes). */
+export function mergeRevokedAccess(a: RevokedAccess, b: RevokedAccess): RevokedAccess {
+  const merged = {} as Record<keyof RevokedAccess, string[]>;
+  for (const kind of REVOKED_KINDS) {
+    merged[kind] = [...new Set([...a[kind], ...b[kind]])];
+  }
+  return merged;
+}
+
+export function revokedAccessCount(revoked: RevokedAccess): number {
+  return REVOKED_KINDS.reduce((total, kind) => total + revoked[kind].length, 0);
+}
+
+const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
+  approvalLinks: 'link(s) de aprovação revogado(s)',
+  invitations: 'convite(s) revogado(s)',
+  instagramAccounts: 'conta(s) do Instagram desconectada(s)',
+  cloudConnections: 'conexão(ões) de nuvem desfeita(s)',
+  people: 'pessoa(s) desativada(s)',
+  memberships: 'acesso(s) a cliente removido(s)',
+};
+
+/** "2 link(s) de aprovação revogado(s) e 1 pessoa(s) desativada(s)": só os tipos que há. */
+export function revokedAccessSummary(
+  counts: Readonly<Record<keyof RevokedAccess, number>>,
+): string {
+  const parts = REVOKED_KINDS.filter((kind) => counts[kind] > 0).map(
+    (kind) => `${counts[kind]} ${REVOKED_LABEL[kind]}`,
+  );
+  if (parts.length <= 1) {
+    return parts[0] ?? 'nenhum acesso retirado';
+  }
+  return `${parts.slice(0, -1).join(', ')} e ${parts.at(-1)}`;
+}
+
+export function revokedAccessCounts(revoked: RevokedAccess): Record<keyof RevokedAccess, number> {
+  const counts = {} as Record<keyof RevokedAccess, number>;
+  for (const kind of REVOKED_KINDS) {
+    counts[kind] = revoked[kind].length;
+  }
+  return counts;
+}
+
 /** Validade da lista do `posts:before-restore`: a restauração vem logo depois dela. */
 export const RESTORE_LIST_MAX_AGE_HOURS = 24;
 
 const sqlList = (ulids: readonly string[]) => ulids.map((ulid) => `'${ulid}'`).join(', ');
 
 /**
- * O SQL do plano de volta (DEPLOY.md 6.14), para o phpMyAdmin do Laravel: o que o sistema novo
- * publicou vai para "Cancelado" (de qualquer situação menos "Publicado" e "Cancelado": o
- * "Aguardando cliente" também, senão o link antigo o aprova e o cron o publica); o que ele mudou
- * sem publicar (cancelou, excluiu, editou, reagendou, aprovou…) vai para "Rascunho" (o Laravel
- * tem a versão antiga, que sairia na data antiga); os links de aprovação desses posts são
- * revogados e o pedido pendente não é lembrado (o lembrete do Laravel emitiria um link novo).
+ * O SQL do plano de volta (DEPLOY.md 6.14), para o phpMyAdmin do Laravel (que funciona com o site
+ * em manutenção):
+ *  - o que o sistema novo publicou ou cancelou vai para "Cancelado" (de qualquer situação menos
+ *    "Publicado" e "Cancelado": o "Aguardando cliente" também, senão o link antigo o aprova e o
+ *    cron o publica);
+ *  - o que ele mudou sem publicar (excluiu, editou, reagendou, aprovou…) vai para "Rascunho" (o
+ *    Laravel tem a versão antiga, que sairia na data antiga);
+ *  - os posts dos clientes que ele excluiu de vez (LGPD) vão para "Cancelado" (no Laravel o cliente
+ *    continua lá, com os posts agendados e a conta conectada; a exclusão é refeita pela tela dele);
+ *  - a versão atual de todos esses posts sobe 1: o pedido de aprovação pendente da versão antiga
+ *    deixa de ser "o pedido da versão atual", e nem o portal (`ApprovalQueue::decide`) nem o link
+ *    (`MagicLinkController`, `DecideApproval`) o decidem mais — um rascunho aprovado iria para
+ *    "Agendado" e sairia pelo cron; e o despachante do Laravel pula a versão que não é a aprovada;
+ *  - os links de aprovação desses posts são revogados e o pedido pendente não é lembrado (o
+ *    lembrete do Laravel emitiria um link novo);
+ *  - os acessos que o sistema novo retirou (`RevokedAccess`) são retirados de novo no Laravel: os
+ *    links e os convites revogados, as contas do Instagram desconectadas (`deleted_at` e o token
+ *    apagado: o cron não as usa), as conexões de nuvem desfeitas, as pessoas desativadas
+ *    (`is_active = 0`, que o `EnsureUserIsActive` confere a cada requisição) e os acessos a um
+ *    cliente removidos (a linha de `client_user`, o único `DELETE`).
  * Só ULIDs válidos entram (o texto é colado no phpMyAdmin). `null` quando não há nada a fazer.
+ * A conferência é um `SELECT` só (as partes unidas por `UNION ALL`) que não pode devolver linha.
  */
 export function laravelRollbackSql(
   published: readonly string[],
   changed: readonly string[],
+  erasedClients: readonly string[] = [],
+  revoked: RevokedAccess = NO_REVOKED_ACCESS,
 ): { statements: string[]; check: string } | null {
   const pub = published.filter(isPostUlid);
   const chg = changed.filter(isPostUlid).filter((ulid) => !pub.includes(ulid));
+  const erased = [...new Set(erasedClients.filter(isPostUlid))];
+  const valid = (list: readonly string[]) => [...new Set(list.filter(isPostUlid))];
+  const links = valid(revoked.approvalLinks);
+  const invitations = valid(revoked.invitations);
+  const accounts = valid(revoked.instagramAccounts);
+  const cloud = valid(revoked.cloudConnections);
+  const people = valid(revoked.people);
+  const memberships = [...new Set(revoked.memberships.filter(isMembershipKey))].map(
+    (key) => parseMembershipKey(key) as { user: string; client: string },
+  );
   const all = [...pub, ...chg];
-  if (all.length === 0) {
-    return null;
-  }
   const statements: string[] = [];
   const checks: string[] = [];
-  if (pub.length > 0) {
+  if (all.length > 0 || erased.length > 0) {
+    const ofErased = `client_id IN (SELECT id FROM clients WHERE ulid IN (${sqlList(erased)}))`;
+    const targets = [
+      ...(all.length > 0 ? [`ulid IN (${sqlList(all)})`] : []),
+      ...(erased.length > 0 ? [ofErased] : []),
+    ].join(' OR ');
+    const postChecks: string[] = [];
+    if (pub.length > 0) {
+      statements.push(
+        `UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN (${sqlList(pub)}) AND status NOT IN ('published', 'canceled');`,
+      );
+      postChecks.push(`(ulid IN (${sqlList(pub)}) AND status NOT IN ('published', 'canceled'))`);
+    }
+    if (chg.length > 0) {
+      statements.push(
+        `UPDATE posts SET status = 'draft', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN (${sqlList(chg)}) AND status NOT IN ('published', 'canceled', 'draft');`,
+      );
+      postChecks.push(
+        `(ulid IN (${sqlList(chg)}) AND status NOT IN ('published', 'canceled', 'draft'))`,
+      );
+    }
+    if (erased.length > 0) {
+      statements.push(
+        `UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL WHERE ${ofErased} AND status NOT IN ('published', 'canceled');`,
+      );
+      postChecks.push(`(${ofErased} AND status NOT IN ('published', 'canceled'))`);
+    }
     statements.push(
-      `UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN (${sqlList(pub)}) AND status NOT IN ('published', 'canceled');`,
+      `UPDATE posts SET current_version = current_version + 1 WHERE (${targets}) AND status <> 'published';`,
+      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${targets});`,
+      `UPDATE approvals SET reminded_at = UTC_TIMESTAMP() WHERE status = 'pending' AND reminded_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${targets});`,
     );
-    checks.push(`(ulid IN (${sqlList(pub)}) AND status NOT IN ('published', 'canceled'))`);
+    postChecks.push(
+      `((${targets}) AND status <> 'published' AND EXISTS (SELECT 1 FROM approvals WHERE approvals.post_id = posts.id AND approvals.status = 'pending' AND approvals.post_version = posts.current_version))`,
+    );
+    checks.push(`SELECT ulid, status FROM posts WHERE ${postChecks.join(' OR ')}`);
   }
-  if (chg.length > 0) {
+  if (links.length > 0) {
     statements.push(
-      `UPDATE posts SET status = 'draft', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN (${sqlList(chg)}) AND status NOT IN ('published', 'canceled', 'draft');`,
+      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN (${sqlList(links)});`,
     );
-    checks.push(`(ulid IN (${sqlList(chg)}) AND status NOT IN ('published', 'canceled', 'draft'))`);
+    checks.push(
+      `SELECT ulid, 'link de aprovação valendo' FROM approval_links WHERE revoked_at IS NULL AND ulid IN (${sqlList(links)})`,
+    );
   }
-  statements.push(
-    `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ulid IN (${sqlList(all)}));`,
-    `UPDATE approvals SET reminded_at = UTC_TIMESTAMP() WHERE status = 'pending' AND reminded_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ulid IN (${sqlList(all)}));`,
-  );
-  return {
-    statements,
-    check: `SELECT ulid, status FROM posts WHERE ${checks.join(' OR ')};`,
-  };
+  if (invitations.length > 0) {
+    statements.push(
+      `UPDATE invitations SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN (${sqlList(invitations)});`,
+    );
+    checks.push(
+      `SELECT ulid, 'convite valendo' FROM invitations WHERE revoked_at IS NULL AND ulid IN (${sqlList(invitations)})`,
+    );
+  }
+  if (accounts.length > 0) {
+    statements.push(
+      `UPDATE social_accounts SET deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()), access_token = NULL, refresh_token = NULL WHERE ulid IN (${sqlList(accounts)});`,
+    );
+    checks.push(
+      `SELECT ulid, 'conta do Instagram conectada' FROM social_accounts WHERE (deleted_at IS NULL OR access_token IS NOT NULL OR refresh_token IS NOT NULL) AND ulid IN (${sqlList(accounts)})`,
+    );
+  }
+  if (cloud.length > 0) {
+    statements.push(
+      `UPDATE cloud_connections SET access_token = NULL, refresh_token = NULL, token_expires_at = NULL, status = 'revoked' WHERE ulid IN (${sqlList(cloud)});`,
+    );
+    checks.push(
+      `SELECT ulid, 'conexão de nuvem ativa' FROM cloud_connections WHERE (status <> 'revoked' OR access_token IS NOT NULL OR refresh_token IS NOT NULL) AND ulid IN (${sqlList(cloud)})`,
+    );
+  }
+  if (people.length > 0) {
+    statements.push(`UPDATE users SET is_active = 0 WHERE ulid IN (${sqlList(people)});`);
+    checks.push(
+      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN (${sqlList(people)})`,
+    );
+  }
+  if (memberships.length > 0) {
+    const pairs = memberships.map(({ user, client }) => `('${user}', '${client}')`).join(', ');
+    const ids = `SELECT u.id, c.id FROM users u, clients c WHERE (u.ulid, c.ulid) IN (${pairs})`;
+    statements.push(`DELETE FROM client_user WHERE (user_id, client_id) IN (${ids});`);
+    checks.push(
+      `SELECT u.ulid, 'acesso ao cliente' FROM client_user cu JOIN users u ON u.id = cu.user_id JOIN clients c ON c.id = cu.client_id WHERE (u.ulid, c.ulid) IN (${pairs})`,
+    );
+  }
+  if (statements.length === 0) {
+    return null;
+  }
+  return { statements, check: `${checks.join(' UNION ALL ')};` };
 }

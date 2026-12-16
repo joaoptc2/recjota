@@ -20,15 +20,34 @@ import {
   CANCEL_DUE_MESSAGES,
   cancelDuePost,
 } from '@/server/modules/publishing/actions/cancel-due-post';
-import { type DuePost, listPostsDueForPublishing } from '@/server/modules/publishing/queries';
+import {
+  type DuePost,
+  listPostsDueForPublishing,
+  listPostsThatMayStillGoOut,
+} from '@/server/modules/publishing/queries';
 import {
   applyRestoreList,
+  CLI_RUN,
+  type ClientGuardResult,
+  currentDatabaseIsEmpty,
+  databaseFailure,
+  discardRestoreList,
+  type ErasedClient,
   type GuardCandidate,
   type GuardResult,
+  listErasedClients,
   listGuardCandidates,
+  listRevokedAccess,
+  pendingRestoreList,
   protectPost,
+  type RevocationResult,
   readRestoreList,
+  recentWorkerHeartbeat,
+  restoreListArg,
+  restorePendingMessage,
+  type StoredRestoreList,
   saveRestoreList,
+  shellArg,
 } from '@/server/modules/publishing/restore-guard';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import {
@@ -45,10 +64,16 @@ import {
   laravelRollbackSql,
   parseRestorePoint,
   RESTORE_LIST_MAX_AGE_HOURS,
+  RESTORE_POINT_FUTURE,
   RESTORE_POINT_HELP,
   type RestorePoint,
+  type RevokedAccess,
+  readRestorePoint,
+  revokedAccessCount,
+  revokedAccessCounts,
+  revokedAccessSummary,
 } from '@/shared/rules/restore-guard';
-import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
+import { SYSTEM_HEALTH_TEXT, WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
 
 /**
  * A CLI de manutenção no container (`scripts/cli.ts` → `dist/cli.js`; ARQUITETURA §31): o
@@ -158,16 +183,21 @@ function duePostLine(post: DuePost): string {
 
 const utcMinute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-/** O comando completo da CLI no shell da VPS (o worker parado: `run`, não `exec`). */
-const CLI_RUN = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
-
 /** Uma linha da lista do `posts:before-restore`. */
 function candidateLine(candidate: GuardCandidate): string {
   const client = candidate.clientName ?? 'cliente excluído';
   const now = `situação agora: ${PostStatus.label(candidate.status)}${candidate.deleted ? ', excluído' : ''}`;
+  if (candidate.group === 'published' && candidate.status === PostStatus.Canceled) {
+    return `${candidate.ulid}  ${client}  cancelado em ${utcMinute(candidate.updatedAt)} (volta "Cancelado"${candidate.deleted ? '; excluído' : ''})`;
+  }
   return candidate.group === 'published' && candidate.publishedAt !== null
     ? `${candidate.ulid}  ${client}  publicado em ${utcMinute(candidate.publishedAt)} (${now})`
     : `${candidate.ulid}  ${client}  alterado em ${utcMinute(candidate.updatedAt)} (${now})`;
+}
+
+/** Uma linha do cliente excluído (LGPD) na lista do `posts:before-restore`. */
+function erasedClientLine(client: ErasedClient): string {
+  return `${client.ulid}  ${client.name ?? 'cliente'}  excluído definitivamente (LGPD) em ${utcMinute(client.erasedAt)}: o posts:after-restore refaz a exclusão.`;
 }
 
 /** Uma linha do `posts:after-restore`. */
@@ -178,7 +208,7 @@ function guardResultLine(result: GuardResult, point: RestorePoint): string {
   const head = `${result.ulid}  ${result.clientName ?? 'cliente excluído'}`;
   switch (result.kind) {
     case 'canceled':
-      return `${head}  publicado ${point.after}: estava "${PostStatus.label(result.previousStatus)}", agora "Cancelado" (links de aprovação revogados).`;
+      return `${head}  publicado ou cancelado ${point.after}: estava "${PostStatus.label(result.previousStatus)}", agora "Cancelado" (links de aprovação revogados).`;
     case 'drafted':
       return `${head}  alterado ${point.after}: estava "${PostStatus.label(result.previousStatus)}", voltou a "Rascunho" (links de aprovação revogados) — a equipe confere e reenvia pela tela.`;
     case 'unchanged':
@@ -188,6 +218,35 @@ function guardResultLine(result: GuardResult, point: RestorePoint): string {
   }
 }
 
+/** Uma linha do cliente na aplicação da lista (`posts:after-restore`). */
+function clientResultLine(result: ClientGuardResult, point: RestorePoint): string {
+  return result.kind === 'missing'
+    ? `${result.ulid}  cliente excluído ${point.after}: não existe no banco restaurado; nada a fazer.`
+    : `${result.ulid}  ${result.name}  excluído definitivamente (LGPD) ${point.after}: voltou com o banco e foi excluído de novo (${result.files} arquivo(s) e ${result.people} pessoa(s) do portal removidos).`;
+}
+
+/** A linha dos acessos retirados na lista do `posts:before-restore` (`null` sem nenhum). */
+function revokedLine(revoked: RevokedAccess, point: RestorePoint): string | null {
+  if (revokedAccessCount(revoked) === 0) {
+    return null;
+  }
+  return `Acessos retirados ${point.since}, que voltariam a valer com o banco: ${revokedAccessSummary(revokedAccessCounts(revoked))}. O posts:after-restore os retira de novo.`;
+}
+
+/** A linha dos acessos retirados de novo e das sessões no `posts:after-restore`. */
+function revocationLine(result: RevocationResult, point: RestorePoint): string {
+  const owners =
+    result.keptOwners > 0
+      ? ` ${result.keptOwners} proprietário(s) da lista continua(m) ativo(s): seria(m) o(s) último(s) ativo(s) — desative pela tela (Configurações › Equipe) depois de cadastrar outro.`
+      : '';
+  return `Acessos retirados ${point.after}, retirados de novo: ${revokedAccessSummary(result)}. ${result.sessions} sessão(ões) encerrada(s): todos entram de novo.${owners}`;
+}
+
+/** Resumo de uma lista (descartada, somada). */
+function listSize(list: StoredRestoreList): string {
+  return `${list.published.length + list.changed.length} post(s), ${list.erasedClients.length} cliente(s) e ${revokedAccessCount(list.revoked)} acesso(s) retirado(s)`;
+}
+
 /** Lê o `--desde` do posts:before-restore e do posts:after-restore. */
 function restorePointOption(values: Values, io: CliIo, now: Date): RestorePoint | null {
   const raw = values.desde;
@@ -195,12 +254,39 @@ function restorePointOption(values: Values, io: CliIo, now: Date): RestorePoint 
     io.err(`Informe o ponto para o qual o banco volta: ${RESTORE_POINT_HELP}`);
     return null;
   }
-  const point = parseRestorePoint(raw, now);
-  if (point === null) {
-    io.err(RESTORE_POINT_HELP);
+  const result = readRestorePoint(raw, now);
+  if (!result.ok) {
+    io.err(
+      result.reason === 'future'
+        ? RESTORE_POINT_FUTURE(result.label, utcMinute(now))
+        : RESTORE_POINT_HELP,
+    );
+    return null;
   }
-  return point;
+  return result.point;
 }
+
+/** `AAAA-MM-DD HH:MM UTC` arredondado para o minuto seguinte (o horário a partir do qual vale). */
+const ceilMinute = (date: Date) => utcMinute(new Date(Math.ceil(date.getTime() / 60_000) * 60_000));
+
+/**
+ * Recusa com o worker batendo há pouco (a mesma regra do importador): ligado, ele publica e muda
+ * posts enquanto a lista é feita, aplicada ou levada ao Laravel. `true` quando recusou.
+ */
+async function refuseWithWorkerRunning(io: CliIo, now: Date, what: string): Promise<boolean> {
+  const blocked = await recentWorkerHeartbeat(now);
+  if (blocked === null) {
+    return false;
+  }
+  io.err(
+    `${CLI_TEXT.workerRunning} (último batimento em ${utcMinute(blocked.last)}, há menos de ${WORKER_STALE_MINUTES} min): ligado, ele publicaria e mudaria posts ${what}. Desligue-o (docker compose stop worker) e rode de novo a partir de ${ceilMinute(blocked.retryAt)} (${WORKER_STALE_MINUTES} min depois do último batimento; se o worker continuar ligado, ele bate de novo a cada 5 min e esse horário avança).`,
+  );
+  return true;
+}
+
+/** O caminho sem a lista (o banco antigo se perdeu): o que conferir antes de ligar o worker. */
+const WITHOUT_LIST =
+  'antes de ligar o worker, rode cli posts:due --sem-lista e confira no perfil do cliente no Instagram cada post que ele mostra (também os que aguardam aprovação, os sem data e os rascunhos); o que já está lá, cancele com posts:cancel --ja-publicado <ULID>; exclua de novo (clients:erase) os clientes excluídos definitivamente depois do backup; e refaça pela tela o que a agência retirou depois dele (contas desconectadas, pessoas desativadas, acessos removidos, links e convites revogados), que voltou a valer (DEPLOY.md, 8.4)';
 
 const intOption = (name: string, max: number) =>
   z
@@ -274,8 +360,26 @@ export const CLI_TEXT = Object.freeze({
     'Post não encontrado: confira o ULID (a lista de cli posts:due, ou o código do endereço /painel/posts/<ULID>).',
   /** O começo da última linha do posts:after-restore que deu certo (a trava do DEPLOY.md cita). */
   restoreDone: 'Pronto: nenhum post da lista volta a sair pelo worker',
+  /** O começo da última linha do posts:before-restore que guardou a lista (a trava do 8.4 cita). */
+  listSaved: 'Lista guardada',
+  /**
+   * O posts:before-restore com o banco antigo perdido (não abre, sem as tabelas ou vazio): só neste
+   * caso a restauração segue sem a lista (o DEPLOY.md, 8.4, cita).
+   */
+  noList: 'não há como guardar a lista',
+  /** O começo da recusa com o worker batendo há pouco. */
+  workerRunning: 'O worker está ligado ou foi desligado há pouco',
+  /** O posts:before-restore com o Postgres parado (o banco pode estar inteiro: nunca seguir sem a lista). */
+  databaseDown:
+    'O banco atual não respondeu (o Postgres está parado, ainda subindo ou fora da rede). Suba-o (docker compose up -d postgres), espere o docker compose ps mostrar o postgres (healthy) e rode de novo: a lista sai deste banco, antes de apagar ou restaurar qualquer coisa.',
+  /** O começo da recusa do posts:due (e do aviso do despachante) com a lista não aplicada. */
+  restorePending: 'Há uma lista do posts:before-restore',
   /** O posts:laravel-rollback sem nada a fazer (o DEPLOY.md, 6.14, cita). */
   rollbackNothing: 'Nada a fazer no Laravel',
+  /** O cliente excluído (LGPD) na lista do posts:laravel-rollback (a trava do 6.14 cita). */
+  rollbackErased: 'excluído definitivamente (LGPD)',
+  mayStillGoOutFooter: (count: number) =>
+    `${count} post(s) ainda podem sair — pelo worker (agendado, com retry, publicando) ou por uma aprovação do cliente (aguardando, em revisão, com ajustes pedidos, reprovado ou rascunho reenviado; sem data, sai assim que aprovado). Sem a lista do posts:before-restore, confira cada um no perfil do cliente no Instagram: o que já está lá, cancele antes de ligar o worker com cli posts:cancel --ja-publicado <ULID> (vale para qualquer situação). Um Story some do perfil depois de 24 h: não o confira pelo perfil (DEPLOY.md, 8.4).`,
   artisanOptions: (flags: readonly string[]) =>
     `${flags.join(', ')}: opções do Artisan que não mudam nada aqui (a CLI sempre responde em texto, sem perguntas além da confirmação da exclusão).`,
 });
@@ -646,30 +750,45 @@ export const COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'posts:due',
-    usage: 'posts:due [--limite=N]',
+    usage: 'posts:due [--limite=N] [--sem-lista]',
     summary:
-      'Lista os posts que o worker publicaria assim que ligar (vencidos, retry vencido ou presos em Publicando). Use antes de ligar o worker depois de restaurar um backup do banco.',
-    options: { limite: { type: 'string' } },
+      'Lista os posts que o worker publicaria assim que ligar (vencidos, retry vencido ou presos em Publicando). Use antes de ligar o worker depois de restaurar um backup do banco. Com --sem-lista (o banco antigo se perdeu e não há a lista do posts:before-restore), lista tudo o que ainda pode sair: também o agendado para depois e o que sairia por uma aprovação do cliente.',
+    options: { limite: { type: 'string' }, 'sem-lista': { type: 'boolean' } },
     async run(values, _positionals, io, deps) {
-      const parsed = z.object({ limite: intOption('--limite', 5000) }).safeParse(values);
+      const parsed = z.object({ limite: intOption('--limite', 5000) }).safeParse({
+        limite: values.limite,
+      });
       if (!parsed.success) {
         io.err(issues(parsed.error));
         return EXIT.usage;
       }
       const limit = parsed.data.limite ?? 500;
-      const { posts, truncated } = await listPostsDueForPublishing(
-        systemContext(),
-        deps.now(),
-        limit,
-      );
+      const withoutList = values['sem-lista'] === true;
+      // O banco voltou e a lista não foi aplicada: nada de "o worker pode ser ligado".
+      const pending = await pendingRestoreList();
+      if (pending !== null) {
+        io.err(restorePendingMessage(pending));
+        return EXIT.failed;
+      }
+      const { posts, truncated } = withoutList
+        ? await listPostsThatMayStillGoOut(systemContext(), limit)
+        : await listPostsDueForPublishing(systemContext(), deps.now(), limit);
       if (posts.length === 0) {
-        io.out('Nenhum post seria publicado agora: o worker pode ser ligado.');
+        io.out(
+          withoutList
+            ? 'Nenhum post pode sair: nada está agendado, aguardando aprovação, em revisão nem como rascunho. O worker pode ser ligado.'
+            : 'Nenhum post seria publicado agora: o worker pode ser ligado.',
+        );
         return EXIT.ok;
       }
       for (const post of posts) {
         io.out(terminalSafe(duePostLine(post)));
       }
-      io.out(CLI_TEXT.duePostsFooter(posts.length));
+      io.out(
+        withoutList
+          ? CLI_TEXT.mayStillGoOutFooter(posts.length)
+          : CLI_TEXT.duePostsFooter(posts.length),
+      );
       if (truncated) {
         io.out(`Há mais de ${limit}: rode de novo com --limite maior para ver todos.`);
       }
@@ -679,26 +798,104 @@ export const COMMANDS: readonly CliCommand[] = [
   {
     name: 'posts:before-restore',
     usage:
-      'posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz | "AAAA-MM-DD HH:MM" | importacao>',
+      'posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz | "AAAA-MM-DD HH:MM" | importacao> | posts:before-restore --descartar',
     summary:
-      'Antes de restaurar um backup do banco ou de recomeçar a importação (com o banco ainda atual e o worker parado): lista e guarda os posts publicados ou alterados desde o ponto para o qual o banco volta, para o posts:after-restore protegê-los.',
-    options: { desde: { type: 'string' } },
+      'Antes de restaurar um backup do banco ou de recomeçar a importação (com o banco ainda atual e o worker parado): lista e guarda os posts publicados, cancelados ou alterados, os clientes excluídos (LGPD) e os acessos retirados (links e convites revogados, contas desconectadas, pessoas desativadas, acessos removidos) desde o ponto para o qual o banco volta, para o posts:after-restore protegê-los. Soma-se a uma lista ainda não aplicada. Com --descartar, apaga a lista não aplicada (só se você desistiu de restaurar).',
+    options: { desde: { type: 'string' }, descartar: { type: 'boolean' } },
     async run(values, _positionals, io, deps) {
       const now = deps.now();
+      if (values.descartar === true) {
+        if (values.desde !== undefined) {
+          io.err(
+            'O --descartar não leva --desde: ele apaga a lista guardada que não foi aplicada, de qualquer ponto.',
+          );
+          return EXIT.usage;
+        }
+        const discarded = await discardRestoreList();
+        io.out(
+          discarded === null
+            ? 'Nenhuma lista pendente: nada a descartar.'
+            : `Lista descartada: a de ${discarded.pointLabel}, feita em ${utcMinute(new Date(discarded.createdAt))} (${listSize(discarded)}). O worker volta a publicar. Isto só vale se você desistiu de restaurar ou de recomeçar: com o banco já restaurado ou reimportado, a lista era o que impedia publicar em dobro — guarde-a de novo com o banco antigo, se ele ainda existir, e aplique-a com o posts:after-restore.`,
+        );
+        return EXIT.ok;
+      }
       const point = restorePointOption(values, io, now);
       if (point === null) {
         return EXIT.usage;
       }
-      const candidates = await listGuardCandidates(systemContext(), point);
+      const desde = String(values.desde).trim();
+      const lost = (why: string) =>
+        `${why} Se o banco antigo se perdeu (servidor perdido, volume apagado), ${CLI_TEXT.noList}: siga a restauração sem ela — ${WITHOUT_LIST}.`;
+      let candidates: GuardCandidate[];
+      let erased: ErasedClient[];
+      let revoked: RevokedAccess;
+      try {
+        if (await refuseWithWorkerRunning(io, now, 'enquanto a lista é feita')) {
+          return EXIT.failed;
+        }
+        if (point.kind === 'instant' && (await currentDatabaseIsEmpty(systemContext()))) {
+          io.err(
+            lost(
+              `O banco atual não tem nenhum cliente nem post: não é o banco que esteve no ar depois de ${point.label} (servidor novo? volume recriado?), e a lista sairia vazia.`,
+            ),
+          );
+          return EXIT.failed;
+        }
+        candidates = await listGuardCandidates(systemContext(), point);
+        erased = await listErasedClients(point);
+        revoked = await listRevokedAccess(systemContext(), point);
+      } catch (error) {
+        const failure = databaseFailure(error);
+        if (failure === 'down') {
+          io.err(CLI_TEXT.databaseDown);
+          return EXIT.failed;
+        }
+        if (failure === 'missing') {
+          io.err(
+            lost(
+              'O banco atual não existe ou não tem as tabelas do webapp (banco apagado, volume recriado).',
+            ),
+          );
+          return EXIT.failed;
+        }
+        throw error;
+      }
       for (const candidate of candidates) {
         io.out(candidateLine(candidate));
       }
-      const list = await saveRestoreList(point, candidates, now);
-      const next = `${CLI_RUN} posts:after-restore --desde=${String(values.desde).trim()}`;
+      for (const client of erased) {
+        io.out(erasedClientLine(client));
+      }
+      const revokedText = revokedLine(revoked, point);
+      if (revokedText !== null) {
+        io.out(revokedText);
+      }
+      const saved = await saveRestoreList(
+        point,
+        desde,
+        {
+          published: candidates.filter((c) => c.group === 'published').map((c) => c.ulid),
+          changed: candidates.filter((c) => c.group === 'changed').map((c) => c.ulid),
+          erasedClients: erased.map((client) => client.ulid),
+          revoked,
+        },
+        now,
+      );
+      const previous = saved.mergedWith;
+      if (previous !== null) {
+        io.out(
+          previous.point === point.key
+            ? `A lista anterior de ${point.label} (feita em ${utcMinute(new Date(previous.createdAt))}) ainda não tinha sido aplicada: o que estava nela continua na lista (o banco já tinha voltado uma vez).`
+            : `A lista anterior, de outro ponto (${previous.pointLabel}, feita em ${utcMinute(new Date(previous.createdAt))}), ainda não tinha sido aplicada: o que estava nela continua na lista, somado ao de agora (o banco já tinha voltado uma vez).`,
+        );
+      }
+      const { list } = saved;
+      const next = `${CLI_RUN} posts:after-restore --desde=${shellArg(desde)}`;
+      const revokedCount = revokedAccessCount(list.revoked);
       io.out(
-        candidates.length === 0
-          ? `Nenhum post foi publicado nem alterado ${point.since}. A lista (vazia) foi guardada. Depois de restaurar, antes de ligar o worker, rode mesmo assim: ${next}`
-          : `Lista guardada: ${list.published.length} post(s) publicado(s) e ${list.changed.length} alterado(s) ${point.since}. Depois de restaurar, antes de ligar o worker, rode: ${next}`,
+        list.published.length + list.changed.length + list.erasedClients.length + revokedCount === 0
+          ? `${CLI_TEXT.listSaved} (vazia): nenhum post foi publicado nem alterado, nenhum cliente foi excluído e nenhum acesso foi retirado ${point.since}. Depois de restaurar, antes de ligar o worker, rode mesmo assim: ${next}`
+          : `${CLI_TEXT.listSaved}: ${list.published.length} post(s) publicado(s) ou cancelado(s), ${list.changed.length} alterado(s), ${list.erasedClients.length} cliente(s) excluído(s) e ${revokedCount} acesso(s) retirado(s) ${point.since}. Depois de restaurar, antes de ligar o worker, rode: ${next}`,
       );
       return EXIT.ok;
     },
@@ -707,7 +904,7 @@ export const COMMANDS: readonly CliCommand[] = [
     name: 'posts:after-restore',
     usage: 'posts:after-restore --desde=<o mesmo do posts:before-restore>',
     summary:
-      'Depois de restaurar (ou de reimportar), antes de ligar o worker: aplica a lista do posts:before-restore — o publicado depois do ponto fica "Cancelado", o alterado volta a "Rascunho", e os links de aprovação deles são revogados.',
+      'Depois de restaurar (ou de reimportar), antes de ligar o worker: aplica a lista do posts:before-restore — o publicado ou cancelado depois do ponto fica "Cancelado", o alterado volta a "Rascunho", os links de aprovação deles são revogados, os clientes excluídos (LGPD) depois do ponto são excluídos de novo, os acessos retirados depois dele são retirados de novo e todas as sessões são encerradas.',
     options: { desde: { type: 'string' } },
     async run(values, _positionals, io, deps) {
       const now = deps.now();
@@ -715,41 +912,66 @@ export const COMMANDS: readonly CliCommand[] = [
       if (point === null) {
         return EXIT.usage;
       }
-      const before = `${CLI_RUN} posts:before-restore --desde=${String(values.desde).trim()}`;
+      if (await refuseWithWorkerRunning(io, now, 'antes de a lista ser aplicada')) {
+        return EXIT.failed;
+      }
+      const desde = String(values.desde).trim();
+      const before = `${CLI_RUN} posts:before-restore --desde=${shellArg(desde)}`;
       const read = await readRestoreList(point, now);
+      if (read.kind === 'other_point') {
+        // Nunca mandar o before-restore aqui: o banco já pode estar restaurado, e a lista tirada
+        // dele sairia sem o que foi publicado depois do ponto da lista guardada.
+        const stored = read.list;
+        const storedCommand = `${CLI_RUN} posts:after-restore --desde=${shellArg(restoreListArg(stored))}`;
+        io.err(
+          `A lista guardada é de outro ponto (${stored.pointLabel}); o --desde pediu ${point.label}. A lista guardada vale para o banco restaurado de qualquer backup: aplique-a com o ponto dela — ${storedCommand} (não rode o posts:before-restore no banco já restaurado: a lista tirada dele sairia sem o que foi publicado). Se você restaurou o backup de ${point.label} porque o de ${stored.pointLabel} estava danificado, o que mudou entre os dois não está na lista: depois do after-restore, confira no Instagram, como na última caixa da trava da 8.4 do DEPLOY.md.`,
+        );
+        return EXIT.failed;
+      }
       if (read.kind !== 'ok') {
         const why = {
           missing: `Nenhuma lista guardada para ${point.label}.`,
           invalid: 'A lista guardada está ilegível.',
-          other_point:
-            read.kind === 'other_point'
-              ? `A lista guardada é de outro ponto (${read.list.pointLabel}); o --desde pediu ${point.label}: confira o --desde.`
-              : '',
           expired:
             read.kind === 'expired'
               ? `A lista guardada foi feita em ${utcMinute(new Date(read.list.createdAt))}, há mais de ${RESTORE_LIST_MAX_AGE_HOURS} horas: o que mudou depois dela não está nela.`
               : '',
         }[read.kind];
         io.err(
-          `${why} A lista sai do banco antigo, antes de restaurar: ${before}. Se o banco antigo não existe mais (servidor perdido), não há lista: antes de ligar o worker, confira no perfil do cliente no Instagram cada post do posts:due e os que aguardam aprovação com a data já passada, e cancele o que já está lá com posts:cancel --ja-publicado <ULID> (DEPLOY.md, 8.4).`,
+          `${why} A lista sai do banco antigo, antes de restaurar: ${before}. Se o banco antigo não existe mais (servidor perdido), não há lista: ${WITHOUT_LIST}.`,
         );
         return EXIT.failed;
       }
-      const results = await applyRestoreList(systemContext(), read.list, now);
-      for (const result of results) {
+      const applied = await applyRestoreList(systemContext(), read.list, now, deps.logger);
+      for (const result of applied.posts) {
         io.out(guardResultLine(result, point));
       }
-      const locked = results.filter((result) => result.kind === 'locked').length;
-      if (locked > 0) {
+      for (const result of applied.clients) {
+        io.out(terminalSafe(clientResultLine(result, point)));
+      }
+      const locked = applied.posts.filter((result) => result.kind === 'locked').length;
+      if (locked > 0 || applied.revocations === null) {
         io.err(
           `${locked} post(s) travado(s) pelo worker: não ligue o worker. Pare-o (docker compose stop worker) e rode este comando de novo daqui a 15 minutos.`,
         );
         return EXIT.failed;
       }
+      const revocations = applied.revocations;
+      if (revokedAccessCount(read.list.revoked) > 0 || revocations.sessions > 0) {
+        io.out(revocationLine(revocations, point));
+      }
       const count = (kind: GuardResult['kind']) =>
-        results.filter((result) => result.kind === kind).length;
+        applied.posts.filter((result) => result.kind === kind).length;
+      const reErased = applied.clients.filter((result) => result.kind === 'erased').length;
+      const reRevoked =
+        revocations.approvalLinks +
+        revocations.invitations +
+        revocations.instagramAccounts +
+        revocations.cloudConnections +
+        revocations.people +
+        revocations.memberships;
       io.out(
-        `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança. Agora confira o posts:due antes de ligar o worker.`,
+        `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança, ${reErased} cliente(s) excluído(s) de novo, ${reRevoked} acesso(s) retirado(s) de novo e ${revocations.sessions} sessão(ões) encerrada(s). Agora confira o posts:due antes de ligar o worker.`,
       );
       return EXIT.ok;
     },
@@ -758,32 +980,59 @@ export const COMMANDS: readonly CliCommand[] = [
     name: 'posts:laravel-rollback',
     usage: 'posts:laravel-rollback',
     summary:
-      'Plano de volta ao Laravel: lista o que o sistema novo publicou ou mudou desde a importação e imprime o SQL que, no phpMyAdmin do Laravel, cancela o publicado, devolve o resto a rascunho e revoga os links de aprovação deles — antes de recriar o cron do Laravel.',
-    async run(_values, _positionals, io) {
-      const point = parseRestorePoint('importacao', new Date()) as RestorePoint;
+      'Plano de volta ao Laravel (com o web e o worker parados): lista o que o sistema novo publicou, cancelou ou mudou, os clientes que ele excluiu (LGPD) e os acessos que ele retirou desde a importação, e imprime o SQL que, no phpMyAdmin do Laravel, cancela o publicado e os posts dos clientes excluídos, devolve o resto a rascunho, sobe a versão (o pedido de aprovação antigo não decide mais), revoga os links de aprovação deles e retira de novo os acessos (links e convites, contas, pessoas, acessos a cliente) — antes de tirar o Laravel da manutenção e de recriar o cron dele.',
+    async run(_values, _positionals, io, deps) {
+      if (
+        await refuseWithWorkerRunning(io, deps.now(), 'depois de a lista do Laravel ser gerada')
+      ) {
+        return EXIT.failed;
+      }
+      const point = parseRestorePoint('importacao', deps.now()) as RestorePoint;
       const candidates = await listGuardCandidates(systemContext(), point);
+      const erased = await listErasedClients(point);
+      const revoked = await listRevokedAccess(systemContext(), point);
       const published = candidates.filter((c) => c.group === 'published');
       const changed = candidates.filter((c) => c.group === 'changed');
       const sqlText = laravelRollbackSql(
         published.map((c) => c.ulid),
         changed.map((c) => c.ulid),
+        erased.map((client) => client.ulid),
+        revoked,
       );
       if (sqlText === null) {
         io.out(
-          `${CLI_TEXT.rollbackNothing}: o sistema novo não publicou nem mudou nenhum post desde a importação.`,
+          `${CLI_TEXT.rollbackNothing}: o sistema novo não publicou nem mudou nenhum post, não excluiu nenhum cliente e não retirou nenhum acesso, desde a importação.`,
         );
         return EXIT.ok;
       }
-      io.out(`O que o sistema novo publicou ou mudou desde a importação (${candidates.length}):`);
+      io.out(
+        `O que o sistema novo publicou, cancelou ou mudou desde a importação (${candidates.length}):`,
+      );
       for (const candidate of candidates) {
         const client = candidate.clientName ?? 'cliente excluído';
+        if (candidate.group === 'published' && candidate.status === PostStatus.Canceled) {
+          io.out(
+            `${candidate.ulid}  ${client}  cancelado no sistema novo em ${utcMinute(candidate.updatedAt)} (já está no Instagram) → no Laravel fica "Cancelado"`,
+          );
+          continue;
+        }
         io.out(
           candidate.group === 'published' && candidate.publishedAt !== null
             ? `${candidate.ulid}  ${client}  publicado pelo sistema novo em ${utcMinute(candidate.publishedAt)} → no Laravel fica "Cancelado"`
             : `${candidate.ulid}  ${client}  mudou no sistema novo (agora: ${PostStatus.label(candidate.status)}${candidate.deleted ? ', excluído' : ''}; agendamento: ${candidate.scheduledAt === null ? 'sem data' : utcMinute(candidate.scheduledAt)}) → no Laravel volta a "Rascunho": reagende lá o que ainda deve sair`,
         );
       }
-      io.out('Cole no phpMyAdmin do Laravel (aba SQL) e execute:');
+      for (const client of erased) {
+        io.out(
+          `${client.ulid}  ${client.name ?? 'cliente'}  ${CLI_TEXT.rollbackErased} no sistema novo em ${utcMinute(client.erasedAt)} → no Laravel os posts dele ficam "Cancelado"; refaça a exclusão lá (página do cliente › Excluir definitivamente) antes de recriar o cron`,
+        );
+      }
+      if (revokedAccessCount(revoked) > 0) {
+        io.out(
+          `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${revokedAccessSummary(revokedAccessCounts(revoked))} → o SQL os retira no Laravel também.`,
+        );
+      }
+      io.out('Cole no phpMyAdmin do Laravel (aba SQL) e execute todos os comandos:');
       for (const statement of sqlText.statements) {
         io.out(statement);
       }

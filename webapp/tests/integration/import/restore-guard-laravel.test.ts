@@ -1,15 +1,39 @@
-import { eq } from 'drizzle-orm';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { and, eq } from 'drizzle-orm';
 import mysql from 'mysql2/promise';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { systemContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
-import { posts } from '@/server/db/schema';
+import {
+  approvalLinks,
+  clientUser,
+  cloudConnections,
+  invitations,
+  posts,
+  postVersions,
+  socialAccounts,
+  users,
+} from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
-import { type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
-import { runImport } from '@/server/modules/import/importer';
+import { revokeApprovalLink } from '@/server/modules/approvals/actions/links';
+import { CLI_TEXT, type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
+import { disconnectCloudAccount } from '@/server/modules/cloud/actions/disconnect-account';
+import { NEXT_STEP_AFTER_IMPORT, runImport } from '@/server/modules/import/importer';
 import { formatImportReport } from '@/server/modules/import/report';
+import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/disconnect-account';
 import { transitionPost } from '@/server/modules/posts/transition';
+import { RESTORE_LIST_PATH } from '@/server/modules/publishing/restore-guard';
+import { unlinkUserFromClient } from '@/server/modules/users/actions/client-membership';
+import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
+import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
+import { resolveStoragePath } from '@/server/storage';
 import { PostStatus } from '@/shared/enums';
+import { GUARD_TEXT } from '@/shared/rules/restore-guard';
+import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
   createLaravelFixtureDb,
@@ -32,6 +56,15 @@ const skip = await skipLaravelImportTests();
 const NOW = new Date('2026-11-15T12:00:00Z');
 const PP009 = '01K000000000000000000PP009';
 const PP003 = '01K000000000000000000PP003';
+const CA001 = '01K000000000000000000CA001';
+const CA003 = '01K000000000000000000CA003';
+const AK001 = '01K000000000000000000AK001';
+const SA002 = '01K000000000000000000SA002';
+const NV001 = '01K000000000000000000NV001';
+const NC001 = '01K000000000000000000NC001';
+const ANA = '01K000000000000000000AA001';
+const BRUNO = '01K000000000000000000AA002';
+const CARLA = '01K000000000000000000AA003';
 
 function cli() {
   const out: string[] = [];
@@ -64,6 +97,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
   beforeEach(async () => {
     await resetDb();
     await resetRedis();
+    await rm(resolveStoragePath(RESTORE_LIST_PATH), { force: true });
     laravel = await createLaravelFixtureDb();
   });
 
@@ -71,16 +105,44 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     await laravel.drop();
   });
 
-  async function importLaravel(): Promise<void> {
+  async function importLaravel(filesDir: string | null = null) {
     const report = await runImport({
       mode: 'import',
       databaseUrl: getEnv().DATABASE_URL,
       laravel: { url: laravel.url, appKey: manifest.app_key, timeZone: '+00:00' },
-      filesDir: null,
+      filesDir,
       now: () => NOW,
     });
     expect(report.outcome, formatImportReport(report)).toBe('ok');
+    return report;
   }
+
+  async function userByUlid(ulid: string) {
+    const [row] = await getDb().select().from(users).where(eq(users.ulid, ulid));
+    if (row === undefined) {
+      throw new Error(`pessoa ${ulid} não existe`);
+    }
+    return row;
+  }
+
+  /**
+   * O sistema novo retira acessos depois da troca, pelas mesmas ações das telas: revoga o link do
+   * PP009 (encaminhado por engano), desconecta a conta @studio.bonsai, desativa o Bruno, remove o
+   * acesso da Carla ao cliente C, revoga o convite pendente e desconecta o Google Drive do cliente A.
+   */
+  async function revokeAccessInNewSystem(): Promise<void> {
+    const when = new Date('2026-11-15T13:30:00Z');
+    const ana = await contextFor(await userByUlid(ANA));
+    await revokeApprovalLink(systemContext(), { linkUlid: AK001 }, when);
+    await disconnectInstagramAccount(ana, { accountUlid: SA002 }, when);
+    await toggleUserActive(ana, BRUNO, when);
+    await unlinkUserFromClient(ana, CA003, CARLA, when);
+    await revokeInvitation(ana, NV001);
+    await disconnectCloudAccount(ana, { connectionUlid: NC001 }, when);
+  }
+
+  const REVOKED_SUMMARY =
+    '1 link(s) de aprovação revogado(s), 1 convite(s) revogado(s), 1 conta(s) do Instagram desconectada(s), 1 conexão(ões) de nuvem desfeita(s), 1 pessoa(s) desativada(s) e 1 acesso(s) a cliente removido(s)';
 
   /** O sistema novo depois da troca: o cliente aprova o PP009 pelo link e ele sai; o PP003 muda. */
   async function newSystemActivity(): Promise<void> {
@@ -113,7 +175,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
       expect.stringMatching(/^Lista guardada/),
     ]);
     expect(before.out.at(-1)).toContain(
-      'Lista guardada: 1 post(s) publicado(s) e 1 alterado(s) desde a importação do Laravel.',
+      'Lista guardada: 1 post(s) publicado(s) ou cancelado(s), 1 alterado(s), 0 cliente(s) excluído(s) e 0 acesso(s) retirado(s) desde a importação do Laravel.',
     );
 
     // dropdb + createdb + FLUSHALL, e a importação de novo.
@@ -128,7 +190,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     );
     expect(after.out[0]).toContain(`${PP009}  Padaria`);
     expect(after.out[0]).toContain(
-      'publicado depois da importação do Laravel: estava "Aguardando cliente", agora "Cancelado"',
+      'publicado ou cancelado depois da importação do Laravel: estava "Aguardando cliente", agora "Cancelado"',
     );
     expect(after.out[1]).toContain('estava "Falhou", voltou a "Rascunho"');
     expect((await postByUlid(PP009)).status).toBe(PostStatus.Canceled);
@@ -148,7 +210,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     const nothing = cli();
     expect(await nothing.run('posts:laravel-rollback')).toBe(EXIT.ok);
     expect(nothing.out).toEqual([
-      'Nada a fazer no Laravel: o sistema novo não publicou nem mudou nenhum post desde a importação.',
+      'Nada a fazer no Laravel: o sistema novo não publicou nem mudou nenhum post, não excluiu nenhum cliente e não retirou nenhum acesso, desde a importação.',
     ]);
     await newSystemActivity();
 
@@ -160,7 +222,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     expect(rollback.out[2]).toContain('→ no Laravel volta a "Rascunho"');
     const statements = rollback.out.filter((line) => line.startsWith('UPDATE '));
     const check = rollback.out.find((line) => line.startsWith('SELECT '));
-    expect(statements).toHaveLength(4);
+    expect(statements).toHaveLength(5);
 
     const connection = await mysql.createConnection(laravel.url);
     try {
@@ -203,8 +265,330 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
         `SELECT ulid FROM posts WHERE status IN ('approved', 'scheduled') AND ulid IN ('${PP009}', '${PP003}')`,
       );
       expect(due).toEqual([]);
+      expect(await decidableRequests(connection, [PP009, PP003])).toEqual([]);
     } finally {
       await connection.end();
+    }
+  });
+
+  /**
+   * Os pedidos de aprovação que o Laravel ainda decidiria: o pendente da versão atual do post — o
+   * que `ApprovalQueue::decide` (portal), `MagicLinkController` e `DecideApproval` procuram.
+   */
+  async function decidableRequests(connection: mysql.Connection, ulids: readonly string[]) {
+    const [rows] = await connection.query(
+      `SELECT DISTINCT p.ulid FROM approvals a JOIN posts p ON p.id = a.post_id WHERE p.ulid IN (?) AND a.status = 'pending' AND a.post_version = p.current_version`,
+      [ulids],
+    );
+    return (rows as Array<{ ulid: string }>).map((row) => row.ulid);
+  }
+
+  it('plano de volta com o PP009 mudado sem publicar: no Laravel ele volta a "Rascunho" e o pedido pendente da versão antiga deixa de ser o da versão atual — uma tela do portal aberta antes do SQL não o aprova (rascunho aprovado iria a "Agendado" e sairia pelo cron)', async () => {
+    await importLaravel();
+    // O sistema novo devolve o PP009 a rascunho (a equipe ia mudar a arte).
+    await transitionPost(getDb(), await postByUlid(PP009), PostStatus.Draft);
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(rollback.out[1]).toContain(`${PP009}  Padaria`);
+    expect(rollback.out[1]).toContain('→ no Laravel volta a "Rascunho"');
+    const connection = await mysql.createConnection(laravel.url);
+    try {
+      expect(await decidableRequests(connection, [PP009])).toEqual([PP009]);
+      for (const statement of rollback.out.filter((line) => line.startsWith('UPDATE '))) {
+        await connection.query(statement);
+      }
+      const [rows] = await connection.query(
+        'SELECT status, current_version FROM posts WHERE ulid = ?',
+        [PP009],
+      );
+      expect(rows).toEqual([{ status: 'draft', current_version: 3 }]);
+      expect(await decidableRequests(connection, [PP009])).toEqual([]);
+      const [left] = await connection.query(
+        rollback.out.find((line) => line.startsWith('SELECT ')) ?? 'SELECT 1',
+      );
+      expect(left).toEqual([]);
+    } finally {
+      await connection.end();
+    }
+  });
+
+  it('recomeçar duas vezes antes do after-restore: a lista tirada do banco recém-reimportado soma-se à primeira (em vez de apagá-la) e o PP009 termina "Cancelado"', async () => {
+    await importLaravel();
+    await newSystemActivity();
+    const first = cli();
+    expect(await first.run('posts:before-restore', '--desde=importacao'), first.err.join()).toBe(
+      EXIT.ok,
+    );
+    // Reimportado (o fuso estava errado): as datas não batem e o guia manda recomeçar de novo.
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    const second = cli();
+    expect(await second.run('posts:before-restore', '--desde=importacao'), second.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(second.out[0]).toContain('ainda não tinha sido aplicada');
+    expect(second.out.at(-1)).toContain(
+      'Lista guardada: 1 post(s) publicado(s) ou cancelado(s), 1 alterado(s), 0 cliente(s) excluído(s) e 0 acesso(s) retirado(s) desde a importação do Laravel.',
+    );
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    const after = cli();
+    expect(await after.run('posts:after-restore', '--desde=importacao'), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect((await postByUlid(PP009)).status).toBe(PostStatus.Canceled);
+    expect((await postByUlid(PP003)).status).toBe(PostStatus.Draft);
+    const due = cli();
+    expect(await due.run('posts:due')).toBe(EXIT.ok);
+    expect(due.out.join('\n')).not.toContain(PP009);
+  });
+
+  it('recomeçar de novo depois de um after-restore: o PP009 que ele cancelou entra como cancelado e volta "Cancelado", nunca "Rascunho"; no plano de volta ele fica "Cancelado" no Laravel', async () => {
+    await importLaravel();
+    await newSystemActivity();
+    const first = cli();
+    expect(await first.run('posts:before-restore', '--desde=importacao')).toBe(EXIT.ok);
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    const applied = cli();
+    expect(await applied.run('posts:after-restore', '--desde=importacao')).toBe(EXIT.ok);
+    expect((await postByUlid(PP009)).status).toBe(PostStatus.Canceled);
+
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(rollback.out.find((line) => line.startsWith(PP009))).toContain(
+      'cancelado no sistema novo em',
+    );
+    expect(rollback.out.find((line) => line.startsWith(PP009))).toContain(
+      '→ no Laravel fica "Cancelado"',
+    );
+
+    const again = cli();
+    expect(await again.run('posts:before-restore', '--desde=importacao'), again.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(again.out.find((line) => line.startsWith(PP009))).toContain('cancelado em');
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    const after = cli();
+    expect(await after.run('posts:after-restore', '--desde=importacao'), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out.find((line) => line.startsWith(PP009))).toContain(
+      'estava "Aguardando cliente", agora "Cancelado"',
+    );
+    const post = await postByUlid(PP009);
+    expect(post.status).toBe(PostStatus.Canceled);
+    const versions = await getDb()
+      .select({ summary: postVersions.changeSummary })
+      .from(postVersions)
+      .where(eq(postVersions.postId, post.id));
+    expect(versions.map((row) => row.summary)).not.toContain(GUARD_TEXT.versionDrafted);
+  });
+
+  it('cliente excluído de vez (LGPD) no sistema novo: recomeçar do zero o exclui de novo; o plano de volta o lista, e o SQL cancela no Laravel os posts dele que ainda sairiam, revoga os links e sobe a versão; a conferência não devolve nada', async () => {
+    await importLaravel();
+    const erase = cli();
+    expect(
+      await erase.run('clients:erase', CA001, '--confirmar=Padaria Pão & Café ☕'),
+      erase.err.join(),
+    ).toBe(EXIT.ok);
+
+    // Recomeçar do zero: a reimportação traz o cliente de volta, e o after-restore o exclui.
+    const before = cli();
+    expect(await before.run('posts:before-restore', '--desde=importacao')).toBe(EXIT.ok);
+    expect(before.out.find((line) => line.startsWith(CA001))).toContain(
+      'excluído definitivamente (LGPD)',
+    );
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    expect((await postByUlid(PP009)).status).toBe(PostStatus.AwaitingClient);
+    const after = cli();
+    expect(await after.run('posts:after-restore', '--desde=importacao'), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out.at(-1)).toContain('1 cliente(s) excluído(s) de novo');
+    expect(await getDb().select().from(posts).where(eq(posts.ulid, PP009))).toEqual([]);
+
+    // Plano de volta: no Laravel o cliente continua lá, com os posts.
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(rollback.out.find((line) => line.startsWith(CA001))).toContain(
+      `Padaria Pão & Café ☕  ${CLI_TEXT.rollbackErased} no sistema novo em`,
+    );
+    expect(rollback.out.find((line) => line.startsWith(CA001))).toContain(
+      'refaça a exclusão lá (página do cliente › Excluir definitivamente) antes de recriar o cron',
+    );
+    const connection = await mysql.createConnection(laravel.url);
+    try {
+      expect(await decidableRequests(connection, [PP009])).toEqual([PP009]);
+      for (const statement of rollback.out.filter((line) => line.startsWith('UPDATE '))) {
+        await connection.query(statement);
+      }
+      const [rows] = await connection.query(
+        "SELECT ulid, status FROM posts WHERE client_id = (SELECT id FROM clients WHERE ulid = ?) AND status NOT IN ('published', 'canceled')",
+        [CA001],
+      );
+      expect(rows).toEqual([]);
+      const [links] = await connection.query(
+        'SELECT COUNT(*) AS valid FROM approval_links WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE client_id = (SELECT id FROM clients WHERE ulid = ?))',
+        [CA001],
+      );
+      expect(links).toEqual([{ valid: 0 }]);
+      expect(await decidableRequests(connection, [PP009])).toEqual([]);
+      const [left] = await connection.query(
+        rollback.out.find((line) => line.startsWith('SELECT ')) ?? 'SELECT 1',
+      );
+      expect(left).toEqual([]);
+    } finally {
+      await connection.end();
+    }
+  });
+  it('acessos retirados pelo sistema novo (link, conta, pessoa, acesso ao cliente, convite, nuvem): o recomeçar os retira de novo depois da reimportação; o plano de volta imprime o SQL que os retira no Laravel, e a conferência fica vazia; o que o Laravel já tinha retirado não entra (a marca da importação)', async () => {
+    await importLaravel();
+    const nothing = cli();
+    expect(await nothing.run('posts:before-restore', '--desde=importacao')).toBe(EXIT.ok);
+    expect(nothing.out).toEqual([expect.stringMatching(/^Lista guardada \(vazia\)/)]);
+    await rm(resolveStoragePath(RESTORE_LIST_PATH), { force: true });
+    await revokeAccessInNewSystem();
+
+    // Recomeçar do zero: a reimportação traz tudo de volta, e o after-restore retira de novo.
+    const before = cli();
+    expect(await before.run('posts:before-restore', '--desde=importacao'), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(before.out[0]).toBe(
+      `Acessos retirados desde a importação do Laravel, que voltariam a valer com o banco: ${REVOKED_SUMMARY}. O posts:after-restore os retira de novo.`,
+    );
+    await resetDb();
+    await resetRedis();
+    await importLaravel();
+    const after = cli();
+    expect(await after.run('posts:after-restore', '--desde=importacao'), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out[0]).toBe(
+      `Acessos retirados depois da importação do Laravel, retirados de novo: ${REVOKED_SUMMARY}. 0 sessão(ões) encerrada(s): todos entram de novo.`,
+    );
+    const [link] = await getDb().select().from(approvalLinks).where(eq(approvalLinks.ulid, AK001));
+    expect(link?.revokedAt).not.toBeNull();
+    await expect(
+      decideByMagicLink(
+        manifest.approval_link_token,
+        { postUlid: PP009, decision: 'approved' },
+        new Date('2026-11-15T14:00:00Z'),
+      ),
+    ).rejects.toThrow();
+    const [account] = await getDb()
+      .select()
+      .from(socialAccounts)
+      .where(eq(socialAccounts.ulid, SA002));
+    expect(account).toMatchObject({ accessToken: null, refreshToken: null });
+    expect(account?.deletedAt).not.toBeNull();
+    expect((await userByUlid(BRUNO)).isActive).toBe(false);
+    const carla = await userByUlid(CARLA);
+    expect(
+      await getDb()
+        .select()
+        .from(clientUser)
+        .where(and(eq(clientUser.userId, carla.id), eq(clientUser.clientId, 3))),
+    ).toEqual([]);
+    const [invite] = await getDb().select().from(invitations).where(eq(invitations.ulid, NV001));
+    expect(invite?.revokedAt).not.toBeNull();
+    const [cloud] = await getDb()
+      .select()
+      .from(cloudConnections)
+      .where(eq(cloudConnections.ulid, NC001));
+    expect(cloud).toMatchObject({ status: 'revoked', accessToken: null, refreshToken: null });
+    // Plano de volta (depois do recomeçar, os acessos continuam retirados no sistema novo): no
+    // Laravel tudo isso ainda vale.
+    const rollback = cli();
+    expect(await rollback.run('posts:laravel-rollback'), rollback.err.join()).toBe(EXIT.ok);
+    expect(rollback.out).toContain(
+      `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${REVOKED_SUMMARY} → o SQL os retira no Laravel também.`,
+    );
+    const statements = rollback.out.filter((line) => /^(UPDATE|DELETE) /.test(line));
+    const check = rollback.out.find((line) => line.startsWith('SELECT ')) ?? '';
+    const connection = await mysql.createConnection(laravel.url);
+    try {
+      const [pending] = await connection.query(check);
+      expect((pending as unknown[]).length).toBe(6);
+      for (const statement of statements) {
+        await connection.query(statement);
+      }
+      const [left] = await connection.query(check);
+      expect(left).toEqual([]);
+      const one = async (query: string, values: unknown[]) =>
+        ((await connection.query(query, values))[0] as Array<Record<string, unknown>>)[0];
+      expect(
+        await one('SELECT revoked_at IS NOT NULL AS revoked FROM approval_links WHERE ulid = ?', [
+          AK001,
+        ]),
+      ).toEqual({ revoked: 1 });
+      expect(
+        await one(
+          'SELECT deleted_at IS NOT NULL AS gone, access_token IS NULL AS no_token FROM social_accounts WHERE ulid = ?',
+          [SA002],
+        ),
+      ).toEqual({ gone: 1, no_token: 1 });
+      expect(await one('SELECT is_active FROM users WHERE ulid = ?', [BRUNO])).toEqual({
+        is_active: 0,
+      });
+      expect(
+        await one(
+          'SELECT COUNT(*) AS n FROM client_user cu JOIN users u ON u.id = cu.user_id JOIN clients c ON c.id = cu.client_id WHERE u.ulid = ? AND c.ulid = ?',
+          [CARLA, CA003],
+        ),
+      ).toEqual({ n: 0 });
+      expect(
+        await one('SELECT revoked_at IS NOT NULL AS revoked FROM invitations WHERE ulid = ?', [
+          NV001,
+        ]),
+      ).toEqual({ revoked: 1 });
+      expect(
+        await one(
+          'SELECT status, access_token IS NULL AS no_token FROM cloud_connections WHERE ulid = ?',
+          [NC001],
+        ),
+      ).toEqual({ status: 'revoked', no_token: 1 });
+    } finally {
+      await connection.end();
+    }
+  });
+
+  it('o importador manda aplicar a lista pendente: com a lista do recomeçar guardada, o próximo passo do relatório é o posts:after-restore (e não a subida do worker); sem lista, é o 6.9 e o 6.11', async () => {
+    const filesDir = mkdtempSync(path.join(tmpdir(), 'rj-guard-files-'));
+    try {
+      const fresh = await importLaravel(filesDir);
+      expect(fresh.notes).toContain(NEXT_STEP_AFTER_IMPORT);
+      await newSystemActivity();
+      const before = cli();
+      expect(await before.run('posts:before-restore', '--desde=importacao')).toBe(EXIT.ok);
+      await resetDb();
+      await resetRedis();
+      const again = await importLaravel(filesDir);
+      const text = formatImportReport(again);
+      expect(text).not.toContain(NEXT_STEP_AFTER_IMPORT);
+      expect(text).not.toContain('docker compose up -d caddy worker backup');
+      expect(text).toContain(
+        'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao',
+      );
+      expect(text).toContain('a trava do "Recomeçar do zero" (6.9) exige o "Pronto"');
+      const due = cli();
+      expect(await due.run('posts:due')).toBe(EXIT.failed);
+      expect(due.err[0]).toContain(CLI_TEXT.restorePending);
+      const after = cli();
+      expect(await after.run('posts:after-restore', '--desde=importacao')).toBe(EXIT.ok);
+      const free = cli();
+      expect(await free.run('posts:due')).toBe(EXIT.ok);
+      expect(free.out.join('\n')).not.toContain(PP009);
+    } finally {
+      rmSync(filesDir, { recursive: true, force: true });
     }
   });
 });

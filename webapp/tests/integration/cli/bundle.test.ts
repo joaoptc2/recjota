@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
+import { CLI_TEXT } from '@/server/modules/cli/commands';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { obliterateQueues } from '../../helpers/failed-jobs';
 import {
@@ -69,6 +70,16 @@ describe('bundle do worker: CLI e importador', () => {
     expect(beat.code, beat.stderr).toBe(0);
     const queued = await getQueue(QueueName.System).getJobs(['waiting']);
     expect(queued.map((job) => job.name)).toEqual([JobName.Heartbeat]);
+  }, 60_000);
+
+  it('cli.js posts:before-restore com o Postgres parado (conexão recusada): manda subir o Postgres e rodar de novo, nunca "não há como guardar a lista" (o banco pode estar inteiro), e não mostra a senha', async () => {
+    const down = await node('cli.js', ['posts:before-restore', '--desde=importacao'], {
+      DATABASE_URL: 'postgres://recjota:senha-que-nao-aparece@127.0.0.1:1/recjota',
+    });
+    expect(down.code, down.stdout + down.stderr).toBe(1);
+    expect(down.stderr).toContain(CLI_TEXT.databaseDown);
+    expect(down.stderr).not.toContain(CLI_TEXT.noList);
+    expect(down.stdout + down.stderr).not.toContain('senha-que-nao-aparece');
   }, 60_000);
 
   it('import-laravel.js: ajuda (0, também --help e -h), uso errado (1) e, com o MariaDB no ar, a simulação de verdade (0)', async () => {

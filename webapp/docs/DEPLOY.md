@@ -764,8 +764,9 @@ docker compose run --rm --no-deps -e LARAVEL_DATABASE_URL -e LARAVEL_APP_KEY -e 
 
 Grava os dados numa transação só (com os ids e ULIDs do Laravel), acerta as
 sequências e copia os arquivos para o volume `storage`. O relatório diz o que
-foi importado e pulado, e termina com o próximo passo (o fim deste 6.9 e o
-6.11).
+foi importado e pulado, e termina com o próximo passo: o fim deste 6.9 e o
+6.11 — ou, numa reimportação do "Recomeçar do zero" (abaixo), o
+`posts:after-restore` da lista guardada, que vem antes de tudo.
 
 - Para conferir: `Resultado: importação concluída` e código de saída 0.
 - Se a cópia de arquivos falhar (código 1 **depois** de gravar os dados, ou a
@@ -800,22 +801,38 @@ docker compose exec postgres psql -U recjota recjota -c "select ulid, status, to
 
 Para apagar o que foi importado (dados errados, datas deslocadas) e importar de
 novo. A recusa do importador "O banco do webapp já tem dados" traz os mesmos
-comandos. Os passos são sempre os mesmos, com ou sem o worker já ligado.
+comandos. Os passos são sempre os mesmos, com ou sem o worker já ligado. Depois
+da limpeza (6.13) o MariaDB temporário, o arquivo de segredos e os arquivos do
+Laravel não existem mais: antes do passo 1, refaça o 6.4 a 6.7 (num terminal
+novo, os segredos precisam ser carregados de novo, 6.6). Nesse caso o worker
+está ligado desde o 6.11: no 6.7 refeito, o `docker compose ps` ainda mostra o
+`worker` — é esperado, o passo 1 o para (confira só o `web` `(healthy)`).
 
-1. Pare o `web` e o `worker` e guarde a lista do que o sistema novo já publicou
-   ou mudou desde a importação (se o worker nunca ligou, ela sai vazia):
+1. Pare o `web` e o `worker` e guarde a lista do que o sistema novo já publicou,
+   cancelou ou mudou, dos clientes que ele excluiu e dos acessos que ele retirou
+   (links e convites revogados, contas desconectadas, pessoas desativadas,
+   acessos removidos) desde a importação (se o worker nunca ligou, ela pode sair
+   vazia):
 
    ```bash
    docker compose stop web worker
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao
    ```
 
-   A reimportação traz cada post como estava no Laravel: um publicado pelo
-   sistema novo voltaria "Agendado" ou "Aguardando cliente" e sairia de novo no
-   Instagram. A lista fica no volume `storage`, que o `dropdb` não apaga. O resto
-   do que foi feito no sistema novo desde a troca (posts criados, aprovações,
-   mídias enviadas, pessoas, contas reconectadas) se perde, como no plano de volta
-   (6.14); contas com o token renovado pelo sistema novo podem pedir "Reconectar".
+   Ele termina com `Lista guardada`; com outra mensagem, faça o que ela diz e
+   rode de novo antes do passo 2 (o worker ligado há pouco: a partir do horário
+   que ela dá). A reimportação traz cada post como estava no Laravel: um
+   publicado pelo sistema novo voltaria "Agendado" ou "Aguardando cliente" e
+   sairia de novo no Instagram. A lista fica no volume `storage`, que o `dropdb`
+   não apaga, e rodar de novo (outro recomeço antes do passo 4) soma, sem apagar.
+   Enquanto ela não for aplicada (passo 4), o worker não publica nada, o
+   `posts:due` avisa e o relatório da reimportação manda aplicá-la. O resto do
+   que foi feito no sistema novo desde a troca (posts criados, aprovações, mídias
+   enviadas, pessoas convidadas, contas reconectadas) se perde, como no plano de
+   volta (6.14); papéis mudados e senhas trocadas voltam como estavam no Laravel
+   (refaça em Configurações › "Usuários da agência" e peça a quem trocou a senha
+   que troque de novo); contas com o token renovado pelo sistema novo podem pedir
+   "Reconectar".
 2. Apague e recrie o banco, zere o Redis e suba só o `web`:
 
    ```bash
@@ -838,8 +855,10 @@ comandos. Os passos são sempre os mesmos, com ou sem o worker já ligado.
    ```
 
    O `posts:after-restore` deixa "Cancelado" cada post que o sistema novo já
-   publicou (de qualquer situação, também "Aguardando cliente") e volta a
-   "Rascunho" o que ele mudou, e revoga os links de aprovação deles; a equipe
+   publicou ou cancelou (de qualquer situação, também "Aguardando cliente"),
+   volta a "Rascunho" o que ele mudou, revoga os links de aprovação deles,
+   exclui de novo os clientes que ele excluiu (LGPD), retira de novo os acessos
+   que ele retirou e encerra todas as sessões (todos entram de novo); a equipe
    confere os rascunhos e reenvia o que ainda deve sair.
 
 **Trava — antes de ligar o worker de novo** (e depois, a do 6.11):
@@ -883,6 +902,12 @@ No provedor de DNS, troque o registro A de `<seu-domínio>` para o
   (6.9).
 - [ ] As datas conferidas no fim do 6.9: o `agendamento_utc` dos dois posts é o
   horário UTC anotado do Laravel (6.2).
+- [ ] Se você recomeçou do zero (6.9) depois de o worker já ter ligado: o
+  `posts:after-restore --desde=importacao` terminou com
+  `Pronto: nenhum post da lista volta a sair pelo worker`, e o
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due`
+  não diz `Há uma lista do posts:before-restore` (com a lista pendente, o worker
+  liga mas não publica nada).
 
 ```bash
 docker compose up -d caddy worker backup
@@ -967,46 +992,64 @@ Não cancele o plano da Hostinger antes disso.
 
 Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
 
-1. Na VPS: `docker compose stop worker` (para de publicar na hora).
-2. Ainda no sistema novo (o `web` continua no ar), gere a lista e o SQL para o
-   Laravel:
+1. Avise a equipe e os clientes: os dois sistemas ficam fora do ar por alguns
+   minutos. Se o TTL do registro A subiu depois da troca, baixe-o de novo para
+   300 segundos (6.2). Na VPS, pare o sistema novo inteiro (daqui em diante
+   ninguém muda nada nele):
+
+   ```bash
+   docker compose stop web worker
+   ```
+
+2. Gere a lista e o SQL para o Laravel:
 
    ```bash
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback
    ```
 
-   O comando lista cada post que o sistema novo publicou ou mudou desde a
-   importação e imprime o SQL que, no Laravel, deixa "Cancelado" o que já está
-   no Instagram (de qualquer situação, também "Aguardando cliente": senão o link
-   antigo o aprova e o cron do Laravel o publica de novo), volta a "Rascunho" o
-   que o sistema novo mudou (cancelou, excluiu, editou, reagendou ou aprovou: o
-   Laravel tem a versão antiga e a publicaria na data antiga) e revoga os links
-   de aprovação deles. Guarde a saída inteira. O resto do que foi feito desde a
-   troca não existe no banco do Laravel e se perde (posts criados, comentários,
-   mídias enviadas, pessoas convidadas, contas conectadas ou reconectadas):
-   anote.
-3. Volte o registro A do DNS para a Hostinger e espere o
-   `dig +short <seu-domínio>` mostrar o IP dela. Volte o webhook da Meta para
-   `https://<seu-domínio>/webhooks/instagram`.
-4. No Laravel (Gerenciador de Arquivos do hPanel): apague só o arquivo
-   `storage/framework/down`. O site volta; o cron **continua desligado**, então
-   nada é publicado ainda.
-5. No phpMyAdmin do Laravel (aba **SQL**), cole e execute os `UPDATE` que o
-   passo 2 imprimiu, todos de uma vez, e depois o `SELECT` de conferência que ele
+   Se ele recusar porque o worker bateu há pouco, rode de novo a partir do
+   horário que a mensagem dá. O comando lista cada post que o sistema novo
+   publicou, cancelou ou mudou desde a importação, cada cliente que ele excluiu
+   (LGPD) e os acessos que ele retirou (links e convites revogados, contas do
+   Instagram e de nuvem desconectadas, pessoas desativadas, acessos a cliente
+   removidos), e imprime o SQL que, no Laravel, deixa "Cancelado" o que já está
+   no Instagram (de qualquer situação, também "Aguardando cliente") e os posts
+   dos clientes excluídos, volta a "Rascunho" o que o sistema novo mudou (o
+   Laravel tem a versão antiga e a publicaria na data antiga), sobe a versão
+   desses posts (um pedido de aprovação antigo não decide mais, nem numa tela
+   aberta antes), revoga os links de aprovação deles e retira de novo esses
+   acessos (a conta desconectada fica sem o token: o cron do Laravel não publica
+   por ela). Guarde a saída inteira. O resto do que foi feito desde a troca não
+   existe no banco do Laravel e se perde (posts criados, comentários, mídias
+   enviadas, pessoas convidadas, contas conectadas ou reconectadas): anote.
+   Papéis mudados e senhas trocadas no sistema novo voltam como estavam no
+   Laravel: refaça pelas telas dele depois do passo 5.
+3. No phpMyAdmin do Laravel (aba **SQL**; ele funciona com o site em
+   manutenção), cole e execute os comandos que o passo 2 imprimiu (`UPDATE` e
+   `DELETE`), todos de uma vez, e depois o `SELECT` de conferência que ele
    imprimiu em seguida. Se o passo 2 disse `Nada a fazer no Laravel`, pule este
-   passo. Avise a equipe: os posts que voltaram a "Rascunho" e ainda devem sair
-   precisam ser reagendados no Laravel, pelas telas dele; os "Cancelado" já estão
-   no Instagram.
+   passo.
 
-**Trava — não recrie o cron sem conferir:**
+**Trava — não tire o Laravel da manutenção sem conferir:**
 
-- [ ] O worker da VPS está parado (`docker compose ps` não lista o `worker`
-  rodando).
+- [ ] O `web` e o `worker` da VPS estão parados (`docker compose ps` não lista
+  nenhum dos dois).
 - [ ] O `SELECT` de conferência do passo 2, no phpMyAdmin, não devolve nenhuma
   linha (ou o passo 2 disse `Nada a fazer no Laravel`).
 
-6. Recrie a tarefa no hPanel › Tarefas Cron (a mesma que foi apagada no 6.3).
-7. Contas reconectadas ou com o token renovado pelo sistema novo podem pedir
+4. Volte o registro A do DNS para a Hostinger e espere o
+   `dig +short <seu-domínio>` mostrar o IP dela. Volte o webhook da Meta para
+   `https://<seu-domínio>/webhooks/instagram`.
+5. No Laravel (Gerenciador de Arquivos do hPanel): apague só o arquivo
+   `storage/framework/down`. O site volta; o cron **continua desligado**, então
+   nada é publicado ainda. Avise a equipe: os posts que voltaram a "Rascunho" e
+   ainda devem sair precisam ser reagendados no Laravel, pelas telas dele; os
+   "Cancelado" já estão no Instagram.
+6. Se o passo 2 listou algum cliente `excluído definitivamente (LGPD)`, exclua-o
+   de novo no Laravel: na página dele, "Excluir definitivamente" (os posts já
+   estão cancelados, mas os dados, os arquivos e a conta conectada continuam lá).
+7. Recrie a tarefa no hPanel › Tarefas Cron (a mesma que foi apagada no 6.3).
+8. Contas reconectadas ou com o token renovado pelo sistema novo podem pedir
    "Reconectar" no Laravel.
 
 ---
@@ -1187,6 +1230,10 @@ que `ls -l ~/*.gpg` na VPS) e apague-os da VPS: `rm ~/*.gpg`. Assim a cópia
 cifrada não ocupa o disco da VPS (ela já tem as duas semanas em texto claro,
 só do root).
 
+Guarde fora só as cópias das **últimas 4 semanas**: a cada semana, apague as
+mais antigas. Um cliente excluído definitivamente (LGPD) continua nas cópias de
+antes da exclusão, e restaurar uma delas o traz de volta (8.4).
+
 Guarde também, à parte e no cofre, uma cópia do `.env` (a `APP_KEY`). Para
 abrir um arquivo cifrado: `gpg -o storage-<data>.tar.gz -d storage-<data>.tar.gz.gpg`.
 
@@ -1196,13 +1243,23 @@ Cuidado: substitui o banco inteiro pelo do backup, e cada post volta ao estado
 da hora do backup. Um post publicado **depois** dela volta "Agendado",
 "Aguardando cliente" ou rascunho e sairia de novo pelo worker ou por uma nova
 aprovação do cliente; um post cancelado, excluído ou editado depois dela volta
-como era e sairia na data antiga. Por isso a restauração começa guardando, com o
-banco atual, a lista do que mudou desde o backup, e o worker só liga depois de
-aplicá-la. Para restaurar um backup trazido de fora, copie antes para o volume:
+como era e sairia na data antiga; um cliente excluído definitivamente (LGPD)
+depois dela volta inteiro, com os posts agendados e a conta conectada; e o que
+foi retirado depois dela volta a valer — o link de aprovação revogado (quem o
+tem aprova o post), a conta do Instagram desconectada (com o token: os posts
+dela sairiam), a pessoa desativada, o acesso a um cliente removido, o convite
+revogado, a nuvem desconectada e as sessões encerradas. Por isso a restauração
+começa guardando, com o banco atual, a lista do que mudou desde o backup, e o
+worker só liga depois de aplicá-la (enquanto ela não for aplicada, o worker não
+publica nada). Papéis mudados e senhas trocadas depois do backup também voltam
+como eram e não entram na lista: refaça em Configurações › "Usuários da
+agência" e peça a quem trocou a senha por segurança que troque de novo. Para restaurar um backup trazido
+de fora, copie antes para o volume:
 `docker compose cp recjota-<data>.sql.gz backup:/backups/`.
 
-1. Pare o `web` e o `worker` e guarde a lista do que foi publicado ou alterado
-   desde a hora do backup (o nome do arquivo é o ponto):
+1. Pare o `web` e o `worker` e guarde a lista do que foi publicado, cancelado ou
+   alterado, dos clientes excluídos e dos acessos retirados desde a hora do
+   backup (o nome do arquivo é o ponto):
 
    ```bash
    cd /srv/recjota/webapp
@@ -1210,8 +1267,21 @@ aplicá-la. Para restaurar um backup trazido de fora, copie antes para o volume:
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=recjota-<data>.sql.gz
    ```
 
-   Se o banco atual não abre (o servidor foi perdido), esse comando falha: siga
-   sem ele e veja a última caixa da trava.
+   Ele termina com `Lista guardada`. Se disser `não há como guardar a lista` (o
+   banco antigo não existe, não tem as tabelas ou está vazio: servidor perdido),
+   siga sem ela e veja a última caixa da trava do fim. Com qualquer outra
+   mensagem, faça o que ela diz e rode de novo (o Postgres parado: suba-o com
+   `docker compose up -d postgres`; o worker ligado há pouco: a partir do horário
+   que ela dá). Se você desistir de restaurar depois deste passo (o banco atual
+   continua o que estava no ar), descarte a lista antes de religar tudo:
+   `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --descartar`
+   — sem isso, o worker não publica nada.
+
+**Trava — não apague o banco sem conferir:**
+
+- [ ] O `posts:before-restore` terminou com `Lista guardada` ou disse
+  `não há como guardar a lista`.
+
 2. Apague e recrie o banco e carregue o backup nele:
 
    ```bash
@@ -1238,9 +1308,12 @@ aplicá-la. Para restaurar um backup trazido de fora, copie antes para o volume:
    por 24 horas, os falhados por 14 dias) levam a chave de cada post e versão e
    atrapalhariam o despacho dos posts restaurados. Os agendadores voltam sozinhos
    quando o worker liga. O `posts:after-restore` deixa "Cancelado" o que foi
-   publicado depois do backup (de qualquer situação, também "Aguardando cliente")
-   e volta a "Rascunho" o que foi alterado, e revoga os links de aprovação deles;
-   a equipe confere os rascunhos e reenvia o que ainda deve sair. O `posts:due`
+   publicado ou cancelado depois do backup (de qualquer situação, também
+   "Aguardando cliente"), volta a "Rascunho" o que foi alterado, revoga os links
+   de aprovação deles, exclui de novo os clientes excluídos depois do backup,
+   retira de novo os acessos retirados depois dele e encerra todas as sessões
+   (todos entram de novo); a equipe confere os rascunhos e reenvia o que ainda
+   deve sair. O `posts:due`
    lista o que o worker publicaria assim que ligar, com o formato de cada post (o
    `run` usa a imagem do worker só para a CLI; o worker não liga; com ele parado,
    o `exec worker` não funciona).
@@ -1256,10 +1329,19 @@ aplicá-la. Para restaurar um backup trazido de fora, copie antes para o volume:
   depois de publicado: restaurando mais de um dia depois, o perfil não serve
   para conferir; veja o Arquivo de stories no app do Instagram da conta (só a
   própria conta vê) ou pergunte ao cliente antes de deixá-lo sair.
-- [ ] Só se o banco antigo não abriu (sem lista, o `posts:after-restore`
-  recusa): confira no Instagram também os posts que aguardam aprovação com a data
-  já passada, e cancele o que já está lá com
-  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel --ja-publicado <ULID>`.
+- [ ] Só se o `posts:before-restore` disse `não há como guardar a lista` (sem
+  lista, o `posts:after-restore` recusa): rode
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due --sem-lista`,
+  confira no Instagram cada post que ele mostra (também os que aguardam
+  aprovação, os sem data e os rascunhos) e cancele o que já está lá com
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel --ja-publicado <ULID>`;
+  exclua de novo, com
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>`,
+  os clientes que a agência excluiu definitivamente depois da data do backup; e,
+  logo que o site voltar, refaça pela tela o que a agência retirou depois do
+  backup (desconectar contas, desativar pessoas, remover acessos, revogar links
+  e convites) — antes de ligar o worker, desconecte ao menos as contas do
+  Instagram desconectadas depois dele.
 
 ```bash
 docker compose up -d worker
@@ -1386,12 +1468,14 @@ mensagem diz o que usar). As opções globais do Artisan (`-q`, `-v`, `-n`,
 | Limpar temporários e reenfileirar miniaturas pendentes | `docker compose exec worker node /app/worker/dist/cli.js media:cleanup-temp` |
 | Gerar todas as miniaturas pendentes (depois da importação) | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
 | Exclusão definitiva (LGPD) de um cliente, também arquivado; pede o nome digitado | `docker compose exec worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>` |
-| Antes de restaurar um backup do banco (8.4) ou de recomeçar a importação (6.9): guardar a lista do que foi publicado ou alterado desde o ponto para o qual o banco volta | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz ou importacao>` |
-| Depois de restaurar ou de reimportar, antes de ligar o worker: aplicar a lista (o publicado fica "Cancelado", o alterado volta a "Rascunho", os links de aprovação deles são revogados) | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=<o mesmo de antes>` |
+| Antes de restaurar um backup do banco (8.4) ou de recomeçar a importação (6.9), com o worker parado: guardar a lista do que foi publicado, cancelado ou alterado, dos clientes excluídos (LGPD) e dos acessos retirados desde o ponto para o qual o banco volta | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz ou importacao>` |
+| Depois de restaurar ou de reimportar, antes de ligar o worker: aplicar a lista (o publicado ou cancelado fica "Cancelado", o alterado volta a "Rascunho", os links de aprovação deles são revogados, os clientes excluídos são excluídos de novo, os acessos retirados são retirados de novo e todas as sessões caem). Enquanto ela não for aplicada, o worker não publica nada | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=<o mesmo de antes>` |
+| Desistiu de restaurar depois de guardar a lista (o banco atual é o que estava no ar): apagar a lista não aplicada, para o worker voltar a publicar | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --descartar` |
 | Ver o que o worker publicaria assim que ligar, com o formato de cada post (depois de restaurar um backup, 8.4, ou de recomeçar a importação, 6.9) | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` |
+| Sem a lista (o banco antigo se perdeu, 8.4): ver tudo o que ainda pode sair, pela data ou por uma aprovação | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due --sem-lista` |
 | Tirar da fila um post que já está no Instagram, da lista do `posts:due` ou agendado para depois (fica "Cancelado") | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID do post>` |
 | Cancelar um post que já está no Instagram e voltou a aguardar aprovação ou a rascunho (sem a lista do `posts:before-restore`); revoga os links de aprovação dele | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel <ULID do post> --ja-publicado` |
-| Plano de volta ao Laravel (6.14): a lista do que o sistema novo publicou ou mudou e o SQL para o phpMyAdmin do Laravel | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback` |
+| Plano de volta ao Laravel (6.14), com o web e o worker parados: a lista do que o sistema novo publicou, cancelou ou mudou, dos clientes que ele excluiu e dos acessos que ele retirou, e o SQL para o phpMyAdmin do Laravel | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback` |
 
 O `<ULID do cliente>` é o código de 26 letras e números do endereço da página
 do cliente (`/painel/clientes/<ULID>`). A exclusão não pode ser desfeita: faça

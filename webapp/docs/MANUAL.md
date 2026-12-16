@@ -97,7 +97,7 @@ clientes. Gestor e Criador veem só os clientes a que foram vinculados (na
 página do cliente, em "Pessoas com acesso"); sem vínculo, a tela diz "Nenhum
 cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 
-**O que cada papel pode fazer** (sim = pode; "—" = não aparece para esse papel):
+**O que cada papel pode fazer** (sim = pode; "—" = não pode: o botão não aparece ou o campo fica só de leitura):
 
 | Ação | Proprietário | Administrador | Gestor | Criador | Aprovador do cliente | Visualizador do cliente |
 |---|---|---|---|---|---|---|

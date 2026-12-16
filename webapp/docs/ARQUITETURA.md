@@ -6985,6 +6985,15 @@ cliente arquivado ou excluído.
   ocupado e focável. O botão de perigo (`btn-danger`, branco sobre rose-600), o aviso
   (rose-700/rose-300), a pergunta e o botão do diálogo e o erro do campo (rose-600/rose-400) passam
   de 4,5:1 nos dois temas (conferido no e2e).
+- **Backups e restauração (decisão, quarta rodada do D4b, seção 32):** a exclusão não alcança um
+  backup feito antes dela: o cliente continua no dump diário (14 dias), no semanal (duas semanas) e
+  nas cópias de fora (só as últimas 4 semanas, DEPLOY.md 8.3). Restaurado um desses backups (8.4,
+  também na volta de versão) ou recomeçada a importação do Laravel (6.9), o cliente volta inteiro —
+  posts agendados, conta conectada, pessoas —, e o `cli posts:after-restore` refaz a exclusão a
+  partir da lista que o `posts:before-restore` guardou com o banco antigo (o registro `erase`, com o
+  `client_ulid`). Sem essa lista (servidor perdido), o guia manda excluir de novo com `cli
+  clients:erase` antes de ligar o worker. No plano de volta ao Laravel, o `posts:laravel-rollback`
+  cancela lá os posts do cliente e o guia manda refazer a exclusão pela tela do Laravel.
 
 ### Caminhos fechados para cliente arquivado ou excluído
 
@@ -7777,6 +7786,121 @@ qualquer tamanho de mídia.
     o `admin` do Caddy, o ensaio que apaga os volumes, a volta de versão pelo `git reset --hard`
     (nenhum `git checkout <versão>` no guia) e o `dropdb --if-exists` antes do `createdb
     recjota_teste`; a conta do disco do backup semanal lê os números do guia.
+- **Quarta rodada de ajustes do D4b** (verificação independente; cada item com teste que falha
+  sem ele — provado com o código de antes — ou checagem da documentação provada por mutação):
+  - *O banco que volta duas vezes:* o `posts:before-restore` sobrescrevia, sem conferir, a lista do
+    mesmo ponto ainda não aplicada. No laço do guia (as datas da reimportação não batem, recomece
+    do zero), a segunda lista saía do banco recém-reimportado — vazia — e o post já publicado
+    voltava "Aguardando cliente" com o link valendo. Agora `saveRestoreList` **soma** os ULIDs a uma
+    lista do mesmo ponto com `appliedAt` nulo (de qualquer idade; o publicado vence o alterado) e
+    diz na saída que somou; lista aplicada (o banco atual já tem a proteção) ou de outro ponto é
+    substituída, e a de outro ponto não aplicada é avisada.
+  - *O cancelado volta cancelado:* o post que o próprio guard cancelou (ou o `posts:cancel`, com ou
+    sem `--ja-publicado`) caía em "alterado" na volta seguinte e virava "Rascunho" — reenviado pela
+    equipe, aprovado de novo pelo cliente, em dobro no Instagram. Decisão: no webapp só a CLI leva a
+    "Cancelado", e sempre porque o post já está no Instagram; então **cancelado depois do ponto**
+    (`status = canceled` com `lock_version` > 0 e, no instante, `updated_at` ≥ ponto) entra no grupo
+    do publicado e volta "Cancelado" — também no `posts:laravel-rollback` ("cancelado no sistema
+    novo… → no Laravel fica Cancelado"). Cancelado é sempre o alvo mais seguro: preserva a última
+    decisão da equipe e nunca publica.
+  - *Cliente excluído de vez (LGPD) depois do ponto:* voltava inteiro com o backup (ou com a
+    reimportação): posts agendados, conta conectada com o token, as pessoas removidas. Agora o
+    `posts:before-restore` guarda também os ULIDs dos clientes com registro `erase` (com
+    `client_ulid`, que só o webapp grava) depois do ponto — na importação, todos —, e o
+    `posts:after-restore` refaz a exclusão (`reEraseClient`: o mesmo `eraseClient` da tela, com a
+    policy e o contexto de sistema) antes do "Pronto". O `posts:laravel-rollback` lista esses
+    clientes e o SQL cancela no Laravel os posts deles pelo `client_id`; o guia manda refazer a
+    exclusão pela tela do Laravel antes do cron. As cópias de fora (8.3) ficam só 4 semanas.
+  - *Pedido antigo que decidia no Laravel:* o SQL do plano de volta levava a "Rascunho" sem mexer
+    na versão, e o `ApprovalQueue::decide` do Laravel (que só confere o pedido pendente da versão
+    atual) aprovava o rascunho por uma tela aberta antes — "Agendado", e o cron publicava. Agora o
+    SQL soma 1 em `current_version` de todo post da lista (menos o publicado), e a conferência exige
+    nenhum pedido pendente da versão atual; testado no MariaDB com o esquema e os dados do Laravel.
+  - *O worker ligado:* `posts:before-restore`, `posts:after-restore` e `posts:laravel-rollback`
+    recusam com o batimento a menos de 20 min, a mesma regra do importador, e dizem a partir de
+    quando rodar.
+  - *Sem a lista só com o banco perdido:* o `posts:before-restore` termina sempre com "Lista
+    guardada"; com o banco atual fora do ar, sem as tabelas ou vazio (servidor novo) ele diz "não há
+    como guardar a lista" e o que conferir sem ela — `posts:due --sem-lista` (novo: tudo o que ainda
+    pode sair, pela data ou por uma aprovação, inclusive sem data e rascunho), `posts:cancel
+    --ja-publicado` e `clients:erase` dos clientes excluídos depois do backup. O `--desde` aceita o
+    nome da cópia cifrada (`.gpg`) e diz quando o ponto está no futuro. Na 8.4, uma trava antes do
+    `dropdb` exige uma das duas mensagens.
+  - *Guia:* o plano de volta (6.14) para o `web` e o `worker` antes do `posts:laravel-rollback`,
+    roda o SQL e a trava (com a caixa do web e do worker parados) antes de tirar o Laravel da
+    manutenção e refaz as exclusões LGPD antes do cron; o "Recomeçar do zero" diz que, depois da
+    limpeza (6.13), é preciso refazer o 6.4 a 6.7; a volta de versão manda seguir o 8.4 inteiro.
+    A checagem da documentação passou a cobrir a ordem do plano de volta (lista depois de parar os
+    dois, SQL e trava antes do `down`, as caixas), a trava da lista na 8.4 e o "siga sem ela" só com
+    a mensagem do banco perdido, as caixas do `posts:due` nas travas da 8.4 e do recomeçar e a do
+    banco perdido na 8.4, o 6.13 no recomeçar, "8.4 inteiro" sem "passo N do 8.4" nem `up -d` no
+    ramo com migration, o `daemon.json` do 2.5, o prazo das cópias de fora e `docker compose config`
+    só com `-q` (sem ele, o compose imprime as senhas do `.env`).
+- **Quinta rodada de ajustes do D4b** (verificação independente; cada item com teste que falha
+  sem ele — provado com o código de antes — ou checagem da documentação provada por mutação):
+  - *O after-restore impossível de pular:* a reimportação do "Recomeçar do zero" terminava com o
+    próximo passo de sempre (o 6.11, com `docker compose up -d caddy worker backup`), sem citar o
+    `posts:after-restore`, e a trava do 6.11 não o pedia. Agora, em três camadas: (1) o importador
+    lê a lista no volume `storage` ao terminar e, com uma lista não aplicada, troca o próximo passo
+    por `nextStepAfterReimport` (o `posts:after-restore` com o ponto da lista e o `posts:due`, sem
+    a subida do worker); (2) a trava do 6.11 tem a caixa "Se você recomeçou do zero…", com o
+    "Pronto" e o `posts:due` sem lista pendente; (3) enquanto há lista não aplicada
+    (`pendingRestoreList`, `restore-list.ts`), o despachante e a rede de segurança do motor não
+    publicam nada e dizem no log o que rodar ("Publicação suspensa…"), e o `posts:due` recusa
+    (código 1) em vez de dizer "o worker pode ser ligado". Quem desistiu de restaurar descarta a
+    lista com `posts:before-restore --descartar` (o worker volta a publicar). Lista ilegível ou
+    disco que não responde não suspendem (o `posts:due` e o after-restore acusam a lista
+    ilegível): suspender por um arquivo corrompido pararia a agência sem caminho de volta.
+  - *Acessos retirados voltam com o banco:* a lista cobria posts e clientes excluídos, mas não o
+    que foi **retirado** depois do ponto — o link de aprovação revogado (o cliente com ele aprovava
+    e o post saía), a conta do Instagram desconectada (voltava com o token, e os posts dela
+    saíam), a pessoa desativada, o acesso a um cliente removido (para a pessoa do cliente, é o
+    "desativar"), o convite revogado, a conexão de nuvem desfeita e as sessões encerradas. Agora o
+    `posts:before-restore` guarda também `revoked` (`RevokedAccess`, só ULIDs; o acesso a cliente
+    como `pessoa:cliente`): `approval_links` e `invitations` com `revoked_at`, `social_accounts` com
+    `deleted_at`, `cloud_connections` `revoked` sem token, `users` inativos e os `member_removed` da
+    auditoria (só do webapp) que continuam removidos — desde o ponto (`revoked_at`, `deleted_at`,
+    `updated_at` ou `created_at` ≥ a hora do backup). No ponto `importacao`, desde a **marca da
+    importação**: o importador grava, na transação dos dados, a linha `laravel_import` de
+    `system_heartbeats` (tabela que não vem do Laravel) com a hora em que começou, pelo relógio do
+    webapp — o mesmo das revogações que vierem depois; o que o Laravel já tinha retirado fica de
+    fora (o `posts:laravel-rollback` diz "Nada a fazer" logo depois da importação), e sem a marca
+    conta tudo o que está retirado (retirar de novo não muda nada). O `posts:after-restore`, depois
+    dos posts e dos clientes, chama `reapplyRevocations`: numa transação, com a policy de cada tela
+    e o contexto de sistema, revoga links e convites, desconecta contas (`deleted_at` e tokens
+    nulos, auditado como o "Desconectar") e nuvens, desativa pessoas (auditado; nunca o último
+    proprietário ativo — quem o desativou pode nem existir no banco restaurado, e a saída diz que
+    ele ficou ativo), remove acessos a cliente (registrado como o "Remover acesso") e apaga **todas**
+    as sessões (as do banco restaurado são as da hora do ponto; todos entram de novo). O
+    `posts:laravel-rollback` imprime o SQL que faz o mesmo no Laravel (`revoked_at`, `deleted_at` e
+    tokens nulos, `status = 'revoked'`, `is_active = 0` — que o `EnsureUserIsActive` confere — e o
+    `DELETE` em `client_user`, o único) e a conferência, um `SELECT` só com as partes unidas por
+    `UNION ALL`; rodado no MariaDB com o esquema e os dados do Laravel. Limites registrados:
+    papéis mudados e senhas trocadas depois do ponto voltam como eram e não entram na lista (o
+    guia manda refazer pela tela e pedir a troca de senha de novo); a conexão de nuvem da agência
+    (sem cliente) não tem "Desconectar" e fica de fora.
+  - *A lista de outro ponto soma:* o `saveRestoreList` substituía a lista não aplicada de outro
+    ponto, e a recusa "outro ponto" do after-restore mandava rodar o `posts:before-restore` com o
+    `--desde` novo — no banco já restaurado, que guardava uma lista vazia por cima da boa (o backup
+    danificado trocado pelo anterior). Agora a lista não aplicada de **qualquer** ponto e idade é
+    somada (os três grupos e os acessos): o publicado depois de um ponto também foi depois de
+    qualquer ponto anterior, cancelar o que já está no Instagram nunca publica e retirar de novo
+    não muda nada. A lista guarda o `--desde` digitado, e a recusa "outro ponto" manda rodar o
+    after-restore com o ponto **da lista** (e diz para não rodar o before-restore no banco
+    restaurado), avisando que o que mudou entre os dois backups se confere no Instagram.
+  - *Postgres parado não é banco perdido:* conexão recusada, nome que não resolve, tempo esgotado e
+    servidor subindo ou desligando (`databaseFailure` → `down`) dizem "suba-o e rode de novo",
+    sem a frase "não há como guardar a lista" que a trava da 8.4 aceita para seguir sem a lista; só
+    o banco que não existe (`3D000`), sem as tabelas (`42P01`) ou vazio (`missing`) a dizem.
+  - *Guia e manual:* o 8.4 para o `web` e o `worker` juntos antes da lista (checado), diz o que a
+    restauração retira de novo e o que não (papéis e senhas), e ensina o `--descartar`; a caixa do
+    banco perdido manda refazer pela tela o que foi retirado; o 6.14 retira os acessos no Laravel
+    (os comandos são `UPDATE` e `DELETE`) e baixa o TTL no passo 1 (checado); o "Recomeçar do zero"
+    avisa que, no 6.7 refeito depois do 6.11, o `worker` ainda aparece no `ps` (o passo 1 o para);
+    o firewall (2.2) não abre outra porta além de 22, 80 e 443 (checado); e a legenda da tabela de
+    papéis do MANUAL diz que "—" é "não pode" (o "Agendar para" aparece só de leitura para o
+    Criador). A checagem do plano de volta pega qualquer menção a `storage/framework/down` nos
+    passos antes do SQL ou da trava, com qualquer verbo e caixa.
 - **Paridade:** as notas que mandavam trabalho para o D4b passaram a citar o teste da
   documentação (CLIENTES-178, 187, 273, 274 e MIDIA-060, já [x]; POSTS-350 virou [x]) ou foram
   → Fase E, no roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa

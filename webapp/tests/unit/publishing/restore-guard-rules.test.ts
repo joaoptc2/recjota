@@ -2,9 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { PostStatus } from '@/shared/enums';
 import {
   guardPlan,
+  isMembershipKey,
   laravelRollbackSql,
+  membershipKey,
+  mergeRevokedAccess,
+  NO_REVOKED_ACCESS,
+  parseMembershipKey,
   parseRestorePoint,
+  RESTORE_POINT_FUTURE,
   RESTORE_POINT_HELP,
+  readRestorePoint,
+  revokedAccessCount,
+  revokedAccessCounts,
+  revokedAccessSummary,
 } from '@/shared/rules/restore-guard';
 
 /**
@@ -15,6 +25,7 @@ import {
 const NOW = new Date('2026-12-12T15:00:00Z');
 const A = '01K0000000000000000000PP01';
 const B = '01K0000000000000000000PP02';
+const C = '01K0000000000000000000CA01';
 
 describe('parseRestorePoint', () => {
   it('aceita o nome do backup (com ou sem /backups/), a data e hora UTC e importacao; recusa o resto, data que não existe e ponto no futuro', () => {
@@ -44,6 +55,27 @@ describe('parseRestorePoint', () => {
     }
     expect(parseRestorePoint(undefined, NOW)).toBeNull();
     expect(RESTORE_POINT_HELP).toContain('recjota-AAAAMMDD-HHMMSS.sql.gz');
+  });
+
+  it('o nome da cópia cifrada de fora (.gpg) é o mesmo ponto; o ponto no futuro tem motivo próprio, com o rótulo para a mensagem', () => {
+    const backup = parseRestorePoint('recjota-20261212-023000.sql.gz', NOW);
+    expect(parseRestorePoint('recjota-20261212-023000.sql.gz.gpg', NOW)?.key).toBe(backup?.key);
+    expect(parseRestorePoint('/backups/recjota-20261212-023000.sql.gz.gpg', NOW)?.key).toBe(
+      backup?.key,
+    );
+    expect(readRestorePoint('2027-01-01 10:00', NOW)).toEqual({
+      ok: false,
+      reason: 'future',
+      label: '2027-01-01 10:00 UTC',
+    });
+    expect(readRestorePoint('recjota-20261213-023000.sql.gz', NOW)).toMatchObject({
+      reason: 'future',
+      label: '2026-12-13 02:30 UTC',
+    });
+    expect(readRestorePoint('ontem', NOW)).toEqual({ ok: false, reason: 'format' });
+    expect(RESTORE_POINT_FUTURE('2027-01-01 10:00 UTC', '2026-12-12 15:00 UTC')).toContain(
+      'está no futuro (agora são 2026-12-12 15:00 UTC)',
+    );
   });
 });
 
@@ -91,21 +123,99 @@ describe('guardPlan', () => {
 });
 
 describe('laravelRollbackSql', () => {
-  it('cancela o publicado de qualquer situação menos publicado e cancelado, devolve o alterado a rascunho, revoga os links e não lembra o pedido; a conferência cobre os dois grupos', () => {
+  it('cancela o publicado de qualquer situação menos publicado e cancelado, devolve o alterado a rascunho, sobe a versão (o pedido antigo não decide), revoga os links e não lembra o pedido; a conferência cobre os dois grupos e o pedido pendente da versão atual', () => {
     const result = laravelRollbackSql([A], [B]);
+    const targets = `ulid IN ('${A}', '${B}')`;
     expect(result?.statements).toEqual([
       `UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN ('${A}') AND status NOT IN ('published', 'canceled');`,
       `UPDATE posts SET status = 'draft', next_attempt_at = NULL, locked_at = NULL WHERE ulid IN ('${B}') AND status NOT IN ('published', 'canceled', 'draft');`,
-      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ulid IN ('${A}', '${B}'));`,
-      `UPDATE approvals SET reminded_at = UTC_TIMESTAMP() WHERE status = 'pending' AND reminded_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ulid IN ('${A}', '${B}'));`,
+      `UPDATE posts SET current_version = current_version + 1 WHERE (${targets}) AND status <> 'published';`,
+      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${targets});`,
+      `UPDATE approvals SET reminded_at = UTC_TIMESTAMP() WHERE status = 'pending' AND reminded_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${targets});`,
     ]);
     expect(result?.check).toBe(
-      `SELECT ulid, status FROM posts WHERE (ulid IN ('${A}') AND status NOT IN ('published', 'canceled')) OR (ulid IN ('${B}') AND status NOT IN ('published', 'canceled', 'draft'));`,
+      `SELECT ulid, status FROM posts WHERE (ulid IN ('${A}') AND status NOT IN ('published', 'canceled')) OR (ulid IN ('${B}') AND status NOT IN ('published', 'canceled', 'draft')) OR ((${targets}) AND status <> 'published' AND EXISTS (SELECT 1 FROM approvals WHERE approvals.post_id = posts.id AND approvals.status = 'pending' AND approvals.post_version = posts.current_version));`,
     );
     expect(laravelRollbackSql([], [])).toBeNull();
     // Só ULIDs válidos vão para o texto colado no phpMyAdmin.
     expect(laravelRollbackSql(["x') OR 1=1 -- "], [])).toBeNull();
+    expect(laravelRollbackSql([], [], ["x') OR 1=1 -- "])).toBeNull();
     // Um post nos dois grupos fica só no dos publicados.
-    expect(laravelRollbackSql([A], [A])?.statements).toHaveLength(3);
+    expect(laravelRollbackSql([A], [A])?.statements).toHaveLength(4);
+  });
+
+  it('cliente excluído (LGPD) no sistema novo: os posts dele vão a "Cancelado" pelo client_id, sobem de versão, perdem os links e o lembrete; a conferência os cobre; só ele já basta para haver SQL', () => {
+    const ofErased = `client_id IN (SELECT id FROM clients WHERE ulid IN ('${C}'))`;
+    const only = laravelRollbackSql([], [], [C, C]);
+    expect(only?.statements).toEqual([
+      `UPDATE posts SET status = 'canceled', next_attempt_at = NULL, locked_at = NULL WHERE ${ofErased} AND status NOT IN ('published', 'canceled');`,
+      `UPDATE posts SET current_version = current_version + 1 WHERE (${ofErased}) AND status <> 'published';`,
+      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${ofErased});`,
+      `UPDATE approvals SET reminded_at = UTC_TIMESTAMP() WHERE status = 'pending' AND reminded_at IS NULL AND post_id IN (SELECT id FROM posts WHERE ${ofErased});`,
+    ]);
+    expect(only?.check).toContain(`(${ofErased} AND status NOT IN ('published', 'canceled'))`);
+    const both = laravelRollbackSql([A], [], [C]);
+    expect(both?.statements.at(-1)).toContain(
+      `post_id IN (SELECT id FROM posts WHERE ulid IN ('${A}') OR ${ofErased})`,
+    );
+  });
+
+  it('acessos retirados pelo sistema novo: revoga links e convites, desconecta contas (sem token) e nuvens, desativa pessoas e remove o acesso a cliente (o único DELETE); a conferência os cobre num SELECT só (UNION ALL); sozinhos já bastam para haver SQL, e só ULIDs válidos entram', () => {
+    const L = '01K0000000000000000000AK01';
+    const N = '01K0000000000000000000NV01';
+    const S = '01K0000000000000000000SA01';
+    const G = '01K0000000000000000000NC01';
+    const U = '01K0000000000000000000AA01';
+    const result = laravelRollbackSql([], [], [], {
+      approvalLinks: [L, L, "x') OR 1=1 -- "],
+      invitations: [N],
+      instagramAccounts: [S],
+      cloudConnections: [G],
+      people: [U],
+      memberships: [membershipKey(U, C), "x') OR 1=1 --:y"],
+    });
+    expect(result?.statements).toEqual([
+      `UPDATE approval_links SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${L}');`,
+      `UPDATE invitations SET revoked_at = UTC_TIMESTAMP() WHERE revoked_at IS NULL AND ulid IN ('${N}');`,
+      `UPDATE social_accounts SET deleted_at = COALESCE(deleted_at, UTC_TIMESTAMP()), access_token = NULL, refresh_token = NULL WHERE ulid IN ('${S}');`,
+      `UPDATE cloud_connections SET access_token = NULL, refresh_token = NULL, token_expires_at = NULL, status = 'revoked' WHERE ulid IN ('${G}');`,
+      `UPDATE users SET is_active = 0 WHERE ulid IN ('${U}');`,
+      `DELETE FROM client_user WHERE (user_id, client_id) IN (SELECT u.id, c.id FROM users u, clients c WHERE (u.ulid, c.ulid) IN (('${U}', '${C}')));`,
+    ]);
+    expect(result?.check.split(' UNION ALL ')).toHaveLength(6);
+    expect(result?.check).toContain(
+      `SELECT ulid, 'pessoa ativa' FROM users WHERE is_active <> 0 AND ulid IN ('${U}')`,
+    );
+    expect(result?.check.endsWith(';')).toBe(true);
+    // Com posts, a conferência dos posts vem primeiro e as dos acessos se somam a ela.
+    const both = laravelRollbackSql([A], [], [], { ...NO_REVOKED_ACCESS, people: [U] });
+    expect(both?.check).toMatch(
+      /^SELECT ulid, status FROM posts WHERE .* UNION ALL SELECT ulid, 'pessoa ativa' FROM users/,
+    );
+    expect(
+      laravelRollbackSql([], [], [], { ...NO_REVOKED_ACCESS, memberships: ['nada'] }),
+    ).toBeNull();
+  });
+});
+
+describe('acessos retirados', () => {
+  it('a chave do acesso a cliente é pessoa:cliente em maiúsculas; soma sem repetir; o resumo diz só os tipos que há', () => {
+    const U = '01k0000000000000000000aa01';
+    expect(membershipKey(U, C)).toBe(`${U.toUpperCase()}:${C}`);
+    expect(isMembershipKey(membershipKey(U, C))).toBe(true);
+    expect(parseMembershipKey(membershipKey(U, C))).toEqual({ user: U.toUpperCase(), client: C });
+    expect(parseMembershipKey(`${A}`)).toBeNull();
+    const merged = mergeRevokedAccess(
+      { ...NO_REVOKED_ACCESS, approvalLinks: [A], people: [B] },
+      { ...NO_REVOKED_ACCESS, approvalLinks: [A, B] },
+    );
+    expect(merged.approvalLinks).toEqual([A, B]);
+    expect(revokedAccessCount(merged)).toBe(3);
+    expect(revokedAccessSummary(revokedAccessCounts(merged))).toBe(
+      '2 link(s) de aprovação revogado(s) e 1 pessoa(s) desativada(s)',
+    );
+    expect(revokedAccessSummary(revokedAccessCounts(NO_REVOKED_ACCESS))).toBe(
+      'nenhum acesso retirado',
+    );
   });
 });

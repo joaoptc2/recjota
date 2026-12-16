@@ -1,11 +1,11 @@
 import 'server-only';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, notInArray, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { clients, posts, socialAccounts } from '@/server/db/schema';
 import { postScopes } from '@/server/modules/posts/scopes';
-import type { PostStatus, PostType } from '@/shared/enums';
+import { PostStatus, type PostType } from '@/shared/enums';
 import { isApprovedVersionCurrent, requiresApproval } from '@/shared/rules/post-lifecycle';
 
 export interface DuePost {
@@ -75,4 +75,45 @@ export async function listPostsDueForPublishing(
       caption,
     }));
   return { posts: due.slice(0, limit), truncated: rows.length > limit };
+}
+
+/**
+ * Tudo o que ainda pode sair, sem a lista do `posts:before-restore` (o banco antigo se perdeu,
+ * DEPLOY.md 8.4; `cli posts:due --sem-lista`): todo post não excluído, de cliente não arquivado, que
+ * não está "Publicado" nem "Cancelado" — o que o worker publicaria agora ou na data, e o que sairia
+ * por uma aprovação do cliente (aguardando, em revisão, com ajustes pedidos, reprovado ou rascunho
+ * reenviado; sem data, sai assim que aprovado). Restaurado de um backup, um post publicado depois
+ * dele volta num desses estados.
+ */
+export async function listPostsThatMayStillGoOut(
+  ctx: RequestContext,
+  limit: number,
+): Promise<{ posts: DuePost[]; truncated: boolean }> {
+  const rows = await getDb()
+    .select({
+      ulid: posts.ulid,
+      clientName: clients.name,
+      accountUsername: socialAccounts.username,
+      type: posts.type,
+      status: posts.status,
+      scheduledAt: posts.scheduledAt,
+      caption: posts.caption,
+    })
+    .from(posts)
+    .innerJoin(clients, eq(clients.id, posts.clientId))
+    .leftJoin(
+      socialAccounts,
+      and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
+    )
+    .where(
+      and(
+        tenantScope(ctx, posts.clientId),
+        postScopes.notDeleted(),
+        isNull(clients.deletedAt),
+        notInArray(posts.status, [PostStatus.Published, PostStatus.Canceled]),
+      ),
+    )
+    .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id))
+    .limit(limit + 1);
+  return { posts: rows.slice(0, limit), truncated: rows.length > limit };
 }

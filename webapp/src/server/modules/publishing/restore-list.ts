@@ -1,0 +1,225 @@
+import 'server-only';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { resolveStoragePath } from '@/server/storage';
+import {
+  isMembershipKey,
+  isPostUlid,
+  mergeRevokedAccess,
+  NO_REVOKED_ACCESS,
+  RESTORE_LIST_MAX_AGE_HOURS,
+  type RestorePoint,
+  type RevokedAccess,
+} from '@/shared/rules/restore-guard';
+
+/**
+ * A lista do `posts:before-restore` no volume `storage` (ARQUITETURA §32): só o arquivo, sem banco —
+ * o despachante e o importador a leem sem abrir conexão. A restauração do banco, o `dropdb` e a
+ * reimportação não a apagam.
+ */
+export const RESTORE_LIST_PATH = 'manutencao/lista-restauracao.json';
+
+const ulidList = z.array(z.string().refine(isPostUlid)).max(100_000);
+const revokedSchema = z
+  .object({
+    approvalLinks: ulidList.default([]),
+    invitations: ulidList.default([]),
+    instagramAccounts: ulidList.default([]),
+    cloudConnections: ulidList.default([]),
+    people: ulidList.default([]),
+    memberships: z.array(z.string().refine(isMembershipKey)).max(100_000).default([]),
+  })
+  .default({
+    approvalLinks: [],
+    invitations: [],
+    instagramAccounts: [],
+    cloudConnections: [],
+    people: [],
+    memberships: [],
+  });
+
+const storedListSchema = z.object({
+  format: z.literal(1),
+  point: z.string().max(64),
+  pointLabel: z.string().max(120),
+  /** O `--desde` como foi digitado (o after-restore pede o mesmo; a mensagem o repete). */
+  desde: z.string().max(120).optional(),
+  createdAt: z.iso.datetime(),
+  published: ulidList,
+  changed: ulidList,
+  /** Clientes excluídos de vez (LGPD) depois do ponto: o `posts:after-restore` refaz a exclusão. */
+  erasedClients: ulidList.default([]),
+  /** Acessos retirados depois do ponto: o `posts:after-restore` os retira de novo. */
+  revoked: revokedSchema,
+  appliedAt: z.iso.datetime().nullable(),
+});
+export type StoredRestoreList = z.infer<typeof storedListSchema>;
+
+export async function writeRestoreList(list: StoredRestoreList): Promise<void> {
+  const file = resolveStoragePath(RESTORE_LIST_PATH);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const partial = `${file}.part`;
+  await writeFile(partial, `${JSON.stringify(list, null, 2)}\n`, { mode: 0o600 });
+  await rename(partial, file);
+}
+
+type RawList = { kind: 'missing' } | { kind: 'invalid' } | { kind: 'ok'; list: StoredRestoreList };
+
+async function readRaw(): Promise<RawList> {
+  let raw: string;
+  try {
+    raw = await readFile(resolveStoragePath(RESTORE_LIST_PATH), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    throw error;
+  }
+  try {
+    const result = storedListSchema.safeParse(JSON.parse(raw));
+    return result.success ? { kind: 'ok', list: result.data } : { kind: 'invalid' };
+  } catch {
+    return { kind: 'invalid' };
+  }
+}
+
+/**
+ * A lista guardada que ainda não foi aplicada (de qualquer ponto e idade), ou `null`. Enquanto ela
+ * existe, o despachante e a rede de segurança do motor não publicam nada (o banco pode ter voltado
+ * sem o `posts:after-restore`), o `posts:due` não libera o worker e o importador manda aplicá-la.
+ */
+export async function pendingRestoreList(): Promise<StoredRestoreList | null> {
+  const read = await readRaw();
+  return read.kind === 'ok' && read.list.appliedAt === null ? read.list : null;
+}
+
+/** O `--desde` que reproduz o ponto da lista (o digitado, ou o derivado da chave). */
+export function restoreListArg(list: StoredRestoreList): string {
+  if (list.desde !== undefined && list.desde !== '') {
+    return list.desde;
+  }
+  if (list.point === 'importacao') {
+    return 'importacao';
+  }
+  return `${list.point.slice(0, 10)} ${list.point.slice(11, 16)}`;
+}
+
+const union = (...lists: ReadonlyArray<readonly string[]>) => [...new Set(lists.flat())];
+
+export interface RestoreListContent {
+  published: readonly string[];
+  changed: readonly string[];
+  erasedClients: readonly string[];
+  revoked: RevokedAccess;
+}
+
+export interface SavedRestoreList {
+  list: StoredRestoreList;
+  /**
+   * A lista ainda não aplicada que esta somou — do mesmo ponto (o banco que voltou duas vezes) ou
+   * de outro (o backup danificado trocado pelo anterior; o banco já restaurado).
+   */
+  mergedWith: StoredRestoreList | null;
+}
+
+/**
+ * Guarda a lista: só ULIDs, sem nome de cliente nem legenda. Se já há uma lista **ainda não
+ * aplicada**, de qualquer ponto e idade, soma os ULIDs dela aos de agora em vez de substituí-la: é o
+ * banco que voltou antes do `posts:after-restore` (recomeçar a importação de novo, com o fuso
+ * corrigido; restaurar outra vez o mesmo backup; restaurar o backup anterior porque o escolhido
+ * estava danificado), e o banco recém-restaurado — ou reimportado — já não mostra o que foi
+ * publicado ou retirado no primeiro. Somar é seguro: o publicado depois de um ponto também foi
+ * publicado depois de qualquer ponto anterior, cancelar o que já está no Instagram nunca publica e
+ * retirar de novo um acesso já retirado não muda nada. O publicado vence o alterado. A lista
+ * aplicada (o banco atual já tem a proteção) é substituída. O ponto e o `--desde` são os de agora.
+ */
+export async function saveRestoreList(
+  point: RestorePoint,
+  desde: string,
+  content: RestoreListContent,
+  now: Date,
+): Promise<SavedRestoreList> {
+  const previous = await readRaw();
+  const mergedWith =
+    previous.kind === 'ok' && previous.list.appliedAt === null ? previous.list : null;
+  const published = union(mergedWith?.published ?? [], content.published);
+  const list: StoredRestoreList = {
+    format: 1,
+    point: point.key,
+    pointLabel: point.label,
+    desde,
+    createdAt: now.toISOString(),
+    published,
+    changed: union(mergedWith?.changed ?? [], content.changed).filter(
+      (ulid) => !published.includes(ulid),
+    ),
+    erasedClients: union(mergedWith?.erasedClients ?? [], content.erasedClients),
+    revoked: mergeRevokedAccess(mergedWith?.revoked ?? NO_REVOKED_ACCESS, content.revoked) as {
+      approvalLinks: string[];
+      invitations: string[];
+      instagramAccounts: string[];
+      cloudConnections: string[];
+      people: string[];
+      memberships: string[];
+    },
+    appliedAt: null,
+  };
+  await writeRestoreList(list);
+  return { list, mergedWith };
+}
+
+export type ReadListResult =
+  | { kind: 'ok'; list: StoredRestoreList }
+  | { kind: 'missing' }
+  | { kind: 'invalid' }
+  | { kind: 'other_point'; list: StoredRestoreList }
+  | { kind: 'expired'; list: StoredRestoreList };
+
+/** A lista do mesmo ponto, feita há menos de 24 h (a restauração vem logo depois dela). */
+export async function readRestoreList(point: RestorePoint, now: Date): Promise<ReadListResult> {
+  const read = await readRaw();
+  if (read.kind !== 'ok') {
+    return read;
+  }
+  const { list } = read;
+  if (list.point !== point.key) {
+    return { kind: 'other_point', list };
+  }
+  const age = now.getTime() - new Date(list.createdAt).getTime();
+  if (age > RESTORE_LIST_MAX_AGE_HOURS * 3_600_000 || age < -60_000) {
+    return { kind: 'expired', list };
+  }
+  return { kind: 'ok', list };
+}
+
+/**
+ * Apaga a lista não aplicada (`posts:before-restore --descartar`: a pessoa desistiu de restaurar e
+ * o banco atual é o que estava no ar). Devolve a lista apagada, ou `null` se não havia nenhuma
+ * pendente (a aplicada fica: o after-restore a confirma de novo).
+ */
+export async function discardRestoreList(): Promise<StoredRestoreList | null> {
+  const pending = await pendingRestoreList();
+  if (pending === null) {
+    return null;
+  }
+  await rm(resolveStoragePath(RESTORE_LIST_PATH), { force: true });
+  return pending;
+}
+
+/** O comando completo da CLI no shell da VPS (o worker parado: `run`, não `exec`). */
+export const CLI_RUN = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
+
+/** O valor como o shell o recebe inteiro (`"2026-12-05 08:30"` leva aspas). */
+export function shellArg(value: string): string {
+  return /\s/.test(value) ? `"${value}"` : value;
+}
+
+/**
+ * A lista pendente explicada: o que aconteceu (o banco voltou e o `posts:after-restore` não rodou),
+ * o que o sistema faz (não publica) e os dois caminhos — aplicar ou, se a pessoa desistiu de
+ * restaurar, descartar. O mesmo texto no `posts:due`, no despachante e no importador.
+ */
+export function restorePendingMessage(list: StoredRestoreList): string {
+  return `Há uma lista do posts:before-restore (${list.pointLabel}) ainda não aplicada: o banco voltou (restauração ou recomeçar do zero) e o posts:after-restore não rodou. Enquanto ela não for aplicada, o worker não publica nada. Com o worker parado, rode ${CLI_RUN} posts:after-restore --desde=${shellArg(restoreListArg(list))} e depois o posts:due. Só se você desistiu de restaurar (o banco é o mesmo que estava no ar), descarte-a: ${CLI_RUN} posts:before-restore --descartar.`;
+}
