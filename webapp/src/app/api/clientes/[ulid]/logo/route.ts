@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext } from '@/server/authz/context';
 import type { ActionResult } from '@/server/lib/action-result';
@@ -10,11 +11,32 @@ import { ROUTES } from '@/shared/routes';
 /**
  * Logo do cliente (`GET /midia/logo/{client}` do Laravel, CLIENTES-011): só
  * com sessão e `view` no cliente (painel e portal usam a mesma rota; a
- * policy decide). WebP do disco privado, `Cache-Control: private,
- * max-age=3600`, `nosniff`. Sem sessão → 401; cliente alheio → 403; sem
- * logo, arquivo ausente ou cliente inexistente → 404.
+ * policy decide). WebP do disco privado, `nosniff`. Sem sessão → 401; cliente
+ * alheio → 403; sem logo, arquivo ausente ou cliente inexistente → 404.
+ *
+ * Cache: `private, no-cache` com `ETag` (hash do arquivo): o navegador revalida a cada uso (304
+ * sem corpo quando nada mudou) e, depois de "Sair", a revalidação sem sessão é 401 — com o
+ * `max-age=3600` de antes (o do Laravel), a logo abria do cache HTTP por até 1 hora sem sessão
+ * (revisão E3, o mesmo da entrega de mídia).
  */
-export async function GET(_request: Request, { params }: { params: Promise<{ ulid: string }> }) {
+const PRIVATE_REVALIDATE = 'private, no-cache';
+
+function logoEntityTag(content: Uint8Array): string {
+  return `"${createHash('sha256').update(content).digest('base64url').slice(0, 27)}"`;
+}
+
+function matchesEntityTag(header: string | null, etag: string): boolean {
+  if (header === null) {
+    return false;
+  }
+  const bare = etag.replace(/^W\//, '');
+  return header
+    .split(',')
+    .map((tag) => tag.trim())
+    .some((tag) => tag === '*' || tag.replace(/^W\//, '') === bare);
+}
+
+export async function GET(request: Request, { params }: { params: Promise<{ ulid: string }> }) {
   const { ulid } = await params;
   const noStore = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
   const user = await getCurrentUser();
@@ -23,12 +45,24 @@ export async function GET(_request: Request, { params }: { params: Promise<{ uli
   }
   try {
     const content = await getClientLogo(await buildRequestContext(user), ulid);
+    const etag = logoEntityTag(content);
+    if (matchesEntityTag(request.headers.get('if-none-match'), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': PRIVATE_REVALIDATE,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
     return new Response(new Uint8Array(content), {
       status: 200,
       headers: {
         'Content-Type': 'image/webp',
         'Content-Length': String(content.byteLength),
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': PRIVATE_REVALIDATE,
+        ETag: etag,
         'X-Content-Type-Options': 'nosniff',
       },
     });

@@ -1,12 +1,10 @@
 'use client';
 
 import { Menu } from 'lucide-react';
-import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { DialogContent, DialogRoot, DialogTrigger } from '@/components/ui/dialog';
-import { Icon } from '@/components/ui/icons';
 import {
   AGENCY_NAV,
   type AgencyNavKey,
@@ -14,11 +12,13 @@ import {
   agencyBottomNav,
   isNavItemActive,
 } from '@/shared/navigation';
+import { NavLink } from './nav-link';
 
 /**
  * Navegação do painel (TELAS-019 a TELAS-023, TELAS-032/034). O servidor
  * passa só as chaves que o usuário pode abrir; aqui se marca o item ativo
- * pelo caminho atual.
+ * pelo caminho atual. O item tocado mostra a espera até a tela nova chegar
+ * (`NavLink`, ARQUITETURA §15).
  */
 
 function itemsFor(keys: readonly AgencyNavKey[]) {
@@ -30,7 +30,16 @@ const ITEM_BASE = 'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-med
 const ITEM_ACTIVE = 'bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-300';
 const ITEM_IDLE = 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800';
 
-function NavList({ keys, onNavigate }: { keys: readonly AgencyNavKey[]; onNavigate?: () => void }) {
+function NavList({
+  keys,
+  onNavigate,
+  onPendingChange,
+}: {
+  keys: readonly AgencyNavKey[];
+  /** Clique num item (`sameUrl`: o item leva à tela que já está aberta, sem nada a esperar). */
+  onNavigate?: (sameUrl: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}) {
   const pathname = usePathname();
   return (
     <ul className="space-y-1">
@@ -38,15 +47,19 @@ function NavList({ keys, onNavigate }: { keys: readonly AgencyNavKey[]; onNaviga
         const active = isNavItemActive(item, pathname);
         return (
           <li key={item.key}>
-            <NextLink
+            <NavLink
               href={item.href}
+              icon={item.icon}
+              iconClassName="shrink-0"
               aria-current={active ? 'page' : undefined}
               className={cn(ITEM_BASE, active ? ITEM_ACTIVE : ITEM_IDLE)}
-              onClick={onNavigate}
+              onClick={() =>
+                onNavigate?.(item.href === `${window.location.pathname}${window.location.search}`)
+              }
+              onPendingChange={onPendingChange}
             >
-              <Icon name={item.icon} className="shrink-0" />
               <span className="truncate">{item.label}</span>
-            </NextLink>
+            </NavLink>
           </li>
         );
       })}
@@ -95,18 +108,18 @@ export function AgencyBottomNav({ keys }: { keys: readonly AgencyNavKey[] }) {
       {items.map((item) => {
         const active = isNavItemActive(item, pathname);
         return (
-          <NextLink
+          <NavLink
             key={item.key}
             href={item.href}
+            icon={item.icon}
             aria-current={active ? 'page' : undefined}
             className={cn(
               'flex flex-col items-center gap-1 py-2.5 text-[11px] font-medium',
               active ? 'text-brand-600 dark:text-brand-400' : 'text-slate-500 dark:text-slate-400',
             )}
           >
-            <Icon name={item.icon} />
             {item.label}
-          </NextLink>
+          </NavLink>
         );
       })}
     </nav>
@@ -132,6 +145,8 @@ export function AgencyMenuDrawer({
 }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
+  /** Houve espera desde o toque (a gaveta fecha quando ela termina: a tela nova chegou). */
+  const waited = useRef(false);
 
   // Fecha ao trocar de página (inclusive pelo botão voltar).
   useEffect(() => {
@@ -139,6 +154,18 @@ export function AgencyMenuDrawer({
       setOpen(false);
     }
   }, [pathname]);
+
+  // A gaveta continua aberta enquanto a tela tocada não chega, com o item indicando a espera e o
+  // foco nele (ARQUITETURA §15, "Espera na navegação"); fechava no toque e a tela antiga ficava,
+  // sem sinal nenhum. Fecha quando a espera termina, mesmo sem trocar de caminho.
+  const onPendingChange = useCallback((pending: boolean) => {
+    if (pending) {
+      waited.current = true;
+    } else if (waited.current) {
+      waited.current = false;
+      setOpen(false);
+    }
+  }, []);
 
   return (
     <DialogRoot open={open} onOpenChange={setOpen}>
@@ -152,7 +179,16 @@ export function AgencyMenuDrawer({
       <DialogContent title={agencyName} side="left">
         <p className="text-xs text-slate-500 dark:text-slate-400">Painel da agência</p>
         <nav className="mt-4 flex-1 overflow-y-auto" aria-label="Menu">
-          <NavList keys={keys} onNavigate={() => setOpen(false)} />
+          <NavList
+            keys={keys}
+            onNavigate={(sameUrl) => {
+              // A tela que já está aberta: nada a esperar.
+              if (sameUrl) {
+                setOpen(false);
+              }
+            }}
+            onPendingChange={onPendingChange}
+          />
         </nav>
         <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
           <p className="px-3 text-sm font-medium [overflow-wrap:anywhere]">{userName}</p>

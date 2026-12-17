@@ -9,14 +9,19 @@ import { readSecretColumn } from '@/server/modules/instagram/tokens';
 import type { MediaAssetRow } from '@/server/modules/media/queries';
 import { ConnectionStatus } from '@/shared/enums/connection-status';
 import { accountHandle } from '@/shared/rules/posts';
-import { disconnectedAccountMessage, PUBLISHING_MESSAGES } from '@/shared/rules/publishing';
+import {
+  accountRemovedMessage,
+  disconnectedAccountMessage,
+  PUBLISHING_MESSAGES,
+} from '@/shared/rules/publishing';
 
 /**
  * Leituras do motor (`LoadsPublishingPost`, INSTAGRAM-057): job não tem usuário, então o
  * escopo de tenant é o de sistema, **explícito** (INSTAGRAM-171), em toda leitura de tabela com
  * `client_id` (nenhuma consulta solta, como em `media/jobs.ts`, B2-A3). O post excluído (soft
- * delete) não carrega — o job não faz nada; a conta social excluída ("Desconectar") não
- * carrega pela relação e conta como "sem conta" (INSTAGRAM-229).
+ * delete) não carrega — o job não faz nada; a conta social excluída ("Desconectar") carrega,
+ * para a falha dizer que ela foi desconectada (com o @) em vez de "sem conta vinculada"
+ * (INSTAGRAM-229; revisão E3).
  */
 
 export type EnginePostRow = typeof posts.$inferSelect;
@@ -73,7 +78,10 @@ export async function loadEngineClient(db: DbOrTx, clientId: number): Promise<En
   return client;
 }
 
-/** Conta do post, sem as desconectadas (soft delete), ou `null`. */
+/**
+ * Conta do post, **inclusive a desconectada** (soft delete do "Desconectar"), ou `null` sem
+ * conta. Quem publica confere `accountProblem` antes: a desconectada nunca publica.
+ */
 export async function loadEngineAccount(
   db: DbOrTx,
   socialAccountId: number | null,
@@ -88,7 +96,6 @@ export async function loadEngineAccount(
       and(
         tenantScope(systemContext(), socialAccounts.clientId),
         eq(socialAccounts.id, socialAccountId),
-        isNull(socialAccounts.deletedAt),
       ),
     )
     .limit(1);
@@ -96,9 +103,11 @@ export async function loadEngineAccount(
 }
 
 /**
- * Conta inválida para publicar (INSTAGRAM-060, INSTAGRAM-147): sem conta, conta de outro
- * cliente (a desconectada pode ter passado para outro cliente) ou conta que precisa reconectar
- * (`connection_status` ≠ `connected`). Devolve a mensagem, ou `null` com a conta em ordem.
+ * Conta inválida para publicar (INSTAGRAM-060, INSTAGRAM-147): sem conta, conta desconectada
+ * pelo "Desconectar" (soft delete: mensagem própria com o @, que a reconexão conta), conta de
+ * outro cliente (a desconectada pode ter passado para outro cliente) ou conta que precisa
+ * reconectar (`connection_status` ≠ `connected`). Devolve a mensagem, ou `null` com a conta em
+ * ordem.
  */
 export function accountProblem(
   post: Pick<EnginePostRow, 'clientId'>,
@@ -106,6 +115,9 @@ export function accountProblem(
 ): string | null {
   if (account === null) {
     return PUBLISHING_MESSAGES.noAccount;
+  }
+  if (account.deletedAt !== null) {
+    return accountRemovedMessage(accountHandle(account));
   }
   if (account.clientId !== post.clientId) {
     return PUBLISHING_MESSAGES.accountOfOtherClient;

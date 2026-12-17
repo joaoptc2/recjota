@@ -96,7 +96,9 @@ const portalRowColumns = {
  * "Seu painel" (`/portal`, APROVACAO-067, APROVACAO-132 a APROVACAO-135):
  * os posts aguardando o cliente (por data, os sem data primeiro, como o
  * MySQL, APROVACAO-295), o prazo mais próximo — só dos pedidos da versão
- * atual (APROVACAO-192) —, as próximas publicações (6 na lista; o indicador
+ * atual (APROVACAO-192) —, o caminho para Aprovações ("Decidir" só com algum
+ * pedido pendente da versão atual; sem ele, "Ver", como para o visualizador),
+ * as próximas publicações (6 na lista; o indicador
  * conta todas, APROVACAO-207) e os publicados no mês **no fuso de cada
  * cliente** (no Laravel, o mês UTC, TELAS-224). `/portal` não chama policy,
  * como no Laravel (TELAS-419): só o escopo.
@@ -175,6 +177,29 @@ export async function getPortalHome(
           .orderBy(asc(approvals.dueAt))
           .limit(1);
 
+  // Algum post aguardando tem pedido pendente da versão atual (o mesmo predicado da decisão na
+  // página do post e na fila): só então o caminho é "Decidir em Aprovações". O post aprovado e
+  // editado depois volta a aguardar o cliente sem pedido (APROVACAO-285): conta na faixa, como
+  // no Laravel (APROVACAO-331), mas não há o que decidir até a equipe reenviar.
+  const [decidable] =
+    !canDecide || awaitingRows.length === 0
+      ? []
+      : await db
+          .select({ postId: approvals.postId })
+          .from(approvals)
+          .innerJoin(posts, eq(posts.id, approvals.postId))
+          .where(
+            and(
+              inArray(
+                approvals.postId,
+                awaitingRows.map((row) => row.id),
+              ),
+              eq(approvals.status, ApprovalStatus.Pending),
+              eq(approvals.postVersion, posts.currentVersion),
+            ),
+          )
+          .limit(1);
+
   const upcomingRows = await db
     .select(portalRowColumns)
     .from(posts)
@@ -227,7 +252,9 @@ export async function getPortalHome(
   const dueAt = deadline?.dueAt ?? null;
   return {
     hasClients: true,
-    canDecide,
+    // Quem decide **e** tem o que decidir agora (o rótulo do caminho para Aprovações); a faixa
+    // usa a permissão sozinha ("aguarda sua aprovação" para quem decide, APROVACAO-331).
+    canDecide: canDecide && decidable !== undefined,
     awaiting: awaitingRows.map((row) => toItem(row, 70, 'Sem legenda', showClient).item),
     awaitingTitle:
       awaitingRows.length === 0 ? null : portalAwaitingTitle(awaitingRows.length, canDecide),

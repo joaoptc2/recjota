@@ -157,6 +157,60 @@ describe('dois workers no mesmo post', () => {
     http.assertDone();
   });
 
+  it('a conexão da trava do post cai antes do media_publish (Postgres reiniciado): o passo para sem publicar nem marcar, sem jobs seguintes; o job seguinte pega a trava e publica uma vez só', async () => {
+    const setup = await publishablePost({
+      now: NOW,
+      status: 'publishing',
+      post: { externalContainerId: '17889455560051444', containerCreatedAt: NOW, lockedAt: NOW },
+    });
+    const { getPool } = await import('@/server/db/client');
+    const pool = getPool();
+    const originalConnect = pool.connect.bind(pool);
+    // Só a conexão da trava do primeiro job: logo depois de pegar a trava, o Postgres derruba a
+    // sessão (a trava some com ela) e o passo segue com as outras conexões do pool.
+    const spy = vi.spyOn(pool, 'connect').mockImplementationOnce(async () => {
+      const client = await originalConnect();
+      const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = async (
+        ...args: unknown[]
+      ) => {
+        const result = await query(...args);
+        if (typeof args[0] === 'string' && args[0].includes('pg_try_advisory_lock')) {
+          const { rows } = (await query('select pg_backend_pid() as pid')) as {
+            rows: Array<{ pid: number }>;
+          };
+          const ended = new Promise<void>((resolve) => client.once('end', () => resolve()));
+          await pool.query('select pg_terminate_backend($1)', [rows[0]?.pid]);
+          await ended;
+        }
+        return result;
+      };
+      return client;
+    });
+    let lost: Awaited<ReturnType<typeof runPublishContainer>>;
+    try {
+      lost = await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lost.outcome).toBe('lock_lost');
+    expect(lost.followUps).toEqual([]);
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(0);
+    const row = await postRow(setup.post.id);
+    expect(row.status).toBe(PostStatus.Publishing);
+    // Nem a marca de media_publish sem resposta entrou: nada foi chamado.
+    expect(row.publishMeta ?? {}).toEqual({});
+    expect(harness.enqueued).toEqual([]);
+
+    mockPublish(http, setup.account.externalId);
+    mockPermalink(http);
+    expect(
+      (await runPublishContainer({ postId: setup.post.id, version: 1 }, harness.deps(NOW))).outcome,
+    ).toBe('published');
+    expect(callsTo(http, 'POST', `/${setup.account.externalId}/media_publish`)).toHaveLength(1);
+    http.assertDone();
+  });
+
   it('duas checagens que veem ERROR: uma falha tratada e um aviso por pessoa', async () => {
     const setup = await publishablePost({
       now: NOW,

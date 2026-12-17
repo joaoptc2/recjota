@@ -19,6 +19,7 @@ import {
   EXPORT_NONCE_FIELD,
   EXPORT_PRECHECK_HEADER,
   EXPORT_STARTED_COOKIE,
+  exportStartedCookieName,
   LGPD_MESSAGES,
 } from '@/shared/rules/lgpd';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -508,13 +509,15 @@ describe('exportação LGPD do cliente', () => {
       [],
     );
 
-    // O envio do formulário com o valor da página: o .zip, e o cookie curto com o mesmo valor.
+    // O envio do formulário com o valor da página: o .zip, e o cookie curto com o mesmo valor no
+    // nome (um por envio: duas abas exportando juntas não apagam o aviso uma da outra).
     const nonce = 'pagina_Ab-12_cd34EF56';
     const real = await exportRequest(client.ulid, { nonce });
     expect(real.status).toBe(200);
     expect(real.headers.get('content-type')).toBe('application/zip');
     const cookie = real.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`${EXPORT_STARTED_COOKIE}=${nonce};`);
+    expect(exportStartedCookieName(nonce)).toBe(`${EXPORT_STARTED_COOKIE}_${nonce}`);
+    expect(cookie).toMatch(new RegExp(`^${exportStartedCookieName(nonce)}=1;`));
     expect(cookie).toMatch(/Path=\//);
     expect(cookie).toMatch(/Max-Age=120/);
     expect(cookie).toMatch(/SameSite=Lax/);
@@ -617,7 +620,7 @@ describe('exportação LGPD do cliente', () => {
     const nonce = 'pagina_Ab-12_cd34EF56';
     const ok = await exportRequest(client.ulid, { nonce });
     expect(ok.status).toBe(200);
-    expect(ok.headers.get('set-cookie') ?? '').toContain(`${EXPORT_STARTED_COOKIE}=${nonce};`);
+    expect(ok.headers.get('set-cookie') ?? '').toContain(`${exportStartedCookieName(nonce)}=1;`);
     await ok.body?.cancel();
     await vi.waitFor(() => expect(activeExportCount()).toBe(0));
   });

@@ -116,6 +116,7 @@ export const mailTemplates = {
   'user-invited': define({
     schema: userInvitedData,
     sensitive: true,
+    aboutClient: (data) => data.clientName !== null,
     subject: (_data, branding) => `Convite para o ${branding.name}`,
     text: (data, branding) =>
       [
@@ -134,6 +135,7 @@ export const mailTemplates = {
   'approval-requested': define({
     schema: approvalRequestedData,
     sensitive: true,
+    aboutClient: () => true,
     subject: (data) => `Aprovação pendente — ${data.clientName}`,
     text: (data, branding) => {
       const greeting = firstName(data.recipientName);
@@ -166,6 +168,7 @@ export const mailTemplates = {
   'approval-deadline': define({
     schema: approvalDeadlineData,
     sensitive: true,
+    aboutClient: () => true,
     subject: (data) => `Faltam poucas horas — ${data.clientName}`,
     text: (data, branding) =>
       [
@@ -185,6 +188,7 @@ export const mailTemplates = {
   'approval-decided': define({
     schema: approvalDecidedData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `${deciderLabel(data)} ${data.verb} um post — ${data.clientName}`,
     text: (data, branding) =>
       [

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Locator, Page, Route, TestInfo } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { planningClient, suffix, withDatabase } from './planning-helpers';
+import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
 
 /**
  * Fluxos de clientes e usuários (Fase B, passo 1), no celular (390 px) e no
@@ -50,7 +50,9 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   const name = unique(testInfo, "Padaria D'Ouro");
   const email = `aprovador-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
 
-  await login(page, DEMO.owner.email);
+  // Owner só deste teste: o limite de 30 convites por hora é por pessoa, e com o owner do seed
+  // as repetições (`--repeat-each`) e os outros testes que convidam o esgotavam.
+  await login(page, await ownerOfTest('clientes'));
   await expect(page).toHaveURL(/\/painel$/);
   const ulid = await createClientAsOwner(page, name);
 
@@ -82,9 +84,12 @@ test('owner cria cliente, edita dados, logo e configuração e convida um usuár
   await expect(
     page.getByText('O prazo de decisão precisa ser de pelo menos 1 hora.'),
   ).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: 'Salvar configuração de aprovação' }),
-  ).toBeFocused();
+  // Erro de campo: o foco vai ao campo recusado, que o leitor de tela lê com a
+  // mensagem (TELAS-ERRO-DE-CAMPO-SEM-AVISO; sucesso e erro geral seguem no botão).
+  await expect(page.getByLabel('Prazo de decisão (horas)')).toBeFocused();
+  await expect(page.getByLabel('Prazo de decisão (horas)')).toHaveAccessibleDescription(
+    /O prazo de decisão precisa ser de pelo menos 1 hora\./,
+  );
   await page.getByLabel('Prazo de decisão (horas)').fill('24');
   await page.getByRole('button', { name: 'Salvar configuração de aprovação' }).click();
   await expect(
@@ -403,12 +408,18 @@ test('Configurações: owner vê equipe e convites; cor inválida mostra o erro 
   await expect(gestor).toContainText('Gestor de contas');
   await expect(gestor.getByRole('button', { name: 'Desativar' })).toBeVisible();
 
+  // Um e-mail de suporte válido (o do .env do e2e vem vazio): só a cor é recusada.
+  await page.getByLabel('E-mail de suporte').fill('suporte@agencia-demo.test');
   await page.getByRole('textbox', { name: 'Cor primária' }).fill('roxo');
   await page.getByRole('button', { name: 'Salvar dados da agência' }).click();
   await expect(
     page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
   ).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Salvar dados da agência' })).toBeFocused();
+  // O foco vai ao campo recusado, lido com a mensagem (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
+  await expect(page.getByRole('textbox', { name: 'Cor primária' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Cor primária' })).toHaveAccessibleDescription(
+    /A cor precisa estar no formato #RRGGBB/,
+  );
   // Nada mudou: o nome da agência continua o do .env do e2e.
   await page.reload();
   await expect(page.getByLabel('Nome da agência')).toHaveValue('Agência Demo');
@@ -576,7 +587,8 @@ test('nomes, e-mails e endereços longos sem espaço não alargam as telas de cl
     'https://www.exemplo-de-marca.com.br/manual-da-marca/versao-final-aprovada-2026.pdf';
   const person = E2E_USERS.longNames;
 
-  await login(page, DEMO.owner.email);
+  // Owner só deste teste (o limite de convites por hora é por pessoa).
+  await login(page, await ownerOfTest('clientes'));
   await expect(page).toHaveURL(/\/painel$/);
   const ulid = await createClientAsOwner(page, name);
   await expectNoHorizontalScroll(page);
@@ -673,7 +685,8 @@ test('sem conexão: "Cadastrar cliente" e "Enviar convite" guardam o que foi pre
   const name = unique(testInfo, 'Cliente sem rede');
   const email = `sem-rede-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
 
-  await login(page, DEMO.owner.email);
+  // Owner só deste teste (o limite de convites por hora é por pessoa).
+  await login(page, await ownerOfTest('clientes'));
   await expect(page).toHaveURL(/\/painel$/);
   await page.goto('/painel/clientes/novo');
   const nameField = page.getByLabel('Nome do cliente');

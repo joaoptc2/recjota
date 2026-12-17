@@ -49,9 +49,20 @@ function state(): DbState {
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });
-  pool.on('error', (error) => {
-    logger.error({ err: error }, 'Erro numa conexão ociosa do Postgres');
+  // O pool só ouve `error` nas conexões ociosas: ao emprestar uma conexão ele tira o próprio
+  // ouvinte. Emprestada (a trava de sessão do motor e do batimento, toda transação), a queda da
+  // conexão (Postgres reiniciado, OOM, `pg_terminate_backend`, failover) emitia `error` sem
+  // ouvinte e o processo inteiro caía — no worker, com todos os jobs em andamento (revisão E3).
+  // Com um ouvinte em toda conexão nova, a consulta em andamento rejeita, a conexão sai do pool
+  // na devolução (o node-postgres a marca como não utilizável) e o processo segue.
+  pool.on('connect', (client) => {
+    client.on('error', (error) => {
+      logger.warn({ err: error }, 'Conexão do Postgres perdida');
+    });
   });
+  // A conexão ociosa que cai também passa pelo ouvinte acima, que registra; este só existe
+  // porque um `error` do pool sem ouvinte derrubaria o processo.
+  pool.on('error', () => undefined);
   const created: DbState = { pool, db: drizzle({ client: pool, schema }), url };
   holder[GLOBAL_KEY] = created;
   return created;

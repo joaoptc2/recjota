@@ -24,7 +24,36 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+/** As classes do `seletor { @apply ...; }` de uma folha (a do Laravel quebra a linha). */
+function applied(sheet: string, selector: string): string[] {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\:]/g, '\\$&');
+  const match = new RegExp(`(?:^|\\s)${escaped}\\s*\\{\\s*@apply ([^;]*);`, 'm').exec(sheet);
+  return match?.[1]?.split(/\s+/).filter(Boolean) ?? [];
+}
+
 describe('tema e CSS', () => {
+  const laravel = readFileSync(join(ROOT, '..', 'resources/css/app.css'), 'utf8');
+
+  it('base igual à do app.css do Laravel: fundo slate-50 e texto slate-900 (escuro slate-950 e slate-100), antialias, sem destaque de toque e foco visível de 2 px brand-500 com afastamento (TELAS-045)', () => {
+    for (const selector of ['body', ':focus-visible']) {
+      expect(applied(laravel, selector).length).toBeGreaterThan(2);
+      expect(applied(css, selector)).toEqual(applied(laravel, selector));
+    }
+    expect(css).toMatch(/html\s*\{[^}]*-webkit-tap-highlight-color:\s*transparent;/);
+  });
+
+  it('.card, .badge, .btn-primary, .btn-secondary, .input e .label com as classes do app.css do Laravel; só o placeholder do .input é outro (B-27) e o aria-disabled repete o disabled (TELAS-046)', () => {
+    for (const selector of ['.card', '.badge', '.btn-primary', '.btn-secondary', '.label']) {
+      expect(applied(laravel, selector).length).toBeGreaterThan(3);
+      expect(applied(css, selector)).toEqual(expect.arrayContaining(applied(laravel, selector)));
+    }
+    const input = applied(laravel, '.input');
+    expect(input).toContain('placeholder:text-slate-400');
+    expect(applied(css, '.input')).toEqual(
+      expect.arrayContaining(input.filter((token) => token !== 'placeholder:text-slate-400')),
+    );
+  });
+
   it('variante dark: ligada à classe .dark no <html>, não à mídia do sistema (TELAS-043)', () => {
     expect(css).toContain('@custom-variant dark (&:where(.dark, .dark *));');
     // Nenhuma outra definição da variante (a padrão do Tailwind 4 segue a mídia).

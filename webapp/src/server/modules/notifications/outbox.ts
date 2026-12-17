@@ -31,6 +31,8 @@ export interface PendingMail<N extends MailTemplateName = MailTemplateName> {
   template: N;
   to: string;
   data: MailTemplateInput<N>;
+  /** ULID do cliente de que o e-mail fala (marcador da exclusão LGPD, `MailJob.clientUlid`). */
+  clientUlid?: string | null;
 }
 
 /** Quantos e-mails e avisos entraram na fila (`queued`) e quantos não (`failed`). */
@@ -46,8 +48,17 @@ export class MailOutbox {
   private readonly pushes: QueuedPush[] = [];
   private readonly jobs: EnqueueItem[] = [];
 
-  add<N extends MailTemplateName>(template: N, to: string, data: MailTemplateInput<N>): void {
-    this.items.push({ template, to, data } as PendingMail);
+  /**
+   * Um e-mail para depois do commit. O que fala de um cliente leva `about.clientUlid` (o
+   * marcador da exclusão LGPD; sem ele, o envio desse e-mail falha como erro de programação).
+   */
+  add<N extends MailTemplateName>(
+    template: N,
+    to: string,
+    data: MailTemplateInput<N>,
+    about: { clientUlid?: string | null } = {},
+  ): void {
+    this.items.push({ template, to, data, clientUlid: about.clientUlid ?? null } as PendingMail);
   }
 
   /** Aviso no aparelho para o usuário (só sai se ele tiver aparelho inscrito e o push estiver ligado). */
@@ -111,7 +122,9 @@ export class MailOutbox {
     const templates: string[] = [];
     for (const item of mails) {
       try {
-        const prepared = prepareMail(item.template, item.to, item.data as never);
+        const prepared = prepareMail(item.template, item.to, item.data as never, {
+          clientUlid: item.clientUlid,
+        });
         if (prepared === null) {
           continue;
         }

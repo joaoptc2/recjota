@@ -24,6 +24,14 @@ export interface MailTemplateDefinition<S extends z.ZodType> {
    * e-mail sai sem ele (como o `Storage::exists` do `MonthlyReportReady`).
    */
   attachments?(data: z.output<S>): MailAttachmentRef[];
+  /**
+   * O e-mail fala de um cliente (nome, legenda, link)? Então o job leva o ULID dele
+   * (`clientUlid`, fora dos dados do template), o marcador pelo qual a exclusão LGPD tira da
+   * fila os e-mails do cliente que ainda não saíram (`purgeClientMailJobs`, ARQUITETURA §30):
+   * o pedido e o prazo de aprovação e o convite não trazem ULID nenhum nos dados. Sem o
+   * marcador, `prepareMail` recusa (erro de programação, na requisição).
+   */
+  aboutClient?(data: z.output<S>): boolean;
 }
 
 export function define<S extends z.ZodType>(definition: MailTemplateDefinition<S>) {

@@ -15,6 +15,7 @@ import {
   accountConnectedMessage,
   COMMENTS_SCOPE,
   COMMENTS_SCOPE_WARNING,
+  failedWhileDisconnectedNotice,
   INSTAGRAM_CONNECTION_MESSAGES,
   missingRequiredScopes,
   missingScopesMessage,
@@ -135,7 +136,7 @@ export async function completeInstagramConnection(
   }
 
   try {
-    const account = await withTransaction((tx) =>
+    const { account, failedWhileDisconnected } = await withTransaction((tx) =>
       persistInstagramConnection(
         tx,
         ctx,
@@ -154,7 +155,9 @@ export async function completeInstagramConnection(
     const warning = scopes.includes(COMMENTS_SCOPE) ? '' : COMMENTS_SCOPE_WARNING;
     return back(
       'success',
-      accountConnectedMessage(accountHandle(account), client.name, validUntil) + warning,
+      accountConnectedMessage(accountHandle(account), client.name, validUntil) +
+        warning +
+        failedWhileDisconnectedNotice(failedWhileDisconnected),
       account.ulid,
     );
   } catch (caught) {

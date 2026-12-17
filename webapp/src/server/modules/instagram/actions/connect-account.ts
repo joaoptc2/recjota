@@ -1,16 +1,18 @@
 import 'server-only';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, sql } from 'drizzle-orm';
 import { auditModelChange, recordActivity } from '@/server/audit';
 import type { RequestContext } from '@/server/authz/context';
 import type { Transaction } from '@/server/db/client';
-import { MorphType, socialAccounts } from '@/server/db/schema';
+import { MorphType, posts, socialAccounts } from '@/server/db/schema';
 import type { InstagramProfile, InstagramTokens } from '@/server/integrations/instagram/types';
 import type { Logger } from '@/server/lib/logger';
 import { maskSecret } from '@/server/lib/secret-mask';
 import { newUlid } from '@/server/lib/ulid';
 import { ConnectionStatus } from '@/shared/enums/connection-status';
+import { PostStatus } from '@/shared/enums/post-status';
 import { SocialPlatform } from '@/shared/enums/social-platform';
 import { accountHandle } from '@/shared/rules/posts';
+import { accountRemovedMessage } from '@/shared/rules/publishing';
 import { SocialAccountAlreadyLinkedError, type SocialAccountRow } from '../records';
 import { secretColumn } from '../tokens';
 
@@ -38,6 +40,11 @@ import { secretColumn } from '../tokens';
  * O token gravado é o **longo**, cifrado. Consentimento LGPD na auditoria (evento `consent`)
  * com o token mascarado em `token_mascarado` (a auditoria descarta qualquer chave chamada
  * `token`, mesmo mascarada: seção 5.2).
+ *
+ * Conta desconectada que volta: conta os posts **deste cliente** que falharam porque ela estava
+ * desconectada (falha com `accountRemovedMessage` do @ que ela tinha), para a tela dizer quantos
+ * precisam de "Publicar de novo" e onde estão (revisão E3). Nada volta à fila sozinho: o
+ * "Desconectar" não pausa (seção 24).
  */
 
 export interface ConnectAccountInput {
@@ -49,13 +56,19 @@ export interface ConnectAccountInput {
   defaultExpiry: Date;
 }
 
+export interface PersistedInstagramConnection {
+  account: SocialAccountRow;
+  /** Posts deste cliente que falharam porque a conta estava desconectada (0 se não estava). */
+  failedWhileDisconnected: number;
+}
+
 export async function persistInstagramConnection(
   tx: Transaction,
   ctx: RequestContext,
   input: ConnectAccountInput,
   now: Date,
   log: Logger,
-): Promise<SocialAccountRow> {
+): Promise<PersistedInstagramConnection> {
   const externalId = input.profile.igUserId;
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`social-account:instagram:${externalId}`}, 0))`,
@@ -129,7 +142,21 @@ export async function persistInstagramConnection(
     throw new Error('A conta do Instagram não foi gravada.');
   }
 
+  let failedWhileDisconnected = 0;
   if (existing !== undefined && existing.deletedAt !== null) {
+    const [failed] = await tx
+      .select({ total: count() })
+      .from(posts)
+      .where(
+        and(
+          eq(posts.socialAccountId, existing.id),
+          eq(posts.clientId, input.clientId),
+          eq(posts.status, PostStatus.Failed),
+          eq(posts.lastError, accountRemovedMessage(accountHandle(existing))),
+          isNull(posts.deletedAt),
+        ),
+      );
+    failedWhileDisconnected = failed?.total ?? 0;
     await auditModelChange(
       {
         model: 'SocialAccount',
@@ -181,5 +208,5 @@ export async function persistInstagramConnection(
     },
     'Instagram: conta conectada',
   );
-  return account;
+  return { account, failedWhileDisconnected };
 }

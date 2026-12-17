@@ -99,6 +99,7 @@ export const operationalTemplates = {
   'post-published': define({
     schema: postPublishedData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `Post publicado — ${data.clientName}`,
     text: (data, branding) =>
       [
@@ -118,6 +119,7 @@ export const operationalTemplates = {
   'post-publish-failed': define({
     schema: postPublishFailedData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `Post não publicado — ${data.clientName}`,
     text: (data, branding) =>
       [
@@ -137,6 +139,7 @@ export const operationalTemplates = {
   'post-rescheduled-by-quota': define({
     schema: postRescheduledByQuotaData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `Post adiado por limite do Instagram — ${data.clientName}`,
     text: (data, branding) =>
       [
@@ -156,6 +159,7 @@ export const operationalTemplates = {
   'social-account-expired': define({
     schema: socialAccountExpiredData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `Reconecte o Instagram de ${data.clientName}`,
     text: (data, branding) =>
       [
@@ -175,6 +179,8 @@ export const operationalTemplates = {
   'cloud-connection-expired': define({
     schema: cloudConnectionExpiredData,
     sensitive: false,
+    // Com o nome do cliente, o marcador é obrigatório (o do arquivado, "um cliente", vai também).
+    aboutClient: (data) => data.clientName !== null,
     subject: (data) =>
       `Reconecte o ${data.providerLabel} de ${clientNameOrSomeone(data.clientName)}`,
     text: (data, branding) =>
@@ -195,6 +201,7 @@ export const operationalTemplates = {
   'monthly-report-ready': define({
     schema: monthlyReportReadyData,
     sensitive: false,
+    aboutClient: () => true,
     subject: (data) => `Relatório de ${data.periodLabel} — ${data.clientName}`,
     text: (data, branding) =>
       [

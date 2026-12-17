@@ -1742,8 +1742,9 @@ describe('conta e cliente no meio do caminho', () => {
         .outcome,
     ).toBe('failed:account');
     const publishingRow = await postRow(publishing.post.id);
+    // Desconectada pelo "Desconectar": a falha diz isso, com o @ (não "sem conta vinculada").
     expect(publishingRow.lastError).toBe(
-      'O post não tem conta do Instagram vinculada. Escolha a conta e reagende.',
+      `A conta @${publishing.account.username} foi desconectada do sistema e o post não foi publicado. Conecte a conta de novo na página do cliente e use "Publicar de novo".`,
     );
     expect(http.calls()).toHaveLength(0);
   });

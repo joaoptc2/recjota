@@ -137,6 +137,8 @@ const THIRD_PARTY_VARIABLES: Readonly<Record<string, string>> = Object.freeze({
   MYSQL_PWD: 'variável do cliente mariadb: a senha sem aparecer na linha de comando',
   APP_PREVIOUS_KEYS: 'variável do .env do Laravel, copiada para LARAVEL_PREVIOUS_KEYS',
   ON_ERROR_STOP: 'variável do psql (-v ON_ERROR_STOP=1), não de ambiente',
+  NODE_OPTIONS:
+    'variável do Node: o Dockerfile a usa para carregar o docker/http-timeouts.cjs (requestTimeout desligado no web)',
 });
 
 /** NOME_COM_SUBLINHADO que não é chamada de função (UTC_TIMESTAMP() é SQL). */
@@ -2117,6 +2119,241 @@ function stopLaravelTravaProblems(text: string): Problem[] {
   return problems;
 }
 
+/**
+ * A fila do Laravel no "Parar o Laravel" (6.3): os e-mails que ainda não saíram (o pedido de
+ * aprovação com o link, o convite com o token que o banco só guarda em hash) ficam na tabela
+ * `jobs`, que o importador não traz. O passo esvazia a fila ("Processar a fila agora" do console
+ * `/manutencao`) antes de tudo, cria o `down` antes de apagar o cron (sem cron e sem `down`, o site
+ * no ar enfileira e-mails que nada mais envia) e a trava confere `jobs` vazia (`0`).
+ */
+function laravelQueueProblems(text: string): Problem[] {
+  const { body, offset } = section(text, /^### 6\.\d+ Parar o Laravel/m);
+  const at = `${DEPLOY}:${lineOf(text, offset)}`;
+  if (body === '') {
+    return [`${DEPLOY}: falta o passo "Parar o Laravel" (6.3)`];
+  }
+  const problems: Problem[] = [];
+  const trava = body.search(/\*\*Trava\b/);
+  const steps = trava < 0 ? body : body.slice(0, trava);
+  const drain = steps.search(/"Processar a fila agora"/);
+  const down = steps.search(LARAVEL_DOWN);
+  const cron = steps.search(/apague a tarefa do Laravel/);
+  if (drain < 0) {
+    problems.push(
+      `${at}: o 6.3 não esvazia a fila do Laravel ("Processar a fila agora") antes de parar: o que ficar nela nunca é enviado`,
+    );
+  } else if ((down >= 0 && drain > down) || (cron >= 0 && drain > cron)) {
+    problems.push(
+      `${at}: o 6.3 esvazia a fila depois de criar o down ou de apagar o cron (nada mais a processa)`,
+    );
+  }
+  if (down < 0 || cron < 0) {
+    problems.push(`${at}: o 6.3 não cria o arquivo down ou não apaga a tarefa do cron`);
+  } else if (cron < down) {
+    problems.push(
+      `${at}: o 6.3 apaga o cron antes de criar o down (com o site no ar e sem cron, os e-mails novos ficam presos na fila)`,
+    );
+  }
+  if (!/SELECT COUNT\(\*\) FROM jobs;[\s\S]*?`0`/.test(travaBlock(body))) {
+    problems.push(
+      `${at}: a trava do 6.3 não confere a fila do Laravel vazia (SELECT COUNT(*) FROM jobs; dando 0)`,
+    );
+  }
+  return problems;
+}
+
+/** O item de lista (`- [ ]` ou `- `) inteiro, com as linhas de continuação. */
+const LIST_ITEMS = /^- (?:\[ \] )?[^\n]*(?:\n {2,}[^\n]*)*/gm;
+
+/**
+ * O que muda para a equipe na troca: o Criador de conteúdo do Laravel agendava e mandava para
+ * aprovação; no webapp, não (POSTS-225, POSTS-226). O MANUAL diz isso numa parte própria (com o
+ * caminho para mudar o papel), o 6.1 combina com a agência quem passa a Gestor e o 6.2 avisa a
+ * equipe.
+ */
+function teamChangeProblems(deploy: string, manual: string): Problem[] {
+  const problems: Problem[] = [];
+  const part =
+    /\*\*O que muda para a equipe depois da troca\.\*\*([\s\S]*?)(?=\n\n|$(?![\s\S]))/.exec(manual);
+  if (part === null) {
+    problems.push(`${MANUAL}: falta a parte "O que muda para a equipe depois da troca"`);
+  } else {
+    for (const [pattern, what] of [
+      [/"Criador de\s+conteúdo"/, 'o "Criador de conteúdo"'],
+      [/"Agendar\s+para"/, 'a data ("Agendar para")'],
+      [/"Enviar\s+para\s+aprovação"/, 'o "Enviar para aprovação"'],
+      [/"Gestor\s+de\s+contas"/, 'quem passa a "Gestor de contas"'],
+      [/"Mudar\s+papel"/, 'onde mudar o papel ("Mudar papel")'],
+    ] as const) {
+      if (!pattern.test(part[1] ?? '')) {
+        problems.push(
+          `${MANUAL}:${lineOf(manual, part.index)}: "O que muda para a equipe depois da troca" não cita ${what}`,
+        );
+      }
+    }
+  }
+  const before = section(deploy, /^### 6\.\d+ Antes do dia/m);
+  const combine = [...before.body.matchAll(LIST_ITEMS)].some(
+    (item) => /Criador de\s+conteúdo/.test(item[0]) && /"Mudar\s+papel"/.test(item[0]),
+  );
+  if (!combine) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, before.offset)}: o 6.1 não combina quem passa a Gestor (o Criador de conteúdo não agenda nem manda para aprovação) nem diz onde mudar o papel ("Mudar papel")`,
+    );
+  }
+  const warn = section(deploy, /^### 6\.\d+ Avisar/m);
+  if (!/Criador de\s+conteúdo[^.]*\bagendar\b[^.]*aprovação/.test(warn.body)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, warn.offset)}: o aviso à equipe (6.2) não diz que o Criador de conteúdo deixa de agendar e de mandar para aprovação`,
+    );
+  }
+  return problems;
+}
+
+/**
+ * Onde refazer um papel pela tela (o `posts:after-restore` mostra os promovidos): a equipe em
+ * Configurações › "Usuários da agência" (a tela só lista a equipe); a pessoa do cliente no "Mudar
+ * papel" da página do cliente. Todo trecho que manda refazer o promovido em "Usuários da agência"
+ * cita também a página do cliente.
+ */
+function roleRedoScreenProblems(text: string): Problem[] {
+  const problems: Problem[] = [];
+  for (const block of text.split(/\n\n+/)) {
+    if (/promovid/.test(block) && /"Usuários da\s+agência"/.test(block)) {
+      if (!/página\s+do\s+cliente/.test(block)) {
+        problems.push(
+          `${DEPLOY}:${lineOf(text, text.indexOf(block))}: manda refazer o papel promovido só em "Usuários da agência", que lista só a equipe (a pessoa do cliente muda na página do cliente)`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** Segundos de uma duração do compose (`60s`, `1m30s`, `90s`). */
+function composeSeconds(value: string): number {
+  const match = /^(?:(\d+)m)?(?:(\d+)s)?$/.exec(value.trim());
+  if (match === null || (match[1] === undefined && match[2] === undefined)) {
+    return Number.NaN;
+  }
+  return Number(match[1] ?? 0) * 60 + Number(match[2] ?? 0);
+}
+
+/** O valor de uma chave de 4 espaços dentro de um serviço do docker-compose.yml. */
+function serviceSetting(yaml: string, service: string, key: string): string | null {
+  let current: string | null = null;
+  let inServices = false;
+  for (const line of yaml.split('\n')) {
+    const top = /^([a-z][\w-]*):/.exec(line);
+    if (top) {
+      inServices = top[1] === 'services';
+      current = null;
+      continue;
+    }
+    const name = /^ {2}([a-z][\w-]*):/.exec(line);
+    if (inServices && name) {
+      current = name[1] ?? null;
+      continue;
+    }
+    const setting = new RegExp(`^ {4}${key}:\\s*(\\S+)`).exec(line);
+    if (inServices && current === service && setting) {
+      return setting[1] ?? null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Encerramento gracioso: o `web` espera os envios e as exportações em andamento (o Next só sai
+ * depois de `server.close`) e o `worker` termina os jobs; sem `stop_grace_period`, o Docker manda
+ * SIGKILL em 10 s. O 10.3 diz o que cai na atualização e pede um horário sem uso.
+ */
+function shutdownGraceProblems(yaml: string, deploy: string): Problem[] {
+  const problems: Problem[] = [];
+  for (const [service, minimum] of [
+    ['web', 30],
+    ['worker', 60],
+  ] as const) {
+    const value = serviceSetting(yaml, service, 'stop_grace_period');
+    const seconds = value === null ? Number.NaN : composeSeconds(value);
+    if (!(seconds >= minimum)) {
+      problems.push(
+        `docker-compose.yml: o serviço "${service}" sem stop_grace_period de pelo menos ${minimum}s (${value ?? 'ausente'}): o Docker mata em 10 s o que estiver em andamento`,
+      );
+    }
+  }
+  const update = section(deploy, /^### 10\.3 /m);
+  if (!/envios de mídia[\s\S]*?fora do horário de uso/.test(update.body)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, update.offset)}: o 10.3 não diz que envios e exportações em curso caem na atualização nem pede um horário sem uso`,
+    );
+  }
+  return problems;
+}
+
+/**
+ * O `$` no `.env`: o compose lê o `.env` interpolando `$nome` também entre aspas duplas (só um aviso
+ * "variable is not set") e a senha chega cortada. O `.env.example` e o 4 mandam pôr entre aspas
+ * simples o valor com `$`, `#` ou espaço; o quadro do 12 explica o aviso. Nenhuma atribuição do
+ * `.env.example` (nem as dos comentários) tem `$` fora de aspas simples, salvo o `$$` entre aspas
+ * duplas.
+ */
+function envQuotingProblems(example: string, deploy: string): Problem[] {
+  const problems: Problem[] = [];
+  const header = example.slice(0, Math.max(0, example.indexOf('# ---')));
+  if (!/Valor com \$/.test(header) || !/aspas simples/.test(header)) {
+    problems.push(
+      '.env.example: o cabeçalho não diz que valor com $ (senha) vai entre aspas simples (o compose cortaria a senha)',
+    );
+  }
+  for (const match of example.matchAll(/\b([A-Z][A-Z0-9_]*)=('[^'\n]*'|"[^"\n]*"|[^\s'"]*)/g)) {
+    const value = match[2] ?? '';
+    const safe =
+      !value.includes('$') || /^'[^']*'$/.test(value) || /^"(?:[^"$]|\$\$)*"$/.test(value);
+    if (!safe) {
+      problems.push(
+        `.env.example:${lineOf(example, match.index ?? 0)}: ${match[1]} com $ fora de aspas simples (o compose lê $… como outra variável)`,
+      );
+    }
+  }
+  const env = section(deploy, /^## 4\. /m);
+  if (!/`\$`[\s\S]{0,40}aspas simples|aspas simples[\s\S]{0,200}`\$`/.test(env.body)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, env.offset)}: a seção 4 não diz que valor com $ vai entre aspas simples`,
+    );
+  }
+  const troubleshooting = section(deploy, /^## 12\. /m);
+  if (!/^\|[^\n]*variable is not set[^\n]*aspas simples[^\n]*\|$/m.test(troubleshooting.body)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, troubleshooting.offset)}: o quadro do 12 não explica o aviso "variable is not set" (o $ sem aspas simples)`,
+    );
+  }
+  return problems;
+}
+
+/**
+ * O `.env` inválido no start: o `migrate.js` do entrypoint sai com 1 e o compose reinicia o `web` em
+ * laço (`Restarting`), não `unhealthy`; a linha `fatal` começa com "Configuração de ambiente
+ * inválida (.env)" e diz a variável (scripts/migrate.ts). O 5.1 e o quadro do 12 dizem os dois
+ * estados e a frase a procurar.
+ */
+function envFailureDocsProblems(text: string): Problem[] {
+  const problems: Problem[] = [];
+  const first = section(text, /^### 5\.1 /m);
+  const table = section(text, /^## 12\. /m);
+  for (const [where, body, offset] of [
+    ['5.1', first.body, first.offset],
+    ['quadro do 12', table.body, table.offset],
+  ] as const) {
+    if (!/Restarting/.test(body) || !/Configuração de ambiente\s+inválida \(\.env\)/.test(body)) {
+      problems.push(
+        `${DEPLOY}:${lineOf(text, offset)}: o ${where} não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
+      );
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 9. Proxy (Caddy)
 
@@ -2349,6 +2586,22 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
       ...dateCheckProblems(deployText),
       ...conferenceProblems(deployText),
       ...troubleshootingSuspendedProblems(deployText),
+    ]).toEqual([]);
+  });
+
+  it('a troca esvazia a fila do Laravel antes de parar (o down antes de apagar o cron, a trava com a tabela jobs vazia) e avisa a equipe do que muda para o Criador de conteúdo (6.1, 6.2 e o MANUAL)', () => {
+    expect([
+      ...laravelQueueProblems(deployText),
+      ...teamChangeProblems(deployText, manualText),
+    ]).toEqual([]);
+  });
+
+  it('o papel promovido se refaz na tela certa (equipe ou página do cliente), web e worker têm encerramento gracioso, o $ do .env vai entre aspas simples e o .env inválido aparece como Restarting com a linha fatal', () => {
+    expect([
+      ...roleRedoScreenProblems(deployText),
+      ...shutdownGraceProblems(read('docker-compose.yml'), deployText),
+      ...envQuotingProblems(exampleText, deployText),
+      ...envFailureDocsProblems(deployText),
     ]).toEqual([]);
   });
 
@@ -3966,6 +4219,165 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'Caddyfile: "flush_interval -1" mexe no repasse da resposta (o Caddy já repassa sem buffer; a exportação .zip e /m/ não podem esperar)',
       'Caddyfile: "read_timeout 30s" põe prazo no transporte até o web (corta a exportação longa nas pausas)',
       'Caddyfile: "write_timeout 30s" põe prazo no transporte até o web (corta a exportação longa nas pausas)',
+    ]);
+  });
+
+  it('fila do Laravel (6.3): sem o "Processar a fila agora", com ele depois do down, com o cron apagado antes do down e sem o SELECT da tabela jobs na trava são citados', () => {
+    const at = (problems: Problem[]) => problems.map((problem) => problem.replace(/:\d+:/, ':N:'));
+    expect(laravelQueueProblems(deployText)).toEqual([]);
+    const noDrain = deployText.replace(
+      /1\. \*\*Esvazie a fila do Laravel\.\*\*[\s\S]*?nunca é enviado\.\n/,
+      '',
+    );
+    expect(noDrain).not.toBe(deployText);
+    expect(at(laravelQueueProblems(noDrain))).toEqual([
+      `${DEPLOY}:N: o 6.3 não esvazia a fila do Laravel ("Processar a fila agora") antes de parar: o que ficar nela nunca é enviado`,
+    ]);
+    // A ordem antiga: o cron apagado primeiro, o down depois, e a fila nem citada.
+    const stop = section(deployText, /^### 6\.\d+ Parar o Laravel/m).body;
+    const steps = stop.slice(0, stop.search(/\*\*Trava\b/));
+    const [drain = '', down = '', cron = ''] = steps.split(/\n(?=[123]\. )/).slice(1);
+    const reordered = deployText.replace(
+      steps,
+      steps.replace(`${drain}\n${down}\n${cron}`, `${cron}\n${down}\n${drain}`),
+    );
+    expect(reordered).not.toBe(deployText);
+    expect(at(laravelQueueProblems(reordered))).toEqual([
+      `${DEPLOY}:N: o 6.3 esvazia a fila depois de criar o down ou de apagar o cron (nada mais a processa)`,
+      `${DEPLOY}:N: o 6.3 apaga o cron antes de criar o down (com o site no ar e sem cron, os e-mails novos ficam presos na fila)`,
+    ]);
+    const noBox = deployText.replace(
+      /- \[ \] No phpMyAdmin do Laravel[\s\S]*?depois\n {2}da troca\.\n/,
+      '',
+    );
+    expect(noBox).not.toBe(deployText);
+    expect(at(laravelQueueProblems(noBox))).toEqual([
+      `${DEPLOY}:N: a trava do 6.3 não confere a fila do Laravel vazia (SELECT COUNT(*) FROM jobs; dando 0)`,
+    ]);
+  });
+
+  it('o que muda para a equipe: o MANUAL sem a parte (ou sem o Criador, a data, o envio para aprovação ou o "Mudar papel"), o 6.1 sem combinar quem passa a Gestor e o 6.2 sem avisar a equipe são citados', () => {
+    const at = (problems: Problem[]) => problems.map((problem) => problem.replace(/:\d+:/, ':N:'));
+    expect(teamChangeProblems(deployText, manualText)).toEqual([]);
+    const noPart = manualText.replace(
+      /\*\*O que muda para a equipe depois da troca\.\*\*/,
+      '**Mudanças.**',
+    );
+    expect(noPart).not.toBe(manualText);
+    expect(teamChangeProblems(deployText, noPart)).toEqual([
+      `${MANUAL}: falta a parte "O que muda para a equipe depois da troca"`,
+    ]);
+    const vague = manualText.replace(
+      /(\*\*O que muda para a equipe depois da troca\.\*\*)[\s\S]*?(?=\n\n)/,
+      '$1 Alguns papéis mudaram; pergunte ao proprietário.',
+    );
+    expect(at(teamChangeProblems(deployText, vague))).toEqual([
+      `${MANUAL}:N: "O que muda para a equipe depois da troca" não cita o "Criador de conteúdo"`,
+      `${MANUAL}:N: "O que muda para a equipe depois da troca" não cita a data ("Agendar para")`,
+      `${MANUAL}:N: "O que muda para a equipe depois da troca" não cita o "Enviar para aprovação"`,
+      `${MANUAL}:N: "O que muda para a equipe depois da troca" não cita quem passa a "Gestor de contas"`,
+      `${MANUAL}:N: "O que muda para a equipe depois da troca" não cita onde mudar o papel ("Mudar papel")`,
+    ]);
+    const noCombine = deployText.replace(
+      /- \[ \] Combine com a agência quem passa a "Gestor de contas"[\s\S]*?"Mudar papel"\.\n/,
+      '',
+    );
+    expect(noCombine).not.toBe(deployText);
+    const noWarn = deployText.replace(
+      / Diga à equipe o que muda \(MANUAL\.md[\s\S]*?combinado no 6\.1\./,
+      '',
+    );
+    expect(noWarn).not.toBe(deployText);
+    expect(at(teamChangeProblems(noCombine, manualText))).toEqual([
+      `${DEPLOY}:N: o 6.1 não combina quem passa a Gestor (o Criador de conteúdo não agenda nem manda para aprovação) nem diz onde mudar o papel ("Mudar papel")`,
+    ]);
+    expect(at(teamChangeProblems(noWarn, manualText))).toEqual([
+      `${DEPLOY}:N: o aviso à equipe (6.2) não diz que o Criador de conteúdo deixa de agendar e de mandar para aprovação`,
+    ]);
+  });
+
+  it('papel promovido refeito só em "Usuários da agência" (sem a página do cliente), web sem stop_grace_period (ou o 10.3 sem dizer o que cai), worker com prazo curto, o $ do .env fora de aspas simples (exemplo, guia e quadro do 12) e o .env inválido descrito só como unhealthy são citados', () => {
+    const at = (problems: Problem[]) => problems.map((problem) => problem.replace(/:\d+:/, ':N:'));
+    const agencyOnly = deployText.replace(
+      /a equipe em Configurações ›\n"Usuários da agência"; a pessoa do cliente em "Mudar papel", na página do\ncliente\./,
+      'em Configurações › "Usuários da agência".',
+    );
+    expect(agencyOnly).not.toBe(deployText);
+    expect(at(roleRedoScreenProblems(agencyOnly))).toEqual([
+      `${DEPLOY}:N: manda refazer o papel promovido só em "Usuários da agência", que lista só a equipe (a pessoa do cliente muda na página do cliente)`,
+    ]);
+
+    const composeYaml = read('docker-compose.yml');
+    const noWebGrace = composeYaml.replace(/^ {4}stop_grace_period: 60s\n/m, '');
+    expect(noWebGrace).not.toBe(composeYaml);
+    const shortWorker = composeYaml.replace(/stop_grace_period: 90s/, 'stop_grace_period: 10s');
+    expect(shortWorker).not.toBe(composeYaml);
+    expect(shutdownGraceProblems(noWebGrace, deployText)).toEqual([
+      'docker-compose.yml: o serviço "web" sem stop_grace_period de pelo menos 30s (ausente): o Docker mata em 10 s o que estiver em andamento',
+    ]);
+    expect(shutdownGraceProblems(shortWorker, deployText)).toEqual([
+      'docker-compose.yml: o serviço "worker" sem stop_grace_period de pelo menos 60s (10s): o Docker mata em 10 s o que estiver em andamento',
+    ]);
+    expect(composeSeconds('1m30s')).toBe(90);
+    const silentUpdate = deployText.replace(
+      /Atualize fora do horário de uso da agência/,
+      'Atualize',
+    );
+    expect(silentUpdate).not.toBe(deployText);
+    expect(at(shutdownGraceProblems(composeYaml, silentUpdate))).toEqual([
+      `${DEPLOY}:N: o 10.3 não diz que envios e exportações em curso caem na atualização nem pede um horário sem uso`,
+    ]);
+
+    const doubleQuoted = exampleText
+      .replace(/Valor com \$, # ou espaço/, 'Valor com # ou espaço')
+      .replace(/aspas simples, por\n# exemplo/, 'aspas duplas, por\n# exemplo')
+      .replace(/^SMTP_PASS=$/m, 'SMTP_PASS="Ab$cd9#x"');
+    expect(doubleQuoted).not.toBe(exampleText);
+    const lines = envQuotingProblems(doubleQuoted, deployText).map((problem) =>
+      problem.replace(/:\d+:/, ':N:'),
+    );
+    expect(lines).toEqual([
+      '.env.example: o cabeçalho não diz que valor com $ (senha) vai entre aspas simples (o compose cortaria a senha)',
+      '.env.example:N: SMTP_PASS com $ fora de aspas simples (o compose lê $… como outra variável)',
+    ]);
+    // O $ escrito $$ entre aspas duplas e o valor entre aspas simples passam.
+    expect(
+      envQuotingProblems(
+        exampleText
+          .replace(/^SMTP_PASS=$/m, () => 'SMTP_PASS="it\'s$$ok"')
+          .replace(/^SMTP_USER=$/m, () => "SMTP_USER='a$b'"),
+        deployText,
+      ),
+    ).toEqual([]);
+    const noGuide = deployText
+      .replace(
+        /\*\*Valor com `\$`, `#` ou espaço vai entre aspas simples\.\*\*[\s\S]*?escrito `\$\$`\.\n/,
+        '',
+      )
+      .replace(
+        / Com `\$`, `#` ou espaço, entre aspas simples \(veja o\n {2}começo desta seção\)\./,
+        '',
+      )
+      .replace(
+        / Um aviso `The "…" variable is not set` nessa hora é um `\$` sem\naspas simples \(veja acima\): corrija antes de subir\./,
+        '',
+      )
+      .replace(/^\| `docker compose` avisa `The "…" variable is not set[^\n]*\n/m, '');
+    expect(noGuide).not.toBe(deployText);
+    expect(at(envQuotingProblems(exampleText, noGuide))).toEqual([
+      `${DEPLOY}:N: a seção 4 não diz que valor com $ vai entre aspas simples`,
+      `${DEPLOY}:N: o quadro do 12 não explica o aviso "variable is not set" (o $ sem aspas simples)`,
+    ]);
+
+    // O .env inválido: o web fica reiniciando, e a linha fatal diz a variável.
+    expect(envFailureDocsProblems(deployText)).toEqual([]);
+    const onlyUnhealthy = deployText
+      .replace(/reiniciando \(`Restarting` no `docker compose ps`\) ou\n {2}/, '')
+      .replace(/ fica reiniciando \(`Restarting`\) ou `unhealthy`/, ' fica `unhealthy`');
+    expect(onlyUnhealthy).not.toBe(deployText);
+    expect(at(envFailureDocsProblems(onlyUnhealthy))).toEqual([
+      `${DEPLOY}:N: o 5.1 não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
+      `${DEPLOY}:N: o quadro do 12 não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
     ]);
   });
 });

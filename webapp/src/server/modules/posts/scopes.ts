@@ -1,8 +1,8 @@
 import 'server-only';
-import { and, between, eq, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm';
+import { and, between, eq, isNotNull, isNull, lte, ne, or, type SQL, sql } from 'drizzle-orm';
 import type { DbOrTx } from '@/server/db/client';
 import { posts } from '@/server/db/schema';
-import { PostStatus } from '@/shared/enums';
+import { ApprovalStatus, PostStatus } from '@/shared/enums';
 import { LOCK_TTL_MINUTES, MAX_PUBLISH_ATTEMPTS } from '@/shared/rules/post-lifecycle';
 
 /**
@@ -70,6 +70,24 @@ export const postScopes = Object.freeze({
         isNotNull(posts.nextAttemptAt),
       ),
       postScopes.stuckPublishing(),
+    ) as SQL,
+
+  /**
+   * A aprovação deixa publicar (POSTS-029, INSTAGRAM-055): não exigida, ou aprovada a versão atual.
+   * No SQL, antes do limite do despachante: os posts com a aprovação de outra versão (os presos do
+   * Laravel, INSTAGRAM-228) não ocupam as vagas da passada dos que podem sair.
+   */
+  approvalAllowsPublishing: (): SQL =>
+    or(
+      eq(posts.approvalStatus, ApprovalStatus.NotRequired),
+      eq(posts.approvedVersion, posts.currentVersion),
+    ) as SQL,
+
+  /** O contrário: aprovação exigida e de outra versão (ou nenhuma versão aprovada). */
+  approvalOfOtherVersion: (): SQL =>
+    and(
+      ne(posts.approvalStatus, ApprovalStatus.NotRequired),
+      or(isNull(posts.approvedVersion), ne(posts.approvedVersion, posts.currentVersion)),
     ) as SQL,
 
   /** Sem lock ou com lock de 15 min ou mais. */

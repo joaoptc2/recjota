@@ -60,7 +60,7 @@ import {
 } from '@/server/modules/system/actions/retry-failed-job';
 import { readQueueHealth } from '@/server/modules/system/failed-jobs';
 import { runLogRetention } from '@/server/modules/system/retention';
-import { MediaProcessingStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
+import { MediaProcessingStatus, PostStatus, PostType, RoleName, UserType } from '@/shared/enums';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
 import {
@@ -256,6 +256,16 @@ function revocationLine(result: RevocationResult, point: RestorePoint): string {
   return `Acessos retirados ${point.after}, retirados de novo: ${revokedAccessSummary(result)}. ${result.sessions} sessão(ões) encerrada(s): todos entram de novo.${owners}${missing}${accepted}`;
 }
 
+/**
+ * Onde se muda o papel pela tela: o da equipe em Configurações › "Usuários da agência" (só lista a
+ * equipe); o da pessoa do cliente no "Mudar papel" da página do cliente, em "Pessoas com acesso".
+ */
+function roleScreen(role: RoleName): string {
+  return RoleName.userType(role) === UserType.Client
+    ? 'na página do cliente, em "Pessoas com acesso" › "Mudar papel"'
+    : 'em Configurações › "Usuários da agência" › "Mudar papel"';
+}
+
 /** Uma linha por papel da lista que não foi reaplicado (`posts:after-restore`): refazer pela tela. */
 function roleToRedoLine(
   role: RevocationResult['rolesToRedo'][number],
@@ -263,9 +273,10 @@ function roleToRedoLine(
 ): string {
   const now = RoleName.label(role.current);
   const wanted = RoleName.label(role.wanted);
+  // O último proprietário ativo é sempre da equipe.
   return role.reason === 'lastOwner'
-    ? `${role.ulid}  ${role.name}  continua ${now}: ${point.after} passou a ${wanted}, mas seria o último proprietário ativo — mude o papel pela tela (Configurações › "Usuários da agência") depois de cadastrar outro proprietário.`
-    : `${role.ulid}  ${role.name}  voltou a ${now} com o banco (${point.after} passou a ${wanted}, um papel maior): se ainda deve ser ${wanted}, mude o papel pela tela (Configurações › "Usuários da agência").`;
+    ? `${role.ulid}  ${role.name}  continua ${now}: ${point.after} passou a ${wanted}, mas seria o último proprietário ativo — mude o papel pela tela (${roleScreen(role.current)}) depois de cadastrar outro proprietário.`
+    : `${role.ulid}  ${role.name}  voltou a ${now} com o banco (${point.after} passou a ${wanted}, um papel maior): se ainda deve ser ${wanted}, mude o papel pela tela (${roleScreen(role.wanted)}).`;
 }
 
 /** Uma linha por papel mudado na lista do `posts:before-restore`. */
@@ -274,9 +285,14 @@ function roleChangeLine(
   point: RestorePoint,
 ): string {
   const atPoint = RoleName.label(change.from);
-  const after = isRoleDemotion(change.from, change.to)
-    ? `Com o banco, voltaria a ser ${atPoint}: o posts:after-restore o rebaixa de novo.`
-    : `Com o banco, volta a ${atPoint} (menos acesso): o posts:after-restore mostra para você refazer pela tela.`;
+  // O after-restore nunca rebaixa o último proprietário ativo do banco restaurado (com os outros
+  // donos também rebaixados, o último da fila fica): a promessa diz a condição, como o SQL do
+  // Laravel (`posts:laravel-rollback`).
+  const after = !isRoleDemotion(change.from, change.to)
+    ? `Com o banco, volta a ${atPoint} (menos acesso): o posts:after-restore mostra para você refazer pela tela.`
+    : change.from === RoleName.Owner
+      ? `Com o banco, voltaria a ser ${atPoint}: o posts:after-restore o rebaixa de novo se outro proprietário continuar ativo no banco restaurado (se não, ele mostra para você mudar pela tela depois de cadastrar outro).`
+      : `Com o banco, voltaria a ser ${atPoint}: o posts:after-restore o rebaixa de novo.`;
   return `${change.ulid}  ${change.name ?? 'pessoa'}  papel mudado ${point.since}: ${atPoint} → ${RoleName.label(change.to)}. ${after}`;
 }
 

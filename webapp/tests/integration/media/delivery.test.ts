@@ -109,7 +109,7 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     const t = await get(asset.ulid, 'miniatura');
     expect(t.status).toBe(200);
     expect(t.headers.get('content-type')).toBe('image/webp');
-    expect(t.headers.get('cache-control')).toBe('private, max-age=3600');
+    expect(t.headers.get('cache-control')).toBe('private, no-cache');
     expect(t.headers.get('x-content-type-options')).toBe('nosniff');
     expect(t.headers.get('content-length')).toBe(String(thumb.byteLength));
     expect(Buffer.from(await t.arrayBuffer()).equals(thumb)).toBe(true);
@@ -128,6 +128,64 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
     expect(download.headers.get('content-disposition')).toMatch(/^attachment; /);
 
     expect((await get(asset.ulid, 'qualquer')).status).toBe(404);
+  });
+
+  it('cache privado com revalidação: no-cache + ETag; a mesma ETag (ou data) → 304 sem corpo; arquivo trocado → 200; depois de sair, a revalidação é 401 e outro cliente 403 (revisão E3)', async () => {
+    const client = await createClient();
+    const other = await createClient();
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    const outsider = await createUser({ role: RoleName.Gestor, clients: [other] });
+    const asset = await storedAsset(
+      await png(),
+      { clientId: client.id },
+      { thumb: Buffer.from('miniatura-a'), preview: Buffer.from('preview-a') },
+    );
+    await signIn(gestor.id);
+
+    const first = await get(asset.ulid, 'miniatura');
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('private, no-cache');
+    const etag = first.headers.get('etag');
+    expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+    const lastModified = first.headers.get('last-modified');
+    expect(lastModified).not.toBeNull();
+    await first.arrayBuffer();
+
+    const same = await get(asset.ulid, 'miniatura', { headers: { 'if-none-match': etag ?? '' } });
+    expect(same.status).toBe(304);
+    expect(same.headers.get('etag')).toBe(etag);
+    expect(same.headers.get('cache-control')).toBe('private, no-cache');
+    expect((await same.arrayBuffer()).byteLength).toBe(0);
+    const byDate = await get(asset.ulid, 'miniatura', {
+      headers: { 'if-modified-since': lastModified ?? '' },
+    });
+    expect(byDate.status).toBe(304);
+    // Outra variante tem outro arquivo: a ETag da miniatura não vale para ela.
+    const preview = await get(asset.ulid, 'preview', { headers: { 'if-none-match': etag ?? '' } });
+    expect(preview.status).toBe(200);
+    await preview.arrayBuffer();
+
+    // Arquivo trocado (outro tamanho): a ETag velha não vale mais.
+    await put(asset.localThumbPath as string, 'miniatura-trocada-maior');
+    const changed = await get(asset.ulid, 'miniatura', {
+      headers: { 'if-none-match': etag ?? '' },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get('etag')).not.toBe(etag);
+    expect(Buffer.from(await changed.arrayBuffer()).toString()).toBe('miniatura-trocada-maior');
+
+    // Saiu: a revalidação do navegador (com a ETag) não passa sem sessão.
+    resetFakeRequest();
+    const loggedOut = await get(asset.ulid, 'miniatura', {
+      headers: { 'if-none-match': etag ?? '' },
+    });
+    expect(loggedOut.status).toBe(401);
+    expect(loggedOut.headers.get('cache-control')).toBe('no-store');
+    // Outra pessoa, sem acesso ao cliente, com a ETag: 403, não 304.
+    await signIn(outsider.id);
+    expect(
+      (await get(asset.ulid, 'miniatura', { headers: { 'if-none-match': etag ?? '' } })).status,
+    ).toBe(403);
   });
 
   it('sem sessão 401; mídia de outro cliente 403; inexistente, excluída ou sem arquivo 404 (MIDIA-104, MIDIA-106, MIDIA-280)', async () => {

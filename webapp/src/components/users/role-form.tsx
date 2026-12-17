@@ -18,7 +18,9 @@ type State = ActionResult | null;
  * botão. O retorno (sucesso ou recusa, como "único proprietário ativo") vai
  * para o alerta do topo da página. Sem conexão (ou com a resposta inesperada
  * do servidor), o aviso também vai para o topo, que recebe o foco (a linha é
- * montada de novo, com o papel que estava escolhido; ARQUITETURA §15).
+ * montada de novo, com o papel que estava escolhido; ARQUITETURA §15). Nunca
+ * passa da largura (WCAG 1.4.10): a lista encolhe e o botão fica ao lado, também
+ * a 320 px e com a letra do navegador em 125%.
  */
 export const RoleForm = withActionConnection(function RoleForm({
   action,
@@ -51,7 +53,11 @@ export const RoleForm = withActionConnection(function RoleForm({
   // repetidos nem cortados; cada rótulo aponta para o próprio select.
   const selectId = useId();
   return (
-    <form action={formAction} onSubmit={onSubmit} className="flex items-center gap-2">
+    <form
+      action={formAction}
+      onSubmit={onSubmit}
+      className="flex min-w-0 max-w-full items-center gap-2"
+    >
       <label htmlFor={selectId} className="sr-only">
         Papel de {personName}
       </label>
@@ -62,7 +68,7 @@ export const RoleForm = withActionConnection(function RoleForm({
         id={selectId}
         name="role"
         defaultValue={draft?.role ?? current ?? ''}
-        className="w-auto py-1.5 text-xs"
+        className="w-auto min-w-0 py-1.5 text-xs"
       >
         {current === null && <option value="">Sem papel</option>}
         {roles.map((option) => (
@@ -71,7 +77,11 @@ export const RoleForm = withActionConnection(function RoleForm({
           </option>
         ))}
       </Select>
-      <SubmitButton variant="secondary" className="px-3 py-1.5 text-xs" pendingLabel="Salvando…">
+      <SubmitButton
+        variant="secondary"
+        className="shrink-0 px-3 py-1.5 text-xs"
+        pendingLabel="Salvando…"
+      >
         Mudar papel
       </SubmitButton>
     </form>

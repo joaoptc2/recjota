@@ -96,18 +96,23 @@ export async function notifyMonthlyReportReady(
       client_ulid: report.clientUlid,
       periodo: periodLabel,
     });
-    outbox.add('monthly-report-ready', person.email, {
-      periodLabel,
-      clientName: report.clientName,
-      reportsUrl:
-        person.type === UserType.Client
-          ? `${appUrl}${PORTAL_ROUTES.reports}`
-          : `${appUrl}/painel/relatorios?cliente=${encodeURIComponent(report.clientUlid)}`,
-      attachment: {
-        storagePath: report.path,
-        filename: reportFilename(report.periodStart, report.clientName),
+    outbox.add(
+      'monthly-report-ready',
+      person.email,
+      {
+        periodLabel,
+        clientName: report.clientName,
+        reportsUrl:
+          person.type === UserType.Client
+            ? `${appUrl}${PORTAL_ROUTES.reports}`
+            : `${appUrl}/painel/relatorios?cliente=${encodeURIComponent(report.clientUlid)}`,
+        attachment: {
+          storagePath: report.path,
+          filename: reportFilename(report.periodStart, report.clientName),
+        },
       },
-    });
+      { clientUlid: report.clientUlid },
+    );
   }
   return recipients.length;
 }

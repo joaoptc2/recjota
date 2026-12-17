@@ -176,6 +176,14 @@ function sizeInMb(bytes: number): string {
 
 const providerLabel = (provider: CloudProvider) => CloudProvider.label(provider);
 
+/**
+ * Depois do texto do Laravel no "Desconectar" da nuvem (CLIENTES-143): o post com um desses
+ * arquivos que vence com a conexão desfeita falha de vez (a ponte recusa, MIDIA-174) e não volta
+ * sozinho com a reconexão (revisão E3; mesma regra do Instagram, seção 24).
+ */
+const CLOUD_SCHEDULED_POSTS_NOTE =
+  'Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.';
+
 export const CLOUD_MESSAGES = Object.freeze({
   // Importação e seletor (campo `cloud`, MIDIA-143 a MIDIA-150)
   connectionBroken: (provider: CloudProvider) =>
@@ -249,7 +257,7 @@ export const CLOUD_MESSAGES = Object.freeze({
     'Não foi possível iniciar a conexão com a nuvem porque um serviço interno está fora do ar. Tente de novo em alguns minutos.',
   disconnected: (provider: CloudProvider, assets: number) =>
     assets > 0
-      ? `${providerLabel(provider)} desconectado. ${assets} arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar.`
+      ? `${providerLabel(provider)} desconectado. ${assets} arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`
       : `${providerLabel(provider)} desconectado.`,
   disconnectedLastError:
     'Conexão desfeita pela equipe. Clique em "Reconectar" para voltar a usar arquivos desta conta.',
@@ -257,7 +265,7 @@ export const CLOUD_MESSAGES = Object.freeze({
     `A conexão com o ${providerLabel(provider)} não tem token de renovação. Clique em "Reconectar" e autorize novamente.`,
   pickerReconnect: 'A conexão precisa ser refeita. Clique em "Reconectar" na página do cliente.',
   disconnectConfirm: (provider: CloudProvider, label: string) =>
-    `Desconectar ${providerLabel(provider)} (${label})? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar.`,
+    `Desconectar ${providerLabel(provider)} (${label})? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`,
   connectionGone:
     'Esta conexão de nuvem não existe mais. Atualize a página para ver as conexões como estão agora.',
   clientGone:

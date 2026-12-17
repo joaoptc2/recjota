@@ -19,7 +19,7 @@ import {
   deleteConfirmQuestion,
   EXPORT_NONCE_FIELD,
   EXPORT_PRECHECK_HEADER,
-  EXPORT_STARTED_COOKIE,
+  exportStartedCookieName,
   LGPD_MESSAGES,
   LGPD_TEXTS,
 } from '@/shared/rules/lgpd';
@@ -88,19 +88,22 @@ function newNonce(): string {
     .replaceAll('=', '');
 }
 
-function startedCookieValue(): string | null {
-  const prefix = `${EXPORT_STARTED_COOKIE}=`;
-  const part = document.cookie
+/**
+ * O cookie do envio `nonce` chegou (o nome leva o valor da página: cada aba lê só o seu, e duas
+ * abas exportando juntas não apagam o aviso uma da outra).
+ */
+function hasStartedCookie(nonce: string): boolean {
+  const prefix = `${exportStartedCookieName(nonce)}=`;
+  return document.cookie
     .split(';')
     .map((item) => item.trim())
-    .find((item) => item.startsWith(prefix));
-  return part === undefined ? null : part.slice(prefix.length);
+    .some((item) => item.startsWith(prefix));
 }
 
-function clearStartedCookie(): void {
+function clearStartedCookie(nonce: string): void {
   const secure = window.isSecureContext ? '; Secure' : '';
-  // biome-ignore lint/suspicious/noDocumentCookie: a Cookie Store API não existe no Safari do iPhone antigo nem no Firefox; o valor é fixo
-  document.cookie = `${EXPORT_STARTED_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
+  // biome-ignore lint/suspicious/noDocumentCookie: a Cookie Store API não existe no Safari do iPhone antigo nem no Firefox; o nome é o desta página
+  document.cookie = `${exportStartedCookieName(nonce)}=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
 }
 
 /**
@@ -109,8 +112,9 @@ function clearStartedCookie(): void {
  * recusa — limite (429), permissão, servidor fora — aparece aqui, junto do botão, sem sair da
  * página. Passou, o formulário é enviado de verdade e o navegador baixa o .zip em stream: nada
  * passa pela memória da página (antes, o `fetch` lia o arquivo inteiro com `response.blob()`).
- * O envio leva um valor aleatório (`EXPORT_NONCE_FIELD`) que a resposta devolve num cookie curto:
- * quando ele chega, o download começou e o botão volta com o aviso. Sem JavaScript, o formulário
+ * O envio leva um valor aleatório (`EXPORT_NONCE_FIELD`) que a resposta devolve no nome de um
+ * cookie curto, um por envio (`exportStartedCookieName`): quando ele chega, o download começou e
+ * o botão volta com o aviso; a página apaga só o seu (outra aba exportando junto tem o próprio). Sem JavaScript, o formulário
  * vai direto ao route handler e o navegador baixa (como o Blade). O botão continua focável
  * durante a espera.
  */
@@ -134,7 +138,7 @@ function ClientExport({ url }: { url: string }) {
   function waitForDownload(nonce: string) {
     const deadline = Date.now() + STARTED_WAIT_MS;
     timer.current = window.setInterval(() => {
-      const started = startedCookieValue() === nonce;
+      const started = hasStartedCookie(nonce);
       if (!started && Date.now() < deadline) {
         return;
       }
@@ -143,7 +147,7 @@ function ClientExport({ url }: { url: string }) {
         timer.current = null;
       }
       if (started) {
-        clearStartedCookie();
+        clearStartedCookie(nonce);
         setFeedback({ tone: 'success', message: LGPD_TEXTS.exportStarted });
       }
       setPending(false);
@@ -182,7 +186,6 @@ function ClientExport({ url }: { url: string }) {
     }
     const nonce = newNonce();
     nonceInput.value = nonce;
-    clearStartedCookie();
     // O envio nativo (não passa pelo `onSubmit`): a resposta com `attachment` vira download e a
     // página continua onde está.
     form.submit();

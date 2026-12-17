@@ -6,7 +6,7 @@ import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
 import { getPortalHome } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
-import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 
 export const metadata: Metadata = { title: 'Seu painel' };
 
@@ -18,7 +18,8 @@ export const metadata: Metadata = { title: 'Seu painel' };
  *
  * Com posts aguardando: a faixa ("{n} posts aguardam sua aprovação"; para o
  * visualizador, sem "sua", APROVACAO-331) com o prazo mais próximo e o
- * caminho para Aprovações, e os cartões que levam à página de cada post.
+ * caminho para Aprovações ("Decidir" só com pedido pendente da versão atual;
+ * `portalApprovalsLinkLabel`), e os cartões que levam à página de cada post.
  * Depois, os indicadores e as próximas publicações. Sem cliente vinculado, só
  * o aviso "Nenhum perfil vinculado à sua conta" e o que fazer: sem
  * indicadores com zero (não há dado nenhum). Como no Laravel, `/portal` não
@@ -63,7 +64,7 @@ export default async function PortalHomePage() {
                     prefetch={false}
                     className="mt-3 px-3 py-1.5 text-xs"
                   >
-                    {home.canDecide ? 'Decidir em Aprovações' : 'Ver em Aprovações'}
+                    {portalApprovalsLinkLabel(home.canDecide)}
                   </LinkButton>
                 )}
               </div>

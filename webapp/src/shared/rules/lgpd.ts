@@ -40,12 +40,20 @@ export const EXPORT_PRECHECK_HEADER = 'x-recjota-export-check';
 
 /**
  * Campo escondido do formulário com um valor aleatório da página (só letras, dígitos, `-` e `_`):
- * a resposta do .zip o devolve no cookie `EXPORT_STARTED_COOKIE`, curto e sem segredo, e é por ele
- * que a página sabe que o download começou (o envio nativo não avisa a página).
+ * a resposta do .zip devolve um cookie curto e sem segredo **com esse valor no nome**
+ * (`exportStartedCookieName`), e é por ele que a página sabe que o download começou (o envio
+ * nativo não avisa a página). Um cookie por envio: com duas abas exportando juntas, cada uma lê e
+ * apaga só o próprio (com um nome só, uma apagava ou sobrescrevia o da outra, que ficava em
+ * "Gerando o .zip…" até desistir).
  */
 export const EXPORT_NONCE_FIELD = 'aviso_download';
 export const EXPORT_STARTED_COOKIE = 'rj_export_started';
 export const EXPORT_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** Nome do cookie que avisa a página do envio `nonce` (letras, dígitos, `-` e `_`: nome válido). */
+export function exportStartedCookieName(nonce: string): string {
+  return `${EXPORT_STARTED_COOKIE}_${nonce}`;
+}
 
 /**
  * Teto do corpo do envio da exportação (o formulário só manda `EXPORT_NONCE_FIELD`): o servidor

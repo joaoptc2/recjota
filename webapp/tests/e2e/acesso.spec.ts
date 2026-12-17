@@ -1,7 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { agencyUser } from './dashboard-helpers';
 import { DEMO, DEMO_PASSWORD, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { withDatabase } from './planning-helpers';
+import { ownerOfTest, withDatabase } from './planning-helpers';
 
 const AGENCY_AREAS = [
   'Painel',
@@ -391,11 +391,19 @@ test('navegar pelas páginas renova o cookie junto com a sessão do banco: o nav
   await page.goto('/painel');
   await expect(page).toHaveURL(/\/painel$/);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  const browserRenewed = await dbExpires();
-  expect(browserRenewed).toBeGreaterThan(Date.now() / 1000 + 29 * 24 * 60 * 60);
+  // Banco e cookie lidos juntos a cada tentativa: a página dispara outras requisições depois da
+  // navegação (RSC, prefetch), e uma leitura única do banco podia ficar para trás da última
+  // resposta que regravou os dois (o teste falhava de vez em quando sem defeito nenhum).
   await expect
-    .poll(async () => Math.floor((await sessionCookie())?.expires ?? 0))
-    .toBe(browserRenewed);
+    .poll(async () => {
+      const database = await dbExpires();
+      const cookie = Math.floor((await sessionCookie())?.expires ?? 0);
+      return {
+        renovado: database > Date.now() / 1000 + 29 * 24 * 60 * 60,
+        igual: cookie === database,
+      };
+    })
+    .toEqual({ renovado: true, igual: true });
 });
 
 test('sem conexão: "Entrar" volta com o e-mail (a senha nunca), e "Sair" avisa que não saiu, com o foco no botão, sem o "Erro 500" (B-19)', async ({
@@ -486,11 +494,13 @@ async function expectPendingSubmit(
 test('enquanto a ação não responde (envio segurado), "Entrar", "Salvar dados da agência" e "Enviar convite" mostram "Entrando…", "Salvando…" e "Enviando…", ocupados e com o foco, e o segundo clique não envia de novo (TELAS-400)', async ({
   page,
 }, testInfo) => {
-  // "Entrar".
+  // "Entrar", com um owner só deste teste: o convite do fim gasta o limite de 30 convites por
+  // hora, que é por pessoa (com o owner do seed, as repetições o esgotavam).
+  const owner = await ownerOfTest('telas400');
   await page.goto('/entrar');
   const enter = page.getByRole('button', { name: 'Entrar' });
   await waitForHydration(enter);
-  await page.getByLabel('E-mail').fill(DEMO.owner.email);
+  await page.getByLabel('E-mail').fill(owner);
   await page.getByLabel('Senha').fill(DEMO_PASSWORD);
   const login = await holdServerActions(page, '/entrar');
   try {
@@ -513,6 +523,8 @@ test('enquanto a ação não responde (envio segurado), "Entrar", "Salvar dados 
   await page.goto('/painel/configuracoes');
   const save = page.getByRole('button', { name: 'Salvar dados da agência' });
   await waitForHydration(save);
+  // Um e-mail de suporte válido (o do .env do e2e vem vazio): só a cor é recusada.
+  await page.getByLabel('E-mail de suporte').fill('suporte@agencia-demo.test');
   await page.getByRole('textbox', { name: 'Cor primária' }).fill('roxo');
   const branding = await holdServerActions(page, '/painel/configuracoes');
   try {
@@ -527,7 +539,9 @@ test('enquanto a ação não responde (envio segurado), "Entrar", "Salvar dados 
     await expect(
       page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
     ).toBeVisible();
-    await expect(save).toBeFocused();
+    // Recusa com erro de campo: o foco sai do botão para o campo recusado
+    // (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
+    await expect(page.getByRole('textbox', { name: 'Cor primária' })).toBeFocused();
   } finally {
     branding.release();
     await page.unrouteAll({ behavior: 'wait' });

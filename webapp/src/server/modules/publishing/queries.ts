@@ -6,7 +6,6 @@ import { getDb } from '@/server/db/client';
 import { clients, posts, socialAccounts } from '@/server/db/schema';
 import { postScopes } from '@/server/modules/posts/scopes';
 import { PostStatus, type PostType } from '@/shared/enums';
-import { isApprovedVersionCurrent, requiresApproval } from '@/shared/rules/post-lifecycle';
 
 export interface DuePost {
   ulid: string;
@@ -22,8 +21,9 @@ export interface DuePost {
 /**
  * O que o despachante enfileiraria agora (ou assim que o lock vencer): os posts elegíveis
  * (`postScopes.eligibleForPublishing`, o mesmo escopo do `dispatchDuePosts`) de cliente não
- * arquivado, menos os com a aprovação de outra versão (que o despachante pula). Sem o filtro do
- * lock: um post travado sai quando o lock vence (15 min). Na ordem do despachante.
+ * arquivado, menos os com a aprovação de outra versão (que o despachante pula; filtro no SQL, antes
+ * do limite, como lá — o "e mais" conta só os que sairiam). Sem o filtro do lock: um post travado
+ * sai quando o lock vence (15 min). Na ordem do despachante.
  *
  * Para conferir antes de religar o worker depois de restaurar um backup do banco (DEPLOY.md 8.4,
  * `cli posts:due`): o post publicado depois da hora do backup volta com o estado daquela hora
@@ -43,9 +43,6 @@ export async function listPostsDueForPublishing(
       status: posts.status,
       scheduledAt: posts.scheduledAt,
       caption: posts.caption,
-      currentVersion: posts.currentVersion,
-      approvedVersion: posts.approvedVersion,
-      approvalStatus: posts.approvalStatus,
     })
     .from(posts)
     .innerJoin(clients, eq(clients.id, posts.clientId))
@@ -59,22 +56,12 @@ export async function listPostsDueForPublishing(
         postScopes.notDeleted(),
         isNull(clients.deletedAt),
         postScopes.eligibleForPublishing(now),
+        postScopes.approvalAllowsPublishing(),
       ),
     )
     .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id))
     .limit(limit + 1);
-  const due = rows
-    .filter((row) => !(requiresApproval(row) && !isApprovedVersionCurrent(row)))
-    .map(({ ulid, clientName, accountUsername, type, status, scheduledAt, caption }) => ({
-      ulid,
-      clientName,
-      accountUsername,
-      type,
-      status,
-      scheduledAt,
-      caption,
-    }));
-  return { posts: due.slice(0, limit), truncated: rows.length > limit };
+  return { posts: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
 /**

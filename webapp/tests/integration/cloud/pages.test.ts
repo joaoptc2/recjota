@@ -195,7 +195,7 @@ describe('página do cliente: Arquivos na nuvem', () => {
     expect(await disconnectCloudAction(google.ulid)).toEqual({
       ok: true,
       message:
-        'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar.',
+        'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     });
     expect(await disconnectCloudAction('nao-e-ulid')).toMatchObject({ ok: false, status: 404 });
   });

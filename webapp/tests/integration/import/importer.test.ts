@@ -44,7 +44,11 @@ import {
 } from '@/server/modules/import/importer';
 import type { LaravelSource } from '@/server/modules/import/mysql-source';
 import { openLaravelSource } from '@/server/modules/import/mysql-source';
-import { formatImportReport } from '@/server/modules/import/report';
+import {
+  APPROVAL_OTHER_VERSION_WARNING,
+  formatImportReport,
+  LARAVEL_QUEUED_JOBS,
+} from '@/server/modules/import/report';
 import { generateMediaDerivatives } from '@/server/modules/media/jobs';
 import { agencySettingsCacheKey, getAgencyBranding } from '@/server/modules/settings/agency';
 import { createFirstOwner } from '@/server/modules/users/actions/create-first-owner';
@@ -1127,6 +1131,77 @@ describe.skipIf(skip)('importador do Laravel', () => {
       'social_accounts: access_token: o valor decifrado é uma serialização do PHP',
     );
     expect(text).not.toContain(laravelCrypto.serialized.plaintext);
+  });
+
+  it('fila do Laravel com e-mails que não saíram (tabela jobs): o relatório agrupa por tipo e diz o que refazer depois da troca, sem nada do payload; com a fila vazia, só a linha neutra', async () => {
+    // O payload de verdade traz a notificação serializada (destinatário, token do convite em
+    // claro, link): nada disso pode ir para o relatório, só o nome da classe.
+    const payload = (name: string) =>
+      JSON.stringify({
+        uuid: 'f2b1c0de-0000-4000-8000-000000000001',
+        displayName: `App\\Notifications\\${name}`,
+        job: 'Illuminate\\Queue\\CallQueuedHandler@call',
+        data: {
+          commandName: 'Illuminate\\Notifications\\SendQueuedNotifications',
+          command: 'O:48:"SendQueuedNotifications" convidado@cliente.test token-em-claro-123',
+        },
+      });
+    await laravel.exec('DELETE FROM jobs');
+    for (const name of ['PostAwaitingApproval', 'UserInvited', 'PostAwaitingApproval']) {
+      await laravel.exec(
+        'INSERT INTO jobs (queue, payload, attempts, available_at, created_at) VALUES (?, ?, 0, 1794312000, 1794312000)',
+        ['default', payload(name)],
+      );
+    }
+    await laravel.exec(
+      "INSERT INTO jobs (queue, payload, attempts, available_at, created_at) VALUES ('default', 'não é JSON {', 0, 1, 1)",
+    );
+    const report = await runImport(options({ mode: 'simulate', batchSize: 2 }));
+    const text = formatImportReport(report);
+    expect(report.outcome, text).toBe('ok');
+    expect(text).toContain('  - jobs (4 linha(s)): fila do Laravel — veja abaixo.');
+    expect(text).not.toContain('fila do Laravel (o webapp usa o BullMQ)');
+    expect(text).toContain(
+      'Fila do Laravel não processada: 4 job(s) que nunca rodaram. O webapp não traz a fila do Laravel: os e-mails dela não saíram e não saem.',
+    );
+    expect(text).toContain(
+      `  - PostAwaitingApproval: 2 — ${LARAVEL_QUEUED_JOBS.PostAwaitingApproval}.`,
+    );
+    expect(text).toContain(`  - UserInvited: 1 — ${LARAVEL_QUEUED_JOBS.UserInvited}.`);
+    expect(text).toContain(
+      '  - desconhecido: 1 — job que o importador não reconhece — se era um e-mail, ele não saiu.',
+    );
+    expect(text).toContain('"Reenviar link"');
+    expect(text).toContain('Configurações › "Convites pendentes"');
+    expect(text).toContain('DEPLOY.md 6.3: "Processar a fila agora"');
+    expect(text).not.toContain('convidado@cliente.test');
+    expect(text).not.toContain('token-em-claro-123');
+
+    await laravel.exec('DELETE FROM jobs');
+    const empty = formatImportReport(await runImport(options({ mode: 'simulate' })));
+    expect(empty).toContain('  - jobs (0 linha(s)): fila do Laravel (o webapp usa o BullMQ)');
+    expect(empty).not.toContain('Fila do Laravel não processada');
+  });
+
+  it('post agendado ou aprovado no Laravel com a aprovação de outra versão (INSTAGRAM-228): o relatório lista o ULID e o que fazer, e o post entra como está; o sem aprovação exigida fica de fora', async () => {
+    await laravel.exec(
+      "UPDATE posts SET status = 'scheduled', approval_status = 'approved', current_version = 2, approved_version = 1 WHERE id = 1",
+    );
+    await laravel.exec(
+      "UPDATE posts SET status = 'approved', approval_status = 'approved', current_version = 3, approved_version = NULL WHERE id = 10",
+    );
+    // Sem aprovação exigida: a versão não importa.
+    await laravel.exec(
+      "UPDATE posts SET status = 'scheduled', approval_status = 'not_required', current_version = 2, approved_version = NULL WHERE id = 11",
+    );
+    const report = await runImport(options());
+    const text = formatImportReport(report);
+    expect(report.outcome, text).toBe('ok');
+    expect(text).toContain(
+      `  - posts: ${APPROVAL_OTHER_VERSION_WARNING} — 2 linha(s) (${fx('PP', 1)}, ${fx('PP', 10)})`,
+    );
+    const [stuck] = await getDb().select().from(posts).where(eq(posts.id, 1));
+    expect(stuck).toMatchObject({ status: 'scheduled', currentVersion: 2, approvedVersion: 1 });
   });
 
   it('o relatório mostra o fuso da sessão do MySQL usado na leitura (para conferir com o de produção)', async () => {

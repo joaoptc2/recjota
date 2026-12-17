@@ -304,7 +304,7 @@ describe('importação (MIDIA-083, MIDIA-143 a MIDIA-150, MIDIA-016)', () => {
       'OneDrive conectado ao cliente Padaria (joao@x.com). Agora os arquivos dessa conta podem entrar na biblioteca.',
     );
     expect(CLOUD_MESSAGES.disconnected(G, 2)).toBe(
-      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar.',
+      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     );
     expect(CLOUD_MESSAGES.disconnected(G, 0)).toBe('Google Drive desconectado.');
     expect(CLOUD_MESSAGES.disconnectedLastError).toBe(
@@ -317,7 +317,7 @@ describe('importação (MIDIA-083, MIDIA-143 a MIDIA-150, MIDIA-016)', () => {
       'A conexão precisa ser refeita. Clique em "Reconectar" na página do cliente.',
     );
     expect(CLOUD_MESSAGES.disconnectConfirm(O, 'one@x.com')).toBe(
-      'Desconectar OneDrive (one@x.com)? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar.',
+      'Desconectar OneDrive (one@x.com)? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     );
   });
 });

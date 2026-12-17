@@ -6,62 +6,50 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
 ## Fase E — Revisão
 
-### Fase E — menores da última verificação do E1 (aprovada)
+### Melhorias depois da troca (não bloqueiam)
 
-- Exportação LGPD em duas abas: todas usam o mesmo cookie
-  `rj_export_started` (Path=/) e cada clique o apaga antes do envio; com
-  duas abas exportando juntas, uma fica em "Gerando o .zip…" sem o aviso
-  "O download do .zip começou" (`client-data-section.tsx`). Cookie próprio
-  por envio e e2e com duas páginas.
-- `posts:after-restore`, papel de pessoa do cliente: a linha para refazer o
-  papel pela tela (`roleToRedoLine` em `cli/commands.ts`) manda sempre a
-  Configurações › "Usuários da agência", que só lista a equipe; o papel de
-  Aprovador/Visualizador se muda na página do cliente. Destino conforme o
-  tipo de usuário, o mesmo na abertura da 8.4 e no 6.9 do DEPLOY, e teste
-  com papel de cliente promovido.
-- `posts:before-restore` promete, para cada proprietário rebaixado, que o
-  after-restore "o rebaixa de novo", mas o after-restore mantém o que seria
-  o último proprietário ativo; dizer "se outro proprietário continuar ativo
-  no banco restaurado", como o SQL do Laravel.
-- Foco depois de entrar: na navegação suave, o anunciador de rotas do Next
-  (aria-live assertive) lê "Painel" e o foco no `<h1>` lê de novo. Evitar a
-  leitura dupla ou registrar a decisão no §15 (o `FocusAfterNavigation` tem
-  o mesmo padrão).
-- e2e "navegar pelas páginas renova o cookie junto com a sessão do banco"
-  (PUSH-SESSAO-COOKIE, `acesso.spec.ts`): falhou 1 em 96 com
-  `--repeat-each=4 --workers=4` (validade do cookie 1 s maior que a do
-  banco: renovação depois da leitura). Comparar com a leitura do banco
-  feita depois que a página assentou.
+Menores achados na revisão geral (passo E3) que não foram corrigidos agora, cada um com o motivo.
+Nenhum é bloqueante nem importante.
 
-### Fase E — menores da última verificação do E2 (aprovada)
-
-- Marcação de divergência: o §32 ("Marcação final") diz que divergência por
-  decisão fica [ ], mas 28 itens do E2 ficaram [x] com nota de divergência
-  que descreve uma substituição (AUTH-004, 077, 095, 102, 200, 207, 218,
-  304, 308, 316, 323, 324, 333 e TELAS-003, 020, 021, 030, 039, 040, 042,
-  047, 067, 108, 189, 206, 380, 390, 401). Ex.: TELAS-108 [x] e TELAS-188
-  [ ]; AUTH-077 [x] e AUTH-078 [ ] pelo mesmo motivo. Aplicar a regra ou
-  reescrever o §32 com o critério usado, deixando as listas coerentes.
-- Forma final do item aberto: a checagem 8 aceita qualquer nota e a 9 deixa
-  passar "fica para o E3", "a resolver no passo E3" e "pendente (E3)".
-  Treze itens [ ] não têm forma final (AUTH-006, AUTH-147, CLIENTES-165,
-  MIDIA-020, 126, 219, 269, 362, TELAS-038, 045, 079, 383, 393), e MIDIA-031
-  e MIDIA-342 dizem "divergência" sem a seção. Exigir a forma final em todo
-  item [ ] e dar a nota que falta.
-- TELAS-422: a nota cita `relatorios.spec.ts` sem título, e só o e2e da
-  biblioteca prova a restauração do foco pelo id no Voltar (os de
-  calendário, tarefas e fila passam sem o tratamento de popstate). Ajustar a
-  nota ou acrescentar o caso.
-- Cabeçalhos no prefetch: o matcher do proxy pula requisições com
-  `next-router-prefetch` ou `purpose: prefetch`; nesse caminho a página
-  avulsa (callback OAuth, 404 do backup) sai sem CSP, nosniff e
-  Referrer-Policy, que o E2 tirou de `standalone-page.ts`. A §10 diz o
-  contrário. Devolver os cabeçalhos próprios à página avulsa (o do proxy
-  vence quando ele roda) e corrigir a §10.
-- e2e "teclado: o salvamento automático não tira o foco do "Salvar
-  rascunho", e o Enter seguinte salva" (`posts.spec.ts`): estourou 90 s
-  uma vez sob carga (16/16 sozinho). O `captureAutosaveTimer` guarda o tick
-  e ainda agenda o intervalo real de 20 s; devolver um id falso.
+- Conta do Instagram desconectada e conectada a outro cliente leva junto as métricas diárias já
+  coletadas (`metrics_account_daily` não tem `client_id`), que somem dos relatórios do cliente
+  antigo (CONTA-MOVIDA-LEVA-HISTORICO). Motivo: pede `client_id` na tabela, migration, mudança no
+  importador e uma decisão sobre o efeito da exclusão LGPD nessas métricas; o diálogo de
+  "Desconectar" já avisa (ARQUITETURA §24).
+- Redirecionamentos de route handlers no caminho de prefetch (download de relatório e de backup,
+  OAuth) saem sem CSP, `nosniff` e `Referrer-Policy` próprios quando o proxy é pulado. Motivo: não
+  têm corpo; a página avulsa, que tem, já declara os seus (ARQUITETURA §10).
+- `Clear-Site-Data` em "Sair". Motivo: opcional depois do `no-cache` da mídia (a revalidação sem
+  sessão já dá 401); o logout é Server Action, que não grava esse cabeçalho com facilidade.
+- E-mail de cliente excluído enfileirado depois da limpeza da fila (corrida estreita) ou com o
+  Redis fora durante a exclusão: o job fica e a exclusão registra no log. Motivo: raro e visível
+  na Saúde do sistema (jobs falhados), onde se descarta; fechar a corrida pede trava entre a
+  exclusão e todo enfileiramento de e-mail (ARQUITETURA §30).
+- Abrir direto, sem sessão, a URL de uma mídia: o 401 sem corpo e sem `Content-Type` vira download
+  vazio no Chromium. Motivo: comportamento anterior, só pela barra de endereços; dar `text/plain`
+  ao 401 se incomodar.
+- Aviso na página do post quando a aprovação é de outra versão ("envie para aprovação de novo"),
+  para os posts que vêm presos do Laravel (INSTAGRAM-228). Motivo: pede o `approvedVersion` e o
+  `currentVersion` em `publicationView()` (`src/server/modules/posts/queries.ts`),
+  `src/shared/posts-view.ts` e `post-publication-section.tsx`; o despachante já não os deixa
+  ocupar vaga e o relatório do importador lista cada um pelo ULID (ARQUITETURA §25 e §31).
+- Opcional: o relatório do importador contar as aprovações e as datas pendentes de quem era
+  Criador de conteúdo, para a equipe saber quantas ficam com o Gestor. Motivo: o MANUAL (seção 2)
+  e o DEPLOY (6.1 e 6.2) já avisam a equipe do que muda.
+- Calendário a 320 px com a letra do navegador em 125%: a barra Mês/Semana/Lista/Grade passa da
+  largura (o "Grade" termina em 323 px e a página rola 9 px). Motivo: combinação extrema (WCAG
+  1.4.10 com zoom de texto), em componente fora da correção do seletor; o e2e "320 px com a letra
+  do navegador em 125%: …" (`tests/e2e/navegacao.spec.ts`) confere ali só o seletor — tirar a
+  exceção `pageScroll` do Calendário quando corrigir.
+- Página do cliente a 320 px com a letra em 125%: "Editar configuração" (`shrink-0
+  whitespace-nowrap`, `src/app/painel/clientes/[ulid]/page.tsx`) passa 21 px. Motivo: o mesmo do
+  item acima; o mesmo e2e confere ali só o papel — tirar a exceção `pageScroll` quando corrigir.
+- e2e "teclado: o salvamento automático não tira o foco do "Salvar rascunho", e o Enter
+  seguinte salva" (`tests/e2e/posts.spec.ts`) estourou 90 s uma vez sob carga. Motivo: não
+  reproduzido na conferência da revisão (24 de 24 com `--repeat-each=12 --workers=6`), e a causa
+  apontada (o intervalo real de 20 s que o `captureAutosaveTimer` ainda agenda) não se sustenta no
+  código: o tique real sai sem fazer nada com o salvamento em curso ou sem mudança. Trocar o
+  intervalo por um id falso não faz mal, se voltar a falhar.
 
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 

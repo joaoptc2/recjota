@@ -4,7 +4,11 @@ import { cn } from './cn';
 /**
  * Campos de formulário com as classes do Laravel (`.input`, `.label`) e o
  * erro abaixo do campo (`@error` → `<p class="text-rose-600">`). O id do erro
- * vai em `aria-describedby` e o campo ganha `aria-invalid`.
+ * vai em `aria-describedby` e o campo ganha `aria-invalid`: na recusa com erro
+ * de campo, o foco vai ao primeiro campo inválido e o leitor de tela lê o erro
+ * junto (`field-error-focus.ts`, ARQUITETURA §15). O erro usa `text-rose-700`
+ * no claro (o `rose-600` do Laravel dá 4,33:1 sobre o `slate-50` do painel da
+ * fila do portal; o `rose-700` passa de 4,5:1 sobre branco e cinza-claro).
  */
 
 export function Label({ className, ...props }: ComponentProps<'label'>) {
@@ -25,7 +29,7 @@ export function FieldError({ id, messages }: { id: string; messages?: readonly s
     // A mensagem pode trazer dado do usuário sem espaço (nome de arquivo): quebra em vez de alargar a tela.
     <p
       id={errorId(id)}
-      className="mt-1.5 min-w-0 text-sm text-rose-600 [overflow-wrap:anywhere] dark:text-rose-400"
+      className="mt-1.5 min-w-0 text-sm text-rose-700 [overflow-wrap:anywhere] dark:text-rose-400"
     >
       {first}
     </p>

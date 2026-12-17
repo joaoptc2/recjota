@@ -56,7 +56,7 @@ import {
   lockEnginePost,
   publisherAccountOf,
 } from './records';
-import { postStepLockKey, withTryAdvisoryLock } from './step-lock';
+import { type HeldLock, postStepLockKey, withTryAdvisoryLock } from './step-lock';
 
 /**
  * Motor de publicação (Fase C, passo C2; ARQUITETURA, seção 25): os três jobs da fila
@@ -138,10 +138,21 @@ function postJob(
 async function runPostStep(
   input: PostJobInput,
   deps: EngineDeps,
-  step: (followUps: EnqueueItem[]) => Promise<string>,
+  step: (followUps: EnqueueItem[], lock: HeldLock) => Promise<string>,
 ): Promise<PostJobResult> {
   const followUps: EnqueueItem[] = [];
-  const locked = await withTryAdvisoryLock(postStepLockKey(input.postId), () => step(followUps));
+  const locked = await withTryAdvisoryLock(postStepLockKey(input.postId), (lock) =>
+    step(followUps, lock),
+  );
+  if (!locked.acquired && locked.lost) {
+    // A conexão da trava caiu no meio do passo: outro job pode estar com o post. Nada segue
+    // daqui; a rede de segurança dos containers retoma o post (seção 25).
+    deps.logger.warn(
+      { post_id: input.postId, versao: input.version },
+      'Publicação: a conexão da trava do post caiu; o passo parou antes de publicar',
+    );
+    return { outcome: 'lock_lost', followUps: [] };
+  }
   if (!locked.acquired) {
     deps.logger.info(
       { post_id: input.postId, versao: input.version },
@@ -868,7 +879,7 @@ export async function runPublishContainer(
   input: PostJobInput,
   deps: EngineDeps,
 ): Promise<PostJobResult> {
-  return runPostStep(input, deps, async (followUps) => {
+  return runPostStep(input, deps, async (followUps, lock) => {
     const { now, logger } = deps;
     const db = getDb();
     const post = await loadEnginePost(db, input.postId);
@@ -901,7 +912,11 @@ export async function runPublishContainer(
     // marca de media_publish sem resposta entra no mesmo UPDATE, ANTES da chamada (M10): o
     // processo que morre no meio dela (OOM, kill -9, máquina que cai) deixa o container
     // marcado, e a reconsulta que cair depois do prazo o mantém em vez de descartá-lo. A
-    // resposta tira a marca: o id da mídia (publicado) ou a recusa da Meta (tratador).
+    // resposta tira a marca: o id da mídia (publicado) ou a recusa da Meta (tratador). A
+    // conexão da trava do post caiu antes daqui: outro job pode publicar; este para.
+    if (willPublish) {
+      lock.assertHeld();
+    }
     let current = await updatePublishing(
       post,
       willPublish ? { lockedAt: now, publishMeta: withUnconfirmedMark() } : { lockedAt: now },

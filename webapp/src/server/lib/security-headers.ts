@@ -82,11 +82,13 @@ export function buildContentSecurityPolicy({
 }
 
 /**
- * Cabeçalhos fixos de toda resposta que passa pelo `proxy.ts`. Só o proxy grava a CSP, o
- * `Referrer-Policy`, o HSTS e estes (ARQUITETURA §10, "Cabeçalhos só do proxy"). Vários route
- * handlers (downloads, entrega de mídia, respostas JSON da API) repetem só o
- * `X-Content-Type-Options: nosniff`, de reforço: dentro do matcher o Next descarta a cópia (o proxy
- * já gravou o cabeçalho), e ela vale onde o proxy não passa (o `api/midia/enviar`, fora do matcher).
+ * Cabeçalhos fixos de toda resposta que passa pelo `proxy.ts` (ARQUITETURA §10, "Cabeçalhos do
+ * proxy"). Quando o proxy roda, os dele vencem: o Next só acrescenta um cabeçalho do route handler
+ * que o proxy ainda não gravou. Onde o proxy não passa — o `api/midia/enviar` (fora do matcher) e
+ * as requisições com `next-router-prefetch` ou `purpose: prefetch`, que o matcher pula e que
+ * qualquer cliente pode mandar —, valem os do próprio route handler: vários (downloads, entrega de
+ * mídia, respostas JSON da API) repetem o `X-Content-Type-Options: nosniff`, e a página avulsa
+ * (`standalone-page.ts`) leva CSP `default-src 'none'`, `nosniff` e `no-referrer` (revisão E3).
  */
 export const STATIC_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',

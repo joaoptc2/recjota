@@ -40,6 +40,7 @@ interface LoadedPost {
   publishAttempts: number;
   currentVersion: number;
   clientName: string;
+  clientUlid: string;
   clientTimezone: string | null;
   username: string | null;
   displayName: string | null;
@@ -61,6 +62,7 @@ async function loadPost(db: DbOrTx, postId: number): Promise<LoadedPost> {
       publishAttempts: posts.publishAttempts,
       currentVersion: posts.currentVersion,
       clientName: clients.name,
+      clientUlid: clients.ulid,
       clientTimezone: clients.timezone,
       username: socialAccounts.username,
       displayName: socialAccounts.displayName,
@@ -113,14 +115,19 @@ export async function notifyPostPublished(
       permalink: post.externalPermalink,
       publicado_em: post.publishedAt === null ? null : toLaravelIso8601(post.publishedAt),
     });
-    outbox.add('post-published', person.email, {
-      clientName: post.clientName,
-      account: handle ?? 'conta',
-      scheduledAt: post.scheduledAt?.toISOString() ?? null,
-      timezone: displayTimezone(post.clientTimezone),
-      permalink: safePermalink(post.externalPermalink),
-      postUrl: postUrl(post),
-    });
+    outbox.add(
+      'post-published',
+      person.email,
+      {
+        clientName: post.clientName,
+        account: handle ?? 'conta',
+        scheduledAt: post.scheduledAt?.toISOString() ?? null,
+        timezone: displayTimezone(post.clientTimezone),
+        permalink: safePermalink(post.externalPermalink),
+        postUrl: postUrl(post),
+      },
+      { clientUlid: post.clientUlid },
+    );
   }
   return recipients.length;
 }
@@ -150,15 +157,20 @@ export async function notifyPostPublishFailed(
       motivo: input.reason,
       tentativas: post.publishAttempts,
     });
-    outbox.add('post-publish-failed', person.email, {
-      clientName: post.clientName,
-      account: handle ?? 'conta',
-      scheduledAt: post.scheduledAt?.toISOString() ?? null,
-      timezone: displayTimezone(post.clientTimezone),
-      stageLabel: PublishStage.label(input.stage),
-      reason: input.reason,
-      postUrl: postUrl(post),
-    });
+    outbox.add(
+      'post-publish-failed',
+      person.email,
+      {
+        clientName: post.clientName,
+        account: handle ?? 'conta',
+        scheduledAt: post.scheduledAt?.toISOString() ?? null,
+        timezone: displayTimezone(post.clientTimezone),
+        stageLabel: PublishStage.label(input.stage),
+        reason: input.reason,
+        postUrl: postUrl(post),
+      },
+      { clientUlid: post.clientUlid },
+    );
     outbox.push(
       person.id,
       publishFailedPush({
@@ -197,15 +209,20 @@ export async function notifyPostRescheduledByQuota(
       agendado_agora: post.scheduledAt === null ? null : toLaravelIso8601(post.scheduledAt),
       limite: input.quotaTotal,
     });
-    outbox.add('post-rescheduled-by-quota', person.email, {
-      clientName: post.clientName,
-      account: handle ?? 'conta',
-      previousAt: input.previousScheduledAt.toISOString(),
-      newAt: post.scheduledAt?.toISOString() ?? null,
-      timezone: displayTimezone(post.clientTimezone),
-      limit: input.quotaTotal,
-      postUrl: postUrl(post),
-    });
+    outbox.add(
+      'post-rescheduled-by-quota',
+      person.email,
+      {
+        clientName: post.clientName,
+        account: handle ?? 'conta',
+        previousAt: input.previousScheduledAt.toISOString(),
+        newAt: post.scheduledAt?.toISOString() ?? null,
+        timezone: displayTimezone(post.clientTimezone),
+        limit: input.quotaTotal,
+        postUrl: postUrl(post),
+      },
+      { clientUlid: post.clientUlid },
+    );
   }
   return recipients.length;
 }

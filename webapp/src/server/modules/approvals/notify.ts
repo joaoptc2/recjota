@@ -39,6 +39,8 @@ interface PostForMail {
 }
 
 interface ClientForMail {
+  /** ULID do cliente: o marcador do e-mail na fila (exclusão LGPD, ARQUITETURA §30). */
+  ulid: string;
   name: string;
   timezone: string;
 }
@@ -81,17 +83,22 @@ export async function notifyApprovalRequested(
     cliente: client.name,
     prazo: input.dueAt === null ? null : toLaravelIso8601(input.dueAt),
   });
-  outbox.add('approval-requested', approver.email, {
-    recipientName: approver.name,
-    clientName: client.name,
-    postTypeLabel: PostType.label(post.type),
-    captionExcerpt: captionExcerpt(post.caption, 180),
-    scheduledAt: post.scheduledAt?.toISOString() ?? null,
-    dueAt: input.dueAt?.toISOString() ?? null,
-    linkExpiresAt: input.linkExpiresAt.toISOString(),
-    timezone: client.timezone,
-    approvalUrl: input.url,
-  });
+  outbox.add(
+    'approval-requested',
+    approver.email,
+    {
+      recipientName: approver.name,
+      clientName: client.name,
+      postTypeLabel: PostType.label(post.type),
+      captionExcerpt: captionExcerpt(post.caption, 180),
+      scheduledAt: post.scheduledAt?.toISOString() ?? null,
+      dueAt: input.dueAt?.toISOString() ?? null,
+      linkExpiresAt: input.linkExpiresAt.toISOString(),
+      timezone: client.timezone,
+      approvalUrl: input.url,
+    },
+    { clientUlid: client.ulid },
+  );
   outbox.push(
     approver.id,
     approvalRequestedPush({
@@ -120,13 +127,18 @@ export async function notifyDeadlineApproaching(
     post_ulid: post.ulid,
     prazo: toLaravelIso8601(input.dueAt),
   });
-  outbox.add('approval-deadline', approver.email, {
-    clientName: client.name,
-    postLabel: captionExcerpt(post.caption, 180, PostType.label(post.type)),
-    dueAt: input.dueAt.toISOString(),
-    timezone: client.timezone,
-    approvalUrl: input.url,
-  });
+  outbox.add(
+    'approval-deadline',
+    approver.email,
+    {
+      clientName: client.name,
+      postLabel: captionExcerpt(post.caption, 180, PostType.label(post.type)),
+      dueAt: input.dueAt.toISOString(),
+      timezone: client.timezone,
+      approvalUrl: input.url,
+    },
+    { clientUlid: client.ulid },
+  );
 }
 
 /** Aviso da decisão para a equipe (APROVACAO-159 a 161), por e-mail e no aparelho. */
@@ -152,15 +164,20 @@ export async function notifyDecision(
     nota: input.note,
     cliente: client.name,
   });
-  outbox.add('approval-decided', member.email, {
-    deciderName: input.decidedByName,
-    verb: decisionVerb(input.decision),
-    clientName: client.name,
-    postLabel: captionExcerpt(post.caption, 120, PostType.label(post.type)),
-    postVersion: input.postVersion,
-    note: input.note,
-    postUrl: absolute(POST_ROUTES.show(post.ulid)),
-  });
+  outbox.add(
+    'approval-decided',
+    member.email,
+    {
+      deciderName: input.decidedByName,
+      verb: decisionVerb(input.decision),
+      clientName: client.name,
+      postLabel: captionExcerpt(post.caption, 120, PostType.label(post.type)),
+      postVersion: input.postVersion,
+      note: input.note,
+      postUrl: absolute(POST_ROUTES.show(post.ulid)),
+    },
+    { clientUlid: client.ulid },
+  );
   outbox.push(
     member.id,
     decisionPush({

@@ -537,7 +537,7 @@ test('criador não vê "Excluir" nem "Conectar" da nuvem; usuário do portal vol
   await expect(page).toHaveURL(/\/portal$/);
 });
 
-test('teclado: "Próxima" até a última página (e "Anterior" até a primeira) não larga o foco no <body>', async ({
+test('teclado: "Próxima" até a última página (e "Anterior" até a primeira) não larga o foco no <body>; mudar o "Tipo" na página 2 volta à página 1 (MIDIA-031)', async ({
   page,
 }) => {
   const tag = suffix();
@@ -588,6 +588,16 @@ test('teclado: "Próxima" até a última página (e "Anterior" até a primeira) 
   await expect(pagination).toContainText('Mostrando 1–24 de 25');
   await expect(previous).toHaveAttribute('aria-disabled', 'true');
   await expect(previous).toBeFocused();
+
+  // Mudar o "Tipo" na página 2 também volta à página 1 (no Laravel só a busca voltava,
+  // MIDIA-031, e o tipo podia cair numa página vazia, MIDIA-250).
+  await next.click();
+  await expect(page).toHaveURL(/[?&]pagina=2/);
+  await expect(pagination).toContainText('Mostrando 25–25 de 25');
+  await page.getByLabel('Tipo').selectOption('imagem');
+  await expect(page).toHaveURL((url) => url.searchParams.get('tipo') === 'imagem');
+  await expect(page).not.toHaveURL(/[?&]pagina=/);
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
 });
 
 /** Cliente próprio com mídias (sem miniatura: `failed`) e, opcionalmente, uma pasta. */

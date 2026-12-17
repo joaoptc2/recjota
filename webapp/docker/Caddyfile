@@ -43,7 +43,10 @@
 	# conexão que fica 1 min sem conseguir entregar (write_idle, recomeçado a cada
 	# escrita: um download lento que continua andando não é cortado) ou sem mandar
 	# o corpo do envio (read_body_idle, idem: um upload lento que continua chegando
-	# não é cortado; a aplicação limita cada mídia a 100 MB).
+	# não é cortado; a aplicação limita cada mídia a 100 MB). No web, o prazo de 300 s
+	# do Node para receber a requisição inteira (requestTimeout) fica desligado pelo
+	# preload docker/http-timeouts.cjs (Dockerfile, NODE_OPTIONS): sem ele, o envio lento
+	# que continua chegando seria cortado lá com 408 depois de 5 minutos.
 	servers {
 		timeouts {
 			write_idle 1m

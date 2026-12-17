@@ -9,7 +9,7 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadPortalPostPage } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
-import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { portalNoCommentsHintFor, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 
 type Params = { params: Promise<{ ulid: string }> };
 
@@ -130,7 +130,7 @@ export default async function PortalPostPage({ params }: Params) {
         </header>
         {post.comments.length === 0 ? (
           <EmptyState title={QUEUE_MESSAGES.portalNoComments}>
-            {QUEUE_MESSAGES.portalNoCommentsHint}
+            {portalNoCommentsHintFor(post.decideHref !== null)}
           </EmptyState>
         ) : (
           <ul data-testid="portal-post-comments">

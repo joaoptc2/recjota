@@ -3,15 +3,73 @@ import 'server-only';
 /**
  * Relatório da importação do Laravel (ARQUITETURA §31): por tabela, quantas linhas foram lidas,
  * importadas e puladas (com o motivo); os avisos (valores corrigidos, arquivos que faltam) e os
- * erros que impedem a gravação. **Só contagens, nomes de tabela e coluna e ids**: nada de nome,
- * e-mail, texto, caminho de arquivo, token, hash ou chave — o relatório vai para o terminal e
- * pode ir parar num chamado.
+ * erros que impedem a gravação. **Só contagens, nomes de tabela e coluna, ids e ULIDs e nomes de
+ * classe dos jobs do Laravel**: nada de nome, e-mail, texto, caminho de arquivo, token, hash ou
+ * chave — o relatório vai para o terminal e pode ir parar num chamado.
  */
 
 /** Ids listados por aviso; o resto vira "e mais N". */
 export const REPORT_MAX_IDS = 20;
 
 export type ImportMode = 'import' | 'simulate' | 'files-only';
+
+/**
+ * A fila do Laravel (tabela `jobs`) que não rodou, por tipo: o `displayName` do payload sem o
+ * namespace (`PostAwaitingApproval`, `UserInvited`…). O webapp não a importa (o BullMQ não tem
+ * equivalente) e o que estava nela nunca sai: o pedido de aprovação com o link, o convite com o
+ * link de cadastro (o token em claro só existe no payload; o banco guarda o hash).
+ */
+export interface LaravelQueueSummary {
+  total: number;
+  byJob: Map<string, number>;
+}
+
+/**
+ * O que era cada job do Laravel na fila e o que fazer depois da troca (os rótulos são os da tela;
+ * MANUAL.md, seções 9 e 14). Job sem entrada aqui (ou com o payload ilegível): "desconhecido".
+ */
+export const LARAVEL_QUEUED_JOBS: Readonly<Record<string, string>> = Object.freeze({
+  PostAwaitingApproval:
+    'pedido de aprovação ao cliente, com o link — não saiu: depois da troca, na página de cada post "Aguardando cliente", use "Reenviar link" na seção "Aprovação" (ou "Reemitir" em "Links enviados")',
+  ApprovalDeadlineApproaching:
+    'lembrete do prazo ao aprovador — não saiu: se o pedido ainda vale, use "Reemitir" em "Links enviados", na página do post',
+  UserInvited:
+    'convite com o link de cadastro — não saiu: depois da troca, use "Reenviar" em Configurações › "Convites pendentes" (equipe) e em "Convites pendentes deste cliente", na página do cliente',
+  ApprovalDecided: 'aviso à equipe da decisão do cliente — só aviso: a decisão já está no post',
+  PostPublished: 'aviso de post publicado — só aviso: o resultado está na página do post',
+  PostPublishFailed: 'aviso de falha na publicação — só aviso: o motivo está na página do post',
+  PostRescheduledByQuota:
+    'aviso de post adiado pela cota do Instagram — só aviso: a data nova está na página do post',
+  SocialAccountExpired:
+    'aviso de conta do Instagram a reconectar — só aviso: a conta aparece em "Integrações"',
+  CloudConnectionExpired:
+    'aviso de conexão da nuvem a refazer — só aviso: a conexão aparece na página do cliente',
+  MonthlyReportReady:
+    'aviso de relatório mensal pronto — só aviso: o PDF está nos relatórios do cliente',
+  SystemAlert: 'alerta do sistema ao proprietário — só aviso',
+  CreateContainerJob:
+    'etapa de publicação — o worker novo retoma o post que ficou "Publicando" ou vencido',
+  CheckContainerStatusJob:
+    'etapa de publicação — o worker novo retoma o post que ficou "Publicando" ou vencido',
+  PublishContainerJob:
+    'etapa de publicação — o worker novo retoma o post que ficou "Publicando" ou vencido',
+  SyncAccountMetricsJob: 'coleta de métricas — o worker novo coleta de novo na rotina diária',
+  SyncPostMetricsJob: 'coleta de métricas — o worker novo coleta de novo na rotina diária',
+  GenerateMonthlyReportJob:
+    'relatório mensal em PDF que não foi gerado — gere de novo com "Gerar PDF" nos relatórios do cliente',
+  ProcessInstagramWebhookJob: 'aviso do Instagram (webhook) — nada a refazer',
+});
+
+const QUEUED_JOB_HELP = new Map(Object.entries(LARAVEL_QUEUED_JOBS));
+const UNKNOWN_QUEUED_JOB = 'job que o importador não reconhece — se era um e-mail, ele não saiu';
+
+/**
+ * Post aprovado ou agendado com a aprovação de outra versão (no Laravel, o reagendamento pelo
+ * calendário criava versão nova sem levar a aprovação, INSTAGRAM-228): o despachante não o publica
+ * até o cliente aprovar a versão atual, e nada na tela avisava.
+ */
+export const APPROVAL_OTHER_VERSION_WARNING =
+  'aprovado ou agendado com a aprovação de outra versão (mudou depois de aprovado, no Laravel): não sai até o cliente aprovar a versão atual. Depois da troca, abra cada um (/painel/posts/<ULID>), ajuste em "Editar post" o que o cliente precisa ver e salve (o post volta para "Aguardando cliente" com a versão nova; salvar sem mudar nada não cria versão) e use "Reenviar link" na seção "Aprovação"; ou cancele o post';
 
 export interface IssueSink {
   warn(table: string, code: string, message: string, id?: number | string | null): void;
@@ -80,6 +138,8 @@ export class ImportReport implements IssueSink {
   readonly notes: string[] = [];
   /** Fuso da sessão de leitura do MySQL (`LARAVEL_DB_TIME_ZONE`), para o operador conferir. */
   sourceTimeZone: string | null = null;
+  /** A fila do Laravel que não rodou (`null` sem a tabela `jobs` ou sem nada nela). */
+  laravelQueue: LaravelQueueSummary | null = null;
 
   constructor(readonly mode: ImportMode) {}
 
@@ -199,14 +259,31 @@ export function formatImportReport(report: ImportReport): string {
       );
     }
   }
+  const queue = report.laravelQueue;
   if (report.notImported.size > 0) {
     lines.push('');
     lines.push('Tabelas do Laravel que não entram no webapp:');
     for (const [table, info] of report.notImported) {
+      if (table === 'jobs' && queue !== null) {
+        lines.push(`  - jobs (${queue.total} linha(s)): fila do Laravel — veja abaixo.`);
+        continue;
+      }
       lines.push(
         `  - ${table}${info.rows === null ? '' : ` (${info.rows} linha(s))`}: ${info.reason}`,
       );
     }
+  }
+  if (queue !== null) {
+    lines.push('');
+    lines.push(
+      `Fila do Laravel não processada: ${queue.total} job(s) que nunca rodaram. O webapp não traz a fila do Laravel: os e-mails dela não saíram e não saem.`,
+    );
+    for (const [job, count] of [...queue.byJob.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      lines.push(`  - ${job}: ${count} — ${QUEUED_JOB_HELP.get(job) ?? UNKNOWN_QUEUED_JOB}.`);
+    }
+    lines.push(
+      '  O certo é esvaziar a fila no Laravel antes de exportar o banco (DEPLOY.md 6.3: "Processar a fila agora" e a trava com SELECT COUNT(*) FROM jobs; dando 0). Se não der mais, refaça depois da troca o que está acima.',
+    );
   }
   const f = report.files;
   const fileTotal =

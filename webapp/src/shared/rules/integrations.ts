@@ -81,12 +81,36 @@ export function missingScopesMessage(missing: readonly string[]): string {
 export const COMMENTS_SCOPE_WARNING =
   ' Sem a permissão de comentários, o primeiro comentário dos posts não será publicado; reconecte e aceite todas as permissões para ativá-lo.';
 
+/**
+ * Aviso depois do "Desconectar" (INSTAGRAM-383). O motor não pausa: o post da conta que vence
+ * com ela desconectada falha de vez (`accountRemovedMessage`) e só volta à fila por "Publicar de
+ * novo" depois da reconexão (revisão E3: o texto antigo prometia que eles só "deixavam de ser
+ * publicados até alguém conectar a conta de novo").
+ */
 export function accountDisconnectedMessage(handle: string, clientName: string): string {
-  return `Conta ${handle} desconectada de ${clientName}. Os posts agendados para ela não serão publicados até alguém conectar a conta de novo.`;
+  return `Conta ${handle} desconectada de ${clientName}. Os posts agendados para ela que vencerem antes de alguém conectá-la de novo falham; depois de reconectar, use "Publicar de novo" em cada um.`;
 }
 
+/**
+ * Confirmação do "Desconectar": o que acontece com os posts agendados (falham e precisam de
+ * "Publicar de novo") e com as métricas já coletadas se a conta for conectada a outro cliente
+ * (vão junto: o histórico diário é da conta, ARQUITETURA §27).
+ */
 export function disconnectConfirmText(handle: string, clientName: string): string {
-  return `Desconectar ${handle} de ${clientName}? O acesso guardado é apagado e os posts agendados para esta conta deixam de ser publicados até alguém conectá-la de novo. A conta fica livre para ser conectada a outro cliente.`;
+  return `Desconectar ${handle} de ${clientName}? O acesso guardado é apagado. Os posts agendados para esta conta que vencerem enquanto ela estiver desconectada falham, e depois de reconectá-la é preciso usar "Publicar de novo" em cada um. A conta fica livre para ser conectada a outro cliente; se isso acontecer, as métricas já coletadas dela vão junto para esse cliente e deixam de aparecer neste.`;
+}
+
+/**
+ * Reconexão de uma conta desconectada: quantos posts dela, neste cliente, falharam enquanto ela
+ * estava fora (`accountRemovedMessage`) e onde estão (revisão E3). Vazio sem nenhum.
+ */
+export function failedWhileDisconnectedNotice(count: number): string {
+  if (count <= 0) {
+    return '';
+  }
+  return count === 1
+    ? ' 1 post desta conta falhou enquanto ela estava desconectada: ele está em "Publicações com falha", no Painel; abra o post e use "Publicar de novo".'
+    : ` ${count} posts desta conta falharam enquanto ela estava desconectada: eles estão em "Publicações com falha", no Painel; abra cada um e use "Publicar de novo".`;
 }
 
 /**

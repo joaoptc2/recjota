@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { hasMigrations, MIGRATIONS_FOLDER, runMigrations } from '@/server/db/migrate';
-import { getEnv, productionWarnings } from '@/server/lib/env';
+import { EnvValidationError, getEnv, productionWarnings } from '@/server/lib/env';
 import { logger } from '@/server/lib/logger';
 import { firstAccessUrl } from '@/server/modules/users/first-access-key';
 import { pushConfigWarning } from '@/server/push/config';
@@ -115,7 +115,26 @@ async function main(): Promise<void> {
   await printFirstAccessLink(DATABASE_URL);
 }
 
+/**
+ * A linha `fatal` do `.env` inválido: as variáveis e o que corrigir, numa linha só (a última de
+ * `docker compose logs web`), sem a frase do banco — o problema não está no Postgres. Só nomes,
+ * mensagens e dicas do esquema (nunca o valor de uma variável).
+ */
+function envFailureMessage(error: EnvValidationError): string {
+  const details = error.issues
+    .map(
+      (issue) =>
+        `${issue.variable}: ${issue.message}.${issue.hint ? ` Como corrigir: ${issue.hint}.` : ''}`,
+    )
+    .join(' ');
+  return `Configuração de ambiente inválida (.env): ${details} Corrija o .env e suba de novo (docker compose up -d); nada foi aplicado no banco.`;
+}
+
 main().catch((error: unknown) => {
+  if (error instanceof EnvValidationError) {
+    log.fatal({ variaveis: error.issues.map((issue) => issue.variable) }, envFailureMessage(error));
+    process.exit(1);
+  }
   log.fatal(
     { err: error },
     'Falha ao preparar o banco. Confira DATABASE_URL, se o Postgres está no ar e a última migration; depois reinicie.',

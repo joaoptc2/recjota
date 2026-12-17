@@ -22,7 +22,7 @@ import {
   EXPORT_NONCE_FIELD,
   EXPORT_NONCE_PATTERN,
   EXPORT_PRECHECK_HEADER,
-  EXPORT_STARTED_COOKIE,
+  exportStartedCookieName,
   LGPD_MESSAGES,
 } from '@/shared/rules/lgpd';
 import { precheckClientExport, startClientExport } from './export';
@@ -46,8 +46,9 @@ import { precheckClientExport, startClientExport } from './export';
  *   seja lido ou guardado (Fase E, §30).
  * - Sucesso: `application/zip` em partes, anexo `dados-{slug}-{AAAAMMDD-HHMMSS}.zip` (RFC 6266),
  *   `Cache-Control: no-store` (como o Laravel), `nosniff`; com o valor aleatório da página
- *   (`EXPORT_NONCE_FIELD`), o cookie curto `EXPORT_STARTED_COOKIE` devolve esse valor, para a
- *   página saber que o download começou (sem segredo nenhum: só o que ela mesma mandou).
+ *   (`EXPORT_NONCE_FIELD`), o cookie curto com esse valor no nome (`exportStartedCookieName`, um
+ *   por envio) avisa a página de que o download começou (sem segredo nenhum: só o que ela mesma
+ *   mandou).
  */
 
 function wantsJson(request: Request): boolean {
@@ -128,10 +129,14 @@ async function downloadNonce(request: Request): Promise<string | null> {
   }
 }
 
-/** Cookie curto que diz à página que o download começou (o valor é o que ela mesma mandou). */
+/**
+ * Cookie curto que diz à página que o download começou: o nome leva o valor que ela mesma mandou
+ * (`exportStartedCookieName`), um por envio, para duas abas exportando juntas não apagarem o
+ * aviso uma da outra.
+ */
 function startedCookie(nonce: string): string {
   const secure = getEnv().NODE_ENV === 'production' ? '; Secure' : '';
-  return `${EXPORT_STARTED_COOKIE}=${nonce}; Path=/; Max-Age=120; SameSite=Lax${secure}`;
+  return `${exportStartedCookieName(nonce)}=1; Path=/; Max-Age=120; SameSite=Lax${secure}`;
 }
 
 export async function handleClientExport(request: Request, clientUlid: string): Promise<Response> {

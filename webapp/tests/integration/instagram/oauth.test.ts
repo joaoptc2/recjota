@@ -805,7 +805,7 @@ describe('desconectar (INSTAGRAM-383)', () => {
       accountUlid: account.ulid,
     });
     expect(result.message).toBe(
-      'Conta @loja.x desconectada de Loja X. Os posts agendados para ela não serão publicados até alguém conectar a conta de novo.',
+      'Conta @loja.x desconectada de Loja X. Os posts agendados para ela que vencerem antes de alguém conectá-la de novo falham; depois de reconectar, use "Publicar de novo" em cada um.',
     );
     const [row] = await getDb()
       .select()

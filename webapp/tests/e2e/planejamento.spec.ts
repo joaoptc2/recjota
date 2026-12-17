@@ -122,8 +122,10 @@ test('criar e editar uma campanha; ela leva ao calendário filtrado', async ({ p
     page.getByText('O fim não pode ser antes do início.', { exact: false }),
   ).toBeVisible();
   await expect(page.getByLabel('Nome')).toHaveValue(name);
-  // Os campos são recriados com o que foi enviado; o botão fica montado e com o foco.
-  await expect(page.getByRole('button', { name: 'Criar campanha' })).toBeFocused();
+  // Os campos são recriados com o que foi enviado, e o foco vai ao campo recusado, lido com o
+  // erro (TELAS-ERRO-DE-CAMPO-SEM-AVISO); o botão continua montado.
+  await expect(page.getByLabel('Fim (opcional)')).toBeFocused();
+  await expect(page.getByLabel('Fim (opcional)')).toHaveAttribute('aria-invalid', 'true');
   await page.getByLabel('Fim (opcional)').fill(`${year}-06-30`);
   await page.getByRole('button', { name: 'Criar campanha' }).click();
 

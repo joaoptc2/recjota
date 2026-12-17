@@ -100,6 +100,12 @@ export const jobDefinitions = {
       template: z.string().min(1),
       to: z.array(z.email()).min(1),
       data: z.record(z.string(), z.unknown()).default({}),
+      // ULID do cliente de que o e-mail fala (o template não o usa): o marcador da exclusão LGPD
+      // (`purgeClientMailJobs`, ARQUITETURA §30).
+      clientUlid: z
+        .string()
+        .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)
+        .optional(),
     }),
   },
   [JobName.RequestPasswordReset]: {

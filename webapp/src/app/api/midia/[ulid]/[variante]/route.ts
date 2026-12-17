@@ -11,9 +11,39 @@ import { isMediaVariant } from '@/shared/media-routes';
  * do Laravel, MIDIA-103 a MIDIA-106): vale para painel e portal, quem decide é
  * a policy (`view` na mídia). Sem sessão → 401 (é uma imagem, não uma página);
  * mídia de outro cliente → 403; inexistente, excluída ou sem arquivo → 404.
- * `Cache-Control: private, max-age=3600`, `nosniff`, `Range` para o vídeo.
- * `?baixar=1` no original devolve como download, com o nome original.
+ * `nosniff`, `Range` para o vídeo. `?baixar=1` no original devolve como download, com o nome
+ * original.
+ *
+ * Cache: `private, no-cache` com `ETag` (tamanho e data do arquivo) e `Last-Modified`; o navegador
+ * revalida a cada uso e recebe 304 sem corpo quando nada mudou (revisão E3). Com o `max-age=3600`
+ * de antes (o do Laravel), num aparelho compartilhado a mídia abria do cache HTTP por até 1 hora
+ * depois de "Sair", sem sessão e sem passar pela policy; agora a revalidação sem sessão é 401.
  */
+
+const PRIVATE_REVALIDATE = 'private, no-cache';
+
+/** ETag fraco do arquivo da variante: muda quando o arquivo é trocado. */
+function entityTag(info: { size: number; modifiedAt: Date }): string {
+  return `W/"${info.size.toString(16)}-${info.modifiedAt.getTime().toString(16)}"`;
+}
+
+/** A cópia do navegador ainda vale (`If-None-Match`, senão `If-Modified-Since`)? */
+function stillFresh(request: Request, etag: string, modifiedAt: Date): boolean {
+  const ifNoneMatch = request.headers.get('if-none-match');
+  if (ifNoneMatch !== null) {
+    const bare = etag.replace(/^W\//, '');
+    return ifNoneMatch
+      .split(',')
+      .map((tag) => tag.trim())
+      .some((tag) => tag === '*' || tag.replace(/^W\//, '') === bare);
+  }
+  const ifModifiedSince = request.headers.get('if-modified-since');
+  if (ifModifiedSince === null) {
+    return false;
+  }
+  const since = Date.parse(ifModifiedSince);
+  return Number.isFinite(since) && Math.floor(modifiedAt.getTime() / 1000) * 1000 <= since;
+}
 async function handle(
   request: Request,
   { params }: { params: Promise<{ ulid: string; variante: string }> },
@@ -30,6 +60,18 @@ async function handle(
   try {
     const file = await resolveMediaFile(await buildRequestContext(user), ulid, variante);
     const download = variante === 'original' && new URL(request.url).searchParams.has('baixar');
+    const etag = entityTag(file.info);
+    if (stillFresh(request, etag, file.info.modifiedAt)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Last-Modified': file.info.modifiedAt.toUTCString(),
+          'Cache-Control': PRIVATE_REVALIDATE,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
     return fileResponse({
       storage: getStorage(),
       relativePath: file.relativePath,
@@ -38,7 +80,8 @@ async function handle(
       method: request.method,
       rangeHeader: request.headers.get('range'),
       headers: {
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': PRIVATE_REVALIDATE,
+        ETag: etag,
         'Content-Disposition': contentDisposition(
           download ? 'attachment' : 'inline',
           file.filename,

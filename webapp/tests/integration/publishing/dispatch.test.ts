@@ -236,7 +236,7 @@ describe('despachante', () => {
     expect(harness.log.withMessage('6 despachado(s), 1 pulado(s).')).toHaveLength(1);
   });
 
-  it('no máximo 20 por passada (o limite vale antes do filtro de versão), --limite=3, e os sem data primeiro (INSTAGRAM-308, INSTAGRAM-227)', async () => {
+  it('no máximo 20 por passada, --limite=3, e os sem data primeiro (INSTAGRAM-308)', async () => {
     const base = await publishablePost({ now: NOW });
     const common = {
       clientId: base.client.id,
@@ -280,6 +280,49 @@ describe('despachante', () => {
         )
       ).dispatched,
     ).toBe(1);
+  });
+
+  it('20 posts vencidos com a aprovação de outra versão (presos do Laravel, INSTAGRAM-228) não ocupam as vagas da passada: o válido sai e os presos ficam no log como pulados (divergência de INSTAGRAM-227)', async () => {
+    const base = await publishablePost({ now: NOW });
+    const stuck = {
+      clientId: base.client.id,
+      socialAccountId: base.account.id,
+      status: PostStatus.Scheduled,
+      approvalStatus: ApprovalStatus.Approved,
+      currentVersion: 2,
+      approvedVersion: 1,
+    };
+    // Os presos vêm antes na ordem do despachante (data mais antiga).
+    const stuckPosts = [];
+    for (let index = 0; index < 20; index += 1) {
+      stuckPosts.push(await createPost({ ...stuck, scheduledAt: minutes(-120 + index) }));
+    }
+    const first = collector();
+    const result = await dispatchDuePosts({
+      now: NOW,
+      logger: harness.log.logger,
+      enqueue: first.enqueue,
+    });
+    // O publicável (base.post, vencido há pouco) sai mesmo com os 20 presos na frente.
+    expect(first.items.map((item) => (item.payload as { postId: number }).postId)).toEqual([
+      base.post.id,
+    ]);
+    expect(result.summary).toBe('1 despachado(s), 20 pulado(s).');
+    for (const post of stuckPosts) {
+      expect(result.lines).toContain(
+        `#${post.id} pulado: versão atual (2) difere da aprovada (1).`,
+      );
+    }
+    // Com o limite menor, a contagem dos pulados também fica no limite (é só o log).
+    const small = collector();
+    expect(
+      (
+        await dispatchDuePosts(
+          { now: NOW, logger: harness.log.logger, enqueue: small.enqueue },
+          { limit: 3 },
+        )
+      ).summary,
+    ).toBe('1 despachado(s), 3 pulado(s).');
   });
 
   it('duas passadas ao mesmo tempo: só uma roda e cada post entra na fila uma vez (lição 9)', async () => {

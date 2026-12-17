@@ -185,7 +185,7 @@ export async function applyDecision(
     await notifyDecision(tx, outbox, {
       member,
       post: updated,
-      client: { name: client.name, timezone: client.timezone },
+      client: { ulid: client.ulid, name: client.name, timezone: client.timezone },
       decision,
       decidedByName: input.deciderName,
       note,

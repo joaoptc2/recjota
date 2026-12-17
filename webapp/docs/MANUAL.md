@@ -2,7 +2,8 @@
 
 Este manual é para quem usa o sistema no dia a dia: as pessoas da agência e os
 clientes. Ele descreve só o que existe hoje. A instalação no servidor, a troca
-do sistema antigo pelo novo e a manutenção ficam no [DEPLOY.md](DEPLOY.md).
+do sistema antigo pelo novo e a manutenção ficam no [DEPLOY.md](DEPLOY.md); o
+que muda para a equipe com a troca está no fim da [seção 2](#2-papéis-quem-vê-e-faz-o-quê).
 
 **Como ler.** Tudo que aparece entre aspas retas, como "Salvar rascunho", é o
 texto exato que a tela mostra num botão, campo, menu ou aviso. Botões só com
@@ -135,6 +136,19 @@ gestor ou criador.
 O menu de cada pessoa mostra só o que o papel dela permite. Se alguém abrir
 direto o endereço de uma tela que não pode ver, aparece "Você não tem acesso a
 isto".
+
+**O que muda para a equipe depois da troca.** Quem usava o sistema antigo
+entra com o mesmo e-mail e a mesma senha (veja a [seção 1](#1-entrar-senha-e-convite)),
+e os papéis são os mesmos. A mudança que mais aparece é a do "Criador de
+conteúdo": no sistema antigo ele também preenchia "Agendar para" e clicava em
+"Enviar para aprovação"; no novo, como mostra a tabela acima, ele não define a
+data nem manda o post ao cliente. Ele salva o rascunho e avisa um gestor — o
+composer diz "Seu papel não define a data de publicação: um gestor agenda o
+post." e "Seu papel não envia posts para aprovação: quando estiver pronto,
+avise um gestor.". Se na sua agência os criadores mandavam os posts ao
+cliente, quem cuida disso passa a "Gestor de contas": o Proprietário ou o
+Administrador muda o papel em Configurações › "Usuários da agência" › "Mudar
+papel" (veja a [seção 14](#14-configurações-da-agência)).
 
 ---
 

@@ -272,6 +272,16 @@ export function disconnectedAccountMessage(handle: string): string {
   return `A conta ${handle} está desconectada. Reconecte a conta em Integrações e reagende o post.`;
 }
 
+/**
+ * A conta do post foi tirada do sistema pelo "Desconectar" (soft delete, INSTAGRAM-383): o post
+ * falha de vez e só volta à fila por "Publicar de novo" depois de alguém conectar a conta de novo
+ * (revisão E3; antes caía em "O post não tem conta do Instagram vinculada", que mandava escolher
+ * outra conta). Na reconexão, `persistInstagramConnection` conta os posts com esta mensagem.
+ */
+export function accountRemovedMessage(handle: string): string {
+  return `A conta ${handle} foi desconectada do sistema e o post não foi publicado. Conecte a conta de novo na página do cliente e use "Publicar de novo".`;
+}
+
 /** Carrossel fora de 2 a 10 itens (INSTAGRAM-147). */
 export function carouselOutOfRangeMessage(count: number): string {
   return `Um carrossel precisa ter de ${PLATFORM_LIMITS.carouselMinItems} a ${PLATFORM_LIMITS.carouselMaxItems} itens; este tem ${count}. Ajuste as mídias e reagende.`;

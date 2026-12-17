@@ -25,11 +25,62 @@ export class UploadInterruptedError extends Error {
 }
 
 /**
+ * O servidor não conseguiu gravar o temporário (disco cheio, sem permissão, erro de E/S): o
+ * arquivo não tem culpa. `code` é o do sistema (ENOSPC, EACCES…), para o log, sem o caminho.
+ */
+export class UploadWriteError extends Error {
+  readonly code: string;
+  readonly syscall: string | null;
+  constructor(code: string, syscall: string | null, options?: { cause?: unknown }) {
+    super('Não foi possível gravar o envio na pasta temporária.', options);
+    this.name = 'UploadWriteError';
+    this.code = code;
+    this.syscall = syscall;
+  }
+}
+
+/**
+ * Códigos do lado da **gravação** (disco, permissão, E/S, limites do sistema). Nenhum vem de
+ * quem envia: o navegador que desiste no meio dá `ECONNRESET`, `aborted` ou `terminated`.
+ */
+const WRITE_SIDE_CODES = new Set([
+  'ENOSPC',
+  'EDQUOT',
+  'EACCES',
+  'EPERM',
+  'EROFS',
+  'EIO',
+  'EFBIG',
+  'EMFILE',
+  'ENFILE',
+  'ENOENT',
+  'ENOTDIR',
+  'EISDIR',
+]);
+
+/** O erro (ou a causa dele) veio do sistema de arquivos ao gravar? */
+function writeSideError(error: unknown): UploadWriteError | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
+    const { code, syscall } = current as NodeJS.ErrnoException;
+    if (typeof code === 'string' && WRITE_SIDE_CODES.has(code)) {
+      return new UploadWriteError(code, typeof syscall === 'string' ? syscall : null, {
+        cause: error,
+      });
+    }
+    current = current.cause;
+  }
+  return null;
+}
+
+/**
  * Grava o corpo da requisição na pasta temporária **em stream**, sem guardar
  * o arquivo na memória, calculando o SHA-256 no caminho. Teto de tamanho:
  * `Content-Length` acima → `PayloadTooLargeError` sem ler nada; envio maior
  * que o declarado (ou em partes, sem `Content-Length`) → para de ler assim
- * que passa do teto. Qualquer falha apaga o parcial.
+ * que passa do teto. Qualquer falha apaga o parcial. Falha do lado da gravação (disco cheio,
+ * sem permissão, E/S) → `UploadWriteError`; do lado de quem envia (corpo interrompido) →
+ * `UploadInterruptedError`.
  *
  * O route handler do envio fica fora do `matcher` do `src/proxy.ts`: o proxy
  * guarda em memória o corpo de toda requisição que passa por ele (até 3 MB)
@@ -48,7 +99,13 @@ export async function receiveToTemporary(
     throw new UploadInterruptedError();
   }
 
-  const target = await getStorage().temporaryPath('envio', 'part');
+  let target: string;
+  try {
+    target = await getStorage().temporaryPath('envio', 'part');
+  } catch (error) {
+    await body.cancel().catch(() => undefined);
+    throw writeSideError(error) ?? error;
+  }
   const hash = createHash('sha256');
   let size = 0;
   const limit = options.maxBytes;
@@ -69,11 +126,12 @@ export async function receiveToTemporary(
       createWriteStream(target, { flags: 'wx', mode: 0o640 }),
     );
   } catch (error) {
-    await rm(target, { force: true });
+    await rm(target, { force: true }).catch(() => undefined);
     if (error instanceof PayloadTooLargeError) {
       throw error;
     }
-    throw new UploadInterruptedError({ cause: error });
+    // Disco cheio, sem permissão ou E/S: falha do servidor, não do arquivo (revisão E3).
+    throw writeSideError(error) ?? new UploadInterruptedError({ cause: error });
   }
 
   return { path: target, size, sha256: hash.digest('hex') };

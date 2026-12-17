@@ -283,13 +283,15 @@ test('conversa da fila: a caixa "Interno" continua marcada ao fechar o painel e 
   await expect(internal).toBeChecked();
   await waitForHydration(submit);
 
-  // Erro de validação (comentário vazio): a marca continua (APROVACAO-103) e o foco no botão.
+  // Erro de validação (comentário vazio): a marca continua (APROVACAO-103) e o foco vai ao
+  // campo do comentário, lido com o erro (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
   await submit.click();
   await expect(
     conversation.getByText('Escreva o comentário antes de enviar.').first(),
   ).toBeVisible();
   await expect(internal).toBeChecked();
-  await expect(submit).toBeFocused();
+  await expect(body).toBeFocused();
+  await expect(body).toHaveAccessibleDescription(/Escreva o comentário antes de enviar\./);
 
   // Sem conexão: o aviso junto do botão recebe o foco; o texto e a marca ficam.
   const offline = (route: Route) =>
@@ -396,12 +398,16 @@ test('cliente decide pelo portal e vê a conversa sem os comentários internos; 
     )
     .toBeGreaterThan(0);
 
-  // Pedir ajustes sem texto: o erro fica junto do campo e o foco fica no botão.
+  // Pedir ajustes sem texto: o erro fica junto do campo, que recebe o foco e o leitor de tela
+  // lê com o erro (ARQUITETURA §15, "Erro de campo depois do envio").
   const changes = panel.getByRole('button', { name: 'Solicitar ajustes' });
   await changes.click();
   await expect(panel.getByText('Descreva o ajuste desejado.')).toBeVisible();
   await expect(panel.getByLabel('Comentário da decisão')).toHaveAttribute('aria-invalid', 'true');
-  await expect(changes).toBeFocused();
+  await expect(panel.getByLabel('Comentário da decisão')).toBeFocused();
+  await expect(panel.getByLabel('Comentário da decisão')).toHaveAccessibleDescription(
+    'Descreva o ajuste desejado.',
+  );
   await panel.getByLabel('Comentário da decisão').fill(`Troque a foto ${tag}`);
   await changes.click();
 
@@ -774,4 +780,49 @@ test('Voltar do navegador desfaz a troca de aba da fila (TELAS-422)', async ({ p
   await page.goForward();
   await expect(page).toHaveURL(/filtro=reprovados$/);
   await expect(rejected).toHaveAttribute('aria-current', 'page');
+});
+
+test('post aguardando sem pedido da versão atual (aprovado e editado depois): "Seu painel" leva a "Ver em Aprovações" e o post só convida a comentar; com o pedido, "Decidir em Aprovações" e o caminho para decidir', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Sem pedido ${tag}`, []);
+  const accountId = await connectedAccount(client.id, `sem_pedido_${tag}`);
+  const approver = await clientUser({
+    clientId: client.id,
+    role: 'client_admin',
+    name: `Aprovadora ${tag}`,
+    tag,
+  });
+  // Aguardando o cliente, sem pedido pendente da versão atual (o pedido da versão anterior já foi
+  // decidido; a equipe ainda vai pedir de novo): não há o que decidir agora.
+  const post = await readyPost({
+    clientId: client.id,
+    accountId,
+    caption: `Editado depois ${tag}`,
+    status: 'awaiting_client',
+  });
+
+  await login(page, approver.email);
+  await expect(page).toHaveURL(/\/portal$/);
+  // A faixa conta o post como no Laravel; o caminho é "Ver", não "Decidir".
+  await expect(page.getByTestId('portal-awaiting')).toContainText('1 post aguarda sua aprovação');
+  await expect(page.getByRole('link', { name: 'Ver em Aprovações' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Decidir em Aprovações' })).toHaveCount(0);
+  await page.goto(`/portal/posts/${post.ulid}`);
+  await expect(page.getByText('Escreva abaixo para falar com a equipe.')).toBeVisible();
+  await expect(
+    page.getByText('Para aprovar, pedir ajustes ou reprovar, use Aprovações.'),
+  ).toHaveCount(0);
+
+  // A equipe pede a aprovação da versão atual: agora há o que decidir.
+  await pendingApproval(client.id, post.id);
+  await page.goto('/portal');
+  await expect(page.getByRole('link', { name: 'Decidir em Aprovações' })).toBeVisible();
+  await page.goto(`/portal/posts/${post.ulid}`);
+  await expect(
+    page.getByText(
+      'Escreva abaixo para falar com a equipe. Para aprovar, pedir ajustes ou reprovar, use Aprovações.',
+    ),
+  ).toBeVisible();
 });

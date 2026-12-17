@@ -3,11 +3,10 @@ import { readFile } from 'node:fs/promises';
 import type { Download, Page } from '@playwright/test';
 import { Redis } from 'ioredis';
 import pg from 'pg';
-import { ulid as newUlid } from 'ulid';
 import { readZip } from '../helpers/zip';
 import { textContrast } from './contrast-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { planningClient, suffix, withDatabase } from './planning-helpers';
+import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
 import { E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
 
 /**
@@ -18,25 +17,11 @@ import { E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
  * é por pessoa: com o owner do seed, as repetições em paralelo recebiam 429).
  */
 
-/** Owner só do teste (a senha é a do seed). */
-async function ownerOfTest(): Promise<string> {
-  const email = `owner-lgpd-${suffix()}@agencia-e2e.test`;
-  await withDatabase((db) =>
-    db.query(
-      `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
-         locale, is_active)
-       select $1, $2, $3, now(), password, 'agency', 'owner', 'America/Sao_Paulo', 'pt_BR', true
-         from users where email = $4`,
-      [newUlid(), `Owner LGPD ${suffix()}`, email, DEMO.owner.email],
-    ),
-  );
-  return email;
-}
-
 /**
  * Uma exportação por vez entre os workers do e2e (trava no banco do e2e, que todos os processos
  * compartilham): o servidor aceita no máximo 3 ao mesmo tempo e recusaria a 4ª com "Há outras
- * exportações sendo geradas agora" sob `--repeat-each` com vários workers.
+ * exportações sendo geradas agora" sob `--repeat-each` com vários workers. Quem exporta espera,
+ * dentro da trava, o .zip chegar inteiro (`finished`): nenhum stream de outro teste corre junto.
  */
 async function oneExportAtATime<T>(work: () => Promise<T>): Promise<T> {
   const lock = new pg.Client({ connectionString: E2E_DATABASE_URL });
@@ -47,6 +32,12 @@ async function oneExportAtATime<T>(work: () => Promise<T>): Promise<T> {
   } finally {
     await lock.end();
   }
+}
+
+/** O download inteiro no disco (o stream do servidor terminou e devolveu a vaga). */
+async function finished(download: Download): Promise<Download> {
+  await download.path();
+  return download;
 }
 
 /**
@@ -83,7 +74,7 @@ test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e excl
   // Nome comprido sem espaço no meio: nada pode alargar a tela no celular.
   const name = `Zz LGPD ${tag} Padaria_Com_Nome_Muito_Comprido_${'x'.repeat(60)}`;
   const client = await planningClient(name);
-  await login(page, await ownerOfTest());
+  await login(page, await ownerOfTest('lgpd'));
   await expect(page).toHaveURL(/\/painel$/);
   await page.goto(`/painel/clientes/${client.ulid}`);
 
@@ -116,7 +107,7 @@ test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e excl
       await expect(generating).toHaveAttribute('aria-disabled', 'true');
       await expect(generating).toBeFocused();
       release();
-      return await downloadPromise;
+      return await finished(await downloadPromise);
     } finally {
       release();
       await page.unrouteAll({ behavior: 'wait' });
@@ -287,7 +278,7 @@ test('exportação por download nativo (Fase E, §30): o .zip vem do envio do fo
   baseURL,
 }) => {
   const client = await planningClient(`Zz LGPD nativo ${suffix()}`);
-  const email = await ownerOfTest();
+  const email = await ownerOfTest('lgpd');
   const userId = await withDatabase(async (db) => {
     const { rows } = await db.query<{ id: string }>('select id from users where email = $1', [
       email,
@@ -305,7 +296,7 @@ test('exportação por download nativo (Fase E, §30): o .zip vem do envio do fo
   const download = await oneExportAtATime(async (): Promise<Download> => {
     const downloading = page.waitForEvent('download');
     await exportButton.click();
-    return downloading;
+    return finished(await downloading);
   });
   // O navegador baixou a resposta do POST nativo, não um `blob:` montado pela página.
   expect(download.url()).toBe(`${baseURL}${clientPath}/exportar-dados`);
@@ -369,4 +360,92 @@ test('gestor vê "Exportar dados (.zip)" e não vê a exclusão; criador não v�
   await expect(page.getByRole('heading', { level: 1, name: client.name })).toBeAttached();
   await expect(page.getByRole('region', { name: 'Dados do cliente (LGPD)' })).toHaveCount(0);
   await expect(page.getByText('Exportar dados (.zip)')).toHaveCount(0);
+});
+
+test('duas abas exportando ao mesmo tempo: cada uma recebe o próprio aviso de download, sem uma apagar o da outra (cookie por envio)', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000);
+  const first = await planningClient(`Zz LGPD aba 1 ${suffix()}`);
+  const second = await planningClient(`Zz LGPD aba 2 ${suffix()}`);
+  await login(page, await ownerOfTest('lgpd'));
+  await expect(page).toHaveURL(/\/painel$/);
+  // A segunda aba, na mesma sessão (os cookies são os mesmos, como duas abas do navegador).
+  const other = await context.newPage();
+  const tabs = [
+    { page, client: first },
+    { page: other, client: second },
+  ];
+  for (const tab of tabs) {
+    await tab.page.goto(`/painel/clientes/${tab.client.ulid}`);
+  }
+
+  // Segura os dois envios nativos até os dois chegarem e solta os dois juntos: as respostas
+  // gravam o cookie de início quase ao mesmo tempo (antes, um cookie só para todas as abas: a
+  // segunda resposta trocava o valor e a primeira aba ficava em "Gerando o .zip…" sem o aviso).
+  //
+  // O clique **não** é esperado antes de soltar: quando o envio nativo começa ainda dentro do
+  // clique (a pré-checagem respondeu rápido), o Playwright faz o `click()` esperar a navegação do
+  // envio — que está segura aqui até as duas chegarem. Esperar o clique da segunda aba antes de
+  // soltar travava o teste até estourar o tempo, com a vez das exportações presa (revisão E3,
+  // E2E-LGPD-DUAS-ABAS-CORRIDA). Espera-se o envio da aba chegar à rota; os cliques terminam
+  // depois de soltar.
+  let releaseAll = () => {};
+  const released = new Promise<void>((resolve) => {
+    releaseAll = resolve;
+  });
+  let held = 0;
+  const hold = async (route: import('@playwright/test').Route) => {
+    const request = route.request();
+    if (request.method() === 'POST' && request.headers()['x-recjota-export-check'] === undefined) {
+      held += 1;
+      await released;
+    }
+    await route.continue();
+  };
+  const clicks: Array<Promise<void>> = [];
+  try {
+    await oneExportAtATime(async () => {
+      const downloads: Array<Promise<Download>> = [];
+      for (const [index, tab] of tabs.entries()) {
+        await tab.page.route('**/exportar-dados', hold);
+        const button = tab.page
+          .getByRole('region', { name: 'Dados do cliente (LGPD)' })
+          .getByRole('button', { name: 'Exportar dados (.zip)' });
+        await waitForHydration(button);
+        downloads.push(tab.page.waitForEvent('download', { timeout: 30_000 }));
+        clicks.push(button.click());
+        await expect.poll(() => held, { timeout: 15_000 }).toBe(index + 1);
+      }
+      releaseAll();
+      await Promise.all(clicks);
+      const files = await Promise.all(downloads);
+      expect(files.map((file) => file.suggestedFilename()).sort()).toEqual([
+        expect.stringMatching(/^dados-zz-lgpd-aba-1-.+\.zip$/),
+        expect.stringMatching(/^dados-zz-lgpd-aba-2-.+\.zip$/),
+      ]);
+      await Promise.all(files.map(finished));
+    });
+    for (const tab of tabs) {
+      const section = tab.page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
+      await expect(section.getByTestId('client-export-feedback')).toHaveText(
+        'O download do .zip começou. Confira a pasta de downloads do aparelho.',
+        { timeout: 10_000 },
+      );
+      await expect(section.getByRole('button', { name: 'Exportar dados (.zip)' })).toBeFocused();
+    }
+    // Cada aba apagou o próprio cookie de início.
+    const left = (await context.cookies()).filter((cookie) =>
+      cookie.name.startsWith('rj_export_started'),
+    );
+    expect(left).toEqual([]);
+  } finally {
+    releaseAll();
+    await Promise.allSettled(clicks);
+    for (const tab of tabs) {
+      await tab.page.unrouteAll({ behavior: 'wait' });
+    }
+    await other.close();
+  }
 });

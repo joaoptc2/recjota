@@ -215,8 +215,12 @@ export const PUSH_MESSAGES = Object.freeze({
   disabled: 'Pronto: este aparelho não recebe mais avisos.',
   unsupported:
     'Este navegador não recebe avisos. No iPhone, adicione o sistema à Tela de Início (Compartilhar › Adicionar à Tela de Início) e abra por lá; no computador, use Chrome, Edge, Firefox ou Safari atualizados.',
+  /**
+   * Bloqueado: o caminho no navegador (o cadeado ao lado do endereço) e no app instalado na Tela
+   * de Início, que não tem barra de endereço nem botão de recarregar (os ajustes do aparelho).
+   */
   blocked:
-    'Os avisos estão bloqueados para este site. Libere nas configurações do navegador (cadeado ao lado do endereço › Notificações › Permitir) e recarregue a página.',
+    'Os avisos estão bloqueados para este site. Libere as notificações e abra o sistema de novo: no navegador, pelo cadeado ao lado do endereço › Notificações › Permitir; no app instalado na Tela de Início, pelos ajustes do aparelho › Notificações › o app do sistema › Permitir.',
   dismissed:
     'O navegador não deu permissão para os avisos. Clique de novo em "Ativar avisos" e escolha "Permitir".',
   unavailableAgency:
@@ -231,3 +235,27 @@ export const PUSH_MESSAGES = Object.freeze({
   offline:
     'Sem conexão com o servidor: não deu para confirmar a mudança. Confira a conexão e tente de novo.',
 });
+
+/**
+ * Nome curto do app instalado (`short_name` do manifesto, `src/app/manifest.ts`), que o aparelho
+ * mostra embaixo do ícone: até 12 caracteres, cortado na última palavra inteira que cabe (no meio
+ * da palavra, "Bonsai Studio" virava "Bonsai Studi"). Uma primeira palavra maior que o limite é
+ * cortada nela mesma, sem reticências (o aparelho já corta o que não cabe).
+ */
+export const PWA_SHORT_NAME_MAX = 12;
+
+export function pwaShortName(name: string): string {
+  const trimmed = name.trim().replace(/\s+/g, ' ');
+  if ([...trimmed].length <= PWA_SHORT_NAME_MAX) {
+    return trimmed;
+  }
+  let short = '';
+  for (const word of trimmed.split(' ')) {
+    const next = short === '' ? word : `${short} ${word}`;
+    if ([...next].length > PWA_SHORT_NAME_MAX) {
+      break;
+    }
+    short = next;
+  }
+  return short !== '' ? short : [...trimmed].slice(0, PWA_SHORT_NAME_MAX).join('').trim();
+}

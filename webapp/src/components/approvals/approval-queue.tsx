@@ -16,6 +16,10 @@ import {
 } from 'react';
 import { aprovarTodos, decidirNaFila, enviarPelaFila } from '@/app/_actions/approvals';
 import { callActionSafely } from '@/components/feedback/action-connection';
+import {
+  focusFirstInvalidField,
+  focusUnclaimedSince,
+} from '@/components/feedback/field-error-focus';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, LinkButton } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -55,7 +59,9 @@ import { PostCommentForm } from './post-comment-form';
  * - retorno: o sucesso (e a recusa porque a situação mudou por fora, que
  *   relê a fila) vai para o alerta do topo — o cartão costuma sair da lista,
  *   e o foco vai para o alerta, nunca para o `<body>`; os demais erros ficam
- *   no cartão, junto do botão que agiu, com o texto digitado preservado;
+ *   no cartão, junto do botão que agiu, com o texto digitado preservado; a
+ *   nota obrigatória recusada leva o foco ao campo da nota, que o leitor de
+ *   tela lê com o erro (seção 15, "Erro de campo depois do envio");
  * - os links emitidos pelo envio ficam no topo até outro envio ou "Fechar"
  *   (também ao trocar de filtro, como no Laravel, APROVACAO-313): o token
  *   em claro só existe agora.
@@ -307,6 +313,23 @@ function QueueCardItem({
   useEffect(() => {
     openNow.current = open;
   }, [open]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** Quem tinha o foco ao agir (o botão do painel); a recusa da nota o leva ao campo. */
+  const focusAtRun = useRef<Element | null>(null);
+  /** A recusa da nota chegou com o painel aberto: o efeito abaixo leva o foco ao campo. */
+  const focusNote = useRef(false);
+  // A nota obrigatória recusada ("Descreva o ajuste desejado."): o foco vai ao campo, com o erro
+  // à vista e lido pelo leitor de tela (ARQUITETURA §15, "Erro de campo depois do envio"); quem
+  // já foi para outro controle enquanto o servidor respondia continua onde está.
+  useEffect(() => {
+    if (!focusNote.current || error === null) {
+      return;
+    }
+    focusNote.current = false;
+    if (focusUnclaimedSince([focusAtRun.current])) {
+      focusFirstInvalidField(panelRef.current);
+    }
+  }, [error]);
 
   // Fechar o painel (inclusive ao abrir outro cartão, que fecha este) limpa o comentário da
   // decisão e o erro dele, como o `focus()` do Laravel (APROVACAO-128/TELAS-129): reabrir mostra
@@ -330,6 +353,8 @@ function QueueCardItem({
       return;
     }
     inFlight.current = true;
+    focusAtRun.current = document.activeElement;
+    focusNote.current = false;
     setBusy(kind);
     setError(null);
     startTransition(async () => {
@@ -354,12 +379,15 @@ function QueueCardItem({
         return;
       }
       const blockers = outcome.errors.blockers ?? [];
+      const noteErrors = outcome.errors[F.note];
+      focusNote.current =
+        origin === 'panel' && openNow.current && noteErrors !== undefined && noteErrors.length > 0;
       setError({
         // Painel fechado durante o envio: o erro aparece junto dos botões do cartão.
         origin: origin === 'panel' && !openNow.current ? 'actions' : origin,
         message: outcome.message,
         blockers: [...blockers],
-        noteErrors: outcome.errors[F.note],
+        noteErrors,
       });
     });
   }
@@ -477,6 +505,7 @@ function QueueCardItem({
 
       {open && (
         <div
+          ref={panelRef}
           id={panelId}
           className="min-w-0 border-t border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60"
           data-testid="queue-panel"

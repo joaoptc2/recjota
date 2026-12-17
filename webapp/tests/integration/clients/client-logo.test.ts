@@ -111,8 +111,8 @@ function chunkedBody(totalBytes: number, chunkBytes = 64 * 1024) {
   return { stream, counter };
 }
 
-function get(ulid: string) {
-  return logoRoute(new Request(`http://localhost:3000/api/clientes/${ulid}/logo`), {
+function get(ulid: string, headers: Record<string, string> = {}) {
+  return logoRoute(new Request(`http://localhost:3000/api/clientes/${ulid}/logo`, { headers }), {
     params: Promise.resolve({ ulid }),
   });
 }
@@ -219,11 +219,19 @@ describe('logo do cliente', () => {
     const ok = await get(acme.ulid);
     expect(ok.status).toBe(200);
     expect(ok.headers.get('content-type')).toBe('image/webp');
-    expect(ok.headers.get('cache-control')).toBe('private, max-age=3600');
+    expect(ok.headers.get('cache-control')).toBe('private, no-cache');
     expect(ok.headers.get('x-content-type-options')).toBe('nosniff');
     expect(Buffer.from(await ok.arrayBuffer())).toEqual(
       await readFile(path.join(storageRoot, logoPath)),
     );
+    // Revalidação (revisão E3): a mesma ETag → 304 sem corpo; sem sessão → 401, não a cópia.
+    const etag = ok.headers.get('etag') ?? '';
+    expect(etag).toMatch(/^"[A-Za-z0-9_-]+"$/);
+    const same = await get(acme.ulid, { 'if-none-match': etag });
+    expect(same.status).toBe(304);
+    expect(same.headers.get('cache-control')).toBe('private, no-cache');
+    expect((await same.arrayBuffer()).byteLength).toBe(0);
+    expect((await get(acme.ulid, { 'if-none-match': '"outra"' })).status).toBe(200);
     // Portal liga a logo no cabeçalho.
     expect((await getPortalClient(acmeAdmin.id))?.logoUrl).toContain(
       `/api/clientes/${acme.ulid}/logo`,
@@ -232,8 +240,11 @@ describe('logo do cliente', () => {
     // Cliente alheio: 403 (por ULID direto), mesmo sem logo.
     expect((await get(bonsai.ulid)).status).toBe(403);
 
-    // Owner: Bonsai sem logo → 404; ULID inválido → 404.
+    // Saiu: a revalidação do navegador (com a ETag) não passa sem sessão.
     resetFakeRequest();
+    expect((await get(acme.ulid, { 'if-none-match': etag })).status).toBe(401);
+
+    // Owner: Bonsai sem logo → 404; ULID inválido → 404.
     await signIn(owner.id);
     expect((await get(bonsai.ulid)).status).toBe(404);
     expect((await get('nao-existe')).status).toBe(404);

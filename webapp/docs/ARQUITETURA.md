@@ -701,7 +701,13 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   ffmpeg. A grade mostra "Processando…" até a miniatura chegar.
 - Entrega autenticada por `/api/midia/[ulid]/{miniatura,preview,original}`
   com a policy (`view` na mídia; outro cliente → 403); `Cache-Control:
-  private, max-age=3600`, `nosniff`, `Range` (206/416) para o vídeo. Mídia de
+  private, no-cache` com `ETag` e `Last-Modified` (304 sem corpo quando nada
+  mudou; sem sessão, a revalidação dá 401), `nosniff`, `Range` (206/416) para
+  o vídeo. Divergência (revisão E3, SEG-MIDIA-CACHE-POS-LOGOUT): com o
+  `max-age=3600` do Laravel, num aparelho compartilhado a mídia abria do cache
+  por até 1 hora depois de "Sair"; agora o navegador revalida a cada uso
+  (`tests/integration/media/delivery.test.ts` e o e2e
+  `tests/e2e/cache-cabecalhos.spec.ts`). Mídia de
   cliente arquivado → 404 antes da policy (até para owner e admin), como a
   `/m/` abaixo; cliente excluído de vez leva a mídia junto (seção 30).
 - Para a Meta: `/m/<token>.<ext>` com token HMAC (propósito `media-public`,
@@ -738,7 +744,11 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   fila `mail`. Template com segredo (link com token) usa
   `removeOnComplete/removeOnFail: true`: o job some do Redis ao terminar
   (AUTH-024). Testes trocam a fila por entrega imediata
-  (`setMailDispatcher(deliverMail)`, `tests/helpers/mail.ts`).
+  (`setMailDispatcher(deliverMail)`, `tests/helpers/mail.ts`). O e-mail que
+  fala de um cliente leva no job o ULID dele (`clientUlid`, opção do
+  `sendMail`/`MailOutbox.add`; o template declara `aboutClient` e o envio sem
+  o marcador é recusado): é por ele que a exclusão LGPD tira o e-mail da fila
+  (seção 30, revisão E3).
 - `processor.ts` (registrado em `src/worker/processors.ts`): lê o branding
   salvo em Configurações (`settings` da agência: `agency.name`,
   `agency.primary_color`, `agency.support_email`; senão o `.env`), monta o
@@ -843,11 +853,21 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   então uma CSP ou um `Referrer-Policy` próprio da rota nunca chega ao
   navegador (no Laravel, a CSP já definida pela resposta vencia a do
   middleware, CLIENTES-081: divergência aceita, aqui vence sempre a do proxy).
-  Por isso nenhum route handler declara a CSP, o `Referrer-Policy` nem o
-  HSTS: a página avulsa (`src/server/lib/standalone-page.ts`) deixou a CSP
-  `default-src 'none'` própria (o estilo embutido dela vale pela CSP do
-  proxy) e os redirecionamentos de download e de OAuth deixaram o
-  `Referrer-Policy: no-referrer`, que não saía. Vários route handlers
+  Nenhum route handler declara o HSTS. A página avulsa
+  (`src/server/lib/standalone-page.ts`) declara os próprios cabeçalhos
+  (`STANDALONE_PAGE_HEADERS`: CSP `default-src 'none'; style-src
+  'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors
+  'none'`, `nosniff` e `Referrer-Policy: no-referrer`): quando o proxy roda,
+  os dele vencem (o Next só acrescenta o que falta); onde o proxy não passa —
+  as requisições de prefetch, que qualquer cliente pode mandar com
+  `next-router-prefetch` ou `purpose: prefetch` —, valem os da página (revisão
+  E3, E2-PREFETCH-CABECALHOS; e2e `tests/e2e/cache-cabecalhos.spec.ts`:
+  "página avulsa de route handler com o proxy pulado (purpose: prefetch,
+  next-router-prefetch): 403 do callback OAuth e 404 do backup saem com a CSP
+  "none", nosniff e no-referrer próprios; sem esses cabeçalhos, valem os do
+  proxy (revisão E3)"). Os redirecionamentos de download e de OAuth seguem
+  sem cabeçalho próprio (não têm corpo; PENDENCIAS, "Melhorias depois da
+  troca"). Vários route handlers
   (downloads de CSV, PDF, backup e exportação LGPD, entrega de mídia e de
   logo, respostas JSON da API) repetem só o `X-Content-Type-Options:
   nosniff`, de reforço: dentro do matcher o Next descarta a cópia (o proxy já
@@ -1030,6 +1050,27 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   (`x.y.z`) ou abaixo da 2.11.5, `response_buffers`, `flush_interval`, e no bloco `timeouts`
   qualquer coisa além de `write_idle`, `read_body_idle`, `read_header` e `idle` com uma duração
   só.
+- **Revisão E3 (infraestrutura):**
+  - *Envio lento cortado em 300 s* (INFRA-UPLOAD-LENTO-408): o Node 22 corta pelo
+    `requestTimeout` (300 s) o envio que ainda está chegando, e o Next standalone não tem opção
+    para mudar isso. O preload `docker/http-timeouts.cjs`, carregado na imagem por
+    `ENV NODE_OPTIONS="--require /app/web/http-timeouts.cjs"`, põe `requestTimeout = 0` em todo
+    `http`/`https.createServer`; o `headersTimeout` de 60 s e o `read_body_idle 1m` do Caddy
+    continuam protegendo contra cliente parado (`tests/unit/infra/http-timeouts.test.ts`: "com o
+    preload, o mesmo envio lento chega inteiro (200 com os 30 KB); o headersTimeout continua"); o
+    CI confere na imagem construída.
+  - *Parada do `web`* (OPS-WEB-PRAZO-PARADA): `stop_grace_period: 60s` (o worker continua com
+    90 s); quem envia arquivo durante a atualização perde o envio, por isso o DEPLOY 10.3 manda
+    atualizar fora do horário de uso da agência.
+  - *`$`, `#` e espaço no `.env`* (INFRA-ENV-CIFRAO): o `docker compose` interpola o `.env`; valor
+    com esses caracteres vai entre aspas simples (`.env.example` e DEPLOY §4, com o aviso
+    "variable is not set" na tabela da seção 12).
+  - *`.env` inválido* (OPS-MIGRATE-MSG-ENV): com `EnvValidationError`, o `migrate.js` sai com 1 e a
+    linha fatal "Configuração de ambiente inválida (.env): VAR: … Como corrigir: …", sem valores e
+    sem mandar conferir o banco; o `web` fica em `Restarting` (DEPLOY 5.1 e seção 12;
+    `tests/integration/cli/bundle.test.ts`: "migrate.js com o .env inválido (APP_KEY ausente em
+    produção): sai com 1 e a linha fatal diz a variável e como corrigir, sem mandar conferir o
+    banco").
 - `docs/DEPLOY.md` (passo D4b, seção 32): o guia para quem não programa — requisitos, servidor
   (usuário sem root, ufw, atualizações, Docker oficial, rotação de logs, UTC), código e imagem,
   o `.env` variável por variável, primeira subida, o dia da troca com o importador, Caddy,
@@ -1436,7 +1477,10 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   `live={false}` o alerta sai sem o papel: dentro de uma região que já
   anuncia a mudança (o quadro de tarefas, o composer, a publicação e a
   aprovação do post, o aviso de conexão), para o leitor de tela não ler o
-  mesmo texto duas vezes.
+  mesmo texto duas vezes. O alerta dentro do `aria-live` do aviso do topo
+  (`PageFeedbackProvider`) também sai com `live={false}`: uma região viva só,
+  sem leitura dupla (revisão E3, LIVE-REGION-ANINHADA-NO-AVISO-DO-TOPO;
+  `tests/unit/ui/telas-e3.test.tsx`).
 - **Páginas de erro na casca do app** (TELAS-031): `not-found.tsx`,
   `forbidden.tsx` e `error.tsx` ficam dentro do layout raiz — `lang="pt-BR"`,
   `noindex, nofollow`, coluna de 720 px (`ErrorPanel`), o título "{erro} —
@@ -1554,6 +1598,32 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   tag}`; o clique abre a URL do próprio site). O SW é registrado pela casca
   só no build de produção; em desenvolvimento, o botão "Avisos neste
   aparelho" o registra quando a pessoa pede os avisos (seção 23).
+  **Saída da página "Sem conexão"** (revisão E3, PWA-OFFLINE-SEM-SAIDA): o app
+  instalado não tem barra nem botão de recarregar, e no iPhone não há puxar
+  para atualizar; a página tem o link "Tentar de novo" (`href` vazio: o mesmo
+  endereço, sem JavaScript) e volta sozinha quando a conexão volta — on-line
+  (evento `online`, ou já on-line ao abrir), confere `/icons/icon-192.png` por
+  `HEAD` (fora do SW) antes de recarregar e, sem resposta, tenta de novo em
+  1 s, 2 s, 4 s… até 30 s (a contagem fica no `sessionStorage` por 1 min); sem
+  essa conferência, a página recarregava antes da rede voltar e caía de novo
+  em "Sem conexão". Usa o tema salvo ou o do sistema, com 4,5:1 nos dois; o
+  SW está na `VERSION` `v2`. O manifesto não fixa a orientação (o app gira com
+  o aparelho, WCAG 1.3.4) e o `short_name` é cortado na última palavra inteira
+  que cabe em 12 caracteres (`pwaShortName`). Avisos bloqueados: o texto dá o
+  caminho no navegador e nos ajustes do aparelho (app instalado). Testes:
+  `tests/e2e/pwa.spec.ts` e `tests/unit/ui/telas-e3.test.tsx`.
+- **404 do portal na casca** (revisão E3, PORTAL-404-FORA-DA-CASCA):
+  `/portal/<inexistente>` cai em `src/app/portal/[...resto]` (a guarda do
+  portal e `notFound()`); o `not-found.tsx` ao lado mostra o 404 com o menu e
+  a logo do portal, a aba "Página não encontrada — {cliente}" e o link "Ir
+  para o seu painel" (antes, o 404 saía na casca raiz, com o nome da agência
+  na aba; e2e `tests/e2e/navegacao.spec.ts`).
+- **Reflow a 320 px** (revisão E3, REFLOW-320-SELETOR-E-PAPEL; WCAG 1.4.10):
+  `ClientSelector` e `RoleForm` cabem a 320 px com a letra do navegador em
+  125% — `min-w-0` na lista, `max-w-full` no formulário e `shrink-0` no botão
+  (e2e `tests/e2e/navegacao.spec.ts`). A barra Mês/Semana/Lista/Grade do
+  calendário e o "Editar configuração" da página do cliente ainda passam da
+  largura nessa combinação (PENDENCIAS, "Melhorias depois da troca").
 - **E2E:** `npm run build && npm run e2e`. O webServer recria o banco
   `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
   **standalone** como a imagem Docker (`scripts/e2e-server.mjs`): copiado
@@ -1663,8 +1733,26 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     valores gravados ou enviados com uma `key` (o `defaultValue` só vale na
     montagem) põem a `key` num `Fragment` em volta dos campos (ou só na lista,
     no "Mudar papel" e no "Mudar situação"), e o botão de envio continua
-    montado: o foco de quem enviou fica nele, no sucesso e no erro. Antes o
-    `<form>` inteiro era recriado e o foco caía no `<body>`.
+    montado: o foco de quem enviou fica nele no sucesso e no erro geral; no
+    erro de campo vai ao campo ("Erro de campo depois do envio", abaixo). Antes
+    o `<form>` inteiro era recriado e o foco caía no `<body>`.
+  - **Erro de campo depois do envio** (revisão E3, TELAS-ERRO-DE-CAMPO-SEM-AVISO):
+    quando o servidor recusa um ou mais campos, o foco vai ao primeiro campo
+    inválido (`aria-invalid="true"`): o leitor de tela lê o rótulo, "inválido"
+    e o erro (`aria-describedby`), e o rótulo, o campo e o erro rolam para a
+    área visível (`scrollIntoView({ block: 'nearest' })`, respeitando o
+    `scroll-padding` do cabeçalho fixo e da barra inferior). Antes o erro
+    ficava só embaixo do campo, fora de região viva, com o foco no botão: no
+    celular o campo ficava acima da tela e nada era anunciado. Vale para todo
+    formulário com `useConnectedActionState` (regra central em
+    `src/components/feedback/field-error-focus.ts`), para a decisão do link
+    mágico e para a nota obrigatória da fila do portal. O foco só se move se
+    ninguém o levou a outro controle enquanto o servidor respondia; sucesso e
+    erro geral (`_form`, limite, erro inesperado) mantêm o foco no botão. Em
+    "Editar cliente" o aviso de sucesso ou erro geral fica junto dos botões. O
+    erro de campo usa `text-rose-700` no tema claro (o `rose-600` dava 4,33:1
+    no `slate-50` da fila). Testes: `tests/e2e/erros-de-campo.spec.ts` e
+    `tests/unit/ui/telas-e3.test.tsx`.
   - **Link que some com a navegação que ele faz.** O link marca
     `data-focus-after-navigation="<id>"` (`focusAfterNavigation(id)`,
     `src/components/ui/focus-after-navigation-attribute.ts`) e o
@@ -1702,7 +1790,22 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     `?voltar=`, e recarregar não move o foco de novo (e2e `acesso.spec.ts`:
     "depois de entrar, o foco vai ao título da página (painel, destino do
     ?voltar= e portal)…"; `importacao.spec.ts` confere o título do painel
-    focado no login com a senha antiga).
+    focado no login com a senha antiga). **Decisão (revisão E3,
+    E1-FOCO-LOGIN-LEITURA-DUPLA):** fica o foco no `<h1>` do destino. O
+    anunciador de rotas do Next (`aria-live` assertivo) só fala na navegação
+    suave quando o título da aba muda, e a fala do foco costuma interromper a
+    dele; o foco no `<h1>` orienta e dá o ponto de partida certo do Tab. O
+    `FocusAfterNavigation` segue o mesmo padrão: foca um controle de mesmo id,
+    e em geral o título não muda.
+  - **Espera na navegação** (revisão E3, NAV-SEM-ESTADO-DE-ESPERA): sem
+    `loading.tsx` nas áreas logadas (o 403/404 sairia com 200), os itens do
+    menu lateral, da gaveta, das barras inferiores e do menu do portal são
+    `NavLink` (`src/components/layout/nav-link.tsx`, com `useLinkStatus`):
+    enquanto a tela não chega, o item fica com `aria-busy="true"` e o ícone
+    vira um indicador girando (parado com `prefers-reduced-motion`), no mesmo
+    lugar e tamanho; o foco fica no item. A gaveta do celular só fecha quando a
+    espera termina (ou na hora, se o item é a tela já aberta). E2e
+    `tests/e2e/navegacao.spec.ts`.
   Descartado: devolver o foco "ao `<body>` e deixar o leitor de tela se virar"
   (o que havia), e trocar todo `disabled` por `aria-disabled` (o botão que já
   nasce indisponível entraria na ordem do Tab sem motivo). Os e2e conferem
@@ -1940,7 +2043,9 @@ Decisões e diferenças em relação ao Laravel:
   envio; o antigo é apagado depois do commit, o novo é apagado se o banco
   falhar). Entrega em `/api/clientes/<ulid>/logo` (não em
   `/api/midia/logo/...`, para não cruzar com o módulo de mídia):
-  `image/webp`, `private, max-age=3600`, `nosniff`; a URL leva `?v=<arquivo>`
+  `image/webp`, `private, no-cache` com `ETag` forte e `Last-Modified` (304
+  quando nada mudou; revisão E3, o mesmo regime da mídia, seção 7), `nosniff`;
+  a URL leva `?v=<arquivo>`
   para o navegador não mostrar a antiga. Sem sessão → 401 (o Laravel
   redirecionava para o login; é uma imagem), cliente alheio → 403, sem logo
   ou arquivo ausente → 404. O cabeçalho do portal usa a logo
@@ -4367,7 +4472,18 @@ Push são do D3. Onde mora cada coisa:
   primeiro vínculo é o padrão e um seletor troca para os outros clientes.
 - **Seu painel:** faixa "{n} post aguarda sua aprovação" para quem decide e
   "{n} post aguarda aprovação" para o visualizador (APROVACAO-331), com
-  "Decidir em Aprovações"/"Ver em Aprovações"; o prazo é o do pedido da
+  "Decidir em Aprovações"/"Ver em Aprovações". **Decidir só o que há para
+  decidir** (revisão E3, PORTAL-DECIDIR-SEM-PEDIDO e
+  PORTAL-TEXTO-DECISAO-PARA-QUEM-NAO-DECIDE): a faixa conta os posts
+  aguardando como no Laravel (APROVACAO-285), mas o caminho é "Decidir em
+  Aprovações" só para quem decide e tem algum post aguardando com pedido
+  pendente da versão atual (`getPortalHome().canDecide`); senão é "Ver em
+  Aprovações" (`portalApprovalsLinkLabel`). No "Post para revisão" sem
+  comentários, o estado vazio diz "Escreva abaixo para falar com a equipe." e
+  acrescenta "Para aprovar, pedir ajustes ou reprovar, use Aprovações." só
+  para quem decide aquele post agora (`portalNoCommentsHintFor`; testes
+  `tests/integration/approvals/portal-decide-hints.test.ts` e e2e
+  `tests/e2e/fila-portal.spec.ts`). O prazo é o do pedido da
   versão atual, e prazo vencido diz "Um prazo já venceu em {data}: decida
   assim que puder." (APROVACAO-195). Aguardando em `scheduled_at ASC NULLS
   FIRST` (APROVACAO-295). "Próximas publicações" conta todos e lista 6 (no
@@ -5030,8 +5146,22 @@ Onde mora cada coisa:
   página do cliente e Saúde das integrações, para quem tem `delete` na conta;
   na transação, com a linha travada, apaga os tokens e exclui a conta (soft
   delete), auditada como `deleted` com quem desconectou. Os posts continuam
-  apontando para ela, e o motor trata conta excluída como "sem conta
-  vinculada" (INSTAGRAM-229). Conectar a mesma conta de novo restaura o
+  apontando para ela. O motor carrega a conta mesmo excluída e falha o post de
+  vez com mensagem própria (`accountRemovedMessage`): "A conta @x foi
+  desconectada do sistema e o post não foi publicado. Conecte a conta de novo
+  na página do cliente e use "Publicar de novo"." (revisão E3,
+  DESCONECTAR-POSTS-FALHAM-DE-VEZ; antes caía em "não tem conta do Instagram
+  vinculada", INSTAGRAM-229, que mandava escolher outra conta). Não há pausa:
+  o diálogo e o aviso de desconexão dizem que os posts agendados que vencerem
+  com a conta desconectada falham e que, depois de reconectar, é preciso usar
+  "Publicar de novo" em cada um. Ao reconectar no mesmo cliente, o aviso de
+  sucesso diz quantos posts falharam no intervalo e onde estão ("Publicações
+  com falha", no Painel; `persistInstagramConnection` →
+  `failedWhileDisconnected`). O diálogo também avisa que, se a conta for para
+  outro cliente, as métricas já coletadas vão junto (`metrics_account_daily`
+  não tem `client_id`; PENDENCIAS, "Melhorias depois da troca"). Testes:
+  `tests/integration/instagram/disconnect-reconnect.test.ts` e
+  `tests/unit/instagram/integration-rules.test.ts`. Conectar a mesma conta de novo restaura o
   registro — neste cliente ou em **outro**: a conta desconectada fica livre, ao
   contrário do Laravel, em que a excluída continuava presa ao cliente antigo
   (INSTAGRAM-039). Os posts do cliente antigo que ainda apontam para ela são
@@ -5336,6 +5466,18 @@ na fila, uma tentativa.
   não excluído (`updatePublishing`); o tratador de falhas trava o post
   (`FOR UPDATE`) e só grava com status "Publicando" e a mesma versão, então
   duas checagens que veem ERROR geram uma falha e um aviso por pessoa.
+- **A sessão da trava pode cair** (Postgres reiniciado, conexão derrubada;
+  revisão E3): a conexão dedicada tem ouvinte de erro, o passo recebe o aviso
+  por `AbortSignal` (`HeldLock`, `withTryAdvisoryLock` em
+  `src/server/modules/publishing/step-lock.ts`), e o passo do container chama
+  `lock.assertHeld()` antes de gravar a marca e de chamar o `media_publish`.
+  Com a trava perdida, o passo para sem publicar nem marcar, sem jobs
+  seguintes (`outcome: 'lock_lost'`), e a conexão quebrada é descartada
+  (`release(true)`, sem `pg_advisory_unlock`); o próximo job pega a trava e
+  publica uma vez só (`tests/integration/publishing/races.test.ts`: "a
+  conexão da trava do post cai antes do media_publish (Postgres reiniciado):
+  o passo para sem publicar nem marcar, sem jobs seguintes; o job seguinte
+  pega a trava e publica uma vez só").
 - Os jobs seguintes entram na fila só depois de a trava de passo sair. As
   rotinas (despachante e rede de segurança) têm trava própria
   (`publishing-routine:*`): "sem sobreposição" do Laravel.
@@ -5349,6 +5491,21 @@ na fila, uma tentativa.
 
 ### Decisões registradas (divergências e lacunas do Laravel)
 
+- **Filtro de versão antes do limite (INSTAGRAM-227, revisão E3):** o
+  despachante aplica a aprovação no SQL antes do `LIMIT` (20, ou `--limite`):
+  `postScopes.approvalAllowsPublishing()` (aprovação dispensada ou
+  `approved_version = current_version`). No Laravel o limite vinha antes do
+  filtro, e 20 posts presos com a aprovação de outra versão (os que vêm do
+  Laravel, INSTAGRAM-228) ocupariam todas as vagas de toda passada: o válido
+  não sairia nunca. Os presos são lidos numa segunda consulta
+  (`postScopes.approvalOfOtherVersion()`) só para as linhas de log de pulados;
+  `listPostsDueForPublishing` (CLI `posts:due`) usa o mesmo escopo
+  (`tests/integration/publishing/dispatch.test.ts`: "20 posts vencidos com a
+  aprovação de outra versão (presos do Laravel, INSTAGRAM-228) não ocupam as
+  vagas da passada: o válido sai e os presos ficam no log como pulados
+  (divergência de INSTAGRAM-227)"). O aviso na página do post para esses
+  presos ficou para depois da troca (PENDENCIAS); o importador já os lista por
+  ULID (seção 31).
 - **Sem reserva de cota (INSTAGRAM-374):** a checagem só lê `quota_usage`
   (cache de 5 min no Redis) e o espelho sobe ao publicar, como no Laravel;
   quem barra o excedente é a própria API. O "com reserva" que o §6 dizia foi
@@ -7140,15 +7297,32 @@ pendência 2 da D3b).
 - Duas rotas de saúde (completa e vida); o Docker usa a de vida.
 - Auditoria podada todo dia no `limpar-logs`; pedidos de PDF falhos com mais de
   7 dias também.
+- **Conexão emprestada derrubada pelo Postgres não derruba o processo**
+  (revisão E3, INFRA-WORKER-PG-ERRO-SEM-OUVINTE): o `pg-pool` tira o ouvinte de
+  erro da conexão enquanto ela está emprestada, e o `'error'` sem ouvinte
+  derrubava o web e o worker. Agora `src/server/db/client.ts` põe um ouvinte
+  em cada conexão no `pool.on('connect')` (aviso "Conexão do Postgres
+  perdida" no log); a consulta seguinte rejeita e a conexão sai do pool.
+  Quem pega conexão com `pool.connect()` chama `release(true)` quando ela
+  quebrou (o batimento e a trava de passo do motor, seção 25). Testes:
+  `tests/integration/db/connection-loss.test.ts` ("a conexão emprestada que o
+  Postgres derruba não derruba o processo: o erro vai para o log, a consulta
+  seguinte rejeita, a conexão sai do pool e o pool segue atendendo" e
+  "batimento esperando a própria trava (pg_advisory_lock) com a sessão
+  derrubada: runHeartbeat rejeita com o erro do banco e o processo continua de
+  pé").
 
 ### Contratos para a D3b/D4
 
 - **D3b (LGPD) — cumprido (seção 30):** a exclusão apaga `reports`/`report_requests`
-  pelas FKs e os arquivos por `reportPathsOfClients`; jobs falhados de um
-  cliente excluído continuam na lista até sair por idade (o payload só tem
-  ids), e "Tentar de novo" num deles termina limpo: o PDF diz que não é mais
-  necessário e só sai da lista; a miniatura (e os outros jobs que acham o
-  registro sumido) termina `skipped`, sem recriar arquivo nem linha. A tela de
+  pelas FKs e os arquivos por `reportPathsOfClients`. Os jobs falhados de um
+  cliente excluído que não são e-mail continuam na lista até sair por idade
+  (o payload deles só tem ids), e "Tentar de novo" num deles termina limpo: o
+  PDF diz que não é mais necessário e só sai da lista; a miniatura (e os outros
+  jobs que acham o registro sumido) termina `skipped`, sem recriar arquivo nem
+  linha. Os `send-mail` do cliente — que guardam e-mails, o nome do cliente e
+  a legenda, não só ids — saem do Redis na própria exclusão, falhos ou ainda na
+  fila (`purgeClientMailJobs`, seção 30). A tela de
   auditoria não existe no Laravel (só a exportação) e não existe aqui (seção
   30, "Auditoria na tela").
 - **D4 — importador — cumprido no passo D4a (seção 31):** **não** copie `system_heartbeats` (a primeira execução
@@ -7343,9 +7517,14 @@ cliente arquivado ou excluído.
   limite, nem a auditoria), e responde 204 — ou a recusa em JSON (429 do limite e da ocupação,
   403, 404, 401), que aparece junto do botão com o foco nele. Com o 204, o botão envia o próprio
   formulário (`form.submit()`): o navegador baixa o .zip direto da resposta, em stream, sem a
-  página ler o arquivo; a resposta devolve no cookie curto `rj_export_started` o valor que a página
-  mandou (`aviso_download`), e é por ele que a tela sabe que o download começou e tira o "Gerando o
-  .zip…" (ocupado e focável durante a espera). Sem JavaScript, o formulário vai direto à rota e o
+  página ler o arquivo; a página manda um valor aleatório por envio (`aviso_download`) e a
+  resposta grava o cookie curto com esse valor no nome (`rj_export_started_<nonce>=1`,
+  `exportStartedCookieName`, `Max-Age` 120, `Path=/`, `SameSite=Lax`): é por ele que a tela sabe
+  que o download começou e tira o "Gerando o .zip…" (ocupado e focável durante a espera). A
+  página espera o cookie do próprio envio e apaga só o seu — duas abas exportando juntas recebem
+  cada uma "O download do .zip começou…" (revisão E3, E1-LGPD-DUAS-ABAS; antes, um cookie só e
+  cada clique o apagava; e2e `tests/e2e/lgpd.spec.ts`: "duas abas exportando ao mesmo tempo: cada
+  uma recebe o próprio aviso de download, sem uma apagar o da outra (cookie por envio)"). Sem JavaScript, o formulário vai direto à rota e o
   navegador baixa, como antes. Antes, o `fetch` lia a resposta inteira (`response.blob()`) antes
   de entregar o arquivo — o zip passava pela memória do navegador. Descartado: a URL `GET` de uso
   único (pede guardar um token por download e abre o .zip para quem tiver o link no histórico).
@@ -7452,6 +7631,27 @@ cliente arquivado ou excluído.
   falhados; se a exclusão chega durante a transação, ela espera o pedido, que sai na cascata, e o
   job dele acha o pedido sumido), exportação (acima). A pasta vazia que um job recriar, a
   varredura leva. "Tentar de novo" num job falho de cliente excluído termina limpo (seção 29).
+- **E-mails do cliente na fila (revisão E3, LGPD-EMAIL-FALHO-REENVIADO):** depois de apagar os
+  arquivos, a exclusão tira do Redis os jobs `send-mail` do cliente (esperando, atrasados,
+  priorizados e falhados) que citam o cliente (`purgeClientMailJobs`, `src/server/mail/purge.ts`);
+  "Tentar de novo" num deles diz que o job já saiu da lista. **Marcador do cliente (ajuste do
+  E3):** o pedido e o prazo de aprovação e o convite não trazem ULID nenhum nos dados (só o link
+  com o token, o nome do cliente e a legenda) e, mandados a quem também aprova outro cliente ou a
+  um convidado que ainda não tem conta, ficavam na fila depois da exclusão. Agora todo e-mail que
+  fala de um cliente leva no job o ULID dele (`clientUlid`, fora dos dados do template, que o
+  ignora): o template declara `aboutClient` e `prepareMail` recusa o envio sem o marcador (erro
+  de programação, na requisição; um teste confere que todo template com `clientName` o declara).
+  A limpeza acha o job pelo marcador e, nos jobs de antes dele, pelo ULID do cliente, de um post
+  ou de um relatório nas URLs, pelo anexo em `clients/{id}/` ou pelo e-mail de uma pessoa
+  removida. Com o Redis fora, a exclusão segue e deixa aviso no log (o e-mail enfileirado numa
+  corrida estreita depois da limpeza fica: PENDENCIAS, "Melhorias depois da troca")
+  (`tests/integration/lgpd/erase.test.ts`: "e-mails do cliente excluído saem do Redis junto
+  (falhos e ainda na fila: o que cita o post, o anexo ou a pessoa removida); "Tentar de novo" num
+  deles diz que o job já saiu da lista e nada é reenviado; os de outro cliente ficam (revisão E3)"
+  e "e-mails do cliente excluído sem ULID nos dados (pedido e prazo de aprovação a quem também
+  aprova outro cliente, convite a quem ainda não tem conta) saem da fila pelo marcador do cliente;
+  os do outro cliente ficam (revisão E3, LGPD-EMAIL-FALHO-REENVIADO)";
+  `tests/unit/mail/client-marker.test.ts`).
 - **Tela:** só quem tem `delete` vê o aviso em vermelho, o campo (sem autocompletar,
   `maxlength` 255, o nome como exemplo) e "Excluir definitivamente". Enviar (botão ou Enter no
   campo) abre um diálogo acessível no lugar do `confirm()` do Blade (CLIENTES-096); o foco volta
@@ -7668,7 +7868,19 @@ passo D4b (seção 32), que cumpriu os contratos do fim desta seção.
    faltam, controles removidos) com até alguns ids; erros que recusam; as tabelas do framework
    que não entram, com a contagem; o fuso da sessão do MySQL usado na leitura (para o operador
    conferir com o de produção); os arquivos (copiados, já presentes, faltando, recusados, em
-   conflito, mídias excluídas, temporários apagados); e o próximo passo.
+   conflito, mídias excluídas, temporários apagados); e o próximo passo. **Revisão E3:** a
+   seção "Fila do Laravel não processada: N job(s)…" lê a tabela `jobs` só pelo nome curto da
+   classe (`displayName` do payload; nome fora de `[A-Za-z_][A-Za-z0-9_]*` vira "desconhecido"),
+   sem nada mais do payload, agrupa por tipo e diz o que refazer depois da troca
+   (`LARAVEL_QUEUED_JOBS`); com a fila vazia, só a linha neutra (TROCA-FILA-LARAVEL-PERDIDA; o
+   DEPLOY 6.3 esvazia a fila antes de parar). E avisa, por ULID, cada post `approved`/`scheduled`
+   com a aprovação de outra versão (`APPROVAL_OTHER_VERSION_WARNING`, INSTAGRAM-228): o post
+   entra como está e o despachante não o deixa ocupar vaga (seção 25). Testes:
+   `tests/integration/import/importer.test.ts` ("fila do Laravel com e-mails que não saíram
+   (tabela jobs): o relatório agrupa por tipo e diz o que refazer depois da troca, sem nada do
+   payload; com a fila vazia, só a linha neutra" e "post agendado ou aprovado no Laravel com a
+   aprovação de outra versão (INSTAGRAM-228): o relatório lista o ULID e o que fazer, e o post
+   entra como está; o sem aprovação exigida fica de fora").
 8. **Depois do commit**, o cache da marca da agência no Redis (`settings:agency`, 1 h) é
    apagado, com a versão subindo junto (`invalidateAgencySettingsCache`): o web fica no ar
    durante a importação e a tela de login lida antes do commit gravaria o nome e a cor padrão
@@ -8501,6 +8713,74 @@ qualquer tamanho de mídia.
     (8.4): dizer que os papéis mudados depois do backup ficam fora da lista … é citado; só as
     senhas ficam de fora").
 
+- **Fase E, passo E3 (revisão geral) — a troca e a operação** — cada item com teste que falha sem
+  ele (provado com o código de antes) ou checagem da documentação provada por mutação:
+  - *A fila do Laravel não se perde* (TROCA-FILA-LARAVEL-PERDIDA): o 6.3 ficou na ordem esvaziar a
+    fila (`/manutencao` › "Processar a fila agora") → criar o `storage/framework/down` → apagar o
+    cron, e a trava tem quatro caixas, a nova exigindo `SELECT COUNT(*) FROM jobs;` dando `0` (se
+    não der: apagar o `down`, esperar um minuto, processar de novo e recriar o `down`). O
+    importador relata o que ficou na fila (seção 31).
+  - *O Criador de conteúdo depois da troca* (TROCA-CRIADOR-PERDE-AGENDAR-E-ENVIAR): o MANUAL (fim
+    da seção 2, "O que muda para a equipe depois da troca"), o 6.1 (combinar quem passa a Gestor de
+    contas) e o 6.2 (o aviso à equipe) dizem que o Criador deixa de usar "Agendar para" e "Enviar
+    para aprovação".
+  - *O papel promovido se refaz na tela certa* (E1-RESTORE-PAPEL-CLIENTE-TELA): o after-restore
+    (`roleScreen`) manda a equipe a Configurações › "Usuários da agência" e a pessoa do cliente à
+    página do cliente › "Pessoas com acesso" › "Mudar papel"; o 6.9 e a 8.4 dizem o mesmo.
+  - *A promessa ao proprietário rebaixado* (E1-BEFORE-RESTORE-PROMESSA-DONO): o before-restore
+    promete o rebaixamento só "se outro proprietário continuar ativo no banco restaurado" (como o
+    SQL do Laravel); se não, manda mudar pela tela depois.
+  - *Operação* (seção 12): o preload do `requestTimeout`, o `stop_grace_period` do `web`, as aspas
+    simples no `.env` e a linha fatal do `migrate.js` com o `.env` inválido.
+  Testes: `tests/unit/docs/implantacao-manual.test.ts` ("a troca esvazia a fila do Laravel antes
+  de parar (o down antes de apagar o cron, a trava com a tabela jobs vazia) e avisa a equipe do que
+  muda para o Criador de conteúdo (6.1, 6.2 e o MANUAL)" e "o papel promovido se refaz na tela
+  certa (equipe ou página do cliente), web e worker têm encerramento gracioso, o $ do .env vai
+  entre aspas simples e o .env inválido aparece como Restarting com a linha fatal") e
+  `tests/integration/cli/restore-guard.test.ts` ("papel de pessoa do cliente promovido depois do
+  backup (Visualizador → Aprovador): …" e "dois proprietários rebaixados depois do backup: …").
+
+- **Fase E, passo E3 (revisão geral) — o registro da paridade**: uma convenção só para [x] e [ ]
+  (abaixo, "Marcação final"), com as notas das oito listas revistas por ela — os itens que
+  descrevem um defeito ou uma falta do Laravel que o webapp conserta ficaram [x], com o teste
+  (MIDIA-031, MIDIA-037, MIDIA-242, MIDIA-342, CLIENTES-165, CLIENTES-283, TELAS-383, TELAS-385,
+  TELAS-393, TELAS-400, TELAS-415, TELAS-427, APROVACAO-290), os que o webapp faz com uma
+  diferença registrada também, com o teste citado (AUTH-006, AUTH-147, MIDIA-020, MIDIA-126,
+  MIDIA-219, TELAS-038, TELAS-045, TELAS-046, TELAS-079), o 503 do Caddy ficou [x] nas duas
+  listas (TELAS-194, CLIENTES-114) e os 43 [ ] que sobraram têm a forma final; as citações de teste
+  foram conferidas contra os títulos dos arquivos e as abreviadas com "…" escritas por inteiro;
+  as adaptações que deixavam algo "a decidir" dizem o que foi decidido. Checagens 8, 9, 11, 12 e
+  13 de `tests/unit/docs/paridade-consistencia.test.ts`, cada uma provada por mutação (título
+  renomeado no e2e, citação abreviada, divergência sem teste, "o item fica aberto", "não se
+  aplica." sem motivo, divergência sem §N, "fica para o E3", "pendente (E3)", marca diferente
+  entre listas, adaptação "a decidir"). Testes novos dos itens marcados: `tests/unit/ui/theme-css.test.tsx`
+  ("base igual à do app.css do Laravel: …" e ".card, .badge, .btn-primary, …"; TELAS-045,
+  TELAS-046), `tests/integration/posts/pages.test.ts` ("a conversa preserva as quebras de linha
+  do comentário, como a legenda (TELAS-383)") e o e2e da biblioteca que muda o "Tipo" na página 2
+  (MIDIA-031).
+
+- **Fase E, passo E3 — ajustes da verificação (rodada 1):**
+  - *e2e das duas abas exportando (E2E-LGPD-DUAS-ABAS-CORRIDA):* a causa era o teste, não o
+    servidor. O `click()` do Playwright espera a navegação que começa durante a ação; com a
+    pré-checagem rápida, o envio nativo da segunda aba começava ainda dentro do clique e ficava
+    segurado pela rota até as duas chegarem — mas o teste só soltava depois de o clique voltar:
+    trava até estourar o tempo, com a vez das exportações presa (os outros testes de LGPD
+    esperavam a vez e estouravam 30 s). Regra: nunca esperar a ação cuja navegação está segura
+    por `page.route` antes de soltar; espera-se o pedido chegar à rota (`expect.poll`), solta-se,
+    e só então os cliques. A vez das exportações (`oneExportAtATime`) agora só é devolvida com o
+    .zip inteiro no disco (`download.path()`): nenhum stream de outro teste corre junto. Prova
+    numa sonda com a pré-checagem respondida na hora (o envio sempre dentro do clique): a forma
+    antiga travou 6 de 6, a nova passou 6 de 6; `lgpd.spec.ts` com `--repeat-each=8
+    --workers=4`: 64 de 64.
+  - *Limites por pessoa no e2e (E2E-CLIENTES-COTA-CONVITE):* os testes que convidam
+    (`clientes.spec.ts` e o TELAS-400 de `acesso.spec.ts`) e os que exportam (`lgpd.spec.ts`)
+    entram com um proprietário só do teste (`ownerOfTest` em `tests/e2e/planning-helpers.ts`): o
+    limite de 30 convites por hora é por pessoa e o owner do seed o esgotava nas repetições.
+  - *E-mails do cliente na fila:* o marcador `clientUlid` (seção 30, "E-mails do cliente na
+    fila"); o §29 deixou de dizer que os jobs falhados de cliente excluído "só têm ids".
+  - *Marcação:* TELAS-188 e CLIENTES-108 passaram a [x] apontando para AUTH-128 (e CLIENTES-108
+    para CLIENTES-113), pelo critério da "Marcação final" abaixo.
+
 ### O que ficou para o dia da troca
 
 O roteiro da seção 11 do DEPLOY.md, que só se faz com as contas reais no dia da troca (insights
@@ -8513,18 +8793,50 @@ webapp que cite este item…") são recusadas pela checagem 9 de
 `tests/unit/docs/paridade-consistencia.test.ts` (a 7 só cuida da Fase D); o que só se confere
 com as contas reais diz "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)".
 
-**Marcação final ([x] ou [ ]) — uma convenção para todas as listas.** [x] quando o webapp tem o
-que o item descreve, com teste que o mostra — o mesmo, ou o mesmo com um acréscimo que a nota
-registra (a página 500 com o "Tentar de novo" a mais, TELAS-193 e CLIENTES-113), ou o conserto
-que o item pede para um defeito do Laravel. Fica [ ], com a nota de divergência (a decisão, a
-seção e o teste do que existe no lugar), quando por decisão o webapp tem outra coisa no lugar do
-que o item descreve: sem a página 429 (TELAS-192, AUTH-130, CLIENTES-112), outro "o que
-aconteceu" no 503 (TELAS-194, CLIENTES-114), sem a página "Sem conexão com o banco" (TELAS-195,
-TELAS-402, CLIENTES-115), sem o layout de erro autossuficiente (TELAS-031, CLIENTES-166), sem o
-"Detalhe" com a mensagem da exceção (TELAS-188, AUTH-128, CLIENTES-108 — o molde em si fica [x]
-em AUTH-131). Quando só uma parte de um item diverge e essa parte é outro item, o item fica [x] e
-a nota aponta o outro (TELAS-189 → TELAS-188). O mesmo comportamento do Laravel tem a mesma marca
-em todas as listas: itens de listas diferentes com a mesma fonte não ficam um [x] e outro [ ]
-(checagem 10 do mesmo teste; foi ela que achou o layout do link mágico [x] em APROVACAO-108 e [ ]
-em TELAS-029, hoje os dois [x] — o logo de 36 px e o retorno junto do formulário são diferenças
-de forma, §21).
+**Marcação final ([x] ou [ ]) — uma convenção para todas as listas (revista no passo E3).** [x]
+quando o webapp faz o que o item descreve e um teste prova o que ele faz: o mesmo; o mesmo com uma
+diferença de forma, texto ou mecanismo, ou com um acréscimo, que a nota registra como divergência
+(a página 500 com o "Tentar de novo" a mais, TELAS-193 e CLIENTES-113; o 503 que o Caddy mostra,
+com o "o que aconteceu" cobrindo também o reinício, TELAS-194 e CLIENTES-114); ou o conserto de um
+defeito ou de uma falta do Laravel que o item aponta (o tipo que volta à página 1, MIDIA-031; o
+detalhe da mídia, MIDIA-342; o estado pendente dos botões, TELAS-400; as quebras de linha da
+conversa, TELAS-383). Toda nota de divergência de item [x] cita o teste do que o webapp faz — o
+arquivo e o título exato — e nenhuma nota de item [x] diz que ele fica aberto (checagem 12). Fica
+[ ] quando a peça que o item descreve não existe no webapp, e a nota diz por quê numa destas três
+formas (checagem 8): por decisão — a divergência ou a decisão com a §N, o que existe no lugar e o
+teste disso: sem a página 429 (TELAS-192, AUTH-130, CLIENTES-112), sem a página "Sem conexão com o
+banco" (TELAS-195, TELAS-402, CLIENTES-115), sem o layout de erro autossuficiente (TELAS-031,
+CLIENTES-166), sem o "Detalhe" com a mensagem própria da exceção no 403 (AUTH-128), sem o
+`client_id` preenchido pelo cliente ativo (AUTH-082);
+porque não se aplica, com o motivo (a ponte de mídia por cópia, MIDIA-115 a MIDIA-120; o 419,
+TELAS-191 e CLIENTES-111; o `reset()` do contexto, AUTH-078); ou porque só se confere com as
+contas reais, "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)" (METRICAS-222, MIDIA-370).
+Quando só uma parte de um item diverge e essa parte é outro item, o item fica [x] e a nota aponta
+o outro: o molde das páginas de erro (TELAS-188 e CLIENTES-108, [x] como AUTH-131) e o 403
+(TELAS-189) apontam para AUTH-128, a única peça ausente (nenhuma página de erro recebe a mensagem
+própria de uma exceção), e CLIENTES-108 também para CLIENTES-113 (o "Detalhe" com o código do
+registro no 500). O critério: a peça ausente por decisão que é o assunto inteiro de outro item
+fica [ ] só nesse outro item; o item que a contém junto com o que existe fica [x] e aponta para
+ele. Antes do ajuste do E3, TELAS-188 e CLIENTES-108 ficavam [ ] pelo "Detalhe", enquanto
+TELAS-108 ficava [x] sem a caixa "Manter conectado" — que não é peça ausente, e sim diferença de
+mecanismo com o mesmo efeito (toda sessão dura 30 dias sem uso), [x] em todos os itens que a
+descrevem (AUTH-002, AUTH-179, AUTH-323). O mesmo comportamento do Laravel tem a mesma marca em todas as
+listas: itens de listas diferentes com a mesma fonte não ficam um [x] e outro [ ] (checagem 10 do
+mesmo teste; foi ela que achou o layout do link mágico [x] em APROVACAO-108 e [ ] em TELAS-029,
+hoje os dois [x] — o logo de 36 px e o retorno junto do formulário são diferenças de forma, §21).
+Nenhuma nota manda trabalho para um passo, nem sem "Fase" e sem seta ("fica para o E3", "a
+resolver no passo E3", "vai para a etapa E3", "pendente (E3)"): a checagem 9 recusa.
+
+**Citação de teste nas notas.** Uma nota cita um teste pelo arquivo (o caminho a partir da raiz
+do webapp, como `tests/e2e/biblioteca.spec.ts`, ou só o nome, como `biblioteca.spec.ts`) e pelo
+título exato do `it`/`test`/`describe` entre aspas, sem abreviar com "…"; vários títulos do mesmo
+arquivo vêm em seguida, separados por ";", "," ou "e". A checagem 11 lê os títulos de cada arquivo
+de `tests/` (com os `%s` e `$var` do `it.each` e os `${…}` de título montado valendo qualquer
+texto) e recusa o arquivo que não existe e o título que não está nele, depois de igualar as aspas
+(retas, curvas e escapadas valem o mesmo): renomear um teste quebra a nota que o cita até que ela
+seja corrigida.
+
+**Adaptações "a decidir".** Uma adaptação (seção "Adaptações para a VPS" de cada lista) que
+deixava algo "a decidir", "a definir" ou para "decidir" diz, na mesma adaptação, o que foi
+decidido ("Decidido (§N): …"); a checagem 13 recusa a que não diz (as que diziam "a decidir"
+ganharam a decisão no passo E3, entre elas a 17 de telas.md, TELAS-389).

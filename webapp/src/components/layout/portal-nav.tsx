@@ -1,6 +1,5 @@
 'use client';
 
-import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/components/ui/cn';
 import { Icon } from '@/components/ui/icons';
@@ -10,12 +9,14 @@ import {
   type PortalNavKey,
   portalBottomNav,
 } from '@/shared/navigation';
+import { NavLink } from './nav-link';
 
 /**
  * Navegação do portal (TELAS-027, TELAS-035 a TELAS-037): "Seu painel",
  * Aprovações e Relatórios; Calendário, Arquivos e Solicitações aparecem como
  * "em breve", como no Laravel. O item ativo é marcado (no Laravel nunca era,
- * TELAS-210). O servidor passa as chaves que o usuário pode abrir.
+ * TELAS-210). O servidor passa as chaves que o usuário pode abrir. O item
+ * tocado mostra a espera até a tela nova chegar (`NavLink`, ARQUITETURA §15).
  */
 
 const SOON_HINT = 'Disponível em uma fase seguinte';
@@ -50,9 +51,11 @@ export function PortalTopNav({ keys }: { keys: readonly PortalNavKey[] }) {
         }
         const active = isNavItemActive(item, pathname);
         return (
-          <NextLink
+          <NavLink
             key={item.key}
             href={item.href}
+            icon={item.icon}
+            iconClassName="shrink-0"
             aria-current={active ? 'page' : undefined}
             className={cn(
               base,
@@ -61,9 +64,8 @@ export function PortalTopNav({ keys }: { keys: readonly PortalNavKey[] }) {
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
             )}
           >
-            <Icon name={item.icon} className="shrink-0" />
             <span className="truncate">{item.label}</span>
-          </NextLink>
+          </NavLink>
         );
       })}
     </nav>
@@ -95,18 +97,18 @@ export function PortalBottomNav({ keys }: { keys: readonly PortalNavKey[] }) {
         }
         const active = isNavItemActive(item, pathname);
         return (
-          <NextLink
+          <NavLink
             key={item.key}
             href={item.href}
+            icon={item.icon}
             aria-current={active ? 'page' : undefined}
             className={cn(
               itemClass,
               active ? 'text-brand-600 dark:text-brand-400' : 'text-slate-500 dark:text-slate-400',
             )}
           >
-            <Icon name={item.icon} />
             {item.label}
-          </NextLink>
+          </NavLink>
         );
       })}
     </nav>

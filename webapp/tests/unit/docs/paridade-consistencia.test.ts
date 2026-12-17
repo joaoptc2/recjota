@@ -45,8 +45,11 @@ import { describe, expect, it } from 'vitest';
  *    desde que diga o passo ("Fase D, passo D1" a "passo D3", "passo D3a",
  *    "passo D3b", "passo D4a" ou "passo D4b"): "Fase D" sozinha, ou
  *    "passo D4" sem a letra, não diz qual.
- * 8. Todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por
- *    que não se aplica): item aberto sem nota não diz nada a quem lê.
+ * 8. Todo item [ ] tem nota "No webapp" na forma final (ARQUITETURA §32,
+ *    "Marcação final"): "não se aplica" com o motivo (ao menos três palavras
+ *    depois, na mesma frase), a divergência ou a decisão com a seção (§N), ou
+ *    "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)". Item aberto sem
+ *    nota, ou com "falta…"/"ainda não feito", não diz nada a quem lê.
  * 9. A Fase E (revisão) é a última, e todas as fases terminaram: nenhuma nota
  *    manda trabalho para fase nenhuma — seta (`→`, `->`, `=>`), "fica/vai/passa
  *    para (pra)", "entra na/no", "deixado/adiado para" uma fase (A a E), um
@@ -59,11 +62,25 @@ import { describe, expect, it } from 'vitest';
  *    (a nota final diz a divergência, a decisão ou que não se aplica; "Fase E,
  *    passo E2" cita uma decisão tomada). O que só se confere com as contas
  *    reais é escrito "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)", e
- *    toda nota que fala do dia da troca usa essa forma.
+ *    toda nota que fala do dia da troca usa essa forma. Também é pego o trabalho
+ *    mandado a um passo sem "Fase" nem seta: "fica para o E3", "a resolver no
+ *    passo E3", "vai para a etapa E3", "pendente (E3)" (citar um passo feito,
+ *    "resolvida no D1" ou "(passo D3a)", continua valendo).
  * 10. O mesmo comportamento do Laravel tem a mesma marca em todas as listas:
  *    itens de listas diferentes com a mesma fonte (o texto depois de
  *    "— fonte:", sem o "(ver …)" do fim) não ficam um [x] e outro [ ] — com ou
- *    sem nota (a nota de divergência vai nos dois, e os dois ficam [ ]).
+ *    sem nota (a nota de divergência vai nos dois, com a mesma marca).
+ * 11. Todo teste citado numa nota existe: o arquivo (`tests/…/x.test.ts` ou só
+ *    `x.test.ts`) e o título exato do it/test/describe entre aspas, sem abreviar
+ *    com "…" (aspas retas, curvas e escapadas valem o mesmo; o `%s`/`$var` do
+ *    `it.each` e o `${…}` do título montado valem qualquer texto). Renomear um
+ *    teste quebra a nota que o cita.
+ * 12. Item [x] com nota de divergência cita o teste do que o webapp faz (arquivo
+ *    e título resolvidos pela checagem 11), e nenhuma nota de item [x] diz que
+ *    ele fica aberto ("o item fica aberto", "fica desmarcado", "não marcado").
+ * 13. Adaptação (seção "Adaptações para a VPS") que deixava algo "a decidir",
+ *    "a definir" ou para "decidir" diz depois, na mesma adaptação, o que foi
+ *    decidido ("Decidido (§N): …").
  *
  * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
  * listas reais (nenhum problema) e em texto montado com o defeito (o
@@ -375,6 +392,7 @@ function phaseEDestinationProblems(items: Item[]): string[] {
       .filter(
         (note) =>
           TO_ANY_PHASE.test(note) ||
+          TO_STEP_LOOSE.test(note) ||
           TO_REVIEW.test(note) ||
           TRIAGE_NOTE.test(note) ||
           OF_PHASE_E.test(note) ||
@@ -385,11 +403,17 @@ function phaseEDestinationProblems(items: Item[]): string[] {
   );
 }
 
-/** Checagem 8. */
+/** Checagem 8: item [ ] tem nota "No webapp", e a nota está na forma final (`hasFinalForm`). */
 function openWithoutNoteProblems(items: Item[]): string[] {
-  return items
-    .filter((item) => !item.checked && !webappNotes(item).some(noteHasText))
-    .map((item) => `${where(item)}: item [ ] sem nota "No webapp"`);
+  return items.flatMap((item) => {
+    if (item.checked) return [];
+    const notes = webappNotes(item).filter(noteHasText);
+    if (notes.length === 0) return [`${where(item)}: item [ ] sem nota "No webapp"`];
+    if (notes.some(hasFinalForm)) return [];
+    return [
+      `${where(item)}: item [ ] sem nota final ("não se aplica" com o motivo, divergência ou decisão com a §N, ou "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)")`,
+    ];
+  });
 }
 
 /** A fonte do item (depois de "— fonte:"), sem o "(ver …)" do fim e o ponto final. */
@@ -417,6 +441,321 @@ function crossListMarkProblems(items: Item[]): string[] {
     problems.push(`${source}: ${group.map(where).join(', ')}`);
   }
   return problems;
+}
+
+/**
+ * Checagens 11 e 12: os testes citados nas notas existem. Uma citação é o arquivo de teste
+ * (`tests/…/x.test.ts`, ou só o fim do caminho, como `acesso.spec.ts`) seguido do título entre
+ * aspas — `arquivo`: "título", `arquivo` ("título") ou `arquivo` (describe "título") —, e outros
+ * títulos do mesmo arquivo podem vir em seguida, separados por "e", "ou", vírgula ou ponto e
+ * vírgula. O título citado é o exato de um `it`, `test` ou `describe` do arquivo: as aspas são
+ * comparadas sem distinguir o tipo (`"`, `'`, `\"`, “ ” e ‘ ’), o `%s`/`$var` do `it.each` e o
+ * `${…}` do título montado valem qualquer texto, e abreviar com "…" não vale.
+ */
+type TestTitle = { title: string; pattern: RegExp };
+
+/** Chamada de teste com título: `it(`, `test.skip(`, `describe.each(...)(`, `it.skipIf(...)(`. */
+const TEST_CALL =
+  /\b(?:it|test|describe)\b((?:\s*\.\s*(?:skipIf|runIf|skip|only|concurrent|sequential|todo|fails|fixme|serial|parallel|each)\b)*)/g;
+
+/** Lê o literal de string em `index` (aspas simples, duplas ou crase); `${…}` vira `\uE000`. */
+function readStringLiteral(source: string, index: number): { value: string; end: number } | null {
+  const quote = source[index];
+  if (quote !== "'" && quote !== '"' && quote !== '`') return null;
+  let value = '';
+  let i = index + 1;
+  while (i < source.length) {
+    const char = source[i];
+    if (char === '\\') {
+      const next = source[i + 1] ?? '';
+      value += next === 'n' ? '\n' : next === 't' ? '\t' : next;
+      i += 2;
+      continue;
+    }
+    if (quote === '`' && char === '$' && source[i + 1] === '{') {
+      let depth = 1;
+      i += 2;
+      while (i < source.length && depth > 0) {
+        if (source[i] === '{') depth += 1;
+        else if (source[i] === '}') depth -= 1;
+        i += 1;
+      }
+      value += '\uE000';
+      continue;
+    }
+    if (char === quote) return { value, end: i + 1 };
+    value += char;
+    i += 1;
+  }
+  return null;
+}
+
+/** De um `(` (ou `<`) até depois do fechamento correspondente, pulando strings. */
+function skipBalanced(source: string, index: number): number {
+  const open = source[index];
+  const close = open === '<' ? '>' : ')';
+  let depth = 0;
+  let i = index;
+  while (i < source.length) {
+    const char = source[i] ?? '';
+    if (char === "'" || char === '"' || char === '`') {
+      const literal = readStringLiteral(source, i);
+      if (literal) {
+        i = literal.end;
+        continue;
+      }
+    }
+    if (char === open || (open === '(' && (char === '[' || char === '{'))) depth += 1;
+    else if (char === close || (open === '(' && (char === ']' || char === '}'))) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+function skipSpaces(source: string, index: number): number {
+  let i = index;
+  while (i < source.length && /\s/.test(source[i] ?? '')) i += 1;
+  return i;
+}
+
+/** Aspas de qualquer tipo viram `"`, e espaços seguidos viram um. */
+function normalizeCitation(text: string): string {
+  return text
+    .replace(/\\"/g, '"')
+    .replace(/[“”‘’'"«»]/g, '"')
+    .replace(/\s+/g, ' ');
+}
+
+function titlePattern(title: string, each: boolean): RegExp {
+  const parts = normalizeCitation(title).split(
+    each ? /(\uE000|%[sdifjoO#%]|\$[A-Za-z_][\w.]*|\$\d+)/ : /(\uE000)/,
+  );
+  const body = parts
+    .map((part, index) => {
+      if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return part === '%%' ? '%' : '.+?';
+    })
+    .join('');
+  return new RegExp(`^(?:${body})(?=")`);
+}
+
+/** Títulos de `it`, `test` e `describe` de um arquivo de teste. */
+function testTitlesOf(source: string): TestTitle[] {
+  const titles: TestTitle[] = [];
+  for (const match of source.matchAll(TEST_CALL)) {
+    const chain = match[1] ?? '';
+    let i = skipSpaces(source, (match.index ?? 0) + match[0].length);
+    if (source[i] === '<') i = skipSpaces(source, skipBalanced(source, i));
+    if (source[i] !== '(') continue;
+    const each = /\beach\b/.test(chain);
+    if (each || /\b(?:skipIf|runIf)\b/.test(chain)) {
+      i = skipSpaces(source, skipBalanced(source, i));
+      if (source[i] !== '(') continue;
+    }
+    i = skipSpaces(source, i + 1);
+    const literal = readStringLiteral(source, i);
+    if (!literal) continue;
+    let title = literal.value;
+    let end = literal.end;
+    for (;;) {
+      const plus = /^\s*\+\s*/.exec(source.slice(end, end + 20));
+      if (!plus) break;
+      const next = readStringLiteral(source, end + plus[0].length);
+      if (!next) {
+        title += '\uE000';
+        break;
+      }
+      title += next.value;
+      end = next.end;
+    }
+    titles.push({ title, pattern: titlePattern(title, each) });
+  }
+  return titles;
+}
+
+/** Arquivo de teste citado: o caminho a partir de `tests/`, ou só o fim dele. */
+const TEST_FILE_REF = /`?((?:tests\/)?[\w./-]*?[\w-]+\.(?:test|spec)\.tsx?)`?/g;
+/** O que abre o primeiro título depois do arquivo. */
+const CITATION_OPEN = /^\s*(?::|\(|,)?\s*(?:describe\s*)?"/;
+/** O que separa um título do seguinte do mesmo arquivo. */
+const CITATION_NEXT = /^(?:\s*(?:;|,|\be\b|\bou\b)\s*|\s+)(?:describe\s+)?"/;
+
+type TestCatalog = Map<string, TestTitle[]>;
+
+function resolveTestFile(ref: string, catalog: TestCatalog): string[] {
+  if (ref.startsWith('tests/')) return catalog.has(ref) ? [ref] : [];
+  return [...catalog.keys()].filter((file) => file.endsWith(`/${ref}`));
+}
+
+/** Citações de teste de um texto: títulos achados e problemas (arquivo ou título que não existe). */
+function scanCitations(
+  text: string,
+  catalog: TestCatalog,
+): { titles: string[]; problems: string[] } {
+  const normalized = normalizeCitation(text);
+  const titles: string[] = [];
+  const problems: string[] = [];
+  for (const match of normalized.matchAll(TEST_FILE_REF)) {
+    const ref = match[1] ?? '';
+    const files = resolveTestFile(ref, catalog);
+    if (files.length === 0) {
+      problems.push(`arquivo de teste citado não existe: ${ref}`);
+      continue;
+    }
+    const candidates = files.flatMap((file) => catalog.get(file) ?? []);
+    let cursor = (match.index ?? 0) + match[0].length;
+    const open = CITATION_OPEN.exec(normalized.slice(cursor));
+    if (!open) continue;
+    cursor += open[0].length;
+    for (;;) {
+      const rest = normalized.slice(cursor);
+      let best: { length: number; title: string } | null = null;
+      for (const candidate of candidates) {
+        const found = candidate.pattern.exec(rest);
+        if (found && (!best || found[0].length > best.length)) {
+          best = { length: found[0].length, title: candidate.title };
+        }
+      }
+      if (!best) {
+        const quoted = rest.slice(0, Math.max(rest.indexOf('"'), 0) || 120);
+        problems.push(`título citado não existe em ${ref}: "${quoted.slice(0, 120)}"`);
+        break;
+      }
+      titles.push(best.title);
+      cursor += best.length + 1;
+      const next = CITATION_NEXT.exec(normalized.slice(cursor));
+      if (!next) break;
+      cursor += next[0].length;
+    }
+  }
+  return { titles, problems };
+}
+
+/** Checagem 11. */
+function citationProblems(items: Item[], catalog: TestCatalog): string[] {
+  return items.flatMap((item) =>
+    webappNotes(item).flatMap((note) =>
+      scanCitations(note, catalog).problems.map((problem) => `${where(item)}: ${problem}`),
+    ),
+  );
+}
+
+/**
+ * Nota que diz que o item fica aberto ("o item fica aberto", "fica desmarcado", "não marcado por
+ * isso"). A caixa "Interno" que "volta desmarcada" é texto de tela, não do item.
+ */
+const ITEM_LEFT_OPEN =
+  /\bfica(?:m)? (?:aberto|desmarcado)\b|\b(?:item|itens) (?:fica|continua|ficam|continuam) (?:aberto|desmarcado|sem marca)|\bnão marcado(?: por isso)?\b/i;
+
+/** Nota de divergência (a palavra em qualquer forma). */
+const DIVERGENCE = /\bdiverg/i;
+
+/**
+ * Checagem 12: item [x] com nota de divergência cita o teste do que o webapp faz (arquivo e
+ * título); e nota de item [x] não diz que ele fica aberto.
+ */
+function checkedDivergenceProblems(items: Item[], catalog: TestCatalog): string[] {
+  const problems: string[] = [];
+  for (const item of items.filter((candidate) => candidate.checked)) {
+    const notes = webappNotes(item);
+    if (notes.some((note) => ITEM_LEFT_OPEN.test(note))) {
+      problems.push(`${where(item)}: item [x] cuja nota diz que ele fica aberto`);
+    }
+    if (!notes.some((note) => DIVERGENCE.test(note))) continue;
+    if (!notes.some((note) => scanCitations(note, catalog).titles.length > 0)) {
+      problems.push(
+        `${where(item)}: item [x] com nota de divergência sem teste citado (arquivo e título)`,
+      );
+    }
+  }
+  return problems;
+}
+
+function loadTestCatalog(): TestCatalog {
+  const catalog: TestCatalog = new Map();
+  for (const file of listTestFiles(testsDir)) {
+    if (!/\.(?:test|spec)\.tsx?$/.test(file)) continue;
+    catalog.set(
+      path.relative(root, file).split(path.sep).join('/'),
+      testTitlesOf(readFileSync(file, 'utf8')),
+    );
+  }
+  return catalog;
+}
+
+/**
+ * Forma final de item aberto (checagem 8): "não se aplica" com o motivo, a divergência ou a
+ * decisão com a seção da ARQUITETURA (§N) ou "→ conferir no dia da troca (DEPLOY.md, roteiro
+ * 11.x)".
+ */
+function hasFinalForm(note: string): boolean {
+  // "Não se aplica" vale com o motivo: ao menos três palavras depois, na mesma frase.
+  if (NOT_APPLICABLE_WITH_REASON.test(note)) return true;
+  if (DAY_OF_SWITCH_FORM.test(note)) return true;
+  return /\b(?:divergência|decisão)\b/i.test(note) && /§\s?\d+/.test(note);
+}
+
+const NOT_APPLICABLE_WITH_REASON = /não se aplica\b[^.;]*?(?:\p{L}{2,}[^\p{L}.;]+){2}\p{L}{2,}/iu;
+
+/**
+ * Trabalho mandado para um passo, mesmo sem "Fase" nem seta ("fica para o E3", "a resolver no
+ * passo E3", "vai para a etapa E3", "pendente (E3)", "falta … (E3)").
+ */
+const TO_STEP_LOOSE =
+  /\b(?:fica(?:m)?|vai|vão|passa(?:m)?|deixad[oa]s?|adiad[oa]s?|a resolver|pendentes?|faltam?)\s+(?:(?:para|pra|no|na|em|até)\s+(?:[oa]\s+)?)?(?:(?:passo|etapa|fase)\s+)?\(?\s*[A-E]\d[ab]?\b/i;
+
+/** Checagem 13: adaptação que deixava algo "a decidir" diz o que foi decidido, e onde. */
+type Adaptation = { file: string; line: number; number: string; text: string };
+
+function adaptationsOf(file: string, content: string): Adaptation[] {
+  const adaptations: Adaptation[] = [];
+  let inside = false;
+  let current: Adaptation | null = null;
+  content.split('\n').forEach((raw, index) => {
+    if (raw.startsWith('## ')) {
+      inside = raw.startsWith('## Adaptações para a VPS');
+      current = null;
+      return;
+    }
+    if (!inside) return;
+    const start = /^\s{0,3}(\d+)\.\s+(.*)$/.exec(raw);
+    if (start) {
+      current = { file, line: index + 1, number: start[1] ?? '', text: start[2] ?? '' };
+      adaptations.push(current);
+    } else if (current && raw.trim()) {
+      (current as Adaptation).text += ` ${raw.trim()}`;
+    }
+  });
+  return adaptations;
+}
+
+/** "a decidir", "ainda a decidir", "decidir e registrar", "decisão a registrar", "a definir". */
+const OPEN_DECISION =
+  /\b(?:ainda\s+)?a\s+decidir\b|\bdecidir\b|\bdecisão a registrar\b|\ba definir\b/gi;
+
+function openDecisionProblems(adaptations: Adaptation[]): string[] {
+  return adaptations.flatMap((adaptation) =>
+    [...adaptation.text.matchAll(OPEN_DECISION)]
+      .filter(
+        (match) => !/decidid/i.test(adaptation.text.slice((match.index ?? 0) + match[0].length)),
+      )
+      .map(
+        (match) =>
+          `${adaptation.file}:${adaptation.line} (adaptação ${adaptation.number}): "${adaptation.text
+            .slice(Math.max(0, (match.index ?? 0) - 60), (match.index ?? 0) + match[0].length + 40)
+            .trim()}" sem o que foi decidido depois`,
+      ),
+  );
+}
+
+function loadAdaptations(): Adaptation[] {
+  return readdirSync(docsDir)
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .flatMap((name) => adaptationsOf(name, readFileSync(path.join(docsDir, name), 'utf8')));
 }
 
 function listTestFiles(dir: string): string[] {
@@ -514,11 +853,40 @@ describe('listas de paridade', () => {
     expect(crossListMarkProblems(items)).toEqual([]);
   });
 
-  it('todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por que não se aplica)', () => {
-    // Piso só para provar que a leitura separa [ ] de [x]; cai à medida que a triagem da Fase E
-    // fecha itens (83 depois do lote de telas.md; os que sobram são decisões e "não se aplica").
-    expect(items.filter((item) => !item.checked).length).toBeGreaterThan(50);
+  it('todo item [ ] tem nota "No webapp" na forma final: a divergência ou a decisão com a §N, "não se aplica" com o motivo ou o dia da troca', () => {
+    // Piso só para provar que a leitura separa [ ] de [x]: 43 no fim da Fase E (passo E3), todos
+    // decisões com a §N, "não se aplica" com o motivo ou conferência no dia da troca.
+    expect(items.filter((item) => !item.checked).length).toBeGreaterThan(30);
     expect(openWithoutNoteProblems(items)).toEqual([]);
+  });
+
+  const catalog = loadTestCatalog();
+
+  it('todo teste citado numa nota existe: o arquivo e o título exato do it/test/describe (sem abreviar com "…")', () => {
+    // Pisos só para provar que a leitura acha os títulos dos arquivos e as citações das notas.
+    expect([...catalog.values()].flat().length).toBeGreaterThan(3000);
+    const resolved = items.flatMap((item) =>
+      webappNotes(item).flatMap((note) => scanCitations(note, catalog).titles),
+    );
+    expect(resolved.length).toBeGreaterThan(3000);
+    expect(citationProblems(items, catalog)).toEqual([]);
+  });
+
+  it('item [x] com nota de divergência cita o teste do que o webapp faz (arquivo e título), e nenhum item [x] diz que fica aberto', () => {
+    // Piso só para provar que a leitura acha os [x] com divergência (a convenção do §32).
+    expect(
+      items.filter((item) => item.checked && webappNotes(item).some((n) => DIVERGENCE.test(n)))
+        .length,
+    ).toBeGreaterThan(200);
+    expect(checkedDivergenceProblems(items, catalog)).toEqual([]);
+  });
+
+  it('adaptação que deixava algo "a decidir" diz o que foi decidido depois (seção "Adaptações para a VPS" de cada lista)', () => {
+    const adaptations = loadAdaptations();
+    // Piso só para provar que a leitura acha as adaptações das oito listas.
+    expect(adaptations.length).toBeGreaterThan(100);
+    expect(new Set(adaptations.map((adaptation) => adaptation.file)).size).toBe(8);
+    expect(openDecisionProblems(adaptations)).toEqual([]);
   });
 });
 
@@ -854,7 +1222,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     ]);
   });
 
-  it('checagem 8: item [ ] sem nota, ou só com nota vazia, é citado; [x] sem nota e [ ] com nota passam', () => {
+  it('checagem 8: item [ ] sem nota, com nota vazia ou sem a forma final ("não se aplica" sem o motivo, divergência sem a §N, "falta…") é citado; [x] sem nota e as três formas finais passam', () => {
     const { items: parsed, problems } = parse([
       '- [ ] TESTE-001 — item aberto sem nota',
       '- [ ] TESTE-002 — item aberto com nota',
@@ -862,11 +1230,148 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '- [x] TESTE-003 — item feito sem nota',
       '- [ ] TESTE-004 — item aberto com nota vazia',
       '  - **No webapp:**',
+      '- [ ] TESTE-005 — item aberto com o que falta',
+      '  - **No webapp:** falta escrever o teste; ainda não feito.',
+      '- [ ] TESTE-006 — "não se aplica" sem o motivo',
+      '  - **No webapp:** não se aplica.',
+      '- [ ] TESTE-007 — divergência sem a seção',
+      '  - **No webapp:** divergência: a tela é outra.',
+      '- [ ] TESTE-008 — "não se aplica" com o motivo',
+      '  - **No webapp:** não se aplica: sem a ponte por cópia não há o que liberar.',
+      '- [ ] TESTE-009 — divergência com a seção',
+      '  - **No webapp (ARQUITETURA §15):** divergência (decisão): sem a página; o 500 no lugar.',
+      '- [ ] TESTE-010 — decisão com a seção',
+      '  - **No webapp:** decisão (§5.1): o cliente vem do registro pai.',
+      '- [ ] TESTE-011 — o dia da troca fora da forma',
+      '  - **No webapp:** conferir com a Meta real no dia da troca.',
     ]);
     expect(problems).toEqual([]);
     expect(openWithoutNoteProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
       'TESTE-001',
       'TESTE-004',
+      'TESTE-005',
+      'TESTE-006',
+      'TESTE-007',
+      'TESTE-011',
+    ]);
+  });
+
+  it('checagem 9: trabalho mandado a um passo sem "Fase" nem seta ("fica para o E3", "a resolver no passo E3", "vai para a etapa E3", "pendente (E3)") é pego; o passo feito citado ("resolvida no D1", "(passo D3a)") passa', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item',
+      '  - **No webapp:** pronto; o resto fica para o E3.',
+      '- [x] TESTE-002 — item',
+      '  - **No webapp:** pronto; a dica, a resolver no passo E3.',
+      '- [x] TESTE-003 — item',
+      '  - **No webapp:** pronto; o teste do celular vai para a etapa E3.',
+      '- [x] TESTE-004 — item',
+      '  - **No webapp:** pronto; o contraste pendente (E3).',
+      '- [x] TESTE-005 — item',
+      '  - **No webapp:** decisão resolvida no D1 (ARQUITETURA §15), com o teste citado.',
+      '- [x] TESTE-006 — item',
+      '  - **No webapp:** o job fica na fila do worker (passo D3a), com o teste citado.',
+    ]);
+    expect(problems).toEqual([]);
+    expect(phaseEDestinationProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
+      'TESTE-001',
+      'TESTE-002',
+      'TESTE-003',
+      'TESTE-004',
+    ]);
+  });
+
+  /** Um arquivo de teste montado: título com aspas, `it.each` com `%s` e título com `${…}`. */
+  const catalog: TestCatalog = new Map([
+    [
+      'tests/unit/montado/exemplo.test.ts',
+      testTitlesOf(
+        [
+          "describe('grupo do exemplo', () => {",
+          '  it(\'salva o "Rascunho" e volta (TESTE-001)\', () => {});',
+          "  it.each(['a', 'b'])('papel %s não entra', () => {});",
+          `  it(\`limite de $\{LIMITE} caracteres\`, () => {});`,
+          '});',
+        ].join('\n'),
+      ),
+    ],
+  ]);
+
+  it('checagem 11: título citado que não está no arquivo (renomeado ou abreviado com "…"), o segundo título errado e o arquivo que não existe são pegos; o título exato, com aspas retas, curvas ou escapadas, o %s do it.each e o pedaço variável do título montado com crase passam', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item',
+      '  - **No webapp:** ok (`tests/unit/montado/exemplo.test.ts`: "salva o \\"Rascunho\\" e volta (TESTE-001)"; "papel admin não entra"; describe "grupo do exemplo").',
+      '- [x] TESTE-002 — item',
+      '  - **No webapp:** aspas curvas e só o nome do arquivo (`exemplo.test.ts`: “limite de 30 caracteres”).',
+      '- [x] TESTE-003 — item',
+      '  - **No webapp:** abreviado (`tests/unit/montado/exemplo.test.ts`: "salva o \\"Rascunho\\"…").',
+      '- [x] TESTE-004 — item',
+      '  - **No webapp:** renomeado (`tests/unit/montado/exemplo.test.ts`: "salva o rascunho e sai (TESTE-001)").',
+      '- [x] TESTE-005 — item',
+      '  - **No webapp:** arquivo que sumiu (`tests/unit/montado/sumido.test.ts`: "qualquer coisa").',
+      '- [x] TESTE-006 — item',
+      '  - **No webapp:** o segundo título errado (`exemplo.test.ts`: "papel b não entra" e "papel c sai").',
+    ]);
+    expect(problems).toEqual([]);
+    expect(catalog.get('tests/unit/montado/exemplo.test.ts')).toHaveLength(4);
+    expect(citationProblems(parsed, catalog).map((problem) => problem.split(' ')[0])).toEqual([
+      'TESTE-003',
+      'TESTE-004',
+      'TESTE-005',
+      'TESTE-006',
+    ]);
+  });
+
+  it('checagem 12: item [x] com divergência sem teste citado e item [x] que diz que fica aberto são pegos; [x] com a divergência e o teste, [ ] com divergência e a caixa que "volta desmarcada" passam', () => {
+    const { items: parsed, problems } = parse([
+      '- [x] TESTE-001 — item',
+      '  - **No webapp:** divergência: a tela é outra (ARQUITETURA §15).',
+      '- [x] TESTE-002 — item',
+      '  - **No webapp:** divergência: a tela é outra (`tests/unit/montado/exemplo.test.ts`: "papel a não entra").',
+      '- [x] TESTE-003 — item',
+      '  - **No webapp:** igual ao Laravel, mas o item fica aberto até ter o teste.',
+      '- [ ] TESTE-004 — item',
+      '  - **No webapp (ARQUITETURA §15):** divergência (decisão): sem a página.',
+      '- [x] TESTE-005 — item',
+      '  - **No webapp:** a caixa "Interno" volta desmarcada depois de gravar (`exemplo.test.ts`: "papel b não entra").',
+      '- [x] TESTE-006 — item',
+      '  - **No webapp:** texto adaptado ao Docker; não marcado por isso.',
+      '- [x] TESTE-007 — item',
+      '  - **No webapp:** divergência citando um teste que não existe (`exemplo.test.ts`: "papel não existe aqui").',
+    ]);
+    expect(problems).toEqual([]);
+    expect(
+      checkedDivergenceProblems(parsed, catalog).map((problem) => problem.split(' ')[0]),
+    ).toEqual(['TESTE-001', 'TESTE-003', 'TESTE-006', 'TESTE-007']);
+  });
+
+  it('checagem 13: adaptação que deixa algo "a decidir", "decidir e registrar" ou "a definir" sem dizer o que foi decidido é pega; com "Decidido (§N): …" depois, na mesma adaptação, passa; fora da seção de adaptações não conta', () => {
+    const adaptations = adaptationsOf(
+      'montado.md',
+      [
+        '# Lista',
+        '',
+        '1. **Fora da seção.** O nome fica a decidir.',
+        '',
+        '## Adaptações para a VPS',
+        '',
+        '1. **Fila.** O worker é outro processo; o nome da fila fica a decidir.',
+        '2. **Cache.** O tempo do cache, ainda a decidir.',
+        '   Decidido (§7): `private, no-cache`.',
+        '3. **Push.** Decidir o texto do aviso e registrar.',
+        '4. **Logo.** O tamanho da logo a definir.',
+        '5. **Tema.** Decidido (§15): o tema salvo no aparelho; o resto, a decidir.',
+        '',
+        '## Revisão',
+        '',
+        '1. **Depois.** Também a decidir, mas fora da seção.',
+      ].join('\n'),
+    );
+    expect(adaptations.map((adaptation) => adaptation.number)).toEqual(['1', '2', '3', '4', '5']);
+    expect(openDecisionProblems(adaptations).map((problem) => problem.split(' ')[0])).toEqual([
+      'montado.md:7',
+      'montado.md:10',
+      'montado.md:11',
+      'montado.md:12',
     ]);
   });
 });

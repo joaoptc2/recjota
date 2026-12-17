@@ -33,6 +33,26 @@ export async function withDatabase<T>(work: (client: pg.Client) => Promise<T>): 
   }
 }
 
+/**
+ * Proprietário só do teste (a senha é a do seed): os limites por pessoa — 30 convites por hora,
+ * 5 exportações LGPD a cada 10 minutos — não somam entre os testes, as repetições
+ * (`--repeat-each`) e os workers, como somavam no owner do seed (revisão E3,
+ * E2E-CLIENTES-COTA-CONVITE).
+ */
+export async function ownerOfTest(label: string): Promise<string> {
+  const email = `owner-${label}-${suffix()}@agencia-e2e.test`;
+  await withDatabase((db) =>
+    db.query(
+      `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
+         locale, is_active)
+       select $1, $2, $3, now(), password, 'agency', 'owner', 'America/Sao_Paulo', 'pt_BR', true
+         from users where email = $4`,
+      [newUlid(), `Owner ${label} ${suffix()}`, email, DEMO.owner.email],
+    ),
+  );
+  return email;
+}
+
 export interface E2eClient {
   id: number;
   ulid: string;

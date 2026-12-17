@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   accountAlreadyLinkedMessage,
   accountConnectedMessage,
+  accountDisconnectedMessage,
   daysUntilTokenExpires,
+  disconnectConfirmText,
+  failedWhileDisconnectedNotice,
   isTokenExpiringSoon,
   isTokenRefreshEligible,
   missingRequiredScopes,
@@ -13,6 +16,7 @@ import {
   tokenExpiryText,
 } from '@/shared/rules/integrations';
 import { accountHandle } from '@/shared/rules/posts';
+import { accountRemovedMessage, PUBLISHING_MESSAGES } from '@/shared/rules/publishing';
 
 // Regras puras da conexão, da renovação e da Saúde das integrações (INSTAGRAM-010,
 // INSTAGRAM-011, INSTAGRAM-047, INSTAGRAM-133, INSTAGRAM-135, INSTAGRAM-136, INSTAGRAM-176,
@@ -135,6 +139,38 @@ describe('mensagens da conexão', () => {
     ).toEqual([]);
     expect(missingScopesMessage(['publicar conteúdo'])).toContain(
       '(faltou: publicar conteúdo). Sem elas a conta não publica.',
+    );
+  });
+});
+
+describe('"Desconectar" e reconexão: o texto diz o que o motor faz (revisão E3, INSTAGRAM-383)', () => {
+  it('diálogo e aviso não prometem pausa: os posts que vencerem falham e precisam de "Publicar de novo"; o diálogo avisa que as métricas vão junto para outro cliente', () => {
+    const confirm = disconnectConfirmText('@loja', 'Padaria');
+    expect(confirm).toBe(
+      'Desconectar @loja de Padaria? O acesso guardado é apagado. Os posts agendados para esta conta que vencerem enquanto ela estiver desconectada falham, e depois de reconectá-la é preciso usar "Publicar de novo" em cada um. A conta fica livre para ser conectada a outro cliente; se isso acontecer, as métricas já coletadas dela vão junto para esse cliente e deixam de aparecer neste.',
+    );
+    expect(confirm).not.toContain('deixam de ser publicados até');
+    const done = accountDisconnectedMessage('@loja', 'Padaria');
+    expect(done).toBe(
+      'Conta @loja desconectada de Padaria. Os posts agendados para ela que vencerem antes de alguém conectá-la de novo falham; depois de reconectar, use "Publicar de novo" em cada um.',
+    );
+    expect(done).not.toContain('não serão publicados até');
+  });
+
+  it('a falha do post da conta desconectada tem o @ e o que fazer, e não é a de "sem conta vinculada"', () => {
+    expect(accountRemovedMessage('@loja')).toBe(
+      'A conta @loja foi desconectada do sistema e o post não foi publicado. Conecte a conta de novo na página do cliente e use "Publicar de novo".',
+    );
+    expect(accountRemovedMessage('@loja')).not.toBe(PUBLISHING_MESSAGES.noAccount);
+  });
+
+  it('reconexão: quantos posts falharam no intervalo e onde estão (singular, plural, nenhum)', () => {
+    expect(failedWhileDisconnectedNotice(0)).toBe('');
+    expect(failedWhileDisconnectedNotice(1)).toBe(
+      ' 1 post desta conta falhou enquanto ela estava desconectada: ele está em "Publicações com falha", no Painel; abra o post e use "Publicar de novo".',
+    );
+    expect(failedWhileDisconnectedNotice(3)).toBe(
+      ' 3 posts desta conta falharam enquanto ela estava desconectada: eles estão em "Publicações com falha", no Painel; abra cada um e use "Publicar de novo".',
     );
   });
 });

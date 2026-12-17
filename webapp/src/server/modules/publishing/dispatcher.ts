@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
@@ -9,7 +9,6 @@ import type { Logger } from '@/server/lib/logger';
 import { postScopes } from '@/server/modules/posts/scopes';
 import { prunePublishLogsBatched } from '@/server/modules/system/retention';
 import { PostStatus } from '@/shared/enums';
-import { isApprovedVersionCurrent, requiresApproval } from '@/shared/rules/post-lifecycle';
 import { accountHandle } from '@/shared/rules/posts';
 import {
   containerCheckLine,
@@ -86,11 +85,17 @@ export interface DispatchResult {
 
 /**
  * Despachante: até `limit` (20) posts elegíveis (vencidos, retry vencido ou presos sem
- * container) e sem lock, por `scheduled_at` (os sem data primeiro, como no MySQL) e `id`;
- * pula o que tem aprovação exigida para outra versão; enfileira `create-container` com a
- * versão atual. Só seleciona: quem trava é o job. O limite vale antes do filtro de versão
- * (INSTAGRAM-227). Post sem conta entra, para falhar com instrução clara. Post excluído e post
- * de cliente arquivado ficam de fora (decisão, INSTAGRAM-364).
+ * container), sem lock e com a aprovação que deixa publicar (não exigida, ou da versão atual),
+ * por `scheduled_at` (os sem data primeiro, como no MySQL) e `id`; enfileira `create-container`
+ * com a versão atual. Só seleciona: quem trava é o job. Post sem conta entra, para falhar com
+ * instrução clara. Post excluído e post de cliente arquivado ficam de fora (decisão,
+ * INSTAGRAM-364).
+ *
+ * Divergência do Laravel (INSTAGRAM-227, ARQUITETURA §25): lá o limite vale antes do filtro de
+ * versão, e os posts com a aprovação de outra versão (os presos pelo reagendamento do calendário,
+ * INSTAGRAM-228, que o importador traz) ocupavam as vagas — com 20 deles vencidos, nada mais
+ * publicava. Aqui o filtro vai no SQL, antes do limite; os pulados continuam no log com a linha do
+ * motivo (INSTAGRAM-055), por uma consulta à parte com o mesmo limite.
  */
 export async function dispatchDuePosts(
   deps: RoutineDeps,
@@ -103,43 +108,41 @@ export async function dispatchDuePosts(
   }
   const followUps: EnqueueItem[] = [];
   const locked = await withTryAdvisoryLock('publishing-routine:dispatch-due-posts', async () => {
-    const rows = await getDb()
-      .select({
-        id: posts.id,
-        currentVersion: posts.currentVersion,
-        approvedVersion: posts.approvedVersion,
-        approvalStatus: posts.approvalStatus,
-        username: socialAccounts.username,
-        displayName: socialAccounts.displayName,
-        accountId: socialAccounts.id,
-      })
-      .from(posts)
-      .innerJoin(clients, eq(clients.id, posts.clientId))
-      .leftJoin(
-        socialAccounts,
-        and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
-      )
-      .where(
-        and(
-          tenantScope(systemContext(), posts.clientId),
-          postScopes.notDeleted(),
-          isNull(clients.deletedAt),
-          postScopes.eligibleForPublishing(deps.now),
-          postScopes.unlocked(deps.now),
-        ),
-      )
-      .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id))
-      .limit(limit);
+    const due = (approval: SQL) =>
+      getDb()
+        .select({
+          id: posts.id,
+          currentVersion: posts.currentVersion,
+          approvedVersion: posts.approvedVersion,
+          approvalStatus: posts.approvalStatus,
+          username: socialAccounts.username,
+          displayName: socialAccounts.displayName,
+          accountId: socialAccounts.id,
+        })
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .leftJoin(
+          socialAccounts,
+          and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
+        )
+        .where(
+          and(
+            tenantScope(systemContext(), posts.clientId),
+            postScopes.notDeleted(),
+            isNull(clients.deletedAt),
+            postScopes.eligibleForPublishing(deps.now),
+            postScopes.unlocked(deps.now),
+            approval,
+          ),
+        )
+        .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id))
+        .limit(limit);
+    const rows = await due(postScopes.approvalAllowsPublishing());
+    // Aprovação vale para uma versão: editou depois, não sai (INSTAGRAM-055). Só para o log.
+    const skippedRows = await due(postScopes.approvalOfOtherVersion());
     const lines: string[] = [];
     let dispatched = 0;
-    let skipped = 0;
     for (const row of rows) {
-      // Aprovação vale para uma versão: editou depois, não sai (INSTAGRAM-055).
-      if (requiresApproval(row) && !isApprovedVersionCurrent(row)) {
-        lines.push(dispatchSkippedLine(row.id, row.currentVersion, row.approvedVersion));
-        skipped += 1;
-        continue;
-      }
       followUps.push({
         name: JobName.CreateContainer,
         payload: { postId: row.id, version: row.currentVersion },
@@ -153,7 +156,10 @@ export async function dispatchDuePosts(
         ),
       );
     }
-    return { dispatched, skipped, lines };
+    for (const row of skippedRows) {
+      lines.push(dispatchSkippedLine(row.id, row.currentVersion, row.approvedVersion));
+    }
+    return { dispatched, skipped: skippedRows.length, lines };
   });
   if (!locked.acquired) {
     deps.logger.info('Despachante: outra passada em andamento; esta não faz nada');

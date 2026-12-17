@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import pg from 'pg';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { closeDb, getDb, getPool } from '@/server/db/client';
@@ -989,7 +989,7 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
       'retirados de novo: 2 papel(is) rebaixado(s).',
     );
     expect(after.out).toContain(
-      `${s.criador.ulid}  Carla Criadora  voltou a Criador de conteúdo com o banco (depois de 2026-12-05 08:30 UTC passou a Gestor de contas, um papel maior): se ainda deve ser Gestor de contas, mude o papel pela tela (Configurações › "Usuários da agência").`,
+      `${s.criador.ulid}  Carla Criadora  voltou a Criador de conteúdo com o banco (depois de 2026-12-05 08:30 UTC passou a Gestor de contas, um papel maior): se ainda deve ser Gestor de contas, mude o papel pela tela (em Configurações › "Usuários da agência" › "Mudar papel").`,
     );
     expect(await roleOf(s.approver.id)).toBe(RoleName.ClientViewer);
     expect(await roleOf(s.gestor.id)).toBe(RoleName.Criador);
@@ -1037,7 +1037,7 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
       EXIT.ok,
     );
     expect(before.out).toContain(
-      `${first.ulid}  Primeira Dona  papel mudado desde 2026-12-05 08:30 UTC: Proprietário → Administrador. Com o banco, voltaria a ser Proprietário: o posts:after-restore o rebaixa de novo.`,
+      `${first.ulid}  Primeira Dona  papel mudado desde 2026-12-05 08:30 UTC: Proprietário → Administrador. Com o banco, voltaria a ser Proprietário: o posts:after-restore o rebaixa de novo se outro proprietário continuar ativo no banco restaurado (se não, ele mostra para você mudar pela tela depois de cadastrar outro).`,
     );
     await restore(dump);
     await resetRedis();
@@ -1046,10 +1046,88 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
       EXIT.ok,
     );
     expect(after.out).toContain(
-      `${first.ulid}  Primeira Dona  continua Proprietário: depois de 2026-12-05 08:30 UTC passou a Administrador, mas seria o último proprietário ativo — mude o papel pela tela (Configurações › "Usuários da agência") depois de cadastrar outro proprietário.`,
+      `${first.ulid}  Primeira Dona  continua Proprietário: depois de 2026-12-05 08:30 UTC passou a Administrador, mas seria o último proprietário ativo — mude o papel pela tela (em Configurações › "Usuários da agência" › "Mudar papel") depois de cadastrar outro proprietário.`,
     );
     const [kept] = await getDb().select().from(users).where(eq(users.id, first.id));
     expect(kept).toMatchObject({ role: RoleName.Owner, isActive: true });
+  });
+
+  it('papel de pessoa do cliente promovido depois do backup (Visualizador → Aprovador): o after-restore manda refazer na página do cliente ("Mudar papel" em "Pessoas com acesso"), não em "Usuários da agência", que só lista a equipe', async () => {
+    const s = await approvalScenario();
+    const owner = await createUser({ name: 'Olga Dona', role: RoleName.Owner });
+    const cora = await createUser({
+      name: 'Cora do Cliente',
+      role: RoleName.ClientViewer,
+      clients: [{ client: s.client, role: RoleName.ClientViewer }],
+    });
+    await getPool().query('update users set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+    await changeUserRole(
+      await contextFor(owner),
+      cora.ulid,
+      { role: RoleName.ClientAdmin },
+      at('09:00'),
+    );
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(before.out).toContain(
+      `${cora.ulid}  Cora do Cliente  papel mudado desde 2026-12-05 08:30 UTC: Visualizador do cliente → Aprovador do cliente. Com o banco, volta a Visualizador do cliente (menos acesso): o posts:after-restore mostra para você refazer pela tela.`,
+    );
+    await restore(dump);
+    await resetRedis();
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    expect(after.out).toContain(
+      `${cora.ulid}  Cora do Cliente  voltou a Visualizador do cliente com o banco (depois de 2026-12-05 08:30 UTC passou a Aprovador do cliente, um papel maior): se ainda deve ser Aprovador do cliente, mude o papel pela tela (na página do cliente, em "Pessoas com acesso" › "Mudar papel").`,
+    );
+    expect(after.out.join('\n')).not.toContain(
+      `${cora.ulid}  Cora do Cliente  voltou a Visualizador do cliente com o banco (depois de 2026-12-05 08:30 UTC passou a Aprovador do cliente, um papel maior): se ainda deve ser Aprovador do cliente, mude o papel pela tela (em Configurações`,
+    );
+  });
+
+  it('dois proprietários rebaixados depois do backup: o before-restore promete o rebaixamento só se outro proprietário continuar ativo, e o after-restore rebaixa o primeiro e mantém o que seria o último', async () => {
+    await approvalScenario();
+    const olga = await createUser({ name: 'Olga Dona', role: RoleName.Owner });
+    const otto = await createUser({ name: 'Otto Dono', role: RoleName.Owner });
+    await getPool().query('update users set updated_at = $1', [at('07:30')]);
+    const dump = await backupNow();
+    // Depois do backup, Paula vira dona e rebaixa os dois (no banco restaurado ela não existe).
+    const paula = await createUser({ name: 'Paula Nova', role: RoleName.Owner });
+    const paulaCtx = await contextFor(paula);
+    await changeUserRole(paulaCtx, olga.ulid, { role: RoleName.Admin }, at('09:00'));
+    await changeUserRole(paulaCtx, otto.ulid, { role: RoleName.Admin }, at('09:05'));
+    const before = cli();
+    expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
+      EXIT.ok,
+    );
+    for (const [person, name] of [
+      [olga, 'Olga Dona'],
+      [otto, 'Otto Dono'],
+    ] as const) {
+      expect(before.out).toContain(
+        `${person.ulid}  ${name}  papel mudado desde 2026-12-05 08:30 UTC: Proprietário → Administrador. Com o banco, voltaria a ser Proprietário: o posts:after-restore o rebaixa de novo se outro proprietário continuar ativo no banco restaurado (se não, ele mostra para você mudar pela tela depois de cadastrar outro).`,
+      );
+    }
+    await restore(dump);
+    await resetRedis();
+    const after = cli();
+    expect(await after.run('posts:after-restore', `--desde=${BACKUP}`), after.err.join()).toBe(
+      EXIT.ok,
+    );
+    const roles = await getDb()
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(inArray(users.id, [olga.id, otto.id]));
+    expect(roles.map((row) => row.role).sort()).toEqual([RoleName.Admin, RoleName.Owner].sort());
+    const kept = roles.find((row) => row.role === RoleName.Owner);
+    const keptUser = kept?.id === olga.id ? olga : otto;
+    expect(after.out).toContain(
+      `${keptUser.ulid}  ${keptUser.name}  continua Proprietário: depois de 2026-12-05 08:30 UTC passou a Administrador, mas seria o último proprietário ativo — mude o papel pela tela (em Configurações › "Usuários da agência" › "Mudar papel") depois de cadastrar outro proprietário.`,
+    );
   });
 
   it('com a lista pendente o motor não publica nada (despachante e rede de segurança suspensos, com o que rodar no log) e o posts:due não libera o worker; aplicada, ou descartada com --descartar, a publicação volta', async () => {

@@ -288,10 +288,20 @@ O `.env` fica só na VPS, com permissão `0600` (só o `deploy` lê), e nunca va
 para o Git (o `.gitignore` já o exclui). Guarde uma cópia dele num cofre de
 senhas: sem a `APP_KEY` dele os tokens das contas conectadas ficam ilegíveis.
 
+**Valor com `$`, `#` ou espaço vai entre aspas simples.** Senhas de SMTP e
+segredos dos provedores costumam ter símbolos: escreva
+`SMTP_PASS='<a senha, com o $ como está>'`. Sem aspas, o `#` começa um
+comentário; sem aspas ou entre aspas duplas, o `docker compose` lê o `$` e o
+que vem depois como outra variável (vazia) e a senha chega cortada ao sistema
+— os e-mails param de sair por falha de autenticação. Valor com aspa simples
+dentro: entre aspas duplas, com cada `$` escrito `$$`.
+
 Para conferir depois de editar: `ls -l .env` mostra `-rw-------` e
 `docker compose config -q` termina sem mensagem nenhuma (o arquivo tem o que o
-compose exige). Se uma variável da aplicação estiver errada, o `web` não sobe e
-o log diz qual é e como corrigir (`docker compose logs web`).
+compose exige). Um aviso `The "…" variable is not set` nessa hora é um `$` sem
+aspas simples (veja acima): corrija antes de subir. Se uma variável da aplicação
+estiver errada, o `web` não sobe e o log diz qual é e como corrigir
+(`docker compose logs web`).
 
 Ordem: preencha primeiro as obrigatórias (✱) — o compose não constrói nem sobe
 sem `APP_DOMAIN`, `ACME_EMAIL` e `POSTGRES_PASSWORD` —, construa a imagem
@@ -366,7 +376,8 @@ E-mail:
 - `SMTP_PORT` — `587` (STARTTLS) ou `465` (TLS direto).
 - `SMTP_SECURE` — `false` com a porta 587; `true` com a 465.
 - `SMTP_USER` / `SMTP_PASS` — Usuário e senha do SMTP (no painel do seu
-  provedor de e-mail).
+  provedor de e-mail). Com `$`, `#` ou espaço, entre aspas simples (veja o
+  começo desta seção).
 - `SMTP_CONNECTION_TIMEOUT_MS`, `SMTP_SOCKET_TIMEOUT_MS`,
   `SMTP_SEND_DEADLINE_MS` — Prazos do SMTP em milissegundos. Deixe vazios (10 s
   para conectar, 30 s por silêncio do servidor, 40 s para o envio inteiro).
@@ -469,8 +480,12 @@ certificado HTTPS na primeira requisição) e o `backup`.
 
 - Para conferir: em até 2 minutos, `docker compose ps` mostra todos `running`
   e o `web` `(healthy)`.
-- Se o `web` ficar `starting` e depois `unhealthy`: `docker compose logs web` —
-  a última linha diz o que corrigir no `.env` (ex.: `APP_KEY`).
+- Se o `web` ficar reiniciando (`Restarting` no `docker compose ps`) ou
+  `starting` e depois `unhealthy`: `docker compose logs web` — a última linha
+  (`"level":"fatal"`) diz o que corrigir. Com o `.env` inválido ela começa com
+  "Configuração de ambiente inválida (.env)" e diz a variável e como corrigir
+  (ex.: `APP_KEY`); corrija e rode `docker compose up -d`. Sem essa frase, o
+  problema é o banco (`docker compose ps postgres`).
 
 Com o banco vazio, o start imprime o link de primeiro acesso, com a chave de
 instalação:
@@ -539,13 +554,22 @@ num horário sem posts agendados (o calendário do Laravel mostra).
   (`docker compose down` e
   `docker volume rm recjota_pgdata recjota_redisdata recjota_storage recjota_backups`)
   e volte o `APP_DOMAIN` para o domínio de verdade.
+- [ ] Combine com a agência quem passa a "Gestor de contas": no sistema novo o
+  "Criador de conteúdo" não põe nem muda a data do post ("Agendar para") e não
+  manda posts para aprovação — no Laravel ele fazia as duas coisas (MANUAL.md,
+  seção 2, "O que muda para a equipe depois da troca"). Anote quem muda: na
+  conferência (6.12), o proprietário troca o papel em Configurações › "Usuários
+  da agência" › "Mudar papel".
 - [ ] Combine com a equipe e os clientes a janela da troca.
 
 ### 6.2 Avisar, baixar o TTL e anotar duas datas (um dia antes)
 
 - Avise a equipe da agência e os aprovadores dos clientes: na janela da troca
   o sistema fica fora do ar; os links de aprovação já enviados continuam
-  valendo depois.
+  valendo depois. Diga à equipe o que muda (MANUAL.md, seção 2, "O que muda
+  para a equipe depois da troca"): o Criador de conteúdo deixa de agendar e de
+  mandar posts para aprovação; quem fazia isso passa a Gestor de contas, como
+  combinado no 6.1.
 - Baixe o TTL do registro A de `<seu-domínio>` para 300 segundos.
 - Anote, para conferir as datas depois da importação (fim do 6.9): no Laravel,
   abra dois posts com data no campo "Agendamento" — um **agendado** e um já
@@ -558,17 +582,25 @@ num horário sem posts agendados (o calendário do Laravel mostra).
 
 ### 6.3 Parar o Laravel (antes de qualquer outra coisa)
 
-No hPanel da Hostinger:
+Nesta ordem, no Laravel e no hPanel da Hostinger:
 
-1. **Avançado › Tarefas Cron**: apague a tarefa do Laravel (`cron.php` ou
-   `cron.sh`). Sem cron, nada mais drena a fila nem publica.
+1. **Esvazie a fila do Laravel.** Com a equipe já avisada (6.2), entre no
+   Laravel como proprietário, abra `https://<seu-domínio>/manutencao` (o console
+   de manutenção do Laravel) e clique em "Processar a fila agora"; repita até
+   ele não processar mais nada. A fila guarda os e-mails que ainda não saíram —
+   o pedido de aprovação com o link para o cliente, o convite com o link de
+   cadastro, os avisos à equipe. O sistema novo não traz a fila do Laravel: o
+   que ficar nela nunca é enviado.
 2. **Gerenciador de Arquivos**: na pasta do Laravel (a que tem o `artisan` e o
    `.env`), dentro de `storage/framework/`, crie o arquivo `down` com o
    conteúdo `{}`. Isso coloca o Laravel em manutenção: nenhuma tela grava
-   nada, nenhum link de aprovação decide nada, e o agendador do Laravel não
-   roda tarefa nenhuma mesmo que o cron volte por engano.
+   nada, nenhum link de aprovação decide nada, nenhum e-mail novo entra na
+   fila, e o agendador do Laravel não roda tarefa nenhuma mesmo com o cron
+   ainda ligado ou se ele voltar por engano.
+3. **Avançado › Tarefas Cron**: apague a tarefa do Laravel (`cron.php` ou
+   `cron.sh`). Sem cron, nada mais drena a fila nem publica.
 
-**Trava — não siga sem conferir as três coisas:**
+**Trava — não siga sem conferir as quatro coisas:**
 
 - [ ] Tarefas Cron do hPanel **não** lista nenhuma tarefa do Laravel.
 - [ ] `https://<seu-domínio>` mostra a página "O sistema está em manutenção"
@@ -576,6 +608,13 @@ No hPanel da Hostinger:
 - [ ] Dois minutos depois, o arquivo `storage/logs/cron.log` do Laravel não
   mudou de horário (Gerenciador de Arquivos; se o cron era do tipo PHP, o
   arquivo pode nem existir — vale o primeiro item).
+- [ ] No phpMyAdmin do Laravel (hPanel › Bancos de dados › phpMyAdmin, aba
+  **SQL**), `SELECT COUNT(*) FROM jobs;` dá `0` (a fila está vazia). Se não der:
+  apague o arquivo `down`, espere um minuto (um passo de publicação pode estar
+  esperando a vez), rode de novo o "Processar a fila agora" do passo 1, crie o
+  `down` outra vez e confira de novo. Se ainda assim sobrar alguma linha, o
+  relatório do importador (6.8) diz o que ficou sem sair e o que refazer depois
+  da troca.
 
 A partir daqui nada escreve no MySQL do Laravel.
 
@@ -832,7 +871,8 @@ está ligado desde o 6.11: no 6.7 refeito, o `docker compose ps` ainda mostra o
    volta (6.14); senhas trocadas voltam como estavam no Laravel (peça a quem
    trocou a senha que troque de novo); um papel rebaixado no sistema novo é
    rebaixado de novo no passo 4, e um promovido volta ao papel do Laravel (o
-   passo 4 mostra quem: refaça em Configurações › "Usuários da agência"); contas
+   passo 4 mostra quem e onde refazer: a equipe em Configurações › "Usuários da
+   agência"; a pessoa do cliente em "Mudar papel", na página do cliente); contas
    com o token renovado pelo sistema novo podem pedir "Reconectar".
 2. Apague e recrie o banco, zere o Redis e crie as tabelas, sem subir o site:
 
@@ -934,7 +974,13 @@ miniatura no Laravel).
 Marque cada item; se algum falhar, veja a seção 12 antes de seguir.
 
 - [ ] O relatório da importação foi lido inteiro (contagens batem, avisos
-  entendidos).
+  entendidos). Se ele listar e-mails que ficaram na fila do Laravel, refaça o
+  que ele manda: "Reenviar link" (ou "Reemitir") nos posts aguardando o cliente
+  e "Reenviar" nos convites pendentes. Se listar posts com a aprovação de outra
+  versão, siga o que ele diz para cada um.
+- [ ] Os papéis combinados no 6.1: o proprietário mudou para "Gestor de contas"
+  quem deve agendar e mandar para aprovação (Configurações › "Usuários da
+  agência" › "Mudar papel").
 - [ ] Entrar com a senha antiga de uma pessoa da agência e de uma do portal (o
   sistema troca o hash para argon2id no primeiro login).
 - [ ] `https://<seu-domínio>/api/health` → 200; em Configurações › Saúde do
@@ -1092,6 +1138,12 @@ por isso a tag tem a versão exata, nunca `caddy:2.11`):
   (`write_idle 1m`, recomeçado a cada pedaço entregue) ou sem mandar o corpo de
   um envio (`read_body_idle 1m`); sem taxa mínima (um segundo valor nessas
   opções cortaria o download lento);
+- não há prazo total de envio no `web`: o Node daria 5 minutos para receber um
+  envio inteiro (`requestTimeout`) e cortaria com erro o vídeo lento que continua
+  chegando (100 MB abaixo de ~2,7 Mbit/s, comum pelo celular). A imagem desliga
+  esse prazo com o `docker/http-timeouts.cjs`, carregado pelo `NODE_OPTIONS` do
+  `Dockerfile` (não sobrescreva o `NODE_OPTIONS` no `.env` nem no compose); os
+  cabeçalhos continuam com 60 s, e o envio parado cai pelo `read_body_idle 1m`;
 - não há buffer: resposta sem `Content-Length` (a exportação e a mídia de
   `/m/<token>`) é repassada pedaço a pedaço. Não acrescente `response_buffers`
   nem `flush_interval` ao `reverse_proxy`.
@@ -1267,9 +1319,11 @@ revogado, a nuvem desconectada e as sessões encerradas. Por isso a restauraçã
 começa guardando, com o banco atual, a lista do que mudou desde o backup, e o
 site e o worker só voltam depois de aplicá-la (enquanto ela não for aplicada, o
 worker não publica nada). Os papéis mudados depois do backup entram na lista: o
-`posts:after-restore` rebaixa de novo quem foi rebaixado e mostra quem foi
-promovido (o banco o devolve ao papel menor), para refazer em Configurações ›
-"Usuários da agência". Só as senhas trocadas depois do backup voltam como eram
+`posts:after-restore` rebaixa de novo quem foi rebaixado (um proprietário, só se
+outro continuar ativo no banco restaurado) e mostra quem foi promovido (o banco o
+devolve ao papel menor), para refazer pela tela: a equipe em Configurações ›
+"Usuários da agência"; a pessoa do cliente em "Mudar papel", na página do
+cliente. Só as senhas trocadas depois do backup voltam como eram
 sem entrar na lista: peça a quem trocou a senha por segurança que troque de
 novo. Para restaurar um backup trazido
 de fora, copie antes para o volume:
@@ -1546,7 +1600,10 @@ docker compose ps
 
 O backup vem primeiro. O `up -d --build` reconstrói a imagem e recria o `web` e
 o `worker`; o `web` aplica as migrations novas ao subir; o worker termina os
-jobs em andamento antes de sair (até 90 s).
+jobs em andamento antes de sair (até 90 s), e o `web` espera os envios de mídia e
+as exportações .zip em curso por até 60 s: o que passar disso cai no meio e
+precisa ser refeito. Atualize fora do horário de uso da agência (o mesmo vale
+para o `restart` do 10.4).
 
 - Para conferir: todos `running`, o `web` `(healthy)` e o `/api/health` 200.
 - Se a versão nova quebrar, volte o código para a versão anterior com o worker
@@ -1715,7 +1772,8 @@ e `instagram_business_manage_comments`, sem escopo próprio de insights.
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
 | `docker compose` diz `defina POSTGRES_PASSWORD no .env` | variável obrigatória vazia | preencha no `.env` (seção 4) |
-| O `web` fica `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web` (a última linha diz qual variável corrigir); `docker compose ps postgres redis` |
+| `docker compose` avisa `The "…" variable is not set. Defaulting to a blank string.` | um valor do `.env` tem `$` sem aspas simples (uma senha, por exemplo): o compose cortou o valor ali | ponha o valor entre aspas simples no `.env` (seção 4) e rode `docker compose up -d` |
+| O `web` fica reiniciando (`Restarting`) ou `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web`: a última linha (`fatal`) com "Configuração de ambiente inválida (.env)" diz qual variável corrigir (depois, `docker compose up -d`); sem ela, `docker compose ps postgres redis` |
 | O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |
 | Página "O sistema está em manutenção" (erro 503) no navegador | o `web` está sendo recriado (deploy), reiniciando ou caiu: é o Caddy que responde no lugar dele | se passar de alguns minutos: `docker compose ps web`; `docker compose logs --tail=100 web`; o motivo do Caddy está no campo `upstream_error` de `docker compose logs --tail=20 caddy` |
 | Aviso vermelho "O worker não bate há mais de 20 minutos" | worker parado ou em erro | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |

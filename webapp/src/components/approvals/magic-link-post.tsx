@@ -4,6 +4,11 @@ import { ImageOff, Play } from 'lucide-react';
 import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import type { MagicLinkDecisionState } from '@/app/_actions/approvals';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
+import {
+  focusFirstInvalidField,
+  focusUnclaimedSince,
+  hasFieldErrors,
+} from '@/components/feedback/field-error-focus';
 import { Alert } from '@/components/ui/display';
 import { FieldError, fieldA11y, Input, Label, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
@@ -37,9 +42,11 @@ import { ConnectionBoundary } from './connection-boundary';
  * Depois de decidir, a tela mostra o estado decidido e a conversa a partir
  * do retorno da ação, sem reler a página (cada leitura conta um uso do
  * link). O foco vai para a mensagem de sucesso (o botão clicado some); no
- * erro, o foco fica no botão (indisponível por `aria-disabled` durante o
+ * erro geral, o foco fica no botão (indisponível por `aria-disabled` durante o
  * envio, nunca `disabled`) e a mensagem aparece junto dele, com o texto
- * digitado preservado (no Laravel a nota voltava vazia, APROVACAO-079).
+ * digitado preservado (no Laravel a nota voltava vazia, APROVACAO-079); na
+ * nota obrigatória (ou no nome) recusada, o foco vai ao campo, que o leitor de
+ * tela lê com o erro (ARQUITETURA §15, "Erro de campo depois do envio").
  */
 
 type DecisionAction = (
@@ -209,11 +216,27 @@ function DecisionForm({
 }) {
   const [state, formAction] = useActionState<MagicLinkDecisionState, FormData>(action, null);
   const guard = useFormSizeGuard(state);
+  /** O formulário enviado e quem tinha o foco no envio (o botão, ou o campo do Enter). */
+  const submitted = useRef<{ form: HTMLFormElement; focus: ReadonlyArray<Element | null> } | null>(
+    null,
+  );
   useEffect(() => {
     if (state?.ok && state.data) {
       onDecided(state.data, state.message);
     }
   }, [state, onDecided]);
+  // A nota obrigatória (ou o nome) recusada: o foco vai ao campo, com o erro à vista e lido pelo
+  // leitor de tela (ARQUITETURA §15, "Erro de campo depois do envio").
+  useEffect(() => {
+    const sent = submitted.current;
+    if (sent === null || !hasFieldErrors(state)) {
+      return;
+    }
+    submitted.current = null;
+    if (sent.form.isConnected && focusUnclaimedSince(sent.focus)) {
+      focusFirstInvalidField(sent.form);
+    }
+  }, [state]);
 
   const copy =
     decision === ApprovalStatus.Approved
@@ -229,7 +252,19 @@ function DecisionForm({
   const errorText = decisionError ?? message;
 
   return (
-    <form action={formAction} onSubmit={guard.onSubmit} noValidate>
+    <form
+      action={formAction}
+      onSubmit={(event) => {
+        guard.onSubmit(event);
+        if (!event.defaultPrevented) {
+          submitted.current = {
+            form: event.currentTarget,
+            focus: [document.activeElement, (event.nativeEvent as SubmitEvent).submitter ?? null],
+          };
+        }
+      }}
+      noValidate
+    >
       <input type="hidden" name={F.postUlid} value={postUlid} />
       <input type="hidden" name={F.decision} value={decision} />
       {copy !== null && draft !== undefined && onDraft !== undefined && (

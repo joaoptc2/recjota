@@ -416,6 +416,19 @@ describe('Página do post (/painel/posts/<ulid>, POSTS-184 a POSTS-186)', () => 
     expect(html).toContain('Editar post');
   });
 
+  it('a conversa preserva as quebras de linha do comentário, como a legenda (TELAS-383)', async () => {
+    const client = await createClient();
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    const post = await createPost({ clientId: client.id, createdBy: gestor.id });
+    await createComment({ post, userId: gestor.id, body: 'Primeira linha\nSegunda linha' });
+    await signIn(gestor.id);
+    const html = await postPage(post.ulid);
+    // No Laravel, a página do post juntava tudo numa linha (sem whitespace-pre-line).
+    expect(html).toMatch(
+      /<p class="mt-1 whitespace-pre-line[^"]*">Primeira linha\nSegunda linha<\/p>/,
+    );
+  });
+
   it('sem legenda, sem conta e sem data; conversa vazia; versões gravadas pelo composer', async () => {
     const client = await createClient();
     const owner = await createUser({ role: RoleName.Owner, name: 'Ana Owner' });

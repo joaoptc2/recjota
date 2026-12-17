@@ -156,7 +156,7 @@ async function remindOne(
     await notifyDeadlineApproaching(tx, outbox, {
       approver,
       post,
-      client: { name: client.name, timezone: timeZone },
+      client: { ulid: client.ulid, name: client.name, timezone: timeZone },
       dueAt: approval.dueAt,
       url: issued.url,
     });

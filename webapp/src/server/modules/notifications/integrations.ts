@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '@/server/db/client';
 import { clients, cloudConnections, NotificationType, socialAccounts } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
@@ -63,15 +63,20 @@ export async function notifySocialAccountExpired(
       client_ulid: account.clientUlid,
       motivo: input.reason,
     });
-    outbox.add('social-account-expired', person.email, {
-      clientName: account.clientName,
-      account: handle,
-      reason: input.reason,
-      // Cliente arquivado não tem mais página: o botão leva ao painel.
-      clientUrl: absolute(
-        account.clientDeletedAt === null ? CLIENT_ROUTES.show(account.clientUlid) : '/painel',
-      ),
-    });
+    outbox.add(
+      'social-account-expired',
+      person.email,
+      {
+        clientName: account.clientName,
+        account: handle,
+        reason: input.reason,
+        // Cliente arquivado não tem mais página: o botão leva ao painel.
+        clientUrl: absolute(
+          account.clientDeletedAt === null ? CLIENT_ROUTES.show(account.clientUlid) : '/painel',
+        ),
+      },
+      { clientUlid: account.clientUlid },
+    );
   }
   return recipients.length;
 }
@@ -101,15 +106,17 @@ export async function notifyCloudConnectionExpired(
   if (connection === undefined) {
     throw new NotFoundError(`Conexão ${input.cloudConnectionId} não encontrada para o aviso.`);
   }
-  const [client] =
+  const [owner] =
     connection.clientId === null
       ? []
       : await db
-          .select({ name: clients.name, ulid: clients.ulid })
+          .select({ name: clients.name, ulid: clients.ulid, deletedAt: clients.deletedAt })
           .from(clients)
-          // Como o Laravel: cliente arquivado não carrega e vira "um cliente" (APROVACAO-174).
-          .where(and(eq(clients.id, connection.clientId), isNull(clients.deletedAt)))
+          .where(eq(clients.id, connection.clientId))
           .limit(1);
+  // Como o Laravel: cliente arquivado não carrega e vira "um cliente" (APROVACAO-174). O ULID
+  // dele vai assim mesmo no job, como marcador da exclusão LGPD (ARQUITETURA §30).
+  const client = owner !== undefined && owner.deletedAt === null ? owner : undefined;
   const recipients = await publishingManagers(db, connection.clientId);
   const providerLabel = CloudProvider.label(connection.provider);
   // `CloudConnection::label()`: e-mail da conta, senão o nome, senão o provedor (TELAS-378).
@@ -124,13 +131,18 @@ export async function notifyCloudConnectionExpired(
       client_ulid: client?.ulid ?? null,
       motivo: connection.lastError,
     });
-    outbox.add('cloud-connection-expired', person.email, {
-      providerLabel,
-      clientName: client?.name ?? null,
-      connectionLabel: label,
-      reason: connection.lastError ?? 'O provedor não reconhece mais o acesso desta conexão.',
-      url: absolute(client === undefined ? '/painel' : CLIENT_ROUTES.show(client.ulid)),
-    });
+    outbox.add(
+      'cloud-connection-expired',
+      person.email,
+      {
+        providerLabel,
+        clientName: client?.name ?? null,
+        connectionLabel: label,
+        reason: connection.lastError ?? 'O provedor não reconhece mais o acesso desta conexão.',
+        url: absolute(client === undefined ? '/painel' : CLIENT_ROUTES.show(client.ulid)),
+      },
+      { clientUlid: owner?.ulid ?? null },
+    );
   }
   return recipients.length;
 }

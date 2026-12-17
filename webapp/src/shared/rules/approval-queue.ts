@@ -230,8 +230,9 @@ export const QUEUE_MESSAGES = Object.freeze({
   portalNoUpcoming: 'Nenhuma publicação agendada',
   portalNoUpcomingHint: 'Assim que a equipe agendar conteúdo aprovado, ele aparece aqui.',
   portalNoComments: 'Nenhum comentário ainda',
-  portalNoCommentsHint:
-    'Escreva abaixo para falar com a equipe. Para aprovar, pedir ajustes ou reprovar, use Aprovações.',
+  portalNoCommentsHint: 'Escreva abaixo para falar com a equipe.',
+  /** Só para quem decide um post com pedido pendente da versão atual (`portalNoCommentsHintFor`). */
+  portalNoCommentsDecideHint: 'Para aprovar, pedir ajustes ou reprovar, use Aprovações.',
   portalPostInPreparation:
     'Este post ainda está em preparação pela equipe. Ele aparece aqui quando for enviado para você.',
   portalArchivedClient:
@@ -248,4 +249,27 @@ export function withRefreshHint(message: string): string {
   return message === APPROVAL_MESSAGES.notAwaiting || message === APPROVAL_MESSAGES.alreadyDecided
     ? `${message} ${QUEUE_MESSAGES.refreshHint}`
     : message;
+}
+
+/**
+ * Estado vazio dos comentários na página "Post para revisão": o caminho para decidir só aparece
+ * para quem pode decidir **este** post agora (`decideHref`: aguardando, com pedido pendente da
+ * versão atual e a permissão de decidir). O visualizador do cliente, que não decide em lugar
+ * nenhum, e o aprovador num post sem pedido (já publicado, editado depois de aprovado) leem só o
+ * convite para comentar.
+ */
+export function portalNoCommentsHintFor(canDecideNow: boolean): string {
+  return canDecideNow
+    ? `${QUEUE_MESSAGES.portalNoCommentsHint} ${QUEUE_MESSAGES.portalNoCommentsDecideHint}`
+    : QUEUE_MESSAGES.portalNoCommentsHint;
+}
+
+/**
+ * Rótulo do caminho para Aprovações na faixa de "Seu painel": "Decidir" só quando há o que
+ * decidir agora (quem decide, com algum post aguardando com pedido pendente da versão atual);
+ * senão "Ver" — o visualizador, e o post aprovado e editado depois que a equipe ainda vai
+ * reenviar (APROVACAO-285: em Aprovações ele não tem botão de decisão).
+ */
+export function portalApprovalsLinkLabel(canDecideNow: boolean): string {
+  return canDecideNow ? 'Decidir em Aprovações' : 'Ver em Aprovações';
 }

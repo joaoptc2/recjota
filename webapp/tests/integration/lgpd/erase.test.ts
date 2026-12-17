@@ -23,6 +23,8 @@ import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues'
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { takeFlash } from '@/server/lib/flash';
 import { logger } from '@/server/lib/logger';
+import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { eraseClient, sweepOrphanClientFolders } from '@/server/modules/lgpd/erase';
 import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
@@ -31,18 +33,26 @@ import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import type { PdfRenderer } from '@/server/modules/reports/pdf';
 import { lockReportMonth, openReportRequest } from '@/server/modules/reports/records';
-import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
+import {
+  FailedJobGoneError,
+  retryFailedJob,
+} from '@/server/modules/system/actions/retry-failed-job';
+import { inviteUser } from '@/server/modules/users/actions/invite-user';
 import { localStorage } from '@/server/storage';
 import { MediaProcessingStatus, RoleName, UserType } from '@/shared/enums';
 import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
 import { clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { startWorker, type WorkerHandle } from '@/worker/main';
+import { approvalScenario, readyPost } from '../../helpers/approvals';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
+  attachUserToClient,
+  createApproval,
   createClient,
   createInvitation,
   createMediaAsset,
+  createPost,
   createSocialAccount,
   createUser,
 } from '../../helpers/factories';
@@ -767,6 +777,163 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     ).toMatchObject({ rowCount: 0 });
     expect(log.withMessage('Relatório mensal: cliente ficou de fora do envio')).toEqual([]);
     await queue.obliterate({ force: true });
+  });
+
+  it('e-mails do cliente excluído saem do Redis junto (falhos e ainda na fila: o que cita o post, o anexo ou a pessoa removida); "Tentar de novo" num deles diz que o job já saiu da lista e nada é reenviado; os de outro cliente ficam (revisão E3)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const gestor = await createUser({ role: RoleName.Gestor, email: 'gestora@agencia.test' });
+    const erased = await createClient({ name: 'Cliente Que Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const person = await createUser({
+      role: RoleName.ClientAdmin,
+      email: 'pessoa.do.portal@cliente.test',
+      clients: [erased],
+    });
+    const erasedPost = await createPost({ clientId: erased.id });
+    const keptPost = await createPost({ clientId: kept.id });
+    const appUrl = 'http://localhost:3000';
+    const [aboutPost, aboutReport, aboutKept] = await createFailedJobs([
+      {
+        name: JobName.SendMail,
+        payload: {
+          template: 'post-publish-failed',
+          to: [gestor.email],
+          data: {
+            clientName: erased.name,
+            account: '@loja',
+            scheduledAt: null,
+            timezone: 'America/Sao_Paulo',
+            stageLabel: 'Criação do container',
+            reason: 'SMTP fora',
+            postUrl: `${appUrl}/painel/posts/${erasedPost.ulid}`,
+          },
+        },
+        message: 'SMTP fora do ar',
+      },
+      {
+        name: JobName.SendMail,
+        payload: {
+          template: 'monthly-report-ready',
+          to: [person.email],
+          data: {
+            periodLabel: 'Novembro/2026',
+            clientName: erased.name,
+            reportsUrl: `${appUrl}/portal/relatorios`,
+            attachment: {
+              storagePath: `clients/${erased.id}/relatorios/2026-11-abcdefabcdef.pdf`,
+              filename: 'relatorio.pdf',
+            },
+          },
+        },
+        message: 'SMTP fora do ar',
+      },
+      {
+        name: JobName.SendMail,
+        payload: {
+          template: 'post-published',
+          to: [gestor.email],
+          data: {
+            clientName: kept.name,
+            account: '@outra',
+            scheduledAt: null,
+            timezone: 'America/Sao_Paulo',
+            permalink: null,
+            postUrl: `${appUrl}/painel/posts/${keptPost.ulid}`,
+          },
+        },
+        message: 'SMTP fora do ar',
+      },
+    ]);
+    // Um ainda na fila (atrasado) sobre o cliente que sai, e um sobre o que fica.
+    const mail = getQueue(QueueName.Mail);
+    const pending = await mail.add(
+      JobName.SendMail,
+      {
+        template: 'approval-decided',
+        to: [gestor.email],
+        data: { clientUrl: `${appUrl}/painel/clientes/${erased.ulid}` },
+      },
+      { delay: HOUR },
+    );
+    const pendingKept = await mail.add(
+      JobName.SendMail,
+      {
+        template: 'approval-decided',
+        to: [gestor.email],
+        data: { clientUrl: `${appUrl}/painel/clientes/${kept.ulid}` },
+      },
+      { delay: HOUR },
+    );
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    const failedIds = (await mail.getFailed()).map((job) => job.id).sort();
+    expect(failedIds).toEqual([aboutKept?.id]);
+    expect(await mail.getJob(String(aboutPost?.id))).toBeUndefined();
+    expect(await mail.getJob(String(aboutReport?.id))).toBeUndefined();
+    expect(await mail.getJob(String(pending.id))).toBeUndefined();
+    expect(await mail.getJob(String(pendingKept.id))).toBeDefined();
+
+    const ctx = await contextFor(owner);
+    for (const job of [aboutPost, aboutReport]) {
+      await expect(
+        retryFailedJob(ctx, { ref: `${QueueName.Mail}:${job?.id}` }),
+      ).rejects.toBeInstanceOf(FailedJobGoneError);
+    }
+    // O do outro cliente continua na lista, para "Tentar de novo".
+    const keptRetry = await retryFailedJob(ctx, { ref: `${QueueName.Mail}:${aboutKept?.id}` });
+    expect(keptRetry.message).toContain('devolvido à fila mail');
+  });
+
+  it('e-mails do cliente excluído sem ULID nos dados (pedido e prazo de aprovação a quem também aprova outro cliente, convite a quem ainda não tem conta) saem da fila pelo marcador do cliente; os do outro cliente ficam (revisão E3, LGPD-EMAIL-FALHO-REENVIADO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const ownerCtx = await contextFor(owner);
+    const s = await approvalScenario({ client: { name: 'Cliente Que Sai' } });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    // O aprovador também aprova o outro cliente: não sai com a exclusão (o e-mail dele não marca).
+    const approver = s.approver as NonNullable<typeof s.approver>;
+    await attachUserToClient(approver, kept, { role: RoleName.ClientAdmin });
+    const now = new Date();
+
+    // "Aprovação pendente" (só o link com o token, o nome do cliente e a legenda).
+    const submitted = await readyPost(s.client.id, s.account.id, { caption: 'Legenda que sai' });
+    await submitPostForApproval(s.ctx.gestor, { postUlid: submitted.ulid }, now);
+    // "Faltam poucas horas" de outro post do mesmo cliente.
+    const due = await readyPost(s.client.id, s.account.id, { state: 'awaitingClient' });
+    await createApproval({ post: due, dueAt: new Date(now.getTime() + 2 * HOUR) });
+    expect(await remindPendingApprovals({ now })).toMatchObject({ reminded: 1 });
+    // Convites a quem ainda não tem conta: um deste cliente e um do outro.
+    await inviteUser(ownerCtx, {
+      name: 'Convidada Que Sai',
+      email: 'convidada.sai@cliente.test',
+      role: RoleName.ClientViewer,
+      clientUlid: s.client.ulid,
+    });
+    await inviteUser(ownerCtx, {
+      name: 'Convidada Que Fica',
+      email: 'convidada.fica@cliente.test',
+      role: RoleName.ClientViewer,
+      clientUlid: kept.ulid,
+    });
+
+    const mail = getQueue(QueueName.Mail);
+    const queued = async () =>
+      (await mail.getJobs(['waiting', 'delayed', 'prioritized', 'failed'], 0, -1))
+        .filter((job) => job !== undefined)
+        .map((job) => `${job.data.template} → ${job.data.to.join(',')}`)
+        .sort();
+    expect(await queued()).toEqual([
+      `approval-deadline → ${approver.email}`,
+      `approval-requested → ${approver.email}`,
+      'user-invited → convidada.fica@cliente.test',
+      'user-invited → convidada.sai@cliente.test',
+    ]);
+
+    await eraseClient(s.client.id, { causerId: owner.id });
+
+    expect(await queued()).toEqual(['user-invited → convidada.fica@cliente.test']);
   });
 
   it('"Tentar de novo" num job falho de cliente excluído termina limpo: o PDF diz que não é mais necessário e só sai da lista; a miniatura volta à fila e termina sem gravar nada (sem 500, sem laço, sem arquivo ou linha recriados)', async () => {

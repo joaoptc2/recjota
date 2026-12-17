@@ -202,7 +202,7 @@ export async function reissueApprovalLink(
       await notifyApprovalRequested(tx, outbox, {
         approver,
         post,
-        client: { name: client.name, timezone: timeZone },
+        client: { ulid: client.ulid, name: client.name, timezone: timeZone },
         dueAt: approval.dueAt,
         url: issued.url,
         linkExpiresAt: issued.link.expiresAt,

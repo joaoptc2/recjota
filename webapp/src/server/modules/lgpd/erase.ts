@@ -32,6 +32,7 @@ import {
 } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
+import { type ClientMailMarkers, purgeClientMailJobs } from '@/server/mail/purge';
 import { cloudPublishTempRelative } from '@/server/modules/media/public-url';
 import { reportPathsOfClients } from '@/server/modules/reports/queries';
 import { getStorage, resolveStoragePath } from '@/server/storage';
@@ -54,6 +55,12 @@ import { clientAuditCondition } from './records';
  * pasta `clients/{id}` sem cliente, que a varredura de hora em hora (`sweepOrphanClientFolders`)
  * recolhe. Job que grava arquivo do cliente depois da exclusão (miniatura, PDF, importação da
  * nuvem) apaga o que gravou ao ver que o cliente sumiu; a pasta vazia que sobrar, a varredura leva.
+ *
+ * Também depois do commit, os e-mails do cliente que ainda estão na fila ou falharam saem do Redis
+ * (`purgeClientMailJobs`: os que citam o ULID do cliente, de um post ou relatório dele, o anexo
+ * dele ou uma pessoa removida). Sem isso, o "Tentar de novo" da Saúde do sistema reenviava, até
+ * 14 dias depois, o e-mail à pessoa apagada com o nome do cliente apagado (revisão E3). Redis fora
+ * não desfaz a exclusão: fica a linha no log.
  */
 
 export interface EraseResult {
@@ -196,6 +203,15 @@ export async function eraseClient(
       throw new NotFoundError(LGPD_MESSAGES.alreadyDeleted);
     }
     const paths = await filesOfClient(tx, client.id, client.logoPath);
+    // O que identifica os e-mails do cliente na fila (as URLs levam estes ULIDs).
+    const postUlids = await tx
+      .select({ ulid: posts.ulid })
+      .from(posts)
+      .where(eq(posts.clientId, client.id));
+    const reportUlids = await tx
+      .select({ ulid: reports.ulid })
+      .from(reports)
+      .where(eq(reports.clientId, client.id));
 
     // Pessoas: usuário do portal sem vínculo com outro cliente (arquivado conta como vínculo:
     // divergência de CLIENTES-194). Agência e quem tem outro cliente ficam.
@@ -315,12 +331,30 @@ export async function eraseClient(
       },
       tx,
     );
-    return { name: client.name, paths, people: activePeople };
+    const mail: ClientMailMarkers = {
+      ulids: new Set([
+        client.ulid,
+        ...postUlids.map((row) => row.ulid),
+        ...reportUlids.map((row) => row.ulid),
+      ]),
+      storagePrefix: `${clientFolder(client.id)}/`,
+      emails: new Set(exclusive.map((row) => row.email.toLowerCase())),
+    };
+    return { name: client.name, paths, people: activePeople, mail };
   });
 
   const files = await eraseClientFiles(clientId, outcome.paths, log);
+  let mails: number | null = null;
+  try {
+    mails = await purgeClientMailJobs(outcome.mail, log);
+  } catch (error) {
+    log.warn(
+      { err: error, client_id: clientId },
+      'Exclusão LGPD: os e-mails do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
+    );
+  }
   log.info(
-    { client_id: clientId, arquivos: files, pessoas: outcome.people },
+    { client_id: clientId, arquivos: files, pessoas: outcome.people, emails_da_fila: mails },
     'Exclusão LGPD: cliente excluído definitivamente',
   );
   return { name: outcome.name, files, people: outcome.people };

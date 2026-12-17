@@ -147,6 +147,45 @@ describe('bundle do worker: CLI e importador', () => {
     }
   }, 90_000);
 
+  it('migrate.js com o .env inválido (APP_KEY ausente em produção): sai com 1 e a linha fatal diz a variável e como corrigir, sem mandar conferir o banco', async () => {
+    // O ambiente do container, sem a APP_KEY (como o `env -i` da verificação): nada do processo de
+    // teste vaza para cá.
+    let code = 0;
+    let output = '';
+    try {
+      const result = await run(process.execPath, [path.join(outDir, 'migrate.js'), '--wait'], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? '',
+          NODE_ENV: 'production',
+          APP_URL: 'https://exemplo.test',
+          DATABASE_URL: 'postgres://u@127.0.0.1:1/x',
+          REDIS_URL: 'redis://127.0.0.1:1',
+          LOG_LEVEL: 'info',
+        },
+        timeout: 30_000,
+      });
+      output = result.stdout + result.stderr;
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string };
+      code = failure.code ?? -1;
+      output = (failure.stdout ?? '') + (failure.stderr ?? '');
+    }
+    expect(code, output).toBe(1);
+    const fatal = output
+      .split('\n')
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line) as { level?: string; msg?: string; variaveis?: string[] })
+      .find((line) => line.level === 'fatal');
+    expect(fatal?.variaveis).toEqual(['APP_KEY']);
+    expect(fatal?.msg).toMatch(
+      /^Configuração de ambiente inválida \(\.env\): APP_KEY: é obrigatória em produção\. Como corrigir: /,
+    );
+    expect(fatal?.msg).toContain('Corrija o .env e suba de novo (docker compose up -d)');
+    expect(output).not.toContain('Confira DATABASE_URL');
+    expect(output).not.toContain('Falha ao preparar o banco');
+  }, 60_000);
+
   it('import-laravel.js: ajuda (0, também --help e -h), uso errado (1) e, com o MariaDB no ar, a simulação de verdade (0)', async () => {
     for (const flag of ['--ajuda', '--help', '-h']) {
       const help = await node('import-laravel.js', [flag]);

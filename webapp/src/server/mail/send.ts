@@ -23,6 +23,11 @@ export interface MailJob<N extends MailTemplateName = MailTemplateName> {
   template: N;
   to: string[];
   data: MailTemplateData<N>;
+  /**
+   * ULID do cliente de que o e-mail fala (o template não o usa): o marcador pelo qual a exclusão
+   * LGPD tira o job da fila (`purgeClientMailJobs`, ARQUITETURA §30).
+   */
+  clientUlid?: string;
 }
 
 export type MailDispatcher = (job: MailJob) => Promise<void>;
@@ -37,6 +42,21 @@ export function setMailDispatcher(next: MailDispatcher | null): void {
 export interface SendMailOptions {
   /** Atraso em milissegundos. */
   delay?: number;
+  /**
+   * ULID do cliente de que o e-mail fala: obrigatório nos templates com `aboutClient`
+   * (`MailJob.clientUlid`).
+   */
+  clientUlid?: string | null;
+}
+
+/** E-mail sobre um cliente sem o marcador: erro de programação, na requisição (§30). */
+export class MissingClientMarkerError extends Error {
+  constructor(template: string) {
+    super(
+      `O e-mail "${template}" fala de um cliente e precisa do clientUlid (marcador da exclusão LGPD, ARQUITETURA §30).`,
+    );
+    this.name = 'MissingClientMarkerError';
+  }
 }
 
 /**
@@ -56,11 +76,17 @@ export function prepareMail<N extends MailTemplateName>(
   if (recipients.length === 0) {
     return null;
   }
+  const clientUlid = options.clientUlid ?? undefined;
+  const aboutClient = definition.aboutClient as ((value: unknown) => boolean) | undefined;
+  if (clientUlid === undefined && aboutClient?.(parsed) === true) {
+    throw new MissingClientMarkerError(template);
+  }
+  const marker = clientUlid === undefined ? {} : { clientUlid };
   return {
-    job: { template, to: recipients, data: parsed } as MailJob,
+    job: { template, to: recipients, data: parsed, ...marker } as MailJob,
     item: {
       name: JobName.SendMail,
-      payload: { template, to: recipients, data: parsed as Record<string, unknown> },
+      payload: { template, to: recipients, data: parsed as Record<string, unknown>, ...marker },
       options: {
         delay: options.delay,
         ...(definition.sensitive ? { removeOnComplete: true, removeOnFail: true } : {}),

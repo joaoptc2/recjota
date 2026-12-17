@@ -3,6 +3,7 @@ import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext, getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formText } from '@/server/lib/action-result';
 import { PayloadTooLargeError, ValidationError } from '@/server/lib/errors';
+import { logger } from '@/server/lib/logger';
 import { assertSameOrigin } from '@/server/lib/request-guards';
 import { UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
@@ -21,6 +22,7 @@ import {
   type ReceivedFile,
   receiveToTemporary,
   UploadInterruptedError,
+  UploadWriteError,
 } from './upload-stream';
 
 /**
@@ -62,6 +64,7 @@ export async function uploadMediaRequest(
 ): Promise<ActionResult<UploadedMediaData>> {
   let received: ReceivedFile | null = null;
   let bodyRead = false;
+  let clientUlid = '';
   try {
     assertSameOrigin(request);
     const user = await getCurrentUser();
@@ -70,7 +73,7 @@ export async function uploadMediaRequest(
     }
     const ctx = await buildRequestContext(user);
     const url = new URL(request.url);
-    const clientUlid = url.searchParams.get('cliente') ?? '';
+    clientUlid = url.searchParams.get('cliente') ?? '';
     const folderUlid = url.searchParams.get('pasta') || null;
     await resolveUploadTarget(ctx, { clientUlid, folderUlid });
     const filename = uploadDisplayName(decodeFilename(request.headers.get(UPLOAD_FILENAME_HEADER)));
@@ -95,6 +98,15 @@ export async function uploadMediaRequest(
   } catch (error) {
     if (error instanceof PayloadTooLargeError) {
       return failure(MEDIA_MESSAGES.tooLarge, 413);
+    }
+    if (error instanceof UploadWriteError) {
+      // Disco cheio, sem permissão ou E/S ao gravar o temporário: o arquivo não tem culpa
+      // (MIDIA-126) e o operador precisa saber. No log vai o código, sem o caminho.
+      logger.error(
+        { code: error.code, syscall: error.syscall, client: clientUlid },
+        'Envio: não foi possível gravar o arquivo na pasta temporária',
+      );
+      return failure(MEDIA_MESSAGES.writeFailed, 500);
     }
     if (error instanceof UploadInterruptedError) {
       return failure(MEDIA_MESSAGES.unreadable, 400);

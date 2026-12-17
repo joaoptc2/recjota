@@ -664,7 +664,7 @@ describe('desconectar e token do Picker', () => {
       connectionUlid: connection.ulid,
     });
     expect(result.message).toBe(
-      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar.',
+      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     );
     const [row] = await getDb()
       .select()
@@ -719,7 +719,7 @@ describe('desconectar e token do Picker', () => {
     expect(await disconnectCloudAction(expired.ulid)).toEqual({
       ok: true,
       message:
-        'Google Drive desconectado. 1 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar.',
+        'Google Drive desconectado. 1 arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     });
     const [revoked] = await getDb()
       .select()

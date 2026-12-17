@@ -68,6 +68,12 @@ services:
       <<: *app-environment
       # Só o web aplica migrations no start; o worker espera por ele.
       RUN_MIGRATIONS: "1"
+    # Encerramento gracioso: no SIGTERM (atualização, reinício) o Next para de aceitar conexões e
+    # espera as requisições em andamento — um envio de mídia ou uma exportação .zip — antes de
+    # sair. Sem isto valem os 10 s padrão do Docker e o envio em curso morre com SIGKILL no meio.
+    # 60 s cobrem um envio de 100 MB numa conexão razoável; a exportação mais longa que isso é
+    # cortada e precisa ser refeita (DEPLOY.md 10.3).
+    stop_grace_period: 60s
     volumes:
       - storage:/data/storage
       - backups:/data/backups:ro

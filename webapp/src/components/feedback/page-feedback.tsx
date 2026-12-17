@@ -191,10 +191,13 @@ export function PageFeedbackProvider({
         className="scroll-mt-20 outline-none"
         data-testid="page-feedback"
       >
+        {/* Sem o papel do alerta (`live={false}`): a região em volta já anuncia a mudança, e o
+            leitor de tela não lê o mesmo texto duas vezes (ARQUITETURA §15, "Alerta"). */}
         {state !== null && (
           <Alert
             key={state.key}
             type={state.type}
+            live={false}
             className="mb-4"
             data-testid={state.type === 'success' ? 'page-success' : 'page-error'}
           >

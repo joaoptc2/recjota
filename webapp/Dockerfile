@@ -77,6 +77,13 @@ COPY --from=build /src/.next/standalone ./web
 COPY --from=build /src/.next/static ./web/.next/static
 COPY --from=build /src/public ./web/public
 
+# Preload que desliga o requestTimeout (300 s) do servidor HTTP do Node: sem ele, o envio de vídeo
+# lento que continua chegando era cortado com 408 depois de 5 minutos. O corpo parado continua
+# cortado pelo read_body_idle 1m do Caddy e os cabeçalhos pelos 60 s do Node (docker/http-timeouts.cjs,
+# ARQUITETURA §12). Vale para todo `node` da imagem; só o web cria servidor HTTP.
+COPY docker/http-timeouts.cjs /app/web/http-timeouts.cjs
+ENV NODE_OPTIONS="--require /app/web/http-timeouts.cjs"
+
 # Worker, migrate e create-owner.
 COPY --from=prod-deps /src/node_modules ./worker/node_modules
 COPY --from=build /src/dist ./worker/dist

@@ -17,6 +17,7 @@ import {
   connectionMessages,
   FORM_CONNECTION_MESSAGES,
 } from '@/shared/rules/connection';
+import { focusFirstInvalidField, focusUnclaimedSince, hasFieldErrors } from './field-error-focus';
 
 /**
  * Server Action que não chega ao servidor, ou cuja resposta não é a dela
@@ -330,7 +331,10 @@ export interface ConnectedActionState<S> {
 /**
  * O `useActionState` de um formulário com a Server Action direto no `action`,
  * dentro de `withActionConnection`: guarda o rascunho no envio, libera a borda
- * quando o retorno chega e entrega o aviso da falha de comunicação.
+ * quando o retorno chega e entrega o aviso da falha de comunicação. Na recusa
+ * com erro de campo, leva o foco ao primeiro campo inválido (o erro fica à
+ * vista e é lido pelo leitor de tela; `field-error-focus.ts`); no sucesso e no
+ * erro geral, o foco fica no botão.
  */
 export function useConnectedActionState<S>(
   connection: ActionConnection<FormDraft>,
@@ -348,12 +352,30 @@ export function useConnectedActionState<S>(
       : connectionLostText(lost.kind, options.messages ?? FORM_CONNECTION_MESSAGES);
   const onLost = useRef(options.onLost);
   onLost.current = options.onLost;
+  /** O formulário enviado e quem tinha o foco no envio (o botão, ou o campo do Enter). */
+  const submitted = useRef<{ form: HTMLFormElement; focus: ReadonlyArray<Element | null> } | null>(
+    null,
+  );
 
   useEffect(() => {
     if (state !== initialState) {
       settle();
     }
   }, [state, initialState, settle]);
+
+  // Recusa com erro de campo: o foco vai ao primeiro campo inválido, com o erro à vista e lido
+  // pelo leitor de tela (ARQUITETURA §15, "Erro de campo depois do envio"); quem já foi para
+  // outro controle enquanto o servidor respondia continua onde está.
+  useEffect(() => {
+    const sent = submitted.current;
+    if (state === initialState || sent === null || !hasFieldErrors(state)) {
+      return;
+    }
+    submitted.current = null;
+    if (sent.form.isConnected && focusUnclaimedSince(sent.focus)) {
+      focusFirstInvalidField(sent.form);
+    }
+  }, [state, initialState]);
 
   useEffect(() => {
     if (message !== null) {
@@ -364,6 +386,11 @@ export function useConnectedActionState<S>(
   const onSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
       if (!event.defaultPrevented) {
+        const submitter = (event.nativeEvent as SubmitEvent).submitter ?? null;
+        submitted.current = {
+          form: event.currentTarget,
+          focus: [document.activeElement, submitter],
+        };
         arm(formDraftOf(event.currentTarget));
       }
     },

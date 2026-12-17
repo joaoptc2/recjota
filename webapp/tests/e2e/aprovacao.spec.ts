@@ -517,7 +517,10 @@ test('página do post: o comentário marcado "Interno" continua interno depois d
   await submit.click();
   await expect(page.getByText('Escreva o comentário antes de enviar.').first()).toBeVisible();
   await expect(internal).toBeChecked();
-  await expect(submit).toBeFocused();
+  // Erro de campo: o foco vai ao campo do comentário, lido com o erro
+  // (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
+  await expect(body).toBeFocused();
+  await expect(body).toHaveAccessibleDescription(/Escreva o comentário antes de enviar\./);
   const secret = `Segredo interno ${tag}`;
   await body.fill(secret);
   await submit.click();

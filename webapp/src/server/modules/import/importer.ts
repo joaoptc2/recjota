@@ -43,7 +43,12 @@ import {
   openLaravelSource,
   type SourceRow,
 } from './mysql-source';
-import { type ImportMode, ImportReport } from './report';
+import {
+  APPROVAL_OTHER_VERSION_WARNING,
+  type ImportMode,
+  ImportReport,
+  type LaravelQueueSummary,
+} from './report';
 import { checkLaravelPath, compareMigrations } from './rules';
 import {
   convertRow,
@@ -293,6 +298,7 @@ export async function runImport(options: ImportOptions): Promise<ImportReport> {
     await assertLaravelMigrations(source);
     await assertKeyDecrypts(source, keys);
     await countNotImported(source, report);
+    await warnApprovalOfOtherVersion(source, report);
 
     ctx.state = {
       report,
@@ -609,6 +615,76 @@ async function countNotImported(source: LaravelSource, report: ImportReport): Pr
     if (await source.tableExists(table)) {
       report.notImportedTable(table, await source.countRows(table), reason);
     }
+  }
+  const queued = report.notImported.get('jobs')?.rows ?? 0;
+  if (queued > 0) {
+    report.laravelQueue = await summarizeLaravelQueue(source, IMPORT_BATCH_SIZE);
+  }
+}
+
+/** Nome de classe PHP (sem o namespace): só letras, dígitos e sublinhado. */
+const PHP_CLASS = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Os jobs que ficaram na fila do Laravel (tabela `jobs`), por tipo: o `displayName` do payload (o
+ * nome da notificação ou do job) sem o namespace. Só o nome da classe sai daqui — o resto do
+ * payload (destinatário, token do convite, link) nunca é lido para o relatório. Payload que não
+ * é JSON ou sem nome de classe conta como "desconhecido".
+ */
+async function summarizeLaravelQueue(
+  source: LaravelSource,
+  batch: number,
+): Promise<LaravelQueueSummary> {
+  const byJob = new Map<string, number>();
+  let total = 0;
+  for await (const rows of keysetBatches(source, { table: 'jobs', batch, select: 'id, payload' })) {
+    for (const row of rows) {
+      total += 1;
+      let name = 'desconhecido';
+      try {
+        const payload = JSON.parse(String(row.payload ?? '')) as { displayName?: unknown };
+        const last =
+          typeof payload.displayName === 'string'
+            ? payload.displayName.split('\\').at(-1)
+            : undefined;
+        if (last !== undefined && PHP_CLASS.test(last)) {
+          name = last;
+        }
+      } catch {
+        // payload ilegível: fica "desconhecido"
+      }
+      byJob.set(name, (byJob.get(name) ?? 0) + 1);
+    }
+  }
+  return { total, byJob };
+}
+
+/**
+ * Posts aprovados ou agendados, de cliente não arquivado, com a aprovação exigida e de outra
+ * versão (no Laravel, o reagendamento pelo calendário criava versão nova sem levar a aprovação,
+ * INSTAGRAM-228): o despachante não os publica até o cliente aprovar a versão atual. O relatório
+ * lista os ULIDs e o que fazer (os dados entram como estão).
+ */
+async function warnApprovalOfOtherVersion(
+  source: LaravelSource,
+  report: ImportReport,
+): Promise<void> {
+  const rows = await source.query<{ ulid: string }>(
+    `SELECT p.ulid AS ulid FROM posts p JOIN clients c ON c.id = p.client_id
+     WHERE p.deleted_at IS NULL AND c.deleted_at IS NULL
+       AND p.status IN ('approved', 'scheduled')
+       AND p.approval_status <> 'not_required'
+       AND (p.approved_version IS NULL OR p.approved_version <> p.current_version)
+     ORDER BY p.id`,
+  );
+  for (const row of rows) {
+    const ulid = String(row.ulid ?? '');
+    report.warn(
+      'posts',
+      'approval_other_version',
+      APPROVAL_OTHER_VERSION_WARNING,
+      /^[0-9A-HJKMNP-TV-Z]{26}$/.test(ulid) ? ulid : null,
+    );
   }
 }
 

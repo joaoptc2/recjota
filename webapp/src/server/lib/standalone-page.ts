@@ -9,11 +9,22 @@ import { getEnv } from './env';
  * das páginas de erro do webapp (título, o que aconteceu, o que fazer, o botão), sem script e
  * nada da requisição (nem o `code` nem o `state`) no corpo (ARQUITETURA, seção 24).
  *
- * Sem CSP nem `Referrer-Policy` próprias: o `proxy.ts` grava os cabeçalhos de segurança antes da
- * rota, e o Next só acrescenta um cabeçalho do route handler que o proxy ainda não gravou — uma
- * CSP daqui nunca chegaria ao navegador. A página sai com a CSP do proxy, que já a cobre (estilo
- * inline permitido, nenhum script; ARQUITETURA §10, CLIENTES-081).
+ * Cabeçalhos de segurança próprios (`STANDALONE_PAGE_HEADERS`: CSP `default-src 'none'`,
+ * `nosniff`, `Referrer-Policy: no-referrer`), de reserva: quando o `proxy.ts` roda, ele já gravou
+ * os dele e o Next só acrescenta um cabeçalho do route handler que o proxy ainda não gravou — a
+ * página sai com os do proxy (estilo inline permitido, nenhum script; ARQUITETURA §10,
+ * CLIENTES-081). O matcher do proxy pula as requisições com `next-router-prefetch` ou
+ * `purpose: prefetch`, e qualquer cliente pode mandá-las: nesse caminho valem os daqui (revisão
+ * E3; o E2 os tinha tirado achando que nunca chegavam ao navegador).
  */
+
+/** Reserva para quando o proxy não roda (prefetch); com o proxy, os dele vencem. */
+export const STANDALONE_PAGE_HEADERS = Object.freeze({
+  'Content-Security-Policy':
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+});
 
 export interface StandalonePage {
   status: 403 | 404 | 413 | 429 | 503;
@@ -62,6 +73,7 @@ export async function standaloneErrorResponse(page: StandalonePage): Promise<Res
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Robots-Tag': 'noindex, nofollow',
+      ...STANDALONE_PAGE_HEADERS,
     },
   });
 }

@@ -84,12 +84,17 @@ export async function inviteUser(
   const data = agencyScope ? { ...parsed, clientUlid: null } : parsed;
 
   const db = getDb();
-  let client: { id: number; name: string; timezone: string } | null = null;
+  let client: { id: number; ulid: string; name: string; timezone: string } | null = null;
   if (data.clientUlid !== null) {
     // ULID malformado (até com NUL, que o Postgres recusaria com erro 500) = cliente não achado.
     const [found] = isUlid(data.clientUlid)
       ? await db
-          .select({ id: clients.id, name: clients.name, timezone: clients.timezone })
+          .select({
+            id: clients.id,
+            ulid: clients.ulid,
+            name: clients.name,
+            timezone: clients.timezone,
+          })
           .from(clients)
           .where(and(eq(clients.ulid, data.clientUlid), isNull(clients.deletedAt)))
           .limit(1)
@@ -198,15 +203,20 @@ export async function inviteUser(
 
   try {
     const env = getEnv();
-    await sendMail('user-invited', data.email, {
-      acceptUrl: `${env.APP_URL}${ROUTES.invitation(plainToken)}`,
-      inviterName: actor.name,
-      roleLabel: RoleName.label(data.role),
-      clientName: client?.name ?? null,
-      expiresAt: invitation.expiresAt.toISOString(),
-      // Vencimento no fuso do cliente do convite; sem cliente, no da agência (AUTH-198).
-      timezone: client?.timezone || env.AGENCY_DEFAULT_TIMEZONE,
-    });
+    await sendMail(
+      'user-invited',
+      data.email,
+      {
+        acceptUrl: `${env.APP_URL}${ROUTES.invitation(plainToken)}`,
+        inviterName: actor.name,
+        roleLabel: RoleName.label(data.role),
+        clientName: client?.name ?? null,
+        expiresAt: invitation.expiresAt.toISOString(),
+        // Vencimento no fuso do cliente do convite; sem cliente, no da agência (AUTH-198).
+        timezone: client?.timezone || env.AGENCY_DEFAULT_TIMEZONE,
+      },
+      { clientUlid: client?.ulid ?? null },
+    );
   } catch (error) {
     logger.error(
       { err: error, invitation: invitation.ulid },

@@ -255,6 +255,14 @@ jobs:
             ! touch /app/worker/dist/worker.js 2>/dev/null &&
             ! touch /app/worker/node_modules/pg/package.json 2>/dev/null &&
             touch /app/web/.next/cache/ci /data/storage/ci /data/backups/ci'
+          # O preload do NODE_OPTIONS desliga o requestTimeout (300 s) do servidor do web: sem ele, o
+          # envio lento de vídeo é cortado com 408 depois de 5 min (docker/http-timeouts.cjs).
+          docker run --rm --entrypoint node -w /app/web recjota-webapp:ci -e "
+            const server = require('node:http').createServer();
+            if (server.requestTimeout !== 0 || server.headersTimeout !== 60000) {
+              console.error('requestTimeout', server.requestTimeout, 'headersTimeout', server.headersTimeout);
+              process.exit(1);
+            }"
           docker run --rm --entrypoint node -w /app/worker recjota-webapp:ci -e "
             import('playwright-core').then(async ({ chromium }) => {
               const browser = await chromium.launch({
