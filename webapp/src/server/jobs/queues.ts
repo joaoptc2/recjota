@@ -73,6 +73,33 @@ const id = z.number().int().positive();
 const postVersionPayload = z.object({ postId: id, version: id });
 /** Disparo de rotina agendada: sem dados. */
 const tickPayload = z.object({}).strict();
+/**
+ * ULID do cliente de que o e-mail ou o aviso fala (o template e o aparelho não o usam): o marcador
+ * da exclusão LGPD (`purgeClientMailJobs`, `purgeClientPushJobs`) e da conferência do worker
+ * (ARQUITETURA §30).
+ */
+const clientMarker = z
+  .string()
+  .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)
+  .optional();
+/** Caminho do próprio site (aviso no aparelho), nunca link com token. */
+const sitePath = z.string().regex(/^\/(?!\/)/, 'caminho do próprio site, começando com /');
+
+/**
+ * Job `send-mail`/`send-push` que o worker descartou porque o cliente (ou o post) que ele cita não
+ * existe mais (revisão E5, LGPD-RESTO-NA-FILA; ARQUITETURA §30): o processador troca os dados do
+ * próprio job por esta forma, só com o marcador `discarded` e os ids, para que o registro concluído
+ * ou falho não guarde nome, legenda nem destinatário. Rodar de novo ("Tentar de novo") só o descarta
+ * outra vez.
+ */
+export interface DiscardedJobData {
+  discarded: true;
+}
+
+/** Os dados do job são os de um job descartado (só ids)? */
+export function isDiscardedJob(data: unknown): data is DiscardedJobData {
+  return (data as { discarded?: unknown } | null)?.discarded === true;
+}
 
 export interface JobDefinition {
   queue: QueueName;
@@ -96,17 +123,22 @@ export const jobDefinitions = {
 
   [JobName.SendMail]: {
     queue: QueueName.Mail,
-    schema: z.object({
-      template: z.string().min(1),
-      to: z.array(z.email()).min(1),
-      data: z.record(z.string(), z.unknown()).default({}),
-      // ULID do cliente de que o e-mail fala (o template não o usa): o marcador da exclusão LGPD
-      // (`purgeClientMailJobs`, ARQUITETURA §30).
-      clientUlid: z
-        .string()
-        .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)
-        .optional(),
-    }),
+    schema: z.union([
+      z.object({
+        template: z.string().min(1),
+        to: z.array(z.email()).min(1),
+        data: z.record(z.string(), z.unknown()).default({}),
+        clientUlid: clientMarker,
+      }),
+      // Descartado pelo worker (cliente excluído): só o template e o marcador (`DiscardedJobData`).
+      z
+        .object({
+          discarded: z.literal(true),
+          template: z.string().min(1),
+          clientUlid: clientMarker,
+        })
+        .strict(),
+    ]),
   },
   [JobName.RequestPasswordReset]: {
     queue: QueueName.Mail,
@@ -116,19 +148,27 @@ export const jobDefinitions = {
   [JobName.SendPush]: {
     queue: QueueName.Push,
     // Aviso no aparelho (`src/server/push`): caminho do próprio site, nunca link com token.
-    schema: z.object({
-      userId: id,
-      title: z.string().min(1).max(200),
-      body: z.string().max(400),
-      url: z.string().regex(/^\/(?!\/)/, 'caminho do próprio site, começando com /'),
-      tag: z.string().min(1).max(64),
-      // ULID do cliente de que o aviso fala (não vai ao aparelho): o marcador da exclusão LGPD
-      // (`purgeClientPushJobs`) e da conferência do worker (`processSendPush`, ARQUITETURA §30).
-      clientUlid: z
-        .string()
-        .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)
-        .optional(),
-    }),
+    schema: z.union([
+      z.object({
+        userId: id,
+        title: z.string().min(1).max(200),
+        body: z.string().max(400),
+        url: sitePath,
+        tag: z.string().min(1).max(64),
+        clientUlid: clientMarker,
+      }),
+      // Descartado pelo worker (post ou cliente que sumiu): sem título nem texto
+      // (`DiscardedJobData`); o caminho e a tag só levam o ULID do post.
+      z
+        .object({
+          discarded: z.literal(true),
+          userId: id,
+          url: sitePath,
+          tag: z.string().min(1).max(64),
+          clientUlid: clientMarker,
+        })
+        .strict(),
+    ]),
   },
 
   [JobName.RemindPendingApprovals]: {

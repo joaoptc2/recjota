@@ -51,9 +51,10 @@ export function mailJobMentionsClient(data: unknown, markers: ClientMailMarkers)
 }
 
 /**
- * Tira da fila `mail` os jobs (esperando — inclusive com a fila pausada —, atrasados, priorizados
- * ou falhos) que citam o cliente. Job em andamento não sai (está travado pelo worker). Devolve
- * quantos saíram; Redis fora lança.
+ * Tira da fila `mail` os jobs (esperando — inclusive com a fila pausada —, atrasados, priorizados,
+ * falhos ou concluídos, revisão E5) que citam o cliente. Job em andamento não sai (está travado
+ * pelo worker): o `processSendMail` o descarta ao ver que o cliente do marcador não existe mais.
+ * Devolve quantos saíram; Redis fora lança.
  */
 export async function purgeClientMailJobs(
   markers: ClientMailMarkers,

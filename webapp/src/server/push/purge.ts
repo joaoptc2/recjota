@@ -44,8 +44,9 @@ export function pushJobMentionsClient(data: unknown, markers: ClientPushMarkers)
 }
 
 /**
- * Tira da fila `push` os avisos (esperando, atrasados, priorizados ou falhos) que citam o
- * cliente. Devolve quantos saíram; Redis fora lança.
+ * Tira da fila `push` os avisos (esperando, atrasados, priorizados, falhos ou concluídos — o
+ * histórico de 24 h guarda o título e a legenda; revisão E5) que citam o cliente. Devolve quantos
+ * saíram; Redis fora lança.
  */
 export async function purgeClientPushJobs(
   markers: ClientPushMarkers,

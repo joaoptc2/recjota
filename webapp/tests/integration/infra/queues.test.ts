@@ -60,7 +60,7 @@ describe('worker', () => {
       [JobName.SendMail]: async (data) => {
         received.push(data);
         resolveDone();
-        return { sent: data.to.length };
+        return { sent: 'to' in data ? data.to.length : 0 };
       },
     };
     handle = await startWorker({ processors, schedulers: [], queues: [QueueName.Mail] });

@@ -59,15 +59,18 @@ import { clientAuditCondition } from './records';
  * recolhe. Job que grava arquivo do cliente depois da exclusão (miniatura, PDF, importação da
  * nuvem) apaga o que gravou ao ver que o cliente sumiu; a pasta vazia que sobrar, a varredura leva.
  *
- * Também depois do commit, os jobs com dados do cliente que ainda estão na fila ou falharam saem
- * do Redis (`purgeQueuedClientJobs`): os e-mails (`purgeClientMailJobs`: os que citam o ULID do
- * cliente, de um post ou relatório dele, o anexo dele ou uma pessoa removida, e o pedido de
- * redefinição de senha de uma pessoa removida), os avisos no aparelho (`purgeClientPushJobs`:
- * título com o nome do cliente e começo da legenda) e os eventos do Instagram das contas dele
+ * Também depois do commit, os jobs cujo payload guarda dado do cliente além de ids saem do Redis
+ * (`purgeQueuedClientJobs`), esperando, atrasados, priorizados, falhos ou concluídos (o histórico
+ * de 24 h; revisão E5): os e-mails (`purgeClientMailJobs`: os que citam o ULID do cliente, de um
+ * post ou relatório dele, o anexo dele ou uma pessoa removida, e o pedido de redefinição de senha
+ * de uma pessoa removida), os avisos no aparelho (`purgeClientPushJobs`: título com o nome do
+ * cliente e começo da legenda) e os eventos do Instagram das contas dele
  * (`purgeAccountWebhookJobs`). Sem isso, o "Tentar de novo" da Saúde do sistema reenviava, até 14
  * dias depois, o e-mail à pessoa apagada com o nome do cliente apagado (revisão E3) e o aviso com o
- * nome e a legenda a quem continua inscrito (revisão E4). Os outros jobs só levam ids. Redis fora
- * não desfaz a exclusão: fica a linha no log.
+ * nome e a legenda a quem continua inscrito (revisão E4). O job em andamento (travado pelo worker)
+ * não sai: o processador do e-mail e o do aviso o descartam e reduzem os dados dele aos ids. Os
+ * outros jobs só levam ids no payload. Redis fora não desfaz a exclusão: fica a linha no log
+ * (ARQUITETURA §30).
  */
 
 export interface EraseResult {
@@ -376,6 +379,14 @@ export async function eraseClient(
   return { name: outcome.name, files, people: outcome.people };
 }
 
+/**
+ * A linha do log quando a conexão com o Redis está fora na hora da limpeza (revisão E5,
+ * LOG-REDIS-FORA-TEXTO): diz o que ficou em todas as filas que a limpeza cobre, o que acontece com
+ * isso e o que fazer — sem o nome do cliente (só o `client_id` no objeto do log).
+ */
+export const ERASE_QUEUES_UNREACHABLE_MESSAGE =
+  'Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do Instagram do cliente não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer';
+
 /** O que identifica, no Redis, os jobs com dados do cliente excluído. */
 interface ClientQueueMarkers {
   mail: ClientMailMarkers;
@@ -385,10 +396,11 @@ interface ClientQueueMarkers {
 }
 
 /**
- * Depois do commit, tira do Redis os jobs com dados do cliente (e-mail, aviso no aparelho, evento
- * do Instagram), esperando ou falhos. Os outros tipos de job só levam ids e terminam limpos se
- * voltarem (ARQUITETURA §29). Redis fora (ou que cai no meio) não desfaz a exclusão: cada fila que
- * não deu para limpar fica numa linha do log, com a contagem nula (`null`) no resumo.
+ * Depois do commit, tira do Redis os jobs com dados do cliente (e-mail, pedido de nova senha, aviso
+ * no aparelho, evento do Instagram), esperando, falhos ou concluídos. Os outros tipos de job só
+ * levam ids e terminam limpos se voltarem (ARQUITETURA §29). Redis fora (ou que cai no meio) não
+ * desfaz a exclusão: cada fila que não deu para limpar fica numa linha do log, com a contagem nula
+ * (`null`) no resumo; com a conexão fora, uma linha só (`ERASE_QUEUES_UNREACHABLE_MESSAGE`).
  */
 async function purgeQueuedClientJobs(
   clientId: number,
@@ -404,14 +416,15 @@ async function purgeQueuedClientJobs(
     // Uma espera só pela conexão: com o Redis fora, a exclusão não espera 2 s por fila.
     await whenRedisReady(getRedis(), REDIS_COMMAND_TIMEOUT_MS);
   } catch (error) {
-    log.warn(
-      { err: error, client_id: clientId },
-      'Exclusão LGPD: os e-mails e avisos do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
-    );
+    log.warn({ err: error, client_id: clientId }, ERASE_QUEUES_UNREACHABLE_MESSAGE);
     return result;
   }
   const steps = [
-    ['mails', 'os e-mails', () => purgeClientMailJobs(markers.mail, log)],
+    [
+      'mails',
+      'os e-mails e os pedidos de nova senha',
+      () => purgeClientMailJobs(markers.mail, log),
+    ],
     ['pushes', 'os avisos no aparelho', () => purgeClientPushJobs(markers.push, log)],
     ['webhooks', 'os eventos do Instagram', () => purgeAccountWebhookJobs(markers.accounts, log)],
   ] as const;

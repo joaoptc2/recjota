@@ -1,5 +1,11 @@
 import 'server-only';
-import { type EnqueueItem, enqueue, JobName } from '@/server/jobs/queues';
+import {
+  type DiscardedJobData,
+  type EnqueueItem,
+  enqueue,
+  JobName,
+  type JobPayload,
+} from '@/server/jobs/queues';
 import {
   type MailTemplateData,
   type MailTemplateInput,
@@ -59,6 +65,9 @@ export class MissingClientMarkerError extends Error {
   }
 }
 
+/** O payload de um `send-mail` a entregar (não o descartado pelo worker, só com ids). */
+export type MailJobPayload = Exclude<JobPayload<typeof JobName.SendMail>, DiscardedJobData>;
+
 /**
  * O job de um e-mail, validado (o zod do catálogo lança aqui, na requisição)
  * e pronto para `enqueueMany`; `null` sem destinatário. O `MailOutbox` junta
@@ -69,7 +78,10 @@ export function prepareMail<N extends MailTemplateName>(
   to: string | readonly string[],
   data: MailTemplateInput<N>,
   options: SendMailOptions = {},
-): { job: MailJob; item: EnqueueItem<typeof JobName.SendMail> } | null {
+): {
+  job: MailJob;
+  item: EnqueueItem<typeof JobName.SendMail> & { payload: MailJobPayload };
+} | null {
   const definition = mailTemplates[template];
   const parsed = definition.schema.parse(data) as MailTemplateData<N>;
   const recipients = typeof to === 'string' ? [to] : [...to];

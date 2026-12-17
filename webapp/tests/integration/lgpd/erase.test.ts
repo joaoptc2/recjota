@@ -19,7 +19,15 @@ import {
   sessions,
   users,
 } from '@/server/db/schema';
-import { getQueue, getRedis, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
+import {
+  getQueue,
+  getRedis,
+  JobName,
+  QUEUE_NAMES,
+  QueueName,
+  whenRedisReady,
+} from '@/server/jobs/queues';
+import { getEnv } from '@/server/lib/env';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { takeFlash } from '@/server/lib/flash';
 import { logger } from '@/server/lib/logger';
@@ -56,7 +64,7 @@ import {
   createSocialAccount,
   createUser,
 } from '../../helpers/factories';
-import { createFailedJobs, obliterateQueues } from '../../helpers/failed-jobs';
+import { createCompletedJobs, createFailedJobs, obliterateQueues } from '../../helpers/failed-jobs';
 import { seedClientWithEverything } from '../../helpers/lgpd';
 import { captureLogger } from '../../helpers/log-capture';
 import { jpeg, setupTemporaryStorage, signIn } from '../../helpers/media';
@@ -120,6 +128,46 @@ async function rowsReferencing(column: string, id: number): Promise<Record<strin
     if (count > 0) leftovers[table] = count;
   }
   return leftovers;
+}
+
+/**
+ * Todo o texto guardado no Redis do teste (chaves e valores de qualquer tipo: os hashes dos jobs,
+ * listas, conjuntos e os streams de eventos do BullMQ), para conferir que nada de um cliente sobrou.
+ */
+async function redisText(): Promise<string> {
+  const redis = getRedis();
+  await whenRedisReady(redis);
+  const parts: string[] = [];
+  let cursor = '0';
+  do {
+    const [next, keys] = await redis.scan(
+      cursor,
+      'MATCH',
+      `${getEnv().REDIS_PREFIX}:*`,
+      'COUNT',
+      500,
+    );
+    cursor = next;
+    for (const key of keys) {
+      const type = await redis.type(key);
+      const value =
+        type === 'hash'
+          ? await redis.hgetall(key)
+          : type === 'string'
+            ? await redis.get(key)
+            : type === 'list'
+              ? await redis.lrange(key, 0, -1)
+              : type === 'set'
+                ? await redis.smembers(key)
+                : type === 'zset'
+                  ? await redis.zrange(key, 0, -1)
+                  : type === 'stream'
+                    ? await redis.xrange(key, '-', '+')
+                    : null;
+      parts.push(key, JSON.stringify(value));
+    }
+  } while (cursor !== '0');
+  return parts.join('\n');
 }
 
 async function eraseEvents() {
@@ -1048,6 +1096,86 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     expect(keptRetry.message).toContain('devolvido à fila push');
   });
 
+  it('jobs concluídos do cliente excluído (aviso no aparelho, e-mail e evento do Instagram, que o histórico guarda até 24 h com o nome e a legenda) saem do Redis junto; os do outro cliente ficam (revisão E5, LGPD-RESTO-NA-FILA)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const gestor = await createUser({ role: RoleName.Gestor, email: 'gestora@agencia.test' });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const erasedPost = await createPost({ clientId: erased.id });
+    const keptPost = await createPost({ clientId: kept.id });
+    const erasedAccount = await createSocialAccount({ clientId: erased.id });
+    const keptAccount = await createSocialAccount({ clientId: kept.id });
+    const push = (post: { ulid: string }, client: { ulid: string; name: string }) => ({
+      userId: gestor.id,
+      title: `Post não publicado — ${client.name}`,
+      body: `Legenda sonda privada de ${client.name}: abra o post`,
+      url: `/painel/posts/${post.ulid}`,
+      tag: `falha-${post.ulid}-v1`,
+      clientUlid: client.ulid,
+    });
+    const mail = (post: { ulid: string }, client: { ulid: string; name: string }) => ({
+      template: 'post-published',
+      to: [gestor.email],
+      data: {
+        clientName: client.name,
+        account: '@loja',
+        scheduledAt: null,
+        timezone: 'America/Sao_Paulo',
+        permalink: null,
+        postUrl: `http://localhost:3000/painel/posts/${post.ulid}`,
+      },
+      clientUlid: client.ulid,
+    });
+    const webhook = (externalId: string, client: { name: string }) => ({
+      payload: {
+        object: 'instagram',
+        entry: [
+          {
+            id: externalId,
+            time: 1_765_000_000,
+            changes: [{ field: 'comments', value: { text: `comentário sobre ${client.name}` } }],
+          },
+        ],
+      },
+    });
+    const [pushErased, pushKept, mailErased, mailKept, eventErased, eventKept] =
+      await createCompletedJobs([
+        { name: JobName.SendPush, payload: push(erasedPost, erased) },
+        { name: JobName.SendPush, payload: push(keptPost, kept) },
+        { name: JobName.SendMail, payload: mail(erasedPost, erased) },
+        { name: JobName.SendMail, payload: mail(keptPost, kept) },
+        {
+          name: JobName.ProcessInstagramWebhook,
+          payload: webhook(erasedAccount.externalId, erased),
+        },
+        { name: JobName.ProcessInstagramWebhook, payload: webhook(keptAccount.externalId, kept) },
+      ]);
+    // Concluídos, os jobs continuam no Redis com o payload (o histórico padrão guarda 24 h).
+    const completedIds = async (queue: QueueName) =>
+      (await getQueue(queue).getCompleted(0, -1)).map((job) => job.id).sort();
+    expect(await completedIds(QueueName.Push)).toEqual([pushErased?.id, pushKept?.id].sort());
+    expect(await redisText()).toContain('Cliente Sonda Sai');
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect(await completedIds(QueueName.Push)).toEqual([pushKept?.id]);
+    expect(await completedIds(QueueName.Mail)).toEqual([mailKept?.id]);
+    expect(await completedIds(QueueName.Default)).toEqual([eventKept?.id]);
+    for (const [queue, job] of [
+      [QueueName.Push, pushErased],
+      [QueueName.Mail, mailErased],
+      [QueueName.Default, eventErased],
+    ] as const) {
+      expect(await getQueue(queue).getJob(String(job?.id))).toBeUndefined();
+    }
+    // Nada do cliente excluído sobra em chave nenhuma do Redis; o do outro cliente continua.
+    const text = await redisText();
+    expect(text).not.toContain('Cliente Sonda Sai');
+    expect(text).not.toContain(erasedPost.ulid);
+    expect(text).toContain('Cliente Que Fica');
+  });
+
   describe('avisos de verdade (Web Push ligado)', () => {
     useVapidKeys();
 
@@ -1126,11 +1254,13 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       redis.status = status;
     }
     expect(await getDb().select().from(clients).where(eq(clients.id, second.id))).toEqual([]);
+    // A linha diz tudo o que ficou (e-mails, pedidos de nova senha, avisos e eventos do
+    // Instagram), o que acontece com isso e o que fazer (revisão E5, LOG-REDIS-FORA-TEXTO).
     expect(
       capture.withMessage(
-        'Exclusão LGPD: os e-mails e avisos do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
+        'Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do Instagram do cliente não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer',
       ),
-    ).toHaveLength(1);
+    ).toMatchObject([{ client_id: second.id }]);
     expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')[1]).toMatchObject(
       { emails_da_fila: null, avisos_da_fila: null, eventos_da_fila: null },
     );

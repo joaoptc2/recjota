@@ -1713,7 +1713,42 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     continua depois de um resgate: o diálogo de confirmação que fecha devolve o
     foco ao gatilho, e a tela relida tira o gatilho logo depois (a ordem muda
     com a rede; achado no e2e do celular). Quem já está em outro
-    controle continua onde está. **O aviso que chega pela URL** (`?aviso=`
+    controle continua onde está. **O aviso do topo continua na tela depois do
+    diálogo (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390):** o `ConfirmButton`
+    devolve o foco ao gatilho com `focus({ preventScroll: true })` no
+    `onCloseAutoFocus`, no lugar do `focus()` simples com que o `DialogContent`
+    modal do Radix (`@radix-ui/react-dialog`) o devolvia — esse `focus()` rolava
+    a página de volta até o gatilho logo depois de o `show()` ter trazido o
+    aviso para a tela (`scrollIntoView({ block: 'nearest' })` no quadro
+    seguinte). No celular, com a linha no fim da lista de Configurações
+    ("Desativar") ou da página do cliente ("Cancelar convite"), o aviso ficava
+    acima da área visível (medido: topo em −1084 px, `scrollY` 1200), e, quando
+    a tela relida tirava o gatilho, o resgate levava o foco ao aviso com
+    `preventScroll`, sem que ele aparecesse: o leitor de tela anunciava, quem
+    enxerga não via nada. A causa não era a trava de rolagem do diálogo, como se
+    supôs: a sonda mostrou o `scrollIntoView` do `show()` rodando depois de o
+    diálogo soltar a página (rolagem a 0) e o `focus()` do gatilho, 3 ms depois,
+    rolando de volta. Agora o aviso fica onde a pessoa o vê, abaixo do
+    cabeçalho fixo e acima da barra inferior (o `scroll-mt-20` do alerta e o
+    `scroll-padding` do `html`); o foco fica no gatilho que continua na tela (a
+    recusa, como o admin que tenta desativar um proprietário) — sem roubá-lo de
+    quem o escolheu — ou vai ao aviso pelo resgate (o gatilho saiu). Vale para
+    todo fluxo "confirmar no diálogo → aviso no topo" (`ActionButton` com
+    `confirm` e os `ConfirmButton` diretos); os diálogos com `onCloseAutoFocus`
+    próprio (detalhe da mídia, menus "Reagendar" e "Mover tarefa", exclusão
+    LGPD) já decidem o foco sozinhos, e os avisos junto do botão (composer,
+    formulários) não passam por aqui. Testes: `tests/e2e/clientes.spec.ts`
+    ("Configurações com a pessoa no fim da lista: depois de confirmar
+    "Desativar" no diálogo, o aviso do topo fica na área visível, fora do
+    cabeçalho fixo e da barra inferior, com o foco nele — o neutro "já estava
+    desativado(a)" e o normal (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)",
+    "Configurações, recusa com o botão ainda na tela: o admin que tenta
+    desativar um proprietário no fim da lista vê o erro do topo na área
+    visível, e o foco volta ao botão que escolheu, sem a página rolar de volta
+    (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)" e "página do cliente, convite
+    no fim da página: depois de confirmar "Cancelar convite" no diálogo, o aviso
+    do topo fica na área visível, fora das barras fixas, com o foco nele
+    (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)"). **O aviso que chega pela URL** (`?aviso=`
     depois de criar ou salvar campanha, registrar briefing, criar, salvar ou
     excluir evento, cadastrar cliente, salvar o post novo; B-22) arma o mesmo
     resgate na montagem do provedor: a página nova entra com o foco perdido (o
@@ -4854,7 +4889,8 @@ no portal). Onde mora cada coisa:
   `fetch` que os testes interceptam com o `MockAgent`. O job leva também o
   marcador `clientUlid` (não vai ao aparelho), e o worker descarta, antes de
   enviar, o aviso de post ou cliente que não existe mais ou foi arquivado
-  (exclusão LGPD, seção 30, revisão E4). Resposta 404 ou 410
+  (exclusão LGPD, seção 30, revisão E4), e reduz os dados do próprio job aos
+  ids (sem título nem texto; revisão E5). Resposta 404 ou 410
   apaga a inscrição; sucesso grava `last_used_at`; outro erro só vai para o
   log, com o **host** do serviço (o endereço inteiro funciona como
   credencial). Inscrição de sessão vencida é apagada sem envio; chave que
@@ -5251,7 +5287,12 @@ Onde mora cada coisa:
   log. A entrega assinada nunca é barrada.
 - O worker só registra: log "Webhook do Instagram recebido" e a linha de
   auditoria `webhook`/`instagram.{campo}`, ligada à conta quando o `entry.id`
-  é de uma conta não desconectada. Nenhum outro efeito.
+  é de uma conta não desconectada. Nenhum outro efeito. O evento de uma conta
+  que não existe mais (desconectada ou de um cliente excluído de vez) é
+  registrado sem alvo, como no Laravel (INSTAGRAM-130); o que isso guarda, por
+  quanto tempo e como fazer a Meta parar de mandar: seção 30, "Evento do
+  Instagram depois da exclusão" (o sistema não assina nem cancela eventos de
+  conta na Meta).
 - **Texto de terceiros limpo** (`cleanWebhookValue`): antes da busca da conta,
   do log e da auditoria, valores e chaves do evento perdem o NUL, os demais
   controles C0 (tabulação e quebra de linha ficam) e os controles de direção
@@ -7174,7 +7215,9 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (seção 32).
   na contagem própria (seção 8.1), que o batimento põe no alerta com o texto
   próprio (acima). Os de um cliente excluído de vez que guardam dado dele além
   de ids saem antes, na própria exclusão (seção 30; lista por tipo de job em
-  "Contratos para a D3b/D4", abaixo).
+  "Contratos para a D3b/D4", abaixo); o e-mail ou aviso falho que escapou dela
+  (Redis fora, job em andamento) volta pelo "Tentar de novo" só para ser
+  descartado, sem envio e reduzido aos ids (revisão E5).
 - **"Fila"** = `waiting` + `prioritized` de todas as filas: os atrasados
   (inclusive as próximas execuções dos agendadores) e os ativos ficam de fora
   (no Laravel, toda a tabela `jobs`; CLIENTES-059).
@@ -7354,8 +7397,10 @@ pendência 2 da D3b).
   de falhados até sair por idade, e "Tentar de novo" num deles termina limpo: o
   PDF diz que não é mais necessário e só sai da lista; a miniatura (e os outros
   jobs que acham o registro sumido) termina `skipped`, sem recriar arquivo nem
-  linha. Os que guardam dado do cliente além de ids saem do Redis na própria
-  exclusão, falhos ou ainda na fila (seção 30): `send-mail` (e-mails, nome do
+  linha. Os que guardam dado do cliente além de ids no payload saem do Redis na
+  própria exclusão, falhos, concluídos (histórico de 24 h, desde o passo E5) ou
+  ainda na fila — o em andamento, o worker descarta e reduz aos ids (seção 30,
+  "O que sai do Redis…", com o que ainda pode restar): `send-mail` (e-mails, nome do
   cliente, legenda; `purgeClientMailJobs`), `request-password-reset` (o e-mail
   de uma pessoa removida, na mesma limpeza da fila `mail`), `send-push` (título
   com o nome do cliente e começo da legenda; `purgeClientPushJobs`, revisão E4)
@@ -7697,8 +7742,9 @@ cliente arquivado ou excluído.
   depois da exclusão — o worker entregava a quem continua inscrito (a equipe da agência, o
   aprovador ligado a outro cliente) o nome e a legenda do cliente apagado; o que ainda esperava
   na fila (worker parado) saía do mesmo jeito. **Regra:** depois do commit, a exclusão tira do
-  Redis (esperando, atrasado, priorizado ou falho) **todo job que guarda dado do cliente além de
-  ids** (`purgeQueuedClientJobs` em `erase.ts`, sobre o `removeQueuedJobs` de
+  Redis (esperando, atrasado, priorizado, falho ou — desde o passo E5 — concluído) **os jobs cujo
+  payload guarda dado do cliente além de ids**, menos o que está em andamento (abaixo, "O que sai
+  do Redis…") (`purgeQueuedClientJobs` em `erase.ts`, sobre o `removeQueuedJobs` de
   `src/server/jobs/purge.ts`): os e-mails (acima) e o pedido de redefinição de senha de uma
   pessoa removida (fila `mail`, pelo e-mail digitado); os avisos no aparelho (fila `push`,
   `purgeClientPushJobs`, `src/server/push/purge.ts`: os três avisos que existem — aprovação
@@ -7708,14 +7754,19 @@ cliente arquivado ou excluído.
   do Instagram das contas do cliente (fila `default`, `purgeAccountWebhookJobs`, pelo
   `entry[].id` = `external_id`, também das contas desconectadas: sem isso, o "Tentar de novo"
   gravava a auditoria do evento, sem conta e com o comentário de terceiro, por 365 dias). Os
-  outros tipos de job só levam ids (lista na seção 29, "Contratos para a D3b/D4"). **Defesa em
-  profundidade:** o `processSendPush` confere o que o aviso cita (o marcador e os ULIDs do
-  caminho e da `tag`) e descarta sem erro e sem envio (`skipped: 'gone'`), com uma linha de log
-  só com ids ("Push descartado: o post ou o cliente citado não existe mais"), o aviso de post ou
-  cliente que não existe mais, de post na lixeira ou de cliente arquivado — o job em andamento
-  na hora da limpeza, o enfileirado numa corrida logo depois dela ou o que ficou porque o Redis
-  estava fora. **Redis fora:** a exclusão segue e cada fila que não deu para limpar fica numa
-  linha do log; com a conexão fora, uma linha só, sem esperar fila por fila
+  outros tipos de job só levam ids no payload (lista na seção 29, "Contratos para a D3b/D4"; o
+  resultado guardado de algumas rotinas tem nome de cliente: "O que ainda pode restar", abaixo).
+  **Defesa em profundidade:** o `processSendPush` confere o que o aviso cita (o marcador e os
+  ULIDs do caminho e da `tag`) e descarta sem erro e sem envio (`skipped: 'gone'`), com uma linha
+  de log só com ids ("Push descartado: o post ou o cliente citado não existe mais"), o aviso de
+  post ou cliente que não existe mais, de post na lixeira ou de cliente arquivado — o job em
+  andamento na hora da limpeza, o enfileirado numa corrida logo depois dela ou o que ficou porque
+  o Redis estava fora —, e desde o passo E5 reduz os dados do próprio job aos ids (abaixo); o
+  `processSendMail` faz o mesmo com o e-mail de cliente que não existe mais (abaixo). **Redis
+  fora:** a exclusão segue e cada fila que não deu para limpar fica numa linha do log; com a
+  conexão fora, uma linha só (`ERASE_QUEUES_UNREACHABLE_MESSAGE`, que desde o passo E5 diz tudo o
+  que ficou — os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do
+  Instagram —, o que acontece com isso e o que fazer), sem esperar fila por fila
   (`tests/integration/lgpd/erase.test.ts`: "avisos no aparelho do cliente excluído saem do Redis
   junto (falho e ainda esperando: pelo post no caminho e na tag, pelo marcador do cliente, pela
   pessoa removida), e também o pedido de senha da pessoa removida e o evento do Instagram da
@@ -7730,6 +7781,81 @@ cliente arquivado ou excluído.
   arquivado, cliente excluído de vez (com os posts), só o marcador de um cliente que sumiu ou só
   o post sumido (job de antes do marcador): descarta sem erro e sem envio, com um log só com
   ids"; `tests/unit/lgpd/queued-jobs.test.ts`).
+- **O que sai do Redis, o que acontece com o job em andamento e o que ainda pode restar (revisão
+  E5, LGPD-RESTO-NA-FILA):**
+  - **Sai, com o Redis no ar:** nas filas `mail` (`send-mail` e `request-password-reset`), `push`
+    (`send-push`) e `default` (`process-instagram-webhook`), todo job que cita o cliente (pelas
+    regras acima) nos estados `waiting` (também com a fila pausada), `delayed`, `prioritized`,
+    `failed` e `completed` (`PURGEABLE_STATES`, `src/server/jobs/purge.ts`; o `job.remove()` do
+    BullMQ 6.7 tira o job de qualquer estado que não esteja travado). Até o passo E4 os concluídos
+    ficavam: o `send-push` e o `send-mail` sem link secreto guardam o histórico por 24 h
+    (`removeOnComplete` do `DEFAULT_JOB_OPTIONS`), com "Post não publicado — {cliente}" e o começo
+    da legenda, e o Redis grava em disco (AOF). O `request-password-reset`, o
+    `process-instagram-webhook` e os e-mails com link secreto já saem do Redis ao terminar.
+  - **Em andamento (`active`, travado pelo worker):** não dá para remover. O processador o
+    descarta e limpa: o `processSendPush` (post ou cliente que sumiu, como acima) e o
+    `processSendMail` (marcador `clientUlid` de um cliente que não existe mais — só o excluído de
+    vez) terminam sem envio e sem erro (`skipped: 'gone'`), com log só de ids ("E-mail
+    descartado: o cliente citado não existe mais"), e trocam os dados do próprio job pelos ids
+    (`scrubJobData` → `job.updateData`): `{ discarded: true, userId, url, tag, clientUlid }` no
+    aviso, `{ discarded: true, template, clientUlid }` no e-mail (`DiscardedJobData`, aceito pelo
+    schema dos dois jobs; rodá-lo de novo só o descarta outra vez). Assim o registro concluído
+    (24 h) ou falho (14 dias, se a gravação do resultado falhar depois, ex.: trava perdida) não
+    guarda nome, legenda nem destinatário, e o "Tentar de novo" da Saúde do sistema num e-mail ou
+    aviso falho de cliente excluído não manda nada. O evento do Instagram em andamento é
+    registrado (abaixo, "Evento do Instagram depois da exclusão").
+  - **E-mail de cliente arquivado continua saindo** (só o excluído de vez é descartado): o aviso de
+    conta do Instagram expirada de um cliente arquivado, por exemplo, é legítimo e leva a
+    `/painel`. Levam o marcador o convite com cliente, o pedido, o prazo e a decisão de aprovação,
+    o post publicado, falho ou remarcado pela cota, a conta do Instagram e a conexão da nuvem
+    expiradas e o relatório mensal; o alerta do sistema e a redefinição de senha não falam de
+    cliente e não o levam, e a própria exclusão não manda e-mail nenhum (nem à agência) — nenhum
+    e-mail legítimo é descartado.
+  - **O que ainda pode restar e por quanto tempo:** (a) o e-mail ou aviso que já tinha passado
+    pela conferência do worker quando a exclusão confirmou (a corrida do PENDENCIAS, "Melhorias
+    depois da troca"): ele sai, e o registro do job fica no Redis com os dados até 24 h
+    (concluído) ou 14 dias (falho; o "Tentar de novo" nele só descarta e limpa); (b) com o Redis
+    fora na limpeza, os jobs falhos (14 dias; o evento do Instagram, 7) e concluídos (24 h) do
+    cliente ficam com os dados até sair por idade — os que esperam o worker descarta e limpa
+    (e-mail e aviso), não acha a pessoa removida (pedido de nova senha: nada é enviado) ou
+    registra como de conta desconhecida (evento do Instagram); (c) o resultado guardado (24 h, o
+    histórico dos concluídos) de três rotinas tem nome de cliente ou de conta — `refresh-social-
+    tokens` ("{@conta} ({cliente}): …"), `refresh-cloud-tokens` (o nome da conexão) e
+    `send-monthly-reports` ("{cliente}: relatório de … enfileirado") —, e a limpeza da exclusão
+    só olha o payload, não o resultado.
+  - Testes: `tests/integration/lgpd/erase.test.ts` ("jobs concluídos do cliente excluído (aviso
+    no aparelho, e-mail e evento do Instagram, que o histórico guarda até 24 h com o nome e a
+    legenda) saem do Redis junto; os do outro cliente ficam (revisão E5, LGPD-RESTO-NA-FILA)");
+    `tests/integration/notifications/push.test.ts` ("aviso em andamento na hora da exclusão (a
+    limpeza não alcança o job travado): o worker o descarta e tira o título e a legenda do
+    próprio job; falhando depois (trava perdida), o registro falho só tem ids, e o "Tentar de
+    novo" nele só o descarta outra vez, sem envio (revisão E5, LGPD-RESTO-NA-FILA)");
+    `tests/integration/mail/mail.test.ts` ("e-mail falho de cliente excluído que escapou da
+    limpeza (Redis fora na hora): o "Tentar de novo" não manda nada e reduz o job ao template e
+    ao marcador; os e-mails de cliente que existe, inclusive arquivado, continuam saindo" e
+    "e-mail em andamento na hora da exclusão (a limpeza não alcança o job travado): descartado
+    sem envio e sem erro, com log só de ids, e o job reduzido ao template e ao marcador — também o
+    registro falho, se a gravação do resultado falhar depois").
+- **Evento do Instagram depois da exclusão (decisão, revisão E5, WEBHOOK-DEPOIS-DA-EXCLUSAO):** um
+  evento do webhook de uma conta do cliente excluído — que chega depois da exclusão, que estava
+  sendo processado nela ou que ficou na fila porque o Redis estava fora na limpeza — é processado
+  como o de conta desconhecida, como no Laravel (`ProcessInstagramWebhookJob`, INSTAGRAM-130): a
+  conta não existe mais (saiu na cascata), e o worker grava a linha "Webhook do Instagram recebido"
+  no log (com `campo`, `external_id` e o `valor`) e uma linha de auditoria (`webhook`,
+  `instagram.{campo}`, alvo nulo, `properties` com o `external_id` e o `valor`, que pode ter o
+  texto de um comentário e o @ de quem comentou: INSTAGRAM-394). A auditoria fica pela retenção
+  dela, 365 dias (`limpar-logs`, seção 29), e não aparece em tela nenhuma; o log, pela rotação dos
+  logs do Docker (5 arquivos de 20 MB por serviço, `docker-compose.yml`). O mesmo vale para a conta
+  desconectada. **Para a Meta parar de mandar
+  eventos daquela conta:** o sistema não chama a Meta nem para assinar nem para cancelar eventos
+  de uma conta (não há `subscribed_apps` aqui nem no Laravel) — "Desconectar" (seção 24) e a
+  exclusão só apagam aqui o token e a conta, sem chamada à Meta. Quem pode fazer a Meta parar é
+  quem administra a conta do Instagram, retirando a permissão do app da agência nas configurações
+  do Instagram (apps e sites conectados), ou a agência, tirando a assinatura do campo no painel do
+  app da Meta (Webhooks) — o que para os eventos de todas as contas: o sistema só os registra,
+  nenhuma tela os usa. Teste do registro sem conta: `tests/integration/instagram/webhook.test.ts`
+  ("conta desconhecida: registra sem alvo; sem changes vira "desconhecido"; sem entry não registra
+  nada").
 - **Tela:** só quem tem `delete` vê o aviso em vermelho, o campo (sem autocompletar,
   `maxlength` 255, o nome como exemplo) e "Excluir definitivamente". Enviar (botão ou Enter no
   campo) abre um diálogo acessível no lugar do `confirm()` do Blade (CLIENTES-096); o foco volta
@@ -7792,10 +7918,14 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   ordem do Laravel; exportação e exclusão não se esperam (o zip sai com a fotografia, sem os
   arquivos já apagados); o .zip já não passa pela memória do navegador (download nativo, Fase E).
 - Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
-- A exclusão tira do Redis todo job que guarda dado do cliente além de ids (e-mail, pedido de
-  senha da pessoa removida, aviso no aparelho, evento do Instagram das contas dele), esperando ou
-  falho; o worker descarta o aviso no aparelho de post ou cliente que sumiu ou foi arquivado
-  (revisão E4).
+- A exclusão tira do Redis os jobs cujo payload guarda dado do cliente além de ids (e-mail, pedido
+  de senha da pessoa removida, aviso no aparelho, evento do Instagram das contas dele), esperando,
+  falhos ou concluídos (revisão E5); o worker descarta o aviso no aparelho de post ou cliente que
+  sumiu ou foi arquivado (revisão E4) e o e-mail de cliente que não existe mais, e reduz os dados
+  do próprio job aos ids (revisão E5); o que ainda pode restar está em "O que sai do Redis…".
+- Evento do Instagram de conta de cliente excluído: registrado como o de conta desconhecida, como
+  no Laravel (INSTAGRAM-130); a Meta só para de mandar quando a permissão do app é retirada na
+  conta do Instagram ou a assinatura do campo sai no painel do app (revisão E5).
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
 - Tela de auditoria: não existe, como no Laravel (decisão final em "Auditoria na tela").
 
@@ -7835,7 +7965,9 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   comum, notificações, auditoria com um `erase`, confirmação, policy, Server Action com o aviso,
   cliente arquivado no meio do caminho, duas exclusões juntas, banco que recusa, varredura,
   corridas com miniatura, PDF e envio do dia 1, "Tentar de novo" de job falho de cliente
-  excluído); `tests/integration/publishing/races.test.ts` e
+  excluído, jobs do cliente na fila, falhos e concluídos; revisão E5); o descarte do job em
+  andamento está em `tests/integration/notifications/push.test.ts` e
+  `tests/integration/mail/mail.test.ts`; `tests/integration/publishing/races.test.ts` e
   `tests/integration/metrics/collection.test.ts` (exclusão durante a publicação e a coleta);
   `tests/integration/media/delivery.test.ts` (mídia e `/m/` de cliente arquivado e excluído →
   404); `tests/integration/cloud/import.test.ts` (cliente excluído no meio da importação);
@@ -8873,6 +9005,23 @@ qualquer tamanho de mídia.
     estado pretendido e não inverte o que encontra (seção 16, AUTH-046); o e2e usa um alvo criado
     pelo próprio teste (`agencyMemberOfTest`) em vez do alvo fixo por projeto, que se atropelava
     com `--repeat-each` e vários workers.
+
+- **Fase E, passo E5 — os quatro menores da verificação do E4 (o último passo de código):**
+  - *O que sobrava do cliente excluído no Redis (LGPD-RESTO-NA-FILA):* a limpeza da exclusão tira
+    também os jobs concluídos (`PURGEABLE_STATES` com `completed`); o job em andamento, que não
+    sai, é descartado pelo worker e reduzido aos ids (`scrubJobData`) — o aviso no aparelho como
+    no E4 e, agora, o e-mail cujo marcador aponta para cliente que não existe mais (o arquivado
+    continua recebendo); o que ainda pode restar e por quanto tempo está na seção 30 ("O que sai
+    do Redis…").
+  - *Log da exclusão com o Redis fora (LOG-REDIS-FORA-TEXTO):* a linha única diz tudo o que ficou
+    (e-mails, pedidos de nova senha, avisos no aparelho e eventos do Instagram), o que acontece
+    com isso e o que fazer (`ERASE_QUEUES_UNREACHABLE_MESSAGE`, seção 30).
+  - *Evento do Instagram depois da exclusão (WEBHOOK-DEPOIS-DA-EXCLUSAO):* decisão registrada na
+    seção 30 (registrado como o de conta desconhecida, como no Laravel; como fazer a Meta parar),
+    com remissão na seção 24 ("Webhook"); o código do webhook não mudou.
+  - *Aviso do topo fora da tela depois do diálogo (CONFIG-AVISO-FORA-DA-TELA-390):* o
+    `ConfirmButton` devolve o foco ao gatilho sem rolar a página (seção 15, "O que some leva o
+    foco a um alvo previsível").
 
 ### O que ficou para o dia da troca
 

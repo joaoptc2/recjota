@@ -21,10 +21,13 @@ Nenhum é bloqueante nem importante.
   têm corpo; a página avulsa, que tem, já declara os seus (ARQUITETURA §10).
 - `Clear-Site-Data` em "Sair". Motivo: opcional depois do `no-cache` da mídia (a revalidação sem
   sessão já dá 401); o logout é Server Action, que não grava esse cabeçalho com facilidade.
-- E-mail de cliente excluído enfileirado depois da limpeza da fila (corrida estreita) ou com o
-  Redis fora durante a exclusão: o job fica e a exclusão registra no log. Motivo: raro e visível
-  na Saúde do sistema (jobs falhados), onde se descarta; fechar a corrida pede trava entre a
-  exclusão e todo enfileiramento de e-mail (ARQUITETURA §30).
+- E-mail ou aviso no aparelho de cliente excluído que já estava sendo entregue no instante da
+  exclusão (passou pela conferência do worker antes do commit): sai, e o registro do job fica no
+  Redis com os dados até 24 h (concluído) ou 14 dias (falho); com o Redis fora durante a exclusão,
+  os jobs falhos e concluídos do cliente ficam até sair por idade (os que esperam, o worker
+  descarta sem enviar e limpa). Motivo: raro e registrado no log; o "Tentar de novo" num deles só
+  descarta e limpa; fechar a corrida pede trava entre a exclusão e toda entrega (ARQUITETURA §30,
+  "O que sai do Redis…").
 - Abrir direto, sem sessão, a URL de uma mídia: o 401 sem corpo e sem `Content-Type` vira download
   vazio no Chromium. Motivo: comportamento anterior, só pela barra de endereços; dar `text/plain`
   ao 401 se incomodar.

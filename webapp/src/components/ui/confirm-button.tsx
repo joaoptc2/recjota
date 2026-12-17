@@ -1,6 +1,6 @@
 'use client';
 
-import { type ReactNode, useState, useTransition } from 'react';
+import { type ReactNode, useRef, useState, useTransition } from 'react';
 import {
   ConnectionLostAlert,
   connectionFailureKind,
@@ -22,6 +22,14 @@ import { DialogClose, DialogContent, DialogRoot, DialogTrigger } from './dialog'
  * a tela inteira virar o "Erro 500" (ARQUITETURA, seção 15). O ideal é o
  * chamador tratar com `callActionSafely` e mostrar a recusa onde fizer
  * sentido; esta é a rede de segurança. Outro erro segue para a borda de cima.
+ *
+ * Ao fechar, o foco volta ao botão que abriu **sem rolar a página** (revisão E5,
+ * CONFIG-AVISO-FORA-DA-TELA-390; ARQUITETURA §15): o Radix devolve o foco com um `focus()`
+ * simples, que rolava a página de volta até o botão — no celular, com a linha no fim da lista,
+ * o aviso do topo que o `PageFeedbackProvider` acabara de trazer para a tela voltava a ficar
+ * acima da área visível (e, quando a ação tirava o botão da tela, o foco ia para o aviso sem
+ * que ninguém o visse). O aviso fica onde a pessoa o vê; o foco, no controle que ela escolheu
+ * (ou no aviso, se o botão saiu da tela).
  */
 export interface ConfirmButtonProps {
   /** Texto do botão que abre a confirmação. */
@@ -59,6 +67,7 @@ export function ConfirmButton({
   const [open, setOpen] = useState(false);
   const [lost, setLost] = useState<{ message: string; key: number } | null>(null);
   const [pending, startTransition] = useTransition();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   function confirm() {
     setLost(null);
@@ -90,11 +99,30 @@ export function ConfirmButton({
       <DialogTrigger asChild>
         {/* Focável mesmo indisponível: o diálogo devolve o foco a ele ao fechar, e a ação
             pode tê-lo deixado indisponível (a seleção esvaziou depois de excluir). */}
-        <Button variant={variant} className={className} disabled={disabled} focusableWhenDisabled>
+        <Button
+          ref={triggerRef}
+          variant={variant}
+          className={className}
+          disabled={disabled}
+          focusableWhenDisabled
+        >
           {children}
         </Button>
       </DialogTrigger>
-      <DialogContent title={title} description={description}>
+      <DialogContent
+        title={title}
+        description={description}
+        onCloseAutoFocus={(event) => {
+          // No lugar do `focus()` do Radix, que rola até o botão e tira da tela o aviso do topo.
+          // O botão que saiu da tela (a linha relida) não recebe nada: o resgate do
+          // `PageFeedbackProvider` leva o foco ao aviso.
+          event.preventDefault();
+          const trigger = triggerRef.current;
+          if (trigger?.isConnected) {
+            trigger.focus({ preventScroll: true });
+          }
+        }}
+      >
         {lost !== null && (
           <div className="mt-4">
             <ConnectionLostAlert key={lost.key}>{lost.message}</ConnectionLostAlert>

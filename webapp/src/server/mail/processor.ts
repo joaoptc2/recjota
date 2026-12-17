@@ -1,7 +1,15 @@
 import 'server-only';
 import { type Job, UnrecoverableError } from 'bullmq';
+import { and, eq } from 'drizzle-orm';
+import { systemContext } from '@/server/authz/context';
+import { tenantScope } from '@/server/authz/tenancy';
+import { getDb } from '@/server/db/client';
+import { clients } from '@/server/db/schema';
+import { scrubJobData } from '@/server/jobs/purge';
 import {
+  type DiscardedJobData,
   getRedis,
+  isDiscardedJob,
   type JobData,
   type JobName,
   whenRedisReady,
@@ -53,8 +61,11 @@ async function existingAttachments(rendered: RenderedMail): Promise<MailAttachme
  * transporte do `MAIL_DRIVER`. Uma tentativa só (padrão das filas).
  */
 
+/** O job `send-mail` com destinatários e dados (não o descartado, só com ids). */
+export type DeliverableMailJob = Exclude<JobData<typeof JobName.SendMail>, DiscardedJobData>;
+
 /** Monta e entrega um e-mail agora (worker e testes). */
-export async function deliverMail(job: MailJob | JobData<typeof JobName.SendMail>): Promise<void> {
+export async function deliverMail(job: MailJob | DeliverableMailJob): Promise<void> {
   if (!isMailTemplateName(job.template)) {
     throw new UnrecoverableError(
       `Template de e-mail desconhecido: "${job.template}". Declare-o em src/server/mail/templates/definitions.ts.`,
@@ -136,10 +147,52 @@ async function markDelivered(key: string, logger: Logger): Promise<void> {
   }
 }
 
+/**
+ * O cliente do marcador (`clientUlid`) não existe mais (excluído de vez pela LGPD)? O arquivado
+ * continua existindo: o e-mail sobre ele sai (o aviso de conta expirada de um cliente arquivado é
+ * legítimo e leva a `/painel`). Contexto de sistema explícito: o worker confere qualquer cliente.
+ */
+async function clientIsGone(clientUlid: string): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ id: clients.id })
+    .from(clients)
+    .where(and(tenantScope(systemContext(), clients.id), eq(clients.ulid, clientUlid)))
+    .limit(1);
+  return row === undefined;
+}
+
+const MAIL_DISCARDED_MESSAGE = 'E-mail descartado: o cliente citado não existe mais';
+
+/**
+ * Processador do `send-mail`. Antes de tudo (revisão E5, LGPD-RESTO-NA-FILA; ARQUITETURA §30), o
+ * e-mail cujo marcador `clientUlid` aponta para um cliente que não existe mais (excluído de vez) é
+ * descartado sem enviar e sem erro, com uma linha de log só com ids, e os dados do próprio job são
+ * reduzidos ao template e ao marcador (`scrubJobData`): o job em andamento na hora da exclusão, o
+ * que escapou da limpeza (Redis fora) e o falho que alguém devolve à fila pelo "Tentar de novo" não
+ * mandam nada e não guardam destinatário, nome nem legenda. O e-mail que já estava sendo entregue
+ * no instante da exclusão sai (a conferência veio antes dela).
+ */
 export const processSendMail: JobProcessor<typeof JobName.SendMail> = async (
   data,
   { job, logger },
 ) => {
+  if (isDiscardedJob(data)) {
+    logger.info(
+      { template: data.template, client_ulid: data.clientUlid ?? null },
+      MAIL_DISCARDED_MESSAGE,
+    );
+    return { sent: 0, skipped: 'gone' };
+  }
+  if (data.clientUlid !== undefined && (await clientIsGone(data.clientUlid))) {
+    // Só ids (nada de destinatário, nome do cliente ou legenda).
+    logger.info({ template: data.template, client_ulid: data.clientUlid }, MAIL_DISCARDED_MESSAGE);
+    await scrubJobData(
+      job,
+      { discarded: true, template: data.template, clientUlid: data.clientUlid },
+      logger,
+    );
+    return { sent: 0, skipped: 'gone' };
+  }
   const key = mailDeliveredKey(job);
   if (key !== null && (await wasDelivered(key, logger))) {
     logger.warn(

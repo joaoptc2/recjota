@@ -56,18 +56,26 @@ export async function ownerOfTest(label: string): Promise<string> {
 /**
  * Pessoa da equipe só do teste (criador, ativa, com sufixo aleatório): alvo de desativar/reativar
  * que nenhum outro teste, repetição (`--repeat-each`) ou worker toca (revisão E4; antes era um alvo
- * fixo por projeto do Playwright, e as repetições em paralelo se atropelavam).
+ * fixo por projeto do Playwright, e as repetições em paralelo se atropelavam). Com `lastInList`, o
+ * nome começa com "Zzz" e a linha fica no fim da lista de Configurações (em ordem de nome), abaixo
+ * da área visível (revisão E5); com `role`, outro papel da agência.
  */
-export async function agencyMemberOfTest(label: string): Promise<{ name: string; email: string }> {
+export async function agencyMemberOfTest(
+  label: string,
+  options: { lastInList?: boolean; role?: 'criador' | 'owner' } = {},
+): Promise<{ name: string; email: string }> {
   const tag = suffix();
-  const person = { name: `Alvo ${label} ${tag}`, email: `alvo-${label}-${tag}@agencia-e2e.test` };
+  const person = {
+    name: `${options.lastInList ? 'Zzz' : 'Alvo'} ${label} ${tag}`,
+    email: `alvo-${label}-${tag}@agencia-e2e.test`,
+  };
   await withDatabase((db) =>
     db.query(
       `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
          locale, is_active)
-       select $1, $2, $3, now(), password, 'agency', 'criador', 'America/Sao_Paulo', 'pt_BR', true
+       select $1, $2, $3, now(), password, 'agency', $5, 'America/Sao_Paulo', 'pt_BR', true
          from users where email = $4`,
-      [newUlid(), person.name, person.email, DEMO.owner.email],
+      [newUlid(), person.name, person.email, DEMO.owner.email, options.role ?? 'criador'],
     ),
   );
   return person;

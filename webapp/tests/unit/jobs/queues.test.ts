@@ -41,8 +41,8 @@ describe('definições de job', () => {
       JobPayloadError,
     );
     expect(
-      parseJobPayload(JobName.SendMail, { template: 'convite', to: ['a@b.com'] }).data,
-    ).toEqual({});
+      parseJobPayload(JobName.SendMail, { template: 'convite', to: ['a@b.com'] }),
+    ).toMatchObject({ data: {} });
   });
 
   it('recusa job desconhecido', () => {

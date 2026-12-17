@@ -1,5 +1,8 @@
-import type { Job } from 'bullmq';
+import { randomUUID } from 'node:crypto';
+import { type Job, Worker } from 'bullmq';
 import {
+  closeRedisConnection,
+  createRedisConnection,
   enqueue,
   getQueue,
   getRedis,
@@ -7,6 +10,7 @@ import {
   type JobPayload,
   jobDefinitions,
   type QueueName,
+  queuePrefix,
   whenRedisReady,
 } from '@/server/jobs/queues';
 import { startWorker } from '@/worker/main';
@@ -26,6 +30,23 @@ export interface FailingJob<N extends JobName = JobName> {
 }
 
 export async function createFailedJobs(items: readonly FailingJob[]): Promise<Job[]> {
+  return runJobs(items, 'failed');
+}
+
+/**
+ * Jobs concluídos de verdade, com o histórico padrão das filas (24 h, `removeOnComplete`): sobe um
+ * worker cujos processadores só devolvem um valor, enfileira e espera cada um terminar.
+ */
+export async function createCompletedJobs(
+  items: ReadonlyArray<Pick<FailingJob, 'name' | 'payload'>>,
+): Promise<Job[]> {
+  return runJobs(items, 'completed');
+}
+
+async function runJobs(
+  items: ReadonlyArray<FailingJob>,
+  outcome: 'failed' | 'completed',
+): Promise<Job[]> {
   const processors: ProcessorRegistry = {};
   for (const item of items) {
     (processors as Record<string, JobProcessor<JobName>>)[item.name] = async (data, context) => {
@@ -33,20 +54,23 @@ export async function createFailedJobs(items: readonly FailingJob[]): Promise<Jo
       if (spec?.before !== undefined) {
         await (spec.before as JobProcessor<JobName>)(data, context);
       }
+      if (outcome === 'completed') {
+        return { ok: true };
+      }
       throw new Error(spec?.message ?? 'Boom');
     };
   }
   const queues = [...new Set(items.map((item) => jobDefinitions[item.name].queue))] as QueueName[];
   const handle = await startWorker({ processors, schedulers: [], queues });
   try {
-    const failed = new Set<string>();
+    const finished = new Set<string>();
     const done = new Promise<void>((resolve) => {
       for (const worker of handle.workers) {
-        worker.on('failed', (job) => {
+        worker.on(outcome, (job: Job | undefined) => {
           if (job?.id !== undefined) {
-            failed.add(`${worker.name}:${job.id}`);
+            finished.add(`${worker.name}:${job.id}`);
           }
-          if (failed.size >= items.length) {
+          if (finished.size >= items.length) {
             resolve();
           }
         });
@@ -77,4 +101,37 @@ export async function obliterateQueues(queues: readonly QueueName[]): Promise<vo
   for (const name of queues) {
     await getQueue(name).obliterate({ force: true });
   }
+}
+
+/**
+ * Um job em andamento: um worker manual (sem processador) pega o próximo job da fila e o mantém
+ * travado, como o worker real no meio do processamento — a limpeza da exclusão não o alcança.
+ * `fail` grava a falha com o mesmo token (a trava do worker) e `close` encerra o worker manual.
+ */
+export interface ActiveJob {
+  job: Job;
+  fail(message: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export async function takeActiveJob(queue: QueueName): Promise<ActiveJob> {
+  const connection = createRedisConnection({ blocking: true });
+  const worker = new Worker(queue, null, { connection, prefix: queuePrefix(), autorun: false });
+  const token = randomUUID();
+  const job = (await worker.getNextJob(token, { block: false })) as Job | undefined;
+  if (job === undefined) {
+    await worker.close();
+    await closeRedisConnection(connection);
+    throw new Error(`Nenhum job esperando na fila ${queue}.`);
+  }
+  return {
+    job,
+    fail: async (message) => {
+      await job.moveToFailed(new Error(message), token, false);
+    },
+    close: async () => {
+      await worker.close();
+      await closeRedisConnection(connection);
+    },
+  };
 }

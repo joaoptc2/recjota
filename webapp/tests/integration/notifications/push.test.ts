@@ -12,7 +12,7 @@ import {
 import { clientRestrictedContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
 import { clients, pushSubscriptions, sessions, users } from '@/server/db/schema';
-import { getQueue, JobName, QueueName } from '@/server/jobs/queues';
+import { getQueue, JobName, parseJobPayload, QueueName } from '@/server/jobs/queues';
 import { DomainError, ForbiddenError, ValidationError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
@@ -23,6 +23,7 @@ import {
   subscribeToPush,
   unsubscribeFromPush,
 } from '@/server/modules/notifications/actions/push-subscriptions';
+import { retryFailedJob } from '@/server/modules/system/actions/retry-failed-job';
 import { logout } from '@/server/modules/users/actions/logout';
 import { requestPasswordReset } from '@/server/modules/users/actions/request-password-reset';
 import { resetPassword } from '@/server/modules/users/actions/reset-password';
@@ -34,10 +35,13 @@ import { PUSH_SUBSCRIPTIONS_PER_USER } from '@/server/push/subscriptions';
 import { ApprovalStatus, RoleName } from '@/shared/enums';
 import { PUSH_MESSAGES, publishFailedPush } from '@/shared/rules/push';
 import { PUSH_SCHEMA_MESSAGES } from '@/shared/schemas/push';
+import { startWorker } from '@/worker/main';
+import { processors } from '@/worker/processors';
 import { approvalScenario, readyPost, tokenOf } from '../../helpers/approvals';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createPost, createUser, FACTORY_PASSWORD } from '../../helpers/factories';
+import { takeActiveJob } from '../../helpers/failed-jobs';
 import { type FetchMock, mockFetch } from '../../helpers/http';
 import { captureLogger } from '../../helpers/log-capture';
 import { linkIn, mailsTo, useInlineMail } from '../../helpers/mail';
@@ -771,9 +775,18 @@ describe('o worker descarta o aviso de post ou cliente que não existe mais (rev
       clientUlid: client.ulid,
     };
     const capture = captureLogger();
-    const context = { job: {} as Job, logger: capture.logger };
+    // O que o descarte grava no próprio job (revisão E5): só ids, sem o título e a legenda.
+    const scrubbed: unknown[] = [];
+    const fakeJob = {
+      id: 'job-de-teste',
+      updateData: async (data: unknown) => {
+        scrubbed.push(data);
+      },
+    } as unknown as Job;
+    const context = { job: fakeJob, logger: capture.logger };
     http.on('POST', device.endpoint).reply('', { status: 201 });
     expect(await processSendPush(job, context)).toEqual({ sent: 1, removed: 0, failed: 0 });
+    expect(scrubbed).toEqual([]);
     http.assertDone();
     const gone = { sent: 0, removed: 0, failed: 0, skipped: 'gone' };
 
@@ -806,6 +819,91 @@ describe('o worker descarta o aviso de post ou cliente que não existe mais (rev
     expect(lines[3]).toMatchObject({ client_ulid: null, citados: [post.ulid] });
     expect(capture.text()).not.toContain('Cliente Que Sai');
     expect(capture.text()).not.toContain('Legenda que não pode vazar');
+    // Cada descarte reduziu o job aos ids (revisão E5, LGPD-RESTO-NA-FILA).
+    const ids = { discarded: true, userId: member.id, url: job.url, tag: job.tag };
+    expect(scrubbed).toEqual([
+      { ...ids, clientUlid: client.ulid },
+      { ...ids, clientUlid: client.ulid },
+      { ...ids, url: '/painel', tag: 'aviso', clientUlid: client.ulid },
+      ids,
+    ]);
+    expect(JSON.stringify(scrubbed)).not.toContain('Cliente Que Sai');
+    expect(JSON.stringify(scrubbed)).not.toContain('Legenda que não pode vazar');
+  });
+
+  it('aviso em andamento na hora da exclusão (a limpeza não alcança o job travado): o worker o descarta e tira o título e a legenda do próprio job; falhando depois (trava perdida), o registro falho só tem ids, e o "Tentar de novo" nele só o descarta outra vez, sem envio (revisão E5, LGPD-RESTO-NA-FILA)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const member = await createUser({ role: RoleName.Gestor });
+    await subscribeDevice(member);
+    const client = await createClient({ name: 'Cliente Sonda Sai' });
+    const post = await createPost({ clientId: client.id, caption: 'Legenda sonda privada' });
+    await getQueue(QueueName.Push).add(JobName.SendPush, {
+      userId: member.id,
+      ...publishFailedPush({
+        clientName: client.name,
+        caption: post.caption,
+        typeLabel: 'Imagem',
+        postUlid: post.ulid,
+        version: 1,
+      }),
+      clientUlid: client.ulid,
+    });
+    const active = await takeActiveJob(QueueName.Push);
+    const jobId = String(active.job.id);
+    const stored = async () => (await getQueue(QueueName.Push).getJob(jobId))?.data;
+    try {
+      await eraseClient(client.id, { causerId: owner.id, logger: log });
+      // Travado pelo worker, o job continua no Redis com o nome e a legenda.
+      expect(JSON.stringify(await stored())).toContain('Cliente Sonda Sai');
+
+      const capture = captureLogger();
+      const data = parseJobPayload(JobName.SendPush, active.job.data);
+      expect(await processSendPush(data, { job: active.job, logger: capture.logger })).toEqual({
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        skipped: 'gone',
+      });
+      const ids = {
+        discarded: true,
+        userId: member.id,
+        url: `/painel/posts/${post.ulid}`,
+        tag: data.tag,
+        clientUlid: client.ulid,
+      };
+      expect(await stored()).toEqual(ids);
+      expect(capture.text()).not.toContain('Cliente Sonda Sai');
+
+      // A gravação do resultado falha depois (trava perdida): o falho fica 14 dias, só com ids.
+      await active.fail('trava perdida');
+    } finally {
+      await active.close();
+    }
+    const failed = await getQueue(QueueName.Push).getFailed(0, -1);
+    expect(failed.map((job) => job.data)).toEqual([
+      expect.objectContaining({ discarded: true, userId: member.id }),
+    ]);
+    expect(JSON.stringify(failed.map((job) => job.data))).not.toMatch(
+      /Cliente Sonda Sai|Legenda sonda privada|Post não publicado/,
+    );
+
+    // "Tentar de novo": o worker só o descarta de novo; nada sai para o aparelho.
+    await retryFailedJob(await contextFor(owner), { ref: `${QueueName.Push}:${jobId}` });
+    const handle = await startWorker({ processors, schedulers: [], queues: [QueueName.Push] });
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(await getQueue(QueueName.Push).getJobState(jobId)).toBe('completed');
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+    } finally {
+      await handle.stop();
+    }
+    const done = await getQueue(QueueName.Push).getJob(jobId);
+    expect(done?.returnvalue).toEqual({ sent: 0, removed: 0, failed: 0, skipped: 'gone' });
+    expect(done?.data).toEqual(expect.objectContaining({ discarded: true }));
+    expect(http.calls()).toEqual([]);
   });
 
   it('aviso que não cita post nem cliente (sem ULID e sem marcador) segue como antes', async () => {

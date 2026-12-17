@@ -593,6 +593,137 @@ test('Configurações: admin que tenta desativar o proprietário recebe o erro n
   await expect(owner).not.toContainText('Desativado');
 });
 
+/**
+ * O aviso do topo inteiro na área visível, entre o cabeçalho fixo (celular) e a barra inferior
+ * (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390). Mede dois quadros depois de o diálogo fechar: o
+ * `focus()` com que o Radix devolvia o foco ao botão rolava a página de volta até ele logo depois.
+ */
+async function expectFeedbackOnScreen(page: Page, testId: 'page-success' | 'page-error') {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  const alert = page.getByTestId(testId);
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  const box = await alert.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const header = document.querySelector('header');
+    const sticky = header !== null && getComputedStyle(header).position === 'sticky';
+    const nav = document.querySelector('[data-testid="bottom-nav"]')?.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      limitTop: sticky ? (header?.getBoundingClientRect().bottom ?? 0) : 0,
+      limitBottom: nav !== undefined && nav.height > 0 ? nav.top : window.innerHeight,
+    };
+  });
+  expect(box.top, 'atrás do cabeçalho').toBeGreaterThanOrEqual(box.limitTop - 0.5);
+  expect(box.bottom, 'atrás da barra inferior').toBeLessThanOrEqual(box.limitBottom + 0.5);
+}
+
+/** Leva o botão à tela e confere o cenário: o topo da página (onde o aviso aparece) ficou fora. */
+async function scrollFarFromFeedback(page: Page, button: Locator) {
+  await waitForHydration(button);
+  await button.scrollIntoViewIfNeeded();
+  const feedbackBottom = await page
+    .getByTestId('page-feedback')
+    .evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(feedbackBottom, 'a linha precisa estar longe do aviso do topo').toBeLessThan(0);
+}
+
+test('Configurações com a pessoa no fim da lista: depois de confirmar "Desativar" no diálogo, o aviso do topo fica na área visível, fora do cabeçalho fixo e da barra inferior, com o foco nele — o neutro "já estava desativado(a)" e o normal (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)', async ({
+  page,
+}) => {
+  // Alvos só deste teste, com nome que fica no fim da lista (em ordem de nome).
+  const stale = await agencyMemberOfTest('fim-neutro', { lastInList: true });
+  const normal = await agencyMemberOfTest('fim', { lastInList: true });
+  await login(page, await ownerOfTest('aviso-fim'));
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/configuracoes');
+
+  for (const [target, message] of [
+    [stale, `${stale.name} já estava desativado(a). Nada mudou.`],
+    [normal, `${normal.name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`],
+  ] as const) {
+    const row = page.getByTestId('agency-user').filter({ hasText: target.email });
+    await expect(row).toContainText('Ativo');
+    if (target === stale) {
+      // Outra pessoa a desativou depois que a página abriu: a tela ainda mostra "Desativar".
+      await withDatabase((db) =>
+        db.query('update users set is_active = false where email = $1', [stale.email]),
+      );
+    }
+    const button = row.getByRole('button', { name: 'Desativar' });
+    await scrollFarFromFeedback(page, button);
+    await button.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Desativar' }).click();
+    await expect(page.getByTestId('page-success')).toHaveText(message);
+    // A linha relida troca o botão que abriu o diálogo por "Ativar": o foco vai ao aviso.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Ativar' })).toBeVisible();
+    await expect(page.getByTestId('page-feedback')).toBeFocused();
+    await expectFeedbackOnScreen(page, 'page-success');
+    await expect(page.getByTestId('page-feedback')).toBeFocused();
+  }
+  expect(await isActiveInDatabase(stale.email)).toBe(false);
+  expect(await isActiveInDatabase(normal.email)).toBe(false);
+});
+
+test('Configurações, recusa com o botão ainda na tela: o admin que tenta desativar um proprietário no fim da lista vê o erro do topo na área visível, e o foco volta ao botão que escolheu, sem a página rolar de volta (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)', async ({
+  page,
+}) => {
+  const owner = await agencyMemberOfTest('dono-fim', { lastInList: true, role: 'owner' });
+  await login(page, E2E_USERS.admin.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/configuracoes');
+  const row = page.getByTestId('agency-user').filter({ hasText: owner.email });
+  const button = row.getByRole('button', { name: 'Desativar' });
+  await scrollFarFromFeedback(page, button);
+  await button.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Desativar' }).click();
+  await expect(page.getByTestId('page-error')).toHaveText(
+    'Só o proprietário da agência pode desativar outro proprietário.',
+  );
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(button).toBeFocused();
+  await expectFeedbackOnScreen(page, 'page-error');
+  await expect(button).toBeFocused();
+  expect(await isActiveInDatabase(owner.email)).toBe(true);
+});
+
+test('página do cliente, convite no fim da página: depois de confirmar "Cancelar convite" no diálogo, o aviso do topo fica na área visível, fora das barras fixas, com o foco nele (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)', async ({
+  page,
+}) => {
+  const client = await planningClient(`Cliente Aviso ${suffix()}`);
+  const email = `convite-fim-${suffix()}@cliente-e2e.test`;
+  await withDatabase((db) =>
+    db.query(
+      `insert into invitations (ulid, token, email, name, type, role, client_id, expires_at)
+       values ($1, $2, $3, 'Convidada do fim', 'client', 'client_viewer', $4,
+               now() + interval '7 days')`,
+      [newUlid(), randomBytes(32).toString('hex'), email, client.id],
+    ),
+  );
+  await login(page, await ownerOfTest('aviso-convite'));
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/clientes/${client.ulid}`);
+  const pending = page.getByRole('listitem').filter({ hasText: email });
+  const cancel = pending.getByRole('button', { name: 'Cancelar' });
+  await scrollFarFromFeedback(page, cancel);
+  await cancel.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancelar convite' }).click();
+  await expect(page.getByTestId('page-success')).toHaveText(
+    `Convite de ${email} cancelado. O link deixou de funcionar.`,
+  );
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(pending).toHaveCount(0);
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+  await expectFeedbackOnScreen(page, 'page-success');
+  await expect(page.getByTestId('page-feedback')).toBeFocused();
+});
+
 test('texto além do limite: o campo para no maxLength e um corpo acima de 1 MB não vira a página de erro 500', async ({
   page,
 }, testInfo) => {

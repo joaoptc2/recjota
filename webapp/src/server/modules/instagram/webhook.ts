@@ -265,9 +265,11 @@ export function webhookJobMentionsAccounts(
 
 /**
  * Exclusão LGPD (ARQUITETURA §30; revisão E4): tira da fila `default` os eventos ainda não
- * processados ou falhos (7 dias) das contas do cliente excluído. Sem isso, o "Tentar de novo"
- * gravava depois da exclusão a auditoria do evento — sem conta, com o comentário — por 365 dias.
- * Devolve quantos saíram; Redis fora lança.
+ * processados ou falhos (7 dias) das contas do cliente excluído (os concluídos já saem do Redis ao
+ * terminar). Sem isso, o "Tentar de novo" gravava depois da exclusão a auditoria do evento — sem
+ * conta, com o comentário — por 365 dias. O evento que chega depois da exclusão continua registrado
+ * como o de conta desconhecida, como no Laravel (INSTAGRAM-130; §30). Devolve quantos saíram; Redis
+ * fora lança.
  */
 export async function purgeAccountWebhookJobs(
   externalIds: ReadonlySet<string>,

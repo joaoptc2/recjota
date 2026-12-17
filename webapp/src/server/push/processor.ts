@@ -4,8 +4,8 @@ import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { clients, posts, pushSubscriptions, users } from '@/server/db/schema';
-import { ulidsIn } from '@/server/jobs/purge';
-import type { JobData, JobName } from '@/server/jobs/queues';
+import { scrubJobData, ulidsIn } from '@/server/jobs/purge';
+import { isDiscardedJob, type JobData, type JobName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 import { pushEndpointHost } from '@/shared/rules/push';
 import type { JobProcessor } from '@/worker/processors';
@@ -29,7 +29,11 @@ import { deliverWebPush } from './transport';
  * mais — cliente excluído de vez, que leva os posts —, ou se o post ou o cliente foi excluído
  * (soft delete: post na lixeira, cliente arquivado), o aviso é descartado sem erro e sem envio,
  * com uma linha de log só com ids: o job que escapou da limpeza da exclusão (em andamento, numa
- * corrida, ou com o Redis fora na hora) não entrega o nome e a legenda do cliente apagado.
+ * corrida, ou com o Redis fora na hora) não entrega o nome e a legenda do cliente apagado. E o
+ * descarte limpa o próprio job (revisão E5, LGPD-RESTO-NA-FILA): o título e o texto saem dos dados
+ * no Redis (`scrubJobData`), ficando só o usuário, o caminho, a tag e o marcador — o registro
+ * concluído (24 h) ou falho (14 dias) não guarda o nome nem a legenda, e rodá-lo de novo
+ * ("Tentar de novo") só o descarta outra vez.
  */
 
 export interface PushJobResult {
@@ -161,7 +165,19 @@ export async function sendPushToUser(
   return result;
 }
 
-export const processSendPush: JobProcessor<typeof JobName.SendPush> = async (data, { logger }) => {
+export const processSendPush: JobProcessor<typeof JobName.SendPush> = async (
+  data,
+  { job, logger },
+) => {
+  const discarded = { sent: 0, removed: 0, failed: 0, skipped: 'gone' } satisfies PushJobResult;
+  if (isDiscardedJob(data)) {
+    // Já descartado e limpo antes (o "Tentar de novo" de um job que falhou depois do descarte).
+    logger.info(
+      { user_id: data.userId, client_ulid: data.clientUlid ?? null },
+      'Push descartado: o post ou o cliente citado não existe mais',
+    );
+    return discarded;
+  }
   const gone = await goneCitedRecords(data);
   if (gone.length > 0) {
     // Só ids (nada do título nem da legenda).
@@ -169,7 +185,18 @@ export const processSendPush: JobProcessor<typeof JobName.SendPush> = async (dat
       { user_id: data.userId, client_ulid: data.clientUlid ?? null, citados: gone },
       'Push descartado: o post ou o cliente citado não existe mais',
     );
-    return { sent: 0, removed: 0, failed: 0, skipped: 'gone' } satisfies PushJobResult;
+    await scrubJobData(
+      job,
+      {
+        discarded: true,
+        userId: data.userId,
+        url: data.url,
+        tag: data.tag,
+        ...(data.clientUlid === undefined ? {} : { clientUlid: data.clientUlid }),
+      },
+      logger,
+    );
+    return discarded;
   }
   // O marcador fica no job: o aparelho só recebe título, texto, caminho e tag.
   const result = await sendPushToUser(data, logger);
