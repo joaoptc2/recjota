@@ -1,7 +1,11 @@
 /**
  * Textos das páginas de erro, copiados do Laravel (`resources/views/errors`,
  * TELAS-188 a TELAS-195, AUTH-127 a AUTH-131): o que aconteceu e o que
- * fazer. O 503 troca as instruções do hPanel pelas da VPS (Adaptação 2).
+ * fazer. O 503 é a página que o Caddy mostra com o web fora do ar (deploy,
+ * reinício; `docker/Caddyfile`, `handle_errors`, TELAS-194): o "o que
+ * aconteceu" cobre o reinício além da atualização, e o teste
+ * `tests/unit/ui/maintenance-page.test.ts` confere que o Caddyfile repete
+ * estes textos.
  */
 export interface ErrorContent {
   code: number;
@@ -56,7 +60,8 @@ export const ERROR_CONTENT = {
   503: {
     code: 503,
     title: 'O sistema está em manutenção',
-    happened: 'Estamos atualizando o sistema; volta em poucos minutos.',
+    happened:
+      'O sistema está sendo atualizado ou reiniciado e não respondeu agora; volta em poucos minutos.',
     whatToDo:
       'Aguarde e recarregue a página. Posts agendados continuam na fila e saem assim que a manutenção terminar.',
     actionLabel: 'Tentar de novo',

@@ -26,7 +26,7 @@ const log = createLogger({ module: 'cloud', route: 'oauth' });
 function redirect(location: string, status = 302): Response {
   return new Response(null, {
     status,
-    headers: { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    headers: { Location: location, 'Cache-Control': 'no-store' },
   });
 }
 

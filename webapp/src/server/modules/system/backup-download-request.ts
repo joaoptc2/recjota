@@ -25,7 +25,7 @@ import { openBackupDownload } from './backups';
 function redirect(location: string): Response {
   return new Response(null, {
     status: 302,
-    headers: { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    headers: { Location: location, 'Cache-Control': 'no-store' },
   });
 }
 

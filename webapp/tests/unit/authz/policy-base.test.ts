@@ -74,6 +74,8 @@ describe('base das policies (TenantAware)', () => {
   it('contexto de sistema passa; contexto do link mágico não tem usuário', () => {
     expect(allows(systemContext(), Permission.ClientsDelete, 5)).toBe(true);
     expect(canAccessClient(systemContext(), 5)).toBe(true);
+    // Cliente nulo nunca é alcançado, nem pelo contexto de sistema (AUTH-076).
+    expect(canAccessClient(systemContext(), null)).toBe(false);
     const magic = clientRestrictedContext(7);
     expect(canAccessClient(magic, 7)).toBe(true);
     expect(canAccessClient(magic, 8)).toBe(false);

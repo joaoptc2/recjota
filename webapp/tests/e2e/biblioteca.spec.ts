@@ -637,7 +637,7 @@ async function liveAssets(clientId: number): Promise<number> {
 const offline = (route: Route) =>
   route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
 
-test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para confirmar, o nome fica e o foco não cai no <body> (B-19)', async ({
+test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para confirmar, o nome fica e o foco não cai no <body>; no topo, o erro toma o lugar do sucesso (B-19, TELAS-385)', async ({
   page,
 }) => {
   const library = await libraryClient('sem-rede', 2);
@@ -674,6 +674,9 @@ test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para con
   await expect(page.getByTestId('page-error')).toContainText(
     'Sem conexão com o servidor: não deu para confirmar se as mídias foram excluídas.',
   );
+  // Um retorno só no alerta do topo: o erro novo substitui o sucesso de antes (TELAS-385).
+  await expect(page.getByTestId('page-success')).toHaveCount(0);
+  await expect(page.getByTestId('page-feedback').locator(':scope > *')).toHaveCount(1);
   await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
   expect(await liveAssets(library.id)).toBe(2);
@@ -755,4 +758,47 @@ test('entrar numa pasta pelo chip e voltar por "Todas as mídias" pelo teclado: 
   await focusLeftBody();
   await expect(current).toHaveText('Todas as mídias');
   await expect(current).toBeFocused();
+});
+
+test('a busca não empilha uma entrada por letra e Voltar desfaz a troca de página (TELAS-422)', async ({
+  page,
+}) => {
+  const library = await libraryClient('Voltar', 25);
+  const tag = library.files[0]?.split('-')[1] ?? '';
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await openLibrary(page, `/painel/biblioteca?cliente=${library.ulid}`);
+  const pagination = page.getByRole('navigation', { name: 'Paginação' });
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
+
+  // A busca reescreve o endereço (router.replace) enquanto se digita: nenhuma entrada nova no
+  // histórico, nem uma por letra.
+  const entries = () => page.evaluate(() => window.history.length);
+  const before = await entries();
+  const field = page.getByLabel('Buscar');
+  await field.click();
+  await field.pressSequentially(tag, { delay: 120 });
+  await expect(page).toHaveURL((url) => url.searchParams.get('busca') === tag);
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
+  expect(await entries()).toBe(before);
+
+  // A paginação é feita de links: "Próxima" empilha e "Voltar" desfaz, com a busca mantida.
+  const next = pagination.getByRole('link', { name: 'Próxima' });
+  await waitForHydration(next);
+  await next.click();
+  await expect(page).toHaveURL(/[?&]pagina=2/);
+  await expect(pagination).toContainText('Mostrando 25–25 de 25');
+  expect(await entries()).toBe(before + 1);
+
+  await page.goBack();
+  await expect(page).not.toHaveURL(/[?&]pagina=2/);
+  await expect(page).toHaveURL((url) => url.searchParams.get('busca') === tag);
+  await expect(pagination).toContainText('Mostrando 1–24 de 25');
+  await expect(field).toHaveValue(tag);
+  // O FocusAfterNavigation devolve o foco num requestAnimationFrame: a leitura espera por ele.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body))
+    .toBe(false);
+  await page.goForward();
+  await expect(pagination).toContainText('Mostrando 25–25 de 25');
 });

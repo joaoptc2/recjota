@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Alert, EmptyState, Stat } from '@/components/ui/display';
+import { Alert, Badge, EmptyState, NEUTRAL_BADGE, Stat } from '@/components/ui/display';
 import { Field, Input } from '@/components/ui/form';
 import { Pagination } from '@/components/ui/pagination';
 import { mobileColumns, Table, type TableColumn } from '@/components/ui/table';
@@ -115,6 +115,78 @@ describe('componentes de UI', () => {
     const html = renderToStaticMarkup(<Alert type="error">Falhou.</Alert>);
     expect(html).toContain('role="status"');
     expect(html).toContain('bg-rose-50');
+
+    // Os três tipos do `x-alert` do Laravel (TELAS-047), com as mesmas classes nos dois
+    // temas; o padrão é `info`.
+    const tones = {
+      info: 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-200',
+      success:
+        'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200',
+      error:
+        'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200',
+    } as const;
+    for (const [type, classes] of Object.entries(tones) as [keyof typeof tones, string][]) {
+      const alert = renderToStaticMarkup(<Alert type={type}>Texto</Alert>);
+      const own = /^<div role="status" class="([^"]*)"/.exec(alert)?.[1]?.split(/\s+/) ?? [];
+      expect(own, type).toEqual(expect.arrayContaining(classes.split(' ')));
+      expect(own, type).toEqual(
+        expect.arrayContaining(['rounded-lg', 'border', 'px-4', 'py-3', 'text-sm']),
+      );
+    }
+    expect(renderToStaticMarkup(<Alert>Texto</Alert>)).toContain('bg-sky-50');
+
+    // Divergência (ARQUITETURA §15): dentro de uma região que já anuncia, sem o papel —
+    // o leitor de tela não lê o mesmo texto duas vezes.
+    const quiet = renderToStaticMarkup(
+      <Alert type="success" live={false}>
+        Salvo.
+      </Alert>,
+    );
+    expect(quiet).not.toContain('role=');
+    expect(quiet).toContain('bg-emerald-50');
+  });
+
+  it('indicador: rótulo em maiúsculas de 12 px, valor de 24 px, dica opcional e os tons default, alert, warn e good do x-stat (TELAS-048)', () => {
+    const tones = {
+      default: 'text-slate-900 dark:text-slate-50',
+      alert: 'text-rose-600 dark:text-rose-400',
+      warn: 'text-amber-600 dark:text-amber-400',
+      good: 'text-emerald-600 dark:text-emerald-400',
+    } as const;
+    for (const [tone, classes] of Object.entries(tones) as [keyof typeof tones, string][]) {
+      const html = renderToStaticMarkup(<Stat label="Alcance" value="1.234" tone={tone} />);
+      expect(html, tone).toMatch(/^<div class="card p-4">/);
+      expect(html, tone).toContain(
+        '<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Alcance</p>',
+      );
+      expect(html, tone).toContain(`<p class="mt-1 text-2xl font-semibold ${classes}">1.234</p>`);
+      // Sem dica, nenhum terceiro parágrafo.
+      expect(html.match(/<p /g), tone).toHaveLength(2);
+    }
+    expect(renderToStaticMarkup(<Stat label="Alcance" value="1" />)).toContain(tones.default);
+    expect(
+      renderToStaticMarkup(<Stat label="Alcance" value="1" hint="últimos 30 dias" />),
+    ).toContain('<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">últimos 30 dias</p>');
+  });
+
+  it('selo: span .badge com o cinza do x-badge do Laravel por padrão e a cor que a tela passar (TELAS-416)', () => {
+    expect(renderToStaticMarkup(<Badge>Ativo</Badge>)).toBe(
+      '<span class="badge bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300 dark:ring-slate-400/30">Ativo</span>',
+    );
+    expect(NEUTRAL_BADGE).toBe(
+      'bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300 dark:ring-slate-400/30',
+    );
+    const colored = renderToStaticMarkup(
+      <Badge classes={PostStatus.badgeClasses(PostStatus.Approved)}>Aprovado</Badge>,
+    );
+    expect(colored).toBe(
+      `<span class="badge ${PostStatus.badgeClasses(PostStatus.Approved)}">Aprovado</span>`,
+    );
+    // A classe .badge é a do app.css do Laravel.
+    const css = readFileSync(join(__dirname, '..', '..', '..', 'src/app/globals.css'), 'utf8');
+    expect(/\.badge\s*\{\s*@apply ([^;]*);/.exec(css)?.[1]).toBe(
+      'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset',
+    );
   });
 
   it('campo com erro mostra a mensagem abaixo com o id ligado ao campo', () => {

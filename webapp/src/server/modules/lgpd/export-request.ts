@@ -92,6 +92,12 @@ const EXPORT_LIMIT_PAGE: FailurePage = {
   todo: LGPD_MESSAGES.exportWaitTodo,
 };
 
+/** Página do 503 (banco ou fila sem resposta): texto próprio, sem a página de manutenção. */
+const EXPORT_UNAVAILABLE_PAGE: FailurePage = {
+  heading: LGPD_MESSAGES.exportUnavailableTitle,
+  todo: LGPD_MESSAGES.exportUnavailableTodo,
+};
+
 /** Página do 413 (corpo maior do que o formulário manda). */
 const EXPORT_TOO_LARGE_PAGE: FailurePage = {
   heading: 'Pedido de exportação inválido',
@@ -212,6 +218,13 @@ export async function handleClientExport(request: Request, clientUlid: string): 
       return failure(request, 429, error.message, back, { 'Retry-After': '60' }, EXPORT_LIMIT_PAGE);
     }
     logger.error({ err: error }, 'Exportação LGPD: não foi possível começar');
-    return failure(request, 503, LGPD_MESSAGES.exportUnavailable, back);
+    return failure(
+      request,
+      503,
+      LGPD_MESSAGES.exportUnavailable,
+      back,
+      {},
+      EXPORT_UNAVAILABLE_PAGE,
+    );
   }
 }

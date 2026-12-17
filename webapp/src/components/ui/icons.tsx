@@ -13,7 +13,7 @@ import {
   Menu,
   PenLine,
   Settings,
-  SquareCheck,
+  SquareCheckBig,
   Sun,
   Users,
 } from 'lucide-react';
@@ -27,7 +27,8 @@ export const ICONS = {
   dashboard: LayoutDashboard,
   clients: Users,
   calendar: Calendar,
-  approvals: SquareCheck,
+  /** O visto sai do quadrado aberto, como no Laravel (o `SquareCheck` é outro desenho). */
+  approvals: SquareCheckBig,
   media: Image,
   tasks: ListChecks,
   reports: ChartLine,

@@ -188,6 +188,33 @@ describe('título da aba no 403 e no 404 das páginas que tinham metadata fixo (
     }
   });
 
+  it('telas de índice e o Novo post autorizam sem registro: sem papel, todas dão o acesso negado; com o papel, o próprio título (AUTH-176)', async () => {
+    const acme = await createClient({ name: 'Acme Café' });
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [acme] });
+    const roleless = await createUser({ type: UserType.Agency });
+
+    const pages: Array<[string, (props: ReturnType<typeof byQuery>) => Promise<unknown>]> = [
+      ['Clientes', () => clientsMetadata()],
+      ['Aprovações', approvalsMetadata],
+      ['Calendário', calendarMetadata],
+      ['Biblioteca', libraryMetadata],
+      ['Tarefas', tasksMetadata],
+      ['Campanhas', campaignsMetadata],
+      ['Briefings', briefsMetadata],
+      ['Relatórios', reportsMetadata],
+      ['Novo post', newPostMetadata],
+    ];
+    await signIn(gestor.id);
+    for (const [title, metadata] of pages) {
+      expect(await metadata(byQuery({})), title).toEqual({ title });
+    }
+    await signIn(roleless.id);
+    for (const [title, metadata] of pages) {
+      expect(await metadata(byQuery({})), title).toEqual(FORBIDDEN_TITLE);
+      expect(await metadata(byQuery({ cliente: acme.ulid })), title).toEqual(FORBIDDEN_TITLE);
+    }
+  });
+
   it('áreas do papel: Configurações e Novo cliente negam para a gestora; Integrações, para a criadora; o usuário do cliente sem papel não abre Aprovações nem Relatórios do portal (TELAS-419)', async () => {
     const acme = await createClient({ name: 'Acme Café' });
     const owner = await createUser({ role: RoleName.Owner });

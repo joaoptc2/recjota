@@ -15,10 +15,17 @@ const loadInvitation = cache((token: string) =>
   withPageErrors(() => getInvitationForAcceptance(token)),
 );
 
-/** Convite inválido → 404 também no título da aba. */
+/**
+ * Convite inválido → 404 também no título da aba. Quem está logado vai à sua área antes de
+ * olhar o convite, como o `guest` do Laravel (TELAS-002). Reforço: a página já redireciona (e o
+ * redirecionamento dela vence o 404 do metadata, no navegador e no caminho dos robôs que só leem
+ * HTML); aqui o metadata também nem lê o convite de quem está logado (ARQUITETURA §15).
+ */
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
+  await redirectIfAuthenticated();
   await loadInvitation((await params).token);
-  return { title: 'Aceitar convite', robots: { index: false } };
+  // Sem `robots` próprio: vale o `noindex, nofollow` do layout raiz (TELAS-390).
+  return { title: 'Aceitar convite' };
 }
 
 /**

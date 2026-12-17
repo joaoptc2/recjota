@@ -4,7 +4,8 @@ import { ResetPasswordForm } from '@/components/auth/auth-forms';
 import { GuestShell } from '@/components/layout/guest-shell';
 import { redirectIfAuthenticated } from '@/server/auth/current-user';
 
-export const metadata: Metadata = { title: 'Nova senha', robots: { index: false } };
+// Sem `robots` próprio: vale o `noindex, nofollow` do layout raiz (TELAS-390).
+export const metadata: Metadata = { title: 'Nova senha' };
 
 type Params = Promise<{ token: string }>;
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;

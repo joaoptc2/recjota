@@ -3,8 +3,9 @@
 # Os cabeçalhos de segurança (CSP com nonce, HSTS etc.) são aplicados pela
 # aplicação (src/proxy.ts), não aqui.
 
-# Logs sem segredos (o log de acesso e o de erro, ex.: 502 com o web
-# reiniciando, levam a requisição inteira):
+# Logs sem segredos (o log de acesso e o de erro levam a requisição inteira; o
+# web fora do ar, que antes dava 502 no log de erro, hoje vira a página 503 do
+# handle_errors e o motivo vai no log de acesso, campo upstream_error):
 # - caminhos com token de uso único (redefinição de senha, com o e-mail na
 #   query; convite; link mágico e lote; mídia assinada) viram
 #   /<rota>/[REDACTED], sem a query;
@@ -64,6 +65,48 @@
 	# em partes). Não acrescente response_buffers nem flush_interval aqui.
 	reverse_proxy web:3000 {
 		header_up X-Forwarded-Proto {scheme}
+	}
+
+	# O web fora do ar (recriado no deploy, reiniciando ou parado): em vez do 502 sem corpo
+	# do Caddy, a página 503 em pt-BR no molde das páginas de erro, com os textos de
+	# ERROR_CONTENT[503] (src/components/errors/error-content.ts; o teste
+	# tests/unit/ui/maintenance-page.test.ts confere que são os mesmos). Só pega o erro do
+	# próprio Caddy (sem resposta do web): um 503 que o web responde (o /api/health, a
+	# exportação) passa como veio. HTML sem chave nem cerquilha (o Caddy leria uma chave
+	# como marcador); cores do sistema, claro ou escuro pelo aparelho, como o layout de
+	# erro do Laravel. "Tentar de novo" abre de novo o mesmo endereço (href vazio).
+	# Erro tratado aqui o Caddy só registra no nível debug: o motivo (ex.: "dial tcp: lookup
+	# web: no such host", "EOF") vai na própria linha do log de acesso, no campo
+	# upstream_error (é o erro de rede até o web, sem a URL nem cabeçalho).
+	handle_errors 502 503 504 {
+		log_append upstream_error {http.error.message}
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control no-store
+		header Retry-After 30
+		respond <<HTML
+			<!doctype html>
+			<html lang="pt-BR">
+			<head>
+			<meta charset="utf-8">
+			<meta name="viewport" content="width=device-width, initial-scale=1">
+			<meta name="robots" content="noindex, nofollow">
+			<meta name="color-scheme" content="light dark">
+			<title>O sistema está em manutenção</title>
+			</head>
+			<body style="margin:0;padding:24px 16px;font:16px/1.55 system-ui,sans-serif;background:Canvas;color:CanvasText">
+			<main id="conteudo" style="max-width:720px;margin:0 auto">
+			<div role="alert" style="border:1px solid GrayText;border-radius:12px;padding:20px">
+			<p style="margin:0;font-size:12px">Erro 503</p>
+			<h1 style="margin:4px 0 0;font-size:20px">O sistema está em manutenção</h1>
+			<p style="margin:4px 0 0">O sistema está sendo atualizado ou reiniciado e não respondeu agora; volta em poucos minutos.</p>
+			<h2 style="margin:24px 0 0;font-size:16px">O que fazer</h2>
+			<p style="margin:8px 0 0">Aguarde e recarregue a página. Posts agendados continuam na fila e saem assim que a manutenção terminar.</p>
+			<p style="margin:20px 0 0"><a href="" style="color:LinkText">Tentar de novo</a></p>
+			</div>
+			</main>
+			</body>
+			</html>
+			HTML 503
 	}
 
 	# Log de acesso (uma linha JSON por requisição), sem cabeçalhos: só o

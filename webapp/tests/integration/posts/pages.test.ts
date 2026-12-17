@@ -10,8 +10,15 @@ import NewPostPage from '@/app/painel/posts/novo/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { posts, postVersions } from '@/server/db/schema';
-import { getPostDetail } from '@/server/modules/posts/queries';
-import { AccountType, ClientStatus, PostStatus, PostType, RoleName } from '@/shared/enums';
+import { getNewPostPage, getPostDetail } from '@/server/modules/posts/queries';
+import {
+  AccountType,
+  ClientStatus,
+  ConnectionStatus,
+  PostStatus,
+  PostType,
+  RoleName,
+} from '@/shared/enums';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -235,6 +242,32 @@ describe('Novo post (/painel/posts/novo, POSTS-167, TELAS-055, TELAS-156 a TELAS
     const approver = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
     await signIn(approver.id);
     await expectRedirect(newPage(), '/portal');
+  });
+
+  it('melhores horários só com conta escolhida e só das contas do cliente: sem conta conectada, nenhuma sugestão; a conta de outro cliente fica de fora (METRICAS-050)', async () => {
+    const client = await createClient({ name: 'Acme Café', timezone: 'America/Sao_Paulo' });
+    const other = await createClient({ name: 'Outro' });
+    const revoked = await createSocialAccount({
+      clientId: client.id,
+      connectionStatus: ConnectionStatus.Revoked,
+    });
+    const foreign = await createSocialAccount({ clientId: other.id });
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client, other] });
+    await signIn(gestor.id);
+
+    // Post novo sem conta conectada: o seletor começa vazio e nada é sugerido.
+    const html = await newPage({ cliente: client.ulid });
+    expect(html).not.toContain('Melhores horários');
+    const page = await getNewPostPage(await contextFor(gestor), { cliente: client.ulid });
+    if (page.kind !== 'composer') throw new Error('esperava o composer');
+    expect(page.data.initial.socialAccount).toBe('');
+    // As sugestões vêm só das contas deste cliente (nunca de outro).
+    expect(Object.keys(page.data.bestHours)).toEqual([revoked.ulid]);
+    expect(page.data.bestHours).not.toHaveProperty(foreign.ulid);
+
+    // Post salvo sem conta: também nada.
+    const post = await createPost({ clientId: client.id, socialAccountId: null });
+    expect(await editPage(post.ulid)).not.toContain('Melhores horários');
   });
 
   it('melhores horários com 30+ posts medidos, no fuso do cliente (POSTS-299, POSTS-177)', async () => {

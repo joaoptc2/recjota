@@ -4,12 +4,14 @@ import { verifyPassword } from '@/server/auth/password';
 import { validateSessionToken } from '@/server/auth/session';
 import { hashToken, isInvitationUsable } from '@/server/auth/tokens';
 import { getDb } from '@/server/db/client';
-import { activityLog, clientUser, invitations, users } from '@/server/db/schema';
+import { activityLog, clients, clientUser, invitations, users } from '@/server/db/schema';
 import { getQueue, QueueName } from '@/server/jobs/queues';
+import { formatDateTime } from '@/server/lib/dates';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
 import { inviteUser } from '@/server/modules/users/actions/invite-user';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
+import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
 import { getInvitationForAcceptance, inviteFormOptions } from '@/server/modules/users/queries';
 import { RoleName, UserType } from '@/shared/enums';
 import { contextFor, TEST_META } from '../../helpers/auth';
@@ -676,6 +678,94 @@ describe('convites', () => {
           isPrimaryContact: false,
         }),
       ]);
+    });
+
+    it('convite de cliente arquivado continua utilizável: tela sem o nome do cliente, fuso da agência, vínculo criado e nada no alcance (AUTH-211)', async () => {
+      const client = await createClient({ name: 'Acme', timezone: 'America/Manaus' });
+      const { token } = await createInvitation({
+        email: 'aprovador@acme.test',
+        role: RoleName.ClientAdmin,
+        type: UserType.Client,
+        clientId: client.id,
+      });
+      await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, client.id));
+
+      // A tela troca o cliente pelo nome da agência (clientName nulo; AUTH-200).
+      expect((await getInvitationForAcceptance(token)).clientName).toBeNull();
+
+      const result = await acceptInvitation(token, {
+        name: 'Aprovador',
+        password: PASSWORD,
+        passwordConfirmation: PASSWORD,
+      });
+      expect(result.redirectTo).toBe('/portal');
+      expect(result.user).toMatchObject({
+        type: UserType.Client,
+        role: RoleName.ClientAdmin,
+        timezone: 'America/Sao_Paulo',
+      });
+      expect(
+        await getDb().select().from(clientUser).where(eq(clientUser.userId, result.user.id)),
+      ).toEqual([expect.objectContaining({ clientId: client.id, role: RoleName.ClientAdmin })]);
+      const [user] = await getDb().select().from(users).where(eq(users.id, result.user.id));
+      expect((await contextFor(user as NonNullable<typeof user>)).accessibleClientIds).toEqual([]);
+    });
+
+    it('quem convidou foi desativado depois: o convite continua valendo até vencer e guarda invited_by (AUTH-314)', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const admin = await createUser({ role: RoleName.Admin });
+      await inviteUser(await contextFor(admin), {
+        name: 'Gil',
+        email: 'gil@agencia.test',
+        role: RoleName.Criador,
+      });
+      const token = tokenFromMail('gil@agencia.test');
+
+      await toggleUserActive(await contextFor(owner), admin.ulid);
+      const [inactive] = await getDb().select().from(users).where(eq(users.id, admin.id));
+      expect(inactive?.isActive).toBe(false);
+
+      const [pending] = await getDb().select().from(invitations);
+      expect(pending).toMatchObject({ invitedBy: admin.id, revokedAt: null, acceptedAt: null });
+      expect(await getInvitationForAcceptance(token)).toMatchObject({ email: 'gil@agencia.test' });
+
+      const result = await acceptInvitation(token, {
+        name: 'Gil',
+        password: PASSWORD,
+        passwordConfirmation: PASSWORD,
+      });
+      expect(result.user).toMatchObject({ role: RoleName.Criador, type: UserType.Agency });
+      const [accepted] = await getDb().select().from(invitations);
+      expect(accepted).toMatchObject({ invitedBy: admin.id, acceptedUserId: result.user.id });
+    });
+
+    it('validade do e-mail de convite: no fuso do cliente do convite; sem cliente, no da agência, não no de quem convida (AUTH-198)', async () => {
+      const owner = await createUser({ role: RoleName.Owner, timezone: 'Europe/Lisbon' });
+      const client = await createClient({ name: 'Acme', timezone: 'America/Manaus' });
+      const ctx = await contextFor(owner);
+
+      await inviteUser(ctx, {
+        email: 'c@cliente.test',
+        role: RoleName.ClientAdmin,
+        clientUlid: client.ulid,
+      });
+      await inviteUser(ctx, { email: 'a@agencia.test', role: RoleName.Gestor });
+
+      const rows = await getDb().select().from(invitations);
+      const expiresOf = (email: string) => {
+        const row = rows.find((invitation) => invitation.email === email);
+        if (row === undefined) throw new Error(`sem convite para ${email}`);
+        return row.expiresAt;
+      };
+      const clientMail = mailsTo('c@cliente.test')[0]?.text ?? '';
+      const agencyMail = mailsTo('a@agencia.test')[0]?.text ?? '';
+      const clientExpiry = expiresOf('c@cliente.test');
+      const agencyExpiry = expiresOf('a@agencia.test');
+
+      expect(clientMail).toContain(`vale até ${formatDateTime(clientExpiry, 'America/Manaus')}`);
+      expect(clientMail).not.toContain(formatDateTime(clientExpiry, 'America/Sao_Paulo'));
+      expect(agencyMail).toContain(`vale até ${formatDateTime(agencyExpiry, 'America/Sao_Paulo')}`);
+      expect(agencyMail).not.toContain(formatDateTime(agencyExpiry, 'Europe/Lisbon'));
     });
 
     it('convite vencido, revogado, aceito ou inexistente responde 404', async () => {

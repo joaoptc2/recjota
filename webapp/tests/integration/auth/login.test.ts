@@ -143,6 +143,22 @@ describe('login (casos de uso)', () => {
       password: ['Informe sua senha.'],
     });
     expect((await inspectRateLimit(RATE_LIMITS.loginFailures, key)).attempts).toBe(0);
+
+    // Mesmo durante o bloqueio, o envio inválido recebe o erro de validação, não
+    // "Muitas tentativas", e não conta (AUTH-303).
+    for (let i = 0; i < 5; i++) {
+      await loginError({ email: 'x@agencia.test', password: `errada-${i}` });
+    }
+    expect((await loginError({ email: 'x@agencia.test', password: 'outra' })).email?.[0]).toMatch(
+      /^Muitas tentativas/,
+    );
+    expect(await loginError({ email: 'x@agencia.test', password: '' })).toEqual({
+      password: ['Informe sua senha.'],
+    });
+    expect(await loginError({ email: 'x@', password: 'x' })).toEqual({
+      email: ['Informe um e-mail válido.'],
+    });
+    expect((await inspectRateLimit(RATE_LIMITS.loginFailures, key)).attempts).toBe(5);
   });
 
   it('sucesso zera o contador de falhas', async () => {

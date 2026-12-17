@@ -81,7 +81,13 @@ export function buildContentSecurityPolicy({
   return directives.join('; ');
 }
 
-/** Cabeçalhos fixos de toda resposta (aplicados também pelo next.config.ts). */
+/**
+ * Cabeçalhos fixos de toda resposta que passa pelo `proxy.ts`. Só o proxy grava a CSP, o
+ * `Referrer-Policy`, o HSTS e estes (ARQUITETURA §10, "Cabeçalhos só do proxy"). Vários route
+ * handlers (downloads, entrega de mídia, respostas JSON da API) repetem só o
+ * `X-Content-Type-Options: nosniff`, de reforço: dentro do matcher o Next descarta a cópia (o proxy
+ * já gravou o cabeçalho), e ela vale onde o proxy não passa (o `api/midia/enviar`, fora do matcher).
+ */
 export const STATIC_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',

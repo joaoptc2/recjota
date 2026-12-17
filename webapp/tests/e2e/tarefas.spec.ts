@@ -431,3 +431,47 @@ test('"Todas as tarefas"/"Só as minhas" pelo teclado: o link escolhido continua
   await expect(all).toBeFocused();
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 });
+
+test('Voltar do navegador desfaz o Só as minhas (TELAS-422)', async ({ page }) => {
+  const tag = suffix();
+  const client = await planningClient(`Tarefas voltar e2e ${tag}`);
+  const gestorId = await userId(DEMO.gestor.email);
+  const mine = await insertTask({
+    clientId: client.id,
+    title: `Minha ${tag}`,
+    assigneeId: gestorId,
+  });
+  const theirs = await insertTask({ clientId: client.id, title: `Da equipe ${tag}` });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
+  const filter = page.getByRole('navigation', { name: 'Filtro das tarefas' });
+  const onlyMine = filter.getByRole('link', { name: 'Só as minhas' });
+  const all = filter.getByRole('link', { name: 'Todas as tarefas' });
+  await waitForHydration(onlyMine);
+  await expect(card(page, theirs)).toBeVisible();
+
+  // "Só as minhas" é link: cria entrada no histórico (no Laravel, o #[Url] trocava a URL sem
+  // empilhar e o Voltar saía da tela).
+  await onlyMine.click();
+  await expect(page).toHaveURL(/mine=1/);
+  await expect(card(page, theirs)).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page).not.toHaveURL(/mine=1/);
+  await expect(page).toHaveURL(new RegExp(`/painel/tarefas\\?cliente=${client.ulid}$`));
+  await expect(all).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, theirs)).toBeVisible();
+  await expect(card(page, mine)).toBeVisible();
+  // O FocusAfterNavigation devolve o foco num requestAnimationFrame: a leitura espera por ele.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body))
+    .toBe(false);
+
+  await page.goForward();
+  await expect(page).toHaveURL(/mine=1/);
+  await expect(onlyMine).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, theirs)).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body))
+    .toBe(false);
+});

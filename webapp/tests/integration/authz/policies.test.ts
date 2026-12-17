@@ -6,6 +6,7 @@ import {
   clientPolicy,
   commentPolicy,
   invitationPolicy,
+  metricAccountDailyPolicy,
   metricPostPolicy,
   postMediaPolicy,
   postPolicy,
@@ -267,6 +268,63 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(owner, publishLogPolicy, 'view', { post: null })).toBe(false);
   });
 
+  it('filhos da conta social e mídias/versões do post: pai excluído ou ausente nega até para o owner; pai de outro cliente nega a quem não o alcança (AUTH-317)', async () => {
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    const gestorB = await contextFor(await createUser({ role: RoleName.Gestor, clients: [b] }));
+    const account = await createSocialAccount({ clientId: a.id });
+    const post = await createPost({ clientId: a.id });
+    // Pai vivo e alcançável: o owner vê.
+    expect(can(owner, metricAccountDailyPolicy, 'view', { socialAccount: account })).toBe(true);
+    expect(can(owner, publishingQuotaPolicy, 'view', { socialAccount: account })).toBe(true);
+    // Pai de outro cliente: quem não alcança o cliente não vê.
+    expect(can(gestorB, metricAccountDailyPolicy, 'view', { socialAccount: account })).toBe(false);
+    expect(can(gestorB, publishingQuotaPolicy, 'view', { socialAccount: account })).toBe(false);
+    expect(can(gestorB, postMediaPolicy, 'view', { post })).toBe(false);
+    expect(can(gestorB, postVersionPolicy, 'view', { post })).toBe(false);
+    // Pai excluído (soft delete) ou ausente: nega até para o owner.
+    const deletedAccount = { ...account, deletedAt: new Date() };
+    for (const socialAccount of [deletedAccount, null]) {
+      expect(can(owner, metricAccountDailyPolicy, 'view', { socialAccount })).toBe(false);
+      expect(can(owner, publishingQuotaPolicy, 'view', { socialAccount })).toBe(false);
+    }
+    const deletedPost = { ...post, deletedAt: new Date() };
+    for (const parent of [deletedPost, null]) {
+      expect(can(owner, postMediaPolicy, 'view', { post: parent })).toBe(false);
+      expect(can(owner, postMediaPolicy, 'update', { post: parent })).toBe(false);
+      expect(can(owner, postVersionPolicy, 'view', { post: parent })).toBe(false);
+    }
+  });
+
+  it('a autorização segue o papel global (users.role), não o do vínculo com o cliente (client_user.role); sem atalho de owner fora das policies (AUTH-068, AUTH-223)', async () => {
+    const post = await createPost({ clientId: a.id, state: 'awaitingClient' });
+    // Criador global vinculado ao cliente como gestor: continua sem publicar nem agendar.
+    const criadorComoGestor = await contextFor(
+      await createUser({ role: RoleName.Criador, clients: [{ client: a, role: RoleName.Gestor }] }),
+    );
+    expect(can(criadorComoGestor, postPolicy, 'view', post)).toBe(true);
+    expect(can(criadorComoGestor, postPolicy, 'publish', post)).toBe(false);
+    expect(can(criadorComoGestor, postPolicy, 'schedule', post)).toBe(false);
+    expect(allowsGlobally(criadorComoGestor, Permission.PostsPublish)).toBe(false);
+    // Gestor global vinculado como criador: publica e agenda pelo papel global.
+    const gestorComoCriador = await contextFor(
+      await createUser({ role: RoleName.Gestor, clients: [{ client: a, role: RoleName.Criador }] }),
+    );
+    expect(can(gestorComoCriador, postPolicy, 'publish', post)).toBe(true);
+    expect(can(gestorComoCriador, postPolicy, 'schedule', post)).toBe(true);
+    // Visualizador global vinculado como aprovador: não decide.
+    const viewerComoAprovador = await contextFor(
+      await createUser({
+        role: RoleName.ClientViewer,
+        clients: [{ client: a, role: RoleName.ClientAdmin }],
+      }),
+    );
+    expect(can(viewerComoAprovador, postPolicy, 'view', post)).toBe(true);
+    expect(can(viewerComoAprovador, postPolicy, 'decide', post)).toBe(false);
+    // Owner não tem atalho: o que a policy nega (versão é só leitura) continua negado.
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    expect(can(owner, postVersionPolicy, 'update', { post })).toBe(false);
+  });
+
   it('relatório: cliente baixa; só a agência gera e apaga', async () => {
     const aprovador = await contextFor(
       await createUser({ role: RoleName.ClientAdmin, clients: [a] }),
@@ -370,6 +428,70 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(magic, postPolicy, 'view', post)).toBe(false);
     expect(can(systemContext(), postPolicy, 'view', post)).toBe(true);
     expect(can(systemContext(), postVersionPolicy, 'create')).toBe(false);
+  });
+
+  it('ApprovalPolicy por papel: viewAny/create globais, view/update/decide/delete pelo cliente da aprovação (AUTH-137)', async () => {
+    const approvalA = await createApproval({
+      post: await createPost({ clientId: a.id, state: 'awaitingClient' }),
+    });
+    const approvalB = await createApproval({
+      post: await createPost({ clientId: b.id, state: 'awaitingClient' }),
+    });
+    type Row = [boolean, boolean, boolean, boolean, boolean, boolean];
+    // [viewAny, create, view, update, decide, delete] no cliente A (o do vínculo) e no B.
+    const expected: Record<RoleName, { a: Row; b: Row }> = {
+      [RoleName.Owner]: {
+        a: [true, true, true, true, true, true],
+        b: [true, true, true, true, true, true],
+      },
+      [RoleName.Admin]: {
+        a: [true, true, true, true, true, true],
+        b: [true, true, true, true, true, true],
+      },
+      [RoleName.Gestor]: {
+        a: [true, true, true, false, false, true],
+        b: [true, true, false, false, false, false],
+      },
+      [RoleName.Criador]: {
+        a: [true, false, true, false, false, false],
+        b: [true, false, false, false, false, false],
+      },
+      [RoleName.ClientAdmin]: {
+        a: [true, false, true, true, true, false],
+        b: [true, false, false, false, false, false],
+      },
+      [RoleName.ClientViewer]: {
+        a: [true, false, true, false, false, false],
+        b: [true, false, false, false, false, false],
+      },
+    };
+    const row = (ctx: RequestContext, approval: typeof approvalA): Row => [
+      can(ctx, approvalPolicy, 'viewAny'),
+      can(ctx, approvalPolicy, 'create'),
+      can(ctx, approvalPolicy, 'view', approval),
+      can(ctx, approvalPolicy, 'update', approval),
+      can(ctx, approvalPolicy, 'decide', approval),
+      can(ctx, approvalPolicy, 'delete', approval),
+    ];
+    for (const role of RoleName.values) {
+      const ctx = await contextFor(await createUser({ role, clients: [a] }));
+      expect(row(ctx, approvalA), `${role} no cliente A`).toEqual(expected[role].a);
+      expect(row(ctx, approvalB), `${role} no cliente B`).toEqual(expected[role].b);
+    }
+    // Inativo e sem papel: nada.
+    for (const user of [
+      await createUser({ role: RoleName.Owner, isActive: false }),
+      await createUser(),
+    ]) {
+      expect(row(await contextFor(user), approvalA)).toEqual([
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    }
   });
 
   it('matriz de permissões por papel: allowsGlobally segue Permission.forRole de cada papel', async () => {

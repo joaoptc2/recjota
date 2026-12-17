@@ -25,7 +25,8 @@ import { ROUTES } from '@/shared/routes';
  * 2. CSP com nonce novo a cada requisição (docs/ARQUITETURA.md, seção 10):
  *    o nonce vai no cabeçalho da requisição (o Next o aplica nos próprios
  *    scripts e o layout raiz o põe no script de tema) e na resposta.
- * 3. Cabeçalhos de segurança do Laravel em toda resposta; HSTS só em HTTPS.
+ * 3. Cabeçalhos de segurança do Laravel em toda resposta do matcher, inclusive o
+ *    redirecionamento do item 1 e o 404 de URL inexistente; HSTS só em HTTPS.
  * 4. Renovação da sessão (seção 4.1): num GET/HEAD de página (não arquivo
  *    de public/ nem API) com o cookie de sessão,
  *    `renewSessionForProxy` renova o banco (no máximo a cada 15 min) e a
@@ -53,17 +54,6 @@ function isPagePath(pathname: string): boolean {
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (
-    isPagePath(pathname) &&
-    pathname !== ROUTES.firstAccess &&
-    (await shouldRedirectToFirstAccess())
-  ) {
-    const target = request.nextUrl.clone();
-    target.pathname = ROUTES.firstAccess;
-    target.search = '';
-    return NextResponse.redirect(target, 302);
-  }
-
   const nonce = generateNonce();
   const https = isHttpsRequest(request.nextUrl.protocol, request.headers.get('x-forwarded-proto'));
   const csp = buildContentSecurityPolicy({
@@ -72,13 +62,40 @@ export async function proxy(request: NextRequest) {
     development: process.env.NODE_ENV === 'development',
   });
 
+  if (
+    isPagePath(pathname) &&
+    pathname !== ROUTES.firstAccess &&
+    (await shouldRedirectToFirstAccess())
+  ) {
+    const target = request.nextUrl.clone();
+    target.pathname = ROUTES.firstAccess;
+    target.search = '';
+    // Também o redirecionamento leva os cabeçalhos (no Laravel o do instalador saía sem
+    // eles, CLIENTES-285).
+    return withSecurityHeaders(NextResponse.redirect(target, 302), csp, https);
+  }
+
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);
   requestHeaders.set('Content-Security-Policy', csp);
   // Caminho pedido, para o login voltar a ele (URL pretendida, AUTH-011).
   requestHeaders.set(REQUEST_PATH_HEADER, `${pathname}${request.nextUrl.search}`);
 
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  const response = withSecurityHeaders(
+    NextResponse.next({ request: { headers: requestHeaders } }),
+    csp,
+    https,
+  );
+  await renewSessionCookie(request, response);
+  return response;
+}
+
+/**
+ * CSP, cabeçalhos fixos e (em HTTPS) HSTS. Gravados aqui, valem para toda resposta do matcher:
+ * o Next só acrescenta um cabeçalho do route handler que o proxy ainda não gravou, então uma
+ * CSP própria da rota não substitui esta (ARQUITETURA §10, CLIENTES-081).
+ */
+function withSecurityHeaders(response: NextResponse, csp: string, https: boolean): NextResponse {
   response.headers.set('Content-Security-Policy', csp);
   for (const [name, value] of Object.entries(STATIC_SECURITY_HEADERS)) {
     response.headers.set(name, value);
@@ -86,7 +103,6 @@ export async function proxy(request: NextRequest) {
   if (https) {
     response.headers.set('Strict-Transport-Security', HSTS_HEADER);
   }
-  await renewSessionCookie(request, response);
   return response;
 }
 

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { homeFor, loginUrl, ROUTES, safeRedirectPath } from '@/shared/routes';
+import {
+  homeFor,
+  loginUrl,
+  loginWithStatus,
+  ROUTES,
+  safeRedirectPath,
+  statusNoticeText,
+} from '@/shared/routes';
 import {
   acceptInvitationSchema,
   firstOwnerSchema,
+  forgotPasswordSchema,
   inviteUserSchema,
   loginSchema,
   resetPasswordSchema,
@@ -44,6 +52,22 @@ describe('rotas', () => {
     expect(loginUrl('/')).toBe('/entrar');
     expect(loginUrl('//evil')).toBe('/entrar');
     expect(loginUrl(null, 'desativada')).toBe('/entrar?conta=desativada');
+  });
+
+  it('aviso depois de redefinir a senha vai na URL só como chave conhecida (AUTH-115, AUTH-181)', () => {
+    expect(loginWithStatus('senha-redefinida')).toBe('/entrar?aviso=senha-redefinida');
+    expect(statusNoticeText('senha-redefinida')).toBe(
+      'Senha redefinida. Faça login com a nova senha.',
+    );
+    for (const unknown of [
+      'senha-alterada',
+      'Senha redefinida.',
+      '',
+      undefined,
+      ['senha-redefinida'],
+    ]) {
+      expect(statusNoticeText(unknown), String(unknown)).toBeNull();
+    }
   });
 });
 
@@ -107,6 +131,99 @@ describe('schemas de formulário', () => {
     expect(messages(inviteUserSchema.safeParse({ email: 'nao', role: 'gestor' }))).toEqual([
       'email: O e-mail do convite não parece válido.',
     ]);
+  });
+
+  it('esqueci a senha: e-mail obrigatório e válido com as mensagens do Laravel (AUTH-111)', () => {
+    expect(forgotPasswordSchema.parse({ email: '  ana@x.test ' })).toEqual({ email: 'ana@x.test' });
+    for (const email of ['', '   ', undefined]) {
+      expect(messages(forgotPasswordSchema.safeParse({ email })), String(email)).toEqual([
+        'email: Informe seu e-mail.',
+      ]);
+    }
+    expect(messages(forgotPasswordSchema.safeParse({ email: 'x' }))).toEqual([
+      'email: Informe um e-mail válido.',
+    ]);
+  });
+
+  it('redefinição: token, e-mail e senha obrigatórios, com mensagens que dizem o que fazer (AUTH-113)', () => {
+    const dev = resetPasswordSchema({ production: false });
+    const valid = {
+      token: 't'.repeat(64),
+      email: 'ana@x.test',
+      password: 'senha-nova',
+      passwordConfirmation: 'senha-nova',
+    };
+    expect(dev.safeParse(valid).success).toBe(true);
+    expect(messages(dev.safeParse({ ...valid, token: '' }))).toEqual([
+      'token: O link de redefinição está incompleto. Abra de novo o link do e-mail.',
+    ]);
+    expect(messages(dev.safeParse({ ...valid, token: undefined }))).toEqual([
+      'token: O link de redefinição está incompleto. Abra de novo o link do e-mail.',
+    ]);
+    expect(messages(dev.safeParse({ ...valid, email: '' }))).toEqual([
+      'email: Informe seu e-mail.',
+    ]);
+    expect(messages(dev.safeParse({ ...valid, email: 'x' }))).toEqual([
+      'email: Informe um e-mail válido.',
+    ]);
+    expect(messages(dev.safeParse({ ...valid, password: '', passwordConfirmation: '' }))).toEqual([
+      'password: Informe a nova senha.',
+    ]);
+    expect(
+      messages(dev.safeParse({ ...valid, password: 'curta', passwordConfirmation: 'curta' })),
+    ).toEqual([
+      'password: A senha precisa de pelo menos 8 caracteres. Escolha uma senha mais longa.',
+    ]);
+    // Em produção, a política do AUTH-018 também na redefinição.
+    const prod = resetPasswordSchema({ production: true });
+    expect(
+      messages(
+        prod.safeParse({ ...valid, password: 'abcdefghij', passwordConfirmation: 'abcdefghij' }),
+      ),
+    ).toEqual([
+      'password: A senha precisa ter ao menos um número. Inclua um número e tente de novo.',
+    ]);
+    expect(
+      prod.safeParse({ ...valid, password: 'abcdefghi1', passwordConfirmation: 'abcdefghi1' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('aparar texto, nunca a senha, em todos os formulários de acesso (AUTH-302)', () => {
+    const password = ' senha com espaço 1 ';
+    expect(
+      resetPasswordSchema({ production: false }).parse({
+        token: 'tok',
+        email: '  Ana@X.test ',
+        password,
+        passwordConfirmation: password,
+      }),
+    ).toEqual({ token: 'tok', email: 'Ana@X.test', password, passwordConfirmation: password });
+    expect(
+      acceptInvitationSchema({ production: false }).parse({
+        name: '  Gil Souza ',
+        password,
+        passwordConfirmation: password,
+      }),
+    ).toEqual({ name: 'Gil Souza', password, passwordConfirmation: password });
+    expect(
+      firstOwnerSchema.parse({
+        name: ' Ana Souza ',
+        email: ' ana@x.test ',
+        password,
+        passwordConfirmation: password,
+      }),
+    ).toEqual({ name: 'Ana Souza', email: 'ana@x.test', password, passwordConfirmation: password });
+    // A confirmação também não é aparada: um espaço a mais não confere.
+    expect(
+      messages(
+        acceptInvitationSchema({ production: false }).safeParse({
+          name: 'Gil',
+          password: 'senha-longa ',
+          passwordConfirmation: 'senha-longa',
+        }),
+      ),
+    ).toEqual(['password: A confirmação da senha não confere.']);
   });
 
   it('primeiro proprietário: mínimo 10 sem exigir letra e número', () => {

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { eq, sql } from 'drizzle-orm';
+import { eq, getTableColumns, getTableName, is, sql } from 'drizzle-orm';
+import { type PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb, getPool } from '@/server/db/client';
@@ -10,6 +11,7 @@ import {
   MIGRATIONS_TABLE,
   runMigrations,
 } from '@/server/db/migrate';
+import * as schema from '@/server/db/schema';
 import {
   briefs,
   calendarEvents,
@@ -407,6 +409,51 @@ describe('unicidades e chaves estrangeiras', () => {
     for (const table of ['posts', 'comments', 'client_settings', 'client_user']) {
       const { rows } = await getPool().query(`select count(*)::int as total from ${table}`);
       expect(rows[0]?.total, table).toBe(0);
+    }
+  });
+
+  it('ulid só nas 15 tabelas dos models com HasUlidKey: NOT NULL, único no banco e gerado na criação (AUTH-087)', async () => {
+    const withUlid = (Object.values(schema) as unknown[]).flatMap((value) =>
+      is(value, PgTable) && 'ulid' in getTableColumns(value) ? [value] : [],
+    );
+    expect(withUlid.map((table) => getTableName(table)).sort()).toEqual([
+      'approval_links',
+      'briefs',
+      'calendar_events',
+      'campaigns',
+      'clients',
+      'cloud_connections',
+      'hashtag_sets',
+      'invitations',
+      'media_assets',
+      'media_folders',
+      'posts',
+      'reports',
+      'social_accounts',
+      'tasks',
+      'users',
+    ]);
+    for (const table of withUlid) {
+      const name = getTableName(table);
+      const column = (getTableColumns(table) as Record<string, PgColumn>).ulid;
+      const first = column?.defaultFn?.();
+      const second = column?.defaultFn?.();
+      expect(first, name).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+      expect(second, name).not.toBe(first);
+
+      const { rows } = await getPool().query<{ nullable: string; unique: boolean }>(
+        `select c.is_nullable as nullable,
+                exists (
+                  select 1 from pg_index i
+                  join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+                  where i.indrelid = $1::regclass and i.indisunique and i.indnatts = 1
+                    and a.attname = 'ulid'
+                ) as unique
+           from information_schema.columns c
+          where c.table_schema = current_schema() and c.table_name = $2 and c.column_name = 'ulid'`,
+        [name, name],
+      );
+      expect(rows, name).toEqual([{ nullable: 'NO', unique: true }]);
     }
   });
 

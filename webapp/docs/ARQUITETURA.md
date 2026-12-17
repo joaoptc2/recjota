@@ -281,7 +281,14 @@ Diferenças em relação ao Laravel, e por quê:
   para o passo de aprovação). Por usuário (não por IP): convites e reenvios
   de convite, 30 por hora (`RATE_LIMITS.invite`, seção 5.1; no Laravel sem
   limite, AUTH-328). Estourar o teto devolve 429 com a mensagem da
-  página "Muitas tentativas em pouco tempo". **Redis fora do ar ou lento
+  página "Muitas tentativas em pouco tempo". **Sem cabeçalhos de limite**
+  (AUTH-308, divergência): as telas de acesso são Server Actions, cuja
+  resposta é o próprio formulário, então não saem `X-RateLimit-Limit`,
+  `X-RateLimit-Remaining`, `Retry-After` nem `X-RateLimit-Reset` (que o
+  `throttle` do Laravel mandava e nenhuma tela lia); o retorno traz o status
+  429 e o tempo de espera no texto — o limite fino do login diz os segundos
+  ("Tente novamente em N segundos", AUTH-109). Só a exportação LGPD, que é
+  um route handler, manda `Retry-After` (seção 30). **Redis fora do ar ou lento
   (mais de 2 s):** `ServiceUnavailableError` (503, "Não foi possível concluir
   agora porque um serviço interno está fora do ar..."). A falha é fechada:
   sem Redis não há login, redefinição nem aceite de convite, em vez de seguir
@@ -305,7 +312,9 @@ Diferenças em relação ao Laravel, e por quê:
   regravado em argon2id por um UPDATE condicional (só se o hash ainda é o
   mesmo: dois logins certos ao mesmo tempo entram os dois e o hash termina
   argon2id da mesma senha, e a redefinição feita no meio não é desfeita). Hash argon2id com parâmetros antigos também
-  é regravado no login. **Tempo igual nos três caminhos:** toda conferência
+  é regravado no login. **Tempo igual nos três caminhos** (em vez do tempo
+  mínimo fixo do framework, o `Timebox` de 200 ms do Laravel, AUTH-324: aqui
+  o tempo igual vem do mesmo trabalho em todos os caminhos): toda conferência
   gasta, em paralelo, um argon2id e um bcrypt de custo 12 (`LEGACY_BCRYPT_COST`)
   — um de verdade, o outro de mentira —, e o e-mail inexistente e o hash
   malformado gastam os dois de mentira (`burnPasswordCheck`). O bcrypt
@@ -331,6 +340,12 @@ Diferenças em relação ao Laravel, e por quê:
   conta levam tempos parecidos (medianas de várias rodadas, faixa larga)").
 - **Senha vazada** (`uncompromised`) só em produção, pelo Have I Been Pwned
   com k-anonimato, falhando aberto (como o framework).
+- **Mensagens da regra de senha em pt-BR** (AUTH-225, TELAS-067): a mesma
+  regra do `Password::defaults()` (produção: 10 caracteres, letra, número e
+  não vazada; fora: 8), mas cada recusa diz em pt-BR o que fazer ("A senha
+  precisa de pelo menos 10 caracteres. Escolha uma senha mais longa.", "…ao
+  menos uma letra…", "…ao menos um número…"); no Laravel saíam a chave crua
+  (`validation.min.string`) ou o texto em inglês da regra `Password`.
 - **E-mail sem diferenciar maiúsculas:** login, redefinição, convite e aceite
   buscam por `lower(email)`; convite e redefinição gravam o e-mail em
   minúsculas. O primeiro proprietário grava como digitado (AUTH-100), sem
@@ -466,6 +481,15 @@ Diferenças em relação ao Laravel, e por quê:
 - Server Actions que recebem ULID carregam sem escopo e respondem 403 pela
   policy (regra deste projeto); no Laravel várias ações Livewire respondiam
   404 por carregar com escopo (AUTH-316).
+- **Sem preenchimento automático de `client_id`** (divergência de AUTH-082):
+  no Laravel o trait `BelongsToClient` preenchia o `client_id` vazio de um
+  model novo com o cliente ativo do contexto. Aqui não há contexto implícito
+  nem gancho de criação: todo registro novo recebe o cliente de forma
+  explícita, do registro pai (o comentário e o pedido de aprovação recebem o
+  cliente do post) ou do ULID escolhido na tela e autorizado pela policy
+  antes de gravar. Nas tabelas em que o cliente é obrigatório, um
+  `client_id` esquecido vira erro de banco (`NOT NULL`), nunca o cliente
+  "ativo" de outra aba.
 
 ### 5.2 Auditoria (Fase A, passo 3)
 
@@ -475,7 +499,13 @@ after, causer })` grava em `activity_log` só as colunas auditáveis
 do spatie (`attributes`/`old`), sem gravar nada quando nenhuma mudou; chaves
 sensíveis são descartadas mesmo se alguém as incluir. `recordActivity` grava
 uma linha livre. Usuário: criado no aceite e no primeiro acesso ("created"
-sem causador) e ativado/desativado ("updated" com causador). Convites e
+sem causador) e ativado/desativado ("updated" com causador). O evento
+`restored` (o soft delete desfeito) grava, como o `created`, todas as colunas
+auditáveis em `attributes` (o spatie faz assim): a conta do Instagram
+desconectada que volta pelo OAuth grava `restored` e depois o `updated` das
+colunas que mudaram (CLIENTES-068; `tests/unit/audit/audit.test.ts` e
+`tests/integration/instagram/oauth.test.ts`). Como no Laravel, não há tela de
+consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela"). Convites e
 `last_login_at` não são auditados, como no Laravel (AUTH-313).
 
 ## 6. Jobs e agendamento (worker)
@@ -803,6 +833,34 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   'strict-dynamic'`), `frame-src` só para o Google Picker, `form-action`
   restrito aos provedores OAuth, HSTS, `X-Content-Type-Options`,
   `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options: SAMEORIGIN`.
+- **Cabeçalhos só do proxy, em toda resposta do matcher** (decisão do passo E2
+  da revisão; CLIENTES-081, CLIENTES-285): o `proxy.ts` grava a CSP, os
+  cabeçalhos fixos e (em HTTPS) o HSTS em toda resposta que passa por ele —
+  inclusive o 404 de URL inexistente e os redirecionamentos para o login e
+  para `/primeiro-acesso` (no Laravel, o 404 sem rota, o redirecionamento do
+  instalador e o da conta desativada saíam sem eles; aqui é melhoria). O Next
+  só acrescenta um cabeçalho do route handler que o proxy ainda não gravou,
+  então uma CSP ou um `Referrer-Policy` próprio da rota nunca chega ao
+  navegador (no Laravel, a CSP já definida pela resposta vencia a do
+  middleware, CLIENTES-081: divergência aceita, aqui vence sempre a do proxy).
+  Por isso nenhum route handler declara a CSP, o `Referrer-Policy` nem o
+  HSTS: a página avulsa (`src/server/lib/standalone-page.ts`) deixou a CSP
+  `default-src 'none'` própria (o estilo embutido dela vale pela CSP do
+  proxy) e os redirecionamentos de download e de OAuth deixaram o
+  `Referrer-Policy: no-referrer`, que não saía. Vários route handlers
+  (downloads de CSV, PDF, backup e exportação LGPD, entrega de mídia e de
+  logo, respostas JSON da API) repetem só o `X-Content-Type-Options:
+  nosniff`, de reforço: dentro do matcher o Next descarta a cópia (o proxy já
+  o gravou), e ela vale onde o proxy não passa (o `api/midia/enviar`, fora do
+  matcher). Ficam fora do matcher, sem os cabeçalhos:
+  `_next/static` e `_next/image` (arquivos versionados), `api/midia/enviar`
+  (o envio em stream; a resposta é JSON) e as requisições de prefetch do
+  roteador. Testes: `tests/integration/shell/proxy.test.ts` ("com a tabela de
+  usuários vazia, toda página vai para /primeiro-acesso, com os cabeçalhos de
+  segurança no redirecionamento (AUTH-105, CLIENTES-285)") e o e2e
+  `layout.spec.ts` ("cabeçalhos de segurança em toda resposta: 404
+  inexistente, redirecionamento para o login e página avulsa de route handler
+  (CLIENTES-081, CLIENTES-285)").
 - Rate limit em login, link mágico, webhooks.
 - Webhook do Instagram valida assinatura HMAC (`X-Hub-Signature-256`).
 - LGPD: exportação em zip (em stream, sem segredo nenhum: nem a coluna cifrada
@@ -946,7 +1004,9 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
   `Location` da resposta leva o `state` do OAuth. Só o User-Agent entra, à
   parte, no campo `user_agent` (`log_append`). O CI roda `caddy validate`
   e `scripts/check-caddy-logs.sh`, que sobe o Caddy de verdade (sem web,
-  para os 502 do log de erro, e depois com um web falso que responde com
+  para a página de manutenção do `handle_errors`, com o status 503, o HTML e
+  o motivo no campo `upstream_error` do log de acesso — seção 15, "Web fora
+  do ar" —, e depois com um web falso que responde com
   cabeçalhos sensíveis), faz as requisições, inclusive um POST de Server
   Action e um GET `?_rsc=1` com esses cabeçalhos, e falha se algum segredo
   ou cabeçalho aparecer no log. O logger da
@@ -989,7 +1049,7 @@ sem causador) e ativado/desativado ("updated" com causador). Convites e
 
 **Fases A a D concluídas.** A Fase D terminou no passo D4b (seção 32: `docs/DEPLOY.md`,
 `docs/MANUAL.md` e os testes da documentação); o que só se confere com as contas reais vai para
-o dia da troca (roteiro da seção 11 do DEPLOY.md) e, com o resto, para a Fase E.
+o dia da troca (roteiro da seção 11 do DEPLOY.md); a Fase E (revisão) fechou o resto.
 
 Pendências já conhecidas, com a fase de destino: `docs/PENDENCIAS.md`.
 
@@ -1086,7 +1146,29 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   no `<head>` aplica a classe `dark` antes da pintura (no Laravel a página
   piscava clara, TELAS-212) e acompanha a troca de tema do sistema enquanto
   não há preferência gravada. O botão alterna o que está na tela (no Laravel,
-  com o sistema escuro, o 1º clique não mudava nada, TELAS-211).
+  com o sistema escuro, o 1º clique não mudava nada, TELAS-211). Como o
+  script está no layout raiz, a preferência salva vale em todas as telas —
+  acesso, link mágico (que não têm botão de tema, como no Laravel,
+  TELAS-387) e as páginas de erro (no Laravel elas seguiam só o sistema,
+  TELAS-212); só o `global-error.tsx` (erro no próprio layout raiz, que
+  monta outro `<html>` sem o script) fica no claro. O `dark:` do Tailwind
+  segue a classe, não a mídia (`@custom-variant`, TELAS-043). **`color-scheme`**
+  (TELAS-417): o script e o botão gravam `color-scheme` no `<html>` junto da
+  classe, e os controles nativos (rolagem, lista do `<select>`, data e hora,
+  seletor de cor, caixas) seguem o tema — no Laravel ficavam claros no
+  escuro. **Ícone** (TELAS-401): sol no claro e lua no escuro (pelo CSS, sem
+  diferença entre o HTML do servidor e o do navegador); o rótulo continua
+  fixo, "Alternar tema claro e escuro", sem `aria-pressed`, e depois do 1º
+  clique não há como voltar a seguir o sistema, como no Laravel.
+  **Armazenamento bloqueado** (TELAS-386): o script lê o `localStorage`
+  dentro de `try` e cai no tema do sistema; o botão alterna a tela e tenta
+  gravar dentro de `try` (vale até recarregar). Nada mais no navegador
+  depende do `localStorage` (no Laravel a exceção parava o `app.js` e o
+  seletor do Google não abria). A preferência não se propaga entre abas
+  abertas (sem escuta do evento `storage`), como no Laravel. **Fonte**
+  (TELAS-213): `Inter` é só a primeira da pilha, como no Laravel, sem
+  `@font-face` nem `next/font`: a tela usa a fonte do sistema e nenhuma
+  requisição de fonte sai (também no PWA).
 - **Menu do painel filtrado por permissão:** cada item aparece só para quem
   pode abrir a área — a mesma checagem da página
   (`src/server/modules/shell/navigation.ts`). No Laravel "Integrações" e
@@ -1118,7 +1200,24 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   cliente, do quadro de tarefas com 30 tarefas (e Shift+Tab de volta) e de
   `/portal` e `/portal/aprovacoes` com 8 posts aguardando, e confere que o
   focado está inteiro entre o cabeçalho e a barra; a 800 px, o portal fica
-  sem `scroll-padding`. **Fonte única da altura do cabeçalho**
+  sem `scroll-padding`. **App instalado no iPhone** (TELAS-389, passo E2):
+  `viewport-fit=cover` no viewport e a área segura somada embaixo da barra
+  inferior do painel e do portal (`pb-safe` = `env(safe-area-inset-bottom)`,
+  e o `scroll-padding-bottom` acima). **Campos com 16 px no celular:** o
+  Safari do iPhone dá zoom na página ao focar um campo com letra menor que
+  16 px, e o Laravel tinha vários (`text-xs`/`text-sm`: "Mês do PDF", o link
+  de aprovação emitido, o papel na lista de usuários, a situação do
+  briefing, "Mover para", os filtros do calendário). Uma regra **sem camada**
+  no `globals.css` põe 16 px em todo `input` de digitar, `select` e
+  `textarea` abaixo de 640 px — regra sem camada vence as utilidades do
+  Tailwind (`@layer utilities`), então nenhum campo novo escapa por usar uma
+  classe de tamanho; a partir de 640 px vale a classe, como no Laravel. O
+  e2e (`cascas.spec.ts`: "celular instalado como app: viewport-fit=cover,
+  barra inferior com a área segura e todo campo com 16 px abaixo de 640 px
+  (sem o zoom do Safari ao focar); a partir de 640 px vale o tamanho da
+  classe (TELAS-389)") confere os campos do calendário, de "Relatórios em
+  PDF" e de Configurações nas duas larguras e a regra da área segura na
+  folha de estilo. **Fonte única da altura do cabeçalho**
   (Fase E): o cabeçalho do painel no celular tem a altura de
   `--spacing-topbar` (`h-topbar`, `agency-shell.tsx`), não a do conteúdo
   (antes era `py-2`, 53 px medidos, que a variável fixa de 3,5rem só
@@ -1212,7 +1311,17 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   formulário só aparece com a chave de instalação (`?chave=`, seção 4.1),
   reenviada num campo oculto e conferida de novo pela Server Action; sem
   ela, a página explica onde achar o link (`docker compose logs web`) ou
-  como usar o `create-owner`.
+  como usar o `create-owner`. Na casca das telas públicas (`GuestShell`),
+  sem e-mail de suporte salvo nem no `.env`, o rodapé diz "Precisa de
+  ajuda? Fale com a agência que convidou você." (no Laravel o `mailto:`
+  saía vazio, AUTH-178). Foco inicial no primeiro campo a preencher: o
+  e-mail no login e no "Esqueci a senha", "Seu nome" no convite e no
+  primeiro acesso e, na nova senha, "Nova senha" — o e-mail já vem do link
+  (no Blade da redefinição não havia foco inicial, AUTH-183). No primeiro
+  acesso, "Seu acesso" é o subtítulo da casca pública, e o erro de cada
+  campo fica sob ele, como em todos os formulários (seção 16,
+  "Configurações"), em vez do primeiro erro num alerta acima do formulário
+  (AUTH-195).
 - **Redirecionamento global para `/primeiro-acesso`** (AUTH-105) no
   `src/proxy.ts`, com a tabela `users` vazia; o resultado "já existe
   usuário" fica guardado no processo (nenhuma consulta depois disso). `/api/*`
@@ -1225,9 +1334,13 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   por `withPageErrors()` (`src/server/lib/page-guards.ts`), que converte
   `ForbiddenError` em 403 e `NotFoundError` em 404. O 403 não mostra o
   "Detalhe" (o `forbidden()` não carrega mensagem; as das policies são
-  genéricas). 419/429/503 ficam no catálogo `src/components/errors/error-content.ts`
-  para as telas que precisarem; Server Actions mostram o 429 no formulário.
-  O 500 mostra o `digest`, que liga ao log. **Título da aba no 403 e no
+  genéricas). 419, 429 e 503 ficam no catálogo `src/components/errors/error-content.ts`,
+  sem página do Next: o 419 nenhuma tela alcança (sem token CSRF que expira,
+  TELAS-191), o 429 aparece no próprio formulário das Server Actions (e no
+  link mágico, na própria tela; TELAS-192) e os textos do 503 são os da
+  página do Caddy com o `web` fora do ar ("Web fora do ar", abaixo).
+  O 500 mostra o `digest`, que liga ao log (também com o banco fora do ar,
+  "Banco fora do ar numa tela", abaixo). **Título da aba no 403 e no
   404** (Fase B, bloco 3, A9; estendido na revisão geral, B-26): uma
   interrupção HTTP lançada no `generateMetadata` é resolvida pelo Next com a
   convenção do not-found, e o 403 saía com o título "Página não encontrada".
@@ -1292,6 +1405,148 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   Prefetch do `<Link>` não passa pelo proxy (recomendação do Next).
 - **`lang="pt-BR"` fixo** em todas as telas (no Laravel dependia de
   `APP_LOCALE`, TELAS-215).
+- **Fora dos buscadores** (TELAS-390): o layout raiz declara `noindex,
+  nofollow` para toda tela — o painel e o portal pedem login, e as telas de
+  acesso, o convite, a nova senha e o link mágico só servem a quem recebeu o
+  link; o sistema não tem página pública que valha aparecer numa busca (no
+  Laravel só o link mágico e as páginas de erro tinham `noindex`). As
+  páginas que declaravam só `noindex` (nova senha, convite, primeiro acesso)
+  passam a herdar o do layout raiz. O `/robots.txt` (`src/app/robots.ts`)
+  libera tudo, como o do Laravel (`Disallow:` vazio): quem tira a tela da
+  busca é o `noindex`, que o buscador só lê se puder abrir a página — com
+  `Disallow: /`, a URL achada num link de fora ainda entraria no índice, sem
+  conteúdo —, e `/m/<token>`, que a Meta baixa para publicar, não pode ser
+  bloqueado. Ícones, `theme-color` e o manifesto (PWA, abaixo) são novidade
+  do webapp.
+- **"Pular para o conteúdo"** (TELAS-018, TELAS-380): primeira parada do Tab
+  no painel e, a mais que o Laravel, no portal (lá o portal tinha o
+  `main#conteudo` sem o link). Seguir o link leva o foco ao `<main
+  id="conteudo">` das duas cascas, e o Tab seguinte continua dentro dele —
+  no Laravel o foco caía no `<body>`. O `tabindex="-1"` que deixa o `<main>`
+  receber o foco entra só na hora do salto (o `SkipLink` é componente
+  cliente) e sai quando o foco deixa o `<main>`: fixo, um clique numa área
+  vazia da tela focaria o `<main>`, e as telas que devolvem o foco ao aviso
+  quando ele se perdeu no `<body>` (§15, foco) deixariam de fazê-lo. Sem
+  JavaScript, é um link comum para `#conteudo`. As duas barras inferiores ("Navegação
+  inferior") marcam o ativo com `aria-current="page"` (no Laravel a do
+  painel só pela cor e a do portal nada), e os "em breve" do portal não são
+  links nem entram no Tab (TELAS-036).
+- **Alerta** (`Alert`, TELAS-047): os tipos e as cores do `x-alert`, com
+  `role="status"`; a mais, um ícone por tipo (`aria-hidden`). Com
+  `live={false}` o alerta sai sem o papel: dentro de uma região que já
+  anuncia a mudança (o quadro de tarefas, o composer, a publicação e a
+  aprovação do post, o aviso de conexão), para o leitor de tela não ler o
+  mesmo texto duas vezes.
+- **Páginas de erro na casca do app** (TELAS-031): `not-found.tsx`,
+  `forbidden.tsx` e `error.tsx` ficam dentro do layout raiz — `lang="pt-BR"`,
+  `noindex, nofollow`, coluna de 720 px (`ErrorPanel`), o título "{erro} —
+  {agência}" e o CSS compilado do app (no Laravel, CSS embutido no layout
+  `bare` "para funcionar com o cache de views quebrado", problema que a
+  imagem Docker não tem) e o tema salvo; o `global-error.tsx` monta o próprio
+  `<html>` com o mesmo CSS e fica no claro.
+- **500 e erro no layout raiz** (CLIENTES-113; decisões do passo E2 da
+  revisão): os textos do Laravel e, a mais, o botão "Tentar de novo" (o
+  `reset()` do Next refaz a renderização sem recarregar a página) ao lado de
+  "Voltar ao início", e a linha "Detalhe: código do registro {digest}" (o
+  `digest` liga ao log; no Laravel o 500 nunca mostrava "Detalhe"). A aba é
+  "{título} — {agência}" como nas outras páginas de erro: o `error.tsx` é
+  componente cliente e lê o nome da agência do `AgencyNameProvider`
+  (`src/components/errors/agency-name.tsx`), que o layout raiz monta com a
+  marca da casca. O `global-error.tsx` substitui o layout raiz (o erro foi
+  nele, e a marca pode ser justamente o que falhou): fica no tema claro, com
+  a aba só com o título, o `noindex, nofollow` e o mesmo "Detalhe". Teste:
+  `tests/unit/ui/server-error-page.test.tsx` ("página 500: textos do
+  Laravel, Tentar de novo e Voltar ao início, Detalhe com o código do
+  registro (CLIENTES-113)").
+- **O `noindex` que o Next acrescenta**: nas páginas de erro (404, 403) o
+  Next põe por conta própria um `<meta name="robots" content="noindex">`
+  além do `noindex, nofollow` do layout raiz. Nenhum dos dois libera indexar
+  nem seguir (o buscador soma as restrições); o e2e confere que toda meta
+  `robots` é `noindex` ou `noindex, nofollow` (`layout.spec.ts` e
+  `acesso.spec.ts`, CLIENTES-166).
+- **Códigos sem página pt-BR** (CLIENTES-286): 401 e 402 não aparecem (sem
+  sessão, a página leva ao login; não há cobrança), o 405 de página vira o
+  404 em pt-BR (TELAS-403) e o 413 da Server Action é barrado antes do envio
+  (`useFormSizeGuard`, seção 16). Fica sem página só o método errado numa
+  rota de `/api/*` (route handler sem aquele método): o Next responde 405
+  sem corpo, e nenhuma tela chega lá — quem chama a API é o próprio app, o
+  monitor (health) ou a Meta (webhook). Aceito.
+- **Voltar e Avançar do navegador e o foco** (TELAS-422): as telas com
+  histórico (setas, visões e filtros do calendário, abas da fila, páginas da
+  biblioteca, "Só as minhas" das tarefas, períodos de Relatórios) criam uma
+  entrada por troca, e o "Voltar" a desfaz. Quando o Voltar/Avançar troca a
+  tela e o elemento que tinha o foco some (o link "Próxima" que vira texto
+  indisponível na última página), o foco caía no `<body>`: o
+  `FocusAfterNavigation` também escuta o `popstate` e, se o foco se perdeu,
+  leva-o ao elemento com o mesmo `id` na tela nova. e2e:
+  `calendario.spec.ts`, `fila-portal.spec.ts`, `biblioteca.spec.ts` e
+  `tarefas.spec.ts` ("… (TELAS-422)").
+- **Web fora do ar** (TELAS-194; Adaptação 16 de `paridade/telas.md`): não
+  há `artisan down`. Enquanto o `web` está sendo recriado no deploy,
+  reiniciando ou parado, o Caddy não tem a quem repassar e, em vez do 502 sem
+  corpo, responde a página 503 "O sistema está em manutenção" no molde das
+  páginas de erro (`handle_errors 502 503 504` no `docker/Caddyfile`, HTML
+  num heredoc, sem cache, `Retry-After: 30`, "Tentar de novo" abrindo o
+  mesmo endereço). Os textos são os de `ERROR_CONTENT[503]`, com o "o que
+  aconteceu" cobrindo também o reinício ("O sistema está sendo atualizado ou
+  reiniciado e não respondeu agora; volta em poucos minutos."); o teste
+  `tests/unit/ui/maintenance-page.test.ts` confere que o Caddyfile repete o
+  catálogo, e o `scripts/check-caddy-logs.sh` (CI) confere com o Caddy de
+  verdade o status, o HTML e o log. Só pega o erro do próprio Caddy: um 503
+  que o `web` responde (o `/api/health`, a exportação) passa como veio; o 503
+  da exportação LGPD tem título e "o que fazer" próprios ("Não foi possível
+  gerar a exportação agora", nenhum dado exportado; CLIENTES-114), não o
+  texto da manutenção. O
+  erro tratado pelo `handle_errors` o Caddy registra só no nível debug; o
+  motivo (ex.: "dial tcp: lookup web: no such host", "EOF") vai na linha do
+  log de acesso, campo `upstream_error` (o erro de rede até o `web`, sem a
+  URL nem cabeçalho). Uma Server Action enviada nessa janela recebe o HTML e
+  mostra o aviso de "resposta inesperada" no formulário (abaixo, "Sem
+  conexão nos formulários").
+- **Banco fora do ar numa tela** (TELAS-195, TELAS-402; Adaptação 2 de
+  `paridade/telas.md`): decisão de não ter a página própria "Sem conexão com
+  o banco". A leitura que falha lança o erro do banco, que o `error.tsx`
+  mostra como o 500 em pt-BR com o código do registro (o `digest`, que liga
+  ao log); ninguém vai para o login nem perde a sessão (quem estava logado
+  continua quando o banco volta), e a casca segue com a marca do `.env`
+  (`getShellBranding` tem reserva). Por que não o 503 com texto próprio: o
+  App Router não deixa a página escolher o status 503 (só `notFound`,
+  `forbidden` e `unauthorized`), e em produção o navegador recebe só o
+  `digest` do erro — separar falha de conexão de erro de consulta exigiria
+  marcar o erro em cada ponto que lê o banco. O roteiro do Laravel (hPanel,
+  `.env` em `app/`, prefixo `u........._`, `bootstrap/cache`) não existe na
+  VPS, e quem precisa do diagnóstico é o operador: o `/api/health` responde
+  503 apontando o banco (seção 29), o monitor externo avisa (DEPLOY.md) e o
+  log tem o erro. Erro de consulta nunca manda conferir credencial (no
+  Laravel, qualquer `QueryException` mostrava o roteiro, TELAS-402); o aceite
+  de convite com e-mail que ganhou conta vira mensagem no formulário
+  (AUTH-210, seção 4.1). Testes: `tests/integration/shell/database-down.test.ts`
+  e `tests/unit/ui/server-error-page.test.tsx`.
+- **Sessão vencida num formulário do painel** (TELAS-388; Adaptação 14 de
+  `paridade/telas.md`): sem token CSRF que expira, não há 419. A Server
+  Action sem sessão leva ao login com `?voltar=` para a página; o que foi
+  digitado não é guardado (decisão: a sessão dura 30 dias sem uso, então o
+  caso é raro, e guardar o rascunho de qualquer formulário no navegador
+  deixaria dado de cliente num aparelho que pode ser compartilhado). O
+  "Sair" sem sessão vai para `/entrar`, a exportação responde "Sua sessão
+  terminou…" (seção 30) e a decisão pelo link mágico não usa sessão
+  (seção 21).
+- **Convite aberto por quem está logado** (TELAS-002): a página
+  `/convite/[token]` manda quem está logado à sua área antes de ler o convite
+  (o `guest` do Laravel vinha antes da leitura), também com convite inválido.
+  O `generateMetadata` repete o `redirectIfAuthenticated()` antes de ler o
+  convite **de reforço, não de correção**: conferido no passo E2, o
+  redirecionamento da página vence o 404 do metadata tanto no navegador (o
+  metadata vem em stream, depois da página) quanto no caminho em que o Next
+  espera o metadata antes da página (os robôs que só leem HTML, pelo
+  User-Agent) — o e2e `cascas.spec.ts` ("telas de visitante com a sessão
+  aberta…" e "convite inválido aberto com a sessão aberta por um robô que só
+  lê HTML…") passa com ou sem a linha. Com ela, o metadata de quem está
+  logado nem consulta o convite; a integração confere esse contrato
+  (`tests/integration/auth/guest-pages.test.ts`: "metadata do convite com a
+  sessão aberta: redireciona à área de quem está logado antes de ler o
+  convite, também com convite inválido; sem sessão, o título ou o 404
+  (TELAS-002)").
 - **PWA:** `src/app/manifest.ts` (dinâmico: nome e cor da agência), ícones
   em `public/icons` gerados por `node scripts/generate-icons.mjs`,
   `public/sw.js` com cache só do que é estático e versionado (páginas e dados
@@ -1646,7 +1901,11 @@ Decisões e diferenças em relação ao Laravel:
   decisão de 1 a 720 horas.
 - **Página do cliente:** além do que o Laravel mostrava, o bloco "Dados do
   cliente" (situação, documento, início do contrato, cor, logo, observações;
-  no Laravel só na exportação, CLIENTES-283). Os blocos de módulos futuros
+  no Laravel só na exportação, CLIENTES-283; `tests/integration/clients/pages.test.ts`:
+  "detalhe: "Dados do cliente" mostra situação, CNPJ ou CPF, …"). O selo da
+  situação aparece aqui e na lista (no Laravel só na lista, TELAS-415); a
+  situação continua sem mudar nada nas telas, como no Laravel (só o envio
+  automático do relatório mensal filtra os ativos). Os blocos de módulos futuros
   (a LGPD, só para quem tem `update`, CLIENTES-128, virou bloco real no passo
   D3b, seção 30; os "Últimos
   posts" saíram daqui no passo C1, seção 18, as contas do Instagram no passo
@@ -1657,7 +1916,11 @@ Decisões e diferenças em relação ao Laravel:
   chega…" e "Os relatórios chega…", B-29), **sem mostrar dado**
   mesmo que o banco já tenha (o seed tem contas e posts): os links e ações
   desses blocos ainda não existem. "Pessoas com acesso" ordena por nome
-  (CLIENTES-307), marca "Desativado" e tem estado vazio (AUTH-330). Telas de
+  (CLIENTES-307), marca "Desativado" e tem estado vazio (AUTH-330); marca
+  "contato principal" quando o vínculo vem com `is_primary_contact`
+  verdadeiro (no Laravel a coluna era gravada e nunca lida, AUTH-333: o
+  aceite de convite continua gravando falso, e o dado só chega marcado pelo
+  importador ou pelo seed). Telas de
   registro têm o link de volta (TELAS-421) e o título visível também no
   celular (`PageHeader titleOnMobile`; o cabeçalho do celular mostra a área).
 - **Lista de clientes:** como no Laravel, sem paginação nem busca
@@ -1754,7 +2017,9 @@ Decisões e diferenças em relação ao Laravel:
   passo D3a da Fase D (seção 29; até lá era um `FutureSection`). Retorno das ações de lista (desativar/ativar,
   mudar papel, cancelar e reenviar convite, remover acesso, remover logo) no
   alerta do topo da página (`PageFeedbackProvider`: verde no sucesso,
-  vermelho no erro, AUTH-190); os formulários (branding, convite, cliente)
+  vermelho no erro, AUTH-190; um retorno por vez — o erro novo toma o lugar
+  do sucesso e vice-versa, onde o Laravel mostrava o verde acima do vermelho,
+  TELAS-385; e2e `biblioteca.spec.ts`, "sem conexão: … (B-19, TELAS-385)"); os formulários (branding, convite, cliente)
   mostram o próprio retorno acima dos campos, com o erro de cada campo
   abaixo dele, inclusive o do nome do convite (AUTH-327). Confirmações num
   diálogo (Radix) em vez de `confirm()`, que quebrava com apóstrofo
@@ -1865,6 +2130,16 @@ Decisões e diferenças em relação ao Laravel:
   formulário. O `action` continua sendo a Server Action (sem JavaScript o
   envio nativo funciona, com o `maxLength` aplicado pelo navegador). O e2e
   `clientes.spec.ts` remove o `maxLength` e cola 1,1 MB para conferir.
+- **Validação do navegador desligada** (TELAS-427, divergência): todo
+  `<form>` com campo de texto leva `noValidate`, e quem responde campo vazio,
+  e-mail malformado ou confirmação diferente é o servidor, em pt-BR, no
+  próprio campo ("Informe seu e-mail.", "Informe um e-mail válido."...). No
+  Laravel, `required`, `type="email"` e `maxlength` faziam o navegador barrar
+  o envio com a mensagem dele, no idioma do navegador. O `maxLength` continua
+  (impede de digitar além do limite, sem bloquear o envio). Só a busca da
+  biblioteca e do seletor de mídia (campo `search`, sem regra) ficam sem
+  `noValidate`. Teste: `tests/unit/ui/form-novalidate.test.ts` (lê todo
+  `<form` de `src/`).
 - **Texto livre sem controle nem direção** (`src/shared/rules/text.ts`): os
   schemas tiram o byte NUL (o Postgres recusa em `text`: era erro 500) e os
   demais controles e os de direção do Unicode antes de aparar e validar o
@@ -2064,7 +2339,7 @@ Decisões e diferenças em relação ao Laravel:
   Laravel mandava o tamanho. A documentação da Meta diz só que ela baixa a
   URL ("cURL"), sem exigir `Content-Length`, mas isso **tem de ser
   conferido** com uma publicação real de vídeo e de imagem por `/m/`
-  (PENDENCIAS, na revisão da Fase E). A rota de API do Pages Router foi tentada no passo C2 e não
+  no dia da troca (DEPLOY.md, roteiro 11.4). A rota de API do Pages Router foi tentada no passo C2 e não
   serve (seção 25). Se a Meta recusar, a saída é servir `/m/` pelo Caddy
   (`file_server` sobre o volume de mídia montado só leitura, com
   `forward_auth` no web para validar o token), com um teste que confira o
@@ -2683,8 +2958,10 @@ Decisões e diferenças em relação ao Laravel:
   sem data é "Últimos posts" da página do cliente (10, sem data por último).
   Risco aceito: um rascunho sem data some da interface quando o cliente tem
   10 posts mais novos com data (continua no banco e abre pela URL). Criar
-  uma lista geral (filtro por situação, inclusive rascunhos sem data) é
-  tela nova sem par no Laravel e fica para a revisão de interface da Fase E.
+  uma lista geral (filtro por situação, inclusive rascunhos sem data) seria
+  tela nova sem par no Laravel. **Decisão final (passo E2 da revisão):** sem
+  lista geral, como no Laravel; o rascunho sem data continua em "Últimos
+  posts" e pela URL, e o calendário e a fila seguem as regras do Laravel.
 - **Mobile (390 px):** legenda, nomes de arquivo, de conta, de campanha e de
   cliente quebram em qualquer ponto (`min-w-0` + `overflow-wrap:anywhere`);
   o e2e (`tests/e2e/posts.spec.ts`) usa uma palavra de 180 caracteres sem
@@ -3530,6 +3807,11 @@ publicação, da Fase C (contratos no fim desta seção). Onde mora cada coisa:
   "Reprovar" ficam empilhados em largura total, não lado a lado como no
   Laravel: cada `<details>` abre o formulário logo abaixo do próprio botão, e
   numa coluna de meia largura a 390 px a área de texto ficaria espremida.
+- **Logo do cabeçalho com 36 px** (TELAS-029, decisão do passo E2 da
+  revisão): o quadrado da logo (ou da inicial na cor do cliente) tem 36 px
+  (`size-9`, `object-contain`, `alt` vazio porque o nome do cliente vem logo
+  ao lado), não os 32 px do Laravel: é o mesmo tamanho do cabeçalho do
+  portal, e a diferença não muda nada para quem aprova. Fica assim.
 
 ### Decisão
 
@@ -5287,8 +5569,8 @@ na fila, uma tentativa.
   (`tests/e2e/publicacao.spec.ts`) confere que o "Meta" falso baixa o
   original inteiro, em `Transfer-Encoding: chunked`. Se a Meta real recusar,
   a saída é servir `/m/` pelo Caddy (`file_server` no volume de mídia, só
-  leitura, com `forward_auth` no web para validar o token) — PENDENCIAS, na
-  revisão da Fase E.
+  leitura, com `forward_auth` no web para validar o token) — conferir no dia
+  da troca (DEPLOY.md, roteiro 11.4).
 
 ### E2E com o motor
 
@@ -5696,7 +5978,7 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   conta Google; no e2e o `api.js` é trocado por um seletor falso que devolve
   os arquivos pelo mesmo callback (`PICKED`); o resto (rota do token,
   importação, worker, grade) é o de verdade. Validar o Picker real com uma
-  conta de teste fica em PENDENCIAS (Fase E).
+  conta de teste fica para o dia da troca (DEPLOY.md, roteiro 11.6).
 
 ### Decisões registradas
 
@@ -5916,7 +6198,7 @@ D3; o importador e a CLI no container, do D4a (seção 31); o guia de implantaç
   já passou. Só a confirmação positiva fica guardada (negativa marca a conta;
   falha transitória não guarda). Com o Redis fora, aviso no log e confirma
   direto, uma chamada por post, como antes. Conferir com a Meta real fica para o dia da troca
-  (DEPLOY.md, roteiro 11.3; PENDENCIAS, Fase E).
+  (DEPLOY.md, roteiro 11.3; PENDENCIAS, "conferir no dia da troca").
   A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
   com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
   reconexão não marca a conta nova. Cifra que não decifra conta como sem token
@@ -6554,7 +6836,7 @@ nem no payload: só ids e o mês").
 Passo D3a da Fase D: o batimento do worker com os alertas de sistema, a lista
 de jobs falhados com "Tentar de novo", os backups do banco em Configurações, o
 `/api/health` com a paridade do `HealthController` e a retenção dos logs. A
-LGPD é do passo D3b (seção 30; a auditoria na tela, da Fase E); o importador e a
+LGPD é do passo D3b (seção 30; sem tela de auditoria, como no Laravel); o importador e a
 CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (seção 32).
 
 ### Onde fica
@@ -6867,7 +7149,8 @@ pendência 2 da D3b).
   ids), e "Tentar de novo" num deles termina limpo: o PDF diz que não é mais
   necessário e só sai da lista; a miniatura (e os outros jobs que acham o
   registro sumido) termina `skipped`, sem recriar arquivo nem linha. A tela de
-  auditoria não existe no Laravel (só a exportação): fica → Fase E.
+  auditoria não existe no Laravel (só a exportação) e não existe aqui (seção
+  30, "Auditoria na tela").
 - **D4 — importador — cumprido no passo D4a (seção 31):** **não** copie `system_heartbeats` (a primeira execução
   do worker cria a linha `scheduler`; copiar o batimento velho do Laravel
   daria um "worker parado" falso no primeiro batimento), nem `failed_jobs`,
@@ -6998,7 +7281,12 @@ cliente arquivado ou excluído.
   pool. No máximo 3 exportações ao mesmo tempo por processo (`exportBusy`, 429) e 5 por pessoa a
   cada 10 min (`clientExport`, 429 com `Retry-After`); a vaga do processo é conferida e
   reservada **antes** do limite por pessoa (passo D4a): a recusa "Há outras exportações sendo
-  geradas agora" não gasta uma das 5.
+  geradas agora" não gasta uma das 5. A vaga conta a **montagem** do zip, não o download: ela
+  sai quando a montagem termina, e um zip que cabe nos buffers do archiver (1 MB de
+  `highWaterMark`) termina sem ninguém ler a resposta. O teste do limite (CLIENTES-303) usa 8 MB
+  de miniaturas que não comprimem para que as três exportações abertas e não lidas segurem as
+  vagas pela contrapressão; com o zip pequeno a vaga saía uns 60 ms depois, e a recusa por
+  ocupação dependia da carga da máquina (falha intermitente "429 virou 200" vista no passo E2).
 - **Autorização:** mesma origem (senão 403), sessão (sem ela, 401 em JSON para o `fetch` ou o
   login), usuário do portal 403, cliente pelo ULID sem escopo (inexistente ou **arquivado → 404**,
   decisão: o route binding do Laravel também não acha o arquivado), `update` na ClientPolicy
@@ -7199,7 +7487,12 @@ cliente arquivado ou excluído.
 ### Auditoria na tela
 
 As listas de paridade não pedem tela de auditoria: o Laravel só a exporta (`auditoria.json`).
-Uma tela de auditoria por cliente fica → Fase E (CLIENTES-072).
+**Decisão final (passo E2 da revisão): sem tela de auditoria, como no Laravel** (CLIENTES-072).
+Quem precisa da trilha de um cliente a tem no `auditoria.json` da exportação (seção acima), que é
+o que a LGPD pede; uma tela de consulta seria funcionalidade nova, com filtro, paginação e
+permissão próprias, sem pedido de ninguém. As colunas auditadas (CLIENTES-069) e a forma das
+propriedades por evento, inclusive o `restored` (CLIENTES-068, §5.2), são as do Laravel e têm
+teste (`tests/unit/audit/audit.test.ts`).
 
 ### Segredos
 
@@ -7222,7 +7515,7 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   arquivos já apagados); o .zip já não passa pela memória do navegador (download nativo, Fase E).
 - Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
-- Tela de auditoria → Fase E.
+- Tela de auditoria: não existe, como no Laravel (decisão final em "Auditoria na tela").
 
 ### Contratos para o D4 (cumpridos nos passos D4a, seção 31, e D4b, seção 32)
 
@@ -8145,11 +8438,11 @@ qualquer tamanho de mídia.
     lista…`" antes do after-restore.
 - **Paridade:** as notas que mandavam trabalho para o D4b passaram a citar o teste da
   documentação (CLIENTES-178, 187, 273, 274 e MIDIA-060, já [x]; POSTS-350 virou [x]) ou foram
-  → Fase E, no roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa
+  para o roteiro do dia da troca (METRICAS-222 e 300). A checagem 7 da consistência recusa
   trabalho mandado para a Fase D (terminada) — seta (`→`, `->`, `=>`) ou "fica/vai/passa para (pra)"
   a Fase D, a um passo D ou a um "D4b" solto, e item [ ] que cita a Fase D sem dizer o destino
-  (Fase E) ou que não se aplica — e a checagem 8, item [ ] sem nota: os 205 itens abertos que
-  estavam sem nota ganharam uma — 195 de triagem → Fase E (sem teste que os cite nem conferência
+  ou que não se aplica — e a checagem 8, item [ ] sem nota: os 205 itens abertos que
+  estavam sem nota ganharam uma — 195 de triagem para a revisão (sem teste que os cite nem conferência
   item a item), 9 da ponte `media-tmp` "não se aplica" e APROVACAO-184 com o roteiro do e-mail.
 
 - **Fase E (revisão), proteção ao voltar o banco** — cada item com teste que falha sem ele
@@ -8208,9 +8501,30 @@ qualquer tamanho de mídia.
     (8.4): dizer que os papéis mudados depois do backup ficam fora da lista … é citado; só as
     senhas ficam de fora").
 
-### O que fica para a Fase E
+### O que ficou para o dia da troca
 
 O roteiro da seção 11 do DEPLOY.md, que só se faz com as contas reais no dia da troca (insights
 com os três escopos e o `period=day`, código 10, publicação real por `/m/` e a contingência com
 `file_server` + `forward_auth` se a Meta não baixar, webhook, Picker e OneDrive, push num celular,
-e-mail com SPF/DKIM, PDF mensal), e a triagem final da paridade (PENDENCIAS).
+e-mail com SPF/DKIM, PDF mensal). A triagem final da paridade foi feita no passo E2 da revisão:
+nenhuma nota manda mais trabalho para fase nenhuma — seta ou "fica para" apontando para uma fase
+(A a E) ou um passo, "fica para a revisão" sem fase ou a nota de triagem ("ainda sem teste do
+webapp que cite este item…") são recusadas pela checagem 9 de
+`tests/unit/docs/paridade-consistencia.test.ts` (a 7 só cuida da Fase D); o que só se confere
+com as contas reais diz "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)".
+
+**Marcação final ([x] ou [ ]) — uma convenção para todas as listas.** [x] quando o webapp tem o
+que o item descreve, com teste que o mostra — o mesmo, ou o mesmo com um acréscimo que a nota
+registra (a página 500 com o "Tentar de novo" a mais, TELAS-193 e CLIENTES-113), ou o conserto
+que o item pede para um defeito do Laravel. Fica [ ], com a nota de divergência (a decisão, a
+seção e o teste do que existe no lugar), quando por decisão o webapp tem outra coisa no lugar do
+que o item descreve: sem a página 429 (TELAS-192, AUTH-130, CLIENTES-112), outro "o que
+aconteceu" no 503 (TELAS-194, CLIENTES-114), sem a página "Sem conexão com o banco" (TELAS-195,
+TELAS-402, CLIENTES-115), sem o layout de erro autossuficiente (TELAS-031, CLIENTES-166), sem o
+"Detalhe" com a mensagem da exceção (TELAS-188, AUTH-128, CLIENTES-108 — o molde em si fica [x]
+em AUTH-131). Quando só uma parte de um item diverge e essa parte é outro item, o item fica [x] e
+a nota aponta o outro (TELAS-189 → TELAS-188). O mesmo comportamento do Laravel tem a mesma marca
+em todas as listas: itens de listas diferentes com a mesma fonte não ficam um [x] e outro [ ]
+(checagem 10 do mesmo teste; foi ela que achou o layout do link mágico [x] em APROVACAO-108 e [ ]
+em TELAS-029, hoje os dois [x] — o logo de 36 px e o retorno junto do formulário são diferenças
+de forma, §21).

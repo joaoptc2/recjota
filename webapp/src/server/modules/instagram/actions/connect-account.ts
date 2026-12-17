@@ -31,6 +31,10 @@ import { secretColumn } from '../tokens';
  * - Mesma conta neste cliente → atualiza o registro (os posts continuam ligados) e restaura a
  *   desconectada.
  *
+ * Auditoria na ordem do Laravel (`restore()` e depois `save()`): conta desconectada que volta
+ * grava `restored` (todas as colunas auditáveis, com os valores de antes da reconexão), depois
+ * `updated` (só o que mudou) e o `consent` (CLIENTES-068).
+ *
  * O token gravado é o **longo**, cifrado. Consentimento LGPD na auditoria (evento `consent`)
  * com o token mascarado em `token_mascarado` (a auditoria descarta qualquer chave chamada
  * `token`, mesmo mascarada: seção 5.2).
@@ -125,6 +129,18 @@ export async function persistInstagramConnection(
     throw new Error('A conta do Instagram não foi gravada.');
   }
 
+  if (existing !== undefined && existing.deletedAt !== null) {
+    await auditModelChange(
+      {
+        model: 'SocialAccount',
+        event: 'restored',
+        subjectId: existing.id,
+        after: existing,
+        causer: ctx,
+      },
+      tx,
+    );
+  }
   await auditModelChange(
     {
       model: 'SocialAccount',

@@ -11,6 +11,7 @@ import {
   loginAction,
   logoutAction,
   requestPasswordResetAction,
+  resetPasswordAction,
   revokeInvitationAction,
   toggleUserActiveAction,
 } from '@/server/modules/users/form-actions';
@@ -100,6 +101,57 @@ describe('funções para Server Actions (usuários)', () => {
       ok: false,
       status: 429,
     });
+  });
+
+  it('redefinir, aceitar convite e primeiro acesso: 5 por minuto por IP, cada rota com o seu contador, separado do login e do esqueci a senha (AUTH-095)', async () => {
+    const reset = () =>
+      resetPasswordAction(
+        form({
+          token: 'z'.repeat(64),
+          email: 'ana@agencia.test',
+          password: 'senha-nova-123',
+          passwordConfirmation: 'senha-nova-123',
+        }),
+      );
+    const accept = () =>
+      acceptInvitationAction(
+        'b'.repeat(64),
+        form({ name: 'X', password: 'senha-123-ok', passwordConfirmation: 'senha-123-ok' }),
+      );
+    const firstAccess = () =>
+      createFirstOwnerAction(
+        form({
+          name: 'Intruso',
+          email: 'intruso@exemplo.test',
+          password: 'senha-longa-1',
+          passwordConfirmation: 'senha-longa-1',
+          chave: 'chave-errada',
+        }),
+      );
+    // O login e o esqueci a senha gastam os próprios contadores (no Laravel, o
+    // `throttle` sem nome somava tudo no mesmo contador por IP).
+    for (let i = 0; i < 5; i++) {
+      await loginAction(form({ email: `n${i}@agencia.test`, password: 'x' }));
+      await requestPasswordResetAction(form({ email: `p${i}@agencia.test` }));
+    }
+    for (const [name, call, refused] of [
+      ['redefinir', reset, 422],
+      ['aceitar convite', accept, 404],
+      ['primeiro acesso', firstAccess, 404],
+    ] as const) {
+      for (let i = 0; i < 5; i++) {
+        expect(await call(), `${name} ${i + 1}`).toMatchObject({ ok: false, status: refused });
+      }
+      const blocked = await call();
+      expect(blocked, `${name} 6ª`).toMatchObject({ ok: false, status: 429 });
+      expect(blocked.ok === false && blocked.message, name).toMatch(
+        /^Muitas tentativas em pouco tempo/,
+      );
+    }
+    // Outro IP tem os próprios contadores.
+    resetFakeRequest({ headers: { 'x-forwarded-for': '198.51.100.20' } });
+    expect(await reset()).toMatchObject({ ok: false, status: 422 });
+    expect(await getDb().select().from(users)).toHaveLength(0);
   });
 
   it('aceite de convite pela ação já entra (cookie) e devolve a área', async () => {

@@ -6,8 +6,13 @@ import { getEnv } from './env';
  * Página de erro própria de um route handler (o callback do OAuth): o `forbidden()` do Next
  * num route handler devolve um 403 **vazio**, sem a página. O Laravel mostrava a página 403 com
  * o "Detalhe" da orientação (INSTAGRAM-132, INSTAGRAM-185); aqui ela é montada à mão, no molde
- * das páginas de erro do webapp (título, o que aconteceu, o que fazer, o botão), sem script, com
- * CSP fechada e nada da requisição (nem o `code` nem o `state`) no corpo (ARQUITETURA, seção 24).
+ * das páginas de erro do webapp (título, o que aconteceu, o que fazer, o botão), sem script e
+ * nada da requisição (nem o `code` nem o `state`) no corpo (ARQUITETURA, seção 24).
+ *
+ * Sem CSP nem `Referrer-Policy` próprias: o `proxy.ts` grava os cabeçalhos de segurança antes da
+ * rota, e o Next só acrescenta um cabeçalho do route handler que o proxy ainda não gravou — uma
+ * CSP daqui nunca chegaria ao navegador. A página sai com a CSP do proxy, que já a cobre (estilo
+ * inline permitido, nenhum script; ARQUITETURA §10, CLIENTES-081).
  */
 
 export interface StandalonePage {
@@ -56,10 +61,6 @@ export async function standaloneErrorResponse(page: StandalonePage): Promise<Res
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
       'X-Robots-Tag': 'noindex, nofollow',
     },
   });

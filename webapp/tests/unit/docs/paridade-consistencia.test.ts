@@ -28,7 +28,8 @@ import { describe, expect, it } from 'vitest';
  *    "nos passos", "do próximo passo", "no passo seguinte", "fica para
  *    depois", "numa fase futura"...) diz a fase (C, D ou E). A frase de tela
  *    "diz o próximo passo" (regra dos estados vazios) e a ordem "vai para
- *    depois de" não são adiamento e não contam.
+ *    depois de" não são adiamento e não contam. (A Fase E, a última, não vale
+ *    como destino: a checagem 9 a recusa.)
  * 4. Nenhum item tem duas notas "No webapp".
  * 5. Toda nota de item usa o rótulo "No webapp" (outro rótulo escaparia das
  *    checagens 1, 2 e 4).
@@ -38,13 +39,31 @@ import { describe, expect, it } from 'vitest';
  *    seta (`→`, `->`, `=>`) apontando para a Fase D, um "passo D…" ou um
  *    "D4b" solto, "fica para/pra", "vai/vão para/pra", "passa para",
  *    "entra na/no", "deixado/adiado para" a Fase D ou um passo D são pegos; e
- *    item [ ] cuja nota cita a Fase D tem de dizer o destino do que falta
- *    ("Fase E") ou que não se aplica. Citar um passo feito continua valendo,
+ *    item [ ] cuja nota cita a Fase D tem de dizer o que resta: a divergência
+ *    registrada, a conferência no dia da troca ou que não se aplica (a Fase E,
+ *    a última, não é mais destino). Citar um passo feito continua valendo,
  *    desde que diga o passo ("Fase D, passo D1" a "passo D3", "passo D3a",
  *    "passo D3b", "passo D4a" ou "passo D4b"): "Fase D" sozinha, ou
  *    "passo D4" sem a letra, não diz qual.
  * 8. Todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por
  *    que não se aplica): item aberto sem nota não diz nada a quem lê.
+ * 9. A Fase E (revisão) é a última, e todas as fases terminaram: nenhuma nota
+ *    manda trabalho para fase nenhuma — seta (`→`, `->`, `=>`), "fica/vai/passa
+ *    para (pra)", "entra na/no", "deixado/adiado para" uma fase (A a E), um
+ *    passo ("passo C3") ou um passo solto depois da seta ("→ C3") —, nem para
+ *    uma revisão sem fase ("fica para a revisão", "a triagem", "revisão do
+ *    PWA"), nem usa "da Fase E" como destino ("na revisão da Fase E", "fica
+ *    para a triagem da Fase E"); a nota de triagem ("ainda sem teste do webapp
+ *    que cite este item…", "conferir e marcar, ou registrar a divergência") não
+ *    é nota final, com ou sem a seta; e item [ ] não cita a Fase E sem o passo
+ *    (a nota final diz a divergência, a decisão ou que não se aplica; "Fase E,
+ *    passo E2" cita uma decisão tomada). O que só se confere com as contas
+ *    reais é escrito "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)", e
+ *    toda nota que fala do dia da troca usa essa forma.
+ * 10. O mesmo comportamento do Laravel tem a mesma marca em todas as listas:
+ *    itens de listas diferentes com a mesma fonte (o texto depois de
+ *    "— fonte:", sem o "(ver …)" do fim) não ficam um [x] e outro [ ] — com ou
+ *    sem nota (a nota de divergência vai nos dois, e os dois ficam [ ]).
  *
  * Cada checagem é uma função pura sobre os itens; os testes rodam todas nas
  * listas reais (nenhum problema) e em texto montado com o defeito (o
@@ -303,8 +322,11 @@ const BARE_STEP_D4 = /passo D4(?![ab]\b)/;
 const TO_PHASE_D =
   /(?:→|->|=>|\bfica(?:m)?\s+(?:para|pra)|\bvai\s+(?:para|pra)|\bvão\s+(?:para|pra)|\bpassa(?:m)?\s+(?:para|pra)|\bentra(?:m)?\s+n[ao]|\b(?:deixad|adiad)[oa]s?\s+(?:para|pra))\s*(?:a\s+|o\s+|à\s+|ao\s+)?(?:Fase D\b|passo D\d|D\d[ab]?\b)/i;
 
-/** Item aberto que cita a Fase D precisa dizer para onde vai o que falta (ou que não se aplica). */
-const OPEN_ITEM_DESTINATION = /Fase E\b|não se aplica/i;
+/**
+ * Item aberto que cita a Fase D precisa dizer o que resta: a divergência registrada, a conferência
+ * no dia da troca ou que não se aplica.
+ */
+const OPEN_ITEM_DESTINATION = /não se aplica|divergência|→ conferir no dia da troca/i;
 
 /** Checagem 7. */
 function phaseDWithoutStepProblems(items: Item[]): string[] {
@@ -321,11 +343,80 @@ function phaseDWithoutStepProblems(items: Item[]): string[] {
   );
 }
 
+/**
+ * Trabalho mandado para uma fase — todas terminaram, e a E é a última: seta, "fica para", "entra
+ * em" ou "deixado para" uma fase (A a E), um passo ("passo C3") ou, depois da seta, um passo solto
+ * ("→ C3", "-> D4b").
+ */
+const TO_ANY_PHASE =
+  /(?:(?:→|->|=>)\s*(?:a\s+|o\s+|à\s+|ao\s+)?(?:Fase [A-E]\b|passo [A-E]\d|[A-E]\d[ab]?\b)|(?:\bfica(?:m)?\s+(?:para|pra)|\bvai\s+(?:para|pra)|\bvão\s+(?:para|pra)|\bpassa(?:m)?\s+(?:para|pra)|\bentra(?:m)?\s+n[ao]|\b(?:deixad|adiad)[oa]s?\s+(?:para|pra))\s*(?:a\s+|o\s+|à\s+|ao\s+)?(?:Fase [A-E]\b|passo [A-E]\d))/i;
+
+/** Trabalho mandado para uma revisão sem fase ("fica para a revisão do PWA", "vai para a triagem"). */
+const TO_REVIEW =
+  /\b(?:fica(?:m)?|vai|vão|passa(?:m)?|deixad[oa]s?|adiad[oa]s?)\s+(?:para|pra)\s+(?:a\s+|o\s+)?(?:revisão|triagem)\b|\brevisão do PWA\b/i;
+
+/** A nota de triagem, que não é nota final (com ou sem a seta para a Fase E). */
+const TRIAGE_NOTE =
+  /ainda sem teste do webapp|conferência item a item contra o código|conferir e marcar, ou registrar/i;
+
+/** "da Fase E" como destino ("na revisão da Fase E", "a triagem da Fase E"). */
+const OF_PHASE_E = /\bda Fase E\b/i;
+
+/** "Fase E" sem o passo logo depois (num item aberto, é destino). */
+const PHASE_E_WITHOUT_STEP = /Fase E\b(?!, passo E\d)/;
+
+/** A única forma da conferência que fica para o dia da troca. */
+const DAY_OF_SWITCH_FORM = /→ conferir no dia da troca \(DEPLOY\.md, roteiro 11\.\d+\)/;
+
+/** Checagem 9. */
+function phaseEDestinationProblems(items: Item[]): string[] {
+  return items.flatMap((item) =>
+    webappNotes(item)
+      .filter(
+        (note) =>
+          TO_ANY_PHASE.test(note) ||
+          TO_REVIEW.test(note) ||
+          TRIAGE_NOTE.test(note) ||
+          OF_PHASE_E.test(note) ||
+          (!item.checked && PHASE_E_WITHOUT_STEP.test(note)) ||
+          (/dia da troca/i.test(note) && !DAY_OF_SWITCH_FORM.test(note)),
+      )
+      .map((note) => `${where(item)}: ${note.trim().slice(0, 140)}`),
+  );
+}
+
 /** Checagem 8. */
 function openWithoutNoteProblems(items: Item[]): string[] {
   return items
     .filter((item) => !item.checked && !webappNotes(item).some(noteHasText))
     .map((item) => `${where(item)}: item [ ] sem nota "No webapp"`);
+}
+
+/** A fonte do item (depois de "— fonte:"), sem o "(ver …)" do fim e o ponto final. */
+function sourceOf(item: Item): string | null {
+  const index = item.text.lastIndexOf('— fonte:');
+  if (index < 0) return null;
+  return item.text
+    .slice(index + '— fonte:'.length)
+    .trim()
+    .replace(/\s*\((?:ver|mesmo que|como)\b[^)]*\)\s*$/i, '')
+    .replace(/\.$/, '');
+}
+
+/** Checagem 10: itens de listas diferentes com a mesma fonte têm a mesma marca. */
+function crossListMarkProblems(items: Item[]): string[] {
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const source = sourceOf(item);
+    if (source) groups.set(source, [...(groups.get(source) ?? []), item]);
+  }
+  const problems: string[] = [];
+  for (const [source, group] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (new Set(group.map((item) => item.file)).size < 2) continue;
+    if (new Set(group.map((item) => item.checked)).size < 2) continue;
+    problems.push(`${source}: ${group.map(where).join(', ')}`);
+  }
+  return problems;
 }
 
 function listTestFiles(dir: string): string[] {
@@ -391,15 +482,42 @@ describe('listas de paridade', () => {
   });
 
   it('nenhuma nota manda trabalho para a Fase D, que terminou ("→ Fase D", "fica para o passo D…"), e a que cita um passo feito diz qual', () => {
-    // Piso só para provar que a leitura ainda acha as notas que citam a Fase D ou a Fase E.
+    // Piso só para provar que a leitura ainda acha as notas que citam uma fase ou um passo
+    // (é nelas que a checagem 7 procura). Não só "Fase D/E": a triagem final da paridade (passo
+    // E2) trocou as notas que mandavam trabalho para a revisão pela nota final, e esse número
+    // caiu de propósito.
     expect(
-      items.filter((item) => webappNotes(item).some((note) => /Fase [DE]\b/.test(note))).length,
-    ).toBeGreaterThan(200);
+      items.filter((item) =>
+        webappNotes(item).some((note) => /Fase [A-E]\b|passo [A-E]\d/.test(note)),
+      ).length,
+    ).toBeGreaterThan(100);
     expect(phaseDWithoutStepProblems(items)).toEqual([]);
   });
 
+  it('nenhuma nota manda trabalho para uma fase ("→ Fase C", "fica para o passo C3", "→ Fase E", "da Fase E") nem para uma revisão sem fase ("revisão do PWA"), nenhuma é a nota de triagem, item [ ] não cita a Fase E sem o passo, e o dia da troca é "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)"', () => {
+    // Piso só para provar que a leitura acha as notas do dia da troca (é a forma que sobra).
+    expect(
+      items.filter((item) => webappNotes(item).some((note) => DAY_OF_SWITCH_FORM.test(note)))
+        .length,
+    ).toBeGreaterThanOrEqual(5);
+    expect(phaseEDestinationProblems(items)).toEqual([]);
+  });
+
+  it('o mesmo comportamento do Laravel (a mesma fonte) tem a mesma marca em todas as listas', () => {
+    // Piso só para provar que a leitura acha as fontes repetidas entre listas.
+    const shared = new Map<string, Set<string>>();
+    for (const item of items) {
+      const source = sourceOf(item);
+      if (source) shared.set(source, (shared.get(source) ?? new Set()).add(item.file));
+    }
+    expect([...shared.values()].filter((files) => files.size > 1).length).toBeGreaterThan(100);
+    expect(crossListMarkProblems(items)).toEqual([]);
+  });
+
   it('todo item [ ] tem nota "No webapp" (o que falta e para onde vai, ou por que não se aplica)', () => {
-    expect(items.filter((item) => !item.checked).length).toBeGreaterThan(100);
+    // Piso só para provar que a leitura separa [ ] de [x]; cai à medida que a triagem da Fase E
+    // fecha itens (83 depois do lote de telas.md; os que sobram são decisões e "não se aplica").
+    expect(items.filter((item) => !item.checked).length).toBeGreaterThan(50);
     expect(openWithoutNoteProblems(items)).toEqual([]);
   });
 });
@@ -547,7 +665,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     );
   });
 
-  it('checagem 7: seta (→, ->, =>) ou "fica/vai/passa para (pra)"/"entra" na Fase D, num passo D ou num D4b solto é pego, "Fase D" sem o passo e "passo D4" sem a letra também, e item [ ] que cita a Fase D sem destino Fase E nem "não se aplica"; citar um passo feito e mandar para a Fase E passam', () => {
+  it('checagem 7: seta (→, ->, =>) ou "fica/vai/passa para (pra)"/"entra" na Fase D, num passo D ou num D4b solto é pego, "Fase D" sem o passo e "passo D4" sem a letra também, e item [ ] que cita a Fase D sem dizer o que resta (divergência, dia da troca ou "não se aplica"; a Fase E não vale mais); citar um passo feito passa', () => {
     const { items: parsed, problems } = parse([
       '- [ ] TESTE-001 — item',
       '  - **No webapp:** o batimento → Fase D.',
@@ -566,7 +684,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '- [ ] TESTE-008 — item',
       '  - **No webapp:** → Fase D, passo D5.',
       '- [ ] TESTE-009 — item',
-      '  - **No webapp:** → Fase C, passo C1; o resto → Fase E.',
+      '  - **No webapp:** → Fase C, passo C1; o resto → conferir no dia da troca (DEPLOY.md, roteiro 11.1).',
       '- [ ] TESTE-010 — item',
       '  - **No webapp:** o monitor externo está no DEPLOY.md (Fase D, passo D4b).',
       '- [x] TESTE-011 — item',
@@ -586,9 +704,9 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '- [ ] TESTE-018 — item',
       '  - **No webapp:** → passo D3a (saúde).',
       '- [ ] TESTE-019 — item',
-      '  - **No webapp:** conferir com a Meta real → Fase E (dia da troca: DEPLOY.md, roteiro 11.1).',
+      '  - **No webapp:** a Meta real → conferir no dia da troca (DEPLOY.md, roteiro 11.1).',
       '- [x] TESTE-020 — item',
-      '  - **No webapp:** feito na Fase D, passo D3a; o roteiro fica para a Fase E.',
+      '  - **No webapp:** feito na Fase D, passo D3a; o roteiro → conferir no dia da troca (DEPLOY.md, roteiro 11.2).',
       '- [ ] TESTE-021 — item',
       '  - **No webapp:** conferir → D4b.',
       '- [ ] TESTE-022 — item',
@@ -604,7 +722,11 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       '- [x] TESTE-027 — item',
       '  - **No webapp:** => passo D4b.',
       '- [ ] TESTE-028 — item',
-      '  - **No webapp:** o gerador ficou no passo D4a (Fase D, passo D4a); o resto → Fase E.',
+      '  - **No webapp:** o gerador ficou no passo D4a (Fase D, passo D4a); o resto não se aplica.',
+      '- [ ] TESTE-029 — item',
+      '  - **No webapp:** divergência registrada (Fase D, passo D3b; ARQUITETURA §30).',
+      '- [ ] TESTE-030 — item',
+      '  - **No webapp:** o importador (Fase D, passo D4a); o resto → Fase E.',
     ]);
     expect(problems).toEqual([]);
     expect(phaseDWithoutStepProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
@@ -629,6 +751,106 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'TESTE-024',
       'TESTE-025',
       'TESTE-027',
+      'TESTE-030',
+    ]);
+  });
+
+  it('checagem 9: "→ Fase E", "fica/vai/passa para a Fase E", "entra na Fase E", "da Fase E" como destino, item [ ] citando a Fase E sem o passo e o dia da troca fora da forma são pegos; a forma do dia da troca, o passo E citado e o [x] com "Fase E, passo E2" passam', () => {
+    const { items: parsed, problems } = parse([
+      '- [ ] TESTE-001 — item',
+      '  - **No webapp:** o teste do resto → Fase E.',
+      '- [x] TESTE-002 — item',
+      '  - **No webapp:** pronto; a tela fica para a Fase E.',
+      '- [ ] TESTE-003 — item',
+      '  - **No webapp:** a lista geral fica para a revisão de interface da Fase E.',
+      '- [ ] TESTE-004 — item',
+      '  - **No webapp:** falta o teste do composer sem conta (Fase E).',
+      '- [ ] TESTE-005 — item',
+      '  - **No webapp:** conferir com a Meta real → Fase E (dia da troca: DEPLOY.md, roteiro 11.1).',
+      '- [ ] TESTE-006 — item',
+      '  - **No webapp:** a conferência real fica para o dia da troca (PENDENCIAS).',
+      '- [x] TESTE-007 — item',
+      '  - **No webapp:** a tela entra na Fase E.',
+      '- [ ] TESTE-008 — item',
+      '  - **No webapp:** -> passo E3 (revisão).',
+      '- [ ] TESTE-009 — item',
+      '  - **No webapp:** a Meta real → conferir no dia da troca (DEPLOY.md, roteiro 11.4).',
+      '- [x] TESTE-010 — item',
+      '  - **No webapp:** decisão final (Fase E, passo E2): sem tela, como no Laravel.',
+      '- [ ] TESTE-011 — item',
+      '  - **No webapp:** divergência (ARQUITETURA §15; decisão da Fase E, passo E2).',
+      '- [x] TESTE-012 — item',
+      '  - **No webapp:** a mesma regra (teste citado); o roteiro → conferir no dia da troca (DEPLOY.md, roteiro 11.8).',
+      '- [ ] TESTE-013 — item',
+      '  - **No webapp:** a Meta real, no dia da troca (DEPLOY.md, roteiro 11.4).',
+      '- [ ] TESTE-014 — item',
+      '  - **No webapp:** o despachante que publica ou pula o post → Fase C.',
+      '- [x] TESTE-015 — item',
+      '  - **No webapp:** pronto; o ponto de extensão da nuvem fica para o passo C3.',
+      '- [ ] TESTE-016 — item',
+      '  - **No webapp:** filtros com 16 px; a área segura e os demais campos ficam para a revisão do PWA.',
+      '- [ ] TESTE-017 — item',
+      '  - **No webapp:** ainda sem teste do webapp que cite este item nem conferência item a item contra o código; conferir e marcar, ou registrar a divergência (triagem final da paridade).',
+      '- [x] TESTE-018 — item',
+      '  - **No webapp:** a tela de integrações → Fase A.',
+      '- [ ] TESTE-019 — item',
+      '  - **No webapp:** o resto -> C3.',
+      '- [x] TESTE-020 — item',
+      '  - **No webapp:** a lista geral vai para a triagem.',
+      '- [x] TESTE-021 — item',
+      '  - **No webapp:** feito no passo C3 (Fase C), com o teste citado; a revisão interna do composer continua (D1).',
+      '- [x] TESTE-022 — item',
+      '  - **No webapp:** "gestor: cada permissão do catálogo confere item a item" (teste citado).',
+    ]);
+    expect(problems).toEqual([]);
+    expect(phaseEDestinationProblems(parsed).map((problem) => problem.split(' ')[0])).toEqual([
+      'TESTE-001',
+      'TESTE-002',
+      'TESTE-003',
+      'TESTE-004',
+      'TESTE-005',
+      'TESTE-006',
+      'TESTE-007',
+      'TESTE-008',
+      'TESTE-011',
+      'TESTE-013',
+      'TESTE-014',
+      'TESTE-015',
+      'TESTE-016',
+      'TESTE-017',
+      'TESTE-018',
+      'TESTE-019',
+      'TESTE-020',
+    ]);
+  });
+
+  it('checagem 10: a mesma fonte em listas diferentes com [x] numa e [ ] noutra é pega, com ou sem nota e com o "(ver …)" do fim; na mesma lista, ou com a mesma marca, passa', () => {
+    const a = parseList(
+      'a.md',
+      [
+        '- [x] TESTE-001 — 429 — fonte: resources/views/errors/429.blade.php:1-9',
+        '- [x] TESTE-002 — 503 — fonte: resources/views/errors/503.blade.php:1-9',
+        '- [ ] TESTE-003 — banco — fonte: bootstrap/app.php:60-70',
+        '  - **No webapp:** divergência (ARQUITETURA §15).',
+        '- [x] TESTE-004 — 404 — fonte: resources/views/errors/404.blade.php:1-9',
+      ].join('\n'),
+    ).items;
+    const b = parseList(
+      'b.md',
+      [
+        '- [ ] TESTE-101 — 429 — fonte: resources/views/errors/429.blade.php:1-9 (ver TESTE-001)',
+        '  - **No webapp:** divergência (ARQUITETURA §15).',
+        '- [x] TESTE-102 — 503 — fonte: resources/views/errors/503.blade.php:1-9.',
+        '- [x] TESTE-103 — banco — fonte: bootstrap/app.php:60-70',
+        '- [x] TESTE-104 — 404 — fonte: resources/views/errors/404.blade.php:1-9 (ver TESTE-004)',
+        '- [ ] TESTE-105 — mesma lista — fonte: resources/views/errors/419.blade.php:1-9',
+        '  - **No webapp:** não se aplica.',
+        '- [x] TESTE-106 — mesma lista — fonte: resources/views/errors/419.blade.php:1-9',
+      ].join('\n'),
+    ).items;
+    expect(crossListMarkProblems([...a, ...b])).toEqual([
+      'bootstrap/app.php:60-70: TESTE-003 [ ] (a.md:3), TESTE-103 [x] (b.md:4)',
+      'resources/views/errors/429.blade.php:1-9: TESTE-001 [x] (a.md:1), TESTE-101 [ ] (b.md:1)',
     ]);
   });
 
@@ -636,7 +858,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     const { items: parsed, problems } = parse([
       '- [ ] TESTE-001 — item aberto sem nota',
       '- [ ] TESTE-002 — item aberto com nota',
-      '  - **No webapp:** → Fase E (triagem final).',
+      '  - **No webapp:** → conferir no dia da troca (DEPLOY.md, roteiro 11.1).',
       '- [x] TESTE-003 — item feito sem nota',
       '- [ ] TESTE-004 — item aberto com nota vazia',
       '  - **No webapp:**',

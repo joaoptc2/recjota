@@ -14,6 +14,8 @@ import { isSensitiveKey } from '@/server/lib/logger';
  *
  * Forma das `properties` (igual à do spatie, para a importação):
  * - created → `{ attributes: {...} }`
+ * - restored → `{ attributes: {...} }` (todas as colunas auditáveis, como o created; só a
+ *   reconexão de conta do Instagram desconectada restaura, CLIENTES-068)
  * - updated → `{ attributes: {mudou: novo}, old: {mudou: antigo} }`
  * - deleted → `{ old: {...} }`
  */
@@ -71,7 +73,7 @@ export const AUDITABLE_MORPH: Readonly<Record<AuditableModel, MorphType>> = Obje
   SocialAccount: MorphType.SocialAccount,
 });
 
-export type AuditEvent = 'created' | 'updated' | 'deleted';
+export type AuditEvent = 'created' | 'restored' | 'updated' | 'deleted';
 
 type Row = Record<string, unknown>;
 
@@ -131,7 +133,7 @@ export function auditProperties(
   before: Row | null,
   after: Row | null,
 ): Record<string, unknown> | null {
-  if (event === 'created') {
+  if (event === 'created' || event === 'restored') {
     const attributes = auditableValues(model, after ?? {});
     return Object.keys(attributes).length === 0 ? null : { attributes };
   }
@@ -216,7 +218,7 @@ function causerIdOf(causer: ModelChange['causer']): number | null {
 }
 
 /**
- * Audita a mudança de uma entidade auditável (created/updated/deleted).
+ * Audita a mudança de uma entidade auditável (created/restored/updated/deleted).
  * Devolve `false` quando nada foi gravado (nenhuma coluna auditável mudou).
  */
 export async function auditModelChange(

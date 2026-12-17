@@ -22,10 +22,89 @@ test('visitante que abre o painel vai para /entrar guardando o destino', async (
   await expect(page).toHaveURL(/\/entrar\?voltar=%2Fpainel%2Fclientes$/);
   await expect(page).toHaveTitle('Entrar — Agência Demo');
   await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible();
-  await expect(page.getByText('O acesso é somente por convite.')).toBeVisible();
+  await expect(
+    page.getByText(
+      'O acesso é somente por convite. Se você é cliente e recebeu um link de aprovação por e-mail, pode aprovar direto por ele, sem senha.',
+    ),
+  ).toBeVisible();
 
   await page.goto('/');
   await expect(page).toHaveURL(/\/entrar$/);
+});
+
+test('a URL pretendida sobrevive à tentativa de login com erro: o segundo envio, certo, vai ao destino (AUTH-325)', async ({
+  page,
+}) => {
+  await page.goto('/painel/clientes');
+  await expect(page).toHaveURL(/\/entrar\?voltar=%2Fpainel%2Fclientes$/);
+  const enter = page.getByRole('button', { name: 'Entrar' });
+  await waitForHydration(enter);
+  await page.getByLabel('E-mail').fill(DEMO.gestor.email);
+  await page.getByLabel('Senha').fill('senha-errada-de-proposito');
+  await enter.click();
+  await expect(page.getByText('E-mail ou senha incorretos.')).toBeVisible();
+  // O destino continua no campo oculto do formulário (no Laravel ficava na sessão).
+  await expect(page.locator('input[type="hidden"][name="returnTo"]')).toHaveValue(
+    '/painel/clientes',
+  );
+  await page.getByLabel('Senha').fill(DEMO_PASSWORD);
+  await enter.click();
+  await expect(page).toHaveURL(/\/painel\/clientes$/);
+});
+
+test('registro público não existe: GET e POST /register respondem 404 em pt-BR (AUTH-001, AUTH-233)', async ({
+  page,
+}) => {
+  const response = await page.goto('/register');
+  expect(response?.status()).toBe(404);
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Página não encontrada' }),
+  ).toBeVisible();
+  const posted = await page.request.post('/register', {
+    form: {
+      name: 'Intruso',
+      email: `intruso-${Date.now()}@exemplo.test`,
+      password: 'senha-longa-123',
+      password_confirmation: 'senha-longa-123',
+    },
+    maxRedirects: 0,
+  });
+  expect(posted.status()).toBe(404);
+});
+
+test('telas de acesso: o foco começa no primeiro campo a preencher, com o autocomplete do navegador, e o rodapé de ajuda sem e-mail de suporte; nada de Manter conectado (AUTH-178, AUTH-179, AUTH-182, AUTH-183)', async ({
+  page,
+}) => {
+  await page.goto('/entrar');
+  const email = page.getByLabel('E-mail');
+  await waitForHydration(email);
+  await expect(email).toBeFocused();
+  await expect(email).toHaveAttribute('type', 'email');
+  await expect(email).toHaveAttribute('autocomplete', 'username');
+  await expect(page.getByLabel('Senha')).toHaveAttribute('autocomplete', 'current-password');
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.getByText('Manter conectado')).toHaveCount(0);
+  await expect(page.getByText('Gestão de conteúdo e aprovações')).toBeVisible();
+  await expect(
+    page.getByText('Precisa de ajuda? Fale com a agência que convidou você.'),
+  ).toBeVisible();
+
+  await page.goto('/esqueci-a-senha');
+  const forgotEmail = page.getByLabel('E-mail');
+  await waitForHydration(forgotEmail);
+  await expect(forgotEmail).toBeFocused();
+
+  // Na nova senha, o e-mail já vem do link: o foco vai para "Nova senha".
+  await page.goto(`/redefinir-senha/${'x'.repeat(64)}?email=owner%40agencia.test`);
+  const password = page.getByLabel('Nova senha', { exact: true });
+  await waitForHydration(password);
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAttribute('autocomplete', 'new-password');
+  await expect(page.getByLabel('Confirme a nova senha')).toHaveAttribute(
+    'autocomplete',
+    'new-password',
+  );
+  await expect(page.getByText('Gestão de conteúdo e aprovações')).toBeVisible();
 });
 
 test('owner demo entra, cai no painel e vê toda a navegação', async ({ page }) => {
@@ -195,7 +274,7 @@ test('rotas que no Laravel davam o 405 em inglês, abertas pela barra de endere�
   }
 });
 
-test('criador não vê Integrações nem Configurações e recebe 403 ao abrir pela URL', async ({
+test('criador não vê Integrações nem Configurações e recebe 403 ao abrir pela URL, com os textos do Laravel, sem Detalhe e com a aba "{título} — {agência}" (CLIENTES-109, CLIENTES-166)', async ({
   page,
 }) => {
   await login(page, DEMO.criador.email);
@@ -209,6 +288,34 @@ test('criador não vê Integrações nem Configurações e recebe 403 ao abrir p
   expect(response?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'Você não tem acesso a isto' })).toBeVisible();
   await expect(page.getByText('O que fazer')).toBeVisible();
+  // Os textos do Blade (AUTH-127) e o botão para o início; sem "Detalhe" (AUTH-128).
+  const card = page.getByTestId('error-page');
+  await expect(card.getByText('Erro 403')).toBeVisible();
+  await expect(
+    card.getByText(
+      'A sua conta não tem permissão para esta página ou este registro pertence a outro cliente.',
+    ),
+  ).toBeVisible();
+  await expect(
+    card.getByText(
+      'Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel. Nada foi alterado.',
+    ),
+  ).toBeVisible();
+  await expect(card.getByRole('link', { name: 'Voltar ao início' })).toHaveAttribute('href', '/');
+  await expect(page.getByText(/Detalhe:/)).toHaveCount(0);
+  await expect(page.getByText(/This action is unauthorized|Forbidden/)).toHaveCount(0);
+  // Casca das páginas de erro (CLIENTES-166): papel alert, fora dos buscadores com
+  // "noindex, nofollow" (o 403 saía só com o `noindex` que o Next acrescenta), pt-BR e a aba
+  // "{erro} — {agência}".
+  await expect(page.getByRole('alert').filter({ hasText: 'Erro 403' })).toBeVisible();
+  await expect(page.locator('meta[name="robots"][content="noindex, nofollow"]')).toHaveCount(1);
+  for (const content of await page
+    .locator('meta[name="robots"]')
+    .evaluateAll((metas) => metas.map((meta) => meta.getAttribute('content') ?? ''))) {
+    expect(content).toMatch(/^noindex(, nofollow)?$/);
+  }
+  await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
+  await expect(page).toHaveTitle('Você não tem acesso a isto — Agência Demo');
 });
 
 test('sair encerra a sessão e volta para /entrar', async ({ page }) => {

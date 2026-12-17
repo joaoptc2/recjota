@@ -6,35 +6,6 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
 ## Fase E — Revisão
 
-- Triagem final da paridade: os 189 itens abertos com a nota "ainda sem
-  teste do webapp que cite este item nem conferência item a item contra o
-  código" (a maioria em `paridade/auth-usuarios-permissoes.md` e
-  `paridade/telas.md`, mais as páginas de erro e os cabeçalhos de segurança
-  em `paridade/clientes-configuracoes-saude-lgpd.md`) — conferir cada um e
-  marcar ou registrar a divergência; com eles, as partes sem teste de
-  TELAS-378 (autor de comentário "Convidado" e rótulo cru do papel) e de
-  TELAS-430 (imagens decorativas com `alt=""`).
-- Notas "→ Fase E" que não são da triagem acima nem do dia da troca — cada
-  uma termina com teste ou com a decisão registrada:
-  - Tela de auditoria por cliente: CLIENTES-068 e CLIENTES-069 (conferir
-    cada caminho de gravação e cada model auditado junto com a tela) e
-    CLIENTES-072 (a tela em si; no Laravel não existe), mais as menções da
-    ARQUITETURA que a mandam para cá (§29, "a auditoria na tela, da Fase E"
-    e "auditoria não existe no Laravel (só a exportação): fica → Fase E";
-    §30, "Auditoria na tela" e os contratos para o D4, "Tela de auditoria →
-    Fase E"). Fazer a tela, ou registrar a decisão de não fazer (como no
-    Laravel), e fechar as quatro menções.
-  - TELAS-415: conferir que o selo de status (Ativo/Pausado/Encerrado) só
-    aparece na lista de Clientes.
-  - TELAS-422: e2e do "Voltar" no calendário, na fila de aprovação, na
-    biblioteca e nas tarefas (o de Relatórios já existe).
-  - TELAS-029 (logo de 36 px contra 32 px no Laravel, "na revisão das
-    cascas da Fase E") e TELAS-423 com a menção da ARQUITETURA §18 (lista
-    geral de posts e rascunhos sem data, "revisão de interface da Fase E"):
-    dar a nota final. A checagem 7 do
-    `tests/unit/docs/paridade-consistencia.test.ts` passa a pegar também
-    "da Fase E" usado como destino.
-
 ### Fase E — menores da última verificação do E1 (aprovada)
 
 - Exportação LGPD em duas abas: todas usam o mesmo cookie
@@ -61,6 +32,36 @@ novo. Ao resolver um item, apague-o daqui no mesmo commit.
   `--repeat-each=4 --workers=4` (validade do cookie 1 s maior que a do
   banco: renovação depois da leitura). Comparar com a leitura do banco
   feita depois que a página assentou.
+
+### Fase E — menores da última verificação do E2 (aprovada)
+
+- Marcação de divergência: o §32 ("Marcação final") diz que divergência por
+  decisão fica [ ], mas 28 itens do E2 ficaram [x] com nota de divergência
+  que descreve uma substituição (AUTH-004, 077, 095, 102, 200, 207, 218,
+  304, 308, 316, 323, 324, 333 e TELAS-003, 020, 021, 030, 039, 040, 042,
+  047, 067, 108, 189, 206, 380, 390, 401). Ex.: TELAS-108 [x] e TELAS-188
+  [ ]; AUTH-077 [x] e AUTH-078 [ ] pelo mesmo motivo. Aplicar a regra ou
+  reescrever o §32 com o critério usado, deixando as listas coerentes.
+- Forma final do item aberto: a checagem 8 aceita qualquer nota e a 9 deixa
+  passar "fica para o E3", "a resolver no passo E3" e "pendente (E3)".
+  Treze itens [ ] não têm forma final (AUTH-006, AUTH-147, CLIENTES-165,
+  MIDIA-020, 126, 219, 269, 362, TELAS-038, 045, 079, 383, 393), e MIDIA-031
+  e MIDIA-342 dizem "divergência" sem a seção. Exigir a forma final em todo
+  item [ ] e dar a nota que falta.
+- TELAS-422: a nota cita `relatorios.spec.ts` sem título, e só o e2e da
+  biblioteca prova a restauração do foco pelo id no Voltar (os de
+  calendário, tarefas e fila passam sem o tratamento de popstate). Ajustar a
+  nota ou acrescentar o caso.
+- Cabeçalhos no prefetch: o matcher do proxy pula requisições com
+  `next-router-prefetch` ou `purpose: prefetch`; nesse caminho a página
+  avulsa (callback OAuth, 404 do backup) sai sem CSP, nosniff e
+  Referrer-Policy, que o E2 tirou de `standalone-page.ts`. A §10 diz o
+  contrário. Devolver os cabeçalhos próprios à página avulsa (o do proxy
+  vence quando ele roda) e corrigir a §10.
+- e2e "teclado: o salvamento automático não tira o foco do "Salvar
+  rascunho", e o Enter seguinte salva" (`posts.spec.ts`): estourou 90 s
+  uma vez sob carga (16/16 sozinho). O `captureAutosaveTimer` guarda o tick
+  e ainda agenda o intervalo real de 20 s; devolver um id falso.
 
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 

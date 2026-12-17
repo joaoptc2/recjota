@@ -317,7 +317,7 @@ describe('fila do portal: o que o cliente vê', () => {
     await resetRedis();
   });
 
-  it('só o próprio cliente, sem rascunho nem revisão interna; conversa sem internos (APROVACAO-103, APROVACAO-201, APROVACAO-222)', async () => {
+  it('só o próprio cliente, sem rascunho nem revisão interna; conversa sem internos e com o autor de reserva "Convidado" (APROVACAO-103, APROVACAO-201, APROVACAO-222, TELAS-378)', async () => {
     const s = await approvalScenario();
     const other = await approvalScenario({ client: { name: 'Bonsai Studio' } });
     const awaiting = await createPost({ clientId: s.client.id, state: 'awaitingClient' });
@@ -326,14 +326,30 @@ describe('fila do portal: o que o cliente vê', () => {
     await createPost({ clientId: s.client.id, state: 'draft' });
     await createPost({ clientId: other.client.id, state: 'awaitingClient' });
     await createComment({ post: awaiting, internal: true, body: 'SEGREDO DA AGENCIA' });
-    await createComment({ post: awaiting, body: 'Recado para o cliente' });
+    await createComment({
+      post: awaiting,
+      body: 'Recado para o cliente',
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+    });
+    await createComment({
+      post: awaiting,
+      body: 'Recado de quem abriu o link',
+      guestName: 'Visitante do link',
+      createdAt: new Date('2026-12-01T09:00:00Z'),
+    });
 
     const approver = s.ctx.approver;
     if (approver === null) throw new Error('sem aprovador');
     const page = await getApprovalQueue(approver, 'portal', {}, NOW);
     expect(ulidsOf(page)).toEqual([awaiting.ulid]);
     const [card] = page.cards;
-    expect(card?.comments.map((c) => c.body)).toEqual(['Recado para o cliente']);
+    expect(card?.comments.map((c) => c.body)).toEqual([
+      'Recado para o cliente',
+      'Recado de quem abriu o link',
+    ]);
+    // Autor: nome do usuário, senão o do convidado, senão "Convidado" (Comment::authorName,
+    // TELAS-378).
+    expect(card?.comments.map((c) => c.authorName)).toEqual(['Convidado', 'Visitante do link']);
     expect(card).toMatchObject({ clientName: null, postHref: null, sendLabel: null });
     expect(card?.canDecide).toBe(true);
     expect(page.canCommentInternally).toBe(false);

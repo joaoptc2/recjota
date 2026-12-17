@@ -90,7 +90,11 @@ export function AgencyShell({
             </div>
           </header>
 
-          <main id="conteudo" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+          {/* Alvo do "Pular para o conteúdo", que lhe dá o foco só na hora do salto (TELAS-018). */}
+          <main
+            id="conteudo"
+            className="mx-auto max-w-7xl px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
+          >
             {children}
           </main>
         </div>

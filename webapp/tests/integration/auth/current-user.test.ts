@@ -22,9 +22,11 @@ import { getRequestContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
 import { sessions, users } from '@/server/db/schema';
 import { resetEnvCache } from '@/server/lib/env';
+import { login } from '@/server/modules/users/actions/login';
 import { RoleName } from '@/shared/enums';
-import { resetDb } from '../../helpers/db';
-import { createClient, createUser } from '../../helpers/factories';
+import { TEST_META } from '../../helpers/auth';
+import { resetDb, resetRedis } from '../../helpers/db';
+import { createClient, createUser, FACTORY_PASSWORD } from '../../helpers/factories';
 import { expectRedirect, fakeRequest, resetFakeRequest } from '../../helpers/next';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
@@ -78,6 +80,43 @@ describe('usuário atual e guardas de área', () => {
     const ctx = await getRequestContext();
     expect(ctx.accessibleClientIds).toEqual([client.id]);
     expect(ctx.activeClientId).toBe(client.id);
+  });
+
+  it('URL pretendida de outra área: o login segue o caminho e a guarda da área manda para a área certa (AUTH-209)', async () => {
+    await resetRedis();
+    const client = await createClient();
+    await createUser({
+      role: RoleName.ClientAdmin,
+      email: 'aprovador@cliente.test',
+      clients: [client],
+    });
+    const fromClient = await login(
+      { email: 'aprovador@cliente.test', password: FACTORY_PASSWORD, returnTo: '/painel/clientes' },
+      TEST_META,
+    );
+    // O login não olha a área: devolve o caminho pedido, como o `intended` do Laravel.
+    expect(fromClient.redirectTo).toBe('/painel/clientes');
+    fakeRequest.cookies.set(SESSION_COOKIE, {
+      name: SESSION_COOKIE,
+      value: fromClient.token,
+      options: {},
+    });
+    // E a guarda do painel (layout de /painel) manda o usuário do cliente para o portal.
+    await expectRedirect(requireAgency(), '/portal');
+
+    resetFakeRequest();
+    await createUser({ role: RoleName.Gestor, email: 'gestor@agencia.test' });
+    const fromAgency = await login(
+      { email: 'gestor@agencia.test', password: FACTORY_PASSWORD, returnTo: '/portal/aprovacoes' },
+      TEST_META,
+    );
+    expect(fromAgency.redirectTo).toBe('/portal/aprovacoes');
+    fakeRequest.cookies.set(SESSION_COOKIE, {
+      name: SESSION_COOKIE,
+      value: fromAgency.token,
+      options: {},
+    });
+    await expectRedirect(requireClientUser(), '/painel');
   });
 
   it('conta desativada com sessão aberta vai para o login com o aviso e perde o cookie', async () => {

@@ -26,12 +26,27 @@ describe('proxy.ts: primeiro acesso, CSP e cabeçalhos', () => {
     resetFirstAccessGate();
   });
 
-  it('com a tabela de usuários vazia, toda página vai para /primeiro-acesso (AUTH-105)', async () => {
+  it('com a tabela de usuários vazia, toda página vai para /primeiro-acesso, com os cabeçalhos de segurança no redirecionamento (AUTH-105, CLIENTES-285)', async () => {
     for (const path of ['/', '/entrar', '/painel/clientes?x=1', '/convite/abc', '/aprovar/xyz']) {
       const response = await proxy(request(path));
       expect(response.status, path).toBe(302);
       expect(response.headers.get('location'), path).toBe('http://localhost:3000/primeiro-acesso');
+      // O redirecionamento também leva os cabeçalhos de segurança (no Laravel, o do
+      // instalador saía sem eles; CLIENTES-285).
+      expect(response.headers.get('content-security-policy'), path).toMatch(
+        /^default-src 'self';.*script-src 'self' 'nonce-[^']+' 'strict-dynamic'/,
+      );
+      expect(response.headers.get('x-frame-options'), path).toBe('SAMEORIGIN');
+      expect(response.headers.get('x-content-type-options'), path).toBe('nosniff');
+      expect(response.headers.get('referrer-policy'), path).toBe('strict-origin-when-cross-origin');
+      expect(response.headers.get('strict-transport-security'), path).toBeNull();
     }
+    const https = await proxy(request('/painel', { 'x-forwarded-proto': 'https' }));
+    expect(https.status).toBe(302);
+    expect(https.headers.get('strict-transport-security')).toBe(
+      'max-age=31536000; includeSubDomains',
+    );
+    expect(https.headers.get('content-security-policy')).toContain('upgrade-insecure-requests');
   });
 
   it('o próprio fluxo, a API e os arquivos estáticos passam mesmo sem usuários', async () => {

@@ -26,13 +26,21 @@ describe('senha vazada (Have I Been Pwned, k-anonimato)', () => {
     setCompromisedPasswordChecker(null);
   });
 
-  it('envia só o prefixo de 5 caracteres e reprova quando o sufixo aparece', async () => {
+  it('envia só o prefixo de 5 caracteres, com Add-Padding, e reprova quando o sufixo aparece', async () => {
     const digest = sha1('password123');
     http
       .on('GET', `https://api.pwnedpasswords.com/range/${digest.slice(0, 5)}`)
       .reply(`0000000000000000000000000000000000A:0\r\n${digest.slice(5)}:12345\r\n`);
     expect(await new PwnedPasswordsChecker().isCompromised('password123')).toBe(true);
     expect(http.lastCall()?.path).not.toContain(digest.slice(5));
+    // Preenchimento pedido (k-anonimato com respostas de tamanho parecido, AUTH-202).
+    const headers = Object.fromEntries(
+      Object.entries(http.lastCall()?.headers ?? {}).map(([name, value]) => [
+        name.toLowerCase(),
+        String(value),
+      ]),
+    );
+    expect(headers['add-padding']).toBe('true');
   });
 
   it('ignora o preenchimento (contagem 0) e falha aberta em erro de rede', async () => {

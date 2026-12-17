@@ -461,6 +461,44 @@ test('navegar entre visões e períodos: setas, "Hoje", Mês, Semana, Lista e Gr
   await expectNoHorizontalOverflow(page);
 });
 
+test('Voltar do navegador desfaz a troca de mês e de visão (TELAS-422)', async ({ page }) => {
+  const year = postYear();
+  const acme = await calendarClient();
+  const post = await insertPost({
+    clientId: acme.id,
+    caption: `Voltar ${suffix()}`,
+    scheduledAt: `${year}-03-10T21:00:00Z`,
+  });
+  await signIn(page, DEMO.gestor.email);
+  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
+  const label = page.getByTestId('period-label');
+  await expect(label).toHaveText(`Março de ${year}`);
+  const views = page.getByRole('navigation', { name: 'Visões do calendário' });
+  const next = page.getByRole('link', { name: 'Próximo período' });
+  await waitForHydration(next);
+
+  // Setas e visões são links: cada troca cria entrada no histórico (no Laravel, o #[Url]
+  // trocava a URL sem empilhar e o Voltar saía do calendário).
+  await next.click();
+  await expect(label).toHaveText(`Abril de ${year}`);
+  await views.getByRole('link', { name: 'Lista' }).click();
+  await expect(page).toHaveURL(/view=lista/);
+  await expect(views.getByRole('link', { name: 'Lista' })).toHaveAttribute('aria-current', 'page');
+
+  await page.goBack();
+  await expect(page).not.toHaveURL(/view=lista/);
+  await expect(views.getByRole('link', { name: 'Mês' })).toHaveAttribute('aria-current', 'page');
+  await expect(label).toHaveText(`Abril de ${year}`);
+  await expect.poll(() => focusSummary(page)).toMatchObject({ body: false });
+  await page.goBack();
+  await expect(label).toHaveText(`Março de ${year}`);
+  await expect(postInDay(page, post.ulid, `${year}-03-10`)).toBeVisible();
+  await expect.poll(() => focusSummary(page)).toMatchObject({ body: false });
+  await page.goForward();
+  await expect(label).toHaveText(`Abril de ${year}`);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('teclado: a seta que chega ao fim da faixa (9998) fica indisponível sem largar o foco no <body>', async ({
   page,
 }) => {

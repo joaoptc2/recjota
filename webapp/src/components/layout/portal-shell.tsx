@@ -96,7 +96,8 @@ export function PortalShell({
         <PortalTopNav keys={navKeys} />
       </header>
 
-      <main id="conteudo" className="mx-auto max-w-3xl px-4 py-6">
+      {/* Alvo do "Pular para o conteúdo", que lhe dá o foco só na hora do salto (TELAS-018, TELAS-380). */}
+      <main id="conteudo" className="mx-auto max-w-3xl px-4 py-6 focus:outline-none">
         {children}
       </main>
 

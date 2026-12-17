@@ -78,6 +78,14 @@ export const LGPD_MESSAGES = Object.freeze({
     'Volte à página do cliente e clique em "Exportar dados (.zip)" de novo. Nenhum dado foi exportado.',
   exportUnavailable:
     'Não foi possível começar a exportação agora (o banco ou a fila do servidor não respondeu). Aguarde alguns instantes e tente de novo; se continuar, avise o responsável pelo servidor.',
+  /**
+   * Título e "O que fazer" da página de erro dessa falha (503): texto próprio, não o da página
+   * de manutenção (`ERROR_CONTENT[503]`, que fala em atualização do sistema e posts na fila;
+   * CLIENTES-114).
+   */
+  exportUnavailableTitle: 'Não foi possível gerar a exportação agora',
+  exportUnavailableTodo:
+    'Volte à página do cliente e clique em "Exportar dados (.zip)" de novo em alguns instantes. Nenhum dado foi exportado.',
   /** O download começou, mas parou no meio (rede ou servidor). */
   exportInterrupted:
     'A exportação parou no meio e o .zip ficou incompleto. Confira a conexão e exporte de novo; se acontecer sempre, avise o responsável pelo servidor.',

@@ -14,9 +14,10 @@ import PostPage from '@/app/painel/posts/[ulid]/page';
 import { RATE_LIMITS } from '@/server/auth/rate-limit';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { approvalLinks, posts } from '@/server/db/schema';
+import { approvalLinks, posts, settings } from '@/server/db/schema';
 import { toLocalInputValue } from '@/server/lib/dates';
 import { issueBatchLink, issuePostLink } from '@/server/modules/approvals/links';
+import { invalidateAgencySettingsCache } from '@/server/modules/settings/agency';
 import { ApprovalStatus, PostStatus } from '@/shared/enums';
 import { APPROVAL_MESSAGES, MAGIC_LINK_REASONS } from '@/shared/rules/approvals';
 import { COMPOSER_MESSAGES } from '@/shared/rules/posts';
@@ -282,7 +283,11 @@ describe('telas e ações da aprovação', () => {
     expect(plain).toMatchObject({ ok: false, values: { body: '', internal: '' } });
   });
 
-  it('link mágico: abre sem login com a marca do cliente, a legenda e as três decisões (TELAS-183)', async () => {
+  it('link mágico: abre sem login com a marca do cliente, a legenda e as três decisões, com o rodapé "Enviado por {agência}" (TELAS-183, CLIENTES-047)', async () => {
+    await getDb()
+      .insert(settings)
+      .values({ key: 'agency.name', value: 'Agência Nova', clientId: null });
+    await invalidateAgencySettingsCache();
     const s = await approvalScenario({
       client: { name: 'Padaria Pão de Queijo Mineiro Artesanal Ltda' },
     });
@@ -300,7 +305,7 @@ describe('telas e ações da aprovação', () => {
     // Marca do cliente: a cor pinta o quadrado da inicial; rodapé com a agência (APROVACAO-069, 108).
     expect(html).toContain('--portal-primary:');
     expect(html).toContain('Aprovação de conteúdo');
-    expect(html).toMatch(/Enviado por [^<]+/);
+    expect(html).toMatch(/Enviado por (?:<!-- -->)?Agência Nova</);
     expect(html).toContain('Aprovar post');
     expect(html).toContain('Legenda do pão');
     expect(html).toContain('>Aprovar<');

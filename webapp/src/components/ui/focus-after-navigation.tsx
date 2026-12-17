@@ -18,6 +18,13 @@ import { FOCUS_AFTER_NAVIGATION_ATTRIBUTE } from './focus-after-navigation-attri
  * dele. Se a pessoa já foi para outro controle, nada muda. Montado uma vez,
  * na casca do painel (`AgencyShell`): não depende de o trecho ser recriado.
  * Sem JavaScript o link recarrega a página, como qualquer outro.
+ *
+ * O mesmo vale para o Voltar e o Avançar do navegador (TELAS-422): a tela do
+ * endereço anterior pode trocar o elemento que estava com o foco por outro com
+ * o mesmo `id` (ex.: a "Próxima" indisponível da última página volta a ser
+ * link). Se o foco cair no `<body>` depois do `popstate`, ele vai para o
+ * elemento com o `id` de quem o tinha; se a pessoa for para outro controle,
+ * nada muda.
  */
 
 /** Quanto esperar a tela do link chegar antes de desistir (rede lenta). */
@@ -27,6 +34,10 @@ const GIVE_UP_AFTER_MS = 15_000;
 let pending: { href: string; targetId: string; deadline: number } | null = null;
 let frame = 0;
 let mounted = 0;
+
+/** Voltar/Avançar: quem tinha o foco (o elemento e o `id`) quando o endereço mudou. */
+let restore: { targetId: string; element: Element; deadline: number } | null = null;
+let restoreFrame = 0;
 
 function currentHref(): string {
   return `${window.location.pathname}${window.location.search}`;
@@ -94,17 +105,61 @@ function onClick(event: MouseEvent): void {
   }
 }
 
+/**
+ * Depois do Voltar/Avançar, a cada quadro: o foco caiu no `<body>` (o elemento foi trocado
+ * pela tela do outro endereço) → vai para quem tem o mesmo `id`; a pessoa foi para outro
+ * controle → desiste; até o prazo (a tela pode chegar devagar).
+ */
+function watchRestore(): void {
+  restoreFrame = 0;
+  if (restore === null) {
+    return;
+  }
+  if (performance.now() > restore.deadline) {
+    restore = null;
+    return;
+  }
+  if (focusIsLost()) {
+    const target = document.getElementById(restore.targetId);
+    if (target !== null) {
+      restore = null;
+      target.focus();
+      return;
+    }
+  } else if (document.activeElement !== restore.element) {
+    restore = null;
+    return;
+  }
+  restoreFrame = requestAnimationFrame(watchRestore);
+}
+
+function onPopState(): void {
+  const active = document.activeElement;
+  restore =
+    active === null || active === document.body || active.id === ''
+      ? null
+      : { targetId: active.id, element: active, deadline: performance.now() + GIVE_UP_AFTER_MS };
+  if (restore !== null && restoreFrame === 0) {
+    restoreFrame = requestAnimationFrame(watchRestore);
+  }
+}
+
 export function FocusAfterNavigation() {
   useEffect(() => {
     if (mounted++ === 0) {
       document.addEventListener('click', onClick, true);
+      window.addEventListener('popstate', onPopState);
     }
     return () => {
       if (--mounted === 0) {
         document.removeEventListener('click', onClick, true);
+        window.removeEventListener('popstate', onPopState);
         cancelAnimationFrame(frame);
+        cancelAnimationFrame(restoreFrame);
         frame = 0;
+        restoreFrame = 0;
         pending = null;
+        restore = null;
       }
     };
   }, []);

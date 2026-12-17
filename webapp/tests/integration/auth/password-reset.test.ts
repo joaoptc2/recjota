@@ -176,6 +176,16 @@ describe('redefinição de senha', () => {
         passwordConfirmation: NEW_PASSWORD,
       }),
     ).toEqual({ email: [FAILED] });
+
+    // E-mail sem conta: o mesmo erro único no campo do e-mail (AUTH-017).
+    expect(
+      await resetError({
+        token,
+        email: 'ninguem@agencia.test',
+        password: NEW_PASSWORD,
+        passwordConfirmation: NEW_PASSWORD,
+      }),
+    ).toEqual({ email: [FAILED] });
   });
 
   it('valida senha e confirmação antes de tocar no token', async () => {

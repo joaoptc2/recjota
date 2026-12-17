@@ -166,6 +166,50 @@ describe('telas de clientes', () => {
     await expectRedirect(ClientsPage({ searchParams: NO_SEARCH }), '/entrar');
   });
 
+  it('detalhe: "Dados do cliente" mostra situação, CNPJ ou CPF, início do contrato, cor e observações; vazio, "—" e "a da agência" (divergência, CLIENTES-283)', async () => {
+    const full = await createClient({
+      name: 'Acme Café',
+      status: ClientStatus.Paused,
+      document: '12.345.678/0001-90',
+      contractStart: '2026-02-01',
+      brandColors: { primary: '#1a2b3c' },
+      notes: 'Cliente desde a feira.',
+    });
+    const empty = await createClient({
+      name: 'Sem Dados',
+      document: null,
+      contractStart: null,
+      brandColors: null,
+      notes: null,
+    });
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+
+    const page = await html(detail(full.ulid));
+    const block = page.slice(
+      page.indexOf('id="dados"'),
+      page.indexOf('</section>', page.indexOf('id="dados"')),
+    );
+    expect(block).toContain('>Situação</dt>');
+    expect(block).toContain('>Pausado<');
+    expect(block).toContain('>CNPJ ou CPF</dt><dd class="mt-0.5">12.345.678/0001-90</dd>');
+    expect(block).toContain('>Início do contrato</dt><dd class="mt-0.5">01/02/2026</dd>');
+    expect(block).toContain('>#1A2B3C</span>');
+    expect(block).toContain('background-color:#1A2B3C');
+    expect(block).toContain('>Observações</dt>');
+    expect(block).toContain('Cliente desde a feira.');
+
+    const blank = await html(detail(empty.ulid));
+    const blankBlock = blank.slice(
+      blank.indexOf('id="dados"'),
+      blank.indexOf('</section>', blank.indexOf('id="dados"')),
+    );
+    expect(blankBlock).toContain('>CNPJ ou CPF</dt><dd class="mt-0.5">—</dd>');
+    expect(blankBlock).toContain('>Início do contrato</dt><dd class="mt-0.5">—</dd>');
+    expect(blankBlock).toContain('a da agência');
+    expect(blankBlock).not.toContain('>Observações</dt>');
+  });
+
   it('detalhe: configuração de aprovação, blocos futuros sem dado inventado, pessoas e convites (CLIENTES-138, CLIENTES-139, CLIENTES-149)', async () => {
     const client = await createClient({
       name: 'Acme Café',

@@ -39,16 +39,23 @@ test('tema alterna, fica gravado e vale após recarregar', async ({ page }) => {
     .filter({ visible: true });
   // O botão alterna pelo React: clicar antes de hidratar não faz nada.
   await waitForHydration(toggle);
+  // `color-scheme` do <html> junto da classe: os controles nativos (rolagem, listas, data,
+  // cor, caixas) seguem o tema (TELAS-417).
+  const colorScheme = () => html.evaluate((element) => getComputedStyle(element).colorScheme);
+  expect(await colorScheme()).toBe('light');
   await toggle.click();
   await expect(html).toHaveClass(/\bdark\b/);
+  expect(await colorScheme()).toBe('dark');
   expect(await page.evaluate(() => localStorage.getItem('recjota:theme'))).toBe('dark');
 
   await page.reload();
   await expect(html).toHaveClass(/\bdark\b/);
+  expect(await colorScheme()).toBe('dark');
 
   await waitForHydration(toggle);
   await toggle.click();
   await expect(html).not.toHaveClass(/\bdark\b/);
+  expect(await colorScheme()).toBe('light');
   expect(await page.evaluate(() => localStorage.getItem('recjota:theme'))).toBe('light');
 });
 
@@ -58,12 +65,76 @@ test('sem preferência gravada, segue o tema escuro do sistema sem piscar', asyn
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
 });
 
-test('página inexistente mostra o 404 em pt-BR', async ({ page }) => {
+test('página inexistente mostra o 404 em pt-BR, no molde comum ("Erro 404", sem Detalhe) e com a aba "{título} — {agência}" (CLIENTES-108, CLIENTES-110, CLIENTES-166)', async ({
+  page,
+}) => {
   const response = await page.goto('/pagina-que-nao-existe');
   expect(response?.status()).toBe(404);
   await expect(page.getByRole('heading', { name: 'Página não encontrada' })).toBeVisible();
   await expect(page.getByText('O que fazer')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Voltar ao início' })).toHaveAttribute('href', '/');
+  // Casca das páginas de erro (TELAS-031): pt-BR, fora dos buscadores, coluna de 720 px.
+  await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
+  await expect(page.locator('meta[name="robots"][content="noindex, nofollow"]')).toHaveCount(1);
+  // O Next acrescenta por conta própria um `noindex` às páginas de erro; nenhuma meta libera
+  // indexar nem seguir (o buscador soma as restrições).
+  for (const content of await page
+    .locator('meta[name="robots"]')
+    .evaluateAll((metas) => metas.map((meta) => meta.getAttribute('content') ?? ''))) {
+    expect(content).toMatch(/^noindex(, nofollow)?$/);
+  }
+  // Molde das páginas de erro (CLIENTES-108): cartão role=alert com "Erro 404", sem "Detalhe";
+  // a aba "{erro} — {agência}" (CLIENTES-166).
+  await expect(page.getByRole('alert').filter({ hasText: 'Erro 404' })).toBeVisible();
+  await expect(page.getByText(/Detalhe:/)).toHaveCount(0);
+  await expect(page).toHaveTitle('Página não encontrada — Agência Demo');
+  const main = page.locator('main#conteudo');
+  expect(await main.evaluate((element) => getComputedStyle(element).maxWidth)).toBe('720px');
+  expect((await main.boundingBox())?.width ?? 0).toBeLessThanOrEqual(720);
+});
+
+test('cabeçalhos de segurança em toda resposta: 404 inexistente, redirecionamento para o login e página avulsa de route handler (CLIENTES-081, CLIENTES-285)', async ({
+  page,
+  request,
+}) => {
+  function expectSecurityHeaders(headers: Record<string, string>, what: string) {
+    // A CSP do proxy (com nonce novo), não uma própria da rota: o Next não deixa o route
+    // handler trocar um cabeçalho que o proxy já gravou (ARQUITETURA §10).
+    expect(headers['content-security-policy'], what).toMatch(
+      /^default-src 'self';.*script-src 'self' 'nonce-[^']+' 'strict-dynamic'/,
+    );
+    expect(headers['x-frame-options'], what).toBe('SAMEORIGIN');
+    expect(headers['x-content-type-options'], what).toBe('nosniff');
+    expect(headers['referrer-policy'], what).toBe('strict-origin-when-cross-origin');
+    expect(headers['permissions-policy'], what).toContain('camera=()');
+  }
+
+  // URL inexistente (no Laravel, sem rota o grupo web não rodava e o 404 saía sem eles).
+  const missing = await request.get(`/rota-que-nao-existe-${Date.now()}`);
+  expect(missing.status()).toBe(404);
+  expectSecurityHeaders(missing.headers(), '404 de URL inexistente');
+
+  // Redirecionamento de página sem sessão.
+  const redirect = await request.get('/painel', { maxRedirects: 0 });
+  expect(redirect.status()).toBe(307);
+  expect(redirect.headers().location).toContain('/entrar');
+  expectSecurityHeaders(redirect.headers(), 'redirecionamento para o login');
+
+  // Página avulsa de route handler: backup que não existe, aberto pelo proprietário.
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  const avulsa = await page.goto('/painel/configuracoes/backups/recjota-20000101-000000.sql.gz');
+  expect(avulsa?.status()).toBe(404);
+  const headers = avulsa?.headers() ?? {};
+  expectSecurityHeaders(headers, 'página avulsa');
+  expect(headers['content-security-policy']).not.toContain("default-src 'none'");
+  expect(headers['x-robots-tag']).toBe('noindex, nofollow');
+  expect(headers['cache-control']).toBe('no-store');
+  // A CSP do proxy cobre a página: o estilo embutido vale (sem script nenhum).
+  await expect(page.getByRole('heading', { name: 'Backup não encontrado' })).toBeVisible();
+  expect(await page.locator('main').evaluate((element) => getComputedStyle(element).maxWidth)).toBe(
+    '512px',
+  );
 });
 
 test('cabeçalhos de segurança e manifesto do PWA', async ({ page, request }) => {

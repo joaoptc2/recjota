@@ -434,6 +434,25 @@ describe('exportação LGPD do cliente', () => {
   it('limite contra abuso: a 6ª exportação em 10 minutos recebe 429 com o que fazer; a recusa por "outras exportações sendo geradas" não gasta vaga; quem só abre e cancela o download devolve a conexão (CLIENTES-303)', async () => {
     const client = await createClient({ name: 'Limite' });
     const owner = await createUser({ role: RoleName.Owner });
+    // A vaga sai quando a montagem do zip termina. Um zip pequeno cabe inteiro nos buffers do
+    // archiver (1 MB de `highWaterMark`) e termina sem ninguém ler a resposta — a vaga saía uns
+    // 60 ms depois, antes ou depois das recusas abaixo conforme a carga da máquina (a falha
+    // intermitente "429 virou 200"). Com 8 MB de miniaturas que não comprimem, a montagem para na
+    // contrapressão até a resposta ser lida ou cancelada: as três seguram as vagas.
+    const { randomBytes } = await import('node:crypto');
+    const folder = `clients/${client.id}/derivados`;
+    await mkdir(path.join(storage.root(), folder), { recursive: true });
+    const thumbs = [];
+    for (let i = 0; i < 8; i++) {
+      thumbs.push({
+        clientId: client.id,
+        filename: `limite-${i}.jpg`,
+        mimeType: 'image/jpeg',
+        localThumbPath: `${folder}/l-${i}.webp`,
+      });
+      await writeFile(path.join(storage.root(), `${folder}/l-${i}.webp`), randomBytes(1024 * 1024));
+    }
+    await getDb().insert(mediaAssets).values(thumbs);
     await signIn(owner.id);
     // Três abertas e não lidas ocupam as vagas do processo (EXPORT_MAX_CONCURRENT).
     const open: Response[] = [];
@@ -442,6 +461,9 @@ describe('exportação LGPD do cliente', () => {
       expect(response.status).toBe(200);
       open.push(response);
     }
+    // Mesmo depois de a montagem ter tido tempo de sobra, as vagas continuam presas.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(activeExportCount()).toBe(3);
     // Recusadas por ocupação: não contam no limite por pessoa (antes, cada uma gastava uma das 5).
     for (let i = 0; i < 3; i++) {
       const busy = await exportRequest(client.ulid, { accept: 'application/json' });
@@ -883,7 +905,7 @@ describe('exportação LGPD do cliente', () => {
     expect(zip.json('configuracoes.json')).toBeNull();
   });
 
-  it('o banco recusa antes do primeiro byte: 503 com o que fazer (JSON para o botão, página em pt-BR sem JavaScript), sem zip; aberta pela barra de endereços (GET), volta para a página do cliente (CLIENTES-097, TELAS-403)', async () => {
+  it('o banco recusa antes do primeiro byte: 503 com o que fazer (JSON para o botão, página em pt-BR sem JavaScript), sem zip; aberta pela barra de endereços (GET), volta para a página do cliente (CLIENTES-097, CLIENTES-114, TELAS-403)', async () => {
     const client = await createClient({ name: 'Banco Recusa' });
     const owner = await createUser({ role: RoleName.Owner });
     await signIn(owner.id);
@@ -904,7 +926,14 @@ describe('exportação LGPD do cliente', () => {
       const page = await exportRequest(client.ulid);
       expect(page.status).toBe(503);
       expect(page.headers.get('content-type')).toContain('text/html');
-      expect(await page.text()).toContain('Não foi possível começar a exportação agora');
+      const html = await page.text();
+      expect(html).toContain('Não foi possível começar a exportação agora');
+      // Título e "O que fazer" próprios da exportação, não os da página de manutenção do
+      // Caddy (que fala em atualização e em posts na fila; CLIENTES-114).
+      expect(html).toContain(`<h1>${LGPD_MESSAGES.exportUnavailableTitle}</h1>`);
+      expect(html).toContain(escapeHtmlText(LGPD_MESSAGES.exportUnavailableTodo));
+      expect(html).not.toContain(ERROR_CONTENT[503].title);
+      expect(html).not.toContain('Posts agendados');
       expect(activeExportCount()).toBe(0);
     } finally {
       await pool.query('drop trigger if exists zz_recusa_auditoria on activity_log');

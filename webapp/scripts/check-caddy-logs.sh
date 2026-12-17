@@ -25,7 +25,8 @@ trap cleanup EXIT
 docker network create "$NETWORK" >/dev/null
 
 # Endereço com http://: sem certificado. Na primeira parte não há web, então
-# toda requisição dá 502 e passa também pelo log de erro do Caddy.
+# toda requisição cai no handle_errors: a página 503 "O sistema está em
+# manutenção" (TELAS-194), com o motivo no campo upstream_error do log de acesso.
 docker run -d --name "$NAME" --network "$NETWORK" -p "127.0.0.1:$PORT:$PORT" \
   -e APP_DOMAIN="$BASE" -e ACME_EMAIL=ti@exemplo.com.br \
   -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9 >/dev/null
@@ -35,7 +36,7 @@ get() {
 }
 
 i=0
-until [ "$(get "$BASE/")" = 502 ]; do
+until [ "$(get "$BASE/")" = 503 ]; do
   i=$((i + 1))
   if [ "$i" -gt 30 ]; then
     echo "O Caddy não subiu em 30 s."
@@ -43,6 +44,16 @@ until [ "$(get "$BASE/")" = 502 ]; do
     exit 1
   fi
   sleep 1
+done
+# O web fora do ar mostra a página de manutenção em HTML, não o 502 sem corpo.
+PAGE=$(curl -s --noproxy '*' -A "$UA" -D - "$BASE/painel")
+for expected in 'Content-Type: text/html; charset=utf-8' 'Cache-Control: no-store' \
+  'Erro 503' 'O sistema está em manutenção' 'O que fazer' 'Tentar de novo'; do
+  if ! printf '%s\n' "$PAGE" | grep -qF "$expected"; then
+    echo "Faltou na página de manutenção do Caddy: $expected"
+    printf '%s\n' "$PAGE"
+    exit 1
+  fi
 done
 
 for path in \
@@ -109,8 +120,9 @@ for expected in \
   '"method":"POST"' \
   "\"user_agent\":\"$UA\"" \
   '"status":302' \
-  '"logger":"http.log.access' \
-  '"logger":"http.log.error'; do
+  '"status":503' \
+  '"upstream_error":"dial tcp' \
+  '"logger":"http.log.access'; do
   if ! printf '%s\n' "$LOGS" | grep -qF "$expected"; then
     echo "Faltou no log do Caddy: $expected"
     printf '%s\n' "$LOGS"

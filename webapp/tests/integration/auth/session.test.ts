@@ -50,6 +50,10 @@ describe('sessão', () => {
     expect(result.user).not.toHaveProperty('password');
     expect(result.user).not.toHaveProperty('rememberToken');
     expect(result.user).not.toHaveProperty('deletedAt');
+    // Nem as colunas de 2FA (sem uso, como no Laravel; AUTH-019).
+    expect(result.user).not.toHaveProperty('twoFactorSecret');
+    expect(result.user).not.toHaveProperty('twoFactorRecoveryCodes');
+    expect(JSON.stringify(result.user)).not.toContain(user.password);
   });
 
   it('token desconhecido, vazio ou absurdo não vale', async () => {

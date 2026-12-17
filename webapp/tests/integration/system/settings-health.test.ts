@@ -134,6 +134,27 @@ describe('seção Saúde do sistema', () => {
     expect(html.match(/text-2xl font-semibold[^"]*">0</g)?.length).toBe(3);
   });
 
+  it('datas da Saúde do sistema no fuso de quem abriu, e no padrão da agência quando ele não tem fuso válido (AUTH-058)', async () => {
+    vi.stubEnv('AGENCY_DEFAULT_TIMEZONE', 'Europe/Lisbon');
+    resetEnvCache();
+    await beat(new Date('2026-12-11T14:55:00Z'));
+    // Fuso do usuário (Tóquio, UTC+9), nem o padrão da agência nem o de São Paulo.
+    const tokyo = await createUser({ role: RoleName.Owner, timezone: 'Asia/Tokyo' });
+    expect((await getSystemHealthPanel(await contextFor(tokyo), NOW))?.heartbeat).toEqual({
+      value: '23:55',
+      hint: '11/12/2026 23:55',
+      state: 'ok',
+    });
+    // Sem fuso (vazio) ou com fuso inválido: o AGENCY_DEFAULT_TIMEZONE (Lisboa, UTC+0 em dezembro).
+    for (const timezone of ['', 'Marte/Base']) {
+      const user = await createUser({ role: RoleName.Owner, timezone });
+      expect(
+        (await getSystemHealthPanel(await contextFor(user), NOW))?.heartbeat,
+        timezone,
+      ).toEqual({ value: '14:55', hint: '11/12/2026 14:55', state: 'ok' });
+    }
+  });
+
   it('batimento recente no fuso de quem abriu; job falhado com erro limpo, sem payload, e o botão "Tentar de novo"; tokens dos próximos 7 dias sem o token (CLIENTES-153, CLIENTES-154, CLIENTES-226)', async () => {
     const owner = await createUser({ role: RoleName.Owner, timezone: 'America/Sao_Paulo' });
     const ctx = await contextFor(owner);

@@ -78,6 +78,29 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+/*
+ * Campos com 16 px no celular (TELAS-389): o Safari do iPhone dá zoom na página ao focar um
+ * campo com letra menor que 16 px ("Mês do PDF", o link de aprovação emitido, o papel na lista
+ * de usuários, a situação do briefing, "Mover para"). Abaixo de 640 px todo campo de digitar ou
+ * de escolher fica com 16 px, qualquer que seja a classe de tamanho; a partir de 640 px vale a
+ * classe (`text-xs`, `text-sm`). Fora de camada de propósito: regra sem camada vence as
+ * utilidades do Tailwind (`@layer utilities`), e assim nenhum campo novo escapa.
+ */
+@media (width < 40rem) {
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="file"],
+    [type="range"],
+    [type="color"],
+    [type="hidden"]
+  ),
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
+  }
+}
+
 @layer components {
   .card {
     @apply rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900;

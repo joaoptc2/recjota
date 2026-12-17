@@ -1717,7 +1717,7 @@ e `instagram_business_manage_comments`, sem escopo próprio de insights.
 | `docker compose` diz `defina POSTGRES_PASSWORD no .env` | variável obrigatória vazia | preencha no `.env` (seção 4) |
 | O `web` fica `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web` (a última linha diz qual variável corrigir); `docker compose ps postgres redis` |
 | O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |
-| 502 no navegador | o `web` está reiniciando ou caiu | `docker compose ps web`; `docker compose logs --tail=100 web` |
+| Página "O sistema está em manutenção" (erro 503) no navegador | o `web` está sendo recriado (deploy), reiniciando ou caiu: é o Caddy que responde no lugar dele | se passar de alguns minutos: `docker compose ps web`; `docker compose logs --tail=100 web`; o motivo do Caddy está no campo `upstream_error` de `docker compose logs --tail=20 caddy` |
 | Aviso vermelho "O worker não bate há mais de 20 minutos" | worker parado ou em erro | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
 | Aviso âmbar "O worker ainda não registrou nenhum batimento" | instalação nova, worker subindo | espere alguns minutos; se continuar, como acima |
 | Posts agendados não saem | worker parado, conta desconectada, cota de 50 por dia ou publicação suspensa (lista do `posts:before-restore` pendente ou ilegível: o aviso vermelho "A publicação está suspensa") | Saúde do sistema; Integrações; a mensagem na página do post; `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` (com a lista, diz o que rodar) |

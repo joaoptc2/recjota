@@ -737,3 +737,41 @@ test('nome do cliente e legenda longos sem espaço não alargam a tela (fila da 
   await expect(page.getByTestId('portal-post-caption')).toHaveText(longWord);
   await expectNoHorizontalOverflow(page);
 });
+
+test('Voltar do navegador desfaz a troca de aba da fila (TELAS-422)', async ({ page }) => {
+  const tag = suffix();
+  const client = await planningClient(`Fila voltar e2e ${tag}`, [
+    { email: DEMO.gestor.email, role: 'gestor' },
+  ]);
+  await login(page, DEMO.gestor.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto(`/painel/aprovacoes?cliente=${client.ulid}`);
+  await expect(page.getByTestId('approval-queue')).toBeVisible();
+  const nav = page.getByRole('navigation', { name: 'Situação dos posts na fila' });
+  const pending = nav.getByRole('link', { name: 'Pendentes' });
+  const rejected = nav.getByRole('link', { name: 'Reprovados' });
+  const changes = nav.getByRole('link', { name: 'Com ajustes' });
+  await waitForHydration(rejected);
+
+  // Os filtros são links: cada troca cria entrada no histórico (no Laravel, o #[Url] trocava
+  // a URL sem empilhar e o Voltar saía da fila).
+  await rejected.click();
+  await expect(page).toHaveURL(/filtro=reprovados$/);
+  await expect(rejected).toHaveAttribute('aria-current', 'page');
+  await changes.click();
+  await expect(page).toHaveURL(/filtro=ajustes$/);
+  await expect(changes).toHaveAttribute('aria-current', 'page');
+
+  await page.goBack();
+  await expect(page).toHaveURL(/filtro=reprovados$/);
+  await expect(rejected).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('queue-empty')).toContainText('Troque o filtro acima');
+  await expectFocusInside(page);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`aprovacoes\\?cliente=${client.ulid}$`));
+  await expect(pending).toHaveAttribute('aria-current', 'page');
+  await expectFocusInside(page);
+  await page.goForward();
+  await expect(page).toHaveURL(/filtro=reprovados$/);
+  await expect(rejected).toHaveAttribute('aria-current', 'page');
+});

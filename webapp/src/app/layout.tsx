@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import { connection } from 'next/server';
 import type { ReactNode } from 'react';
+import { AgencyNameProvider } from '@/components/errors/agency-name';
 import { ServiceWorkerRegistration } from '@/components/pwa/service-worker-registration';
 import { FocusAfterLogin } from '@/components/ui/focus-after-login';
 import { ToastProvider } from '@/components/ui/toast';
@@ -13,6 +14,7 @@ import './globals.css';
  * Layout raiz. Toda página é dinâmica (o nonce do CSP é novo a cada
  * requisição e o branding vem do banco). Título das abas: "{tela} — {agência}"
  * (TELAS-017/030); o portal troca a agência pelo cliente no próprio layout.
+ * `noindex, nofollow` em toda tela (TELAS-390).
  */
 export async function generateMetadata(): Promise<Metadata> {
   // Dinâmica antes de ler o banco: o build não pré-renderiza com o .env de produção.
@@ -31,6 +33,9 @@ export async function generateMetadata(): Promise<Metadata> {
       apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180' }],
     },
     formatDetection: { telephone: false },
+    // Nenhuma tela entra em buscador (TELAS-390, ARQUITETURA §15): o painel e o portal
+    // pedem login, e as telas públicas e o link mágico só servem a quem recebeu o link.
+    robots: { index: false, follow: false },
   };
 }
 
@@ -46,6 +51,8 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const nonce = (await headers()).get('x-nonce') ?? undefined;
+  // O mesmo nome do título das abas (com reserva no .env se o banco cair), para a aba do 500.
+  const agencyName = (await getShellBranding()).name;
 
   return (
     // A classe `dark` é posta pelo script antes da hidratação: o atributo
@@ -60,7 +67,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         />
       </head>
       <body className="min-h-full font-sans">
-        <ToastProvider>{children}</ToastProvider>
+        <AgencyNameProvider name={agencyName}>
+          <ToastProvider>{children}</ToastProvider>
+        </AgencyNameProvider>
         <ServiceWorkerRegistration />
         {/* Foco no título da página depois de entrar (§15). */}
         <FocusAfterLogin />

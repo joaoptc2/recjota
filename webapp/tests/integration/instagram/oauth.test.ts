@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as callbackRoute } from '@/app/api/oauth/instagram/callback/route';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { activityLog, clients, clientUser, socialAccounts } from '@/server/db/schema';
+import { activityLog, clients, clientUser, MorphType, socialAccounts } from '@/server/db/schema';
 import { getRedis } from '@/server/jobs/queues';
 import { decryptSecret, sha256Hex } from '@/server/lib/crypto';
 import { getEnv, resetEnvCache } from '@/server/lib/env';
@@ -872,6 +872,32 @@ describe('desconectar (INSTAGRAM-383)', () => {
       connectionStatus: 'connected',
     });
     expect(decryptSecret(accounts[0]?.accessToken as string)).toBe(LONG_TOKEN);
+    // Auditoria na ordem do Laravel (`restore()` e depois `save()`, CLIENTES-068): `restored`
+    // com todas as colunas auditáveis de antes da reconexão, `updated` com o que mudou e o
+    // `consent`; nunca o token.
+    const trail = await getDb()
+      .select()
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.subjectType, MorphType.SocialAccount),
+          eq(activityLog.subjectId, account.id),
+        ),
+      )
+      .orderBy(activityLog.id);
+    expect(trail.map((row) => row.event)).toEqual(['deleted', 'restored', 'updated', 'consent']);
+    const restored = trail[1]?.properties as { attributes: Record<string, unknown> };
+    expect(Object.keys(restored.attributes).sort()).toEqual([
+      'account_type',
+      'connection_status',
+      'display_name',
+      'scopes',
+      'token_expires_at',
+      'username',
+    ]);
+    expect(restored.attributes.username).toBe(account.username);
+    expect(trail[1]?.causerId).toBe(gestor.id);
+    expect(JSON.stringify(trail)).not.toContain(LONG_TOKEN);
   });
 
   it('a conta desconectada pode ser conectada a outro cliente (o registro passa para ele)', async () => {
@@ -899,6 +925,18 @@ describe('desconectar (INSTAGRAM-383)', () => {
       deletedAt: null,
       connectionStatus: 'connected',
     });
+    // Também aqui a conta desconectada volta com `restored` antes do `updated` (CLIENTES-068).
+    const events = await getDb()
+      .select({ event: activityLog.event })
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.subjectType, MorphType.SocialAccount),
+          eq(activityLog.subjectId, account.id),
+        ),
+      )
+      .orderBy(activityLog.id);
+    expect(events.map((row) => row.event)).toEqual(['deleted', 'restored', 'updated', 'consent']);
   });
 });
 

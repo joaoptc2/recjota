@@ -18,7 +18,8 @@ async function assertAvailable(): Promise<void> {
 /** Indisponível → 404 também no título da aba (o metadata roda à parte da página). */
 export async function generateMetadata(): Promise<Metadata> {
   await assertAvailable();
-  return { title: 'Primeiro acesso', robots: { index: false } };
+  // Sem `robots` próprio: vale o `noindex, nofollow` do layout raiz (TELAS-390).
+  return { title: 'Primeiro acesso' };
 }
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;

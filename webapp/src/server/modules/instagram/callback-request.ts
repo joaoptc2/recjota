@@ -22,7 +22,7 @@ const log = createLogger({ module: 'instagram', route: 'oauth-callback' });
 function redirect(location: string): Response {
   return new Response(null, {
     status: 303,
-    headers: { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    headers: { Location: location, 'Cache-Control': 'no-store' },
   });
 }
 
