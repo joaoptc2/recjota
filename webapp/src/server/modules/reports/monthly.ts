@@ -141,7 +141,11 @@ export async function dispatchMonthlyReports(options: {
     }
     if (outcome === 'gone') {
       skipped += 1;
-      lines.push(`${client.name}: cliente excluído ou arquivado durante o envio; nada a enviar.`);
+      // Sem o nome: o cliente pode ter sido excluído de vez (LGPD), e esta linha vai para o log e
+      // para o resultado do job (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO).
+      lines.push(
+        `Cliente de id ${client.id}: excluído ou arquivado durante o envio; nada a enviar.`,
+      );
       continue;
     }
     const flushed = await outbox.flush();

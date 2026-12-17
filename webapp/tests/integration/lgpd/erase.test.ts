@@ -1,8 +1,9 @@
-import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { excluirCliente } from '@/app/_actions/clients';
+import { systemContext } from '@/server/authz/context';
 import { getDb, getPool, withTransaction } from '@/server/db/client';
 import {
   activityLog,
@@ -11,6 +12,7 @@ import {
   invitations,
   MorphType,
   mediaAssets,
+  NotificationType,
   notifications,
   passwordResetTokens,
   posts,
@@ -20,23 +22,50 @@ import {
   users,
 } from '@/server/db/schema';
 import {
+  enqueue,
   getQueue,
   getRedis,
   JobName,
+  jobDefinitions,
   QUEUE_NAMES,
   QueueName,
   whenRedisReady,
 } from '@/server/jobs/queues';
+import { schedulers } from '@/server/jobs/schedulers';
 import { getEnv } from '@/server/lib/env';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { takeFlash } from '@/server/lib/flash';
 import { logger } from '@/server/lib/logger';
+import { clearSentMail, sentMail } from '@/server/mail/transport';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
+import { requestCloudImport } from '@/server/modules/cloud/import';
+import { mapNotificationType } from '@/server/modules/import/rules';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
-import { eraseClient, sweepOrphanClientFolders } from '@/server/modules/lgpd/erase';
+import {
+  ERASE_QUEUE_FAILED_MESSAGES,
+  ERASE_QUEUES_UNREACHABLE_MESSAGE,
+  eraseClient,
+  eraseQueueEventsFailedMessage,
+  ROUTINE_LINES_OMITTED,
+  ROUTINES_WITH_CLIENT_TEXT,
+  sweepOrphanClientFolders,
+  withoutLinesIfClientErased,
+} from '@/server/modules/lgpd/erase';
 import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
+import {
+  cachedMetricsSummary,
+  type MetricsSummary,
+  metricsSummaryCacheKey,
+} from '@/server/modules/metrics/summary';
+import { MailOutbox } from '@/server/modules/notifications/outbox';
+import {
+  deliverSystemAlert,
+  expiringTokensAlert,
+  failedJobsAlert,
+  systemAlertCooldownKey,
+} from '@/server/modules/notifications/system';
 import { runGenerateMonthlyReport } from '@/server/modules/reports/generation';
 import { dispatchMonthlyReports } from '@/server/modules/reports/monthly';
 import type { PdfRenderer } from '@/server/modules/reports/pdf';
@@ -45,12 +74,20 @@ import {
   FailedJobGoneError,
   retryFailedJob,
 } from '@/server/modules/system/actions/retry-failed-job';
+import { connectedAccountsExpiringWithin, runHeartbeat } from '@/server/modules/system/heartbeat';
 import { inviteUser } from '@/server/modules/users/actions/invite-user';
 import { localStorage } from '@/server/storage';
-import { MediaProcessingStatus, RoleName, UserType } from '@/shared/enums';
+import {
+  ApprovalStatus,
+  MediaProcessingStatus,
+  PostStatus,
+  RoleName,
+  UserType,
+} from '@/shared/enums';
 import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
 import { clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { startWorker, type WorkerHandle } from '@/worker/main';
+import { processors } from '@/worker/processors';
 import { approvalScenario, readyPost } from '../../helpers/approvals';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -58,6 +95,7 @@ import {
   attachUserToClient,
   createApproval,
   createClient,
+  createCloudConnection,
   createInvitation,
   createMediaAsset,
   createPost,
@@ -66,6 +104,7 @@ import {
 } from '../../helpers/factories';
 import { createCompletedJobs, createFailedJobs, obliterateQueues } from '../../helpers/failed-jobs';
 import { seedClientWithEverything } from '../../helpers/lgpd';
+import { holdLock, waitForLockWaiters } from '../../helpers/locks';
 import { captureLogger } from '../../helpers/log-capture';
 import { jpeg, setupTemporaryStorage, signIn } from '../../helpers/media';
 import { redirectTarget, resetFakeRequest } from '../../helpers/next';
@@ -170,6 +209,15 @@ async function redisText(): Promise<string> {
   return parts.join('\n');
 }
 
+/** Pares [campo, valor] de uma entrada de stream (`XRANGE` devolve a lista achatada). */
+function chunk(fields: string[]): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    pairs.push([fields[index] as string, fields[index + 1] as string]);
+  }
+  return pairs;
+}
+
 async function eraseEvents() {
   return getDb().select().from(activityLog).where(eq(activityLog.event, 'erase'));
 }
@@ -179,6 +227,7 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     await resetDb();
     await resetRedis();
     resetFakeRequest();
+    clearSentMail();
     // Os ids recomeçam a cada teste (RESTART IDENTITY): a pasta clients/{id} do teste anterior
     // não pode somar arquivos à contagem deste.
     for (const entry of await readdir(storage.root())) {
@@ -814,9 +863,12 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     });
     expect(result.queued).toBe(2);
     expect(result.skipped).toBe(1);
+    // A linha do pulado não leva o nome (vai para o log e para o resultado do job; revisão E6,
+    // rodada 1, LGPD-ROTINA-EM-VOO).
     expect(result.lines).toContain(
-      'Cliente B: cliente excluído ou arquivado durante o envio; nada a enviar.',
+      `Cliente de id ${middle.id}: excluído ou arquivado durante o envio; nada a enviar.`,
     );
+    expect(result.lines.join('\n')).not.toContain('Cliente B');
     const jobs = await queue.getJobs(['waiting', 'prioritized', 'delayed']);
     expect(jobs.map((job) => (job.data as { clientId: number }).clientId).sort()).toEqual(
       [first.id, last.id].sort(),
@@ -1096,7 +1148,7 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     expect(keptRetry.message).toContain('devolvido à fila push');
   });
 
-  it('jobs concluídos do cliente excluído (aviso no aparelho, e-mail e evento do Instagram, que o histórico guarda até 24 h com o nome e a legenda) saem do Redis junto; os do outro cliente ficam (revisão E5, LGPD-RESTO-NA-FILA)', async () => {
+  it('jobs concluídos do cliente excluído (o aviso no aparelho e o e-mail, que o histórico guarda até 24 h com o nome e a legenda; o evento do Instagram entra por defesa, para um job concluído com outras opções — o do webhook sai do Redis ao terminar) saem do Redis junto; os do outro cliente ficam (revisão E5, LGPD-RESTO-NA-FILA)', async () => {
     await obliterateQueues(QUEUE_NAMES);
     const owner = await createUser({ role: RoleName.Owner });
     const gestor = await createUser({ role: RoleName.Gestor, email: 'gestora@agencia.test' });
@@ -1151,7 +1203,9 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
         },
         { name: JobName.ProcessInstagramWebhook, payload: webhook(keptAccount.externalId, kept) },
       ]);
-    // Concluídos, os jobs continuam no Redis com o payload (o histórico padrão guarda 24 h).
+    // Concluídos, os jobs continuam no Redis com o payload (o histórico padrão guarda 24 h). O
+    // evento do Instagram que chega pelo webhook é enfileirado com `removeOnComplete: true` e não
+    // fica concluído; o daqui (opções padrão) cobre um job concluído com outras opções.
     const completedIds = async (queue: QueueName) =>
       (await getQueue(queue).getCompleted(0, -1)).map((job) => job.id).sort();
     expect(await completedIds(QueueName.Push)).toEqual([pushErased?.id, pushKept?.id].sort());
@@ -1174,6 +1228,931 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     expect(text).not.toContain('Cliente Sonda Sai');
     expect(text).not.toContain(erasedPost.ulid);
     expect(text).toContain('Cliente Que Fica');
+  });
+
+  it('o registro de eventos das filas limpas (mail, push e default) é esvaziado na exclusão: a resposta do SMTP com o endereço recusado e o motivo das outras falhas não ficam em chave nenhuma do Redis; o job falho do outro cliente fica (revisão E6, LGPD-RESTO-STREAM-EVENTOS)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const erasedPost = await createPost({ clientId: erased.id });
+    const erasedAccount = await createSocialAccount({ clientId: erased.id });
+    const removed = 'pessoa.removida@cliente-sonda.test';
+    const other = 'outra.pessoa@cliente-fica.test';
+    const rejected = (address: string) =>
+      `Can't send mail - all recipients were rejected: 550 5.1.1 <${address}>: Recipient address rejected`;
+    const mail = (client: { ulid: string; name: string }, to: string) => ({
+      template: 'post-published',
+      to: [to],
+      data: {
+        clientName: client.name,
+        account: '@loja',
+        scheduledAt: null,
+        timezone: 'America/Sao_Paulo',
+        permalink: null,
+        postUrl: 'http://localhost:3000/painel',
+      },
+      clientUlid: client.ulid,
+    });
+    // Um de cada vez: o worker do helper escolhe a mensagem da falha pelo nome do job.
+    const [mailErased] = await createFailedJobs([
+      { name: JobName.SendMail, payload: mail(erased, removed), message: rejected(removed) },
+    ]);
+    const [mailKept] = await createFailedJobs([
+      { name: JobName.SendMail, payload: mail(kept, other), message: rejected(other) },
+    ]);
+    await createFailedJobs([
+      {
+        name: JobName.SendPush,
+        payload: {
+          userId: owner.id,
+          title: `Post não publicado — ${erased.name}`,
+          body: 'Legenda sonda privada',
+          url: `/painel/posts/${erasedPost.ulid}`,
+          tag: `falha-${erasedPost.ulid}-v1`,
+          clientUlid: erased.ulid,
+        },
+        message: `Aviso recusado: Post não publicado — ${erased.name}`,
+      },
+      {
+        name: JobName.ProcessInstagramWebhook,
+        payload: {
+          payload: {
+            object: 'instagram',
+            entry: [{ id: erasedAccount.externalId, time: 1_765_000_000, changes: [] }],
+          },
+        },
+        message: `Comentário de @quem.comentou sobre ${erased.name} não registrado`,
+      },
+    ]);
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const events = async (queue: QueueName) =>
+      JSON.stringify(await redis.xrange(getQueue(queue).keys.events, '-', '+'));
+    // A sonda: o motivo da falha (com o endereço) fica no stream de eventos da fila mail.
+    expect(await events(QueueName.Mail)).toContain(removed);
+    expect(await events(QueueName.Push)).toContain('Cliente Sonda Sai');
+    expect(await events(QueueName.Default)).toContain('Cliente Sonda Sai');
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect(await getQueue(QueueName.Mail).getJob(String(mailErased?.id))).toBeUndefined();
+    expect((await getQueue(QueueName.Mail).getFailed(0, -1)).map((job) => job.id)).toEqual([
+      mailKept?.id,
+    ]);
+    // Nada do cliente excluído — nem o endereço recusado — sobra em chave nenhuma do Redis.
+    const text = await redisText();
+    expect(text).not.toContain(removed);
+    expect(text).not.toContain('Cliente Sonda Sai');
+    expect(text).not.toContain('@quem.comentou');
+    expect(text).toContain(other);
+    // Os streams saíram inteiros (DEL da chave: o corte aproximado do BullMQ deixaria entradas).
+    for (const queue of [QueueName.Mail, QueueName.Push, QueueName.Default]) {
+      expect(await redis.exists(getQueue(queue).keys.events)).toBe(0);
+    }
+  });
+
+  it('depois do corte do registro de eventos na exclusão, o worker continua processando e o BullMQ recria o stream: o job seguinte termina e o evento "completed" dele está no registro da fila (revisão E6, LGPD-RESTO-STREAM-EVENTOS)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const published = (client: { ulid: string; name: string }) => ({
+      template: 'post-published',
+      to: ['gestora@agencia.test'],
+      data: {
+        clientName: client.name,
+        account: '@loja',
+        scheduledAt: null,
+        timezone: 'America/Sao_Paulo',
+        permalink: null,
+        postUrl: 'http://localhost:3000/painel',
+      },
+      clientUlid: client.ulid,
+    });
+    handle = await startWorker({
+      processors,
+      schedulers: [],
+      queues: [QueueName.Mail, QueueName.Default],
+    });
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const completedEvents = async (queue: QueueName) =>
+      (await redis.xrange(getQueue(queue).keys.events, '-', '+'))
+        .map(([, fields]) => Object.fromEntries(chunk(fields)))
+        .filter((event) => event.event === 'completed')
+        .map((event) => event.jobId);
+    const waitCompleted = async (queue: QueueName, jobId: string) => {
+      await vi.waitFor(
+        async () => {
+          expect(await getQueue(queue).getJobState(jobId)).toBe('completed');
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+    };
+    const before = await enqueue(JobName.SendMail, published(erased));
+    await waitCompleted(QueueName.Mail, String(before.id));
+    expect(await completedEvents(QueueName.Mail)).toContain(before.id);
+
+    await eraseClient(erased.id, { causerId: owner.id });
+    expect(await redis.exists(getQueue(QueueName.Mail).keys.events)).toBe(0);
+    expect(await redis.exists(getQueue(QueueName.Default).keys.events)).toBe(0);
+
+    // O mesmo worker (de pé durante a exclusão) segue: o próximo e-mail sai e o evento volta.
+    const after = await enqueue(JobName.SendMail, published(kept));
+    const reminder = await enqueue(JobName.RemindPendingApprovals, { hours: 24 });
+    await waitCompleted(QueueName.Mail, String(after.id));
+    await waitCompleted(QueueName.Default, String(reminder.id));
+    expect(await completedEvents(QueueName.Mail)).toEqual([after.id]);
+    expect(await completedEvents(QueueName.Default)).toEqual([reminder.id]);
+    expect(sentMail().map((message) => message.subject)).toContain(
+      'Post publicado — Cliente Que Fica',
+    );
+  });
+
+  it('o histórico das rotinas que guardam no resultado o nome do cliente, o @ da conta ou o e-mail da conta da nuvem (refresh-social-tokens, refresh-cloud-tokens e send-monthly-reports, concluídos na fila default) sai do Redis na exclusão; os outros concluídos, os falhos e o próximo disparo agendado ficam (revisão E6, LGPD-RESTO-RETURNVALUE)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    // Cada rotina está na fila em que roda (a limpeza olha a fila dela).
+    for (const [queue, names] of Object.entries(ROUTINES_WITH_CLIENT_TEXT)) {
+      for (const name of names) {
+        expect(jobDefinitions[name].queue).toBe(queue);
+      }
+    }
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    // O worker dos helpers fecha as filas ao parar: cada uso pega a fila de novo.
+    const queue = () => getQueue(QueueName.Default);
+    const [social, cloud, monthly, cleanup] = await createCompletedJobs([
+      {
+        name: JobName.RefreshSocialTokens,
+        payload: {},
+        returns: {
+          refreshed: 1,
+          lines: ['@loja_sonda (Cliente Sonda Sai): renovado'],
+          summary: '1 renovado(s), 0 expirado(s), 0 adiado(s).',
+        },
+      },
+      {
+        name: JobName.RefreshCloudTokens,
+        payload: {},
+        returns: {
+          refreshed: 1,
+          lines: ['conta.nuvem@cliente-sonda.test (Google Drive): renovado.'],
+          summary: '1 renovada(s), 0 expirada(s), 0 adiada(s).',
+        },
+      },
+      {
+        name: JobName.SendMonthlyReports,
+        payload: {},
+        returns: {
+          queued: 1,
+          lines: ['Cliente Sonda Sai: relatório de novembro de 2026 enfileirado com envio.'],
+          summary: '1 relatório(s) enfileirado(s) para novembro de 2026.',
+        },
+      },
+      { name: JobName.CleanupTempMedia, payload: {}, returns: { removed: 0 } },
+    ]);
+    const [failed] = await createFailedJobs([
+      {
+        name: JobName.SendMonthlyReports,
+        payload: {},
+        message: 'Relatório mensal: 1 cliente(s) ficaram de fora do envio de novembro de 2026',
+      },
+    ]);
+    // O próximo disparo da renovação de tokens, como o worker agenda (atrasado, na fila default;
+    // depois dos helpers, cujo worker sincroniza os agendamentos com a lista vazia).
+    await queue().upsertJobScheduler(
+      'renovar-tokens',
+      { pattern: '0 3 * * *', tz: 'UTC' },
+      { name: JobName.RefreshSocialTokens, data: {} },
+    );
+    const routineIds = [social?.id, cloud?.id, monthly?.id];
+    expect((await queue().getCompleted(0, -1)).map((job) => job.id).sort()).toEqual(
+      [...routineIds, cleanup?.id].sort(),
+    );
+    expect(
+      JSON.stringify((await queue().getCompleted(0, -1)).map((job) => job.returnvalue)),
+    ).toMatch(/Cliente Sonda Sai.*|@loja_sonda|conta\.nuvem@cliente-sonda\.test/);
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect((await queue().getCompleted(0, -1)).map((job) => job.id)).toEqual([cleanup?.id]);
+    for (const id of routineIds) {
+      expect(await queue().getJob(String(id))).toBeUndefined();
+    }
+    expect((await queue().getFailed(0, -1)).map((job) => job.id)).toEqual([failed?.id]);
+    expect((await queue().getJobSchedulers()).map((scheduler) => scheduler.key)).toEqual([
+      'renovar-tokens',
+    ]);
+    expect((await queue().getDelayed(0, -1)).map((job) => job.name)).toEqual([
+      JobName.RefreshSocialTokens,
+    ]);
+    const text = await redisText();
+    expect(text).not.toContain('Cliente Sonda Sai');
+    expect(text).not.toContain('@loja_sonda');
+    expect(text).not.toContain('conta.nuvem@cliente-sonda.test');
+  });
+
+  it('a coleta diária de métricas (dispatch-account-metrics, fila metrics) guarda o @ das contas no resultado: o concluído dela e o registro de eventos da fila metrics saem do Redis na exclusão; o próximo disparo agendado e a coleta de cada conta (só ids) ficam (revisão E6, rodada 1, LGPD-RESTO-METRICS)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    await createSocialAccount({ clientId: erased.id, username: 'loja_sonda_metricas' });
+    // O processador real da rotina, no worker; a coleta de cada conta (payload só com ids) não é o
+    // que se confere aqui.
+    handle = await startWorker({
+      processors: {
+        [JobName.DispatchAccountMetrics]: processors[JobName.DispatchAccountMetrics],
+        [JobName.SyncAccountMetrics]: async () => ({ outcome: 'skipped' }),
+      },
+      schedulers: [],
+      queues: [QueueName.Metrics],
+    });
+    const dispatch = await enqueue(JobName.DispatchAccountMetrics, {});
+    await vi.waitFor(
+      async () => {
+        expect(await getQueue(QueueName.Metrics).getJobState(String(dispatch.id))).toBe(
+          'completed',
+        );
+        expect(await getQueue(QueueName.Metrics).getCompletedCount()).toBe(2);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    await handle.stop();
+    handle = undefined;
+    // O worker fecha as filas ao parar: cada uso pega a fila de novo.
+    const queue = () => getQueue(QueueName.Metrics);
+    await queue().upsertJobScheduler(
+      'coletar-metricas-contas',
+      { pattern: '10 4 * * *', tz: 'UTC' },
+      { name: JobName.DispatchAccountMetrics, data: {} },
+    );
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    // A sonda: o @ está no resultado guardado e no evento "completed" do registro da fila.
+    expect(JSON.stringify((await queue().getJob(String(dispatch.id)))?.returnvalue)).toContain(
+      '@loja_sonda_metricas: coleta de',
+    );
+    expect(JSON.stringify(await redis.xrange(queue().keys.events, '-', '+'))).toContain(
+      '@loja_sonda_metricas',
+    );
+    const sync = (await queue().getCompleted(0, -1)).find(
+      (job) => job.name === JobName.SyncAccountMetrics,
+    );
+    const capture = captureLogger();
+
+    await eraseClient(erased.id, { causerId: owner.id, logger: capture.logger });
+
+    expect(await queue().getJob(String(dispatch.id))).toBeUndefined();
+    expect((await queue().getCompleted(0, -1)).map((job) => job.id)).toEqual([sync?.id]);
+    expect(await redis.exists(queue().keys.events)).toBe(0);
+    expect((await queue().getJobSchedulers()).map((scheduler) => scheduler.key)).toEqual([
+      'coletar-metricas-contas',
+    ]);
+    expect((await queue().getDelayed(0, -1)).map((job) => job.name)).toEqual([
+      JobName.DispatchAccountMetrics,
+    ]);
+    expect(await redisText()).not.toContain('loja_sonda_metricas');
+    expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')).toMatchObject([
+      { historico_da_coleta: 1 },
+    ]);
+  });
+
+  it('rotina em voo: o envio do dia 1 que rodava quando a exclusão confirmou (o cliente sai logo depois de entrar na fila) termina sem as linhas no resultado guardado; nada do cliente excluído fica no Redis, e as contagens e o resumo ficam (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const make = async (name: string) => {
+      const client = await createClient({ name, timezone: 'America/Sao_Paulo' });
+      await createSocialAccount({ clientId: client.id });
+      return client;
+    };
+    const erased = await make('Cliente Sonda Sai');
+    await make('Cliente Que Fica');
+    const reports = getQueue(QueueName.Reports);
+    const original = reports.addBulk.bind(reports);
+    let calls = 0;
+    // Encadeado na chamada (sem relógio): o job do primeiro cliente entra na fila logo depois de a
+    // exclusão dele confirmar e limpar o Redis; a rotina segue e grava a linha dele depois.
+    vi.spyOn(reports, 'addBulk').mockImplementation(async (list) => {
+      calls += 1;
+      if (calls === 1) {
+        await eraseClient(erased.id, { causerId: owner.id });
+      }
+      return original(list);
+    });
+    handle = await startWorker({
+      processors: { [JobName.SendMonthlyReports]: processors[JobName.SendMonthlyReports] },
+      schedulers: [],
+      queues: [QueueName.Default],
+    });
+    const job = await enqueue(JobName.SendMonthlyReports, {});
+    await vi.waitFor(
+      async () => {
+        expect(await getQueue(QueueName.Default).getJobState(String(job.id))).toBe('completed');
+      },
+      { timeout: 15_000, interval: 50 },
+    );
+    await handle.stop();
+    handle = undefined;
+    expect(calls).toBe(2);
+    const done = await getQueue(QueueName.Default).getJob(String(job.id));
+    expect(done?.returnvalue).toMatchObject({
+      queued: 2,
+      lines: [ROUTINE_LINES_OMITTED],
+      summary: expect.stringMatching(/^2 relatório\(s\) enfileirado\(s\) para /),
+    });
+    const text = await redisText();
+    expect(text).not.toContain('Cliente Sonda Sai');
+    // As linhas do cliente que fica também saem do resultado (a conferência erra para o lado seguro).
+    expect(text).not.toContain('Cliente Que Fica');
+  });
+
+  it('sem exclusão durante a rotina, o resultado guardado leva as linhas (adaptação 4); exclusão de mais de 1 h antes do início não as tira (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO)', async () => {
+    const lines = { queued: 1, lines: ['Cliente A: relatório de 11/2026 enfileirado.'] };
+    const startedAt = new Date();
+    expect(await withoutLinesIfClientErased(startedAt, lines)).toEqual(lines);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    await eraseClient(erased.id, { causerId: owner.id });
+    expect(await withoutLinesIfClientErased(new Date(), lines)).toEqual({
+      queued: 1,
+      lines: [ROUTINE_LINES_OMITTED],
+    });
+    expect(await withoutLinesIfClientErased(new Date(Date.now() + 2 * HOUR), lines)).toEqual(lines);
+  });
+
+  it('toda rotina agendada do worker está classificada: as que guardam nome de cliente, @ de conta ou e-mail da conta da nuvem no resultado estão em ROUTINES_WITH_CLIENT_TEXT e passam pelo withoutLinesIfClientErased; as outras, rodadas com um cliente que tem conta com o token vencendo, devolvem um resultado sem o nome e sem o @ (o contrato da limpeza; revisão E6, rodadas 1 e 2, LGPD-RESTO-METRICS e CONTRATO-ROTINAS-HEURISTICA)', async () => {
+    // As rotinas cujo resultado guardado só tem contagens, datas e motivos (nunca nome de cliente
+    // ou @ de conta). Uma rotina agendada nova entra aqui ou em `ROUTINES_WITH_CLIENT_TEXT`.
+    const withoutClientText: readonly JobName[] = [
+      JobName.RemindPendingApprovals, // { reminded, notifications }
+      JobName.CleanupTempMedia, // { removedTemporary, requeued, orphanFolders }
+      JobName.DispatchDuePosts, // { ran, dispatched, skipped }: as linhas vão só para o log
+      JobName.CheckContainers, // { ran, requeued, resumed }
+      JobName.CleanupLogs, // contagens por tabela
+      JobName.Heartbeat, // contagens, alertas por tipo e linhas só com contagens e datas
+      JobName.DispatchPostMetrics, // { queued, summary }
+      JobName.PurgeExpiredSessions, // { removed }
+    ];
+    const withClientText: readonly string[] = Object.values(ROUTINES_WITH_CLIENT_TEXT).flat();
+    const scheduled = [...new Set(schedulers.map((definition) => definition.job))].sort();
+    expect(scheduled).toEqual([...withoutClientText, ...withClientText].sort());
+    expect(withoutClientText.filter((name) => withClientText.includes(name))).toEqual([]);
+
+    const source = await readFile(path.resolve('src/worker/processors.ts'), 'utf8');
+    const blocks = new Map(
+      source
+        .split(/\n {2}\[JobName\./)
+        .slice(1)
+        .map((block) => {
+          const key = block.slice(0, block.indexOf(']')) as keyof typeof JobName;
+          return [JobName[key] as string, block.split(/\n {2}\[JobName\.|\n};/)[0] ?? ''] as const;
+        }),
+    );
+    for (const name of withClientText) {
+      expect(blocks.get(name), name).toContain('withoutLinesIfClientErased(');
+    }
+
+    // As outras, de verdade: um cliente com nome e @ marcados, o token vencendo (o batimento
+    // monta o alerta de tokens com ele) e um post na hora (o despachante escreve "#{id} despachado
+    // ({@conta}, v1)"); o resultado de cada uma não os leva.
+    await obliterateQueues(QUEUE_NAMES);
+    await createUser({ role: RoleName.Owner });
+    const client = await createClient({ name: 'Cliente Sonda Rotina' });
+    const account = await createSocialAccount({
+      clientId: client.id,
+      username: 'sonda_rotina',
+      tokenExpiresAt: new Date(Date.now() + 2 * 24 * HOUR),
+    });
+    await createPost({
+      clientId: client.id,
+      socialAccountId: account.id,
+      status: PostStatus.Scheduled,
+      scheduledAt: new Date(Date.now() - 5 * 60_000),
+      approvalStatus: ApprovalStatus.Approved,
+      approvedVersion: 1,
+      currentVersion: 1,
+    });
+    const payloads = new Map(schedulers.map((definition) => [definition.job, definition.payload]));
+    const results = new Map<JobName, { result: unknown; log: string }>();
+    for (const name of withoutClientText) {
+      const processor = processors[name] as
+        | ((data: unknown, context: { job: unknown; logger: typeof logger }) => Promise<unknown>)
+        | undefined;
+      if (processor === undefined) throw new Error(`sem processador: ${name}`);
+      const capture = captureLogger();
+      const result = await processor(payloads.get(name) ?? {}, {
+        job: {},
+        logger: capture.logger,
+      });
+      results.set(name, { result, log: capture.text() });
+    }
+    expect(results.get(JobName.Heartbeat)?.result).toMatchObject({
+      alerts: { tokens_vencendo: 'sent' },
+    });
+    // O despachante: as linhas (com o @) só no log; o resultado guardado, só as contagens.
+    expect(results.get(JobName.DispatchDuePosts)?.result).toEqual({
+      ran: true,
+      dispatched: 1,
+      skipped: 0,
+    });
+    expect(results.get(JobName.DispatchDuePosts)?.log).toContain('(@sonda_rotina, v1)');
+    for (const [name, { result }] of results) {
+      const text = JSON.stringify(result);
+      expect(text, name).not.toContain('Cliente Sonda Rotina');
+      expect(text, name).not.toContain('sonda_rotina');
+    }
+  });
+
+  it('só o corte do registro de eventos falha (o Redis cai depois de os e-mails saírem da fila mail): a linha do log diz que os jobs saíram e que o registro de eventos ficou, o resumo conta os e-mails que saíram, e as outras filas seguem limpas (revisão E6, rodada 1, LOG-REDIS-FORA-POR-FILA)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    await enqueue(JobName.SendMail, {
+      template: 'post-published',
+      to: ['gestora@agencia.test'],
+      data: {
+        clientName: erased.name,
+        account: '@loja',
+        scheduledAt: null,
+        timezone: 'America/Sao_Paulo',
+        permalink: null,
+        postUrl: 'http://localhost:3000/painel',
+      },
+      clientUlid: erased.ulid,
+    });
+    await enqueue(JobName.RemindPendingApprovals, { hours: 24 });
+    expect(await getQueue(QueueName.Mail).getWaitingCount()).toBe(1);
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const mailEvents = getQueue(QueueName.Mail).keys.events;
+    const defaultEvents = getQueue(QueueName.Default).keys.events;
+    expect(await redis.exists(mailEvents, defaultEvents)).toBe(2);
+    const del = redis.del.bind(redis) as (...keys: string[]) => Promise<number>;
+    vi.spyOn(redis, 'del').mockImplementation(((...keys: string[]) =>
+      keys.flat().includes(mailEvents)
+        ? Promise.reject(new Error('Connection is closed.'))
+        : del(...keys.flat())) as unknown as typeof redis.del);
+    const capture = captureLogger();
+
+    await eraseClient(erased.id, { causerId: owner.id, logger: capture.logger });
+
+    expect(await getQueue(QueueName.Mail).getWaitingCount()).toBe(0);
+    expect(capture.withMessage(ERASE_QUEUE_FAILED_MESSAGES[QueueName.Mail])).toEqual([]);
+    expect(
+      capture.withMessage(
+        'Exclusão LGPD: os jobs que citam o cliente saíram da fila mail, mas o registro de eventos dela (o motivo das falhas e o resultado dos concluídos, que pode citar o cliente) não foi apagado (Redis fora no meio da limpeza); ele sai pela quantidade ou na próxima exclusão. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer',
+      ),
+    ).toMatchObject([{ client_id: erased.id }]);
+    expect(eraseQueueEventsFailedMessage(QueueName.Mail)).not.toContain('não saíram');
+    expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')).toMatchObject([
+      { emails_da_fila: 1, eventos_da_fila: 0, historico_das_rotinas: 0 },
+    ]);
+    expect(await redis.exists(defaultEvents)).toBe(0);
+    expect(capture.text()).not.toContain('Cliente Sonda Sai');
+  });
+
+  it('o cache do resumo de métricas do cliente (com a legenda dos melhores posts, 5 min) e a situação das importações da nuvem dele (com o nome do arquivo, 1 h) saem do Redis na exclusão; os do outro cliente ficam (revisão E6, rodada 1, LGPD-RESTO-CACHE)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    // O resumo guardado como o painel o guarda (com a legenda do melhor post).
+    const summaryOf = (caption: string) => async () =>
+      ({ topPosts: [{ caption }] }) as unknown as MetricsSummary;
+    for (const period of ['7', '30']) {
+      await cachedMetricsSummary(
+        metricsSummaryCacheKey(erased.id, period, now),
+        summaryOf('Legenda sonda privada'),
+        logger,
+      );
+    }
+    await cachedMetricsSummary(
+      metricsSummaryCacheKey(kept.id, '30', now),
+      summaryOf('Legenda que fica'),
+      logger,
+    );
+    // A situação das importações, como o pedido e o job a gravam (o pedido real, sem rede).
+    const gestor = await createUser({
+      role: RoleName.Gestor,
+      clients: [{ id: erased.id }, { id: kept.id }],
+    });
+    const ctx = await contextFor(gestor);
+    const erasedCloud = await createCloudConnection({ clientId: erased.id, userId: gestor.id });
+    const keptCloud = await createCloudConnection({ clientId: kept.id, userId: gestor.id });
+    const [erasedImport] = (
+      await requestCloudImport(ctx, {
+        connectionUlid: erasedCloud.ulid,
+        folderUlid: null,
+        fileIds: ['arquivo-sai'],
+      })
+    ).statuses;
+    const [keptImport] = (
+      await requestCloudImport(ctx, {
+        connectionUlid: keptCloud.ulid,
+        folderUlid: null,
+        fileIds: ['arquivo-fica'],
+      })
+    ).statuses;
+    // O job terminou com o nome do arquivo (a gravação do job, `finish`, leva o mesmo cliente).
+    const importKey = (id: string | undefined) =>
+      `${getEnv().REDIS_PREFIX}:cloud-import:${id ?? ''}`;
+    const stored = JSON.parse((await redis.get(importKey(erasedImport?.id))) ?? '{}');
+    expect(stored).toMatchObject({ userId: gestor.id, clientId: erased.id, state: 'pending' });
+    await redis.set(
+      importKey(erasedImport?.id),
+      JSON.stringify({ ...stored, state: 'failed', name: 'contrato-sonda-privado.pdf' }),
+      'EX',
+      3600,
+    );
+    expect(await redisText()).toMatch(/Legenda sonda privada[\s\S]*|contrato-sonda-privado\.pdf/);
+    const capture = captureLogger();
+
+    await eraseClient(erased.id, { causerId: owner.id, logger: capture.logger });
+
+    for (const period of ['7', '30']) {
+      expect(await redis.exists(metricsSummaryCacheKey(erased.id, period, now))).toBe(0);
+    }
+    expect(await redis.exists(importKey(erasedImport?.id))).toBe(0);
+    expect(await redis.exists(metricsSummaryCacheKey(kept.id, '30', now))).toBe(1);
+    expect(await redis.exists(importKey(keptImport?.id))).toBe(1);
+    const text = await redisText();
+    expect(text).not.toContain('Legenda sonda privada');
+    expect(text).not.toContain('contrato-sonda-privado.pdf');
+    expect(text).toContain('Legenda que fica');
+    expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')).toMatchObject([
+      { caches: 3 },
+    ]);
+  });
+
+  it('o alerta de tokens vencendo que cita o cliente pelo nome sai na exclusão (a notificação dos owners e o e-mail na fila), e a trava de 12 h dele também: o batimento seguinte avisa só das contas que ficaram; o alerta que não fala de cliente fica (revisão E6, rodada 1, LGPD-ALERTA-TOKENS)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const now = new Date();
+    const soon = new Date(now.getTime() + 2 * 24 * HOUR);
+    await createSocialAccount({ clientId: erased.id, username: 'sai_vence', tokenExpiresAt: soon });
+    await createSocialAccount({ clientId: kept.id, username: 'fica_vence', tokenExpiresAt: soon });
+    const alertNow = async () => {
+      const outbox = new MailOutbox();
+      const accounts = await connectedAccountsExpiringWithin(systemContext(), 3, now);
+      const sent = await deliverSystemAlert(outbox, expiringTokensAlert(accounts), now);
+      await outbox.flush();
+      return sent;
+    };
+    expect(await alertNow()).toEqual({ sent: true, recipients: 1 });
+    const other = new MailOutbox();
+    await deliverSystemAlert(other, failedJobsAlert(2), now);
+    await other.flush();
+    const alertRows = async () =>
+      (
+        await getDb()
+          .select({ data: notifications.data })
+          .from(notifications)
+          .where(eq(notifications.notifiableId, owner.id))
+      ).map((row) => row.data as { alerta: string; mensagem: string; client_ulids?: string[] });
+    const [tokens] = (await alertRows()).filter((row) => row.alerta === 'tokens_vencendo');
+    expect(tokens?.mensagem).toContain('@sai_vence (Cliente Sonda Sai)');
+    expect([...(tokens?.client_ulids ?? [])].sort()).toEqual([erased.ulid, kept.ulid].sort());
+    const mailQueue = getQueue(QueueName.Mail);
+    const queuedAlerts = async () =>
+      (await mailQueue.getJobs(['waiting', 'prioritized', 'delayed', 'failed', 'completed']))
+        .filter((job) => job !== undefined)
+        .map((job) => (job.data as { data: { title: string } }).data.title)
+        .sort();
+    expect(await queuedAlerts()).toEqual([
+      '2 conta(s) do Instagram param de publicar em breve',
+      '2 job(s) da fila falharam',
+    ]);
+    const cooldown = systemAlertCooldownKey('tokens_vencendo');
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    expect(await redis.exists(cooldown)).toBe(1);
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    // A notificação que citava o cliente saiu; a do outro alerta (sem cliente) ficou.
+    expect((await alertRows()).map((row) => row.alerta)).toEqual(['jobs_falhados']);
+    expect(await queuedAlerts()).toEqual(['2 job(s) da fila falharam']);
+    expect(await redis.exists(cooldown)).toBe(0);
+    expect(await redis.exists(systemAlertCooldownKey('jobs_falhados'))).toBe(1);
+    expect(await redisText()).not.toContain('Cliente Sonda Sai');
+    expect(
+      JSON.stringify(await getDb().select({ data: notifications.data }).from(notifications)),
+    ).not.toContain('Cliente Sonda Sai');
+
+    // O batimento seguinte avisa de novo, só da conta que ficou.
+    expect(await alertNow()).toEqual({ sent: true, recipients: 1 });
+    const [again] = (await alertRows()).filter((row) => row.alerta === 'tokens_vencendo');
+    expect(again?.mensagem).toContain('@fica_vence (Cliente Que Fica)');
+    expect(again?.mensagem).not.toContain('sai_vence');
+    expect(again?.client_ulids).toEqual([kept.ulid]);
+  });
+
+  it('Redis fora no meio da limpeza da fila mail: o e-mail do alerta de tokens vencendo que cita o cliente excluído (pelos ULIDs dos dados, sem o marcador clientUlid) é descartado pelo worker sem enviar, com o job reduzido aos ids; o e-mail do outro cliente sai (revisão E6, rodada 2, LGPD-ALERTA-EMAIL-NAO-DESCARTADO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    clearSentMail();
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const now = new Date();
+    const soon = new Date(now.getTime() + 2 * 24 * HOUR);
+    await createSocialAccount({ clientId: erased.id, username: 'sai_vence', tokenExpiresAt: soon });
+    await createSocialAccount({ clientId: kept.id, username: 'fica_vence', tokenExpiresAt: soon });
+    const outbox = new MailOutbox();
+    const accounts = await connectedAccountsExpiringWithin(systemContext(), 3, now);
+    expect(await deliverSystemAlert(outbox, expiringTokensAlert(accounts), now)).toEqual({
+      sent: true,
+      recipients: 1,
+    });
+    await outbox.flush();
+    const [alertJob] = await getQueue(QueueName.Mail).getWaiting();
+    // O alerta não leva o marcador do cliente: só os ULIDs dos citados, nos dados do e-mail.
+    expect(alertJob?.data).toMatchObject({
+      template: 'system-alert',
+      data: { clientUlids: expect.arrayContaining([erased.ulid, kept.ulid]) },
+    });
+    expect(alertJob?.data.clientUlid).toBeUndefined();
+    await enqueue(JobName.SendMail, {
+      template: 'post-published',
+      to: ['gestora@agencia.test'],
+      data: {
+        clientName: kept.name,
+        account: '@fica_vence',
+        scheduledAt: null,
+        timezone: 'America/Sao_Paulo',
+        permalink: null,
+        postUrl: 'http://localhost:3000/painel',
+      },
+      clientUlid: kept.ulid,
+    });
+    // A limpeza da fila mail falha (Redis cai no meio): o alerta fica na fila.
+    vi.spyOn(getQueue(QueueName.Mail), 'getJobs').mockRejectedValueOnce(
+      new Error('Connection is closed.'),
+    );
+    const capture = captureLogger();
+    await eraseClient(erased.id, { causerId: owner.id, logger: capture.logger });
+    expect(capture.withMessage(ERASE_QUEUE_FAILED_MESSAGES[QueueName.Mail])).toHaveLength(1);
+    expect(await getQueue(QueueName.Mail).getWaitingCount()).toBe(2);
+
+    handle = await startWorker({ processors, schedulers: [], queues: [QueueName.Mail] });
+    await vi.waitFor(
+      async () => {
+        expect(await getQueue(QueueName.Mail).getCompletedCount()).toBe(2);
+      },
+      { timeout: 15_000, interval: 50 },
+    );
+    await handle.stop();
+    handle = undefined;
+    expect(sentMail().map((mail) => mail.subject)).toEqual([
+      expect.stringContaining('Post publicado — Cliente Que Fica'),
+    ]);
+    expect(JSON.stringify(sentMail())).not.toContain('Cliente Sonda Sai');
+    const discarded = await getQueue(QueueName.Mail).getJob(String(alertJob?.id));
+    expect(discarded?.returnvalue).toEqual({ sent: 0, skipped: 'gone' });
+    expect(discarded?.data).toEqual({
+      discarded: true,
+      template: 'system-alert',
+      clientUlid: erased.ulid,
+    });
+    // A trava do alerta saiu na exclusão: o batimento seguinte avisa só da conta que ficou.
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    expect(await redis.exists(systemAlertCooldownKey('tokens_vencendo'))).toBe(0);
+  });
+
+  it('batimento em voo, a exclusão chega depois de o alerta travar os clientes citados: ela espera o alerta confirmar e apaga a notificação dele (e solta a trava); o e-mail não sai com o nome do excluído (a limpeza o tira da fila ou o worker o descarta) (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-EM-VOO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    clearSentMail();
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const now = new Date();
+    const soon = new Date(now.getTime() + 2 * 24 * HOUR);
+    await createSocialAccount({ clientId: erased.id, username: 'sai_vence', tokenExpiresAt: soon });
+    await createSocialAccount({ clientId: kept.id, username: 'fica_vence', tokenExpiresAt: soon });
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const cooldown = systemAlertCooldownKey('tokens_vencendo');
+    const set = redis.set.bind(redis) as (...args: unknown[]) => Promise<unknown>;
+    let erasing: Promise<unknown> | undefined;
+    // Encadeado na trava de 12 h (a transação do alerta aberta, os clientes já conferidos): a
+    // exclusão começa agora; com a trava dos clientes citados, ela para esperando este alerta.
+    vi.spyOn(redis, 'set').mockImplementation((async (...args: unknown[]) => {
+      if (args[0] === cooldown && erasing === undefined) {
+        erasing = eraseClient(erased.id, { causerId: owner.id });
+        await Promise.race([waitForLockWaiters(1, 5_000), erasing]).catch(() => undefined);
+      }
+      return set(...args);
+    }) as never);
+    const capture = captureLogger();
+    const outcome = await runHeartbeat({ logger: capture.logger, now });
+    await erasing;
+    vi.restoreAllMocks();
+
+    expect(outcome.alerts.tokens_vencendo).toBe('sent');
+    expect(
+      JSON.stringify(await getDb().select({ data: notifications.data }).from(notifications)),
+    ).not.toContain('Cliente Sonda Sai');
+    expect(await redis.exists(cooldown)).toBe(0);
+    handle = await startWorker({ processors, schedulers: [], queues: [QueueName.Mail] });
+    await vi.waitFor(
+      async () => {
+        const mail = getQueue(QueueName.Mail);
+        expect(await mail.getWaitingCount()).toBe(0);
+        expect(await mail.getActiveCount()).toBe(0);
+      },
+      { timeout: 15_000, interval: 50 },
+    );
+    await handle.stop();
+    handle = undefined;
+    expect(sentMail()).toEqual([]);
+    expect(await redisText()).not.toContain('Cliente Sonda Sai');
+  });
+
+  it('batimento em voo, a exclusão trava o cliente antes do alerta: o batimento, com as contas lidas antes dela, espera, vê o cliente sumido e não manda o alerta (nada gravado, nenhum e-mail, a trava de 12 h livre, a linha "não enviado" no resultado); o batimento seguinte avisa só da conta que ficou (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-EM-VOO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const now = new Date();
+    const soon = new Date(now.getTime() + 2 * 24 * HOUR);
+    await createSocialAccount({ clientId: erased.id, username: 'sai_vence', tokenExpiresAt: soon });
+    await createSocialAccount({ clientId: kept.id, username: 'fica_vence', tokenExpiresAt: soon });
+    // Uma pessoa do portal só deste cliente: segurar a linha dela para a exclusão no meio, depois
+    // de travar o cliente (`FOR UPDATE`) e antes de apagá-lo.
+    const person = await createUser({ role: RoleName.ClientAdmin, clients: [erased] });
+    const stale = expiringTokensAlert(
+      await connectedAccountsExpiringWithin(systemContext(), 3, now),
+    );
+    expect(stale.message).toContain('@sai_vence (Cliente Sonda Sai)');
+    const held = await holdLock('select id from users where id = $1 for update', [person.id]);
+    let erasing: Promise<unknown> | undefined;
+    let beating: ReturnType<typeof runHeartbeat> | undefined;
+    try {
+      erasing = eraseClient(erased.id, { causerId: owner.id });
+      await waitForLockWaiters(1);
+      // O batimento lê as contas (o cliente ainda está lá) e para na conferência dos citados.
+      beating = runHeartbeat({ logger: captureLogger().logger, now });
+      await waitForLockWaiters(2);
+    } finally {
+      await held.release();
+    }
+    await erasing;
+    const outcome = await beating;
+    expect(outcome?.alerts.tokens_vencendo).toBe('stale');
+    expect(outcome?.lines).toContain(
+      'Alerta "tokens_vencendo" não enviado: um cliente citado foi excluído de vez no meio; o próximo batimento avisa.',
+    );
+    const tokenAlerts = async () =>
+      (await getDb().select({ data: notifications.data }).from(notifications))
+        .map((row) => row.data as { alerta: string; mensagem: string })
+        .filter((row) => row.alerta === 'tokens_vencendo');
+    expect(await tokenAlerts()).toEqual([]);
+    expect(await getQueue(QueueName.Mail).getWaitingCount()).toBe(0);
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    expect(await redis.exists(systemAlertCooldownKey('tokens_vencendo'))).toBe(0);
+    // A exclusão já confirmada: o alerta montado antes dela também não sai.
+    const outbox = new MailOutbox();
+    expect(await deliverSystemAlert(outbox, stale, now)).toEqual({
+      sent: false,
+      reason: 'stale',
+    });
+    expect(outbox.size).toBe(0);
+
+    const next = await runHeartbeat({
+      logger: captureLogger().logger,
+      now: new Date(now.getTime() + 5 * 60_000),
+    });
+    expect(next.alerts.tokens_vencendo).toBe('sent');
+    const [again] = await tokenAlerts();
+    expect(again?.mensagem).toContain('@fica_vence (Cliente Que Fica)');
+    expect(again?.mensagem).not.toContain('sai_vence');
+  });
+
+  it('notificações do alerta de tokens vencendo sem client_ulids (as importadas do Laravel, que só guardam o texto) saem na exclusão pelo "(nome do cliente)" ou pelo "@conta (" de uma conta dele; a do webapp que cita uma conta de cliente arquivado ("sem cliente") leva o ULID dele e também sai; as que citam só outro cliente e o outro tipo de alerta ficam (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-IMPORTADO)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Laravel' });
+    await createClient({ name: 'Cliente Que Fica' });
+    await createSocialAccount({ clientId: erased.id, username: 'loja_laravel' });
+    // Como o importador copia a linha do Laravel (`SystemAlert::toArray`: só o texto).
+    const imported = mapNotificationType('App\\Notifications\\SystemAlert');
+    expect(imported).toEqual({ type: NotificationType.SystemAlert, known: true });
+    const laravelAlert = (alerta: string, mensagem: string) => ({
+      type: imported.type,
+      notifiableType: MorphType.User,
+      notifiableId: owner.id,
+      data: {
+        tipo: 'alerta_sistema',
+        alerta,
+        titulo: 'Alerta do Laravel',
+        mensagem,
+        url: 'http://localhost:3000/painel/configuracoes',
+      },
+    });
+    const message = (list: string) =>
+      `A renovação automática não conseguiu estender o acesso de: ${list}. Quando o token vencer, os posts agendados dessas contas falham.`;
+    await getDb()
+      .insert(notifications)
+      .values([
+        // Pelo nome e pelo @.
+        laravelAlert('tokens_vencendo', message('@loja_laravel (Cliente Sonda Laravel)')),
+        // Pelo @, com o cliente arquivado na época.
+        laravelAlert(
+          'tokens_vencendo',
+          message('@outra (Cliente Que Fica), @loja_laravel (sem cliente)'),
+        ),
+        // Pelo nome (a conta trocou de @ depois).
+        laravelAlert('tokens_vencendo', message('@nome_antigo (Cliente Sonda Laravel)')),
+        // Só o outro cliente (um @ que começa igual não conta).
+        laravelAlert('tokens_vencendo', message('@loja_laravel_2 (Cliente Que Fica)')),
+        // Outro tipo de alerta que, por acaso, tem o nome no texto: fica.
+        laravelAlert('jobs_falhados', '2 job(s) falharam (Cliente Sonda Laravel).'),
+      ]);
+    // O alerta do webapp com uma conta do cliente arquivado: sai como "sem cliente", com o ULID.
+    const archived = await createClient({ name: 'Cliente Arquivado Sonda' });
+    await createSocialAccount({
+      clientId: archived.id,
+      username: 'arquivada_vence',
+      tokenExpiresAt: new Date(Date.now() + 2 * 24 * HOUR),
+    });
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, archived.id));
+    const accounts = await connectedAccountsExpiringWithin(systemContext(), 3, new Date());
+    const archivedAlert = expiringTokensAlert(accounts);
+    expect(archivedAlert.message).toContain('@arquivada_vence (sem cliente)');
+    expect(archivedAlert.clientUlids).toEqual([archived.ulid]);
+    expect(await deliverSystemAlert(new MailOutbox(), archivedAlert, new Date())).toMatchObject({
+      sent: true,
+    });
+    const messages = async () =>
+      (await getDb().select({ data: notifications.data }).from(notifications))
+        .map((row) => (row.data as { mensagem: string }).mensagem)
+        .sort();
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect(await messages()).toEqual(
+      [
+        message('@arquivada_vence (sem cliente)'),
+        message('@loja_laravel_2 (Cliente Que Fica)'),
+        '2 job(s) falharam (Cliente Sonda Laravel).',
+      ].sort(),
+    );
+
+    await eraseClient(archived.id, { causerId: owner.id });
+
+    expect(await messages()).toEqual(
+      [
+        message('@loja_laravel_2 (Cliente Que Fica)'),
+        '2 job(s) falharam (Cliente Sonda Laravel).',
+      ].sort(),
+    );
+  });
+
+  it('a trava de 12 h do alerta de tokens vencendo só sai na exclusão se for a do alerta que cita o cliente: com a de um alerta mais novo que não o cita, ela fica, e o mesmo alerta não sai de novo nas 12 h; a notificação antiga que o citava sai (revisão E6, rodada 2, LGPD-ALERTA-TRAVA-DUPLICA)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const erased = await createClient({ name: 'Cliente Sonda Antigo' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const redis = getRedis();
+    await whenRedisReady(redis);
+    const cooldown = systemAlertCooldownKey('tokens_vencendo');
+    // O alerta A, de 20 h atrás, citou o cliente; a trava dele venceu.
+    const before = new Date(Date.now() - 20 * HOUR);
+    expect(
+      await deliverSystemAlert(
+        new MailOutbox(),
+        expiringTokensAlert([
+          { handle: '@antigo', clientName: erased.name, clientUlid: erased.ulid },
+        ]),
+        before,
+      ),
+    ).toMatchObject({ sent: true });
+    await redis.del(cooldown);
+    // O alerta B, de agora, cita só o outro cliente e segura a trava.
+    const alertB = expiringTokensAlert([
+      { handle: '@fica', clientName: kept.name, clientUlid: kept.ulid },
+    ]);
+    expect(await deliverSystemAlert(new MailOutbox(), alertB, new Date())).toMatchObject({
+      sent: true,
+    });
+    const lock = await redis.get(cooldown);
+    expect(lock).not.toBeNull();
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect(await redis.get(cooldown)).toBe(lock);
+    expect(await deliverSystemAlert(new MailOutbox(), alertB, new Date())).toEqual({
+      sent: false,
+      reason: 'cooldown',
+    });
+    const tokenAlerts = (await getDb().select({ data: notifications.data }).from(notifications))
+      .map((row) => row.data as { alerta: string; mensagem: string })
+      .filter((row) => row.alerta === 'tokens_vencendo');
+    expect(tokenAlerts.map((row) => row.mensagem)).toEqual([alertB.message]);
   });
 
   describe('avisos de verdade (Web Push ligado)', () => {
@@ -1234,13 +2213,50 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       await eraseClient(first.id, { causerId: owner.id, logger: capture.logger }),
     ).toMatchObject({ name: 'Cliente Que Sai' });
     expect(await getDb().select().from(clients).where(eq(clients.id, first.id))).toEqual([]);
+    // A linha da fila que falhou diz o que ficou (também os concluídos e o registro de eventos), o
+    // que o worker faz com isso e o que fazer, como a linha da conexão fora (revisão E6,
+    // LOG-REDIS-FORA-POR-FILA); as outras filas foram limpas.
     expect(
       capture.withMessage(
-        'Exclusão LGPD: os avisos no aparelho do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
+        'Exclusão LGPD: os avisos no aparelho do cliente (também os concluídos e o registro de eventos da fila push) não saíram do Redis (Redis fora no meio da limpeza). Os avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os falhos e concluídos saem sozinhos em até 14 dias, e o registro de eventos, pela quantidade ou na próxima exclusão. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer',
       ),
-    ).toHaveLength(1);
+    ).toMatchObject([{ client_id: first.id }]);
+    expect(capture.text()).not.toMatch(/Exclusão LGPD: os e-mails|Exclusão LGPD: os eventos/);
+    for (const message of [
+      ERASE_QUEUE_FAILED_MESSAGES[QueueName.Mail],
+      ERASE_QUEUE_FAILED_MESSAGES[QueueName.Push],
+      ERASE_QUEUE_FAILED_MESSAGES[QueueName.Default],
+      ERASE_QUEUES_UNREACHABLE_MESSAGE,
+    ]) {
+      expect(message).toMatch(/também os concluídos e o registro de eventos d(a fila|as filas)/);
+      expect(message).toContain('saem sozinhos em até 14 dias');
+    }
+    // A coleta de métricas (só o histórico dela sai) e os caches dizem o próprio prazo.
+    expect(ERASE_QUEUE_FAILED_MESSAGES[QueueName.Metrics]).toMatch(
+      /os concluídos da coleta e o registro de eventos da fila metrics.*o histórico sai sozinho em até 24 h/,
+    );
+    expect(ERASE_QUEUE_FAILED_MESSAGES.caches).toMatch(
+      /o resumo em até 5 minutos, a situação das importações em até 1 hora/,
+    );
+    for (const message of [
+      ...Object.values(ERASE_QUEUE_FAILED_MESSAGES),
+      ERASE_QUEUES_UNREACHABLE_MESSAGE,
+      eraseQueueEventsFailedMessage(QueueName.Metrics),
+    ]) {
+      expect(message).toMatch(
+        /Confira em Configurações → Saúde do sistema se a fila voltou a responder \(docker compose ps redis\); não há mais nada a fazer$/,
+      );
+      expect(message).not.toMatch(/Descartar|jobs falhados/);
+    }
     expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')[0]).toMatchObject(
-      { emails_da_fila: 0, avisos_da_fila: null, eventos_da_fila: 0 },
+      {
+        emails_da_fila: 0,
+        avisos_da_fila: null,
+        eventos_da_fila: 0,
+        historico_das_rotinas: 0,
+        historico_da_coleta: 0,
+        caches: 0,
+      },
     );
 
     // A conexão inteira fora: a exclusão não espera cada fila; uma linha só no log.
@@ -1254,15 +2270,23 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       redis.status = status;
     }
     expect(await getDb().select().from(clients).where(eq(clients.id, second.id))).toEqual([]);
-    // A linha diz tudo o que ficou (e-mails, pedidos de nova senha, avisos e eventos do
-    // Instagram), o que acontece com isso e o que fazer (revisão E5, LOG-REDIS-FORA-TEXTO).
+    // A linha diz tudo o que ficou (e-mails, pedidos de nova senha, avisos, eventos do Instagram,
+    // histórico das rotinas e da coleta de métricas, caches e registro de eventos das filas), o que
+    // acontece com isso e o que fazer (revisão E5, LOG-REDIS-FORA-TEXTO; revisão E6 e rodada 1).
     expect(
       capture.withMessage(
-        'Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do Instagram do cliente não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer',
+        'Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho, os eventos do Instagram, o histórico das rotinas e da coleta de métricas e os caches que citam o cliente (também os concluídos e o registro de eventos das filas) não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias, os caches em até 1 hora, e o registro de eventos das filas, pela quantidade ou na próxima exclusão. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer',
       ),
     ).toMatchObject([{ client_id: second.id }]);
     expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')[1]).toMatchObject(
-      { emails_da_fila: null, avisos_da_fila: null, eventos_da_fila: null },
+      {
+        emails_da_fila: null,
+        avisos_da_fila: null,
+        eventos_da_fila: null,
+        historico_das_rotinas: null,
+        historico_da_coleta: null,
+        caches: null,
+      },
     );
     expect(capture.text()).not.toContain('Cliente Que Sai');
   });

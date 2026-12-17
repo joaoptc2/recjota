@@ -191,7 +191,7 @@ describe('o worker descarta o e-mail de cliente excluído (revisão E5, LGPD-RES
     });
   });
 
-  it('e-mail em andamento na hora da exclusão (a limpeza não alcança o job travado): descartado sem envio e sem erro, com log só de ids, e o job reduzido ao template e ao marcador — também o registro falho, se a gravação do resultado falhar depois', async () => {
+  it('e-mail em andamento na hora da exclusão (a limpeza não alcança o job travado): descartado sem envio e sem erro, com log só de ids, e o job reduzido ao template e ao marcador — também o registro falho, se a gravação do resultado falhar depois, e o "Tentar de novo" nele só o descarta outra vez, sem envio', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     const client = await createClient({ name: 'Cliente Sonda Sai' });
     await getQueue(QueueName.Mail).add(JobName.SendMail, published(client));
@@ -222,5 +222,24 @@ describe('o worker descarta o e-mail de cliente excluído (revisão E5, LGPD-RES
       capture.withMessage('E-mail descartado: o cliente citado não existe mais'),
     ).toMatchObject([{ template: 'post-published', client_ulid: client.ulid }]);
     expect(capture.text()).not.toMatch(/Cliente Sonda Sai|gestora@agencia\.test/);
+
+    // "Tentar de novo" no falho já reduzido (a forma `{ discarded, template, clientUlid }` do
+    // schema do send-mail): o worker o aceita e só o descarta outra vez; nada é enviado.
+    await retryFailedJob(await contextFor(owner), { ref: `${QueueName.Mail}:${jobId}` });
+    handle = await startWorker({ processors, schedulers: [], queues: [QueueName.Mail] });
+    await vi.waitFor(
+      async () => {
+        expect(await getQueue(QueueName.Mail).getJobState(jobId)).toBe('completed');
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    const done = await getQueue(QueueName.Mail).getJob(jobId);
+    expect(done?.returnvalue).toEqual({ sent: 0, skipped: 'gone' });
+    expect(done?.data).toEqual({
+      discarded: true,
+      template: 'post-published',
+      clientUlid: client.ulid,
+    });
+    expect(sentMail()).toEqual([]);
   });
 });

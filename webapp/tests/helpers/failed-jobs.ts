@@ -27,6 +27,8 @@ export interface FailingJob<N extends JobName = JobName> {
   message?: string;
   /** Processador que roda antes de lançar (ex.: o real, para simular falha depois do efeito). */
   before?: JobProcessor<N>;
+  /** Resultado guardado do job concluído (`returnvalue`); sem ele, `{ ok: true }`. */
+  returns?: unknown;
 }
 
 export async function createFailedJobs(items: readonly FailingJob[]): Promise<Job[]> {
@@ -35,10 +37,11 @@ export async function createFailedJobs(items: readonly FailingJob[]): Promise<Jo
 
 /**
  * Jobs concluídos de verdade, com o histórico padrão das filas (24 h, `removeOnComplete`): sobe um
- * worker cujos processadores só devolvem um valor, enfileira e espera cada um terminar.
+ * worker cujos processadores só devolvem um valor (`returns`, ou `{ ok: true }`), enfileira e
+ * espera cada um terminar.
  */
 export async function createCompletedJobs(
-  items: ReadonlyArray<Pick<FailingJob, 'name' | 'payload'>>,
+  items: ReadonlyArray<Pick<FailingJob, 'name' | 'payload' | 'returns'>>,
 ): Promise<Job[]> {
   return runJobs(items, 'completed');
 }
@@ -55,7 +58,7 @@ async function runJobs(
         await (spec.before as JobProcessor<JobName>)(data, context);
       }
       if (outcome === 'completed') {
-        return { ok: true };
+        return spec !== undefined && 'returns' in spec ? spec.returns : { ok: true };
       }
       throw new Error(spec?.message ?? 'Boom');
     };

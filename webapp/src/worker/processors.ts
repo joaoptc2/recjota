@@ -9,6 +9,7 @@ import { runCloudImport } from '@/server/modules/cloud/import';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { refreshInstagramTokens } from '@/server/modules/instagram/token-refresh';
 import { processInstagramWebhook } from '@/server/modules/instagram/webhook';
+import { withoutLinesIfClientErased } from '@/server/modules/lgpd/erase';
 import { cleanupTemporaryMedia, generateMediaDerivatives } from '@/server/modules/media/jobs';
 import {
   dispatchAccountMetrics,
@@ -64,16 +65,18 @@ export const processors: ProcessorRegistry = {
   // Instagram (Fase C, passo C1; ARQUITETURA, seção 24).
   [JobName.RefreshSocialTokens]: async (_data, { logger }) => {
     // As linhas "{@conta} ({cliente}): …" e o resumo vão também para o resultado do job
-    // (adaptação 4: sem console, INSTAGRAM-159); nenhum segredo nelas.
-    const result = await refreshInstagramTokens({ now: new Date(), logger });
-    return {
+    // (adaptação 4: sem console, INSTAGRAM-159); nenhum segredo nelas. Sem as linhas se um
+    // cliente foi excluído de vez no meio (LGPD; `ROUTINES_WITH_CLIENT_TEXT`, ARQUITETURA §30).
+    const startedAt = new Date();
+    const result = await refreshInstagramTokens({ now: startedAt, logger });
+    return withoutLinesIfClientErased(startedAt, {
       refreshed: result.refreshed,
       expired: result.expired,
       deferred: result.deferred,
       superseded: result.superseded,
       lines: result.lines,
       summary: result.summary,
-    };
+    });
   },
   [JobName.ProcessInstagramWebhook]: (data, { logger }) =>
     processInstagramWebhook(data.payload, logger),
@@ -94,21 +97,27 @@ export const processors: ProcessorRegistry = {
     (await runPublishContainer(data, defaultEngineDeps(logger))).outcome,
   // Nuvem (Fase C, passo C3; ARQUITETURA, seção 26).
   [JobName.RefreshCloudTokens]: async (_data, { logger }) => {
-    const result = await refreshCloudTokens({ now: new Date(), logger });
-    return {
+    const startedAt = new Date();
+    const result = await refreshCloudTokens({ now: startedAt, logger });
+    return withoutLinesIfClientErased(startedAt, {
       refreshed: result.refreshed,
       expired: result.expired,
       deferred: result.deferred,
       lines: result.lines,
       summary: result.summary,
-    };
+    });
   },
   [JobName.ImportCloudFile]: (data, { logger }) => runCloudImport(data, { logger }),
   // Métricas (Fase D, passo D1; ARQUITETURA, seção 27). Payloads só com ids e o dia: nunca o
   // token. As linhas e o resumo dos "comandos" do Laravel vão para o resultado do job.
   [JobName.DispatchAccountMetrics]: async (_data, { logger }) => {
-    const result = await dispatchAccountMetrics({ now: new Date(), logger });
-    return { queued: result.queued, lines: result.lines, summary: result.summary };
+    const startedAt = new Date();
+    const result = await dispatchAccountMetrics({ now: startedAt, logger });
+    return withoutLinesIfClientErased(startedAt, {
+      queued: result.queued,
+      lines: result.lines,
+      summary: result.summary,
+    });
   },
   [JobName.DispatchPostMetrics]: async (_data, { logger }) => {
     const result = await dispatchPostMetrics({ now: new Date(), logger });
@@ -122,13 +131,14 @@ export const processors: ProcessorRegistry = {
   }),
   // Relatório mensal em PDF (Fase D, passo D2; ARQUITETURA, seção 28). Payloads só com ids e o mês.
   [JobName.SendMonthlyReports]: async (_data, { logger }) => {
-    const result = await dispatchMonthlyReports({ now: new Date(), logger });
-    return {
+    const startedAt = new Date();
+    const result = await dispatchMonthlyReports({ now: startedAt, logger });
+    return withoutLinesIfClientErased(startedAt, {
       queued: result.queued,
       skipped: result.skipped,
       lines: result.lines,
       summary: result.summary,
-    };
+    });
   },
   [JobName.GenerateMonthlyReport]: async (data, { logger }) => ({
     outcome: await runGenerateMonthlyReport(data, { logger }),

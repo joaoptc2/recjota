@@ -23,11 +23,25 @@ Nenhum é bloqueante nem importante.
   sessão já dá 401); o logout é Server Action, que não grava esse cabeçalho com facilidade.
 - E-mail ou aviso no aparelho de cliente excluído que já estava sendo entregue no instante da
   exclusão (passou pela conferência do worker antes do commit): sai, e o registro do job fica no
-  Redis com os dados até 24 h (concluído) ou 14 dias (falho); com o Redis fora durante a exclusão,
-  os jobs falhos e concluídos do cliente ficam até sair por idade (os que esperam, o worker
-  descarta sem enviar e limpa). Motivo: raro e registrado no log; o "Tentar de novo" num deles só
-  descarta e limpa; fechar a corrida pede trava entre a exclusão e toda entrega (ARQUITETURA §30,
-  "O que sai do Redis…").
+  Redis com os dados até 24 h (concluído) ou 14 dias (falho), e o evento dele no registro da fila
+  até o corte pela quantidade ou a próxima exclusão; do mesmo jeito, a página que calculava o
+  resumo de métricas do cliente na hora pode gravá-lo no cache depois da limpeza (até 5 min), e a
+  importação da nuvem em andamento, a situação com o nome do arquivo (até 1 h, lida só por quem
+  pediu); com o Redis fora durante a exclusão, os jobs falhos e concluídos do cliente, o histórico
+  das rotinas e da coleta de métricas e os caches ficam até sair por idade, e o registro de
+  eventos das filas até o corte ou a próxima exclusão (os que esperam, o worker descarta sem
+  enviar e limpa). Motivo: raro e registrado no log; o "Tentar de novo" num deles só descarta e
+  limpa; fechar a corrida pede trava entre a exclusão e toda entrega ou gravação no Redis (a
+  rotina em andamento já não deixa as linhas, e o alerta de tokens vencendo do batimento em
+  andamento não fica nem sai: ARQUITETURA §30, "O que sai do Redis…").
+- Notificação do alerta de tokens vencendo importada do Laravel (só o texto, sem `client_ulids`)
+  que cita um cliente excluído por um nome e um @ que ele já não tinha no dia da exclusão
+  (renomeado e com a conta trocada depois do alerta), ou com um caractere invisível de controle no
+  nome do Laravel que o importador tirou de `clients.name` e não do texto da notificação, quando o
+  @ também não casa: fica. Motivo: a exclusão reconhece essas
+  notificações pelo texto de hoje, "(nome)" ou "@conta (" (ARQUITETURA §30, rodada 2 da revisão
+  E6); o histórico de nomes e @ não é guardado. A notificação não tem tela; apagar as
+  `SystemAlert` de `tokens_vencendo` importadas resolve, se incomodar.
 - Abrir direto, sem sessão, a URL de uma mídia: o 401 sem corpo e sem `Content-Type` vira download
   vazio no Chromium. Motivo: comportamento anterior, só pela barra de endereços; dar `text/plain`
   ao 401 se incomodar.
@@ -47,6 +61,12 @@ Nenhum é bloqueante nem importante.
 - Página do cliente a 320 px com a letra em 125%: "Editar configuração" (`shrink-0
   whitespace-nowrap`, `src/app/painel/clientes/[ulid]/page.tsx`) passa 21 px. Motivo: o mesmo do
   item acima; o mesmo e2e confere ali só o papel — tirar a exceção `pageScroll` quando corrigir.
+- Levar o foco ao aviso do topo quando, depois de uma recusa confirmada no diálogo, o botão que a
+  pessoa escolheu continua na página, fora da área visível (Configurações com a pessoa no fim da
+  lista: o foco volta ao botão, sem rolar, e o aviso aparece no topo;
+  CONFIG-AVISO-FOCO-FORA-DA-VIEWPORT). Motivo: mexe no `PageFeedbackProvider` compartilhado e no
+  "sucesso perto do botão" de todas as telas; o aviso já é anunciado pela região viva
+  (ARQUITETURA §15).
 - e2e "teclado: o salvamento automático não tira o foco do "Salvar rascunho", e o Enter
   seguinte salva" (`tests/e2e/posts.spec.ts`) estourou 90 s uma vez sob carga. Motivo: não
   reproduzido na conferência da revisão (24 de 24 com `--repeat-each=12 --workers=6`), e a causa

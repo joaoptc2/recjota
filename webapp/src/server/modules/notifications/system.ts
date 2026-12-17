@@ -1,7 +1,10 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
+import { and, inArray } from 'drizzle-orm';
+import { systemContext } from '@/server/authz/context';
+import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, withTransaction } from '@/server/db/client';
-import { NotificationType } from '@/server/db/schema';
+import { clients, NotificationType } from '@/server/db/schema';
 import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { createLogger } from '@/server/lib/logger';
@@ -22,7 +25,8 @@ import { insertNotification } from './records';
  * próximo batimento manda, em vez de cair no "já enviado" por 12 h. Os textos
  * foram reescritos para a VPS (worker e serviços do compose no lugar de
  * hPanel e cron, adaptação 14) e as datas saem em ISO 8601 com o deslocamento
- * (APROVACAO-181).
+ * (APROVACAO-181). O alerta que cita clientes (tokens vencendo) confere, na transação dele, que
+ * eles ainda existem, e não sai se um foi excluído de vez no meio (`stale`; LGPD, §30).
  */
 
 const log = createLogger({ component: 'notifications' });
@@ -41,6 +45,15 @@ export interface SystemAlertText {
   title: string;
   message: string;
   action: string;
+  /**
+   * ULIDs dos clientes que o texto cita (o alerta de tokens vencendo: o nome e o @ das contas
+   * deles, também do cliente arquivado, que sai como "sem cliente" mas com o @): vão para a
+   * notificação (`client_ulids`) e para o e-mail (`clientUlids`), para a exclusão definitiva de um
+   * deles (LGPD) apagar a notificação e tirar o e-mail da fila, e o worker descartar o e-mail que
+   * escapou (revisão E6, rodadas 1 e 2, LGPD-ALERTA-TOKENS; ARQUITETURA §30). Os outros alertas
+   * não falam de cliente.
+   */
+  clientUlids?: readonly string[];
 }
 
 /** Batimento anterior com mais de 20 min (o "cron parado" do Laravel, agora o worker). */
@@ -99,23 +112,37 @@ export function failedJobsAlert(jobs: number, linkMails = 0): SystemAlertText {
 
 /** Contas conectadas com o token vencendo em até 3 dias (inclusive já vencido). */
 export function expiringTokensAlert(
-  accounts: ReadonlyArray<{ handle: string; clientName: string | null }>,
+  accounts: ReadonlyArray<{
+    handle: string;
+    clientName: string | null;
+    /** O cliente da conta (também o arquivado, que sai como "sem cliente"); nulo sem cliente. */
+    clientUlid?: string | null;
+  }>,
 ): SystemAlertText {
   const list = accounts
     .map((account) => `${account.handle} (${account.clientName ?? 'sem cliente'})`)
     .join(', ');
+  const clientUlids = [
+    ...new Set(accounts.flatMap((account) => (account.clientUlid ? [account.clientUlid] : []))),
+  ];
   return {
     kind: SYSTEM_ALERT_KINDS.ExpiringTokens,
     title: `${accounts.length} conta(s) do Instagram param de publicar em breve`,
     message: `A renovação automática não conseguiu estender o acesso de: ${list}. Quando o token vencer, os posts agendados dessas contas falham.`,
     action:
       'Abra Integrações e clique em "Reconectar" ao lado de cada conta, autorizando com um perfil que administre a conta no Instagram.',
+    ...(clientUlids.length > 0 ? { clientUlids } : {}),
   };
 }
 
+/**
+ * `stale`: um cliente que o texto cita foi excluído de vez enquanto o batimento montava o alerta
+ * (as contas lidas antes de a exclusão confirmar): nada é gravado nem enviado, e a trava não é
+ * pega — o batimento seguinte monta o alerta de novo, só com as contas que ficaram.
+ */
 export type SystemAlertResult =
   | { sent: true; recipients: number }
-  | { sent: false; reason: 'cooldown' | 'no_owner' };
+  | { sent: false; reason: 'cooldown' | 'no_owner' | 'stale' };
 
 /** Chave da trava de 12 h do tipo no Redis (`{REDIS_PREFIX}:system-alert:{tipo}`). */
 export function systemAlertCooldownKey(kind: SystemAlertKind): string {
@@ -146,6 +173,27 @@ export async function notifySystemAlert(
     log.warn({ kind: alert.kind }, 'Nenhum owner ativo para receber o alerta.');
     return { sent: false, reason: 'no_owner' };
   }
+  // Os clientes que o texto cita ainda existem (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-EM-VOO;
+  // ARQUITETURA §30)? `FOR KEY SHARE` na transação do alerta (`deliverSystemAlert`): uma exclusão
+  // definitiva em andamento (que trava o cliente `FOR UPDATE` antes de apagar as notificações) é
+  // esperada, e a linha que ela apagou não volta — o alerta montado com as contas lidas antes dela
+  // não sai (`stale`, sem pegar a trava). A exclusão que chega depois espera este alerta confirmar e
+  // apaga a notificação dele; o e-mail, se entrar na fila depois da limpeza, o worker descarta.
+  const citedClients = [...new Set(alert.clientUlids ?? [])];
+  if (citedClients.length > 0) {
+    const found = await db
+      .select({ ulid: clients.ulid })
+      .from(clients)
+      .where(and(tenantScope(systemContext(), clients.id), inArray(clients.ulid, citedClients)))
+      .for('key share');
+    if (found.length < citedClients.length) {
+      log.info(
+        { kind: alert.kind },
+        'Alerta não enviado: um cliente citado foi excluído de vez enquanto ele era montado; o próximo batimento avisa só das contas que ficaram.',
+      );
+      return { sent: false, reason: 'stale' };
+    }
+  }
   const redis = getRedis();
   await whenRedisReady(redis);
   const acquired = await redis.set(
@@ -163,19 +211,31 @@ export async function notifySystemAlert(
     return { sent: false, reason: 'cooldown' };
   }
   const url = `${getEnv().APP_URL}${CLIENT_ROUTES.settings}`;
+  const clientUlids =
+    alert.clientUlids !== undefined && alert.clientUlids.length > 0 ? [...alert.clientUlids] : null;
   for (const owner of owners) {
-    await insertNotification(db, NotificationType.SystemAlert, owner.id, {
-      tipo: 'alerta_sistema',
-      alerta: alert.kind,
-      titulo: alert.title,
-      mensagem: alert.message,
-      url,
-    });
+    // `created_at` = o instante gravado na trava (`now`): a exclusão de um cliente citado reconhece
+    // a notificação do alerta que segura a trava e só solta essa (LGPD-ALERTA-TRAVA-DUPLICA, §30).
+    await insertNotification(
+      db,
+      NotificationType.SystemAlert,
+      owner.id,
+      {
+        tipo: 'alerta_sistema',
+        alerta: alert.kind,
+        titulo: alert.title,
+        mensagem: alert.message,
+        url,
+        ...(clientUlids === null ? {} : { client_ulids: clientUlids }),
+      },
+      { createdAt: now },
+    );
     outbox.add('system-alert', owner.email, {
       title: alert.title,
       message: alert.message,
       action: alert.action,
       url,
+      ...(clientUlids === null ? {} : { clientUlids }),
     });
   }
   return { sent: true, recipients: owners.length };

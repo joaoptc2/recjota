@@ -1,6 +1,6 @@
 import 'server-only';
 import { type Job, UnrecoverableError } from 'bullmq';
-import { and, eq } from 'drizzle-orm';
+import { and, inArray } from 'drizzle-orm';
 import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
@@ -148,29 +148,48 @@ async function markDelivered(key: string, logger: Logger): Promise<void> {
 }
 
 /**
- * O cliente do marcador (`clientUlid`) não existe mais (excluído de vez pela LGPD)? O arquivado
+ * Os clientes que o e-mail cita: o marcador (`clientUlid`) e, no alerta de tokens vencendo, os
+ * ULIDs dos clientes que o texto nomeia (`data.clientUlids`, que não aparecem no e-mail; revisão
+ * E6, rodada 2, LGPD-ALERTA-EMAIL-NAO-DESCARTADO).
+ */
+function citedClientUlids(data: DeliverableMailJob): string[] {
+  const listed = (data.data as { clientUlids?: unknown }).clientUlids;
+  const fromData = Array.isArray(listed)
+    ? listed.filter((value): value is string => typeof value === 'string')
+    : [];
+  return [...new Set([...(data.clientUlid === undefined ? [] : [data.clientUlid]), ...fromData])];
+}
+
+/**
+ * O primeiro cliente citado que não existe mais (excluído de vez pela LGPD), ou `null`. O arquivado
  * continua existindo: o e-mail sobre ele sai (o aviso de conta expirada de um cliente arquivado é
  * legítimo e leva a `/painel`). Contexto de sistema explícito: o worker confere qualquer cliente.
  */
-async function clientIsGone(clientUlid: string): Promise<boolean> {
-  const [row] = await getDb()
-    .select({ id: clients.id })
+async function goneClient(ulids: readonly string[]): Promise<string | null> {
+  if (ulids.length === 0) {
+    return null;
+  }
+  const rows = await getDb()
+    .select({ ulid: clients.ulid })
     .from(clients)
-    .where(and(tenantScope(systemContext(), clients.id), eq(clients.ulid, clientUlid)))
-    .limit(1);
-  return row === undefined;
+    .where(and(tenantScope(systemContext(), clients.id), inArray(clients.ulid, [...ulids])));
+  const existing = new Set(rows.map((row) => row.ulid));
+  return ulids.find((ulid) => !existing.has(ulid)) ?? null;
 }
 
 const MAIL_DISCARDED_MESSAGE = 'E-mail descartado: o cliente citado não existe mais';
 
 /**
  * Processador do `send-mail`. Antes de tudo (revisão E5, LGPD-RESTO-NA-FILA; ARQUITETURA §30), o
- * e-mail cujo marcador `clientUlid` aponta para um cliente que não existe mais (excluído de vez) é
- * descartado sem enviar e sem erro, com uma linha de log só com ids, e os dados do próprio job são
- * reduzidos ao template e ao marcador (`scrubJobData`): o job em andamento na hora da exclusão, o
- * que escapou da limpeza (Redis fora) e o falho que alguém devolve à fila pelo "Tentar de novo" não
- * mandam nada e não guardam destinatário, nome nem legenda. O e-mail que já estava sendo entregue
- * no instante da exclusão sai (a conferência veio antes dela).
+ * e-mail que cita um cliente que não existe mais (excluído de vez) é descartado sem enviar e sem
+ * erro, com uma linha de log só com ids, e os dados do próprio job são reduzidos ao template e ao
+ * marcador do cliente excluído (`scrubJobData`): o job em andamento na hora da exclusão, o que
+ * escapou da limpeza (Redis fora) e o falho que alguém devolve à fila pelo "Tentar de novo" não
+ * mandam nada e não guardam destinatário, nome nem legenda. "Cita" é o marcador `clientUlid` e,
+ * no alerta de tokens vencendo dos owners, os ULIDs dos clientes que o texto nomeia
+ * (`data.clientUlids`; revisão E6, rodada 2, LGPD-ALERTA-EMAIL-NAO-DESCARTADO): o alerta sai de
+ * novo no batimento seguinte, só com as contas que ficaram (a exclusão solta a trava de 12 h dele).
+ * O e-mail que já estava sendo entregue no instante da exclusão sai (a conferência veio antes dela).
  */
 export const processSendMail: JobProcessor<typeof JobName.SendMail> = async (
   data,
@@ -183,14 +202,11 @@ export const processSendMail: JobProcessor<typeof JobName.SendMail> = async (
     );
     return { sent: 0, skipped: 'gone' };
   }
-  if (data.clientUlid !== undefined && (await clientIsGone(data.clientUlid))) {
+  const gone = await goneClient(citedClientUlids(data));
+  if (gone !== null) {
     // Só ids (nada de destinatário, nome do cliente ou legenda).
-    logger.info({ template: data.template, client_ulid: data.clientUlid }, MAIL_DISCARDED_MESSAGE);
-    await scrubJobData(
-      job,
-      { discarded: true, template: data.template, clientUlid: data.clientUlid },
-      logger,
-    );
+    logger.info({ template: data.template, client_ulid: gone }, MAIL_DISCARDED_MESSAGE);
+    await scrubJobData(job, { discarded: true, template: data.template, clientUlid: gone }, logger);
     return { sent: 0, skipped: 'gone' };
   }
   const key = mailDeliveredKey(job);

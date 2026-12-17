@@ -444,10 +444,12 @@ test.describe('Saúde do sistema', () => {
       } finally {
         await rm(file, { force: true });
       }
+      // Ainda dentro da trava: fora dela, a outra instância (celular/desktop) já pode ter gravado o
+      // arquivo de novo, e a tela mostraria o aviso dela (lição 1, sem corrida).
+      await page.emulateMedia({ colorScheme: 'light' });
+      const cleared = await openSettings(page);
+      await expect(cleared.getByTestId('publishing-suspended')).toHaveCount(0);
     });
-    await page.emulateMedia({ colorScheme: 'light' });
-    const cleared = await openSettings(page);
-    await expect(cleared.getByTestId('publishing-suspended')).toHaveCount(0);
   });
 
   test('gestor e criador: 403 na página e no download do backup; o backup não vaza', async ({

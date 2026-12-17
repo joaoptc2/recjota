@@ -198,6 +198,21 @@ test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e excl
   await expect(deleteButton).toBeFocused();
   expect(await trail(), 'foco no Esc').not.toContain('BODY');
   await expect(page).toHaveURL(new RegExp(`/painel/clientes/${client.ulid}$`));
+  // O Radix ainda devolve o foco depois de fechar, num `setTimeout`: o foco que a pessoa pôs em
+  // outro lugar nesse intervalo fica lá. Fechar e mudar o foco na mesma tarefa, e esperar a fila de
+  // tarefas da página andar (um `setTimeout(0)` dela, sem relógio) antes de conferir.
+  // (O id antes de abrir: com o diálogo aberto, o resto da página sai da árvore de acessibilidade.)
+  const fieldId = (await field.getAttribute('id')) ?? '';
+  expect(fieldId).not.toBe('');
+  await deleteButton.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancelar' }).evaluate((cancel, id) => {
+    (cancel as HTMLButtonElement).click();
+    document.getElementById(id)?.focus();
+  }, fieldId);
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  await expect(field).toBeFocused();
 
   // Nome errado: a mensagem do Laravel no campo, que recebe o foco.
   await field.fill(name.toUpperCase());

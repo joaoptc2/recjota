@@ -11,6 +11,7 @@ import {
   posts,
   socialAccounts,
 } from '@/server/db/schema';
+import { deleteRedisKeys, escapeRedisGlob } from '@/server/jobs/purge';
 import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import type { Logger } from '@/server/lib/logger';
@@ -508,6 +509,17 @@ export const METRICS_SUMMARY_CACHE_SECONDS = 300;
 /** `{REDIS_PREFIX}:metrics-summary:{client_id}:{periodo}:{dia UTC do fim}`. */
 export function metricsSummaryCacheKey(clientId: number, period: string, to: Date): string {
   return `${getEnv().REDIS_PREFIX}:metrics-summary:${clientId}:${period}:${to.toISOString().slice(0, 10)}`;
+}
+
+/**
+ * Apaga o resumo guardado de todos os períodos do cliente (`metrics-summary:{client_id}:*`): a
+ * exclusão definitiva (LGPD) o chama, porque o resumo leva a legenda dos melhores posts (revisão
+ * E6, rodada 1, LGPD-RESTO-CACHE; ARQUITETURA §30). Devolve quantas chaves saíram; Redis fora lança.
+ */
+export async function forgetClientMetricsSummaries(clientId: number): Promise<number> {
+  return deleteRedisKeys(
+    `${escapeRedisGlob(getEnv().REDIS_PREFIX)}:metrics-summary:${Math.trunc(clientId)}:*`,
+  );
 }
 
 /**

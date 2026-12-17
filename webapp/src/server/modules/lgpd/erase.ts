@@ -20,6 +20,7 @@ import {
   MorphType,
   mediaAssets,
   mediaFolders,
+  NotificationType,
   notifications,
   passwordResetTokens,
   postMedia,
@@ -30,17 +31,34 @@ import {
   tasks,
   users,
 } from '@/server/db/schema';
-import { getRedis, REDIS_COMMAND_TIMEOUT_MS, whenRedisReady } from '@/server/jobs/queues';
+import { clearQueueEvents, removeQueuedJobs } from '@/server/jobs/purge';
+import {
+  getRedis,
+  JobName,
+  QueueName,
+  REDIS_COMMAND_TIMEOUT_MS,
+  whenRedisReady,
+  withTimeout,
+} from '@/server/jobs/queues';
 import { NotFoundError } from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { type ClientMailMarkers, purgeClientMailJobs } from '@/server/mail/purge';
+import { forgetClientCloudImports } from '@/server/modules/cloud/import';
 import { purgeAccountWebhookJobs } from '@/server/modules/instagram/webhook';
 import { cloudPublishTempRelative } from '@/server/modules/media/public-url';
+import { forgetClientMetricsSummaries } from '@/server/modules/metrics/summary';
+import {
+  releaseSystemAlertCooldown,
+  SYSTEM_ALERT_KINDS,
+  systemAlertCooldownKey,
+} from '@/server/modules/notifications/system';
 import { reportPathsOfClients } from '@/server/modules/reports/queries';
 import { type ClientPushMarkers, purgeClientPushJobs } from '@/server/push/purge';
 import { getStorage, resolveStoragePath } from '@/server/storage';
 import { MediaSource, UserType } from '@/shared/enums';
+import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { LGPD_MESSAGES } from '@/shared/rules/lgpd';
+import { accountHandle } from '@/shared/rules/posts';
 import { clientAuditCondition } from './records';
 
 /**
@@ -69,8 +87,11 @@ import { clientAuditCondition } from './records';
  * dias depois, o e-mail à pessoa apagada com o nome do cliente apagado (revisão E3) e o aviso com o
  * nome e a legenda a quem continua inscrito (revisão E4). O job em andamento (travado pelo worker)
  * não sai: o processador do e-mail e o do aviso o descartam e reduzem os dados dele aos ids. Os
- * outros jobs só levam ids no payload. Redis fora não desfaz a exclusão: fica a linha no log
- * (ARQUITETURA §30).
+ * outros jobs só levam ids no payload. Saem também o histórico das rotinas que guardam nome de
+ * cliente ou @ de conta no resultado (filas `default` e `metrics`), o registro de eventos das filas
+ * limpas, os caches do cliente (resumo de métricas, situação das importações da nuvem) e o alerta
+ * de tokens vencendo que o cita, com a trava de 12 h dele quando é a desse alerta (revisão E6 e
+ * rodadas 1 e 2 dela). Redis fora não desfaz a exclusão: fica a linha no log (ARQUITETURA §30).
  */
 
 export interface EraseResult {
@@ -222,9 +243,14 @@ export async function eraseClient(
       .select({ ulid: reports.ulid })
       .from(reports)
       .where(eq(reports.clientId, client.id));
-    // As contas do Instagram dele (também as desconectadas): os eventos do webhook na fila.
-    const accountIds = await tx
-      .select({ externalId: socialAccounts.externalId })
+    // As contas do Instagram dele (também as desconectadas): os eventos do webhook na fila e o @
+    // delas no texto do alerta de tokens vencendo.
+    const accounts = await tx
+      .select({
+        externalId: socialAccounts.externalId,
+        username: socialAccounts.username,
+        displayName: socialAccounts.displayName,
+      })
       .from(socialAccounts)
       .where(eq(socialAccounts.clientId, client.id));
 
@@ -287,7 +313,15 @@ export async function eraseClient(
     }
 
     // Notificações: as dos removidos e as de quem fica que apontam para este cliente (o nome e
-    // os links para posts e PDFs que deixam de existir; divergência de CLIENTES-271).
+    // os links para posts e PDFs que deixam de existir; divergência de CLIENTES-271) — também o
+    // alerta de tokens vencendo dos owners que cita o cliente (`expiringTokensAlertCitation`;
+    // revisão E6, rodadas 1 e 2, LGPD-ALERTA-TOKENS).
+    const citedByAlert = expiringTokensAlertCitation(client, accounts);
+    // O instante de cada alerta que o cita: a trava de 12 h só sai se for a de um deles.
+    const alertTimes = await tx
+      .select({ createdAt: notifications.createdAt })
+      .from(notifications)
+      .where(citedByAlert);
     await tx
       .delete(notifications)
       .where(
@@ -301,6 +335,7 @@ export async function eraseClient(
           sql`${notifications.data} ->> 'client_ulid' = ${client.ulid}`,
           sql`${notifications.data} ->> 'post_ulid' in (select ${posts.ulid} from ${posts} where ${posts.clientId} = ${client.id})`,
           sql`${notifications.data} ->> 'report_ulid' in (select ${reports.ulid} from ${reports} where ${reports.clientId} = ${client.id})`,
+          citedByAlert,
         ),
       );
 
@@ -358,7 +393,8 @@ export async function eraseClient(
         emails: new Set(exclusive.map((row) => row.email.toLowerCase())),
       },
       push: { ulids, userIds: new Set(exclusiveIds) },
-      accounts: new Set(accountIds.map((row) => row.externalId)),
+      accounts: new Set(accounts.map((row) => row.externalId)),
+      expiringTokensAlertAt: new Set(alertTimes.map((row) => toLaravelIso8601(row.createdAt))),
     };
     return { name: client.name, paths, people: activePeople, markers };
   });
@@ -373,6 +409,9 @@ export async function eraseClient(
       emails_da_fila: queued.mails,
       avisos_da_fila: queued.pushes,
       eventos_da_fila: queued.webhooks,
+      historico_das_rotinas: queued.routines,
+      historico_da_coleta: queued.metricsRoutines,
+      caches: queued.caches,
     },
     'Exclusão LGPD: cliente excluído definitivamente',
   );
@@ -380,12 +419,154 @@ export async function eraseClient(
 }
 
 /**
- * A linha do log quando a conexão com o Redis está fora na hora da limpeza (revisão E5,
- * LOG-REDIS-FORA-TEXTO): diz o que ficou em todas as filas que a limpeza cobre, o que acontece com
- * isso e o que fazer — sem o nome do cliente (só o `client_id` no objeto do log).
+ * As notificações do alerta de tokens vencendo dos owners (`SystemAlert`, `tokens_vencendo`) que
+ * citam o cliente (revisão E6, rodadas 1 e 2, LGPD-ALERTA-TOKENS e LGPD-ALERTA-TOKENS-IMPORTADO;
+ * ARQUITETURA §30): a do webapp pelo ULID em `client_ulids`; a que não tem `client_ulids` — a
+ * importada do Laravel, cujo `SystemAlert::toArray` só guarda o texto — pelo texto da mensagem, o
+ * "(nome do cliente)" ou o "@conta (" de uma conta dele, como o `SystemHealthcheck` do Laravel e o
+ * `expiringTokensAlert` escrevem a lista ("A renovação … de: @conta (Cliente), …"). A comparação
+ * pelo texto erra só para o lado seguro: um alerta antigo que citava outro cliente de mesmo nome
+ * também sai (é histórico, sem tela).
  */
-export const ERASE_QUEUES_UNREACHABLE_MESSAGE =
-  'Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do Instagram do cliente não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias. Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer';
+function expiringTokensAlertCitation(
+  client: { ulid: string; name: string },
+  accounts: ReadonlyArray<{ username: string | null; displayName: string | null }>,
+) {
+  const handles = accounts
+    .filter((account) => (account.username ?? '') !== '' || (account.displayName ?? '') !== '')
+    .map((account) => accountHandle(account));
+  const needles = [
+    `(${client.name})`,
+    ...handles.flatMap((handle) => [`: ${handle} (`, `, ${handle} (`]),
+  ];
+  const message = sql`${notifications.data} ->> 'mensagem'`;
+  return and(
+    eq(notifications.type, NotificationType.SystemAlert),
+    sql`${notifications.data} ->> 'alerta' = ${SYSTEM_ALERT_KINDS.ExpiringTokens}`,
+    or(
+      sql`${notifications.data} -> 'client_ulids' @> ${JSON.stringify([client.ulid])}::jsonb`,
+      and(
+        sql`${notifications.data} -> 'client_ulids' is null`,
+        or(...needles.map((needle) => sql`strpos(${message}, ${needle}) > 0`)),
+      ),
+    ),
+  );
+}
+
+/** O fim comum das linhas do log da limpeza com o Redis fora: o que fazer. */
+const ERASE_QUEUE_WHAT_TO_DO =
+  'Confira em Configurações → Saúde do sistema se a fila voltou a responder (docker compose ps redis); não há mais nada a fazer';
+
+/**
+ * A linha do log quando a conexão com o Redis está fora na hora da limpeza (revisão E5,
+ * LOG-REDIS-FORA-TEXTO; revisão E6 e rodada 1 dela): diz o que ficou em todas as filas e caches que
+ * a limpeza cobre — também os concluídos, o histórico das rotinas e da coleta de métricas e o
+ * registro de eventos das filas —, o que acontece com isso e o que fazer, sem o nome do cliente (só
+ * o `client_id` no objeto do log).
+ */
+export const ERASE_QUEUES_UNREACHABLE_MESSAGE = `Exclusão LGPD: os e-mails, os pedidos de nova senha, os avisos no aparelho, os eventos do Instagram, o histórico das rotinas e da coleta de métricas e os caches que citam o cliente (também os concluídos e o registro de eventos das filas) não saíram do Redis (Redis fora). Os e-mails e avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias, os caches em até 1 hora, e o registro de eventos das filas, pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`;
+
+/** Passos da limpeza do Redis depois do commit: as filas e os caches com dado do cliente. */
+export type ErasePurgeStep =
+  | typeof QueueName.Mail
+  | typeof QueueName.Push
+  | typeof QueueName.Default
+  | typeof QueueName.Metrics
+  | 'caches';
+
+/**
+ * A linha do log quando **um** passo falha no meio da limpeza (o Redis caiu ou não respondeu depois
+ * da conexão pronta; revisão E6, LOG-REDIS-FORA-POR-FILA): como a
+ * `ERASE_QUEUES_UNREACHABLE_MESSAGE`, diz o que ficou naquela fila (também os concluídos e o registro
+ * de eventos), o que o worker faz com isso (descarta sem enviar e limpa os dados; o resto sai por
+ * idade) e o que fazer — sem o nome do cliente (só o `client_id` no objeto do log). Vale quando os
+ * jobs não saíram; quando só o registro de eventos ficou, a linha é a
+ * `eraseQueueEventsFailedMessage`.
+ */
+export const ERASE_QUEUE_FAILED_MESSAGES = {
+  [QueueName.Mail]: `Exclusão LGPD: os e-mails e os pedidos de nova senha do cliente (também os concluídos e o registro de eventos da fila mail) não saíram do Redis (Redis fora no meio da limpeza). Os e-mails dele não serão enviados (o worker os descarta e limpa os dados do job), e o pedido de nova senha de quem foi removido não acha a pessoa; os falhos e concluídos saem sozinhos em até 14 dias, e o registro de eventos, pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`,
+  [QueueName.Push]: `Exclusão LGPD: os avisos no aparelho do cliente (também os concluídos e o registro de eventos da fila push) não saíram do Redis (Redis fora no meio da limpeza). Os avisos dele não serão enviados (o worker os descarta e limpa os dados do job); os falhos e concluídos saem sozinhos em até 14 dias, e o registro de eventos, pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`,
+  [QueueName.Default]: `Exclusão LGPD: os eventos do Instagram do cliente e o histórico das rotinas que o citam (também os concluídos e o registro de eventos da fila default) não saíram do Redis (Redis fora no meio da limpeza). Os eventos do Instagram são registrados como de conta desconhecida; os falhos e concluídos saem sozinhos em até 14 dias (o histórico das rotinas, em 24 h), e o registro de eventos, pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`,
+  [QueueName.Metrics]: `Exclusão LGPD: o histórico da coleta diária de métricas, com o @ das contas do cliente (os concluídos da coleta e o registro de eventos da fila metrics), não saiu do Redis (Redis fora no meio da limpeza). Nada é coletado nem enviado com ele; o histórico sai sozinho em até 24 h, e o registro de eventos, pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`,
+  caches: `Exclusão LGPD: os caches do cliente no Redis (o resumo de métricas, com a legenda dos melhores posts, e a situação das importações da nuvem, com o nome do arquivo) não saíram (Redis fora no meio da limpeza). Ninguém os lê pelo cliente excluído (as páginas dele não abrem mais), e eles saem sozinhos: o resumo em até 5 minutos, a situação das importações em até 1 hora; o próximo alerta de tokens vencendo sai no prazo normal de 12 horas. ${ERASE_QUEUE_WHAT_TO_DO}`,
+} as const satisfies Record<ErasePurgeStep, string>;
+
+/**
+ * A linha do log quando os jobs que citam o cliente **saíram** da fila, mas o corte do registro de
+ * eventos dela falhou (o Redis caiu entre os dois; revisão E6, rodada 1, LOG-REDIS-FORA-POR-FILA):
+ * sem ela, a linha da fila dizia que os e-mails não tinham saído, e o resumo da mesma exclusão os
+ * contava. Sem o nome do cliente (só o `client_id` no objeto do log).
+ */
+export function eraseQueueEventsFailedMessage(queue: QueueName): string {
+  return `Exclusão LGPD: os jobs que citam o cliente saíram da fila ${queue}, mas o registro de eventos dela (o motivo das falhas e o resultado dos concluídos, que pode citar o cliente) não foi apagado (Redis fora no meio da limpeza); ele sai pela quantidade ou na próxima exclusão. ${ERASE_QUEUE_WHAT_TO_DO}`;
+}
+
+/**
+ * Rotinas agendadas cujo resultado guardado (o `returnvalue` do job concluído, 24 h pelo
+ * `removeOnComplete`, e o evento "completed" no registro da fila) tem nome de cliente, @ de conta
+ * ou o e-mail da conta da nuvem, **por fila**: na `default`, as linhas de `refreshInstagramTokens`
+ * ("{@conta} ({cliente}): …"), de `refreshCloudTokens` ("{e-mail ou nome da conta} (Google Drive
+ * ou OneDrive): …") e de `dispatchMonthlyReports` ("{cliente}: relatório de …"); na `metrics`, as
+ * de `dispatchAccountMetrics` ("{@conta}: coleta de … enfileirada"; revisão E6, rodada 1,
+ * LGPD-RESTO-METRICS). Nada lê esse resultado (nem a Saúde do sistema, nem o batimento, nem a
+ * CLI): é só histórico, e as mesmas linhas vão para o log. A exclusão tira os concluídos delas, de
+ * qualquer cliente (revisão E6, LGPD-RESTO-RETURNVALUE; ARQUITETURA §30), e esvazia o registro de
+ * eventos da fila. Toda rotina agendada está aqui (e o processador dela passa pelo
+ * `withoutLinesIfClientErased`) ou na lista do teste das que só guardam contagens, datas e motivos,
+ * que as roda com um cliente marcado e confere que o resultado não o cita (`erase.test.ts`, "toda
+ * rotina agendada do worker está classificada…"; revisão E6, rodada 2, CONTRATO-ROTINAS-HEURISTICA).
+ */
+export const ROUTINES_WITH_CLIENT_TEXT = {
+  [QueueName.Default]: [
+    JobName.RefreshSocialTokens,
+    JobName.RefreshCloudTokens,
+    JobName.SendMonthlyReports,
+  ],
+  [QueueName.Metrics]: [JobName.DispatchAccountMetrics],
+} as const satisfies Partial<Record<QueueName, readonly JobName[]>>;
+
+function isRoutineWithClientText(queue: keyof typeof ROUTINES_WITH_CLIENT_TEXT, name: string) {
+  return (ROUTINES_WITH_CLIENT_TEXT[queue] as readonly string[]).includes(name);
+}
+
+/**
+ * Folga antes do início da rotina na busca da exclusão (`activity_log.created_at` é o início da
+ * transação da exclusão, que pode ter começado antes da rotina e confirmado no meio dela).
+ */
+const ERASE_LOOKBACK_MS = 60 * 60 * 1000;
+
+/** A linha que substitui as da rotina no resultado guardado quando um cliente saiu no meio dela. */
+export const ROUTINE_LINES_OMITTED =
+  'Linhas fora do resultado: um cliente foi excluído de vez (LGPD) enquanto a rotina rodava; elas estão no log do worker.';
+
+/**
+ * O resultado de uma rotina de `ROUTINES_WITH_CLIENT_TEXT`, para guardar no job: se alguma exclusão
+ * definitiva aconteceu desde pouco antes do início dela, as linhas (com nome de cliente, @ de conta
+ * ou e-mail da conta da nuvem) saem e fica `ROUTINE_LINES_OMITTED` (revisão E6, rodada 1,
+ * LGPD-ROTINA-EM-VOO). A limpeza da exclusão não alcança o job em andamento: sem isto, a rotina que
+ * rodava quando a exclusão confirmou gravava, depois da limpeza, o nome do cliente excluído no
+ * resultado (24 h) e no registro de eventos da fila. As contagens e o resumo ficam; as linhas
+ * continuam no log do worker. A conferência erra só para o lado seguro (uma exclusão de outro
+ * cliente também tira as linhas).
+ */
+export async function withoutLinesIfClientErased<T extends { lines: string[] }>(
+  startedAt: Date,
+  result: T,
+  db: DbOrTx = getDb(),
+): Promise<T> {
+  const [erased] = await db
+    .select({ id: activityLog.id })
+    .from(activityLog)
+    .where(
+      and(
+        eq(activityLog.event, 'erase'),
+        eq(activityLog.logName, 'Client'),
+        sql`${activityLog.createdAt} >= ${new Date(startedAt.getTime() - ERASE_LOOKBACK_MS)}`,
+      ),
+    )
+    .limit(1);
+  return erased === undefined ? result : { ...result, lines: [ROUTINE_LINES_OMITTED] };
+}
 
 /** O que identifica, no Redis, os jobs com dados do cliente excluído. */
 interface ClientQueueMarkers {
@@ -393,24 +574,48 @@ interface ClientQueueMarkers {
   push: ClientPushMarkers;
   /** `external_id` das contas do Instagram do cliente (eventos do webhook). */
   accounts: ReadonlySet<string>;
+  /**
+   * O instante (`toLaravelIso8601`) de cada alerta de tokens vencendo que citava o cliente (as
+   * notificações saíram): a trava de 12 h sai só se o valor dela for de um deles.
+   */
+  expiringTokensAlertAt: ReadonlySet<string>;
+}
+
+interface QueuedClientJobsPurge {
+  mails: number | null;
+  pushes: number | null;
+  webhooks: number | null;
+  routines: number | null;
+  metricsRoutines: number | null;
+  caches: number | null;
 }
 
 /**
  * Depois do commit, tira do Redis os jobs com dados do cliente (e-mail, pedido de nova senha, aviso
- * no aparelho, evento do Instagram), esperando, falhos ou concluídos. Os outros tipos de job só
- * levam ids e terminam limpos se voltarem (ARQUITETURA §29). Redis fora (ou que cai no meio) não
- * desfaz a exclusão: cada fila que não deu para limpar fica numa linha do log, com a contagem nula
- * (`null`) no resumo; com a conexão fora, uma linha só (`ERASE_QUEUES_UNREACHABLE_MESSAGE`).
+ * no aparelho, evento do Instagram), esperando, falhos ou concluídos, o histórico concluído das
+ * rotinas que guardam nome de cliente ou @ de conta no resultado (`ROUTINES_WITH_CLIENT_TEXT`, nas
+ * filas `default` e `metrics`), esvazia o stream de eventos de cada fila limpa (`clearQueueEvents`:
+ * o `failedReason` e o `returnvalue` ficavam lá depois de o job sair; revisão E6) e, por fim, apaga
+ * os caches do cliente (o resumo de métricas, com a legenda dos melhores posts, e a situação das
+ * importações da nuvem, com o nome do arquivo; revisão E6, rodada 1, LGPD-RESTO-CACHE). Os outros
+ * tipos de job só levam ids e terminam limpos se voltarem (ARQUITETURA §29). Redis fora (ou que cai
+ * no meio) não desfaz a exclusão: cada passo que não deu fica numa linha do log
+ * (`ERASE_QUEUE_FAILED_MESSAGES`; só o registro de eventos, `eraseQueueEventsFailedMessage`), com a
+ * contagem nula (`null`) no resumo quando os jobs não saíram; com a conexão fora, uma linha só
+ * (`ERASE_QUEUES_UNREACHABLE_MESSAGE`).
  */
 async function purgeQueuedClientJobs(
   clientId: number,
   markers: ClientQueueMarkers,
   log: Logger,
-): Promise<{ mails: number | null; pushes: number | null; webhooks: number | null }> {
-  const result = { mails: null, pushes: null, webhooks: null } as {
-    mails: number | null;
-    pushes: number | null;
-    webhooks: number | null;
+): Promise<QueuedClientJobsPurge> {
+  const result: QueuedClientJobsPurge = {
+    mails: null,
+    pushes: null,
+    webhooks: null,
+    routines: null,
+    metricsRoutines: null,
+    caches: null,
   };
   try {
     // Uma espera só pela conexão: com o Redis fora, a exclusão não espera 2 s por fila.
@@ -419,26 +624,91 @@ async function purgeQueuedClientJobs(
     log.warn({ err: error, client_id: clientId }, ERASE_QUEUES_UNREACHABLE_MESSAGE);
     return result;
   }
-  const steps = [
+  // Só os concluídos das rotinas: o próximo disparo agendado (atrasado) e os falhos (o "Tentar de
+  // novo") ficam.
+  const routineHistory = (queue: keyof typeof ROUTINES_WITH_CLIENT_TEXT) =>
+    removeQueuedJobs(
+      queue,
+      (job) => isRoutineWithClientText(queue, job.name),
+      log,
+      'Exclusão LGPD: o histórico de uma rotina não saiu da fila',
+      ['completed'],
+    );
+  const queueSteps = [
     [
-      'mails',
-      'os e-mails e os pedidos de nova senha',
-      () => purgeClientMailJobs(markers.mail, log),
+      QueueName.Mail,
+      async () => {
+        result.mails = await purgeClientMailJobs(markers.mail, log);
+      },
     ],
-    ['pushes', 'os avisos no aparelho', () => purgeClientPushJobs(markers.push, log)],
-    ['webhooks', 'os eventos do Instagram', () => purgeAccountWebhookJobs(markers.accounts, log)],
+    [
+      QueueName.Push,
+      async () => {
+        result.pushes = await purgeClientPushJobs(markers.push, log);
+      },
+    ],
+    [
+      QueueName.Default,
+      async () => {
+        result.webhooks = await purgeAccountWebhookJobs(markers.accounts, log);
+        result.routines = await routineHistory(QueueName.Default);
+      },
+    ],
+    [
+      QueueName.Metrics,
+      async () => {
+        result.metricsRoutines = await routineHistory(QueueName.Metrics);
+      },
+    ],
   ] as const;
-  for (const [key, label, run] of steps) {
+  for (const [queue, run] of queueSteps) {
     try {
-      result[key] = await run();
+      await run();
     } catch (error) {
-      log.warn(
-        { err: error, client_id: clientId },
-        `Exclusão LGPD: ${label} do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema`,
-      );
+      log.warn({ err: error, client_id: clientId }, ERASE_QUEUE_FAILED_MESSAGES[queue]);
+      continue;
+    }
+    try {
+      // Depois dos jobs: a remoção deles também grava eventos ("removed") no stream.
+      await clearQueueEvents(queue);
+    } catch (error) {
+      // Os jobs saíram (e entram na contagem do resumo); só o registro de eventos ficou.
+      log.warn({ err: error, client_id: clientId }, eraseQueueEventsFailedMessage(queue));
     }
   }
+  try {
+    result.caches =
+      (await forgetClientMetricsSummaries(clientId)) + (await forgetClientCloudImports(clientId));
+    if (markers.expiringTokensAlertAt.size > 0) {
+      result.caches += await releaseExpiringTokensCooldown(markers.expiringTokensAlertAt);
+    }
+  } catch (error) {
+    log.warn({ err: error, client_id: clientId }, ERASE_QUEUE_FAILED_MESSAGES.caches);
+  }
   return result;
+}
+
+/**
+ * Solta a trava de 12 h do alerta de tokens vencendo **só** se ela for a do alerta que citava o
+ * cliente excluído (revisão E6, rodada 2, LGPD-ALERTA-TRAVA-DUPLICA; ARQUITETURA §30): o valor da
+ * trava começa pelo instante do alerta que a pegou, o mesmo `created_at` da notificação dele. O
+ * alerta saiu (a notificação e o e-mail), e o batimento seguinte avisa das outras contas que vencem;
+ * a trava de um alerta mais novo que não cita o cliente fica (senão os owners recebiam de novo, nas
+ * 12 h, o mesmo alerta). Compare-and-delete: nunca apaga a trava que outro alerta pegou no meio.
+ * Devolve 1 se soltou; Redis fora lança.
+ */
+async function releaseExpiringTokensCooldown(alertTimes: ReadonlySet<string>): Promise<number> {
+  const kind = SYSTEM_ALERT_KINDS.ExpiringTokens;
+  const redis = getRedis();
+  await whenRedisReady(redis, REDIS_COMMAND_TIMEOUT_MS);
+  const value = await withTimeout(
+    redis.get(systemAlertCooldownKey(kind)),
+    REDIS_COMMAND_TIMEOUT_MS,
+  );
+  if (value === null || !alertTimes.has(value.split(' ')[0] ?? '')) {
+    return 0;
+  }
+  return (await releaseSystemAlertCooldown(kind, value)) ? 1 : 0;
 }
 
 /** Pastas sem mudança há menos que isto ficam para a próxima varredura (gravação em andamento). */

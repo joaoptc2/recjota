@@ -14,11 +14,15 @@ export async function insertNotification(
   type: NotificationType,
   userId: number,
   data: Record<string, unknown>,
+  options: { createdAt?: Date } = {},
 ): Promise<void> {
   await db.insert(notifications).values({
     type,
     notifiableType: MorphType.User,
     notifiableId: userId,
     data,
+    ...(options.createdAt === undefined
+      ? {}
+      : { createdAt: options.createdAt, updatedAt: options.createdAt }),
   });
 }

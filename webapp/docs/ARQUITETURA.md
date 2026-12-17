@@ -1730,9 +1730,17 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     diálogo soltar a página (rolagem a 0) e o `focus()` do gatilho, 3 ms depois,
     rolando de volta. Agora o aviso fica onde a pessoa o vê, abaixo do
     cabeçalho fixo e acima da barra inferior (o `scroll-mt-20` do alerta e o
-    `scroll-padding` do `html`); o foco fica no gatilho que continua na tela (a
-    recusa, como o admin que tenta desativar um proprietário) — sem roubá-lo de
-    quem o escolheu — ou vai ao aviso pelo resgate (o gatilho saiu). Vale para
+    `scroll-padding` do `html`); o foco fica no gatilho que continua na página
+    (a recusa, como o admin que tenta desativar um proprietário) — sem roubá-lo
+    de quem o escolheu — ou vai ao aviso pelo resgate (o gatilho saiu). Na
+    recusa com a linha no fim da lista, o botão continua na página, fora da área
+    visível (medido na verificação do E5: topo em 2274 px com a janela de 844
+    no celular, 1360 com 900 no desktop; o e2e confere com `not.toBeInViewport`
+    desde a rodada 1 do E6): o foco nunca cai no `<body>`, e o aviso,
+    na área visível, é anunciado pela região viva; levar o foco ao aviso nesse
+    caso ficou para depois da troca (PENDENCIAS, "Melhorias depois da troca",
+    CONFIG-AVISO-FOCO-FORA-DA-VIEWPORT). Fechar com Esc ou "Cancelar" devolve o
+    foco ao botão, que fica na área visível (a página não rolou). Vale para
     todo fluxo "confirmar no diálogo → aviso no topo" (`ActionButton` com
     `confirm` e os `ConfirmButton` diretos); os diálogos com `onCloseAutoFocus`
     próprio (detalhe da mídia, menus "Reagendar" e "Mover tarefa", exclusão
@@ -1742,10 +1750,11 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
     "Desativar" no diálogo, o aviso do topo fica na área visível, fora do
     cabeçalho fixo e da barra inferior, com o foco nele — o neutro "já estava
     desativado(a)" e o normal (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)",
-    "Configurações, recusa com o botão ainda na tela: o admin que tenta
-    desativar um proprietário no fim da lista vê o erro do topo na área
-    visível, e o foco volta ao botão que escolheu, sem a página rolar de volta
-    (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)" e "página do cliente, convite
+    "Configurações, recusa com o botão que continua na página, fora da área
+    visível: o admin que tenta desativar um proprietário no fim da lista vê o
+    erro do topo na área visível, e o foco volta ao botão que escolheu, sem a
+    página rolar de volta (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)" e
+    "página do cliente, convite
     no fim da página: depois de confirmar "Cancelar convite" no diálogo, o aviso
     do topo fica na área visível, fora das barras fixas, com o foco nele
     (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)"). **O aviso que chega pela URL** (`?aviso=`
@@ -6052,8 +6061,10 @@ de nuvem de `telas.md`, `clientes-configuracoes-saude-lgpd.md`,
   em pt-BR com o que fazer, nunca o texto do Zod em inglês — M21), `view` na conexão e `media.upload` no cliente dela (403 por
   ULID), pasta do mesmo cliente, conexão saudável. Cada arquivo ganha uma
   situação `pending` no Redis (`cloud-import:<id>`, 1 h, lida só por quem
-  pediu) e um job (`removeOnComplete`/`removeOnFail`; o payload não tem
-  segredo) — inclusive o já vinculado, que o job confere no provedor.
+  pediu; leva o `clientId`, para a exclusão definitiva apagar a do cliente —
+  revisão E6, rodada 1, seção 30) e um job (`removeOnComplete`/`removeOnFail`; o
+  payload não tem segredo) — inclusive o já vinculado, que o job confere no
+  provedor.
 - **Job** (worker, `systemContext()`): confere conexão e cliente de novo,
   renova o token se preciso e lê os metadados. **Já vinculado** (a mídia mais
   recente da conexão + arquivo, MIDIA-085): sem mudança no provedor (tamanho
@@ -6470,6 +6481,8 @@ D3; o importador e a CLI no container, do D4a (seção 31); o guia de implantaç
   …)` — Redis, 300 s, chave `{REDIS_PREFIX}:metrics-summary:{client_id}:{periodo}:{dia UTC do fim}`,
   sem invalidação (como o Laravel, METRICAS-218). Com o Redis fora, calcula
   direto e registra um aviso: o painel nunca deixa de abrir por causa do cache.
+  A exclusão definitiva do cliente apaga o resumo dele de todos os períodos
+  (`forgetClientMetricsSummaries`; revisão E6, rodada 1, seção 30).
 
 ### Telas
 
@@ -7405,7 +7418,23 @@ pendência 2 da D3b).
   de uma pessoa removida, na mesma limpeza da fila `mail`), `send-push` (título
   com o nome do cliente e começo da legenda; `purgeClientPushJobs`, revisão E4)
   e `process-instagram-webhook` (o evento da Meta das contas do cliente, com
-  texto de terceiros; `purgeAccountWebhookJobs`, revisão E4). A tela de
+  texto de terceiros; `purgeAccountWebhookJobs`, revisão E4). O resultado
+  guardado de quatro rotinas tem nome de cliente, @ de conta ou e-mail da conta
+  da nuvem — `refresh-social-tokens`, `refresh-cloud-tokens` e
+  `send-monthly-reports`, na fila `default`, e `dispatch-account-metrics`, na
+  `metrics` (`ROUTINES_WITH_CLIENT_TEXT`, um mapa fila → rotinas em `erase.ts`):
+  os concluídos delas saem também na exclusão, o registro de eventos das filas
+  limpas (`mail`, `push`, `default` e `metrics`) é esvaziado, e a rotina que
+  rodava quando a exclusão confirmou guarda o resultado sem as linhas
+  (`withoutLinesIfClientErased`; revisão E6 e rodada 1 dela; seção 30). **Contrato:**
+  toda rotina agendada (a lista `schedulers`) está no mapa — e o processador dela
+  passa pelo `withoutLinesIfClientErased` — ou na lista das que só guardam
+  contagens, datas e motivos, que fica no teste "toda rotina agendada do worker
+  está classificada…" de `erase.test.ts`; o teste roda cada uma destas com um
+  cliente que tem conta com o token vencendo e confere que o resultado não leva o
+  nome nem o @ (revisão E6, rodada 2, CONTRATO-ROTINAS-HEURISTICA: antes o teste
+  procurava a palavra `lines` no texto do processador e deixava o batimento de
+  fora). A tela de
   auditoria não existe no Laravel (só a exportação) e não existe aqui (seção
   30, "Auditoria na tela").
 - **D4 — importador — cumprido no passo D4a (seção 31):** **não** copie `system_heartbeats` (a primeira execução
@@ -7726,8 +7755,10 @@ cliente arquivado ou excluído.
   de programação, na requisição; um teste confere que todo template com `clientName` o declara).
   A limpeza acha o job pelo marcador e, nos jobs de antes dele, pelo ULID do cliente, de um post
   ou de um relatório nas URLs, pelo anexo em `clients/{id}/` ou pelo e-mail de uma pessoa
-  removida. Com o Redis fora, a exclusão segue e deixa aviso no log (o e-mail enfileirado numa
-  corrida estreita depois da limpeza fica: PENDENCIAS, "Melhorias depois da troca")
+  removida. Com o Redis fora, a exclusão segue e deixa aviso no log. O e-mail enfileirado numa
+  corrida estreita depois da limpeza é descartado pelo worker, sem envio (`processSendMail`,
+  revisão E5, abaixo); o que fica é o e-mail que já estava sendo entregue no instante da exclusão
+  (PENDENCIAS, "Melhorias depois da troca"; abaixo, "O que sai do Redis…")
   (`tests/integration/lgpd/erase.test.ts`: "e-mails do cliente excluído saem do Redis junto
   (falhos e ainda na fila: o que cita o post, o anexo ou a pessoa removida); "Tentar de novo" num
   deles diz que o job já saiu da lista e nada é reenviado; os de outro cliente ficam (revisão E3)"
@@ -7754,8 +7785,11 @@ cliente arquivado ou excluído.
   do Instagram das contas do cliente (fila `default`, `purgeAccountWebhookJobs`, pelo
   `entry[].id` = `external_id`, também das contas desconectadas: sem isso, o "Tentar de novo"
   gravava a auditoria do evento, sem conta e com o comentário de terceiro, por 365 dias). Os
-  outros tipos de job só levam ids no payload (lista na seção 29, "Contratos para a D3b/D4"; o
-  resultado guardado de algumas rotinas tem nome de cliente: "O que ainda pode restar", abaixo).
+  outros tipos de job só levam ids no payload (lista na seção 29, "Contratos para a D3b/D4"); o
+  resultado guardado de quatro rotinas (três da fila `default` e a coleta diária de métricas, na
+  `metrics`) tem nome de cliente ou @ de conta, e o registro de eventos das filas guarda o motivo
+  das falhas — os dois saem também desde a revisão E6 e a rodada 1 dela, como os caches do
+  cliente no Redis e o alerta de tokens vencendo que o cita ("O que sai do Redis…", abaixo).
   **Defesa em profundidade:** o `processSendPush` confere o que o aviso cita (o marcador e os
   ULIDs do caminho e da `tag`) e descarta sem erro e sem envio (`skipped: 'gone'`), com uma linha
   de log só com ids ("Push descartado: o post ou o cliente citado não existe mais"), o aviso de
@@ -7763,10 +7797,20 @@ cliente arquivado ou excluído.
   andamento na hora da limpeza, o enfileirado numa corrida logo depois dela ou o que ficou porque
   o Redis estava fora —, e desde o passo E5 reduz os dados do próprio job aos ids (abaixo); o
   `processSendMail` faz o mesmo com o e-mail de cliente que não existe mais (abaixo). **Redis
-  fora:** a exclusão segue e cada fila que não deu para limpar fica numa linha do log; com a
-  conexão fora, uma linha só (`ERASE_QUEUES_UNREACHABLE_MESSAGE`, que desde o passo E5 diz tudo o
-  que ficou — os e-mails, os pedidos de nova senha, os avisos no aparelho e os eventos do
-  Instagram —, o que acontece com isso e o que fazer), sem esperar fila por fila
+  fora:** a exclusão segue e cada passo que não deu para limpar (uma fila ou os caches) fica numa
+  linha do log (`ERASE_QUEUE_FAILED_MESSAGES`, desde a revisão E6 no mesmo molde da linha da
+  conexão fora: o que ficou naquela fila, inclusive os concluídos e o registro de eventos, o que o
+  worker faz com isso e o que fazer — conferir em Configurações → Saúde do sistema se a fila voltou
+  a responder; antes mandava "conferir os jobs falhados", sem dizer o resto,
+  LOG-REDIS-FORA-POR-FILA), com a contagem nula no resumo; quando os jobs saíram e só o corte do
+  registro de eventos falhou, a linha é outra (`eraseQueueEventsFailedMessage`: "os jobs que citam
+  o cliente saíram da fila …, mas o registro de eventos dela … não foi apagado", e o resumo conta
+  os que saíram; revisão E6, rodada 1 — antes a linha dizia que os e-mails não tinham saído); com
+  a conexão fora, uma linha só (`ERASE_QUEUES_UNREACHABLE_MESSAGE`, que desde o passo E5 diz tudo
+  o que ficou — os e-mails, os pedidos de nova senha, os avisos no aparelho, os eventos do
+  Instagram e, desde a revisão E6 e a rodada 1 dela, o histórico das rotinas e da coleta de
+  métricas, os caches e o registro de eventos das filas —, o que acontece com isso e o que fazer),
+  sem esperar fila por fila; todas vão só com o `client_id`
   (`tests/integration/lgpd/erase.test.ts`: "avisos no aparelho do cliente excluído saem do Redis
   junto (falho e ainda esperando: pelo post no caminho e na tag, pelo marcador do cliente, pela
   pessoa removida), e também o pedido de senha da pessoa removida e o evento do Instagram da
@@ -7792,10 +7836,112 @@ cliente arquivado ou excluído.
     (`removeOnComplete` do `DEFAULT_JOB_OPTIONS`), com "Post não publicado — {cliente}" e o começo
     da legenda, e o Redis grava em disco (AOF). O `request-password-reset`, o
     `process-instagram-webhook` e os e-mails com link secreto já saem do Redis ao terminar.
+  - **Sai também o histórico das rotinas (revisão E6, LGPD-RESTO-RETURNVALUE; rodada 1,
+    LGPD-RESTO-METRICS):** o resultado guardado (o `returnvalue`, 24 h no histórico dos
+    concluídos, e o evento "completed" no registro da fila) de quatro rotinas agendadas tem nome
+    de cliente, @ de conta ou o e-mail da conta da nuvem — na fila `default`,
+    `refresh-social-tokens` ("{@conta} ({cliente}): …"), `refresh-cloud-tokens` ("{e-mail da
+    conta} (Google Drive ou OneDrive): …": o `cloudConnectionLabel` devolve o e-mail da conta da
+    nuvem e, sem ele, o nome dela) e `send-monthly-reports` ("{cliente}: relatório de …
+    enfileirado"); na `metrics`, `dispatch-account-metrics` ("{@conta}: coleta de … enfileirada",
+    todo dia às 04:10 UTC, uma linha por conta conectada; vista na verificação do E6 — a rodada
+    anterior só olhava a `default`). Nada lê esse resultado (nem a Saúde do sistema, nem o
+    batimento, nem a CLI; conferido na revisão E6): a exclusão tira os concluídos dessas quatro
+    rotinas, de qualquer cliente (`ROUTINES_WITH_CLIENT_TEXT`, um mapa fila → rotinas em
+    `erase.ts`), porque são só histórico; o próximo disparo agendado (atrasado), os falhos (o
+    "Tentar de novo") e a coleta de cada conta (`sync-account-metrics`, só ids) ficam. As mesmas
+    linhas vão para o log do worker (pino), que gira pela rotação dos logs do Docker (5 arquivos de
+    20 MB por serviço, `docker-compose.yml`).
+  - **A rotina em andamento na hora da exclusão (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO):** a
+    limpeza não alcança o job travado, e a rotina que já rodava gravava, depois da limpeza, o nome
+    do cliente excluído no resultado e no registro de eventos da fila (o envio do dia 1, a
+    renovação de tokens das 03:00, a coleta das 04:10). Agora o processador de cada rotina do mapa
+    guarda o resultado pelo `withoutLinesIfClientErased`: se houve uma exclusão definitiva (a linha
+    `erase` da auditoria) desde uma hora antes do início da rotina — a folga cobre a transação da
+    exclusão que começou antes e confirmou no meio —, as linhas saem do resultado e fica
+    `ROUTINE_LINES_OMITTED` ("Linhas fora do resultado: um cliente foi excluído de vez (LGPD)
+    enquanto a rotina rodava; elas estão no log do worker."); as contagens e o resumo ficam. A
+    conferência erra só para o lado seguro: a exclusão de outro cliente também tira as linhas. A
+    linha do cliente pulado no envio do dia 1 ("excluído ou arquivado durante o envio") também
+    não leva mais o nome, só o id ("Cliente de id {id}: …"), porque vai para o log. **Contrato:**
+    toda rotina agendada está no mapa (e passa pelo `withoutLinesIfClientErased`, conferido no
+    texto de `src/worker/processors.ts`) ou na lista do teste das que só guardam contagens, datas
+    e motivos — o despachante de publicações (`dispatch-due-posts`, cujas linhas "#{id} despachado
+    ({@conta}, v{n})" vão só para o log; o resultado leva as contagens), a checagem de containers,
+    a coleta dos posts, os lembretes de aprovação, as limpezas, a poda das sessões e o batimento,
+    cujas linhas só têm contagens e datas —; o teste roda cada uma destas com um cliente que tem
+    conta com o token vencendo (o batimento monta o alerta de tokens com ela) e confere que o
+    resultado não leva o nome nem o @ (revisão E6, rodada 2, CONTRATO-ROTINAS-HEURISTICA).
+  - **Saem também os caches do cliente no Redis (revisão E6, rodada 1, LGPD-RESTO-CACHE):** o
+    resumo de métricas guardado por 5 minutos (`{prefixo}:metrics-summary:{client_id}:…`, seção
+    27, com a legenda dos melhores posts; `forgetClientMetricsSummaries`) e a situação das
+    importações da nuvem, guardada por 1 hora e lida só por quem pediu
+    (`{prefixo}:cloud-import:{id}`, seção 26, com o nome do arquivo; o registro passou a levar o
+    `clientId`, e `forgetClientCloudImports` apaga os do cliente). As duas saem por `SCAN … MATCH`
+    (não `KEYS`) e `DEL` (`deleteRedisKeys`, `src/server/jobs/purge.ts`), depois das filas.
+  - **Sai também o alerta de tokens vencendo que cita o cliente (revisão E6, rodada 1,
+    LGPD-ALERTA-TOKENS):** o alerta do batimento "{n} conta(s) do Instagram param de publicar em
+    breve" lista "{@conta} ({cliente})" (APROVACAO-274) e ficava na notificação dos owners (sem
+    tela e sem retenção) e no e-mail da fila, com o nome do cliente excluído. O alerta passou a
+    levar os ULIDs dos clientes citados (`client_ulids` na notificação, `clientUlids` nos dados do
+    e-mail, fora do texto); a exclusão apaga a notificação que cita o cliente, a limpeza da fila
+    `mail` tira o e-mail pelo ULID nos dados, e, quando um alerta citava o cliente, a trava de
+    12 h dele sai também (`system-alert:tokens_vencendo`): o batimento seguinte avisa de novo, só
+    das contas que ficaram. Os outros alertas (worker parado, jobs falhados) não falam de cliente
+    e ficam. **Rodada 2 da revisão E6** fechou o que ainda escapava:
+    - *Notificação importada do Laravel (LGPD-ALERTA-TOKENS-IMPORTADO):* o `SystemAlert::toArray`
+      do Laravel só guarda o texto (sem ULID), e o importador copia `notifications` como está
+      (seção 31). A notificação `SystemAlert` de `tokens_vencendo` **sem** `client_ulids` sai pelo
+      texto da mensagem: o "(nome do cliente)" ou o ": @conta (" / ", @conta (" de uma conta dele
+      (também as desconectadas), na forma da lista que o `SystemHealthcheck` e o
+      `expiringTokensAlert` escrevem (`expiringTokensAlertCitation`, `erase.ts`). Erra só para o
+      lado seguro (um alerta antigo de outro cliente com o mesmo nome também sai; é histórico, sem
+      tela). O cliente arquivado aparece no texto como "sem cliente", mas com o @: o alerta do
+      webapp passou a levar também o ULID dele (`connectedAccountsExpiringWithin` lê o ULID do
+      cliente da conta mesmo arquivado).
+    - *Batimento em voo (LGPD-ALERTA-TOKENS-EM-VOO):* o batimento lê as contas e depois grava o
+      alerta numa transação própria; uma exclusão que confirmasse entre as duas coisas deixava a
+      notificação gravada depois do `DELETE` dela, e o e-mail entrava na fila depois da limpeza. A
+      transação do alerta agora confere os clientes citados com `FOR KEY SHARE` antes de pegar a
+      trava (`notifySystemAlert`): a exclusão em andamento (que trava o cliente `FOR UPDATE` antes
+      de apagar as notificações) é esperada, e o cliente que ela apagou não volta — o alerta não
+      sai (`stale`: nada gravado, nenhum e-mail, a trava livre, a linha "Alerta "tokens_vencendo"
+      não enviado: um cliente citado foi excluído de vez no meio; o próximo batimento avisa." no
+      resultado do batimento) e o batimento seguinte (5 minutos) avisa só das contas que ficaram;
+      a exclusão que chega depois de o alerta travar os clientes espera ele confirmar e apaga a
+      notificação dele.
+    - *E-mail que escapou da limpeza (LGPD-ALERTA-EMAIL-NAO-DESCARTADO):* o `processSendMail`
+      confere, além do marcador `clientUlid`, os ULIDs dos dados (`data.clientUlids`): o alerta
+      que cita um cliente que não existe mais é descartado e reduzido aos ids, como os outros — o
+      que ficou na fila com o Redis fora no meio da limpeza e o que entrou na fila depois dela (o
+      alerta que confirmou um instante antes da exclusão).
+    - *Trava solta só se for a do alerta que citava o cliente (LGPD-ALERTA-TRAVA-DUPLICA):* a
+      notificação do alerta guarda em `created_at` o mesmo instante que começa o valor da trava
+      (`notifySystemAlert`), e a exclusão só solta a trava se ela for de um dos alertas que citavam
+      o cliente (`releaseExpiringTokensCooldown`, compare-and-delete). Antes, qualquer notificação
+      antiga que citasse o cliente soltava a trava de um alerta mais novo que não o citava, e os
+      owners recebiam de novo, nas 12 h, o mesmo alerta sobre as outras contas.
+  - **Sai também o registro de eventos das filas (revisão E6, LGPD-RESTO-STREAM-EVENTOS):** o
+    BullMQ grava num stream por fila (`{prefixo}:{fila}:events`) o `failedReason` de todo job
+    falho — no `send-mail`, a resposta do SMTP, que costuma trazer o endereço recusado — e o
+    `returnvalue` de todo concluído, e só corta o stream pela quantidade (cerca de 10 000 entradas
+    por fila): remover o job não tira o evento, e na fila `mail`, de pouco movimento, ele podia
+    durar meses. O webapp não lê esse stream (não usa `QueueEvents`). Depois da limpeza dos jobs
+    (que também grava eventos "removed"), a exclusão apaga o stream inteiro das quatro filas
+    limpas — `mail`, `push`, `default` e, desde a rodada 1 da revisão E6, `metrics` (a coleta
+    diária guardava o @ das contas no evento "completed"; a fila roda uma coleta por conta e até
+    200 posts por dia, e o corte pela quantidade levava semanas) — (`clearQueueEvents`,
+    `src/server/jobs/purge.ts`: `DEL` da
+    chave; o `Queue.trimEvents` do BullMQ 6.7 usa `XTRIM MAXLEN ~`, aproximado, que pode deixar
+    entradas), e o BullMQ o recria no próximo evento. Vão junto os eventos dos outros clientes
+    dessas filas: é só registro. Com o Redis fora, o que não saiu entra na linha do log da
+    limpeza (acima).
+  - **AOF:** o Redis grava em disco (`--appendonly yes`, `docker-compose.yml`), e o arquivo do AOF
+    guarda a escrita do que foi apagado até a próxima reescrita automática (`auto-aof-rewrite`).
   - **Em andamento (`active`, travado pelo worker):** não dá para remover. O processador o
     descarta e limpa: o `processSendPush` (post ou cliente que sumiu, como acima) e o
-    `processSendMail` (marcador `clientUlid` de um cliente que não existe mais — só o excluído de
-    vez) terminam sem envio e sem erro (`skipped: 'gone'`), com log só de ids ("E-mail
+    `processSendMail` (marcador `clientUlid` ou, no alerta de tokens vencendo, um dos ULIDs dos
+    dados, `clientUlids`, de um cliente que não existe mais — só o excluído de vez) terminam sem envio e sem erro (`skipped: 'gone'`), com log só de ids ("E-mail
     descartado: o cliente citado não existe mais"), e trocam os dados do próprio job pelos ids
     (`scrubJobData` → `job.updateData`): `{ discarded: true, userId, url, tag, clientUlid }` no
     aviso, `{ discarded: true, template, clientUlid }` no e-mail (`DiscardedJobData`, aceito pelo
@@ -7808,24 +7954,88 @@ cliente arquivado ou excluído.
     conta do Instagram expirada de um cliente arquivado, por exemplo, é legítimo e leva a
     `/painel`. Levam o marcador o convite com cliente, o pedido, o prazo e a decisão de aprovação,
     o post publicado, falho ou remarcado pela cota, a conta do Instagram e a conexão da nuvem
-    expiradas e o relatório mensal; o alerta do sistema e a redefinição de senha não falam de
-    cliente e não o levam, e a própria exclusão não manda e-mail nenhum (nem à agência) — nenhum
-    e-mail legítimo é descartado.
-  - **O que ainda pode restar e por quanto tempo:** (a) o e-mail ou aviso que já tinha passado
-    pela conferência do worker quando a exclusão confirmou (a corrida do PENDENCIAS, "Melhorias
-    depois da troca"): ele sai, e o registro do job fica no Redis com os dados até 24 h
-    (concluído) ou 14 dias (falho; o "Tentar de novo" nele só descarta e limpa); (b) com o Redis
-    fora na limpeza, os jobs falhos (14 dias; o evento do Instagram, 7) e concluídos (24 h) do
-    cliente ficam com os dados até sair por idade — os que esperam o worker descarta e limpa
-    (e-mail e aviso), não acha a pessoa removida (pedido de nova senha: nada é enviado) ou
-    registra como de conta desconhecida (evento do Instagram); (c) o resultado guardado (24 h, o
-    histórico dos concluídos) de três rotinas tem nome de cliente ou de conta — `refresh-social-
-    tokens` ("{@conta} ({cliente}): …"), `refresh-cloud-tokens` (o nome da conexão) e
-    `send-monthly-reports` ("{cliente}: relatório de … enfileirado") —, e a limpeza da exclusão
-    só olha o payload, não o resultado.
-  - Testes: `tests/integration/lgpd/erase.test.ts` ("jobs concluídos do cliente excluído (aviso
-    no aparelho, e-mail e evento do Instagram, que o histórico guarda até 24 h com o nome e a
-    legenda) saem do Redis junto; os do outro cliente ficam (revisão E5, LGPD-RESTO-NA-FILA)");
+    expiradas e o relatório mensal; a redefinição de senha e os alertas do sistema não levam o
+    marcador (o de tokens vencendo cita vários clientes e leva os ULIDs deles nos dados, acima, e
+    o worker o descarta se um deles não existir mais; os outros não falam de cliente), e a própria exclusão não manda e-mail nenhum (nem à agência)
+    — nenhum e-mail legítimo é descartado.
+  - **O que ainda pode restar e por quanto tempo:** (a) o que já estava em andamento quando a
+    exclusão confirmou (as corridas do PENDENCIAS, "Melhorias depois da troca"): o e-mail ou aviso
+    que já tinha passado pela conferência do worker sai, e o registro do job fica no Redis com os
+    dados até 24 h (concluído) ou 14 dias (falho; o "Tentar de novo" nele só descarta e limpa), e
+    o evento dele no registro da fila (o motivo da falha) até o corte pela quantidade ou a próxima
+    exclusão; a página que calculava o resumo de métricas do cliente pode gravá-lo no cache depois
+    da limpeza (até 5 minutos), e a importação da nuvem em andamento, a situação com o nome do
+    arquivo (até 1 hora, lida só por quem pediu); a rotina em andamento não deixa mais as linhas
+    (acima), e o alerta de tokens vencendo do batimento em andamento não deixa mais a notificação
+    nem manda o e-mail (rodada 2, acima); (b) com o Redis fora na limpeza, os jobs falhos (14 dias; o evento do Instagram, 7) e
+    concluídos (24 h) do cliente, o histórico das rotinas e da coleta de métricas (24 h), os
+    caches (5 minutos e 1 hora), a trava do alerta de tokens (o próximo sai no prazo normal de
+    12 h) e o registro de eventos das filas (até o corte pela quantidade ou a próxima exclusão)
+    ficam com os dados — os que esperam o worker descarta e limpa (e-mail, inclusive o alerta de
+    tokens vencendo, e aviso), não acha a pessoa removida (pedido de nova senha: nada é enviado)
+    ou registra como de conta desconhecida (evento do Instagram); (c) o aviso de leitura única do retorno do OAuth e da própria exclusão
+    (`flash:{usuário}:{id}`, com o @ da conta e o nome do cliente; seção 24), que sai na primeira
+    leitura ou em até 5 minutos — o da exclusão é a mensagem "{cliente} excluído…" a quem
+    excluiu; (d) o AOF, até a próxima reescrita automática (acima); (e) a notificação do alerta de
+    tokens vencendo importada do Laravel que cita o cliente por um nome e um @ que ele já não tem
+    (renomeado e com a conta trocada depois do alerta), ou cujo nome no Laravel tinha um caractere
+    invisível de controle (LRM, RLM, C0/C1) que o importador tirou de `clients.name` mas não do
+    texto da notificação, quando o @ também não casa mais: a comparação é pelo texto de hoje (rodada
+    2, acima). Os e-mails já entregues ficam na caixa de quem os recebeu, fora do sistema.
+  - Testes: `tests/integration/lgpd/erase.test.ts` ("jobs concluídos do cliente excluído (o aviso
+    no aparelho e o e-mail, que o histórico guarda até 24 h com o nome e a legenda; o evento do
+    Instagram entra por defesa, para um job concluído com outras opções — o do webhook sai do
+    Redis ao terminar) saem do Redis junto; os do outro cliente ficam (revisão E5,
+    LGPD-RESTO-NA-FILA)", "o registro de eventos das filas limpas (mail, push e default) é
+    esvaziado na exclusão: a resposta do SMTP com o endereço recusado e o motivo das outras falhas
+    não ficam em chave nenhuma do Redis; o job falho do outro cliente fica (revisão E6,
+    LGPD-RESTO-STREAM-EVENTOS)", "depois do corte do registro de eventos na exclusão, o worker
+    continua processando e o BullMQ recria o stream: o job seguinte termina e o evento "completed"
+    dele está no registro da fila (revisão E6, LGPD-RESTO-STREAM-EVENTOS)" e "o histórico das
+    rotinas que guardam no resultado o nome do cliente, o @ da conta ou o e-mail da conta da nuvem
+    (refresh-social-tokens, refresh-cloud-tokens e send-monthly-reports, concluídos na fila
+    default) sai do Redis na exclusão; os outros concluídos, os falhos e o próximo disparo agendado
+    ficam (revisão E6, LGPD-RESTO-RETURNVALUE)", "a coleta diária de métricas
+    (dispatch-account-metrics, fila metrics) guarda o @ das contas no resultado: o concluído dela e
+    o registro de eventos da fila metrics saem do Redis na exclusão; o próximo disparo agendado e a
+    coleta de cada conta (só ids) ficam (revisão E6, rodada 1, LGPD-RESTO-METRICS)", "rotina em
+    voo: o envio do dia 1 que rodava quando a exclusão confirmou (o cliente sai logo depois de
+    entrar na fila) termina sem as linhas no resultado guardado; nada do cliente excluído fica no
+    Redis, e as contagens e o resumo ficam (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO)", "sem
+    exclusão durante a rotina, o resultado guardado leva as linhas (adaptação 4); exclusão de mais
+    de 1 h antes do início não as tira (revisão E6, rodada 1, LGPD-ROTINA-EM-VOO)", "toda rotina
+    agendada do worker está classificada: as que guardam nome de cliente, @ de conta ou e-mail da
+    conta da nuvem no resultado estão em ROUTINES_WITH_CLIENT_TEXT e passam pelo
+    withoutLinesIfClientErased; as outras, rodadas com um cliente que tem conta com o token
+    vencendo, devolvem um resultado sem o nome e sem o @ (o contrato da limpeza; revisão E6,
+    rodadas 1 e 2, LGPD-RESTO-METRICS e CONTRATO-ROTINAS-HEURISTICA)",
+    "só o corte do registro de eventos falha (o Redis cai depois de os e-mails saírem da fila
+    mail): a linha do log diz que os jobs saíram e que o registro de eventos ficou, o resumo conta
+    os e-mails que saíram, e as outras filas seguem limpas (revisão E6, rodada 1,
+    LOG-REDIS-FORA-POR-FILA)", "o cache do resumo de métricas do cliente (com a legenda dos
+    melhores posts, 5 min) e a situação das importações da nuvem dele (com o nome do arquivo, 1 h)
+    saem do Redis na exclusão; os do outro cliente ficam (revisão E6, rodada 1, LGPD-RESTO-CACHE)"
+    e "o alerta de tokens vencendo que cita o cliente pelo nome sai na exclusão (a notificação dos
+    owners e o e-mail na fila), e a trava de 12 h dele também: o batimento seguinte avisa só das
+    contas que ficaram; o alerta que não fala de cliente fica (revisão E6, rodada 1,
+    LGPD-ALERTA-TOKENS)", "Redis fora no meio da limpeza da fila mail: o e-mail do alerta de
+    tokens vencendo que cita o cliente excluído (pelos ULIDs dos dados, sem o marcador clientUlid)
+    é descartado pelo worker sem enviar, com o job reduzido aos ids; o e-mail do outro cliente sai
+    (revisão E6, rodada 2, LGPD-ALERTA-EMAIL-NAO-DESCARTADO)", "batimento em voo, a exclusão
+    chega depois de o alerta travar os clientes citados: ela espera o alerta confirmar e apaga a
+    notificação dele (e solta a trava); o e-mail não sai com o nome do excluído (a limpeza o tira
+    da fila ou o worker o descarta) (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-EM-VOO)", "batimento
+    em voo, a exclusão trava o cliente antes do alerta: o batimento, com as contas lidas antes
+    dela, espera, vê o cliente sumido e não manda o alerta (nada gravado, nenhum e-mail, a trava de
+    12 h livre, a linha "não enviado" no resultado); o batimento seguinte avisa só da conta que
+    ficou (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-EM-VOO)", "notificações do alerta de tokens vencendo sem client_ulids (as
+    importadas do Laravel, que só guardam o texto) saem na exclusão pelo "(nome do cliente)" ou
+    pelo "@conta (" de uma conta dele; a do webapp que cita uma conta de cliente arquivado ("sem
+    cliente") leva o ULID dele e também sai; as que citam só outro cliente e o outro tipo de
+    alerta ficam (revisão E6, rodada 2, LGPD-ALERTA-TOKENS-IMPORTADO)" e "a trava de 12 h do
+    alerta de tokens vencendo só sai na exclusão se for a do alerta que cita o cliente: com a de
+    um alerta mais novo que não o cita, ela fica, e o mesmo alerta não sai de novo nas 12 h; a
+    notificação antiga que o citava sai (revisão E6, rodada 2, LGPD-ALERTA-TRAVA-DUPLICA)");
     `tests/integration/notifications/push.test.ts` ("aviso em andamento na hora da exclusão (a
     limpeza não alcança o job travado): o worker o descarta e tira o título e a legenda do
     próprio job; falhando depois (trava perdida), o registro falho só tem ids, e o "Tentar de
@@ -7835,7 +8045,9 @@ cliente arquivado ou excluído.
     ao marcador; os e-mails de cliente que existe, inclusive arquivado, continuam saindo" e
     "e-mail em andamento na hora da exclusão (a limpeza não alcança o job travado): descartado
     sem envio e sem erro, com log só de ids, e o job reduzido ao template e ao marcador — também o
-    registro falho, se a gravação do resultado falhar depois").
+    registro falho, se a gravação do resultado falhar depois, e o "Tentar de novo" nele só o
+    descarta outra vez, sem envio" — este também prova que o schema do `send-mail` aceita a forma
+    reduzida, revisão E6, SEND-MAIL-DISCARDED-SEM-TESTE).
 - **Evento do Instagram depois da exclusão (decisão, revisão E5, WEBHOOK-DEPOIS-DA-EXCLUSAO):** um
   evento do webhook de uma conta do cliente excluído — que chega depois da exclusão, que estava
   sendo processado nela ou que ficou na fila porque o Redis estava fora na limpeza — é processado
@@ -7917,12 +8129,22 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 - Exportação: Web Stream por `pull` (sem `Readable.toWeb`), filhos dos posts em sequência e na
   ordem do Laravel; exportação e exclusão não se esperam (o zip sai com a fotografia, sem os
   arquivos já apagados); o .zip já não passa pela memória do navegador (download nativo, Fase E).
-- Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
+- Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço, com uma linha
+  só com o id dele (revisão E6, rodada 1).
 - A exclusão tira do Redis os jobs cujo payload guarda dado do cliente além de ids (e-mail, pedido
   de senha da pessoa removida, aviso no aparelho, evento do Instagram das contas dele), esperando,
-  falhos ou concluídos (revisão E5); o worker descarta o aviso no aparelho de post ou cliente que
-  sumiu ou foi arquivado (revisão E4) e o e-mail de cliente que não existe mais, e reduz os dados
-  do próprio job aos ids (revisão E5); o que ainda pode restar está em "O que sai do Redis…".
+  falhos ou concluídos (revisão E5), o histórico concluído das quatro rotinas que guardam nome de
+  cliente ou @ de conta no resultado (três na `default`, a coleta diária na `metrics`), o registro
+  de eventos inteiro das filas `mail`, `push`, `default` e `metrics` (revisão E6 e rodada 1) e,
+  por fim, os caches do cliente (resumo de métricas, situação das importações da nuvem) e o
+  alerta de tokens vencendo que o cita, com a trava de 12 h dele (rodada 1; desde a rodada 2,
+  também a notificação importada do Laravel, pelo texto, e só a trava do alerta que o citava; o
+  alerta do batimento em andamento confere os clientes citados com `FOR KEY SHARE` e não sai se
+  um deles foi excluído); a rotina em andamento guarda o resultado sem as linhas (rodada 1); o worker descarta o aviso no aparelho de
+  post ou cliente que sumiu ou foi arquivado (revisão E4) e o e-mail de cliente que não existe
+  mais — pelo marcador ou, no alerta de tokens vencendo, pelos ULIDs dos dados (rodada 2) —, e
+  reduz os dados do próprio job aos ids (revisão E5); o que ainda pode restar está em "O que sai
+  do Redis…".
 - Evento do Instagram de conta de cliente excluído: registrado como o de conta desconhecida, como
   no Laravel (INSTAGRAM-130); a Meta só para de mandar quando a permissão do app é retirada na
   conta do Instagram ou a assinatura do campo sai no painel do app (revisão E5).
@@ -7965,7 +8187,12 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   comum, notificações, auditoria com um `erase`, confirmação, policy, Server Action com o aviso,
   cliente arquivado no meio do caminho, duas exclusões juntas, banco que recusa, varredura,
   corridas com miniatura, PDF e envio do dia 1, "Tentar de novo" de job falho de cliente
-  excluído, jobs do cliente na fila, falhos e concluídos; revisão E5); o descarte do job em
+  excluído, jobs do cliente na fila, falhos e concluídos, revisão E5; histórico das rotinas e
+  registro de eventos das filas, revisão E6; coleta de métricas, rotina em voo, caches, alerta de
+  tokens vencendo e a linha do log quando só o registro de eventos falha, rodada 1 do E6; o
+  alerta importado do Laravel, o batimento em voo, o e-mail do alerta que escapou da limpeza, a
+  trava do alerta e o contrato das rotinas agendadas, rodada 2 do E6); o
+  descarte do job em
   andamento está em `tests/integration/notifications/push.test.ts` e
   `tests/integration/mail/mail.test.ts`; `tests/integration/publishing/races.test.ts` e
   `tests/integration/metrics/collection.test.ts` (exclusão durante a publicação e a coleta);
@@ -8126,7 +8353,9 @@ passo D4b (seção 32), que cumpriu os contratos do fim desta seção.
   seção 3.1).
 - **Enum desconhecido** → recusa com tabela, coluna, id e os valores aceitos; nada é gravado
   em silêncio. Polimórficas (`App\Models\Post` → `post`) e tipos de notificação (classe PHP →
-  nome curto, `LARAVEL_NOTIFICATION_CLASSES`) pelo mesmo mapa do webapp.
+  nome curto, `LARAVEL_NOTIFICATION_CLASSES`) pelo mesmo mapa do webapp. O `data` das
+  notificações vem como está: o alerta de tokens vencendo do Laravel não tem `client_ulids`, e
+  a exclusão definitiva o reconhece pelo texto (seção 30, rodada 2 da revisão E6).
 - **Cast `encrypted`** (`social_accounts`, `cloud_connections`): payload base64 JSON
   `{iv, value, mac, tag}` em AES-256-CBC com MAC HMAC-SHA256 sobre `iv + value`, comparado em
   tempo constante, com a `LARAVEL_APP_KEY` e depois as `LARAVEL_PREVIOUS_KEYS` (o `getAllKeys`
@@ -9006,7 +9235,7 @@ qualquer tamanho de mídia.
     pelo próprio teste (`agencyMemberOfTest`) em vez do alvo fixo por projeto, que se atropelava
     com `--repeat-each` e vários workers.
 
-- **Fase E, passo E5 — os quatro menores da verificação do E4 (o último passo de código):**
+- **Fase E, passo E5 — os quatro menores da verificação do E4:**
   - *O que sobrava do cliente excluído no Redis (LGPD-RESTO-NA-FILA):* a limpeza da exclusão tira
     também os jobs concluídos (`PURGEABLE_STATES` com `completed`); o job em andamento, que não
     sai, é descartado pelo worker e reduzido aos ids (`scrubJobData`) — o aviso no aparelho como
@@ -9022,6 +9251,94 @@ qualquer tamanho de mídia.
   - *Aviso do topo fora da tela depois do diálogo (CONFIG-AVISO-FORA-DA-TELA-390):* o
     `ConfirmButton` devolve o foco ao gatilho sem rolar a página (seção 15, "O que some leva o
     foco a um alvo previsível").
+
+- **Fase E, passo E6 — o acabamento final (os sete menores da verificação do E5):**
+  - *Registro de eventos do BullMQ (LGPD-RESTO-STREAM-EVENTOS):* a exclusão apaga, depois da
+    limpeza dos jobs, o stream de eventos inteiro das filas `mail`, `push` e `default`
+    (`clearQueueEvents`, `DEL` da chave, não o `trimEvents` aproximado), onde o motivo da falha
+    do SMTP guardava o endereço recusado; o BullMQ o recria no próximo evento (seção 30, "O que
+    sai do Redis…", com o AOF).
+  - *Resultado das rotinas (LGPD-RESTO-RETURNVALUE):* nada lê o resultado de
+    `refresh-social-tokens`, `refresh-cloud-tokens` e `send-monthly-reports`, que guarda nome de
+    cliente, @ de conta ou o e-mail da conta da nuvem; a exclusão tira os concluídos delas (seção
+    30; a §30 dizia "o nome da conexão", mas o texto guardado é o e-mail da conta).
+  - *Forma descartada do `send-mail` (SEND-MAIL-DISCARDED-SEM-TESTE):* o "Tentar de novo" no
+    e-mail falho já reduzido aos ids roda no worker e termina `{ sent: 0, skipped: 'gone' }`
+    (`tests/integration/mail/mail.test.ts`).
+  - *Textos (ARQ-30-E3-CORRIDA-DESATUALIZADA, TITULO-TESTE-WEBHOOK-24H,
+    LOG-REDIS-FORA-POR-FILA):* a §30 diz que o e-mail enfileirado depois da limpeza é descartado
+    pelo worker (o que fica é o já em entrega, do PENDENCIAS); o teste dos concluídos diz que o
+    evento do Instagram entra por defesa (o do webhook sai do Redis ao terminar); a linha do log
+    de uma fila que falha no meio da limpeza segue o molde da linha da conexão fora
+    (`ERASE_QUEUE_FAILED_MESSAGES`).
+  - *Foco na recusa com o botão fora da área visível (CONFIG-AVISO-FOCO-FORA-DA-VIEWPORT):* o
+    comportamento fica (o foco no botão que a pessoa escolheu, nunca no `<body>`; o aviso é
+    anunciado pela região viva); a redação da seção 15 e o título do e2e dizem que o botão
+    continua na página, fora da área visível, e levar o foco ao aviso nesse caso ficou no
+    PENDENCIAS ("Melhorias depois da troca").
+
+- **Fase E, passo E6, rodada 1 — o que a verificação do E6 achou na limpeza do Redis:**
+  - *Coleta de métricas (LGPD-RESTO-METRICS):* a limpeza olha também a fila `metrics`: o
+    concluído da coleta diária (`dispatch-account-metrics`, com o @ das contas) sai, e o registro
+    de eventos dela é esvaziado; `ROUTINES_WITH_CLIENT_TEXT` virou um mapa fila → rotinas, e um
+    teste lê `src/worker/processors.ts` para conferir que toda rotina que devolve linhas está no
+    mapa (seção 29, "Contratos para a D3b/D4"; seção 30).
+  - *Rotina em voo (LGPD-ROTINA-EM-VOO):* a rotina que rodava quando a exclusão confirmou guarda o
+    resultado sem as linhas (`withoutLinesIfClientErased`, pela linha `erase` da auditoria desde
+    uma hora antes do início; erra só para o lado seguro), e a linha do cliente pulado no envio do
+    dia 1 leva só o id. Decisão: não tirar as linhas do resultado de toda execução, porque elas são
+    a adaptação 4 (a saída do comando do Laravel; INSTAGRAM-159, METRICAS-095).
+  - *Caches (LGPD-RESTO-CACHE):* o resumo de métricas (5 min) e a situação das importações da
+    nuvem (1 h) do cliente saem na exclusão (`deleteRedisKeys`, `SCAN` + `DEL`); o que ainda pode
+    restar (o cache gravado por uma página em andamento, o aviso de leitura única do OAuth) está
+    na lista da seção 30.
+  - *Alerta de tokens vencendo (LGPD-ALERTA-TOKENS, achado nesta rodada):* o alerta do batimento
+    cita "{@conta} ({cliente})" e ficava na notificação dos owners (sem retenção) e no e-mail; ele
+    passou a levar os ULIDs dos clientes, a exclusão apaga a notificação e o e-mail que citam o
+    cliente e solta a trava de 12 h do alerta, para o batimento seguinte avisar das contas que
+    ficaram (a seção 30 dizia que o alerta do sistema não falava de cliente).
+  - *Linha do log quando só o registro de eventos falha (LOG-REDIS-FORA-POR-FILA):* passo dos jobs
+    e corte do registro de eventos têm `try` separados; quando só o corte falha, a linha diz que os
+    jobs saíram (`eraseQueueEventsFailedMessage`) e o resumo os conta.
+  - *e2e da recusa (CONFIG-AVISO-FOCO-FORA-DA-VIEWPORT-TITULO):* o teste confere que o botão está
+    fora da área visível depois da recusa (`not.toBeInViewport`), como o título e a seção 15
+    dizem.
+
+- **Fase E, passo E6, rodada 2 — o alerta de tokens vencendo e o contrato das rotinas:**
+  - *Notificação importada do Laravel (LGPD-ALERTA-TOKENS-IMPORTADO):* decisão: a exclusão
+    reconhece pelo texto ("(nome)" ou "@conta (" de uma conta do cliente) a notificação
+    `tokens_vencendo` sem `client_ulids` — a do Laravel, que o importador copia como está —, em vez
+    de o importador calcular os ULIDs: o texto do dia da exclusão (nome e contas de hoje) pega
+    também o alerta de um cliente arquivado na época ("sem cliente", com o @), e o importador
+    continua copiando a tabela sem regra própria (seção 31). O alerta do webapp com uma conta de
+    cliente arquivado passou a levar o ULID dele (seção 30).
+  - *Batimento em voo (LGPD-ALERTA-TOKENS-EM-VOO):* a transação do alerta confere os clientes
+    citados com `FOR KEY SHARE` antes da trava e não sai (`stale`) se um deles sumiu; o batimento
+    seguinte (5 min) avisa das contas que ficaram. Decisão: não refazer o alerta na mesma
+    execução (a corrida é de milissegundos e rara; refazer pedia reler as contas dentro da
+    transação do alerta).
+  - *E-mail do alerta (LGPD-ALERTA-EMAIL-NAO-DESCARTADO):* o worker descarta o `system-alert` cujo
+    `data.clientUlids` cita cliente que não existe mais. A exclusão já solta a trava quando apaga
+    a notificação do alerta (o e-mail só sai da transação que gravou a notificação, e a exclusão
+    que chega depois a vê), então o descarte não mexe na trava.
+  - *Trava (LGPD-ALERTA-TRAVA-DUPLICA):* a notificação do alerta grava `created_at` = o instante
+    do valor da trava; a exclusão só solta a trava cujo instante é o de um alerta que citava o
+    cliente.
+  - *Contrato das rotinas (CONTRATO-ROTINAS-HEURISTICA):* toda rotina agendada está em
+    `ROUTINES_WITH_CLIENT_TEXT` ou na lista das que só guardam contagens (no teste), e o teste
+    roda estas com um cliente marcado; a procura pela palavra `lines` deixava o batimento de fora.
+  - *Nota de INSTAGRAM-157 (INSTAGRAM-157-NOTA-RESULTADO):* o resultado do `dispatch-due-posts` só
+    leva as contagens; as linhas "#{id} despachado ({@conta}, v{n})" vão só para o log (o
+    @ não fica no Redis, e a rotina não precisa do `withoutLinesIfClientErased`).
+  - *e2e da lista de restauração (E2E-SAUDE-LISTA-RESTAURACAO-CORRIDA):* a conferência "sem aviso"
+    depois de apagar a lista é feita dentro da mesma trava que grava o arquivo (a outra instância
+    do spec o gravava de novo no meio).
+  - *Foco depois do diálogo da exclusão (achado no `npm run e2e` desta rodada):* o Radix chama o
+    `onCloseAutoFocus` num `setTimeout`, depois de o `closeDialog` já ter devolvido o foco (seção
+    15); ele levava o foco de volta ao campo mesmo quando, nesse intervalo, a pessoa já o tinha
+    posto em outro lugar (o botão "Excluindo…"). Agora ele só devolve o foco se ele se perdeu (no
+    `<body>`), como o resto do webapp (`tests/e2e/lgpd.spec.ts`, o fechamento e a troca de foco na
+    mesma tarefa).
 
 ### O que ficou para o dia da troca
 

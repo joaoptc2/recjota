@@ -16,6 +16,7 @@ import {
   type CloudStorageFactory,
   getCloudStorage,
 } from '@/server/integrations/cloud';
+import { deleteRedisKeys, escapeRedisGlob } from '@/server/jobs/purge';
 import { enqueueMany, getRedis, JobName, whenRedisReady } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { ValidationError } from '@/server/lib/errors';
@@ -85,6 +86,8 @@ const log = createLogger({ module: 'cloud', action: 'import' });
 
 const storedStatusSchema = z.object({
   userId: z.number().int().positive(),
+  /** O cliente da importação: a exclusão definitiva apaga a situação dele (o nome do arquivo). */
+  clientId: z.number().int().positive(),
   state: z.enum(['pending', 'imported', 'already', 'failed']),
   name: z.string().nullable(),
   message: z.string().nullable(),
@@ -121,6 +124,21 @@ async function writeStatus(id: string, status: StoredStatus): Promise<void> {
   const redis = getRedis();
   await whenRedisReady(redis);
   await redis.set(statusKey(id), JSON.stringify(status), 'EX', STATUS_TTL_SECONDS);
+}
+
+/**
+ * Apaga a situação das importações do cliente (`cloud-import:{id}`, que guarda o nome do arquivo
+ * por até 1 h): a exclusão definitiva (LGPD) o chama (revisão E6, rodada 1, LGPD-RESTO-CACHE;
+ * ARQUITETURA §30). Devolve quantas saíram; Redis fora lança.
+ */
+export async function forgetClientCloudImports(clientId: number): Promise<number> {
+  return deleteRedisKeys(`${escapeRedisGlob(getEnv().REDIS_PREFIX)}:cloud-import:*`, (raw) => {
+    try {
+      return (JSON.parse(raw) as { clientId?: unknown } | null)?.clientId === clientId;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface CloudImportJob {
@@ -164,6 +182,7 @@ export async function requestCloudImport(
     const importId = randomBytes(16).toString('base64url');
     await writeStatus(importId, {
       userId,
+      clientId: client.id,
       state: 'pending',
       name: null,
       message: null,
@@ -279,8 +298,8 @@ export async function runCloudImport(
   // Derivados gravados que ainda não pertencem a nenhuma mídia: o `catch` só apaga estes. Depois
   // do commit a lista é esvaziada (a mídia criada referencia os arquivos).
   const written: string[] = [];
-  const finish = async (status: Omit<StoredStatus, 'userId'>): Promise<void> => {
-    await writeStatus(data.importId, { userId: data.userId, ...status });
+  const finish = async (status: Omit<StoredStatus, 'userId' | 'clientId'>): Promise<void> => {
+    await writeStatus(data.importId, { userId: data.userId, clientId: data.clientId, ...status });
   };
   const alreadyInLibrary = (asset: { filename: string; ulid: string }) =>
     finish({

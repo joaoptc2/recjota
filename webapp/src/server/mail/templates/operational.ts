@@ -89,6 +89,11 @@ export const systemAlertData = z.object({
   message: z.string().min(1),
   action: z.string().min(1),
   url: httpUrl,
+  /**
+   * Os clientes que o texto cita (o alerta de tokens vencendo; não aparece no e-mail): pelos
+   * ULIDs no job, a exclusão definitiva de um deles tira o e-mail da fila (LGPD, ARQUITETURA §30).
+   */
+  clientUlids: z.array(z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)).optional(),
 });
 
 export function clientNameOrSomeone(name: string | null): string {

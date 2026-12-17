@@ -87,6 +87,11 @@ export interface ExpiringAccount {
   ulid: string;
   handle: string;
   clientName: string | null;
+  /**
+   * ULID do cliente da conta, também do arquivado (que sai sem nome): o alerta leva os ULIDs dos
+   * clientes que cita, pelo nome ou pelo @ da conta (LGPD, ARQUITETURA §30). Nulo sem cliente.
+   */
+  clientUlid: string | null;
   tokenExpiresAt: Date;
 }
 
@@ -110,6 +115,10 @@ export async function connectedAccountsExpiringWithin(
       displayName: socialAccounts.displayName,
       tokenExpiresAt: socialAccounts.tokenExpiresAt,
       clientName: clients.name,
+      // Também o do arquivado (o `leftJoin` acima o deixa de fora, como o nome).
+      clientUlid: sql<
+        string | null
+      >`(select ${clients.ulid} from ${clients} where ${clients.id} = ${socialAccounts.clientId})`,
     })
     .from(socialAccounts)
     .leftJoin(clients, and(eq(clients.id, socialAccounts.clientId), isNull(clients.deletedAt)))
@@ -127,6 +136,7 @@ export async function connectedAccountsExpiringWithin(
     ulid: row.ulid,
     handle: accountHandle(row),
     clientName: row.clientName,
+    clientUlid: row.clientUlid,
     tokenExpiresAt: row.tokenExpiresAt as Date,
   }));
 }
@@ -174,7 +184,7 @@ function shortReason(error: unknown): string {
   return name.slice(0, 40);
 }
 
-export type AlertOutcome = 'sent' | 'cooldown' | 'no_owner' | 'failed';
+export type AlertOutcome = 'sent' | 'cooldown' | 'no_owner' | 'stale' | 'failed';
 
 export interface HeartbeatOutcome {
   /** O batimento anterior em ISO 8601, `null` sem anterior (ou sem data). */
@@ -351,7 +361,9 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
         lines.push(
           result.reason === 'cooldown'
             ? `Alerta "${alert.kind}" já enviado nas últimas ${SYSTEM_ALERT_COOLDOWN_HOURS}h; não repetido.`
-            : 'Nenhum owner ativo para receber o alerta.',
+            : result.reason === 'stale'
+              ? `Alerta "${alert.kind}" não enviado: um cliente citado foi excluído de vez no meio; o próximo batimento avisa.`
+              : 'Nenhum owner ativo para receber o alerta.',
         );
         return result.reason;
       }
@@ -463,7 +475,11 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
       lines.push(`${accounts.length} token(s) vencem em menos de ${TOKEN_ALERT_DAYS} dias.`);
       await send(
         expiringTokensAlert(
-          accounts.map((account) => ({ handle: account.handle, clientName: account.clientName })),
+          accounts.map((account) => ({
+            handle: account.handle,
+            clientName: account.clientName,
+            clientUlid: account.clientUlid,
+          })),
         ),
       );
     }

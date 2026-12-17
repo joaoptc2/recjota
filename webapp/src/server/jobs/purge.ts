@@ -18,7 +18,9 @@ import {
  * disco pelo AOF; revisão E5, LGPD-RESTO-NA-FILA). É o que a exclusão LGPD usa para os jobs que
  * guardam dados do cliente além de ids (e-mail, aviso no aparelho, evento do Instagram;
  * ARQUITETURA §30). Job em andamento não sai (está travado pelo worker): o processador o descarta e
- * limpa o próprio payload (`scrubJobData`). Devolve quantos saíram; Redis fora lança.
+ * limpa o próprio payload (`scrubJobData`). `states` restringe os estados olhados (o histórico das
+ * rotinas agendadas: só os concluídos, nunca o próximo disparo, que espera atrasado; revisão E6).
+ * Devolve quantos saíram; Redis fora lança.
  */
 
 /** ULID (Crockford base32 em maiúsculas), como sai nas URLs e nas tags dos jobs. */
@@ -47,11 +49,12 @@ export async function removeQueuedJobs(
   matches: (job: Job) => boolean,
   logger: Logger,
   notRemovedMessage: string,
+  states: ReadonlyArray<(typeof PURGEABLE_STATES)[number]> = PURGEABLE_STATES,
 ): Promise<number> {
   await whenRedisReady(getRedis(), REDIS_COMMAND_TIMEOUT_MS);
   const queue = getQueue(queueName);
   const jobs: Array<Job | undefined> = await withTimeout(
-    queue.getJobs([...PURGEABLE_STATES], 0, -1),
+    queue.getJobs([...states], 0, -1),
     REDIS_COMMAND_TIMEOUT_MS * 5,
   );
   let removed = 0;
@@ -67,6 +70,59 @@ export async function removeQueuedJobs(
       logger.warn({ err: error, queue: queueName, job_id: job.id }, notRemovedMessage);
     }
   }
+  return removed;
+}
+
+/**
+ * Esvazia **por completo** o stream de eventos de uma fila (`{prefixo}:{fila}:events`; revisão E6,
+ * LGPD-RESTO-STREAM-EVENTOS; ARQUITETURA §30). O BullMQ grava ali o `failedReason` de todo job
+ * falho (no `send-mail`, a resposta do SMTP com o endereço recusado) e o `returnvalue` de todo job
+ * concluído, e só corta pela quantidade (~10 000 por fila): remover o job não tira o evento. O
+ * webapp não lê o stream (sem `QueueEvents`), e o BullMQ o recria no próximo evento. `DEL` da
+ * chave, não o `Queue.trimEvents` (`XTRIM MAXLEN ~`, aproximado: pode deixar entradas). Redis fora
+ * lança.
+ */
+export async function clearQueueEvents(queueName: QueueName): Promise<void> {
+  const redis = getRedis();
+  await whenRedisReady(redis, REDIS_COMMAND_TIMEOUT_MS);
+  await withTimeout(redis.del(getQueue(queueName).keys.events), REDIS_COMMAND_TIMEOUT_MS);
+}
+
+/** Escapa os curingas do `MATCH` do Redis (`*`, `?`, `[`, `]`, `\`) num trecho literal do padrão. */
+export function escapeRedisGlob(text: string): string {
+  return text.replace(/[*?[\]\\]/g, '\\$&');
+}
+
+/**
+ * Apaga as chaves que casam com `match` (padrão do `SCAN … MATCH`; o trecho literal já escapado com
+ * `escapeRedisGlob`) e, quando `shouldDelete` é dado, só as de valor texto que ele aprova — os
+ * caches com dado do cliente excluído (revisão E6, rodada 1, LGPD-RESTO-CACHE; ARQUITETURA §30).
+ * `SCAN`, não `KEYS`: não trava o Redis com muitas chaves. Devolve quantas saíram; Redis fora lança.
+ */
+export async function deleteRedisKeys(
+  match: string,
+  shouldDelete?: (value: string) => boolean,
+): Promise<number> {
+  const redis = getRedis();
+  await whenRedisReady(redis, REDIS_COMMAND_TIMEOUT_MS);
+  let removed = 0;
+  let cursor = '0';
+  do {
+    const [next, keys] = await withTimeout(
+      redis.scan(cursor, 'MATCH', match, 'COUNT', 1000),
+      REDIS_COMMAND_TIMEOUT_MS,
+    );
+    cursor = next;
+    for (const key of keys) {
+      if (shouldDelete !== undefined) {
+        const value = await withTimeout(redis.get(key), REDIS_COMMAND_TIMEOUT_MS);
+        if (value === null || !shouldDelete(value)) {
+          continue;
+        }
+      }
+      removed += await withTimeout(redis.del(key), REDIS_COMMAND_TIMEOUT_MS);
+    }
+  } while (cursor !== '0');
   return removed;
 }
 

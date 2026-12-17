@@ -542,7 +542,9 @@ pendente tem "Reenviar" e "Cancelar".
 
 O Proprietário também recebe por e-mail, no máximo uma vez a cada 12 horas
 por assunto, os alertas de tarefas internas que falharam e de contas do
-Instagram com o acesso vencendo em até 3 dias. O alerta de worker parado sai
+Instagram com o acesso vencendo em até 3 dias. Se um cliente citado no alerta
+de contas vencendo for excluído definitivamente, esse alerta pode chegar de
+novo antes das 12 horas, só com as contas que ficaram. O alerta de worker parado sai
 quando o worker volta (é ele quem envia os e-mails): enquanto ele está parado,
 quem denuncia é a "Saúde do sistema".
 

@@ -671,7 +671,7 @@ test('Configurações com a pessoa no fim da lista: depois de confirmar "Desativ
   expect(await isActiveInDatabase(normal.email)).toBe(false);
 });
 
-test('Configurações, recusa com o botão ainda na tela: o admin que tenta desativar um proprietário no fim da lista vê o erro do topo na área visível, e o foco volta ao botão que escolheu, sem a página rolar de volta (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)', async ({
+test('Configurações, recusa com o botão que continua na página, fora da área visível: o admin que tenta desativar um proprietário no fim da lista vê o erro do topo na área visível, e o foco volta ao botão que escolheu, sem a página rolar de volta (revisão E5, CONFIG-AVISO-FORA-DA-TELA-390)', async ({
   page,
 }) => {
   const owner = await agencyMemberOfTest('dono-fim', { lastInList: true, role: 'owner' });
@@ -689,6 +689,9 @@ test('Configurações, recusa com o botão ainda na tela: o admin que tenta desa
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(button).toBeFocused();
   await expectFeedbackOnScreen(page, 'page-error');
+  // O botão continua na página, fora da área visível: a página não rolou de volta até ele (a
+  // regressão que o CONFIG-AVISO-FORA-DA-TELA-390 corrigiu tirava o aviso da tela).
+  await expect(button).not.toBeInViewport();
   await expect(button).toBeFocused();
   expect(await isActiveInDatabase(owner.email)).toBe(true);
 });

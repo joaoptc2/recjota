@@ -279,7 +279,8 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
    * `setTimeout` depois de desmontar o diálogo, e nesse intervalo o foco ficava no `<body>`
    * (o elemento focado saiu da página). Com o `flushSync` o diálogo já saiu (e com ele a trava
    * de foco) quando o foco vai para quem abriu — o leitor de tela nunca passa pelo `<body>`. O
-   * `onCloseAutoFocus` abaixo continua, para o caso de o Radix fechar por outro caminho.
+   * `onCloseAutoFocus` abaixo continua, para o caso de o Radix fechar por outro caminho (e só age
+   * se o foco se perdeu).
    */
   function closeDialog() {
     flushSync(() => setOpen(false));
@@ -337,6 +338,13 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
           description={deleteConfirmQuestion(clientName)}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            // O Radix chama isto depois de fechar, num `setTimeout`; o `closeDialog` já devolveu o
+            // foco. Só devolve de novo se ele se perdeu (no `<body>`): nunca tira o foco de onde a
+            // pessoa já o pôs nesse intervalo (o campo, o botão "Excluindo…").
+            const active = document.activeElement;
+            if (active !== null && active !== document.body) {
+              return;
+            }
             const target = returnFocus.current?.isConnected
               ? returnFocus.current
               : submitRef.current;
