@@ -1,0 +1,194 @@
+import 'server-only';
+import { HEARTBEAT_PATTERN } from '../../shared/rules/system-health';
+import type { Logger } from '../lib/logger';
+import {
+  DEFAULT_JOB_OPTIONS,
+  getQueue,
+  JobName,
+  type JobPayload,
+  jobDefinitions,
+  parseJobPayload,
+  QUEUE_NAMES,
+  type QueueName,
+} from './queues';
+
+/**
+ * Agendamentos (equivalente ao routes/console.php do Laravel), em UTC.
+ * Lista declarativa: o worker sincroniza no start — cria/atualiza os daqui e
+ * remove do Redis os que saíram da lista. Ver docs/ARQUITETURA.md, seção 6.
+ */
+
+export type SchedulerDefinition<N extends JobName = JobName> = {
+  /** Nome estável do agendamento (ex.: 'despachar-publicacoes'). */
+  id: string;
+  job: N;
+  payload: JobPayload<N>;
+  description: string;
+} & ({ pattern: string; every?: never } | { every: number; pattern?: never });
+
+/** Ajuda a tipar o payload de acordo com o job. */
+export function defineScheduler<N extends JobName>(
+  definition: SchedulerDefinition<N>,
+): SchedulerDefinition {
+  return definition as unknown as SchedulerDefinition;
+}
+
+/** Agendamentos ativos. Preenchidos pelos módulos à medida que forem implementados. */
+export const schedulers: SchedulerDefinition[] = [
+  defineScheduler({
+    id: 'lembrar-aprovacoes',
+    job: JobName.RemindPendingApprovals,
+    payload: { hours: 24 },
+    pattern: '0 * * * *',
+    description:
+      'De hora em hora: lembrete único aos aprovadores dos pedidos com prazo nas próximas 24 h (link novo e e-mail "Faltam poucas horas").',
+  }),
+  defineScheduler({
+    id: 'limpar-temporarios',
+    job: JobName.CleanupTempMedia,
+    payload: {},
+    pattern: '0 * * * *',
+    description:
+      'De hora em hora: apaga de STORAGE_PATH/tmp os temporários sem mudança há 6 h e reenfileira as mídias que ficaram sem miniatura.',
+  }),
+  defineScheduler({
+    id: 'renovar-tokens',
+    job: JobName.RefreshSocialTokens,
+    payload: {},
+    pattern: '0 3 * * *',
+    description:
+      'Diário 03:00 UTC: renova os tokens do Instagram que vencem em até 10 dias (com ao menos 24 h de idade); erro permanente marca a conta como expirada e avisa os gestores.',
+  }),
+  defineScheduler({
+    id: 'renovar-tokens-nuvem',
+    job: JobName.RefreshCloudTokens,
+    payload: {},
+    pattern: '20 3 * * *',
+    description:
+      'Diário 03:20 UTC: renova os tokens das conexões do Google Drive e do OneDrive; acesso perdido marca a conexão como expirada e avisa os gestores ("Reconecte a nuvem").',
+  }),
+  defineScheduler({
+    id: 'despachar-publicacoes',
+    job: JobName.DispatchDuePosts,
+    payload: {},
+    pattern: '* * * * *',
+    description:
+      'A cada minuto: enfileira a publicação dos posts aprovados/agendados cuja hora chegou, cujo retry venceu ou que ficaram presos (até 20, uma passada por vez).',
+  }),
+  defineScheduler({
+    id: 'checar-containers',
+    job: JobName.CheckContainers,
+    payload: {},
+    pattern: '* * * * *',
+    description:
+      'A cada minuto: reenfileira a checagem de status dos containers do Instagram vencida há 1 min ou mais (rede de segurança do polling) e retoma a publicação presa depois do media_publish.',
+  }),
+  defineScheduler({
+    id: 'limpar-logs',
+    job: JobName.CleanupLogs,
+    payload: {},
+    pattern: '50 2 * * *',
+    description:
+      'Diário 02:50 UTC: apaga, em lotes, o log de publicação (publish_logs) com mais de 90 dias, a auditoria (activity_log) com mais de 365 dias e os pedidos de PDF falhos com mais de 7 dias.',
+  }),
+  defineScheduler({
+    id: 'batimento',
+    job: JobName.Heartbeat,
+    payload: {},
+    pattern: HEARTBEAT_PATTERN,
+    description:
+      'A cada 5 min: grava o batimento do worker (system_heartbeats, linha "scheduler") e avisa os owners, no máximo uma vez a cada 12 h por tipo, de worker parado, jobs falhados desde o batimento anterior e tokens do Instagram vencendo em até 3 dias.',
+  }),
+  defineScheduler({
+    id: 'coletar-metricas-contas',
+    job: JobName.DispatchAccountMetrics,
+    payload: {},
+    pattern: '10 4 * * *',
+    description:
+      'Diário 04:10 UTC (o horário do Laravel): enfileira a coleta das métricas de ontem (UTC) de cada conta do Instagram conectada, um job por conta.',
+  }),
+  defineScheduler({
+    id: 'coletar-metricas-posts',
+    job: JobName.DispatchPostMetrics,
+    payload: {},
+    pattern: '40 4 * * *',
+    description:
+      'Diário 04:40 UTC (o horário do Laravel): enfileira a coleta das métricas dos posts publicados nos últimos 30 dias, até 200 por execução, um job por post.',
+  }),
+  defineScheduler({
+    id: 'relatorios-mensais',
+    job: JobName.SendMonthlyReports,
+    payload: {},
+    pattern: '0 9 1 * *',
+    description:
+      'Dia 1 às 09:00 UTC (06:00 em Brasília, o horário do Laravel): gera o PDF do mês anterior de cada cliente ativo com conta social e envia por e-mail aos administradores do cliente e gestores vinculados, um job por cliente; o mês já enviado fica de fora.',
+  }),
+  defineScheduler({
+    id: 'limpar-sessoes',
+    job: JobName.PurgeExpiredSessions,
+    payload: {},
+    pattern: '40 2 * * *',
+    description:
+      'Diário 02:40 UTC: apaga as sessões vencidas (e, em cascata, as inscrições de avisos presas a elas).',
+  }),
+];
+
+export interface SyncResult {
+  upserted: string[];
+  removed: string[];
+}
+
+/** Cria/atualiza os agendamentos declarados e remove os órfãos, em todas as filas. */
+export async function syncSchedulers(
+  definitions: readonly SchedulerDefinition[] = schedulers,
+  log?: Logger,
+): Promise<SyncResult> {
+  const ids = new Set<string>();
+  for (const definition of definitions) {
+    if (ids.has(definition.id)) {
+      throw new Error(`Agendamento duplicado: "${definition.id}".`);
+    }
+    ids.add(definition.id);
+  }
+
+  const wanted = new Map<QueueName, SchedulerDefinition[]>();
+  for (const definition of definitions) {
+    const queue = jobDefinitions[definition.job].queue;
+    wanted.set(queue, [...(wanted.get(queue) ?? []), definition]);
+  }
+
+  const result: SyncResult = { upserted: [], removed: [] };
+  for (const queueName of QUEUE_NAMES) {
+    const queue = getQueue(queueName);
+    const desired = wanted.get(queueName) ?? [];
+    const desiredIds = new Set(desired.map((definition) => definition.id));
+
+    for (const existing of await queue.getJobSchedulers()) {
+      const existingId = existing.id ?? existing.key;
+      if (!desiredIds.has(existingId)) {
+        await queue.removeJobScheduler(existingId);
+        result.removed.push(existingId);
+      }
+    }
+
+    for (const definition of desired) {
+      const repeat =
+        definition.pattern !== undefined
+          ? { pattern: definition.pattern, tz: 'UTC' }
+          : { every: definition.every };
+      await queue.upsertJobScheduler(definition.id, repeat, {
+        name: definition.job,
+        data: parseJobPayload(definition.job, definition.payload),
+        opts: {
+          attempts: DEFAULT_JOB_OPTIONS.attempts,
+          removeOnComplete: DEFAULT_JOB_OPTIONS.removeOnComplete,
+          removeOnFail: DEFAULT_JOB_OPTIONS.removeOnFail,
+        },
+      });
+      result.upserted.push(definition.id);
+    }
+  }
+
+  log?.info(result, 'Agendamentos sincronizados');
+  return result;
+}

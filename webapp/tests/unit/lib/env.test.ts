@@ -1,0 +1,273 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv as parseDotEnv } from 'node:util';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEV_APP_KEY,
+  ENV_VARIABLES,
+  EnvValidationError,
+  env,
+  getEnv,
+  parseEnv,
+  productionWarnings,
+  resetEnvCache,
+} from '@/server/lib/env';
+
+/**
+ * Lê o .env com o leitor do próprio Node (o mesmo de `--env-file`; o Next usa
+ * o dotenv, que trata `#` e aspas do mesmo jeito).
+ */
+function readDotEnv(file: string): Record<string, string> {
+  return parseDotEnv(readFileSync(file, 'utf8')) as Record<string, string>;
+}
+
+/** Atribuições `VAR=valor` com valor escrito (não vazio) no arquivo. */
+function writtenAssignments(file: string): string[] {
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .map((line) => /^([A-Z0-9_]+)=(.+)$/.exec(line.trim())?.[1])
+    .filter((name): name is string => name !== undefined);
+}
+
+const VALID_KEY = Buffer.alloc(32, 1).toString('base64');
+
+function expectInvalid(
+  source: Record<string, string | undefined>,
+  variable: string,
+): EnvValidationError {
+  try {
+    parseEnv(source);
+  } catch (error) {
+    expect(error).toBeInstanceOf(EnvValidationError);
+    const failure = error as EnvValidationError;
+    expect(failure.issues.map((issue) => issue.variable)).toContain(variable);
+    return failure;
+  }
+  throw new Error(`esperava falha de validação em ${variable}`);
+}
+
+describe('parseEnv', () => {
+  it('tem padrões de desenvolvimento para tudo', () => {
+    const parsed = parseEnv({});
+    expect(parsed.NODE_ENV).toBe('development');
+    expect(parsed.APP_URL).toBe('http://localhost:3000');
+    expect(parsed.APP_KEY).toBe(DEV_APP_KEY);
+    expect(parsed.DATABASE_URL).toBe('postgres://postgres@127.0.0.1:54329/recjota');
+    expect(parsed.REDIS_URL).toBe('redis://127.0.0.1:63799');
+    expect(parsed.MAIL_DRIVER).toBe('log');
+    expect(parsed.SMTP_PORT).toBe(587);
+    expect(parsed.SMTP_SECURE).toBe(false);
+    expect(parsed.AGENCY_DEFAULT_TIMEZONE).toBe('America/Sao_Paulo');
+    expect(parsed.IG_API_VERSION).toMatch(/^v\d+\.\d+$/);
+    expect(parsed.IG_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/instagram/callback');
+    expect(parsed.GOOGLE_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/google/callback');
+    expect(parsed.MS_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/microsoft/callback');
+    expect(parsed.MS_TENANT).toBe('common');
+    expect(parsed.PLAYWRIGHT_CHROMIUM_PATH).toBeUndefined();
+    expect(parsed.STORAGE_PATH.startsWith('/')).toBe(true);
+  });
+
+  it('trata variável vazia como ausente e converte tipos', () => {
+    const parsed = parseEnv({
+      APP_URL: 'https://app.agencia.com.br/',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+      MAIL_DRIVER: '',
+      IG_REDIRECT_URI: '',
+    });
+    expect(parsed.APP_URL).toBe('https://app.agencia.com.br');
+    expect(parsed.SMTP_PORT).toBe(465);
+    expect(parsed.SMTP_SECURE).toBe(true);
+    expect(parsed.MAIL_DRIVER).toBe('log');
+    expect(parsed.IG_REDIRECT_URI).toBe('https://app.agencia.com.br/api/oauth/instagram/callback');
+  });
+
+  it('aceita APP_KEY em base64 com ou sem o prefixo do Laravel', () => {
+    expect(parseEnv({ APP_KEY: VALID_KEY }).APP_KEY).toBe(VALID_KEY);
+    expect(parseEnv({ APP_KEY: `base64:${VALID_KEY}` }).APP_KEY).toBe(`base64:${VALID_KEY}`);
+  });
+
+  it('exige APP_KEY própria em produção', () => {
+    const missing = expectInvalid({ NODE_ENV: 'production' }, 'APP_KEY');
+    expect(missing.message).toMatch(/APP_KEY: é obrigatória em produção/);
+    expect(missing.message).toMatch(/Como corrigir: gere uma chave/);
+    expectInvalid({ NODE_ENV: 'production', APP_KEY: DEV_APP_KEY }, 'APP_KEY');
+    expect(parseEnv({ NODE_ENV: 'production', APP_KEY: VALID_KEY }).NODE_ENV).toBe('production');
+  });
+
+  it('recusa APP_KEY que não tem 32 bytes', () => {
+    const failure = expectInvalid({ APP_KEY: Buffer.alloc(16).toString('base64') }, 'APP_KEY');
+    expect(failure.message).toMatch(/16 bytes/);
+    expectInvalid({ APP_KEY: 'não é base64!' }, 'APP_KEY');
+  });
+
+  it('diz qual variável está errada e como corrigir', () => {
+    const failure = expectInvalid(
+      {
+        DATABASE_URL: 'mysql://localhost/recjota',
+        AGENCY_DEFAULT_TIMEZONE: 'Brasil/Brasilia',
+        SMTP_PORT: 'abc',
+        MAIL_DRIVER: 'sendmail',
+        AGENCY_PRIMARY_COLOR: 'azul',
+      },
+      'DATABASE_URL',
+    );
+    const variables = failure.issues.map((issue) => issue.variable);
+    expect(variables).toEqual(
+      expect.arrayContaining([
+        'AGENCY_DEFAULT_TIMEZONE',
+        'SMTP_PORT',
+        'MAIL_DRIVER',
+        'AGENCY_PRIMARY_COLOR',
+      ]),
+    );
+    expect(failure.message).toMatch(/^Configuração de ambiente inválida \(\.env\)/);
+    expect(failure.message).toMatch(/DATABASE_URL: .*Como corrigir: use o formato postgres:\/\//);
+    expect(failure.message).toMatch(/AGENCY_DEFAULT_TIMEZONE: fuso horário desconhecido/);
+  });
+
+  it('AGENCY_SUPPORT_EMAIL: vazio = sem rodapé; texto que não é e-mail é recusado com a dica', () => {
+    expect(parseEnv({}).AGENCY_SUPPORT_EMAIL).toBe('');
+    expect(parseEnv({ AGENCY_SUPPORT_EMAIL: '  ' }).AGENCY_SUPPORT_EMAIL).toBe('');
+    expect(
+      parseEnv({ AGENCY_SUPPORT_EMAIL: ' contato@agencia.com.br ' }).AGENCY_SUPPORT_EMAIL,
+    ).toBe('contato@agencia.com.br');
+    for (const value of ['suporte', 'Fale conosco pelo WhatsApp', 'suporte@localhost']) {
+      const failure = expectInvalid({ AGENCY_SUPPORT_EMAIL: value }, 'AGENCY_SUPPORT_EMAIL');
+      expect(failure.message).toContain(
+        'AGENCY_SUPPORT_EMAIL: precisa ser um e-mail válido. Como corrigir: informe um e-mail',
+      );
+    }
+  });
+
+  it('recusa APP_URL sem protocolo http(s)', () => {
+    expectInvalid({ APP_URL: 'app.agencia.com.br' }, 'APP_URL');
+    expectInvalid({ APP_URL: 'ftp://app.agencia.com.br' }, 'APP_URL');
+  });
+
+  it('MAIL_DRIVER: vazio ou ausente vale smtp em produção e log fora dela', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expect(parseEnv(production).MAIL_DRIVER).toBe('smtp');
+    expect(parseEnv({ ...production, MAIL_DRIVER: '' }).MAIL_DRIVER).toBe('smtp');
+    expect(parseEnv({ ...production, MAIL_DRIVER: 'log' }).MAIL_DRIVER).toBe('log');
+    expect(parseEnv({}).MAIL_DRIVER).toBe('log');
+    expect(parseEnv({ NODE_ENV: 'test' }).MAIL_DRIVER).toBe('log');
+    const memory = expectInvalid({ ...production, MAIL_DRIVER: 'memory' }, 'MAIL_DRIVER');
+    expect(memory.message).toMatch(/MAIL_DRIVER: memory .*não pode ser usado em produção/);
+    expect(parseEnv({ MAIL_DRIVER: 'memory' }).MAIL_DRIVER).toBe('memory');
+  });
+
+  it('em produção, APP_URL com http só para loopback (e2e); domínio exige https', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expectInvalid({ ...production, APP_URL: 'http://app.agencia.com.br' }, 'APP_URL');
+    expectInvalid({ ...production, APP_URL: 'http://203.0.113.5:3000' }, 'APP_URL');
+    for (const url of ['http://localhost:3100', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
+      expect(parseEnv({ ...production, APP_URL: url }).APP_URL).toBe(url);
+    }
+    expect(parseEnv({ ...production, APP_URL: 'https://app.agencia.com.br' }).APP_URL).toBe(
+      'https://app.agencia.com.br',
+    );
+    // Fora de produção, http em qualquer host continua aceito.
+    expect(parseEnv({ APP_URL: 'http://app.agencia.test' }).APP_URL).toBe(
+      'http://app.agencia.test',
+    );
+  });
+
+  it('INTEGRATIONS_FAKE_BASE_URL: produção recusa a troca dos hosts das APIs; fora dela, só loopback', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    const fake = 'http://127.0.0.1:4100';
+    // Produção de verdade (domínio com https): os hosts do Instagram, Google e Microsoft são fixos.
+    const refused = expectInvalid(
+      { ...production, APP_URL: 'https://app.agencia.com.br', INTEGRATIONS_FAKE_BASE_URL: fake },
+      'INTEGRATIONS_FAKE_BASE_URL',
+    );
+    expect(refused.message).toMatch(/INTEGRATIONS_FAKE_BASE_URL: não pode ser usada em produção/);
+    // Fora de loopback nunca: as chamadas levam o segredo do app e os tokens.
+    for (const url of ['https://api.exemplo.com', 'http://10.0.0.5:4100']) {
+      expectInvalid({ INTEGRATIONS_FAKE_BASE_URL: url }, 'INTEGRATIONS_FAKE_BASE_URL');
+      expectInvalid(
+        { ...production, APP_URL: 'http://127.0.0.1:3100', INTEGRATIONS_FAKE_BASE_URL: url },
+        'INTEGRATIONS_FAKE_BASE_URL',
+      );
+    }
+    // O e2e roda o build de produção em loopback com o servidor falso local.
+    expect(
+      parseEnv({
+        ...production,
+        APP_URL: 'http://127.0.0.1:3100',
+        INTEGRATIONS_FAKE_BASE_URL: fake,
+      }).INTEGRATIONS_FAKE_BASE_URL,
+    ).toBe(fake);
+    expect(parseEnv({ INTEGRATIONS_FAKE_BASE_URL: `${fake}/` }).INTEGRATIONS_FAKE_BASE_URL).toBe(
+      fake,
+    );
+    expect(parseEnv({}).INTEGRATIONS_FAKE_BASE_URL).toBeUndefined();
+  });
+
+  it('avisa no start de produção sobre APP_URL de loopback e MAIL_DRIVER=log', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    expect(
+      productionWarnings(parseEnv({ ...production, APP_URL: 'https://app.agencia.com.br' })),
+    ).toEqual([]);
+    const warnings = productionWarnings(
+      parseEnv({ ...production, APP_URL: 'http://localhost:3000', MAIL_DRIVER: 'log' }),
+    );
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/^APP_URL aponta para http:\/\/localhost:3000/);
+    expect(warnings[1]).toMatch(/^MAIL_DRIVER=log/);
+    expect(productionWarnings(parseEnv({ MAIL_DRIVER: 'log' }))).toEqual([]);
+  });
+});
+
+describe('env (leitura preguiçosa de process.env)', () => {
+  it('lê process.env no primeiro acesso e memoiza até resetEnvCache()', () => {
+    vi.stubEnv('AGENCY_NAME', 'Agência Teste');
+    resetEnvCache();
+    expect(env.AGENCY_NAME).toBe('Agência Teste');
+    vi.stubEnv('AGENCY_NAME', 'Outra');
+    expect(getEnv().AGENCY_NAME).toBe('Agência Teste');
+    resetEnvCache();
+    expect(env.AGENCY_NAME).toBe('Outra');
+  });
+
+  it('usa os valores de teste do vitest.config.ts', () => {
+    expect(env.NODE_ENV).toBe('test');
+    expect(env.MAIL_DRIVER).toBe('memory');
+    expect(env.LOG_LEVEL).toBe('silent');
+  });
+
+  it('é somente leitura', () => {
+    expect(() => {
+      (env as { AGENCY_NAME: string }).AGENCY_NAME = 'x';
+    }).toThrow(/somente leitura/);
+  });
+});
+
+describe('.env.example', () => {
+  const file = new URL('../../../.env.example', import.meta.url).pathname;
+  const example = readDotEnv(file);
+
+  it('documenta todas as variáveis reconhecidas', () => {
+    const missing = ENV_VARIABLES.filter((variable) => !(variable in example));
+    expect(missing).toEqual([]);
+  });
+
+  it('nenhum valor escrito se perde na leitura (ex.: # sem aspas vira comentário)', () => {
+    const lost = writtenAssignments(file).filter((variable) => !example[variable]);
+    expect(lost).toEqual([]);
+  });
+
+  it('é válido como está (desenvolvimento) e com uma APP_KEY em produção', () => {
+    expect(() => parseEnv(example)).not.toThrow();
+    expect(() =>
+      parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }),
+    ).not.toThrow();
+  });
+
+  it('não traz senha do Postgres nem MAIL_DRIVER preenchidos (o compose exige a senha; vazio = smtp)', () => {
+    expect(example.POSTGRES_PASSWORD).toBe('');
+    expect(example.MAIL_DRIVER).toBe('');
+    expect(parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }).MAIL_DRIVER).toBe(
+      'smtp',
+    );
+  });
+});

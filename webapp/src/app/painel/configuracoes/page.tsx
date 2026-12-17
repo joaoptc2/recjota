@@ -1,0 +1,218 @@
+import type { Metadata } from 'next';
+import { forbidden } from 'next/navigation';
+import { salvarBranding } from '@/app/_actions/settings';
+import {
+  alternarUsuario,
+  cancelarConvite,
+  convidarEquipe,
+  mudarPapel,
+  reenviarConvite,
+} from '@/app/_actions/users';
+import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { PageHeader } from '@/components/layout/page-header';
+import { BrandingForm } from '@/components/settings/branding-form';
+import { SystemHealthSection } from '@/components/settings/system-health-section';
+import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
+import { InviteForm } from '@/components/users/invite-form';
+import { RoleForm } from '@/components/users/role-form';
+import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
+import { requireAgencyContext } from '@/server/modules/shell/guards';
+import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { getSystemHealthPanel } from '@/server/modules/system/queries';
+import {
+  inviteFormOptions,
+  listAgencyUsers,
+  listPendingInvitations,
+} from '@/server/modules/users/queries';
+
+/** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = await requireAgencyContext();
+  return titleOrHttpInterrupt(
+    async () => assertCanOpenAgencyArea(ctx, 'settings'),
+    () => 'Configurações',
+  );
+}
+
+const ACTIVE_BADGE =
+  'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/30';
+
+/**
+ * `/painel/configuracoes` (CLIENTES-150, TELAS-168): só owner e admin
+ * (`viewAny` em Setting; gestor e criador → 403). Seções na ordem do
+ * Laravel; "Saúde do sistema" primeiro, porque é o que exige ação (Fase D,
+ * passo D3a; ARQUITETURA §29). Retorno das ações (inclusive o "Tentar de
+ * novo") no alerta do topo (AUTH-190).
+ */
+export default async function SettingsPage() {
+  const ctx = await requireAgencyContext();
+  if (!canOpenAgencyArea(ctx, 'settings')) {
+    forbidden();
+  }
+  const [health, branding, agencyUsers, invitations] = await withPageErrors(() =>
+    Promise.all([
+      getSystemHealthPanel(ctx),
+      getAgencyBrandingForm(ctx),
+      listAgencyUsers(ctx),
+      listPendingInvitations(ctx),
+    ]),
+  );
+  const invite = inviteFormOptions(ctx, 'agency');
+
+  return (
+    <>
+      <PageHeader title="Configurações" subtitle="Agência, equipe e saúde do sistema" />
+      <div className="mt-4 lg:mt-6">
+        <PageFeedbackProvider>
+          <div className="space-y-4">
+            {health !== null && <SystemHealthSection panel={health} />}
+
+            <section className="card" aria-labelledby="branding">
+              <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 id="branding" className="text-sm font-semibold">
+                  Dados e branding da agência
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Aparecem no painel, nos e-mails e nos relatórios.
+                </p>
+              </header>
+              <div className="p-4">
+                <BrandingForm action={salvarBranding} initial={branding} />
+              </div>
+            </section>
+
+            <section className="card" aria-labelledby="usuarios">
+              <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 id="usuarios" className="text-sm font-semibold">
+                  Usuários da agência
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Desativar bloqueia o acesso sem apagar histórico.
+                </p>
+              </header>
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {agencyUsers.map((member) => (
+                  <li
+                    key={member.ulid}
+                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    data-testid="agency-user"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">
+                        {member.name}
+                        {member.isSelf && (
+                          <span className="ml-1 text-xs font-normal text-slate-500 dark:text-slate-400">
+                            (você)
+                          </span>
+                        )}
+                      </p>
+                      {/* E-mail (e nome do cliente no convite) sem espaço: quebra em qualquer ponto. */}
+                      <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
+                        {member.email} · {member.roleLabel}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <Badge classes={member.isActive ? ACTIVE_BADGE : NEUTRAL_BADGE}>
+                        {member.isActive ? 'Ativo' : 'Desativado'}
+                      </Badge>
+                      {member.roleOptions.length > 0 && (
+                        <RoleForm
+                          action={mudarPapel.bind(null, member.ulid)}
+                          roles={member.roleOptions}
+                          current={member.role}
+                          personName={member.name}
+                        />
+                      )}
+                      {member.canToggle &&
+                        (member.isActive ? (
+                          <ActionButton
+                            action={alternarUsuario.bind(null, member.ulid, false)}
+                            confirm={`Desativar ${member.name}? A pessoa perde o acesso imediatamente.`}
+                            confirmLabel="Desativar"
+                          >
+                            Desativar
+                          </ActionButton>
+                        ) : (
+                          <ActionButton action={alternarUsuario.bind(null, member.ulid, true)}>
+                            Ativar
+                          </ActionButton>
+                        ))}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="card" aria-labelledby="convites">
+              <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 id="convites" className="text-sm font-semibold">
+                  Convites pendentes
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Registro público é desabilitado: toda pessoa entra por convite.
+                </p>
+              </header>
+              {invite.canInvite && (
+                <div className="border-b border-slate-100 p-4 dark:border-slate-800">
+                  <InviteForm
+                    action={convidarEquipe}
+                    roles={invite.roles}
+                    defaultRole={invite.defaultRole}
+                  />
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                    Para convidar quem aprova pelo cliente, abra a página do cliente em Clientes.
+                  </p>
+                </div>
+              )}
+              {invitations.length === 0 ? (
+                <EmptyState title="Nenhum convite pendente">
+                  Preencha o e-mail e o papel acima para convidar alguém da equipe. O link chega por
+                  e-mail e vale por 7 dias.
+                </EmptyState>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {invitations.map((invitation) => (
+                    <li
+                      key={invitation.ulid}
+                      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      data-testid="pending-invitation"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">
+                          {invitation.name ?? invitation.email}
+                        </p>
+                        <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
+                          {invitation.email} · {invitation.roleLabel}
+                          {invitation.clientName !== null ? ` · ${invitation.clientName}` : ''} ·
+                          expira {invitation.expiresOn}
+                        </p>
+                      </div>
+                      {invitation.canRevoke && (
+                        <div className="flex gap-2">
+                          <ActionButton
+                            action={reenviarConvite.bind(null, invitation.ulid)}
+                            pendingLabel="Reenviando…"
+                          >
+                            Reenviar
+                          </ActionButton>
+                          <ActionButton
+                            action={cancelarConvite.bind(null, invitation.ulid)}
+                            confirm={`Cancelar o convite de ${invitation.email}?`}
+                            confirmLabel="Cancelar convite"
+                          >
+                            Cancelar
+                          </ActionButton>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        </PageFeedbackProvider>
+      </div>
+    </>
+  );
+}

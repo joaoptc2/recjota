@@ -1,0 +1,107 @@
+import 'server-only';
+import type { ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { getEnv } from '@/server/lib/env';
+import type { AgencyBranding } from './branding';
+import { ApprovalDeadlineMail } from './templates/approval-deadline';
+import { ApprovalDecidedMail } from './templates/approval-decided';
+import { ApprovalRequestedMail } from './templates/approval-requested';
+import {
+  type MailAttachmentRef,
+  type MailTemplateData,
+  type MailTemplateName,
+  mailTemplates,
+} from './templates/definitions';
+import { MailFrameContext } from './templates/layout';
+import {
+  CloudConnectionExpiredMail,
+  MonthlyReportReadyMail,
+  PostPublishedMail,
+  PostPublishFailedMail,
+  PostRescheduledByQuotaMail,
+  SocialAccountExpiredMail,
+  SystemAlertMail,
+} from './templates/operational-mails';
+import { PasswordResetMail } from './templates/password-reset';
+import { UserInvitedMail } from './templates/user-invited';
+
+/**
+ * Monta assunto, HTML e texto de um e-mail. Usa `react-dom/server`, que não
+ * roda na camada de Server Components do Next: este arquivo só é carregado
+ * pelo worker (processador da fila `mail`) e pelos testes — nunca importe-o
+ * de página, Server Action ou Route Handler (use `sendMail`).
+ */
+
+type Components = {
+  [N in MailTemplateName]: (props: {
+    data: MailTemplateData<N>;
+    branding: AgencyBranding;
+  }) => ReactElement;
+};
+
+const components: Components = {
+  'password-reset': PasswordResetMail,
+  'user-invited': UserInvitedMail,
+  'approval-requested': ApprovalRequestedMail,
+  'approval-deadline': ApprovalDeadlineMail,
+  'approval-decided': ApprovalDecidedMail,
+  'post-published': PostPublishedMail,
+  'post-publish-failed': PostPublishFailedMail,
+  'post-rescheduled-by-quota': PostRescheduledByQuotaMail,
+  'social-account-expired': SocialAccountExpiredMail,
+  'cloud-connection-expired': CloudConnectionExpiredMail,
+  'monthly-report-ready': MonthlyReportReadyMail,
+  'system-alert': SystemAlertMail,
+};
+
+export interface RenderedMail {
+  subject: string;
+  html: string;
+  text: string;
+  /** Anexos declarados pelo template (o worker confere se o arquivo ainda existe). */
+  attachments: MailAttachmentRef[];
+}
+
+export interface RenderMailOptions {
+  /** Instante da montagem (o ano do rodapé); injetável nos testes. */
+  now?: Date;
+}
+
+export function renderMail<N extends MailTemplateName>(
+  template: N,
+  input: unknown,
+  branding: AgencyBranding,
+  options: RenderMailOptions = {},
+): RenderedMail {
+  const definition = mailTemplates[template];
+  const data = definition.schema.parse(input) as MailTemplateData<N>;
+  const Component = components[template] as (props: {
+    data: MailTemplateData<N>;
+    branding: AgencyBranding;
+  }) => ReactElement;
+  const frame = {
+    appUrl: getEnv().APP_URL,
+    year: (options.now ?? new Date()).getUTCFullYear(),
+  };
+  const html = `<!DOCTYPE html>${renderToStaticMarkup(
+    <MailFrameContext.Provider value={frame}>
+      <Component data={data} branding={branding} />
+    </MailFrameContext.Provider>,
+  )}`;
+  const attachments =
+    'attachments' in definition && typeof definition.attachments === 'function'
+      ? (definition.attachments as (d: MailTemplateData<N>) => MailAttachmentRef[])(data)
+      : [];
+  return {
+    attachments,
+    subject: (definition.subject as (d: MailTemplateData<N>, b: AgencyBranding) => string)(
+      data,
+      branding,
+    ),
+    html,
+    text: (definition.text as (d: MailTemplateData<N>, b: AgencyBranding) => string)(
+      data,
+      branding,
+    ),
+  };
+}

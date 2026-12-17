@@ -1,0 +1,301 @@
+import 'server-only';
+import pino, { type Logger, type LoggerOptions } from 'pino';
+import { safeDatabaseErrorFields } from './db-errors';
+
+/**
+ * Log estruturado (JSON) com mascaramento de segredos em qualquer
+ * profundidade: chaves sensíveis viram "[REDACTED]" e strings com tokens em
+ * query string, cabeçalho Bearer ou JSON cru são mascaradas. Nunca confie só
+ * nisso: não passe segredos para o log de propósito.
+ */
+
+export type { Logger };
+
+export const REDACTED = '[REDACTED]';
+
+/**
+ * Chaves cujo valor nunca vai para o log (comparação sem caixa, sem "_"/"-"):
+ * o nome exato ou terminado nele. Sem `key` puro, que pegaria `settings.key`.
+ */
+export const SENSITIVE_KEYS = [
+  'access_token',
+  'refresh_token',
+  'password',
+  'pass', // auth do nodemailer, SMTP_PASS
+  'passwd',
+  'token',
+  'authorization',
+  'cookie',
+  'secret',
+  'api_key',
+  'private_key', // VAPID_PRIVATE_KEY
+  'app_key', // APP_KEY
+  'secret_key',
+  'credential',
+  'signature',
+  'p256dh', // assinatura de push
+  'auth_code',
+  'authorization_code',
+  'oauth_code',
+] as const;
+
+/**
+ * Chaves sensíveis só quando o valor é texto: `auth` (assinatura de push;
+ * `auth: { user, pass }` do nodemailer é objeto e só o `pass` sai) e `code`
+ * longo (código OAuth; códigos de erro como `23505`, `ECONNREFUSED` ou
+ * `invalid_state_transition` são curtos e continuam no log).
+ */
+const SENSITIVE_WHEN_STRING: Record<string, (value: string) => boolean> = {
+  auth: () => true,
+  code: (value) => value.length >= 32,
+};
+
+const NORMALIZED_SENSITIVE = SENSITIVE_KEYS.map((key) => normalizeKey(key));
+const MAX_DEPTH = 10;
+
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * `true` para chaves sensíveis: o nome exato ou terminado nele
+ * (`client_secret`, `igAccessToken`, `set-cookie`, `tokens`, `SMTP_PASS`,
+ * `VAPID_PRIVATE_KEY`, `credentials`), além de qualquer chave que comece com
+ * "password".
+ */
+export function isSensitiveKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  const singular = normalized.endsWith('s') ? normalized.slice(0, -1) : normalized;
+  return (
+    normalized.startsWith('password') ||
+    NORMALIZED_SENSITIVE.some(
+      (sensitive) =>
+        normalized === sensitive ||
+        normalized.endsWith(sensitive) ||
+        singular === sensitive ||
+        singular.endsWith(sensitive),
+    )
+  );
+}
+
+/** Chave sensível para este valor (inclui `auth` e `code` longo quando texto). */
+export function isSensitiveEntry(key: string, value: unknown): boolean {
+  if (isSensitiveKey(key)) {
+    return true;
+  }
+  const check = SENSITIVE_WHEN_STRING[normalizeKey(key)];
+  return check !== undefined && typeof value === 'string' && check(value);
+}
+
+const STRING_PATTERNS: Array<[RegExp, string]> = [
+  // ?access_token=...&  (URLs da Graph API, corpo form-urlencoded), inclusive
+  // com prefixo: fb_exchange_token=, id_token=, appsecret_proof=; e a chave de
+  // instalação do /primeiro-acesso (?chave=).
+  [
+    /(^|[?&;\s"'])((?:[a-z_]*_)?(?:token|secret)=|(?:appsecret_proof|password|code|chave)=)[^&#\s"';]+/gi,
+    `$1$2${REDACTED}`,
+  ],
+  // "access_token": "..." dentro de JSON cru
+  [
+    /("(?:access_token|refresh_token|id_token|client_secret|password|token|code)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
+    `$1${REDACTED}"`,
+  ],
+  // Tokens no caminho dos links do próprio sistema: redefinição de senha,
+  // convite, link mágico de aprovação (e lote) e mídia assinada para a Meta.
+  [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
+  // Authorization: Bearer xxx / Basic xxx
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`],
+];
+
+/** Mascara tokens embutidos num texto. */
+export function sanitizeString(value: string): string {
+  let result = value;
+  for (const [pattern, replacement] of STRING_PATTERNS) {
+    result = result.replace(pattern, replacement);
+  }
+  return result;
+}
+
+function isPlainObject(value: object): value is Record<string, unknown> {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Cópia de `value` com segredos mascarados, em qualquer profundidade (trata ciclos). */
+export function redactDeep(value: unknown): unknown {
+  return redactValue(value, 0, new WeakSet());
+}
+
+function redactValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (typeof value === 'string') {
+    return sanitizeString(value);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  if (depth >= MAX_DEPTH) {
+    return '[profundidade máxima]';
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return `[binário ${value.byteLength} bytes]`;
+  }
+  if (value instanceof URL) {
+    return sanitizeString(value.href);
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactValue(item, depth + 1, seen));
+    }
+    if (value instanceof Error) {
+      return redactError(value, depth, seen);
+    }
+    if (value instanceof Map) {
+      return redactEntries(value.entries(), depth, seen);
+    }
+    if (typeof Headers !== 'undefined' && value instanceof Headers) {
+      return redactEntries(value.entries(), depth, seen);
+    }
+    if (isPlainObject(value)) {
+      return redactEntries(Object.entries(value), depth, seen);
+    }
+    // Instâncias de classe: só as propriedades próprias enumeráveis.
+    return redactEntries(Object.entries(value), depth, seen);
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function redactEntries(
+  entries: Iterable<[unknown, unknown]>,
+  depth: number,
+  seen: WeakSet<object>,
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  for (const [rawKey, item] of entries) {
+    const key = String(rawKey);
+    output[key] = isSensitiveEntry(key, item) ? REDACTED : redactValue(item, depth + 1, seen);
+  }
+  return output;
+}
+
+function redactError(error: Error, depth: number, seen: WeakSet<object>): Record<string, unknown> {
+  // Erro do banco (`DrizzleQueryError`, erro do pg): só os campos sem dado — os
+  // parâmetros da consulta e o `detail` do Postgres podem trazer token, endereço
+  // de push ou e-mail (`src/server/lib/db-errors.ts`). O resto das propriedades
+  // não entra; a causa (o erro do pg) passa pelo mesmo caminho.
+  const database = safeDatabaseErrorFields(error);
+  if (database !== null) {
+    if (error.cause !== undefined) {
+      database.cause = redactValue(error.cause, depth + 1, seen);
+    }
+    return database;
+  }
+  const output: Record<string, unknown> = {
+    type: error.name,
+    message: sanitizeString(error.message),
+  };
+  if (error.stack) {
+    output.stack = sanitizeString(error.stack);
+  }
+  for (const [key, item] of Object.entries(error)) {
+    output[key] = isSensitiveEntry(key, item) ? REDACTED : redactValue(item, depth + 1, seen);
+  }
+  if (error.cause !== undefined) {
+    output.cause = redactValue(error.cause, depth + 1, seen);
+  }
+  return output;
+}
+
+/** Caminhos do redact nativo do pino (defesa extra; o mascaramento profundo roda antes). */
+function nativeRedactPaths(): string[] {
+  const paths: string[] = [];
+  for (const key of SENSITIVE_KEYS) {
+    paths.push(key, `*.${key}`, `*.*.${key}`);
+  }
+  return paths;
+}
+
+function defaultLevel(): string {
+  const configured = process.env.LOG_LEVEL?.trim();
+  if (configured) {
+    return configured;
+  }
+  return process.env.NODE_ENV === 'test' ? 'silent' : 'info';
+}
+
+export function buildLoggerOptions(overrides: LoggerOptions = {}): LoggerOptions {
+  return {
+    level: defaultLevel(),
+    base: { app: 'recjota' },
+    timestamp: pino.stdTimeFunctions.isoTime,
+    redact: { paths: nativeRedactPaths(), censor: REDACTED },
+    // Erros já chegam serializados e mascarados pelo hook abaixo (redactError).
+    serializers: { err: (value: unknown) => value },
+    formatters: {
+      level: (label) => ({ level: label }),
+      bindings: (bindings) => redactDeep(bindings) as Record<string, unknown>,
+    },
+    hooks: {
+      logMethod(args, method) {
+        const [first, ...rest] = args;
+        const safeArgs: unknown[] = [];
+        if (first instanceof Error) {
+          // logger.error(err, 'msg?'): mantém o formato { err: {...} } do pino.
+          const err = redactDeep(first) as { message?: unknown };
+          safeArgs.push({ err });
+          if (rest.length === 0) {
+            // A mensagem já redigida (a do erro do banco sai sem os parâmetros).
+            safeArgs.push(typeof err.message === 'string' ? err.message : '');
+          }
+        } else {
+          safeArgs.push(redactDeep(first));
+        }
+        for (const arg of rest) {
+          safeArgs.push(redactDeep(arg));
+        }
+        method.apply(this, safeArgs as Parameters<typeof method>);
+      },
+    },
+    ...overrides,
+  };
+}
+
+/**
+ * O pino não passa os campos de `child(bindings)` pelo `formatters.bindings`
+ * (ele o troca por um que devolve os campos como vieram): sem isto, um
+ * segredo ou um erro do banco num `child({...})` iria cru para o log. Os
+ * filhos herdam o `child` trocado (cada filho é `Object.create(pai)`).
+ */
+function redactChildBindings(instance: Logger): Logger {
+  const original = instance.child;
+  instance.child = function child(this: Logger, bindings, options) {
+    return original.call(this, redactDeep(bindings) as typeof bindings, options);
+  } as Logger['child'];
+  return instance;
+}
+
+/** Monta um logger com as opções e o mascaramento (o raiz e os testes usam). */
+export function buildLogger(
+  overrides: LoggerOptions = {},
+  destination?: pino.DestinationStream,
+): Logger {
+  const options = buildLoggerOptions(overrides);
+  return redactChildBindings(
+    destination === undefined ? pino(options) : pino(options, destination),
+  );
+}
+
+/** Logger raiz da aplicação. */
+export const logger: Logger = buildLogger();
+
+/** Logger filho com contexto fixo (ex.: `{ module: 'publishing', postId }`). */
+export function createLogger(bindings: Record<string, unknown>): Logger {
+  return logger.child(bindings);
+}

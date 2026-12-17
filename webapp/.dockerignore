@@ -1,0 +1,17 @@
+node_modules
+.next
+.tmp
+dist
+storage
+coverage
+test-results
+playwright-report
+blob-report
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+.git
+Dockerfile
+docker-compose.yml

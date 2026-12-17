@@ -1,0 +1,176 @@
+# Recjota WebApp na VPS:  cp .env.example .env  (edite)  &&  docker compose up -d --build
+#
+# Serviços: caddy (HTTPS) → web (Next.js) ; worker (BullMQ) ; postgres ; redis ;
+# backup (pg_dump diário, retenção de 14 dias). Só o caddy expõe portas.
+name: recjota
+
+x-app-environment: &app-environment
+  NODE_ENV: production
+  # URL pública derivada do domínio do Caddy (o APP_URL do .env só vale fora do Docker).
+  APP_URL: "https://${APP_DOMAIN:?defina APP_DOMAIN no .env, por exemplo app.suaagencia.com.br}"
+  # Vazio no .env = smtp (envio real). MAIL_DRIVER=log no .env só de propósito.
+  MAIL_DRIVER: "${MAIL_DRIVER:-smtp}"
+  DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
+  REDIS_URL: redis://redis:6379
+  STORAGE_PATH: /data/storage
+  BACKUP_PATH: /data/backups
+  PLAYWRIGHT_CHROMIUM_PATH: /usr/bin/chromium
+
+# Logs com rotação: sem isto o Docker usa json-file sem limite e o disco da VPS
+# enche (o Caddy grava uma linha JSON por requisição). O driver local comprime;
+# docker compose logs continua funcionando. Teto de cerca de 100 MB por container.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-app: &app
+  image: recjota-webapp:latest
+  logging: *logging
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file: .env
+  restart: unless-stopped
+  # tini como PID 1: repassa SIGTERM e recolhe processos órfãos (Chromium).
+  init: true
+
+services:
+  caddy:
+    # Versão exata, fixada de propósito: as diretivas e os prazos do docker/Caddyfile
+    # foram conferidos no Caddy 2.11.9. write_idle e read_body_idle só existem a partir
+    # do 2.11.5 (da 2.11.0 à 2.11.4 o Caddyfile é recusado e o Caddy não sobe), e uma tag
+    # flutuante (caddy:2.11) em cache numa VPS ou num espelho pode ser uma dessas. Troque
+    # de versão de propósito, conferindo o Caddyfile (ARQUITETURA §12).
+    image: caddy:2.11.9
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:?defina APP_DOMAIN no .env, por exemplo app.suaagencia.com.br}"
+      ACME_EMAIL: "${ACME_EMAIL:?defina ACME_EMAIL no .env, o e-mail do certificado HTTPS}"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    command: ["node", "server.js"]
+    environment:
+      <<: *app-environment
+      # Só o web aplica migrations no start; o worker espera por ele.
+      RUN_MIGRATIONS: "1"
+    # Encerramento gracioso: no SIGTERM (atualização, reinício) o Next para de aceitar conexões e
+    # espera as requisições em andamento — um envio de mídia ou uma exportação .zip — antes de
+    # sair. Sem isto valem os 10 s padrão do Docker e o envio em curso morre com SIGKILL no meio.
+    # 60 s cobrem um envio de 100 MB numa conexão razoável; a exportação mais longa que isso é
+    # cortada e precisa ser refeita (DEPLOY.md 10.3).
+    stop_grace_period: 60s
+    volumes:
+      - storage:/data/storage
+      - backups:/data/backups:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Verificação de vida (Postgres e Redis), não a saúde completa: com o worker parado o web
+    # continua "healthy" (sem reinício em laço e sem travar a subida do worker, que depende
+    # dele). O worker parado aparece em /api/health (503) e em Configurações (ARQUITETURA §12, §29).
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  worker:
+    <<: *app
+    command: ["node", "/app/worker/dist/worker.js"]
+    environment:
+      <<: *app-environment
+      RUN_MIGRATIONS: "0"
+    volumes:
+      - storage:/data/storage
+    # Encerramento gracioso: termina os jobs em andamento antes de sair.
+    stop_grace_period: 90s
+    depends_on:
+      web:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-recjota}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}"
+      POSTGRES_DB: ${POSTGRES_DB:-recjota}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # $$ escapa a interpolação do compose: a variável é lida dentro do container.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    logging: *logging
+    # BullMQ exige noeviction; AOF para não perder a fila num reinício.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
+    command: ["loop"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-recjota}
+      PGPASSWORD: "${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}"
+      PGDATABASE: ${POSTGRES_DB:-recjota}
+      BACKUP_DIR: /backups
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      TZ: UTC
+    volumes:
+      - ./docker/backup.sh:/usr/local/bin/backup.sh:ro
+      - backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
+  storage:
+  backups:
+  caddy_data:
+  caddy_config:
