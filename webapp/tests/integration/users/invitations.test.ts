@@ -721,7 +721,7 @@ describe('convites', () => {
       });
       const token = tokenFromMail('gil@agencia.test');
 
-      await toggleUserActive(await contextFor(owner), admin.ulid);
+      await toggleUserActive(await contextFor(owner), admin.ulid, { active: false });
       const [inactive] = await getDb().select().from(users).where(eq(users.id, admin.id));
       expect(inactive?.isActive).toBe(false);
 

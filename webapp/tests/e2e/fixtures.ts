@@ -18,8 +18,9 @@ export const DEMO = {
 
 /**
  * Usuários só do e2e (scripts/e2e-db.ts, fora do seed): um admin (o seed não
- * tem) e um alvo de desativar/reativar por projeto, para os dois projetos
- * não disputarem o mesmo registro.
+ * tem), um criador sem cliente e uma pessoa com nome e e-mail longos. O alvo de
+ * desativar/reativar é criado por cada teste (`agencyMemberOfTest`), para as
+ * repetições em paralelo não disputarem o mesmo registro (revisão E4).
  */
 export const E2E_USERS = {
   admin: { name: 'Alice Admin', email: 'admin@agencia.test' },
@@ -30,10 +31,6 @@ export const E2E_USERS = {
     name: 'Zz_Pessoa_Com_Nome_Longo_'.padEnd(120, 'n'),
     email:
       'pessoa.com.um.endereco.de.email.bem.comprido@agencia-de-marketing-com-dominio-longo.test',
-  },
-  toggleTarget: (project: string) => {
-    const label = project === 'mobile' ? 'Mobile' : 'Desktop';
-    return { name: `Alvo ${label}`, email: `alvo-${label.toLowerCase()}@agencia.test` };
   },
 } as const;
 

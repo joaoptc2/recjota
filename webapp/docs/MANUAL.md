@@ -513,7 +513,8 @@ aviso vale por aparelho: ative em cada celular ou computador que quiser.
 
 **"Usuários da agência".** Lista a equipe. "Mudar papel" troca o papel de uma
 pessoa; "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
-devolve.
+devolve. Se outra pessoa já tinha feito o mesmo (a página estava desatualizada),
+nada muda e o aviso diz como a conta está.
 
 **"Convites pendentes".** Para convidar alguém da equipe, preencha "Nome
 (opcional)", "E-mail" e "Papel" e clique em "Enviar convite". Cada convite

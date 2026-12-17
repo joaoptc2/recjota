@@ -57,6 +57,9 @@ export const MESSAGES = Object.freeze({
   lastActiveOwner:
     'Este é o único proprietário ativo. Promova outro usuário a proprietário antes de desativá-lo.',
   userReactivated: (name: string) => `${name} reativado(a).`,
+  /** Pedido de página desatualizada que já está no estado pretendido (nada muda, revisão E4). */
+  userAlreadyInactive: (name: string) => `${name} já estava desativado(a). Nada mudou.`,
+  userAlreadyActive: (name: string) => `${name} já estava ativo(a). Nada mudou.`,
   userDeactivated: (name: string) =>
     `${name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`,
   userDeactivatedLinksRevoked: (name: string) =>

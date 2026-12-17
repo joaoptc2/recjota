@@ -108,6 +108,7 @@ export async function notifyApprovalRequested(
       postUlid: post.ulid,
       version: post.currentVersion,
     }),
+    { clientUlid: client.ulid },
   );
 }
 
@@ -189,5 +190,6 @@ export async function notifyDecision(
       postUlid: post.ulid,
       version: input.postVersion,
     }),
+    { clientUlid: client.ulid },
   );
 }

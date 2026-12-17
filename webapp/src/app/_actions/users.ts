@@ -50,8 +50,9 @@ export async function reenviarConvite(invitationUlid: string) {
   return withRefresh(resendInvitationAction(invitationUlid));
 }
 
-export async function alternarUsuario(userUlid: string) {
-  return withRefresh(toggleUserActiveAction(userUlid));
+/** "Desativar" (`active` falso) ou "Ativar" (verdadeiro): o estado pretendido, não "inverter". */
+export async function alternarUsuario(userUlid: string, active: boolean) {
+  return withRefresh(toggleUserActiveAction(userUlid, active));
 }
 
 export async function mudarPapel(

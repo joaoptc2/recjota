@@ -231,11 +231,11 @@ describe('funções para Server Actions (usuários)', () => {
 
     const [invitation] = await getDb().select().from(invitations);
     expect(await revokeInvitationAction(invitation?.ulid ?? '')).toMatchObject({ ok: true });
-    expect(await toggleUserActiveAction(gestor.ulid)).toEqual({
+    expect(await toggleUserActiveAction(gestor.ulid, false)).toEqual({
       ok: true,
       message: 'Gil desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.',
     });
-    expect(await toggleUserActiveAction('01JZZZZZZZZZZZZZZZZZZZZZZZ')).toMatchObject({
+    expect(await toggleUserActiveAction('01JZZZZZZZZZZZZZZZZZZZZZZZ', false)).toMatchObject({
       ok: false,
       status: 404,
     });
@@ -248,16 +248,27 @@ describe('funções para Server Actions (usuários)', () => {
     const criador = await createUser({ role: RoleName.Criador, name: 'Carla Criadora' });
 
     await loginAction(form({ email: 'dona@agencia.test', password: FACTORY_PASSWORD }));
-    expect(await toggleUserActiveAction(criador.ulid)).toEqual({
+    expect(await toggleUserActiveAction(criador.ulid, false)).toEqual({
       ok: true,
       message: 'Carla Criadora desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.',
     });
-    expect(await toggleUserActiveAction(criador.ulid)).toEqual({
+    // Página desatualizada (outra aba já desativou): "Desativar" de novo não reativa (revisão E4).
+    expect(await toggleUserActiveAction(criador.ulid, false)).toEqual({
+      ok: true,
+      message: 'Carla Criadora já estava desativado(a). Nada mudou.',
+    });
+    expect(await toggleUserActiveAction(criador.ulid, true)).toEqual({
       ok: true,
       message: 'Carla Criadora reativado(a).',
     });
+    expect(await toggleUserActiveAction(criador.ulid, 'sim')).toMatchObject({
+      ok: false,
+      status: 422,
+      message:
+        'Não deu para saber se era para ativar ou desativar. Atualize a página e tente de novo.',
+    });
     const [me] = await getDb().select().from(users).where(eq(users.email, 'dona@agencia.test'));
-    expect(await toggleUserActiveAction(me?.ulid ?? '')).toEqual({
+    expect(await toggleUserActiveAction(me?.ulid ?? '', false)).toEqual({
       ok: false,
       message: 'Você não pode desativar a própria conta. Peça a outro administrador.',
       errors: {},
@@ -266,7 +277,7 @@ describe('funções para Server Actions (usuários)', () => {
 
     resetFakeRequest();
     await loginAction(form({ email: 'admin@agencia.test', password: FACTORY_PASSWORD }));
-    expect(await toggleUserActiveAction(otherOwner.ulid)).toEqual({
+    expect(await toggleUserActiveAction(otherOwner.ulid, false)).toEqual({
       ok: false,
       message: 'Só o proprietário da agência pode desativar outro proprietário.',
       errors: {},

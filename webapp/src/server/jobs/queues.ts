@@ -122,6 +122,12 @@ export const jobDefinitions = {
       body: z.string().max(400),
       url: z.string().regex(/^\/(?!\/)/, 'caminho do próprio site, começando com /'),
       tag: z.string().min(1).max(64),
+      // ULID do cliente de que o aviso fala (não vai ao aparelho): o marcador da exclusão LGPD
+      // (`purgeClientPushJobs`) e da conferência do worker (`processSendPush`, ARQUITETURA §30).
+      clientUlid: z
+        .string()
+        .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/)
+        .optional(),
     }),
   },
 

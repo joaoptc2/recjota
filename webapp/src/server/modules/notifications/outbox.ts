@@ -61,9 +61,13 @@ export class MailOutbox {
     this.items.push({ template, to, data, clientUlid: about.clientUlid ?? null } as PendingMail);
   }
 
-  /** Aviso no aparelho para o usuário (só sai se ele tiver aparelho inscrito e o push estiver ligado). */
-  push(userId: number, message: PushMessage): void {
-    this.pushes.push({ userId, message });
+  /**
+   * Aviso no aparelho para o usuário (só sai se ele tiver aparelho inscrito e o push estiver
+   * ligado). Todo aviso fala de um cliente e leva o ULID dele (`about.clientUlid`, o marcador da
+   * exclusão LGPD, como no e-mail; ARQUITETURA §30).
+   */
+  push(userId: number, message: PushMessage, about: { clientUlid: string }): void {
+    this.pushes.push({ userId, message, clientUlid: about.clientUlid });
   }
 
   /**

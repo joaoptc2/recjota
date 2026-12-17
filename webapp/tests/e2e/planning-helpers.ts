@@ -53,6 +53,26 @@ export async function ownerOfTest(label: string): Promise<string> {
   return email;
 }
 
+/**
+ * Pessoa da equipe só do teste (criador, ativa, com sufixo aleatório): alvo de desativar/reativar
+ * que nenhum outro teste, repetição (`--repeat-each`) ou worker toca (revisão E4; antes era um alvo
+ * fixo por projeto do Playwright, e as repetições em paralelo se atropelavam).
+ */
+export async function agencyMemberOfTest(label: string): Promise<{ name: string; email: string }> {
+  const tag = suffix();
+  const person = { name: `Alvo ${label} ${tag}`, email: `alvo-${label}-${tag}@agencia-e2e.test` };
+  await withDatabase((db) =>
+    db.query(
+      `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
+         locale, is_active)
+       select $1, $2, $3, now(), password, 'agency', 'criador', 'America/Sao_Paulo', 'pt_BR', true
+         from users where email = $4`,
+      [newUlid(), person.name, person.email, DEMO.owner.email],
+    ),
+  );
+  return person;
+}
+
 export interface E2eClient {
   id: number;
   ulid: string;

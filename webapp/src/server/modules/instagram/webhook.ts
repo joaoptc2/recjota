@@ -6,7 +6,8 @@ import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { MorphType, socialAccounts } from '@/server/db/schema';
-import { enqueue, JobName } from '@/server/jobs/queues';
+import { removeQueuedJobs } from '@/server/jobs/purge';
+import { enqueue, JobName, QueueName } from '@/server/jobs/queues';
 import { hmacSign, safeEqual } from '@/server/lib/crypto';
 import { getEnv } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
@@ -235,4 +236,52 @@ export async function processInstagramWebhook(
     }
   }
   return recorded;
+}
+
+/**
+ * O job `process-instagram-webhook` traz evento de uma destas contas (`entry[].id` =
+ * `social_accounts.external_id`)? O evento guarda texto de terceiros sobre a conta (comentário,
+ * @ de quem comentou).
+ */
+export function webhookJobMentionsAccounts(
+  data: unknown,
+  externalIds: ReadonlySet<string>,
+): boolean {
+  const payload = (data as { payload?: unknown } | null)?.payload;
+  const entries =
+    payload !== null && typeof payload === 'object'
+      ? (payload as { entry?: unknown }).entry
+      : undefined;
+  return (
+    Array.isArray(entries) &&
+    entries.some(
+      (entry) =>
+        entry !== null &&
+        typeof entry === 'object' &&
+        externalIds.has(idText((entry as { id?: unknown }).id)),
+    )
+  );
+}
+
+/**
+ * Exclusão LGPD (ARQUITETURA §30; revisão E4): tira da fila `default` os eventos ainda não
+ * processados ou falhos (7 dias) das contas do cliente excluído. Sem isso, o "Tentar de novo"
+ * gravava depois da exclusão a auditoria do evento — sem conta, com o comentário — por 365 dias.
+ * Devolve quantos saíram; Redis fora lança.
+ */
+export async function purgeAccountWebhookJobs(
+  externalIds: ReadonlySet<string>,
+  logger: Logger,
+): Promise<number> {
+  if (externalIds.size === 0) {
+    return 0;
+  }
+  return removeQueuedJobs(
+    QueueName.Default,
+    (job) =>
+      job.name === JobName.ProcessInstagramWebhook &&
+      webhookJobMentionsAccounts(job.data, externalIds),
+    logger,
+    'Exclusão LGPD: evento do Instagram não saiu da fila',
+  );
 }

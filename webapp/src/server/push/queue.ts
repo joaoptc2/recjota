@@ -17,6 +17,12 @@ const log = createLogger({ component: 'push' });
 export interface QueuedPush {
   userId: number;
   message: PushMessage;
+  /**
+   * ULID do cliente de que o aviso fala: vai no job (não ao aparelho), como o `clientUlid` do
+   * e-mail — a exclusão LGPD tira o job da fila por ele e o worker descarta o aviso de cliente que
+   * não existe mais (ARQUITETURA §30).
+   */
+  clientUlid?: string | null;
 }
 
 /**
@@ -46,7 +52,11 @@ export async function preparePushes(
       .filter((item) => subscribed.has(item.userId))
       .map((item) => ({
         name: JobName.SendPush,
-        payload: { userId: item.userId, ...item.message },
+        payload: {
+          userId: item.userId,
+          ...item.message,
+          ...(item.clientUlid ? { clientUlid: item.clientUlid } : {}),
+        },
       })),
     failed: 0,
   };

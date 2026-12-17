@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto';
 import type { Locator, Page, Route, TestInfo } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
+import {
+  agencyMemberOfTest,
+  ownerOfTest,
+  planningClient,
+  suffix,
+  withDatabase,
+} from './planning-helpers';
 
 /**
  * Fluxos de clientes e usuários (Fase B, passo 1), no celular (390 px) e no
@@ -427,43 +433,81 @@ test('Configurações: owner vê equipe e convites; cor inválida mostra o erro 
 
 test('owner troca o papel de uma pessoa do cliente e o retorno aparece no topo', async ({
   page,
-  isMobile,
 }) => {
-  // Muda um usuário do seed: só num projeto, para os dois não disputarem o mesmo registro.
-  test.skip(isMobile, 'roda só no desktop');
-  await login(page, DEMO.owner.email);
+  // Cliente e pessoa só deste teste (sufixo aleatório): as repetições em paralelo e os dois
+  // projetos não disputam o mesmo registro (lição 1; antes era a Júlia do seed, só no desktop).
+  const tag = suffix();
+  const client = await planningClient(`Papel ${tag}`, []);
+  const person = { name: `Júlia ${tag}`, email: `leitora-${tag}@cliente-e2e.test` };
+  await withDatabase(async (db) => {
+    const { rows } = await db.query<{ id: string }>(
+      `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
+         locale, is_active)
+       select $1, $2, $3, now(), password, 'client', 'client_viewer', 'America/Sao_Paulo',
+         'pt_BR', true
+         from users where email = $4
+       returning id`,
+      [newUlid(), person.name, person.email, DEMO.owner.email],
+    );
+    await db.query(
+      `insert into client_user (client_id, user_id, role) values ($1, $2, 'client_viewer')`,
+      [client.id, Number(rows[0]?.id)],
+    );
+  });
+  await login(page, await ownerOfTest('papel'));
   await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/clientes');
-  await page.getByRole('link', { name: 'Bonsai Studio' }).filter({ visible: true }).first().click();
-  const julia = page.getByRole('listitem').filter({ hasText: 'leitor@bonsai.test' });
+  await page.goto(`/painel/clientes/${client.ulid}`);
+  const julia = page.getByRole('listitem').filter({ hasText: person.email });
   await expect(julia).toContainText('Visualizador do cliente');
 
   await waitForHydration(julia.getByRole('button', { name: 'Mudar papel' }));
-  await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_admin');
+  await julia.getByLabel(`Papel de ${person.name}`).selectOption('client_admin');
   // Pelo teclado: o botão continua montado e focado quando o papel muda (só a lista é recriada).
   const change = julia.getByRole('button', { name: /^(Mudar papel|Salvando…)$/ });
   await change.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-success')).toHaveText(
-    'Júlia do Bonsai agora é Aprovador do cliente.',
+    `${person.name} agora é Aprovador do cliente.`,
   );
   await expect(julia).toContainText('Aprovador do cliente');
-  await expect(julia.getByLabel('Papel de Júlia do Bonsai')).toHaveValue('client_admin');
+  await expect(julia.getByLabel(`Papel de ${person.name}`)).toHaveValue('client_admin');
   await expect(change).toHaveText('Mudar papel');
   await expect(change).toBeFocused();
 
-  await julia.getByLabel('Papel de Júlia do Bonsai').selectOption('client_viewer');
+  await julia.getByLabel(`Papel de ${person.name}`).selectOption('client_viewer');
   await julia.getByRole('button', { name: 'Mudar papel' }).click();
   await expect(page.getByTestId('page-success')).toHaveText(
-    'Júlia do Bonsai agora é Visualizador do cliente. Os links de aprovação enviados a essa pessoa deixaram de valer.',
+    `${person.name} agora é Visualizador do cliente. Os links de aprovação enviados a essa pessoa deixaram de valer.`,
   );
 });
 
+/** O foco nunca cai no `<body>` depois de uma ação da lista (lição 8). */
+async function expectFocusKept(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.activeElement !== null && document.activeElement !== document.body,
+      ),
+    )
+    .toBe(true);
+}
+
+async function isActiveInDatabase(email: string): Promise<boolean | null> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ is_active: boolean }>(
+      'select is_active from users where email = $1',
+      [email],
+    );
+    return rows[0]?.is_active ?? null;
+  });
+}
+
 test('Configurações: desativar pede confirmação, reativar não; retornos no alerta do topo (AUTH-122, AUTH-123, TELAS-083)', async ({
   page,
-}, testInfo) => {
-  const target = E2E_USERS.toggleTarget(testInfo.project.name);
-  await login(page, DEMO.owner.email);
+}) => {
+  // Alvo e dona só deste teste: as repetições em paralelo não mexem no mesmo registro (lição 1).
+  const target = await agencyMemberOfTest('toggle');
+  await login(page, await ownerOfTest('toggle'));
   await expect(page).toHaveURL(/\/painel$/);
   await page.goto('/painel/configuracoes');
   const row = page.getByTestId('agency-user').filter({ hasText: target.email });
@@ -481,12 +525,54 @@ test('Configurações: desativar pede confirmação, reativar não; retornos no 
     `${target.name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`,
   );
   await expect(row).toContainText('Desativado');
+  await expectFocusKept(page);
 
   // Reativar não pede confirmação.
   await row.getByRole('button', { name: 'Ativar' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTestId('page-success')).toHaveText(`${target.name} reativado(a).`);
   await expect(row.getByRole('button', { name: 'Desativar' })).toBeVisible();
+  await expectFocusKept(page);
+  expect(await isActiveInDatabase(target.email)).toBe(true);
+});
+
+test('Configurações com a página desatualizada: "Desativar" num usuário que outra aba já desativou não o reativa; a mensagem diz o estado atual e a tela se atualiza (revisão E4)', async ({
+  page,
+}) => {
+  const target = await agencyMemberOfTest('aba-velha');
+  await login(page, await ownerOfTest('aba-velha'));
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/configuracoes');
+  // A outra aba (mesma sessão) abre a lista com a pessoa ainda ativa.
+  const other = await page.context().newPage();
+  await other.goto('/painel/configuracoes');
+  const staleRow = page.getByTestId('agency-user').filter({ hasText: target.email });
+  const otherRow = other.getByTestId('agency-user').filter({ hasText: target.email });
+  await expect(staleRow).toContainText('Ativo');
+  await expect(otherRow).toContainText('Ativo');
+
+  // Na outra aba, alguém desativa.
+  await waitForHydration(otherRow.getByRole('button', { name: 'Desativar' }));
+  await otherRow.getByRole('button', { name: 'Desativar' }).click();
+  await other.getByRole('dialog').getByRole('button', { name: 'Desativar' }).click();
+  await expect(other.getByTestId('page-success')).toHaveText(
+    `${target.name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`,
+  );
+  await other.close();
+
+  // A primeira aba, sem recarregar, ainda mostra "Ativo" e o botão "Desativar".
+  await expect(staleRow).toContainText('Ativo');
+  await waitForHydration(staleRow.getByRole('button', { name: 'Desativar' }));
+  await staleRow.getByRole('button', { name: 'Desativar' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Desativar' }).click();
+  await expect(page.getByTestId('page-success')).toHaveText(
+    `${target.name} já estava desativado(a). Nada mudou.`,
+  );
+  // A tela passa ao estado real; a pessoa continua desativada.
+  await expect(staleRow).toContainText('Desativado');
+  await expect(staleRow.getByRole('button', { name: 'Ativar' })).toBeVisible();
+  await expectFocusKept(page);
+  expect(await isActiveInDatabase(target.email)).toBe(false);
 });
 
 test('Configurações: admin que tenta desativar o proprietário recebe o erro no alerta vermelho do topo (AUTH-121, AUTH-329)', async ({

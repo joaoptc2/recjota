@@ -63,15 +63,13 @@ async function clearRedis(redisUrl: string, prefix: string): Promise<void> {
 }
 
 /**
- * Usuários só do e2e (fora do seed de demonstração), para fluxos que mudam
- * estado sem disputar registro com os testes paralelos: um alvo de
- * desativar/reativar por projeto do Playwright, um admin (o seed não tem) e
- * uma pessoa com nome e e-mail longos sem espaço (telas que não podem
- * alargar a 390 px). Os mesmos dados ficam em tests/e2e/fixtures.ts.
+ * Usuários só do e2e (fora do seed de demonstração): um admin (o seed não
+ * tem), um criador sem cliente e uma pessoa com nome e e-mail longos sem
+ * espaço (telas que não podem alargar a 390 px). Os mesmos dados ficam em
+ * tests/e2e/fixtures.ts. O alvo de desativar/reativar é criado por cada teste
+ * (`agencyMemberOfTest`, tests/e2e/planning-helpers.ts).
  */
 export const E2E_USERS = [
-  { name: 'Alvo Mobile', email: 'alvo-mobile@agencia.test', role: 'criador' },
-  { name: 'Alvo Desktop', email: 'alvo-desktop@agencia.test', role: 'criador' },
   { name: 'Alice Admin', email: 'admin@agencia.test', role: 'admin' },
   // Nunca é vinculada a cliente nenhum (o "Novo post" sem cliente e o 403 do post alheio).
   { name: 'Criador Sem Cliente', email: 'sem-cliente@agencia.test', role: 'criador' },

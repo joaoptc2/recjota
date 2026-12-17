@@ -1,13 +1,6 @@
 import 'server-only';
-import type { Job } from 'bullmq';
-import {
-  getQueue,
-  getRedis,
-  QueueName,
-  REDIS_COMMAND_TIMEOUT_MS,
-  whenRedisReady,
-  withTimeout,
-} from '@/server/jobs/queues';
+import { removeQueuedJobs, ulidsIn } from '@/server/jobs/purge';
+import { QueueName } from '@/server/jobs/queues';
 import type { Logger } from '@/server/lib/logger';
 
 /**
@@ -22,7 +15,8 @@ import type { Logger } from '@/server/lib/logger';
  * (`clientUlid`, fora dos dados do template; `prepareMail` recusa o que não leva), porque o pedido
  * e o prazo de aprovação e o convite não trazem ULID nenhum nos dados (só o link com o token);
  * os jobs de antes do marcador ainda são achados pelo ULID nas URLs, pelo anexo ou pelo
- * destinatário removido.
+ * destinatário removido. O `request-password-reset` (mesma fila, só o e-mail digitado) de uma
+ * pessoa removida também sai (revisão E4): falho, ele guardava o e-mail dela por 14 dias.
  */
 
 export interface ClientMailMarkers {
@@ -34,15 +28,9 @@ export interface ClientMailMarkers {
   emails: ReadonlySet<string>;
 }
 
-/** ULID (Crockford base32 em maiúsculas), como sai nas URLs. */
-const ULID_LIKE = /[0-9A-HJKMNP-TV-Z]{26}/g;
-
-/** Estados em que o job ainda pode ser entregue (ou reenviado pelo "Tentar de novo"). */
-const PURGEABLE_STATES = ['waiting', 'delayed', 'prioritized', 'failed'] as const;
-
 /**
- * O job de e-mail cita o cliente (o marcador `clientUlid`, URL com ULID dele, anexo dele ou
- * destinatário removido)?
+ * O job da fila `mail` cita o cliente (o marcador `clientUlid`, URL com ULID dele, anexo dele,
+ * destinatário removido ou, no `request-password-reset`, o e-mail de uma pessoa removida)?
  */
 export function mailJobMentionsClient(data: unknown, markers: ClientMailMarkers): boolean {
   const marker = (data as { clientUlid?: unknown } | null)?.clientUlid;
@@ -53,44 +41,28 @@ export function mailJobMentionsClient(data: unknown, markers: ClientMailMarkers)
   if (text.includes(`"${markers.storagePrefix}`)) {
     return true;
   }
-  for (const match of text.matchAll(ULID_LIKE)) {
-    if (markers.ulids.has(match[0])) {
-      return true;
-    }
+  if (ulidsIn(text).some((ulid) => markers.ulids.has(ulid))) {
+    return true;
   }
-  const to = (data as { to?: unknown } | null)?.to;
-  return (
-    Array.isArray(to) &&
-    to.some((address) => typeof address === 'string' && markers.emails.has(address.toLowerCase()))
-  );
+  const removed = (address: unknown) =>
+    typeof address === 'string' && markers.emails.has(address.toLowerCase());
+  const { to, email } = (data ?? {}) as { to?: unknown; email?: unknown };
+  return (Array.isArray(to) && to.some(removed)) || removed(email);
 }
 
 /**
- * Tira da fila `mail` os jobs (esperando — inclusive com a fila pausada —, atrasados ou falhos) que citam o cliente.
- * Job em andamento não sai (está travado pelo worker). Devolve quantos saíram; Redis fora lança.
+ * Tira da fila `mail` os jobs (esperando — inclusive com a fila pausada —, atrasados, priorizados
+ * ou falhos) que citam o cliente. Job em andamento não sai (está travado pelo worker). Devolve
+ * quantos saíram; Redis fora lança.
  */
 export async function purgeClientMailJobs(
   markers: ClientMailMarkers,
   logger: Logger,
 ): Promise<number> {
-  await whenRedisReady(getRedis(), REDIS_COMMAND_TIMEOUT_MS);
-  const queue = getQueue(QueueName.Mail);
-  const jobs: Array<Job | undefined> = await withTimeout(
-    queue.getJobs([...PURGEABLE_STATES], 0, -1),
-    REDIS_COMMAND_TIMEOUT_MS * 5,
+  return removeQueuedJobs(
+    QueueName.Mail,
+    (job) => mailJobMentionsClient(job.data, markers),
+    logger,
+    'Exclusão LGPD: e-mail não saiu da fila',
   );
-  let removed = 0;
-  for (const job of jobs) {
-    if (job === undefined || !mailJobMentionsClient(job.data, markers)) {
-      continue;
-    }
-    try {
-      await withTimeout(job.remove(), REDIS_COMMAND_TIMEOUT_MS);
-      removed += 1;
-    } catch (error) {
-      // Em andamento (travado pelo worker) ou já removido: só o id no log.
-      logger.warn({ err: error, job_id: job.id }, 'Exclusão LGPD: e-mail não saiu da fila');
-    }
-  }
-  return removed;
 }

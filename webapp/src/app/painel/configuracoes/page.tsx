@@ -127,14 +127,14 @@ export default async function SettingsPage() {
                       {member.canToggle &&
                         (member.isActive ? (
                           <ActionButton
-                            action={alternarUsuario.bind(null, member.ulid)}
+                            action={alternarUsuario.bind(null, member.ulid, false)}
                             confirm={`Desativar ${member.name}? A pessoa perde o acesso imediatamente.`}
                             confirmLabel="Desativar"
                           >
                             Desativar
                           </ActionButton>
                         ) : (
-                          <ActionButton action={alternarUsuario.bind(null, member.ulid)}>
+                          <ActionButton action={alternarUsuario.bind(null, member.ulid, true)}>
                             Ativar
                           </ActionButton>
                         ))}

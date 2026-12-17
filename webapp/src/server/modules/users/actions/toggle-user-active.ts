@@ -9,14 +9,24 @@ import { RoleName } from '@/server/authz/roles';
 import { linkedClientIds } from '@/server/authz/tenancy';
 import { withTransaction } from '@/server/db/client';
 import { users } from '@/server/db/schema';
-import { DomainError, NotFoundError } from '@/server/lib/errors';
+import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
+import { SET_USER_ACTIVE_MESSAGES, setUserActiveSchema } from '@/shared/schemas/users';
 import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
 
 /**
  * Desativa/reativa um usuário da agência (ToggleUserActive do Laravel,
- * AUTH-046 a AUTH-050, AUTH-056). Só alterna `is_active`; nada é apagado.
+ * AUTH-046 a AUTH-050, AUTH-056). Só muda `is_active`; nada é apagado.
+ *
+ * **Estado pretendido (divergência, revisão E4; ARQUITETURA §16):** o pedido diz o que quer
+ * (`active: false` em "Desativar", `true` em "Ativar"), validado com Zod. O Laravel invertia o
+ * estado que encontrava: com a página desatualizada (dois administradores, outra aba), tocar em
+ * "Desativar" num usuário que outra pessoa já tinha desativado o **reativava**, logo depois de
+ * confirmar "Desativar X? A pessoa perde o acesso imediatamente." — e desfazia a desativação de
+ * uma conta comprometida. Se o estado já é o pretendido, nada muda (sem auditoria, sem revogar
+ * nada de novo) e a resposta diz o estado atual; a tela atualiza para ele. A busca (404) e a
+ * policy (403) valem sempre; as regras abaixo só quando há mudança de fato:
  * - ninguém altera o próprio estado;
  * - desativar owner ativo exige ser owner, e o último owner ativo nunca é
  *   desativado (reativar owner não tem restrição);
@@ -35,12 +45,18 @@ import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
 export async function toggleUserActive(
   ctx: RequestContext,
   targetUlid: string,
+  input: unknown,
   now: Date = new Date(),
-): Promise<{ user: AuthUser; message: string }> {
+): Promise<{ user: AuthUser; message: string; changed: boolean }> {
   const actor = requireContextUser(ctx);
   if (!isUlid(targetUlid)) {
     throw new NotFoundError(MESSAGES.userNotFound);
   }
+  const parsed = setUserActiveSchema.safeParse(input);
+  if (!parsed.success) {
+    throw ValidationError.fromIssues(parsed.error.issues, SET_USER_ACTIVE_MESSAGES.invalidIntent);
+  }
+  const { active } = parsed.data;
 
   return withTransaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${OWNER_GUARD_LOCK})`);
@@ -58,6 +74,17 @@ export async function toggleUserActive(
       type: target.type,
       clientIds: await linkedClientIds(target.id, tx),
     });
+
+    if (target.isActive === active) {
+      // Página desatualizada: já está como pedido. Nada muda, nada é auditado nem revogado.
+      return {
+        user: toAuthUser(target),
+        message: active
+          ? MESSAGES.userAlreadyActive(target.name)
+          : MESSAGES.userAlreadyInactive(target.name),
+        changed: false,
+      };
+    }
 
     if (target.id === actor.id) {
       throw new DomainError(MESSAGES.cannotToggleSelf, { code: 'cannot_toggle_self', status: 422 });
@@ -89,7 +116,7 @@ export async function toggleUserActive(
 
     const [updated] = await tx
       .update(users)
-      .set({ isActive: !target.isActive })
+      .set({ isActive: active })
       .where(eq(users.id, target.id))
       .returning();
     if (updated === undefined) {
@@ -117,6 +144,7 @@ export async function toggleUserActive(
         : revokedLinks > 0
           ? MESSAGES.userDeactivatedLinksRevoked(updated.name)
           : MESSAGES.userDeactivated(updated.name),
+      changed: true,
     };
   });
 }

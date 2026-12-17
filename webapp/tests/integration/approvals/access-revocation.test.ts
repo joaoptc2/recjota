@@ -363,7 +363,7 @@ describe('link mágico de quem perde o acesso', () => {
       expiresAt: new Date(T0.getTime() - HOUR),
     });
 
-    const result = await toggleUserActive(ctx, s.gestor.ulid, T1);
+    const result = await toggleUserActive(ctx, s.gestor.ulid, { active: false }, T1);
     expect(result.message).toBe(
       'Gabriel Gestor desativado(a). Ele(a) não consegue mais entrar e os links de aprovação enviados a ele(a) deixaram de valer; nada foi apagado.',
     );
@@ -379,10 +379,10 @@ describe('link mágico de quem perde o acesso', () => {
     await expectRevoked(valid.token, post.ulid);
 
     // Reativar não mexe em link nenhum; desativar sem links usa o texto do Laravel.
-    expect((await toggleUserActive(ctx, s.gestor.ulid, T1)).message).toBe(
+    expect((await toggleUserActive(ctx, s.gestor.ulid, { active: true }, T1)).message).toBe(
       'Gabriel Gestor reativado(a).',
     );
-    expect((await toggleUserActive(ctx, s.criador.ulid, T1)).message).toBe(
+    expect((await toggleUserActive(ctx, s.criador.ulid, { active: false }, T1)).message).toBe(
       'Carla Criadora desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.',
     );
 
@@ -391,7 +391,9 @@ describe('link mágico de quem perde o acesso', () => {
     if (approver === undefined) {
       throw new Error('cenário sem aprovador');
     }
-    expect(await rejection(toggleUserActive(ctx, approver.ulid, T1))).toBeInstanceOf(NotFoundError);
+    expect(
+      await rejection(toggleUserActive(ctx, approver.ulid, { active: false }, T1)),
+    ).toBeInstanceOf(NotFoundError);
   });
 
   it('envio que chega durante a remoção espera por ela e não emite link para quem saiu', async () => {

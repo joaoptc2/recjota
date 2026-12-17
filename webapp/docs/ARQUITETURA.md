@@ -1647,9 +1647,11 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   outra. Os arquivos enviados (logos) vão para `.tmp/e2e-storage-<porta>`
   (`STORAGE_PATH` absoluto: o standalone muda o diretório atual), esvaziada
   pelo `scripts/e2e-db.ts` a cada execução. O mesmo script cria, além do seed,
-  usuários só do e2e (`E2E_USERS` em `tests/e2e/fixtures.ts`): um admin e um
-  alvo de desativar/reativar por projeto, para os dois projetos não
-  disputarem o mesmo registro. Desde o passo de mídia, o `e2e-server.mjs`
+  usuários só do e2e (`E2E_USERS` em `tests/e2e/fixtures.ts`): um admin, um
+  criador sem cliente e uma pessoa com nome e e-mail longos. O alvo de
+  desativar/reativar é criado por cada teste com sufixo aleatório
+  (`agencyMemberOfTest`, `tests/e2e/planning-helpers.ts`; revisão E4): o alvo
+  fixo por projeto se atropelava com `--repeat-each` e vários workers. Desde o passo de mídia, o `e2e-server.mjs`
   sobe também o **worker** (tsx, mesmo banco, Redis e `STORAGE_PATH`), para
   as miniaturas das mídias enviadas no e2e (`E2E_WORKER=0` desliga). Cada
   teste manda um IP próprio em `X-Forwarded-For` (`tests/e2e/fixtures.ts`,
@@ -2161,7 +2163,30 @@ Decisões e diferenças em relação ao Laravel:
   o link só é emitido a aprovadores do cliente, isso só alcança link desse
   e-mail vindo de outro caminho (dado importado do Laravel), e só então o
   retorno acrescenta "os links de aprovação enviados a ele(a) deixaram de
-  valer" (sem link, o texto do Laravel, AUTH-122).
+  valer" (sem link, o texto do Laravel, AUTH-122). **Estado pretendido
+  (decisão, divergência do `ToggleUserActive` do Laravel, revisão E4,
+  AUTH-046):** "Desativar" manda `active: false` e "Ativar" manda `true`
+  (`alternarUsuario(ulid, active)` → `toggleUserActive(ctx, ulid, { active })`,
+  validado com Zod em `setUserActiveSchema`). O Laravel invertia o estado que
+  encontrava: com a página desatualizada (dois administradores, outra aba),
+  tocar em "Desativar" num usuário que outra pessoa já desativou o
+  **reativava**, logo depois de confirmar "Desativar X? A pessoa perde o
+  acesso imediatamente." — e desfazia a desativação de um colaborador
+  desligado ou de uma conta comprometida. Agora, se o estado já é o pedido,
+  nada muda (sem auditoria nova, sem revogar nada de novo) e o retorno é
+  neutro e diz o estado atual ("{nome} já estava desativado(a). Nada mudou." /
+  "{nome} já estava ativo(a). Nada mudou."); a tela se atualiza para o estado
+  real. A busca (404 para usuário do cliente ou inexistente) e a policy (403)
+  valem sempre; as regras da mudança (não alterar a si mesmo, só owner
+  desativa owner, último owner ativo, revogar os links) só quando há mudança
+  de fato. Estado ausente ou inválido → 422 "Não deu para saber se era para
+  ativar ou desativar. Atualize a página e tente de novo."
+  (`tests/integration/users/toggle-user-active.test.ts`: "página
+  desatualizada: "Desativar" num usuário que outra pessoa já desativou não o
+  reativa; responde o estado atual, sem auditoria nova e sem revogar nada de
+  novo (revisão E4)"; e2e `clientes.spec.ts`: "Configurações com a página
+  desatualizada: "Desativar" num usuário que outra aba já desativou não o
+  reativa; a mensagem diz o estado atual e a tela se atualiza (revisão E4)").
 - **Reenviar convite** (no Laravel, convidar de novo o mesmo e-mail): exige
   poder cancelar o convite (`revoke`, mesmo escopo), recusa aceito ou
   cancelado (409; vencido pode) e faz um convite novo pelo `inviteUser`, que
@@ -4826,7 +4851,10 @@ no portal). Onde mora cada coisa:
   desligado). O worker (`sendPushToUser`) monta a requisição cifrada com o
   `generateRequestDetails` do `web-push` (TTL 24 h, urgência normal) e manda
   pelo `fetch` global, com 10 s de limite e sem seguir redirecionamento — é o
-  `fetch` que os testes interceptam com o `MockAgent`. Resposta 404 ou 410
+  `fetch` que os testes interceptam com o `MockAgent`. O job leva também o
+  marcador `clientUlid` (não vai ao aparelho), e o worker descarta, antes de
+  enviar, o aviso de post ou cliente que não existe mais ou foi arquivado
+  (exclusão LGPD, seção 30, revisão E4). Resposta 404 ou 410
   apaga a inscrição; sucesso grava `last_used_at`; outro erro só vai para o
   log, com o **host** do serviço (o endereço inteiro funciona como
   credencial). Inscrição de sessão vencida é apagada sem envio; chave que
@@ -7144,7 +7172,9 @@ CLI de manutenção, do D4a (seção 31); o DEPLOY.md, do D4b (seção 32).
   e-mails com link secreto (`sensitive`) usam `removeOnFail: true`: nunca
   aparecem na lista, para o token não ficar no Redis, mas cada falha entra
   na contagem própria (seção 8.1), que o batimento põe no alerta com o texto
-  próprio (acima).
+  próprio (acima). Os de um cliente excluído de vez que guardam dado dele além
+  de ids saem antes, na própria exclusão (seção 30; lista por tipo de job em
+  "Contratos para a D3b/D4", abaixo).
 - **"Fila"** = `waiting` + `prioritized` de todas as filas: os atrasados
   (inclusive as próximas execuções dos agendadores) e os ativos ficam de fora
   (no Laravel, toda a tabela `jobs`; CLIENTES-059).
@@ -7315,14 +7345,22 @@ pendência 2 da D3b).
 ### Contratos para a D3b/D4
 
 - **D3b (LGPD) — cumprido (seção 30):** a exclusão apaga `reports`/`report_requests`
-  pelas FKs e os arquivos por `reportPathsOfClients`. Os jobs falhados de um
-  cliente excluído que não são e-mail continuam na lista até sair por idade
-  (o payload deles só tem ids), e "Tentar de novo" num deles termina limpo: o
+  pelas FKs e os arquivos por `reportPathsOfClients`. **Jobs de um cliente
+  excluído, por tipo (conferido na revisão E4):** os que só levam ids —
+  publicação (`postId` e versão), métricas (`socialAccountId` e data, ou
+  `postId`), PDF mensal (`clientId`, mês, pedido e quem pediu), miniatura
+  (`assetId`), importação da nuvem (ids e o id do arquivo no provedor),
+  lembrete de aprovação e rotinas (sem dados), batimento — continuam na lista
+  de falhados até sair por idade, e "Tentar de novo" num deles termina limpo: o
   PDF diz que não é mais necessário e só sai da lista; a miniatura (e os outros
   jobs que acham o registro sumido) termina `skipped`, sem recriar arquivo nem
-  linha. Os `send-mail` do cliente — que guardam e-mails, o nome do cliente e
-  a legenda, não só ids — saem do Redis na própria exclusão, falhos ou ainda na
-  fila (`purgeClientMailJobs`, seção 30). A tela de
+  linha. Os que guardam dado do cliente além de ids saem do Redis na própria
+  exclusão, falhos ou ainda na fila (seção 30): `send-mail` (e-mails, nome do
+  cliente, legenda; `purgeClientMailJobs`), `request-password-reset` (o e-mail
+  de uma pessoa removida, na mesma limpeza da fila `mail`), `send-push` (título
+  com o nome do cliente e começo da legenda; `purgeClientPushJobs`, revisão E4)
+  e `process-instagram-webhook` (o evento da Meta das contas do cliente, com
+  texto de terceiros; `purgeAccountWebhookJobs`, revisão E4). A tela de
   auditoria não existe no Laravel (só a exportação) e não existe aqui (seção
   30, "Auditoria na tela").
 - **D4 — importador — cumprido no passo D4a (seção 31):** **não** copie `system_heartbeats` (a primeira execução
@@ -7652,6 +7690,46 @@ cliente arquivado ou excluído.
   aprova outro cliente, convite a quem ainda não tem conta) saem da fila pelo marcador do cliente;
   os do outro cliente ficam (revisão E3, LGPD-EMAIL-FALHO-REENVIADO)";
   `tests/unit/mail/client-marker.test.ts`).
+- **Avisos no aparelho e os outros jobs com dado do cliente (revisão E4,
+  LGPD-PUSH-FALHO-REENVIADO):** o `send-push` guarda o título ("Post não publicado — {cliente}",
+  "Aprovação pendente — {cliente}", "{quem} aprovou um post — {cliente}") e o começo da legenda;
+  falho, ficava 14 dias no Redis, e o "Tentar de novo" da Saúde do sistema o devolvia à fila
+  depois da exclusão — o worker entregava a quem continua inscrito (a equipe da agência, o
+  aprovador ligado a outro cliente) o nome e a legenda do cliente apagado; o que ainda esperava
+  na fila (worker parado) saía do mesmo jeito. **Regra:** depois do commit, a exclusão tira do
+  Redis (esperando, atrasado, priorizado ou falho) **todo job que guarda dado do cliente além de
+  ids** (`purgeQueuedClientJobs` em `erase.ts`, sobre o `removeQueuedJobs` de
+  `src/server/jobs/purge.ts`): os e-mails (acima) e o pedido de redefinição de senha de uma
+  pessoa removida (fila `mail`, pelo e-mail digitado); os avisos no aparelho (fila `push`,
+  `purgeClientPushJobs`, `src/server/push/purge.ts`: os três avisos que existem — aprovação
+  pendente, decisão e falha de publicação — levam o ULID do post no caminho e na `tag`, e todo
+  job leva o marcador `clientUlid`, opcional no schema do job, exigido por `MailOutbox.push` e
+  que não vai ao aparelho; o aviso a uma pessoa removida sai também pelo `userId`); e os eventos
+  do Instagram das contas do cliente (fila `default`, `purgeAccountWebhookJobs`, pelo
+  `entry[].id` = `external_id`, também das contas desconectadas: sem isso, o "Tentar de novo"
+  gravava a auditoria do evento, sem conta e com o comentário de terceiro, por 365 dias). Os
+  outros tipos de job só levam ids (lista na seção 29, "Contratos para a D3b/D4"). **Defesa em
+  profundidade:** o `processSendPush` confere o que o aviso cita (o marcador e os ULIDs do
+  caminho e da `tag`) e descarta sem erro e sem envio (`skipped: 'gone'`), com uma linha de log
+  só com ids ("Push descartado: o post ou o cliente citado não existe mais"), o aviso de post ou
+  cliente que não existe mais, de post na lixeira ou de cliente arquivado — o job em andamento
+  na hora da limpeza, o enfileirado numa corrida logo depois dela ou o que ficou porque o Redis
+  estava fora. **Redis fora:** a exclusão segue e cada fila que não deu para limpar fica numa
+  linha do log; com a conexão fora, uma linha só, sem esperar fila por fila
+  (`tests/integration/lgpd/erase.test.ts`: "avisos no aparelho do cliente excluído saem do Redis
+  junto (falho e ainda esperando: pelo post no caminho e na tag, pelo marcador do cliente, pela
+  pessoa removida), e também o pedido de senha da pessoa removida e o evento do Instagram da
+  conta dele; "Tentar de novo" num deles diz que o job já saiu da lista; os do outro cliente
+  ficam (revisão E4, LGPD-PUSH-FALHO-REENVIADO)", "o aviso que o fluxo de aprovação enfileira
+  para o cliente excluído (ao aprovador que também aprova outro cliente e continua inscrito) sai
+  da fila; os do outro cliente, inclusive ao mesmo aprovador, ficam (revisão E4,
+  LGPD-PUSH-FALHO-REENVIADO)" e "Redis fora na limpeza das filas: a exclusão termina (banco e
+  arquivos) e deixa no log uma linha por fila que não deu para limpar, sem o nome do cliente; com
+  a conexão fora, uma linha só e nenhuma espera por fila (revisão E4)";
+  `tests/integration/notifications/push.test.ts`: "post e cliente vivos: entrega; cliente
+  arquivado, cliente excluído de vez (com os posts), só o marcador de um cliente que sumiu ou só
+  o post sumido (job de antes do marcador): descarta sem erro e sem envio, com um log só com
+  ids"; `tests/unit/lgpd/queued-jobs.test.ts`).
 - **Tela:** só quem tem `delete` vê o aviso em vermelho, o campo (sem autocompletar,
   `maxlength` 255, o nome como exemplo) e "Excluir definitivamente". Enviar (botão ou Enter no
   campo) abre um diálogo acessível no lugar do `confirm()` do Blade (CLIENTES-096); o foco volta
@@ -7714,6 +7792,10 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   ordem do Laravel; exportação e exclusão não se esperam (o zip sai com a fotografia, sem os
   arquivos já apagados); o .zip já não passa pela memória do navegador (download nativo, Fase E).
 - Envio do dia 1 pula (sem falhar) o cliente excluído ou arquivado no meio do laço.
+- A exclusão tira do Redis todo job que guarda dado do cliente além de ids (e-mail, pedido de
+  senha da pessoa removida, aviso no aparelho, evento do Instagram das contas dele), esperando ou
+  falho; o worker descarta o aviso no aparelho de post ou cliente que sumiu ou foi arquivado
+  (revisão E4).
 - Mídia, `/m/` e logo de cliente arquivado → 404; importação da nuvem recusa cliente que sumiu.
 - Tela de auditoria: não existe, como no Laravel (decisão final em "Auditoria na tela").
 
@@ -8780,6 +8862,17 @@ qualquer tamanho de mídia.
     fila"); o §29 deixou de dizer que os jobs falhados de cliente excluído "só têm ids".
   - *Marcação:* TELAS-188 e CLIENTES-108 passaram a [x] apontando para AUTH-128 (e CLIENTES-108
     para CLIENTES-113), pelo critério da "Marcação final" abaixo.
+
+- **Fase E, passo E4 — últimos menores da verificação final:**
+  - *Avisos no aparelho de cliente excluído (LGPD-PUSH-FALHO-REENVIADO):* a exclusão tira do Redis
+    todo job que guarda dado do cliente além de ids — além dos e-mails, o `send-push` (com o
+    marcador `clientUlid`), o `request-password-reset` da pessoa removida e o
+    `process-instagram-webhook` das contas dele —, e o worker descarta o aviso de post ou cliente
+    que sumiu (seção 30; a lista por tipo de job na seção 29, "Contratos para a D3b/D4").
+  - *"Desativar" com a página desatualizada (TOGGLE-ATIVO-SEM-ESTADO-ESPERADO):* o pedido leva o
+    estado pretendido e não inverte o que encontra (seção 16, AUTH-046); o e2e usa um alvo criado
+    pelo próprio teste (`agencyMemberOfTest`) em vez do alvo fixo por projeto, que se atropelava
+    com `--repeat-each` e vários workers.
 
 ### O que ficou para o dia da troca
 

@@ -180,6 +180,7 @@ export async function notifyPostPublishFailed(
         postUlid: post.ulid,
         version: post.currentVersion,
       }),
+      { clientUlid: post.clientUlid },
     );
   }
   return recipients.length;

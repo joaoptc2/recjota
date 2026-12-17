@@ -435,7 +435,12 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
       password: 'senha-do-convite-1',
       passwordConfirmation: 'senha-do-convite-1',
     });
-    await toggleUserActive(await contextFor(owner), accepted.user.ulid, at('09:30'));
+    await toggleUserActive(
+      await contextFor(owner),
+      accepted.user.ulid,
+      { active: false },
+      at('09:30'),
+    );
 
     const before = cli();
     expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
@@ -814,7 +819,7 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     // pessoa, o acesso ao cliente, o convite e a nuvem).
     await revokeApprovalLink(s.ctx.gestor, { linkUlid: link.ulid }, at('09:00'));
     await disconnectInstagramAccount(ownerCtx, { accountUlid: s.account.ulid }, at('09:05'));
-    await toggleUserActive(ownerCtx, s.criador.ulid, at('09:10'));
+    await toggleUserActive(ownerCtx, s.criador.ulid, { active: false }, at('09:10'));
     await unlinkUserFromClient(ownerCtx, s.client.ulid, s.viewer.ulid, at('09:15'));
     await revokeInvitation(ownerCtx, invitation.ulid);
     await disconnectCloudAccount(ownerCtx, { connectionUlid: cloud.ulid }, at('09:20'));
@@ -913,7 +918,7 @@ describe('posts:before-restore e posts:after-restore (restaurar um backup do ban
     const dump = await backupNow();
     // Depois do backup: uma segunda dona entra e desativa a primeira.
     const second = await createUser({ name: 'Segunda Dona', role: RoleName.Owner });
-    await toggleUserActive(await contextFor(second), first.ulid, at('09:00'));
+    await toggleUserActive(await contextFor(second), first.ulid, { active: false }, at('09:00'));
     const before = cli();
     expect(await before.run('posts:before-restore', `--desde=${BACKUP}`), before.err.join()).toBe(
       EXIT.ok,

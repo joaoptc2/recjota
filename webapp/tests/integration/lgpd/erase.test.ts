@@ -19,7 +19,7 @@ import {
   sessions,
   users,
 } from '@/server/db/schema';
-import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
+import { getQueue, getRedis, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { takeFlash } from '@/server/lib/flash';
 import { logger } from '@/server/lib/logger';
@@ -61,6 +61,7 @@ import { seedClientWithEverything } from '../../helpers/lgpd';
 import { captureLogger } from '../../helpers/log-capture';
 import { jpeg, setupTemporaryStorage, signIn } from '../../helpers/media';
 import { redirectTarget, resetFakeRequest } from '../../helpers/next';
+import { subscribeDevice, useVapidKeys } from '../../helpers/push';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
@@ -934,6 +935,206 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
     await eraseClient(s.client.id, { causerId: owner.id });
 
     expect(await queued()).toEqual(['user-invited → convidada.fica@cliente.test']);
+  });
+
+  it('avisos no aparelho do cliente excluído saem do Redis junto (falho e ainda esperando: pelo post no caminho e na tag, pelo marcador do cliente, pela pessoa removida), e também o pedido de senha da pessoa removida e o evento do Instagram da conta dele; "Tentar de novo" num deles diz que o job já saiu da lista; os do outro cliente ficam (revisão E4, LGPD-PUSH-FALHO-REENVIADO)', async () => {
+    await obliterateQueues(QUEUE_NAMES);
+    const owner = await createUser({ role: RoleName.Owner });
+    const gestor = await createUser({ role: RoleName.Gestor, email: 'gestora@agencia.test' });
+    const erased = await createClient({ name: 'Cliente Que Sai' });
+    const kept = await createClient({ name: 'Cliente Que Fica' });
+    const person = await createUser({
+      role: RoleName.ClientAdmin,
+      email: 'pessoa.do.portal@cliente.test',
+      clients: [erased],
+    });
+    const erasedPost = await createPost({ clientId: erased.id, caption: 'Legenda que sai' });
+    const keptPost = await createPost({ clientId: kept.id, caption: 'Legenda que fica' });
+    const erasedAccount = await createSocialAccount({ clientId: erased.id });
+    const keptAccount = await createSocialAccount({ clientId: kept.id });
+    const failedPush = (post: { ulid: string }, client: { ulid: string; name: string }) => ({
+      userId: gestor.id,
+      title: `Post não publicado — ${client.name}`,
+      body: 'Legenda: abra o post para ver o motivo e reagendar.',
+      url: `/painel/posts/${post.ulid}`,
+      tag: `falha-${post.ulid}-v1`,
+      clientUlid: client.ulid,
+    });
+    const webhook = (externalId: string) => ({
+      payload: {
+        object: 'instagram',
+        entry: [
+          {
+            id: externalId,
+            time: 1_765_000_000,
+            changes: [{ field: 'comments', value: { text: 'comentário de terceiro' } }],
+          },
+        ],
+      },
+    });
+    const [pushErased, pushKept, resetErased, resetKept, eventErased, eventKept] =
+      await createFailedJobs([
+        {
+          name: JobName.SendPush,
+          payload: failedPush(erasedPost, erased),
+          message: 'Serviço de push fora',
+        },
+        { name: JobName.SendPush, payload: failedPush(keptPost, kept) },
+        { name: JobName.RequestPasswordReset, payload: { email: person.email } },
+        { name: JobName.RequestPasswordReset, payload: { email: gestor.email } },
+        { name: JobName.ProcessInstagramWebhook, payload: webhook(erasedAccount.externalId) },
+        { name: JobName.ProcessInstagramWebhook, payload: webhook(keptAccount.externalId) },
+      ]);
+    // Ainda esperando (worker parado ou atrasado): um de antes do marcador (só o post no caminho e
+    // na tag), um só com o marcador, um só da pessoa removida e um do outro cliente.
+    const push = getQueue(QueueName.Push);
+    const byPost = await push.add(
+      JobName.SendPush,
+      {
+        userId: person.id,
+        title: 'Aprovação pendente — Cliente Que Sai',
+        body: 'Um post espera o seu aval: Legenda que sai',
+        url: `/portal/aprovacoes?post=${erasedPost.ulid}#post-${erasedPost.ulid}`,
+        tag: `aprovacao-${erasedPost.ulid}-v1`,
+      },
+      { delay: HOUR },
+    );
+    const byMarker = await push.add(JobName.SendPush, {
+      userId: gestor.id,
+      title: 'Cliente Que Sai',
+      body: '',
+      url: '/painel',
+      tag: 'so-o-marcador',
+      clientUlid: erased.ulid,
+    });
+    const byPerson = await push.add(JobName.SendPush, {
+      userId: person.id,
+      title: 'Aviso',
+      body: '',
+      url: '/portal',
+      tag: 'so-a-pessoa',
+    });
+    const pendingKept = await push.add(JobName.SendPush, {
+      ...failedPush(keptPost, kept),
+      tag: `decisao-${keptPost.ulid}-v1`,
+    });
+
+    await eraseClient(erased.id, { causerId: owner.id });
+
+    expect((await push.getFailed()).map((job) => job.id)).toEqual([pushKept?.id]);
+    for (const job of [byPost, byMarker, byPerson]) {
+      expect(await push.getJob(String(job.id))).toBeUndefined();
+    }
+    expect(await push.getJob(String(pendingKept.id))).toBeDefined();
+    expect((await getQueue(QueueName.Mail).getFailed()).map((job) => job.id)).toEqual([
+      resetKept?.id,
+    ]);
+    expect((await getQueue(QueueName.Default).getFailed()).map((job) => job.id)).toEqual([
+      eventKept?.id,
+    ]);
+
+    const ctx = await contextFor(owner);
+    for (const [queue, job] of [
+      [QueueName.Push, pushErased],
+      [QueueName.Mail, resetErased],
+      [QueueName.Default, eventErased],
+    ] as const) {
+      await expect(retryFailedJob(ctx, { ref: `${queue}:${job?.id}` })).rejects.toBeInstanceOf(
+        FailedJobGoneError,
+      );
+    }
+    // O do outro cliente continua na lista, para "Tentar de novo".
+    const keptRetry = await retryFailedJob(ctx, { ref: `${QueueName.Push}:${pushKept?.id}` });
+    expect(keptRetry.message).toContain('devolvido à fila push');
+  });
+
+  describe('avisos de verdade (Web Push ligado)', () => {
+    useVapidKeys();
+
+    it('o aviso que o fluxo de aprovação enfileira para o cliente excluído (ao aprovador que também aprova outro cliente e continua inscrito) sai da fila; os do outro cliente, inclusive ao mesmo aprovador, ficam (revisão E4, LGPD-PUSH-FALHO-REENVIADO)', async () => {
+      await obliterateQueues(QUEUE_NAMES);
+      const owner = await createUser({ role: RoleName.Owner });
+      const s = await approvalScenario({ client: { name: 'Cliente Que Sai' } });
+      const other = await approvalScenario({ client: { name: 'Cliente Que Fica' } });
+      // O aprovador também aprova o outro cliente: fica depois da exclusão, inscrito no aparelho.
+      const approver = s.approver as NonNullable<typeof s.approver>;
+      await attachUserToClient(approver, other.client, { role: RoleName.ClientAdmin });
+      const otherApprover = other.approver as NonNullable<typeof other.approver>;
+      for (const user of [approver, otherApprover, s.gestor]) {
+        await subscribeDevice(user);
+      }
+      const now = new Date();
+      const post = await readyPost(s.client.id, s.account.id, { caption: 'Legenda que sai' });
+      await submitPostForApproval(s.ctx.gestor, { postUlid: post.ulid }, now);
+      const otherPost = await readyPost(other.client.id, other.account.id, {
+        caption: 'Legenda que fica',
+      });
+      await submitPostForApproval(other.ctx.gestor, { postUlid: otherPost.ulid }, now);
+
+      const push = getQueue(QueueName.Push);
+      const queued = async () =>
+        (await push.getJobs(['waiting', 'delayed', 'prioritized', 'failed'], 0, -1))
+          .filter((job) => job !== undefined)
+          .map((job) => `${job.data.title} → ${job.data.userId} (${job.data.clientUlid})`)
+          .sort();
+      // O aprovador em comum recebe o pedido dos dois clientes.
+      const aboutKept = [
+        `Aprovação pendente — Cliente Que Fica → ${approver.id} (${other.client.ulid})`,
+        `Aprovação pendente — Cliente Que Fica → ${otherApprover.id} (${other.client.ulid})`,
+      ];
+      expect(await queued()).toEqual(
+        [
+          ...aboutKept,
+          `Aprovação pendente — Cliente Que Sai → ${approver.id} (${s.client.ulid})`,
+        ].sort(),
+      );
+
+      await eraseClient(s.client.id, { causerId: owner.id });
+
+      expect(await queued()).toEqual(aboutKept.sort());
+    });
+  });
+
+  it('Redis fora na limpeza das filas: a exclusão termina (banco e arquivos) e deixa no log uma linha por fila que não deu para limpar, sem o nome do cliente; com a conexão fora, uma linha só e nenhuma espera por fila (revisão E4)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const first = await createClient({ name: 'Cliente Que Sai' });
+    const capture = captureLogger();
+    vi.spyOn(getQueue(QueueName.Push), 'getJobs').mockRejectedValue(
+      new Error('Connection is closed.'),
+    );
+    expect(
+      await eraseClient(first.id, { causerId: owner.id, logger: capture.logger }),
+    ).toMatchObject({ name: 'Cliente Que Sai' });
+    expect(await getDb().select().from(clients).where(eq(clients.id, first.id))).toEqual([]);
+    expect(
+      capture.withMessage(
+        'Exclusão LGPD: os avisos no aparelho do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
+      ),
+    ).toHaveLength(1);
+    expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')[0]).toMatchObject(
+      { emails_da_fila: 0, avisos_da_fila: null, eventos_da_fila: 0 },
+    );
+
+    // A conexão inteira fora: a exclusão não espera cada fila; uma linha só no log.
+    const second = await createClient({ name: 'Outro Cliente Que Sai' });
+    const redis = getRedis();
+    const status = redis.status;
+    Object.defineProperty(redis, 'status', { value: 'end', configurable: true, writable: true });
+    try {
+      await eraseClient(second.id, { causerId: owner.id, logger: capture.logger });
+    } finally {
+      redis.status = status;
+    }
+    expect(await getDb().select().from(clients).where(eq(clients.id, second.id))).toEqual([]);
+    expect(
+      capture.withMessage(
+        'Exclusão LGPD: os e-mails e avisos do cliente não saíram da fila (Redis fora); confira os jobs falhados na Saúde do sistema',
+      ),
+    ).toHaveLength(1);
+    expect(capture.withMessage('Exclusão LGPD: cliente excluído definitivamente')[1]).toMatchObject(
+      { emails_da_fila: null, avisos_da_fila: null, eventos_da_fila: null },
+    );
+    expect(capture.text()).not.toContain('Cliente Que Sai');
   });
 
   it('"Tentar de novo" num job falho de cliente excluído termina limpo: o PDF diz que não é mais necessário e só sai da lista; a miniatura volta à fila e termina sem gravar nada (sem 500, sem laço, sem arquivo ou linha recriados)', async () => {

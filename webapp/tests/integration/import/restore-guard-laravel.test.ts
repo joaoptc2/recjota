@@ -140,7 +140,7 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     const ana = await contextFor(await userByUlid(ANA));
     await revokeApprovalLink(systemContext(), { linkUlid: AK001 }, when);
     await disconnectInstagramAccount(ana, { accountUlid: SA002 }, when);
-    await toggleUserActive(ana, BRUNO, when);
+    await toggleUserActive(ana, BRUNO, { active: false }, when);
     await unlinkUserFromClient(ana, CA003, CARLA, when);
     await revokeInvitation(ana, NV001);
     await disconnectCloudAccount(ana, { connectionUlid: NC001 }, when);
@@ -611,7 +611,12 @@ describe.skipIf(skip)('proteção contra publicar em dobro com os dados do Larav
     await acceptInvitation(manifest.invitation_token, form);
     // Uma dona nova (só no sistema novo) desativa a Ana, a única dona do Laravel.
     const nova = await createUser({ name: 'Nova Dona', role: RoleName.Owner });
-    await toggleUserActive(await contextFor(nova), ANA, new Date('2026-11-15T13:30:00Z'));
+    await toggleUserActive(
+      await contextFor(nova),
+      ANA,
+      { active: false },
+      new Date('2026-11-15T13:30:00Z'),
+    );
     expect(report.outcome).toBe('ok');
 
     const rollback = cli();

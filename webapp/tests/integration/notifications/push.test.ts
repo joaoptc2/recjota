@@ -1,3 +1,4 @@
+import type { Job } from 'bullmq';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ativarAvisos, conferirAvisos, desativarAvisos } from '@/app/_actions/push';
@@ -10,12 +11,13 @@ import {
 } from '@/server/auth/session';
 import { clientRestrictedContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
-import { pushSubscriptions, sessions, users } from '@/server/db/schema';
+import { clients, pushSubscriptions, sessions, users } from '@/server/db/schema';
 import { getQueue, JobName, QueueName } from '@/server/jobs/queues';
 import { DomainError, ForbiddenError, ValidationError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
 import { decideByMagicLink } from '@/server/modules/approvals/actions/decide';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import { eraseClient } from '@/server/modules/lgpd/erase';
 import {
   getPushSubscriptionStatus,
   subscribeToPush,
@@ -26,17 +28,18 @@ import { requestPasswordReset } from '@/server/modules/users/actions/request-pas
 import { resetPassword } from '@/server/modules/users/actions/reset-password';
 import { loginAction } from '@/server/modules/users/form-actions';
 import { pushConfigFrom, VAPID_GENERATE_COMMAND } from '@/server/push/config';
-import { sendPushToUser } from '@/server/push/processor';
+import { processSendPush, sendPushToUser } from '@/server/push/processor';
 import { queuePushes } from '@/server/push/queue';
 import { PUSH_SUBSCRIPTIONS_PER_USER } from '@/server/push/subscriptions';
 import { ApprovalStatus, RoleName } from '@/shared/enums';
-import { PUSH_MESSAGES } from '@/shared/rules/push';
+import { PUSH_MESSAGES, publishFailedPush } from '@/shared/rules/push';
 import { PUSH_SCHEMA_MESSAGES } from '@/shared/schemas/push';
 import { approvalScenario, readyPost, tokenOf } from '../../helpers/approvals';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
-import { createUser, FACTORY_PASSWORD } from '../../helpers/factories';
+import { createClient, createPost, createUser, FACTORY_PASSWORD } from '../../helpers/factories';
 import { type FetchMock, mockFetch } from '../../helpers/http';
+import { captureLogger } from '../../helpers/log-capture';
 import { linkIn, mailsTo, useInlineMail } from '../../helpers/mail';
 import { fakeRequest, resetFakeRequest } from '../../helpers/next';
 import {
@@ -419,6 +422,8 @@ describe('avisos do fluxo de aprovação no aparelho', () => {
         body: 'Um post espera o seu aval: Promoção de verão',
         url: `/portal/aprovacoes?post=${post.ulid}#post-${post.ulid}`,
         tag: `aprovacao-${post.ulid}-v1`,
+        // O marcador do cliente (exclusão LGPD, §30) vai no job, não ao aparelho.
+        clientUlid: s.client.ulid,
       },
     ]);
     expect(JSON.stringify(requested)).not.toContain(tokenOf(link.url));
@@ -438,6 +443,7 @@ describe('avisos do fluxo de aprovação no aparelho', () => {
         body: 'Promoção de verão',
         url: `/painel/posts/${post.ulid}`,
         tag: `decisao-${post.ulid}-v1`,
+        clientUlid: s.client.ulid,
       }),
     ]);
   });
@@ -733,5 +739,86 @@ describe('usuário excluído (soft delete) não recebe push (RECIPIENTS-SOFTDELE
     ).toEqual({ sent: 0, removed: 0, failed: 0, skipped: 'inactive' });
     expect(http.calls()).toEqual([]);
     expect(await rowsOf(user.id)).toEqual([]);
+  });
+});
+
+describe('o worker descarta o aviso de post ou cliente que não existe mais (revisão E4, LGPD-PUSH-FALHO-REENVIADO)', () => {
+  useVapidKeys();
+  let http: FetchMock;
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+    http = mockFetch();
+  });
+  afterEach(async () => {
+    await http.restore();
+  });
+
+  it('post e cliente vivos: entrega; cliente arquivado, cliente excluído de vez (com os posts), só o marcador de um cliente que sumiu ou só o post sumido (job de antes do marcador): descarta sem erro e sem envio, com um log só com ids', async () => {
+    const member = await createUser({ role: RoleName.Gestor });
+    const { device } = await subscribeDevice(member);
+    const client = await createClient({ name: 'Cliente Que Sai' });
+    const post = await createPost({ clientId: client.id, caption: 'Legenda que não pode vazar' });
+    const job = {
+      userId: member.id,
+      ...publishFailedPush({
+        clientName: client.name,
+        caption: post.caption,
+        typeLabel: 'Imagem',
+        postUlid: post.ulid,
+        version: 1,
+      }),
+      clientUlid: client.ulid,
+    };
+    const capture = captureLogger();
+    const context = { job: {} as Job, logger: capture.logger };
+    http.on('POST', device.endpoint).reply('', { status: 201 });
+    expect(await processSendPush(job, context)).toEqual({ sent: 1, removed: 0, failed: 0 });
+    http.assertDone();
+    const gone = { sent: 0, removed: 0, failed: 0, skipped: 'gone' };
+
+    // Cliente arquivado (soft delete): o post continua no banco, mas o aviso não sai.
+    await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, client.id));
+    expect(await processSendPush(job, context)).toEqual(gone);
+
+    // Cliente excluído de vez: os posts saem em cascata.
+    await getDb().update(clients).set({ deletedAt: null }).where(eq(clients.id, client.id));
+    await eraseClient(client.id, { causerId: null, logger: createLogger({ component: 'teste' }) });
+    expect(await processSendPush(job, context)).toEqual(gone);
+    // Só o marcador cita o cliente (caminho e tag sem ULID).
+    expect(await processSendPush({ ...job, url: '/painel', tag: 'aviso' }, context)).toEqual(gone);
+    // Job de antes do marcador: só o post (caminho e tag) cita o cliente.
+    const { clientUlid: _marker, ...withoutMarker } = job;
+    expect(await processSendPush(withoutMarker, context)).toEqual(gone);
+
+    // Nenhum envio depois do primeiro; o log de cada descarte só tem ids.
+    expect(http.calls()).toHaveLength(1);
+    const lines = capture.withMessage(
+      'Push descartado: o post ou o cliente citado não existe mais',
+    );
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatchObject({
+      user_id: member.id,
+      client_ulid: client.ulid,
+      citados: [client.ulid, post.ulid],
+    });
+    expect(lines[2]).toMatchObject({ citados: [client.ulid] });
+    expect(lines[3]).toMatchObject({ client_ulid: null, citados: [post.ulid] });
+    expect(capture.text()).not.toContain('Cliente Que Sai');
+    expect(capture.text()).not.toContain('Legenda que não pode vazar');
+  });
+
+  it('aviso que não cita post nem cliente (sem ULID e sem marcador) segue como antes', async () => {
+    const member = await createUser({ role: RoleName.Gestor });
+    const { device } = await subscribeDevice(member);
+    http.on('POST', device.endpoint).reply('', { status: 201 });
+    const context = { job: {} as Job, logger: log };
+    expect(
+      await processSendPush(
+        { userId: member.id, title: 't', body: 'b', url: '/painel', tag: 'x' },
+        context,
+      ),
+    ).toEqual({ sent: 1, removed: 0, failed: 0 });
+    http.assertDone();
   });
 });

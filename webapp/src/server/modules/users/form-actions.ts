@@ -193,11 +193,17 @@ export async function revokeInvitationAction(invitationUlid: string): Promise<Ac
   }
 }
 
-/** Desativar/reativar usuário da agência (pelo ULID do usuário). */
-export async function toggleUserActiveAction(userUlid: string): Promise<ActionResult> {
+/**
+ * Desativar/reativar usuário da agência (pelo ULID do usuário e o estado pretendido: `false` em
+ * "Desativar", `true` em "Ativar"; o caso de uso valida).
+ */
+export async function toggleUserActiveAction(
+  userUlid: string,
+  active: unknown,
+): Promise<ActionResult> {
   try {
     const ctx = await getRequestContext();
-    const result = await toggleUserActive(ctx, userUlid);
+    const result = await toggleUserActive(ctx, userUlid, { active });
     return { ok: true, message: result.message };
   } catch (error) {
     return actionFailure(error);
