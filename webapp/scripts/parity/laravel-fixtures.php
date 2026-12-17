@@ -27,7 +27,7 @@ if ($out === null || ! is_dir($out)) {
 
 require $root.'/vendor/autoload.php';
 $app = require $root.'/bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(Kernel::class)->bootstrap();
 
 use App\Models\Approval;
 use App\Models\ApprovalLink;
@@ -56,6 +56,8 @@ use App\Models\SystemHeartbeat;
 use App\Models\Task;
 use App\Models\User;
 use Database\Seeders\RolesAndPermissionsSeeder;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
@@ -63,7 +65,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
-Illuminate\Database\Eloquent\Model::unguard();
+Model::unguard();
 Carbon::setTestNow(Carbon::parse('2026-11-10 12:00:00', 'UTC'));
 
 /** ULID fixo e legível: 01K + zeros + etiqueta de 2 letras + número de 3 dígitos. */
@@ -74,7 +76,7 @@ function fx(string $tag, int $n): string
 
 $at = static fn (string $value): Carbon => Carbon::parse($value, 'UTC');
 
-(new RolesAndPermissionsSeeder())->run();
+(new RolesAndPermissionsSeeder)->run();
 
 // ---------------------------------------------------------------- usuários
 

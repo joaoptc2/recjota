@@ -18,6 +18,10 @@
 declare(strict_types=1);
 
 namespace {
+    use App\Support\Enums\CloudProvider;
+    use App\Support\Enums\Permission;
+    use App\Support\Enums\RoleName;
+
     $root = dirname(__DIR__, 3);
 
     function env(string $key, mixed $default = null): mixed
@@ -62,7 +66,7 @@ namespace {
     }
 
     $normalize = function (mixed $value) use (&$normalize): mixed {
-        if ($value instanceof \BackedEnum) {
+        if ($value instanceof BackedEnum) {
             return $value->value;
         }
         if (is_array($value)) {
@@ -76,14 +80,14 @@ namespace {
     foreach ($files as $file) {
         $short = basename($file, '.php');
         $class = 'App\\Support\\Enums\\'.$short;
-        $ref = new \ReflectionEnum($class);
+        $ref = new ReflectionEnum($class);
 
         $entry = ['cases' => [], 'methods' => [], 'static' => []];
         foreach ($ref->getCases() as $case) {
             $entry['cases'][$case->getName()] = $case->getBackingValue();
         }
 
-        $methods = $ref->getMethods(\ReflectionMethod::IS_PUBLIC);
+        $methods = $ref->getMethods(ReflectionMethod::IS_PUBLIC);
         usort($methods, fn ($a, $b) => strcmp($a->getName(), $b->getName()));
         foreach ($methods as $method) {
             if ($method->getDeclaringClass()->getName() !== $class) {
@@ -97,6 +101,7 @@ namespace {
             }
             if ($method->isStatic()) {
                 $entry['static'][$method->getName()] = $normalize($method->invoke(null));
+
                 continue;
             }
             $perCase = [];
@@ -114,13 +119,13 @@ namespace {
 
     // Métodos com argumento que entram na paridade.
     $forRole = [];
-    foreach (\App\Support\Enums\RoleName::cases() as $role) {
-        $forRole[$role->value] = $normalize(\App\Support\Enums\Permission::forRole($role));
+    foreach (RoleName::cases() as $role) {
+        $forRole[$role->value] = $normalize(Permission::forRole($role));
     }
     $out['Permission']['forRole'] = $forRole;
     $fromSlug = [];
     foreach (['google', 'microsoft', 'dropbox', 'Google'] as $slug) {
-        $fromSlug[$slug] = \App\Support\Enums\CloudProvider::fromSlug($slug)?->value;
+        $fromSlug[$slug] = CloudProvider::fromSlug($slug)?->value;
     }
     $out['CloudProvider']['fromSlug'] = $fromSlug;
 
