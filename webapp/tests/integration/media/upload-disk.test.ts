@@ -21,14 +21,28 @@ import { resetFakeRequest } from '../../helpers/next';
  * arquivo de teste.
  */
 
-const fsControl = vi.hoisted(() => ({ full: false }));
+const fsControl = vi.hoisted(() => ({ full: false, slowOpenMs: 0 }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  const createWriteStream = ((target: Parameters<typeof actual.createWriteStream>[0], options) =>
-    fsControl.full && String(target).includes(`${path.sep}envio-`)
-      ? actual.createWriteStream('/dev/full', { flags: 'w' })
-      : actual.createWriteStream(target, options)) as typeof actual.createWriteStream;
+  const createWriteStream = ((target: Parameters<typeof actual.createWriteStream>[0], options) => {
+    const isUpload = String(target).includes(`${path.sep}envio-`);
+    if (fsControl.full && isUpload) {
+      return actual.createWriteStream('/dev/full', { flags: 'w' });
+    }
+    if (fsControl.slowOpenMs > 0 && isUpload) {
+      // Abertura lenta (disco ocupado): o arquivo só passa a existir depois que o corpo já falhou.
+      const delay = fsControl.slowOpenMs;
+      const slowOpen = ((...args: Parameters<typeof actual.open>) => {
+        setTimeout(() => (actual.open as (...a: unknown[]) => void)(...args), delay);
+      }) as typeof actual.open;
+      return actual.createWriteStream(target, {
+        ...(typeof options === 'object' ? options : {}),
+        fs: { open: slowOpen, write: actual.write, writev: actual.writev, close: actual.close },
+      });
+    }
+    return actual.createWriteStream(target, options);
+  }) as typeof actual.createWriteStream;
   return { ...actual, createWriteStream, default: { ...actual, createWriteStream } };
 });
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
@@ -74,6 +88,7 @@ describe('envio com o disco cheio ou sem permissão na pasta temporária', () =>
 
   afterEach(() => {
     fsControl.full = false;
+    fsControl.slowOpenMs = 0;
     vi.restoreAllMocks();
   });
 
@@ -138,6 +153,27 @@ describe('envio com o disco cheio ou sem permissão na pasta temporária', () =>
     expect(response.status).toBe(400);
     expect(json.message).toBe('O arquivo enviado não pôde ser lido.');
     expect(errorLog).not.toHaveBeenCalled();
+    expect(temporaryFiles().filter((name) => name.startsWith('envio-'))).toEqual([]);
+  });
+
+  it('envio interrompido antes de o temporário terminar de abrir não deixa o .part: o apagamento espera o arquivo fechar', async () => {
+    // A abertura (assíncrona) terminava depois do apagamento e o envio-….part ficava órfão até a
+    // limpeza horária (falha intermitente do CI). Aqui a abertura demora de propósito.
+    const client = await createClient();
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    fsControl.slowOpenMs = 80;
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024));
+        controller.error(new Error('aborted'));
+      },
+    });
+    const { response, json } = await upload(client.ulid, broken);
+    expect(response.status).toBe(400);
+    expect(json.message).toBe('O arquivo enviado não pôde ser lido.');
+    // Tempo de sobra para uma abertura atrasada aparecer, se a resposta tivesse saído antes dela.
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(temporaryFiles().filter((name) => name.startsWith('envio-'))).toEqual([]);
   });
 });

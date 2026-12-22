@@ -109,6 +109,7 @@ export async function receiveToTemporary(
   const hash = createHash('sha256');
   let size = 0;
   const limit = options.maxBytes;
+  const output = createWriteStream(target, { flags: 'wx', mode: 0o640 });
 
   try {
     await pipeline(
@@ -123,9 +124,13 @@ export async function receiveToTemporary(
           yield chunk;
         }
       },
-      createWriteStream(target, { flags: 'wx', mode: 0o640 }),
+      output,
     );
   } catch (error) {
+    // O pipeline rejeita assim que o corpo falha, mas a abertura do arquivo (`open`, assíncrona)
+    // pode terminar depois: apagar antes do `close` deixava o `.part` criado por último, órfão
+    // até a limpeza horária (falha intermitente "sobrou envio-….part").
+    await outputClosed(output);
     await rm(target, { force: true }).catch(() => undefined);
     if (error instanceof PayloadTooLargeError) {
       throw error;
@@ -135,6 +140,19 @@ export async function receiveToTemporary(
   }
 
   return { path: target, size, sha256: hash.digest('hex') };
+}
+
+/** Espera o arquivo de destino fechar (já fechado: na hora). Nunca rejeita. */
+function outputClosed(output: ReturnType<typeof createWriteStream>): Promise<void> {
+  if (output.closed) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    output.once('close', () => resolve());
+    if (!output.destroyed) {
+      output.destroy();
+    }
+  });
 }
 
 /** Apaga o temporário (ausente não é erro). */

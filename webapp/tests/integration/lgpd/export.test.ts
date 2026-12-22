@@ -125,6 +125,62 @@ async function zipOf(response: Response) {
   return readZip(Buffer.from(await response.arrayBuffer()));
 }
 
+/**
+ * Miniaturas que não comprimem (8 × 1 MB) para o cliente: a vaga da exportação só sai quando a
+ * montagem do zip termina, e um zip pequeno cabe inteiro nos buffers do archiver (1 MB de
+ * `highWaterMark`) e termina sem ninguém ler a resposta — a vaga saía uns 60 ms depois, antes ou
+ * depois da conferência conforme a carga da máquina (as falhas intermitentes "429 virou 200/204").
+ * Com elas a montagem para na contrapressão até a resposta ser lida ou cancelada.
+ */
+async function seedIncompressibleThumbs(client: { id: number }, prefix: string) {
+  const { randomBytes } = await import('node:crypto');
+  const folder = `clients/${client.id}/derivados`;
+  await mkdir(path.join(storage.root(), folder), { recursive: true });
+  const thumbs = [];
+  for (let i = 0; i < 8; i++) {
+    thumbs.push({
+      clientId: client.id,
+      filename: `${prefix}-${i}.jpg`,
+      mimeType: 'image/jpeg',
+      localThumbPath: `${folder}/${prefix}-${i}.webp`,
+    });
+    await writeFile(
+      path.join(storage.root(), `${folder}/${prefix}-${i}.webp`),
+      randomBytes(1024 * 1024),
+    );
+  }
+  await getDb().insert(mediaAssets).values(thumbs);
+}
+
+/**
+ * Três exportações abertas e não lidas, que ocupam as vagas do processo (EXPORT_MAX_CONCURRENT),
+ * conferidas depois de a montagem ter tido tempo de sobra. `close` cancela as três e espera as
+ * vagas voltarem; vai num `finally`, para que uma falha no meio não deixe transações abertas
+ * travando o `resetDb` dos testes seguintes.
+ */
+async function holdAllExportSlots(clientUlid: string) {
+  const open: Response[] = [];
+  const close = async () => {
+    for (const response of open.splice(0)) {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
+  };
+  try {
+    for (let i = 0; i < 3; i++) {
+      const response = await exportRequest(clientUlid);
+      open.push(response);
+      expect(response.status).toBe(200);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(activeExportCount()).toBe(3);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { close };
+}
+
 describe('exportação LGPD do cliente', () => {
   beforeEach(async () => {
     await resetDb();
@@ -437,48 +493,23 @@ describe('exportação LGPD do cliente', () => {
   it('limite contra abuso: a 6ª exportação em 10 minutos recebe 429 com o que fazer; a recusa por "outras exportações sendo geradas" não gasta vaga; quem só abre e cancela o download devolve a conexão (CLIENTES-303)', async () => {
     const client = await createClient({ name: 'Limite' });
     const owner = await createUser({ role: RoleName.Owner });
-    // A vaga sai quando a montagem do zip termina. Um zip pequeno cabe inteiro nos buffers do
-    // archiver (1 MB de `highWaterMark`) e termina sem ninguém ler a resposta — a vaga saía uns
-    // 60 ms depois, antes ou depois das recusas abaixo conforme a carga da máquina (a falha
-    // intermitente "429 virou 200"). Com 8 MB de miniaturas que não comprimem, a montagem para na
-    // contrapressão até a resposta ser lida ou cancelada: as três seguram as vagas.
-    const { randomBytes } = await import('node:crypto');
-    const folder = `clients/${client.id}/derivados`;
-    await mkdir(path.join(storage.root(), folder), { recursive: true });
-    const thumbs = [];
-    for (let i = 0; i < 8; i++) {
-      thumbs.push({
-        clientId: client.id,
-        filename: `limite-${i}.jpg`,
-        mimeType: 'image/jpeg',
-        localThumbPath: `${folder}/l-${i}.webp`,
-      });
-      await writeFile(path.join(storage.root(), `${folder}/l-${i}.webp`), randomBytes(1024 * 1024));
-    }
-    await getDb().insert(mediaAssets).values(thumbs);
+    // Vagas presas até a resposta ser lida ou cancelada (ver seedIncompressibleThumbs).
+    await seedIncompressibleThumbs(client, 'limite');
     await signIn(owner.id);
     // Três abertas e não lidas ocupam as vagas do processo (EXPORT_MAX_CONCURRENT).
-    const open: Response[] = [];
-    for (let i = 0; i < 3; i++) {
-      const response = await exportRequest(client.ulid);
-      expect(response.status).toBe(200);
-      open.push(response);
+    const slots = await holdAllExportSlots(client.ulid);
+    try {
+      // Recusadas por ocupação: não contam no limite por pessoa (antes, cada uma gastava uma das 5).
+      for (let i = 0; i < 3; i++) {
+        const busy = await exportRequest(client.ulid, { accept: 'application/json' });
+        expect(busy.status).toBe(429);
+        expect(((await busy.json()) as { message: string }).message).toBe(
+          'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
+        );
+      }
+    } finally {
+      await slots.close();
     }
-    // Mesmo depois de a montagem ter tido tempo de sobra, as vagas continuam presas.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(activeExportCount()).toBe(3);
-    // Recusadas por ocupação: não contam no limite por pessoa (antes, cada uma gastava uma das 5).
-    for (let i = 0; i < 3; i++) {
-      const busy = await exportRequest(client.ulid, { accept: 'application/json' });
-      expect(busy.status).toBe(429);
-      expect(((await busy.json()) as { message: string }).message).toBe(
-        'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
-      );
-    }
-    for (const response of open) {
-      await response.body?.cancel();
-    }
-    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
     // Restam 2 das 5: a 4ª e a 5ª saem; a 6ª é barrada pelo limite por pessoa.
     for (let i = 0; i < 2; i++) {
       const response = await exportRequest(client.ulid);
@@ -546,23 +577,23 @@ describe('exportação LGPD do cliente', () => {
     );
     expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
 
-    // Ocupação do processo (outra pessoa, com vaga no limite): 429 sem gastar.
+    // Ocupação do processo (outra pessoa, com vaga no limite): 429 sem gastar. As vagas presas
+    // num cliente com miniaturas grandes (ver seedIncompressibleThumbs).
+    const heavy = await createClient({ name: 'Ocupação Nativa' });
+    await seedIncompressibleThumbs(heavy, 'nativo');
     const other = await createUser({ role: RoleName.Admin });
     resetFakeRequest();
     await signIn(other.id);
-    const open: Response[] = [];
-    for (let i = 0; i < 3; i++) {
-      open.push(await exportRequest(client.ulid));
+    const slots = await holdAllExportSlots(heavy.ulid);
+    try {
+      const busy = await precheckRequest(heavy.ulid);
+      expect(busy.status).toBe(429);
+      expect(((await busy.json()) as { message: string }).message).toBe(
+        'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
+      );
+    } finally {
+      await slots.close();
     }
-    const busy = await precheckRequest(client.ulid);
-    expect(busy.status).toBe(429);
-    expect(((await busy.json()) as { message: string }).message).toBe(
-      'Há outras exportações sendo geradas agora. Aguarde um ou dois minutos e exporte de novo.',
-    );
-    for (const response of open) {
-      await response.body?.cancel();
-    }
-    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
 
     // Permissão, cliente e sessão: as mesmas recusas, em JSON.
     resetFakeRequest();
@@ -648,24 +679,24 @@ describe('exportação LGPD do cliente', () => {
     expect(html).not.toContain(ERROR_CONTENT[429].whatToDo);
     expect(html).toContain(`/painel/clientes/${client.ulid}`);
 
-    // Ocupação do processo (outra pessoa): a mesma página, com o tempo da mensagem dela.
+    // Ocupação do processo (outra pessoa): a mesma página, com o tempo da mensagem dela. As vagas
+    // presas num cliente com miniaturas grandes (ver seedIncompressibleThumbs).
+    const heavy = await createClient({ name: 'Ocupação na Página' });
+    await seedIncompressibleThumbs(heavy, 'pagina');
     const other = await createUser({ role: RoleName.Admin });
     resetFakeRequest();
     await signIn(other.id);
-    const open: Response[] = [];
-    for (let i = 0; i < 3; i++) {
-      open.push(await exportRequest(client.ulid));
+    const slots = await holdAllExportSlots(heavy.ulid);
+    try {
+      const busy = await exportRequest(heavy.ulid);
+      expect(busy.status).toBe(429);
+      const busyHtml = await busy.text();
+      expect(busyHtml).toContain(LGPD_MESSAGES.exportBusy);
+      expect(busyHtml).toContain(escapeHtmlText(LGPD_MESSAGES.exportWaitTodo));
+      expect(busyHtml).not.toContain(ERROR_CONTENT[429].whatToDo);
+    } finally {
+      await slots.close();
     }
-    const busy = await exportRequest(client.ulid);
-    expect(busy.status).toBe(429);
-    const busyHtml = await busy.text();
-    expect(busyHtml).toContain(LGPD_MESSAGES.exportBusy);
-    expect(busyHtml).toContain(escapeHtmlText(LGPD_MESSAGES.exportWaitTodo));
-    expect(busyHtml).not.toContain(ERROR_CONTENT[429].whatToDo);
-    for (const response of open) {
-      await response.body?.cancel();
-    }
-    await vi.waitFor(() => expect(activeExportCount()).toBe(0));
   });
 
   it('em stream: com muitas mídias, o zip só lê as próximas miniaturas quando as anteriores saíram; fechar a aba no meio aborta o zip, desfaz a transação e devolve a conexão', async () => {
