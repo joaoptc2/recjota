@@ -16,6 +16,8 @@ import {
   COMMENTS_SCOPE,
   COMMENTS_SCOPE_WARNING,
   failedWhileDisconnectedNotice,
+  INSIGHTS_SCOPE,
+  INSIGHTS_SCOPE_WARNING,
   INSTAGRAM_CONNECTION_MESSAGES,
   missingRequiredScopes,
   missingScopesMessage,
@@ -152,11 +154,22 @@ export async function completeInstagramConnection(
       ),
     );
     const validUntil = formatDate(account.tokenExpiresAt, client.timezone);
-    const warning = scopes.includes(COMMENTS_SCOPE) ? '' : COMMENTS_SCOPE_WARNING;
+    // Escopos que não são obrigatórios: a conexão segue, com um aviso por escopo negado (os dois
+    // podem aparecer juntos). Sem o de métricas, a coleta não chama os insights da conta (só
+    // confere o token pelo snapshot, ARQUITETURA §27).
+    const warnings =
+      (scopes.includes(COMMENTS_SCOPE) ? '' : COMMENTS_SCOPE_WARNING) +
+      (scopes.includes(INSIGHTS_SCOPE) ? '' : INSIGHTS_SCOPE_WARNING);
+    if (!scopes.includes(INSIGHTS_SCOPE)) {
+      log.warn(
+        { client_id: client.id, conta: accountHandle(account), escopos: scopes },
+        'Instagram: conta conectada sem a permissão de métricas; os relatórios dela ficam indisponíveis até reconectar aceitando todas as permissões',
+      );
+    }
     return back(
       'success',
       accountConnectedMessage(accountHandle(account), client.name, validUntil) +
-        warning +
+        warnings +
         failedWhileDisconnectedNotice(failedWhileDisconnected),
       account.ulid,
     );

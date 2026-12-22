@@ -38,15 +38,17 @@ async function insertAccount(seed: {
   status?: 'connected' | 'expired';
   expiresInDays?: number | null;
   lastError?: string | null;
+  /** Permissões gravadas na conexão (`null`, o padrão: desconhecidas). */
+  scopes?: string[] | null;
 }): Promise<string> {
   const ulid = newUlid();
   await withDatabase((db) =>
     db.query(
       `insert into social_accounts (ulid, client_id, platform, external_id, username, display_name,
-         account_type, connection_status, token_expires_at, token_refreshed_at, last_error)
+         account_type, connection_status, token_expires_at, token_refreshed_at, last_error, scopes)
        values ($1, $2, 'instagram', $3, $4, $4, 'business', $5,
          case when $6::int is null then null else now() + make_interval(days => $6::int) end,
-         now() - interval '2 days', $7)`,
+         now() - interval '2 days', $7, $8::jsonb)`,
       [
         ulid,
         seed.clientId,
@@ -55,11 +57,20 @@ async function insertAccount(seed: {
         seed.status ?? 'connected',
         seed.expiresInDays === undefined ? 40 : seed.expiresInDays,
         seed.lastError ?? null,
+        seed.scopes === undefined || seed.scopes === null ? null : JSON.stringify(seed.scopes),
       ],
     ),
   );
   return ulid;
 }
+
+/** As três permissões que o Laravel pedia: sem a de métricas (ARQUITETURA §24). */
+const WITHOUT_INSIGHTS = [
+  'instagram_business_basic',
+  'instagram_business_content_publish',
+  'instagram_business_manage_comments',
+];
+const INSIGHTS_NOTICE = 'Métricas indisponíveis: reconecte e aceite a permissão de métricas.';
 
 /**
  * Nenhum texto da região vaza do próprio elemento nem passa da largura da janela: cada linha,
@@ -152,6 +163,44 @@ test.describe('Instagram: conexão pelo detalhe do cliente', () => {
     await expect(accounts.getByText(/acesso válido até \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
     await expectFocusInside(page);
     expect(await textContrast(alert)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('conectar sem aceitar a permissão de métricas: conecta, o retorno avisa e a conta fica "Conectada" com o aviso e "Reconectar" neutro', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente IG sem métricas ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const username = `sem_metricas_${suffix()}`;
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const connect = page.getByRole('link', { name: 'Conectar Instagram' });
+    await waitForHydration(connect);
+    await interceptAuthorization(
+      page,
+      (state) =>
+        `code=${codeFor({ id: externalId(), u: username, perms: WITHOUT_INSIGHTS.join(',') })}&state=${state}`,
+    );
+    await connect.click();
+    await page.waitForURL(new RegExp(`/painel/clientes/${client.ulid}\\?retorno=`));
+    const alert = page.getByText(
+      'Sem a permissão de métricas, os relatórios desta conta ficam indisponíveis (a publicação não é afetada); reconecte e aceite todas as permissões para ativá-los.',
+      { exact: false },
+    );
+    await expect(alert).toBeVisible();
+    expect(await textContrast(alert)).toBeGreaterThanOrEqual(4.5);
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText(`@${username}`)).toBeVisible();
+    await expect(accounts.getByText('Conectada')).toBeVisible();
+    const notice = accounts.getByText(INSIGHTS_NOTICE);
+    await expect(notice).toBeVisible();
+    expect(await textContrast(notice)).toBeGreaterThanOrEqual(4.5);
+    const reconnect = accounts.getByRole('link', { name: 'Reconectar' });
+    await expect(reconnect).toBeVisible();
+    expect(await textContrast(reconnect)).toBeGreaterThanOrEqual(4.5);
+    await expectEveryTextFits(accounts);
+    await expectNoHorizontalOverflow(page);
+    await expectFocusInside(page);
   });
 
   test('autorização cancelada no Instagram volta com a mensagem que diz o que fazer', async ({
@@ -433,6 +482,50 @@ test.describe('Instagram: Saúde das integrações', () => {
     await close.click();
     await expect(list.getByRole('button', { name: 'Fechar histórico' })).toHaveCount(0);
     await expectFocusInside(page);
+  });
+
+  test('conta sem a permissão de métricas (e de comentários): saudável, com os avisos em âmbar legíveis, sem vazar na tela', async ({
+    page,
+  }) => {
+    const client = await planningClient(`Cliente Avisos ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    const tag = suffix();
+    const username = `aviso_${'k'.repeat(60)}_${tag}`;
+    await insertAccount({
+      clientId: client.id,
+      username,
+      scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+    });
+    await insertAccount({ clientId: client.id, username: `sem_registro_${tag}`, scopes: null });
+    await login(page, gestor.email);
+    await page.waitForURL('**/painel');
+    await page.goto('/painel/integracoes');
+    const list = page.getByTestId('saude-contas');
+    const row = list.locator('li').filter({ hasText: `@${username}` });
+    await expect(row.getByText('Conectada', { exact: false }).first()).toBeVisible();
+    const notice = row.getByText(INSIGHTS_NOTICE);
+    await expect(notice).toBeVisible();
+    expect(await textContrast(notice)).toBeGreaterThanOrEqual(4.5);
+    const comments = row.getByText(
+      'Primeiro comentário dos posts não será publicado: reconecte e aceite a permissão de comentários.',
+    );
+    await expect(comments).toBeVisible();
+    expect(await textContrast(comments)).toBeGreaterThanOrEqual(4.5);
+    // A conta de permissões desconhecidas (scopes nulo) não ganha aviso.
+    await expect(
+      list
+        .locator('li')
+        .filter({ hasText: `@sem_registro_${tag}` })
+        .getByTestId('aviso-permissao'),
+    ).toHaveCount(0);
+    await expectEveryTextFits(list);
+    await expectNoHorizontalOverflow(page);
+
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    const accounts = page.getByTestId('contas-instagram');
+    await expect(accounts.getByText(INSIGHTS_NOTICE)).toBeVisible();
+    await expectEveryTextFits(accounts);
+    await expectNoHorizontalOverflow(page);
   });
 
   test('@usuário e erro longos sem espaço não alargam a tela (saúde, histórico e página do cliente)', async ({

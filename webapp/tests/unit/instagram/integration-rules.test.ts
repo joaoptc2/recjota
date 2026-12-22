@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { INSTAGRAM_SCOPES } from '@/server/integrations/instagram';
 import {
   accountAlreadyLinkedMessage,
   accountConnectedMessage,
@@ -6,11 +7,16 @@ import {
   daysUntilTokenExpires,
   disconnectConfirmText,
   failedWhileDisconnectedNotice,
+  INSIGHTS_SCOPE,
+  INSIGHTS_SCOPE_WARNING,
+  insightsScopeMissing,
   isTokenExpiringSoon,
   isTokenRefreshEligible,
   missingRequiredScopes,
   missingScopesMessage,
   oauthCancelledMessage,
+  SCOPE_NOTICES,
+  scopeNotices,
   TOKEN_REFRESH_DEFAULTS,
   type TokenRefreshCandidate,
   tokenExpiryText,
@@ -140,6 +146,59 @@ describe('mensagens da conexão', () => {
     expect(missingScopesMessage(['publicar conteúdo'])).toContain(
       '(faltou: publicar conteúdo). Sem elas a conta não publica.',
     );
+  });
+});
+
+describe('permissão de métricas (instagram_business_manage_insights, ARQUITETURA §24 e §27)', () => {
+  it('é pedida na autorização, depois da de comentários, e não é obrigatória para conectar', () => {
+    expect([...INSTAGRAM_SCOPES]).toEqual([
+      'instagram_business_basic',
+      'instagram_business_content_publish',
+      'instagram_business_manage_comments',
+      'instagram_business_manage_insights',
+    ]);
+    expect(INSIGHTS_SCOPE).toBe('instagram_business_manage_insights');
+    expect(
+      missingRequiredScopes([
+        'instagram_business_basic',
+        'instagram_business_content_publish',
+        'instagram_business_manage_comments',
+      ]),
+    ).toEqual([]);
+  });
+
+  it('só a lista gravada SEM o escopo diz que falta; nulo ou outro formato é desconhecido (tenta normalmente)', () => {
+    expect(insightsScopeMissing(['instagram_business_basic'])).toBe(true);
+    expect(insightsScopeMissing([])).toBe(true);
+    expect(insightsScopeMissing([...INSTAGRAM_SCOPES])).toBe(false);
+    expect(insightsScopeMissing(null)).toBe(false);
+    expect(insightsScopeMissing(undefined)).toBe(false);
+    expect(insightsScopeMissing('instagram_business_basic')).toBe(false);
+    expect(insightsScopeMissing({ scopes: [] })).toBe(false);
+  });
+
+  it('avisos das telas: métricas antes de comentários, nada quando não falta ou é desconhecido', () => {
+    expect(SCOPE_NOTICES.insights).toBe(
+      'Métricas indisponíveis: reconecte e aceite a permissão de métricas.',
+    );
+    expect(
+      scopeNotices(['instagram_business_basic', 'instagram_business_content_publish']),
+    ).toEqual([SCOPE_NOTICES.insights, SCOPE_NOTICES.comments]);
+    expect(
+      scopeNotices([
+        'instagram_business_basic',
+        'instagram_business_content_publish',
+        'instagram_business_manage_comments',
+      ]),
+    ).toEqual([SCOPE_NOTICES.insights]);
+    expect(scopeNotices([...INSTAGRAM_SCOPES])).toEqual([]);
+    expect(scopeNotices(null)).toEqual([]);
+    // Cada aviso diz o que aconteceu e o que fazer.
+    for (const notice of Object.values(SCOPE_NOTICES)) {
+      expect(notice).toMatch(/reconecte e aceite a permissão de/);
+    }
+    expect(INSIGHTS_SCOPE_WARNING).toContain('a publicação não é afetada');
+    expect(INSIGHTS_SCOPE_WARNING).toContain('reconecte e aceite todas as permissões');
   });
 });
 

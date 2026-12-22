@@ -15,11 +15,18 @@ export type * from './publisher';
 export { InstagramPublisher } from './publisher';
 export type * from './types';
 
-/** Escopos pedidos na autorização (`config/services.php`, INSTAGRAM-022), nesta ordem. */
+/**
+ * Escopos pedidos na autorização (`config/services.php`, INSTAGRAM-022), nesta ordem. O quarto,
+ * `instagram_business_manage_insights`, é divergência do Laravel (que pedia só os três primeiros
+ * e por isso recebia o código 10 em todo insight): sem ele não há métricas. Não é obrigatório —
+ * a conexão segue sem ele, com o aviso (ARQUITETURA §24 e §27). Para contas de clientes, a Meta
+ * só o concede com Advanced Access (App Review e Business Verification, DEPLOY §11.1).
+ */
 export const INSTAGRAM_SCOPES = Object.freeze([
   'instagram_business_basic',
   'instagram_business_content_publish',
   'instagram_business_manage_comments',
+  'instagram_business_manage_insights',
 ] as const);
 
 /** Prazo de cada chamada (`services.instagram.timeout`, 8 s). */

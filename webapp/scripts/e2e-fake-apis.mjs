@@ -57,7 +57,7 @@ const port = Number(process.env.PORT ?? process.env.E2E_FAKE_APIS_PORT ?? 4100);
 const fixtures = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
 const fixture = (name) => readFileSync(`${fixtures}${name}`, 'utf8');
 const ALL_SCOPES =
-  'instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments';
+  'instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments,instagram_business_manage_insights';
 
 function scenarioOf(code) {
   if (typeof code !== 'string' || !code.startsWith('e2e.')) {

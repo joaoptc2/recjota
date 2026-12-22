@@ -14,7 +14,10 @@ import {
   HEALTHY_BADGE,
   LIGHT_CLASSES,
   MUTED_TEXT,
+  RECONNECT_NEUTRAL,
+  RECONNECT_URGENT,
   UNHEALTHY_BADGE,
+  WARN_TEXT,
 } from './badges';
 
 /** Leitura do histórico sem conexão: só lê, nada a confirmar. */
@@ -116,6 +119,15 @@ export function IntegrationHealthList({ accounts }: { accounts: HealthAccountVie
                       Último erro: {account.lastError}
                     </p>
                   )}
+                  {account.scopeNotices.map((notice) => (
+                    <p
+                      key={notice}
+                      data-testid="aviso-permissao"
+                      className={`mt-1 text-xs [overflow-wrap:anywhere] ${WARN_TEXT}`}
+                    >
+                      {notice}
+                    </p>
+                  ))}
                 </div>
               </div>
 
@@ -155,9 +167,7 @@ export function IntegrationHealthList({ accounts }: { accounts: HealthAccountVie
                   <a
                     href={account.reconnectHref}
                     className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
-                      account.needsReconnection
-                        ? 'border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-700 dark:text-rose-300 dark:hover:bg-rose-950'
-                        : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+                      account.needsReconnection ? RECONNECT_URGENT : RECONNECT_NEUTRAL
                     }`}
                   >
                     Reconectar

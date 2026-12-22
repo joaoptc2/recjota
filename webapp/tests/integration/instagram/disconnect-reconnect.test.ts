@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSession } from '@/server/auth/session';
 import { NotificationType } from '@/server/db/schema';
+import { INSTAGRAM_SCOPES } from '@/server/integrations/instagram';
 import { resetEnvCache } from '@/server/lib/env';
 import { completeInstagramConnection } from '@/server/modules/instagram/actions/complete-connection';
 import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/disconnect-account';
@@ -61,9 +62,11 @@ function mockExchangeFor(account: { externalId: string; username: string | null 
   const oauth = fixture('instagram/oauth_access_token.json') as {
     data: Array<Record<string, unknown>>;
   };
+  // A pessoa aceita todas as permissões que o webapp pede (a fixture real tem só as três do
+  // Laravel, sem a de métricas, e o retorno ganharia o aviso dela).
   http
     .on('POST', 'https://api.instagram.com/oauth/access_token')
-    .replyJson({ data: [{ ...oauth.data[0] }] });
+    .replyJson({ data: [{ ...oauth.data[0], permissions: INSTAGRAM_SCOPES.join(',') }] });
   http
     .on('GET', `${GRAPH}/access_token`, {
       query: {

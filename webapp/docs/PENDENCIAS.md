@@ -80,15 +80,29 @@ O que só se confere com as contas e os serviços reais. O passo a passo, o que
 observar e o que fazer se falhar estão na seção 11 do `docs/DEPLOY.md`; o
 resultado volta para cá (resolvido ou com a correção a fazer).
 
-- Insights da Meta (11.1 a 11.3), numa conta de teste: se respondem com os
-  três escopos que o OAuth pede (sem escopo próprio de insights; com 10, a
-  coleta marca a conta para reconectar, METRICAS-222); a que dia o bloco
-  `period=day` pedido com `since`/`until` do dia UTC se refere (`end_time` às
-  07:00 UTC na fixture; hoje grava na data pedida, como o Laravel,
-  METRICAS-286; §27); e em que casos os insights de uma mídia (Story com pouca
-  audiência, Reel recente) respondem 10 sem que a conta tenha perdido a
-  permissão — hoje esse 10 só marca a conta se os insights da conta também
-  negarem, numa confirmação guardada por conta e dia UTC (METRICAS-300; §27).
+- Insights da Meta (11.1 a 11.3), numa conta de teste e numa de cliente: que o
+  app tem o Advanced Access das quatro permissões (App Review e Business
+  Verification) — sem o de `instagram_business_manage_insights`, as contas dos
+  clientes conectam e publicam, mas ficam sem métricas, com o aviso "Métricas
+  indisponíveis" na tela quando a lista de permissões gravada na conexão não
+  traz a de métricas, e só no log quando a Meta nega com o código 10 (o 10 não
+  marca mais a conta nem muda a tela, METRICAS-222, METRICAS-259; §24 e §27)
+  —; a que dia o bloco `period=day` pedido com
+  `since`/`until` do dia UTC se refere (`end_time` às 07:00 UTC na fixture;
+  hoje grava na data pedida, como o Laravel, METRICAS-286; §27); e em que casos
+  os insights de uma mídia (Story com pouca audiência, Reel recente) respondem
+  10 sem que a conta tenha perdido a permissão — a coleta confere com os
+  insights da conta uma vez por conta e dia UTC e, em nenhum caso, marca a
+  conta pelo 10 (METRICAS-300; §27).
+- As contas importadas do Laravel (e as conectadas no webapp antes desta
+  mudança) trazem gravadas as três permissões que eram pedidas, sem a de
+  métricas: aparecem com o aviso "Métricas indisponíveis" e ficam sem
+  insights até alguém clicar em "Reconectar" e aceitar todas as permissões
+  (DEPLOY.md, roteiro 11.1); a coleta diária continua conferindo o token delas
+  pelo snapshot, e o token revogado ainda as marca para reconectar (§27).
+  Conta com `scopes` nulo (sem o registro) é
+  coletada e, se a Meta negar, fica conectada com o aviso só no log (§24 e
+  §27).
 - Publicação real na Meta, imagem e vídeo, por `/m/<token>` (11.4): a
   resposta sai sem `Content-Length`, em partes (o Next descarta o cabeçalho do
   route handler; §17 e §25), e o Caddy 2.11 a repassa sem buffer (§32). O e2e

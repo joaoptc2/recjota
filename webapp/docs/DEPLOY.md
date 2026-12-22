@@ -395,7 +395,12 @@ Agência (valores de reserva até alguém salvar em Configurações):
   (`America/Sao_Paulo`).
 
 Instagram (painel da Meta for Developers › seu app › Instagram › API setup with
-Instagram login):
+Instagram login). O app pede quatro permissões, e as quatro precisam de
+Advanced Access (App Review e Business Verification) para funcionar com as
+contas dos clientes: `instagram_business_basic`,
+`instagram_business_content_publish`, `instagram_business_manage_comments` e
+`instagram_business_manage_insights` (sem a última, a conta publica mas fica
+sem métricas; seção 11.1).
 
 - `IG_APP_ID` / `IG_APP_SECRET` — O "Instagram app ID" e o "Instagram app
   secret" do app. Sem eles, "Conectar Instagram" avisa que a integração não
@@ -537,6 +542,13 @@ num horário sem posts agendados (o calendário do Laravel mostra).
 - [ ] Nos consoles da Meta, do Google e da Microsoft, **acrescente** as URLs de
   callback novas sem apagar as antigas (passo 6.10): no dia, só o webhook da
   Meta muda.
+- [ ] No painel da Meta (seu app › App Review › Permissions and Features),
+  confira que as quatro permissões estão com **Advanced Access**:
+  `instagram_business_basic`, `instagram_business_content_publish`,
+  `instagram_business_manage_comments` e `instagram_business_manage_insights`.
+  A de métricas é nova (o Laravel não a pedia) e depende do App Review e da
+  Business Verification; sem ela as contas conectam e publicam, mas ficam sem
+  métricas (seção 11.1). Peça a revisão com antecedência: a Meta leva dias.
 - [ ] Ensaio, **com o Laravel no ar**: faça os passos 6.4 a 6.8 com um dump do
   dia. **Pule o 6.3 inteiro** (não apague o cron nem crie o arquivo `down`: o
   dump e o `.zip` saem com o Laravel funcionando) e, no 6.8, rode só o
@@ -925,6 +937,7 @@ só o webhook muda agora.
 - **Meta** (developers.facebook.com › seu app › Instagram › API setup with
   Instagram login):
   - "Valid OAuth Redirect URIs": `https://<seu-domínio>/api/oauth/instagram/callback`.
+  - Permissões (App Review): as quatro do 6.1 com Advanced Access.
   - Webhooks: "Callback URL" = `https://<seu-domínio>/api/webhooks/instagram` e
     "Verify token" = o `IG_WEBHOOK_VERIFY_TOKEN` do `.env`. A Meta confere a
     URL na hora: faça isto **depois** da virada do DNS (6.11) e com o `web` no
@@ -1683,18 +1696,57 @@ vez das contas reais. Siga logo depois da conferência (6.12), ou no teste com
 uma conta de teste (6.1). Para cada item: o que fazer, o que observar e o que
 fazer se falhar.
 
-### 11.1 Insights da Meta com os três escopos
+### 11.1 Permissão de métricas (os quatro escopos e o App Review)
 
-O OAuth pede `instagram_business_basic`, `instagram_business_content_publish`
-e `instagram_business_manage_comments`, sem escopo próprio de insights.
+O OAuth pede quatro escopos: `instagram_business_basic`,
+`instagram_business_content_publish`, `instagram_business_manage_comments` e
+`instagram_business_manage_insights`. O quarto é o das métricas (os insights
+da conta e de cada post); o Laravel não o pedia, e por isso toda conta virava
+"precisa reconectar" na primeira coleta. Para contas de **clientes** (contas
+que não são do próprio app), a Meta só concede `instagram_business_manage_insights`
+com **Advanced Access**: o app precisa passar pelo App Review dessa permissão
+e pela Business Verification da empresa (painel da Meta for Developers › seu
+app › App Review). Sem isso, o Instagram aceita a conexão mas responde o
+código 10 em todo insight.
 
-- Fazer: no dia seguinte à troca, depois da coleta das 04:10 UTC, abra
-  Relatórios de um cliente com conta conectada.
-- Observar: alcance e seguidores do dia anterior aparecem. A conta continua
-  "saudável" em Integrações.
-- Se falhar: a conta fica para reconectar com a mensagem de permissões (código
-  10). Reconecte uma vez; se continuar, os insights exigem outro escopo na Meta
-  → registre (Fase E) e avise quem mantém o sistema.
+O sistema trata a falta da permissão sem parar nada:
+
+- Conexão sem a permissão (a pessoa desmarcou, ou o app ainda não tem o
+  Advanced Access): a conta conecta e publica normalmente; o retorno avisa, e
+  a página do cliente e "Integrações" mostram "Métricas indisponíveis:
+  reconecte e aceite a permissão de métricas.". A coleta não pede as métricas
+  dessa conta (o log do worker diz "Métricas indisponíveis para a conta: falta a
+  permissão de métricas; reconecte aceitando todas as permissões."), mas
+  continua conferindo o token uma vez por dia pelos dados básicos do perfil:
+  token revogado ou ausente ainda marca a conta para reconectar, como em
+  qualquer outra.
+- Contas importadas do Laravel: chegam com as três permissões que ele pedia,
+  então logo depois da troca todas mostram esse aviso e ficam sem métricas
+  (a coleta só confere o token delas), mas continuam publicando. Assim que o
+  app tiver o Advanced Access, peça a cada cliente (ou faça com ele) o
+  "Reconectar" aceitando todas as permissões.
+- Código 10 nos insights (conta com a permissão gravada, ou com as permissões
+  desconhecidas, mas a Meta nega): a conta **continua conectada**, sem aviso
+  na tela, e a publicação segue. Só o mesmo aviso no log: um pela coleta da
+  conta e um por post dela, a cada dia (os posts não chamam a Meta de novo
+  naquele dia). Só o código 190 (token inválido) marca a conta para
+  reconectar.
+
+Conferência:
+
+- Fazer: antes do dia, confira no painel da Meta que as quatro permissões estão
+  com Advanced Access (seção 6.1). No dia seguinte à troca, depois da coleta
+  das 04:10 UTC, abra Relatórios de um cliente com conta conectada.
+- Observar: alcance e seguidores do dia anterior aparecem; a conta continua
+  "Conectada" em Integrações, sem o aviso de métricas.
+- Se falhar: com o aviso "Métricas indisponíveis" na conta, clique em
+  "Reconectar" e aceite todas as permissões. Se o aviso some e os números
+  continuam sem aparecer, veja
+  `docker compose logs worker | grep -i "falta a permissão de métricas"`: com
+  essa linha, o app ainda não tem o Advanced Access de
+  `instagram_business_manage_insights` — peça a revisão na Meta. A
+  publicação não é afetada enquanto isso; avise quem mantém o sistema se a
+  conta for marcada para reconectar sem o código 190.
 
 ### 11.2 A que dia se refere o bloco `period=day`
 
@@ -1707,12 +1759,19 @@ e `instagram_business_manage_comments`, sem escopo próprio de insights.
 
 ### 11.3 Código 10 nos insights de uma mídia
 
+O código 10 também aparece sem relação com a permissão: "Not enough viewers
+for the media to show insights" num Story com menos de 5 visualizações. O
+sistema confere a permissão da conta uma vez por dia antes de concluir: se a
+conta responde, só aquele post fica sem métricas; se ela também nega, é a falta
+da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
+
 - Fazer: um dia depois de publicar um Story ou Reel com pouca audiência, veja
   Integrações e `docker compose logs worker | grep -i insights`.
 - Observar: a conta **continua conectada**; só aquele post fica sem métricas
   ("indisponível").
-- Se a conta for marcada para reconectar sem ter perdido a permissão: registre
-  o caso (Fase E) e reconecte.
+- Se a conta for marcada para reconectar: veja no log se foi o código 190
+  (token inválido: reconecte); com outro código, registre o caso e avise quem
+  mantém o sistema.
 
 ### 11.4 Publicação real de imagem e de vídeo por `/m/`
 

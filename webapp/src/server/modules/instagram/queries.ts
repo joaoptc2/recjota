@@ -27,6 +27,7 @@ import {
   daysUntilTokenExpires,
   isTokenExpiringSoon,
   PUBLISH_HISTORY_LIMIT,
+  scopeNotices,
   tokenExpiryText,
 } from '@/shared/rules/integrations';
 import { accountHandle } from '@/shared/rules/posts';
@@ -46,9 +47,11 @@ function needsReconnection(status: string | null): boolean {
 
 /**
  * Seção "Contas conectadas" da página do cliente (CLIENTES-140, CLIENTES-141, INSTAGRAM-174,
- * INSTAGRAM-183): contas não desconectadas do cliente, com "Reconectar" só quando a conta
- * precisa e há `reconnect`, "Desconectar" com `delete` e "Conectar Instagram" com `create`.
- * O cliente já foi autorizado pela página (`view`); aqui ele é conferido de novo.
+ * INSTAGRAM-183): contas não desconectadas do cliente, com "Reconectar" quando a conta precisa
+ * — ou quando as permissões gravadas não têm a de métricas ou a de comentários (o aviso diz para
+ * reconectar; decisão registrada, ARQUITETURA §24) — e há `reconnect`, "Desconectar" com `delete`
+ * e "Conectar Instagram" com `create`. O cliente já foi autorizado pela página (`view`); aqui ele
+ * é conferido de novo.
  */
 export async function getClientInstagramSection(
   ctx: RequestContext,
@@ -68,6 +71,7 @@ export async function getClientInstagramSection(
       connectionStatus: socialAccounts.connectionStatus,
       tokenExpiresAt: socialAccounts.tokenExpiresAt,
       lastError: socialAccounts.lastError,
+      scopes: socialAccounts.scopes,
     })
     .from(socialAccounts)
     .where(and(eq(socialAccounts.clientId, client.id), isNull(socialAccounts.deletedAt)))
@@ -77,6 +81,7 @@ export async function getClientInstagramSection(
     connectHref: INTEGRATION_ROUTES.connect(client.ulid),
     accounts: rows.map((row) => {
       const reconnect = needsReconnection(row.connectionStatus);
+      const notices = scopeNotices(row.scopes);
       return {
         ulid: row.ulid,
         handle: accountHandle(row),
@@ -87,8 +92,9 @@ export async function getClientInstagramSection(
         statusLabel: ConnectionStatus.label(row.connectionStatus),
         healthy: ConnectionStatus.isHealthy(row.connectionStatus),
         lastError: reconnect && row.lastError ? row.lastError : null,
+        scopeNotices: notices,
         reconnectHref:
-          reconnect &&
+          (reconnect || notices.length > 0) &&
           row.platform === SocialPlatform.Instagram &&
           can(ctx, socialAccountPolicy, 'reconnect', row)
             ? INTEGRATION_ROUTES.connect(client.ulid, row.ulid)
@@ -131,6 +137,7 @@ export async function loadIntegrationHealth(
       connectionStatus: socialAccounts.connectionStatus,
       tokenExpiresAt: socialAccounts.tokenExpiresAt,
       lastError: socialAccounts.lastError,
+      scopes: socialAccounts.scopes,
       clientName: clients.name,
       clientUlid: clients.ulid,
       clientTimezone: clients.timezone,
@@ -184,6 +191,7 @@ export async function loadIntegrationHealth(
       accountTypeLabel: AccountType.label(row.accountType),
       lastError: row.lastError,
       needsReconnection: reconnect,
+      scopeNotices: scopeNotices(row.scopes),
       tokenExpiry: tokenExpiryText(days),
       quota:
         currentQuota === null

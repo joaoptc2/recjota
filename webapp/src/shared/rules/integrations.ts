@@ -25,12 +25,43 @@ export const REQUIRED_INSTAGRAM_SCOPES = Object.freeze([
   'instagram_business_content_publish',
 ] as const);
 export const COMMENTS_SCOPE = 'instagram_business_manage_comments';
+/**
+ * Escopo dos insights (`GET /{ig-user-id}/insights` e `GET /{ig-media-id}/insights`). Não é
+ * obrigatório: sem ele a conta publica, e só os relatórios dela ficam indisponíveis. Para contas
+ * de clientes (terceiros), a Meta só o concede com Advanced Access (App Review); sem ele a API
+ * responde o código 10 (decisão registrada, ARQUITETURA §24 e §27).
+ */
+export const INSIGHTS_SCOPE = 'instagram_business_manage_insights';
 
 const SCOPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   instagram_business_basic: 'ver o perfil',
   instagram_business_content_publish: 'publicar conteúdo',
   instagram_business_manage_comments: 'comentar',
+  instagram_business_manage_insights: 'ver métricas',
 });
+
+/**
+ * As permissões gravadas na conexão (`social_accounts.scopes`) dizem, com certeza, que a conta
+ * **não** tem `scope`: uma lista sem ele. `null` (ou qualquer coisa que não seja lista: conta
+ * gravada sem o registro) é desconhecido — não falta nada, tenta-se normalmente. A conta importada
+ * do Laravel traz a lista que ele gravou (as três permissões que ele pedia, sem a de métricas).
+ */
+export function scopeKnownMissing(scopes: unknown, scope: string): boolean {
+  return Array.isArray(scopes) && !scopes.includes(scope);
+}
+
+/**
+ * A conexão sabidamente não concedeu a permissão de métricas: a coleta não chama os insights (a da
+ * conta só confere o token pelo snapshot, ARQUITETURA §27).
+ */
+export function insightsScopeMissing(scopes: unknown): boolean {
+  return scopeKnownMissing(scopes, INSIGHTS_SCOPE);
+}
+
+/** A conexão sabidamente não concedeu a permissão de comentários. */
+export function commentsScopeMissing(scopes: unknown): boolean {
+  return scopeKnownMissing(scopes, COMMENTS_SCOPE);
+}
 
 export const INSTAGRAM_CONNECTION_MESSAGES = Object.freeze({
   notConfigured:
@@ -80,6 +111,39 @@ export function missingScopesMessage(missing: readonly string[]): string {
 /** Conectada sem a permissão de comentários: avisa junto do sucesso. */
 export const COMMENTS_SCOPE_WARNING =
   ' Sem a permissão de comentários, o primeiro comentário dos posts não será publicado; reconecte e aceite todas as permissões para ativá-lo.';
+
+/**
+ * Conectada sem a permissão de métricas: avisa junto do sucesso (pode vir com o de comentários).
+ * A conta publica normalmente; só os relatórios dela ficam indisponíveis.
+ */
+export const INSIGHTS_SCOPE_WARNING =
+  ' Sem a permissão de métricas, os relatórios desta conta ficam indisponíveis (a publicação não é afetada); reconecte e aceite todas as permissões para ativá-los.';
+
+/**
+ * Avisos das telas de integrações (seção "Contas conectadas" do cliente e Saúde das integrações)
+ * para a conta saudável cujas permissões gravadas não têm a de métricas ou a de comentários. Não
+ * bloqueiam nada: a conta continua "Conectada" e publicando.
+ */
+export const SCOPE_NOTICES = Object.freeze({
+  insights: 'Métricas indisponíveis: reconecte e aceite a permissão de métricas.',
+  comments:
+    'Primeiro comentário dos posts não será publicado: reconecte e aceite a permissão de comentários.',
+});
+
+/** Os avisos de permissão de uma conta, na ordem em que aparecem (métricas, depois comentários). */
+export function scopeNotices(scopes: unknown): string[] {
+  const notices: string[] = [];
+  if (insightsScopeMissing(scopes)) notices.push(SCOPE_NOTICES.insights);
+  if (commentsScopeMissing(scopes)) notices.push(SCOPE_NOTICES.comments);
+  return notices;
+}
+
+/**
+ * Log da coleta de métricas quando falta a permissão de métricas (escopo não concedido na
+ * conexão, ou o Instagram negou com o código 10): a conta **não** muda e a publicação segue.
+ */
+export const INSIGHTS_PERMISSION_MISSING_LOG =
+  'Métricas indisponíveis para a conta: falta a permissão de métricas; reconecte aceitando todas as permissões.';
 
 /**
  * Aviso depois do "Desconectar" (INSTAGRAM-383). O motor não pausa: o post da conta que vence

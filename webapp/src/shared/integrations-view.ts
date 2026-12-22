@@ -25,6 +25,12 @@ export interface ClientAccountView {
   healthy: boolean;
   /** Último erro, só quando a conta precisa reconectar. */
   lastError: string | null;
+  /**
+   * Avisos que não bloqueiam nada: permissões gravadas sem a de métricas ou a de comentários
+   * (`scopeNotices`). A conta continua "Conectada" e publicando.
+   */
+  scopeNotices: string[];
+  /** "Reconectar": quando a conta precisa, ou quando há aviso de permissão (estilo neutro). */
   reconnectHref: string | null;
   canDisconnect: boolean;
 }
@@ -49,6 +55,8 @@ export interface HealthAccountView {
   accountTypeLabel: string;
   lastError: string | null;
   needsReconnection: boolean;
+  /** Avisos de permissão que não bloqueiam nada (métricas, comentários). */
+  scopeNotices: string[];
   tokenExpiry: { text: string; tone: TokenExpiryTone };
   /** "{usados}/{total}" da janela das últimas 24 h, ou `null` ("indisponível"). */
   quota: { used: number; total: number; since: string; exhausted: boolean } | null;

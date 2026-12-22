@@ -27,6 +27,7 @@ import {
 } from '@/server/modules/metrics/collection';
 import { measuredPostsByAccount } from '@/server/modules/posts/queries';
 import { ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
+import { INSIGHTS_PERMISSION_MISSING_LOG } from '@/shared/rules/integrations';
 import { QUEUE_CONCURRENCY } from '@/worker/main';
 import { processors } from '@/worker/processors';
 import { dumpRedis, resetDb, resetRedis } from '../../helpers/db';
@@ -357,20 +358,39 @@ describe('coleta de uma conta', () => {
     expect(http.calls()).toHaveLength(1);
   });
 
-  it('10 (permissão) também marca expirada, com o texto das permissões (METRICAS-087)', async () => {
+  it('10 (permissão de métricas) nos insights da conta NÃO marca a conta: aviso acionável no log, nada gravado, a negação guardada até o fim do dia UTC (divergência, METRICAS-087)', async () => {
     const target = await account();
     http.on('GET', `${GRAPH}/${IG_USER_ID}`).replyFixture('instagram/account_fields.json');
     http
       .on('GET', `${GRAPH}/${IG_USER_ID}/insights`)
       .replyFixture('instagram/error_10_permission.json', { status: 400 });
     expect(await syncAccountMetrics({ socialAccountId: target.id, date: YESTERDAY }, deps())).toBe(
-      'expired',
+      'unavailable',
     );
     const after = await accountRow(target.id);
-    expect(after.connectionStatus).toBe(ConnectionStatus.Expired);
-    expect(after.lastError).toBe(INSTAGRAM_ACTIONABLE_MESSAGES.permissionDenied);
+    expect(after.connectionStatus).toBe(ConnectionStatus.Connected);
+    expect(after.lastError).toBeNull();
+    expect(after.lastSyncedAt).toBeNull();
     // Snapshot e insights no mesmo bloco: falhou um, nada é gravado (METRICAS-029).
     expect(await dailyRows(target.id)).toEqual([]);
+    expect(
+      await getDb()
+        .select()
+        .from(activityLog)
+        .where(and(eq(activityLog.logName, 'SocialAccount'), eq(activityLog.subjectId, target.id))),
+    ).toEqual([]);
+    const warned = log.withMessage(INSIGHTS_PERMISSION_MISSING_LOG);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatchObject({
+      conta: '@padaria_central',
+      client_id: target.clientId,
+      dia: YESTERDAY,
+      resultado: 'unavailable',
+      erro: 'Instagram API: (#10) Application does not have permission for this action',
+    });
+    expect(log.withMessage('Métricas: coleta da conta falhou')).toEqual([]);
+    expect(await getRedis().get(insightsPermissionKey(target.id, NOW))).toMatch(/^negada:/);
+    expect(log.text()).not.toContain(TOKEN);
   });
 
   it('erro transitório (limite, 5xx, rede) só vai para o log: a conta não muda e nada é gravado', async () => {
@@ -556,7 +576,7 @@ describe('coleta de um post', () => {
     expect(http.calls()).toHaveLength(1);
   });
 
-  it('10 de uma mídia só marca a conta quando os insights da conta (ontem, UTC) também negam; conta que responde fica conectada e só o post falha; confirmação transitória não marca (decisão, METRICAS-300)', async () => {
+  it('10 de uma mídia confere os insights da conta (ontem, UTC): conta que responde fica conectada e só o post falha; confirmação transitória não marca; conta que também nega com o 10 não marca (falta a permissão de métricas); o 190 na confirmação marca (decisão, METRICAS-300)', async () => {
     const target = await account();
     const post = await publishedPost(target.id, target.clientId);
     const deniedMedia = () => {
@@ -608,20 +628,40 @@ describe('coleta de um post', () => {
     });
     await http.restore();
 
-    // 3) Ainda nesse dia (a transitória não fica guardada), a conta também nega: a permissão falta
-    // mesmo; a conta vira `expired` com o texto das permissões, como no Laravel.
+    // 3) Ainda nesse dia (a transitória não fica guardada), a conta também nega com o 10: falta a
+    // permissão de métricas. A conta NÃO muda (no Laravel virava `expired` e a publicação
+    // parava): só o aviso acionável no log.
     http = mockFetch();
     deniedMedia();
     http
       .on('GET', `${GRAPH}/${IG_USER_ID}/insights`)
       .replyFixture('instagram/error_10_permission.json', { status: 400 });
-    expect(await syncPostMetrics({ postId: post.id }, deps(tomorrow))).toBe('expired');
-    const after = await accountRow(target.id);
+    expect(await syncPostMetrics({ postId: post.id }, deps(tomorrow))).toBe('unavailable');
+    let after = await accountRow(target.id);
+    expect(after.connectionStatus).toBe(ConnectionStatus.Connected);
+    expect(after.lastError).toBeNull();
+    expect(log.withMessage(INSIGHTS_PERMISSION_MISSING_LOG).at(-1)).toMatchObject({
+      post_id: post.id,
+      resultado: 'unavailable',
+      permissao_da_conta: 'negada',
+    });
+    await http.restore();
+
+    // 4) Dois dias depois, a confirmação responde 190 (token revogado): esse marca, como sempre.
+    http = mockFetch();
+    deniedMedia();
+    http
+      .on('GET', `${GRAPH}/${IG_USER_ID}/insights`)
+      .replyFixture('instagram/error_190.json', { status: 400 });
+    expect(
+      await syncPostMetrics({ postId: post.id }, deps(new Date(NOW.getTime() + 2 * DAY))),
+    ).toBe('expired');
+    after = await accountRow(target.id);
     expect(after.connectionStatus).toBe(ConnectionStatus.Expired);
-    expect(after.lastError).toBe(INSTAGRAM_ACTIONABLE_MESSAGES.permissionDenied);
+    expect(after.lastError).toBe(INSTAGRAM_ACTIONABLE_MESSAGES.tokenInvalid);
     expect(log.withMessage('Métricas: coleta do post falhou').at(-1)).toMatchObject({
       resultado: 'expired',
-      permissao_da_conta: 'negada',
+      permissao_da_conta: 'token inválido',
     });
   });
 

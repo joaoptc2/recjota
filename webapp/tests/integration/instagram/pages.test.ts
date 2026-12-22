@@ -156,6 +156,59 @@ describe('Saúde das integrações', () => {
     expect(page).toContain('<span class="sr-only">Status: Conectada. </span>');
   });
 
+  it('conta conectada sem a permissão de métricas: continua saudável e ganha o aviso que não bloqueia nada (e o de comentários, quando falta)', async () => {
+    const client = await createClient({ name: 'Loja Sem Métricas' });
+    await createSocialAccount({
+      clientId: client.id,
+      username: 'sem_metricas',
+      tokenExpiresAt: at(40),
+      scopes: [
+        'instagram_business_basic',
+        'instagram_business_content_publish',
+        'instagram_business_manage_comments',
+      ],
+    });
+    await createSocialAccount({
+      clientId: client.id,
+      username: 'sem_nada_opcional',
+      tokenExpiresAt: at(40),
+      scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+    });
+    await createSocialAccount({
+      clientId: client.id,
+      username: 'sem_registro',
+      tokenExpiresAt: at(40),
+      scopes: null,
+    });
+    await createSocialAccount({
+      clientId: client.id,
+      username: 'completa',
+      tokenExpiresAt: at(40),
+    });
+    const owner = await createUser({ role: RoleName.Owner });
+    const view = await loadIntegrationHealth(await contextFor(owner), NOW);
+    expect(view.stats).toMatchObject({ total: 4, healthy: 4, needReconnect: 0 });
+    const byHandle = new Map(view.accounts.map((account) => [account.handle, account]));
+    expect(byHandle.get('@sem_metricas')).toMatchObject({
+      light: 'green',
+      statusLabel: 'Conectada',
+      needsReconnection: false,
+      scopeNotices: ['Métricas indisponíveis: reconecte e aceite a permissão de métricas.'],
+    });
+    expect(byHandle.get('@sem_nada_opcional')?.scopeNotices).toEqual([
+      'Métricas indisponíveis: reconecte e aceite a permissão de métricas.',
+      'Primeiro comentário dos posts não será publicado: reconecte e aceite a permissão de comentários.',
+    ]);
+    expect(byHandle.get('@sem_registro')?.scopeNotices).toEqual([]);
+    expect(byHandle.get('@completa')?.scopeNotices).toEqual([]);
+
+    await signIn(owner.id);
+    const page = await html(IntegrationsPage());
+    expect(page).toContain('Métricas indisponíveis: reconecte e aceite a permissão de métricas.');
+    expect(page).toContain('data-testid="aviso-permissao"');
+    expect(page).toContain('text-amber-700');
+  });
+
   it('token com menos de 7 dias ganha destaque em âmbar; meio dia negativo arredonda como o PHP', async () => {
     const client = await createClient();
     await createSocialAccount({ clientId: client.id, username: 'tres', tokenExpiresAt: at(3) });
@@ -342,6 +395,45 @@ describe('página do cliente', () => {
     expect(creatorPage).not.toContain('Reconectar');
     expect(creatorPage).not.toContain('Desconectar');
     expect(creatorPage).toContain('@expirada_aqui');
+  });
+
+  it('conta conectada sem a permissão de métricas: o aviso aparece com "Reconectar" neutro, e a conta continua "Conectada"; o criador vê o aviso sem o botão', async () => {
+    const client = await createClient();
+    const account = await createSocialAccount({
+      clientId: client.id,
+      username: 'sem_metricas_aqui',
+      scopes: [
+        'instagram_business_basic',
+        'instagram_business_content_publish',
+        'instagram_business_manage_comments',
+      ],
+    });
+    const complete = await createSocialAccount({ clientId: client.id, username: 'completa_aqui' });
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [{ id: client.id }] });
+    await signIn(gestor.id);
+    const params = {
+      params: Promise.resolve({ ulid: client.ulid }),
+      searchParams: Promise.resolve({}),
+    };
+    const page = await html(ClientPage(params));
+    expect(page).toContain('Métricas indisponíveis: reconecte e aceite a permissão de métricas.');
+    expect(page).not.toContain('Primeiro comentário dos posts não será publicado');
+    expect(page).toContain('Conectada');
+    expect(page).not.toContain('Token expirado');
+    expect(page).toContain(
+      `/painel/integracoes/instagram/conectar/${client.ulid}?conta=${account.ulid}`,
+    );
+    // A conta completa não ganha "Reconectar".
+    expect(page).not.toContain(`?conta=${complete.ulid}`);
+    expect(page).toMatch(/border-slate-300[^"]*">Reconectar<\/a>/);
+
+    const creator = await createUser({ role: RoleName.Criador, clients: [{ id: client.id }] });
+    await signIn(creator.id);
+    const creatorPage = await html(ClientPage(params));
+    expect(creatorPage).toContain(
+      'Métricas indisponíveis: reconecte e aceite a permissão de métricas.',
+    );
+    expect(creatorPage).not.toContain('Reconectar');
   });
 
   it('sem conta: o estado vazio diz o próximo passo conforme a permissão', async () => {

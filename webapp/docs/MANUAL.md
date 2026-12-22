@@ -461,6 +461,20 @@ a poder publicar. O acesso é renovado sozinho; se a renovação falhar ou a
 senha da conta mudar, a conta aparece para reconectar: clique em "Reconectar"
 e autorize de novo. "Desconectar" tira a conta do sistema.
 
+Na tela de autorização do Instagram, aceite **todas** as permissões. Sem a de
+métricas, a conta conecta e publica normalmente, mas os relatórios dela ficam
+vazios: a conta continua "Conectada" e mostra, em âmbar, "Métricas
+indisponíveis: reconecte e aceite a permissão de métricas." (na página do
+cliente e em "Integrações"). Sem a de comentários, o aviso é "Primeiro
+comentário dos posts não será publicado: reconecte e aceite a permissão de
+comentários.". Esses avisos não bloqueiam nada; para tirá-los, clique em
+"Reconectar" ao lado da conta e, no Instagram, aceite todas as permissões.
+Se o aviso de métricas continuar depois de reconectar aceitando tudo, ou se
+ele sumir e os relatórios continuarem sem números no dia seguinte, avise quem
+cuida do sistema: a permissão de métricas depende de uma aprovação do app na
+Meta (DEPLOY.md, seção 11.1), e a recusa da Meta não aparece na tela, só no
+registro do sistema.
+
 **Google Drive e OneDrive.** Em "Arquivos na nuvem", clique em "Conectar
 Google Drive" ou "Conectar OneDrive" e autorize. Depois disso, a Biblioteca
 desse cliente mostra "Escolher do Google Drive" ou "Escolher do OneDrive"
@@ -616,6 +630,7 @@ comuns:
 | Uma mensagem que começa com "Sem conexão com o servidor" | a internet caiu no meio da ação e a tela não sabe se ela chegou | confira a conexão e atualize a página antes de repetir: a mensagem diz o que conferir |
 | "Falhou" na publicação do post | o Instagram recusou ou não respondeu | leia a mensagem na seção "Publicação no Instagram" do post; corrija o que ela pede e use "Publicar de novo" ([seção 10](#10-publicação-no-instagram)) |
 | "Reconectar" numa conta do Instagram, ou "Esta conexão precisa ser refeita." | o acesso à conta venceu ou foi retirado | clique em "Reconectar" e autorize de novo ([seção 12](#12-integrações-instagram-google-drive-e-onedrive)) |
+| "Métricas indisponíveis: reconecte e aceite a permissão de métricas." numa conta "Conectada" | a conta foi conectada sem a permissão de métricas; ela publica normalmente, mas os relatórios dela ficam vazios | clique em "Reconectar" e aceite todas as permissões no Instagram ([seção 12](#12-integrações-instagram-google-drive-e-onedrive)) |
 | "O post foi reagendado automaticamente para" e uma data | a conta chegou ao limite de 50 publicações em 24 horas | nada: ele sai na nova data ([seção 10](#10-publicação-no-instagram)) |
 | "indisponível" no lugar de um número | o Instagram não entregou esse dado | nada a fazer; o número aparece quando o Instagram o entregar |
 | "Resolva antes de enviar para aprovação" | falta algo no post (mídia, conta, data no passado) | corrija os pontos listados logo abaixo e envie de novo |

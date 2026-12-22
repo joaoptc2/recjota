@@ -327,7 +327,14 @@ export async function createSocialAccount(
         accountType: AccountType.Business,
         tokenExpiresAt: daysFromNow(60),
         tokenRefreshedAt: daysFromNow(-2),
-        scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+        // Conectada com todas as permissões pedidas (INSTAGRAM_SCOPES); a factory do Laravel
+        // gravava só as duas obrigatórias, e sem a de métricas a coleta não chama os insights (§27).
+        scopes: [
+          'instagram_business_basic',
+          'instagram_business_content_publish',
+          'instagram_business_manage_comments',
+          'instagram_business_manage_insights',
+        ],
         connectionStatus: ConnectionStatus.Connected,
         ...stateColumns,
         ...columns,

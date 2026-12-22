@@ -4,6 +4,7 @@ import { GET as callbackRoute } from '@/app/api/oauth/instagram/callback/route';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { activityLog, clients, clientUser, MorphType, socialAccounts } from '@/server/db/schema';
+import { INSTAGRAM_SCOPES } from '@/server/integrations/instagram';
 import { getRedis } from '@/server/jobs/queues';
 import { decryptSecret, sha256Hex } from '@/server/lib/crypto';
 import { getEnv, resetEnvCache } from '@/server/lib/env';
@@ -14,6 +15,7 @@ import { disconnectInstagramAccount } from '@/server/modules/instagram/actions/d
 import { startInstagramConnection } from '@/server/modules/instagram/actions/start-connection';
 import { storePendingAuthorization } from '@/server/modules/instagram/oauth-state';
 import { RoleName } from '@/shared/enums';
+import { COMMENTS_SCOPE_WARNING, INSIGHTS_SCOPE_WARNING } from '@/shared/rules/integrations';
 import { contextFor } from '../../helpers/auth';
 import { dumpRedis, resetDb } from '../../helpers/db';
 import {
@@ -40,6 +42,12 @@ const SHORT_TOKEN = (
 ).data[0]?.access_token as string;
 const LONG_TOKEN = (fixture('instagram/long_lived_token.json') as { access_token: string })
   .access_token;
+/** As permissões que a fixture real devolve: as três que o Laravel pedia (sem a de métricas). */
+const FIXTURE_PERMISSIONS = (
+  fixture('instagram/oauth_access_token.json') as { data: Array<{ permissions: string }> }
+).data[0]?.permissions as string;
+/** Todas as permissões que o webapp pede (INSTAGRAM_SCOPES), concedidas. */
+const ALL_PERMISSIONS = INSTAGRAM_SCOPES.join(',');
 
 let http: FetchMock;
 let log: ReturnType<typeof captureLogger>;
@@ -70,8 +78,9 @@ function mockHappyExchange(scenario: Scenario = {}): void {
   const oauth = fixture('instagram/oauth_access_token.json') as {
     data: Array<Record<string, unknown>>;
   };
-  const first = { ...oauth.data[0] };
-  if (scenario.permissions !== undefined) first.permissions = scenario.permissions;
+  // Sem cenário, a pessoa aceitou tudo o que o webapp pede; a fixture real tem só as três
+  // permissões que o Laravel pedia (o teste dela é explícito: FIXTURE_PERMISSIONS).
+  const first = { ...oauth.data[0], permissions: scenario.permissions ?? ALL_PERMISSIONS };
   http
     .on('POST', 'https://api.instagram.com/oauth/access_token', {
       body: (body) => {
@@ -162,8 +171,9 @@ describe('início da conexão', () => {
       'http://localhost:3000/api/oauth/instagram/callback',
     );
     expect(url.searchParams.get('response_type')).toBe('code');
+    // Os quatro escopos, nesta ordem; o de métricas é divergência do Laravel (ARQUITETURA §24).
     expect(url.searchParams.get('scope')).toBe(
-      'instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments',
+      'instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments,instagram_business_manage_insights',
     );
     const state = url.searchParams.get('state') as string;
     expect(state).toMatch(/^[A-Za-z0-9]{40}$/);
@@ -313,6 +323,7 @@ describe('callback', () => {
         'instagram_business_basic',
         'instagram_business_content_publish',
         'instagram_business_manage_comments',
+        'instagram_business_manage_insights',
       ],
     });
     expect(account?.avatarUrl).toContain('scontent.cdninstagram.com');
@@ -680,14 +691,48 @@ describe('callback', () => {
       state: await start(gestor, client.ulid, row.id),
       code: 'c',
     });
-    expect(partial).toMatchObject({
-      tone: 'success',
-      message: expect.stringContaining('Sem a permissão de comentários'),
-    });
+    // Sem comentários e sem métricas: conecta com os dois avisos, nesta ordem.
+    expect(partial).toMatchObject({ tone: 'success' });
+    const message = (partial as { message: string }).message;
+    expect(message).toContain(COMMENTS_SCOPE_WARNING);
+    expect(message).toContain(INSIGHTS_SCOPE_WARNING);
+    expect(message.indexOf(COMMENTS_SCOPE_WARNING)).toBeLessThan(
+      message.indexOf(INSIGHTS_SCOPE_WARNING),
+    );
     expect((await accountsOf(client.id))[0]?.scopes).toEqual([
       'instagram_business_basic',
       'instagram_business_content_publish',
     ]);
+  });
+
+  it('sem a permissão de métricas (a fixture real, com as três do Laravel): conecta, avisa na volta e no log, e a conta fica conectada', async () => {
+    const client = await createClient({ name: 'Padaria Aurora' });
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    expect(FIXTURE_PERMISSIONS).not.toContain('instagram_business_manage_insights');
+    mockHappyExchange({ permissions: FIXTURE_PERMISSIONS });
+    const result = await complete(gestor, row.id, {
+      state: await start(gestor, client.ulid, row.id),
+      code: 'c',
+    });
+    http.assertDone();
+    expect(result).toMatchObject({ tone: 'success' });
+    const message = (result as { message: string }).message;
+    expect(message).toContain('Conta @recjota.demo conectada ao cliente Padaria Aurora.');
+    expect(message).toContain(
+      'Sem a permissão de métricas, os relatórios desta conta ficam indisponíveis (a publicação não é afetada); reconecte e aceite todas as permissões para ativá-los.',
+    );
+    expect(message).not.toContain(COMMENTS_SCOPE_WARNING);
+    const [account] = await accountsOf(client.id);
+    expect(account).toMatchObject({ connectionStatus: 'connected', lastError: null });
+    expect(account?.scopes).toEqual(FIXTURE_PERMISSIONS.split(','));
+    const warned = log.withMessage(
+      'Instagram: conta conectada sem a permissão de métricas; os relatórios dela ficam indisponíveis até reconectar aceitando todas as permissões',
+    );
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatchObject({ client_id: client.id, conta: '@recjota.demo' });
+    expect(log.text()).not.toContain(LONG_TOKEN);
+    expect(log.text()).not.toContain(SHORT_TOKEN);
   });
 
   it('perfil do /me com NUL e controles de direção é gravado limpo (o callback não responde 500)', async () => {

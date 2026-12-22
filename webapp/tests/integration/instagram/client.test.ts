@@ -253,7 +253,7 @@ describe('OAuth', () => {
   it('URL de autorização do Instagram com os escopos de negócio, na ordem do http_build_query', () => {
     const url = client().authorizationUrl('estado-40-caracteres');
     expect(url).toBe(
-      'https://www.instagram.com/oauth/authorize?client_id=app-id-1&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fapi%2Foauth%2Finstagram%2Fcallback&scope=instagram_business_basic%2Cinstagram_business_content_publish%2Cinstagram_business_manage_comments&response_type=code&state=estado-40-caracteres',
+      'https://www.instagram.com/oauth/authorize?client_id=app-id-1&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fapi%2Foauth%2Finstagram%2Fcallback&scope=instagram_business_basic%2Cinstagram_business_content_publish%2Cinstagram_business_manage_comments%2Cinstagram_business_manage_insights&response_type=code&state=estado-40-caracteres',
     );
   });
 

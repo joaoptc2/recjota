@@ -16,8 +16,10 @@ import type { InstagramApi } from './types';
  *
  * A Meta muda o catálogo de métricas com frequência (impressions saiu, views entrou, plays
  * virou views): cada consulta pede o conjunto atual e, se a API recusa com o código **100**,
- * tenta o próximo conjunto, menor. Qualquer outro erro sobe para o job decidir (190 e 10
- * marcam a conta; o resto só vai para o log). O que não vier fica `null` — "indisponível".
+ * tenta o próximo conjunto, menor. Qualquer outro erro sobe para o job decidir (o 190 marca a
+ * conta; o 10 — permissão de métricas, `instagram_business_manage_insights` — só vai para o log
+ * com o aviso acionável, sem marcar a conta; o resto só vai para o log, ARQUITETURA §27). O que
+ * não vier fica `null` — "indisponível".
  *
  * Token ausente (ou com a cifra ilegível) falha **antes** do HTTP com o código 190 e "A conta
  * {@handle} não tem token de acesso: reconecte-a." (METRICAS-088). O `raw` gravado com as

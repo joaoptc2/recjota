@@ -256,6 +256,8 @@ describe('exportação LGPD do cliente', () => {
     expect(contas[0]?.scopes).toEqual([
       'instagram_business_basic',
       'instagram_business_content_publish',
+      'instagram_business_manage_comments',
+      'instagram_business_manage_insights',
     ]);
     const nuvem = zip.json<Array<Record<string, unknown>>>('conexoes_nuvem.json');
     expect(nuvem[0]?.account_email).toBe('drive-da-padaria@exemplo.test');

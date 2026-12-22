@@ -5205,6 +5205,34 @@ Onde mora cada coisa:
   primeiro comentário não sai. As permissões em texto são aparadas
   (`permissionsFrom`): no Laravel o ", " gravava " instagram_business_…", e
   aqui a conferência recusaria a conta que tem todas.
+- **Escopo de métricas** (decisão e divergência do Laravel, INSTAGRAM-022,
+  METRICAS-222): `INSTAGRAM_SCOPES` pede quatro escopos, nesta ordem —
+  `instagram_business_basic`, `instagram_business_content_publish`,
+  `instagram_business_manage_comments` e `instagram_business_manage_insights`
+  (`INSIGHTS_SCOPE`). O Laravel pedia só os três primeiros, e sem o quarto a
+  Meta responde o código 10 em todo insight: a coleta marcava toda conta para
+  reconectar e a publicação parava (seção 27). O de métricas **não é
+  obrigatório**: sem ele a conta conecta, o retorno ganha
+  `INSIGHTS_SCOPE_WARNING` (junto do de comentários, quando os dois faltam) e
+  um aviso no log, e a coleta não chama os insights da conta. Para contas de
+  clientes a Meta só o concede com Advanced Access (App Review e Business
+  Verification; DEPLOY.md, roteiro 11.1). Sem `permissions` na troca do code,
+  valem os escopos pedidos (como antes), já com o quarto.
+- **Avisos de permissão nas telas** (decisão): a seção "Contas conectadas" da
+  página do cliente e a Saúde das integrações leem `scopes` e, para a conta cuja
+  lista gravada não tem a permissão de métricas (ou a de comentários), mostram
+  em âmbar (`WARN_TEXT`, 4,5:1) "Métricas indisponíveis: reconecte e aceite a
+  permissão de métricas." (e "Primeiro comentário dos posts não será publicado:
+  reconecte e aceite a permissão de comentários."), `scopeNotices`. O aviso não
+  bloqueia nada: a conta continua "Conectada", conta como "Saudáveis" e
+  publica. Na página do cliente, essa conta ganha também o "Reconectar" (neutro,
+  com a policy `reconnect`), que no Laravel só aparecia para a conta que precisa
+  reconectar (CLIENTES-140): o aviso manda reconectar, e o botão tem de estar
+  lá. `scopes` nulo (permissões desconhecidas) não mostra aviso; a conta importada do Laravel
+  traz a lista que ele gravou — as três permissões que ele pedia, sem a de métricas —, então
+  aparece com o aviso até alguém reconectá-la aceitando todas as permissões (DEPLOY.md, roteiro
+  11.1). O aviso vem **só da lista gravada**: o código 10 que a Meta devolve na coleta não grava
+  nada no banco e não muda a tela (fica só no log; seção 27).
 - **Gravação** (`persistInstagramConnection`, na transação): trava por conta
   (`pg_advisory_xact_lock` do `instagram:<external_id>` + `FOR UPDATE`) para
   dois callbacks da mesma conta se enfileirarem em vez de um cair na chave
@@ -5354,7 +5382,9 @@ Onde mora cada coisa:
   montado com `aria-expanded`, então o foco fica nele.
 - **Página do cliente:** o bloco "Contas conectadas" (`InstagramAccountsSection`)
   com "Conectar Instagram" (`create`), "Reconectar" quando a conta precisa
-  (`reconnect`) e "Desconectar" (`delete`, com confirmação). "Conectar" e
+  (`reconnect`) — ou, neutro, quando falta a permissão de métricas ou de
+  comentários (ver "Avisos de permissão nas telas", acima) — e
+  "Desconectar" (`delete`, com confirmação). "Conectar" e
   "Reconectar" são `<a>` comuns, sem prefetch: cada visita cria um pedido de
   autorização. A nuvem virou o bloco "Arquivos na nuvem" no passo C3 (seção 26).
 - Todo texto com dado do usuário (@, nome de cliente, erro da API, motivo do
@@ -6412,30 +6442,87 @@ D3; o importador e a CLI no container, do D4a (seção 31); o guia de implantaç
   mesmo tempo atualizam a mesma linha. A coleta grava o que veio, inclusive
   nulo (uma reexecução que recebe nulo troca o valor bom, como no Laravel,
   METRICAS-289). Seguidores do dia D vêm do snapshot tirado na coleta.
-- Erros: 190 e 10 da conta, e 190 de um post, marcam a conta `expired` com a
-  mensagem acionável, auditoria `updated` (status antigo e novo, sem causador)
-  e **sem aviso** (como o Laravel: o motor já avisa; METRICAS-259).
-- **O 10 de uma mídia não marca de cara** (divergência, METRICAS-300). A Meta já
-  usou o 10 em insights de mídia por motivo da própria mídia ("Not enough viewers
-  for the media to show insights"), e Stories entram na janela de 30 dias; no
-  Laravel isso parava a coleta **e a publicação** da conta inteira até alguém
-  reconectar. Antes de marcar, `mediaFailureOutcome` confere a permissão com os
-  insights da conta (`confirmInsightsPermission`: **uma** chamada a
-  `/{id}/insights` com uma métrica só, `reach` do dia de ontem UTC, sem gravar;
-  o 100 também conta como permissão confirmada): se a conta também nega (10 ou
-  190), marca com esse erro, como no Laravel; se responde, só aquele post falha
-  (log com `permissao_da_conta: confirmada`); se a confirmação falha por outro
-  motivo, só o log, e o post seguinte tenta de novo. **A confirmação vale para a
-  conta o dia inteiro** (passo D2): fica no Redis
-  (`{REDIS_PREFIX}:metrics-permission:{conta}:{dia UTC}`, `EX` até o fim do dia
-  UTC, `insightsPermissionKey`/`secondsUntilEndOfUtcDay`), e a coleta da conta
-  das 04:10 que deu certo já a grava; dois jobs da mesma conta ao mesmo tempo
-  esperam a mesma chamada (memória do processo). N posts da mesma conta com o 10
-  no mesmo dia custam no máximo uma chamada a mais, nenhuma se a coleta da conta
-  já passou. Só a confirmação positiva fica guardada (negativa marca a conta;
-  falha transitória não guarda). Com o Redis fora, aviso no log e confirma
-  direto, uma chamada por post, como antes. Conferir com a Meta real fica para o dia da troca
-  (DEPLOY.md, roteiro 11.3; PENDENCIAS, "conferir no dia da troca").
+- Erros: só o **190** (token inválido, revogado ou ausente) — da conta, de um
+  post ou da confirmação abaixo — marca a conta `expired` com a mensagem
+  acionável, auditoria `updated` (status antigo e novo, sem causador) e **sem
+  aviso** (como o Laravel: o motor já avisa; METRICAS-259).
+- **Permissão de métricas: o código 10 nunca marca a conta** (decisão e
+  divergência do Laravel, METRICAS-028, METRICAS-087, METRICAS-222,
+  METRICAS-300). Os insights (`GET /{ig-user-id}/insights` e
+  `GET /{ig-media-id}/insights`) exigem `instagram_business_basic` +
+  `instagram_business_manage_insights`, e para contas de terceiros (as dos
+  clientes) a Meta só concede a segunda com Advanced Access (App Review e
+  Business Verification; DEPLOY.md, roteiro 11.1). Sem ela a API devolve o
+  código 10 ("(#10) Application does not have permission for this action"),
+  que não diz nada sobre o token — o sinal de token inválido é o 190. O
+  Laravel não pedia o escopo e tratava o 10 como o 190: toda conta conectada
+  virava "precisa reconectar" na primeira coleta, a publicação dela parava, e
+  reconectar não resolvia. Aqui:
+  - o OAuth pede o quarto escopo, sem torná-lo obrigatório (seção 24);
+  - conta cujas permissões gravadas (`social_accounts.scopes`) são uma lista
+    **sem** o escopo (`insightsScopeMissing`): nenhuma chamada de insights;
+    `syncAccountMetrics` e `syncPostMetrics` saem `skipped`, com o aviso
+    acionável no log, sem token ("Métricas indisponíveis para a conta: falta a
+    permissão de métricas; reconecte aceitando todas as permissões.", com
+    `conta`, `client_id` e `motivo`); o `dispatchPostMetrics` nem enfileira os
+    posts dela, para que eles não tomem as 200 vagas do limite dos que têm a
+    permissão. **A coleta da conta ainda chama o snapshot** (`GET
+    /{ig-user-id}?fields=followers_count,follows_count,media_count`, que só
+    exige `instagram_business_basic`), sem gravar nada, para conferir o token:
+    o 190 — inclusive o de token ausente ou com a cifra ilegível, antes do
+    HTTP (METRICAS-088) — marca a conta como em qualquer outra. Sem isso, a
+    conta sem a permissão (toda conta importada do Laravel, até reconectar)
+    perderia a detecção diária do token revogado e só a veria na publicação
+    ou na renovação. A coleta do post não chama nada (o despachante já a
+    deixa de fora). `scopes` nulo (desconhecido: conta gravada sem o
+    registro) tenta normalmente, e não-lista também. A conta importada do
+    Laravel traz a lista que ele gravou (as três permissões, sem a de
+    métricas): fica sem insights, com o aviso, até ser reconectada;
+  - o 10 em qualquer chamada de insights (conta, mídia ou a confirmação
+    abaixo) dá o desfecho `unavailable`: o mesmo aviso no log, nada gravado, a
+    conta continua conectada e publicando. O `errors.ts` não distingue a faixa
+    200-299 (`isPermissionDenied` é só o 10), e ela continua tratada como os
+    demais códigos (só o log);
+  - **a negação fica guardada** no Redis até o fim do dia UTC, na mesma chave
+    da confirmação (`{REDIS_PREFIX}:metrics-permission:{conta}:{dia UTC}`), com o
+    valor `negada:<hash curto do token cifrado>`: os outros posts da conta no
+    mesmo dia saem sem chamar a API (`skipped`, com o aviso — um por post, além
+    do da coleta da conta), como saíam quando a conta ficava expirada
+    (METRICAS-224); a conta reconectada (outro token, talvez já com a
+    permissão) não herda a negação; o dia seguinte confere de novo. A coleta
+    da conta das 04:10 que recebe o 10 já grava a negação. O despachante filtra
+    só pelas permissões gravadas e continua enfileirando os posts dessa conta.
+    Efeito colateral aceito: com a negação guardada, os posts do dia não
+    chamam a Meta, e um token revogado depois da coleta da conta só é visto na
+    coleta da conta do dia seguinte (ou antes, na publicação);
+  - **o aviso da tela vem só da lista gravada**: a página do cliente e
+    "Integrações" mostram "Métricas indisponíveis: …" quando `scopes` é uma
+    lista sem o escopo (`scopeNotices`, seção 24). O 10 recebido de uma conta
+    com `scopes` nulo, ou com a lista que já traz o escopo, não grava nada no
+    banco: só o aviso no log, e a conta segue "Conectada" sem aviso na tela.
+  Só `collection.ts` chama os insights: despachantes, melhor horário, resumo,
+  CSV e PDF leem o banco e não marcam conta nenhuma. A renovação de tokens
+  (seção 24) e o motor (seção 25) não leem insights e não mudam.
+- **O 10 de uma mídia** (METRICAS-300). A Meta usa o 10 em insights de mídia
+  também por motivo da própria mídia ("Not enough viewers for the media to show
+  insights", Story com menos de 5 visualizações). `mediaFailureOutcome` confere
+  a permissão com os insights da conta (`confirmInsightsPermission`: **uma**
+  chamada a `/{id}/insights` com uma métrica só, `reach` do dia de ontem UTC,
+  sem gravar; o 100 também conta como permissão confirmada): se a conta
+  responde, só aquele post falha (log "Métricas: coleta do post falhou" com
+  `permissao_da_conta: confirmada`); se também nega com o 10, falta a permissão
+  (`unavailable`, `permissao_da_conta: negada`, sem marcar); se responde 190,
+  marca (`token inválido`); se falha por outro motivo, só o log, e o post
+  seguinte tenta de novo. **O resultado vale para a conta o dia inteiro**
+  (passo D2): a confirmação (`1`) e a negação (`negada:…`) ficam no Redis até o
+  fim do dia UTC (`insightsPermissionKey`/`secondsUntilEndOfUtcDay`), e a
+  coleta da conta das 04:10 grava uma ou outra; dois jobs da mesma conta ao
+  mesmo tempo esperam a mesma chamada (memória do processo, chave com o hash do
+  token). N posts da mesma conta com o 10 no mesmo dia custam no máximo uma
+  chamada a mais, nenhuma se a coleta da conta já passou. A falha transitória
+  não guarda nada. Com o Redis fora, aviso no log e confirma direto, uma
+  chamada por post. Conferir com a Meta real fica para o dia da troca
+  (DEPLOY.md, roteiros 11.1 e 11.3; PENDENCIAS, "conferir no dia da troca").
   A marca é um UPDATE condicional — conta ainda conectada, não desconectada e
   com a mesma cifra do token que a coleta leu —: o 190 que chega depois de uma
   reconexão não marca a conta nova. Cifra que não decifra conta como sem token
@@ -6631,6 +6718,12 @@ publish_logs, nem no Redis (payload dos jobs), nem no raw").
   (despachantes, agendadores e concorrência, gravação e upsert, 100, 190, 10 —
   inclusive o 10 de uma mídia conferido com a conta —, transitórios, sem token,
   corridas, conta desconectada no meio, post sumido, segredos),
+  `insights-permission.test.ts` (a permissão de métricas: permissões gravadas
+  sem o escopo — nenhuma chamada de insights, a conta só confere o token pelo
+  snapshot e o 190 ou o token ausente ainda a marcam —, `scopes` nulo tentando
+  normalmente, o despachante de posts sem a conta sem a permissão, o 10 na
+  conta com a publicação seguindo, o 10 na mídia com a confirmação negando, a
+  memória da negação por token e dia, e o 190 marcando),
   `summary.test.ts` (agregação, período anterior com bordas, conta
   desconectada, miniaturas, isolamento, cache), `reports.test.ts` (agência,
   seletor e negativas, variação e tons com o período anterior, cor da linha,
@@ -9342,8 +9435,9 @@ qualquer tamanho de mídia.
 
 ### O que ficou para o dia da troca
 
-O roteiro da seção 11 do DEPLOY.md, que só se faz com as contas reais no dia da troca (insights
-com os três escopos e o `period=day`, código 10, publicação real por `/m/` e a contingência com
+O roteiro da seção 11 do DEPLOY.md, que só se faz com as contas reais no dia da troca (a
+permissão de métricas — os quatro escopos e o Advanced Access de
+`instagram_business_manage_insights` — e o `period=day`, código 10, publicação real por `/m/` e a contingência com
 `file_server` + `forward_auth` se a Meta não baixar, webhook, Picker e OneDrive, push num celular,
 e-mail com SPF/DKIM, PDF mensal). A triagem final da paridade foi feita no passo E2 da revisão:
 nenhuma nota manda mais trabalho para fase nenhuma — seta ou "fica para" apontando para uma fase
@@ -9369,7 +9463,7 @@ CLIENTES-166), sem o "Detalhe" com a mensagem própria da exceção no 403 (AUTH
 `client_id` preenchido pelo cliente ativo (AUTH-082);
 porque não se aplica, com o motivo (a ponte de mídia por cópia, MIDIA-115 a MIDIA-120; o 419,
 TELAS-191 e CLIENTES-111; o `reset()` do contexto, AUTH-078); ou porque só se confere com as
-contas reais, "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)" (METRICAS-222, MIDIA-370).
+contas reais, "→ conferir no dia da troca (DEPLOY.md, roteiro 11.x)" (MIDIA-370).
 Quando só uma parte de um item diverge e essa parte é outro item, o item fica [x] e a nota aponta
 o outro: o molde das páginas de erro (TELAS-188 e CLIENTES-108, [x] como AUTH-131) e o 403
 (TELAS-189) apontam para AUTH-128, a única peça ausente (nenhuma página de erro recebe a mensagem

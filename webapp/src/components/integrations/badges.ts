@@ -14,11 +14,20 @@ export const LIGHT_CLASSES = Object.freeze({
   red: 'bg-rose-500',
 });
 
+/** Âmbar de aviso em texto pequeno (amber-700: 5:1 sobre branco; amber-300 no escuro). */
+export const WARN_TEXT = 'text-amber-700 dark:text-amber-300';
+
 export const EXPIRY_TONE_CLASSES = Object.freeze({
   normal: '',
-  warn: 'text-amber-700 dark:text-amber-300',
+  warn: WARN_TEXT,
   expired: 'text-rose-700 dark:text-rose-300',
 });
 
 export const ERROR_TEXT = 'text-rose-700 dark:text-rose-300';
+
+/** "Reconectar" de quem precisa (vermelho) e de quem só tem um aviso (neutro). */
+export const RECONNECT_URGENT =
+  'border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-700 dark:text-rose-300 dark:hover:bg-rose-950';
+export const RECONNECT_NEUTRAL =
+  'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800';
 export const MUTED_TEXT = 'text-slate-500 dark:text-slate-400';

@@ -408,7 +408,12 @@ class DemoSeeder {
         accessToken: encryptSecret(`IGQdemo${randomToken(24)}`),
         tokenExpiresAt: new Date(this.now.getTime() + 60 * DAY),
         tokenRefreshedAt: new Date(this.now.getTime() - 2 * DAY),
-        scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+        scopes: [
+          'instagram_business_basic',
+          'instagram_business_content_publish',
+          'instagram_business_manage_comments',
+          'instagram_business_manage_insights',
+        ],
         connectionStatus: ConnectionStatus.Connected,
       })
       .returning();
