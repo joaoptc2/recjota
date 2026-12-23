@@ -10,10 +10,13 @@ import {
   canOpenPortalContracts,
   portalCommercialPending,
 } from '@/server/modules/commercial/queries/portal';
+import { portalPaymentsHome } from '@/server/modules/finance/payment-pages';
 import { portalPendingGalleries } from '@/server/modules/galleries/viewer';
 import { getPortalHome } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { COMMERCIAL_ROUTES, QUOTE_STATUS_BADGES } from '@/shared/commercial-view';
+import { PAYMENT_SCREEN_TEXT as PAYMENTS } from '@/shared/finance-payment-screens';
+import { FINANCE_ROUTES, portalOpenPaymentsText } from '@/shared/finance-view';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { PORTAL_CONTRACT_MESSAGES } from '@/shared/rules/commercial/contract-screens';
@@ -49,13 +52,18 @@ export const metadata: Metadata = { title: 'Seu painel' };
  * Fase 3 (ESPEC-FASES-2-4 A.18, G.2.7; passo C11a): para o client_admin, o cartão "Orçamento ou
  * contrato aguardando você" com até três orçamentos e o caminho para "Contratos". Sem pendência,
  * um link discreto para "Contratos" (no celular, a área não está na barra de baixo).
+ *
+ * Fase 4 (ESPEC-FASES-2-4 A.18, H.2.6; passo F4-12): para o client_admin, o cartão "Você tem N
+ * pagamento(s) em aberto" com o total e **Ver pagamentos**; sem nada em aberto, o link discreto
+ * para "Pagamentos" (que também não está na barra de baixo).
  */
 export default async function PortalHomePage() {
   const ctx = await requireClientContext();
-  const [home, pendingGalleries, pendingCommercial] = await Promise.all([
+  const [home, pendingGalleries, pendingCommercial, payments] = await Promise.all([
     getPortalHome(ctx),
     portalPendingGalleries(ctx),
     portalCommercialPending(ctx),
+    portalPaymentsHome(ctx),
   ]);
   const showContractsLink = pendingCommercial === null && canOpenPortalContracts(ctx);
   const awaitingContracts = await portalContractsAwaitingYou(ctx);
@@ -239,6 +247,30 @@ export default async function PortalHomePage() {
             </section>
           )}
 
+          {payments !== null && payments.openCount > 0 && (
+            <section aria-labelledby="pagamentos-abertos" data-testid="portal-payments-pending">
+              <div className="card p-4">
+                <h2 id="pagamentos-abertos" className="text-base font-semibold">
+                  {portalOpenPaymentsText(payments.openCount)}
+                </h2>
+                <p className="mt-1 text-sm font-medium tabular-nums">
+                  {PAYMENTS.homeCardTotal(formatBrl(payments.openCents))}
+                </p>
+                <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">
+                  {PAYMENTS.homeCardHint}
+                </p>
+                <LinkButton
+                  href={FINANCE_ROUTES.portalList()}
+                  prefetch={false}
+                  className="mt-3 min-h-11"
+                  data-testid="portal-payments-open"
+                >
+                  {PAYMENTS.homeCardLink}
+                </LinkButton>
+              </div>
+            </section>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             {/* A dica pode trazer nomes de cliente (perto da virada, com fusos diferentes): quebra
                 em qualquer ponto, sem alargar a grade a 390 px. */}
@@ -300,6 +332,19 @@ export default async function PortalHomePage() {
                 data-testid="portal-contracts-link"
               >
                 {QUOTE_SCREEN_MESSAGES.portalListLink}
+              </NextLink>
+            </p>
+          )}
+
+          {payments !== null && payments.openCount === 0 && (
+            <p className="text-sm">
+              <NextLink
+                href={FINANCE_ROUTES.portalList()}
+                prefetch={false}
+                className="inline-flex min-h-11 items-center font-medium text-slate-700 underline underline-offset-4 hover:text-slate-950 dark:text-slate-300 dark:hover:text-slate-50"
+                data-testid="portal-payments-link"
+              >
+                {PAYMENTS.portalListLink}
               </NextLink>
             </p>
           )}

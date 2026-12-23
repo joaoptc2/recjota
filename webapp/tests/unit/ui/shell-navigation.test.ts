@@ -135,12 +135,13 @@ describe('white-label do portal', () => {
 describe('menu do portal por papel (TELAS-419)', () => {
   const PORTAL_ALL = ['home', 'calendar', 'approvals', 'galleries', 'reports', 'briefs'];
 
-  it('aprovador e visualizador veem Aprovações, Fotos e Relatórios; Contratos só o aprovador (commercial.portal)', () => {
+  it('aprovador e visualizador veem Aprovações, Fotos e Relatórios; Pagamentos (finance.portal) e Contratos (commercial.portal) só o aprovador', () => {
     expect(portalNavigationFor(contextFor(RoleName.ClientAdmin, UserType.Client))).toEqual([
       'home',
       'calendar',
       'approvals',
       'galleries',
+      'payments',
       'contracts',
       'reports',
       'briefs',
@@ -153,6 +154,12 @@ describe('menu do portal por papel (TELAS-419)', () => {
   it('Contratos é do portal: a agência (mesmo com commercial.view) não recebe a chave', () => {
     expect(portalNavigationFor(contextFor(RoleName.Owner))).not.toContain('contracts');
     expect(portalNavigationFor(contextFor(RoleName.Gestor))).not.toContain('contracts');
+  });
+
+  it('Pagamentos é do portal: a agência (mesmo com finance.view) não recebe a chave', () => {
+    expect(portalNavigationFor(contextFor(RoleName.Owner))).not.toContain('payments');
+    expect(portalNavigationFor(contextFor(RoleName.Admin))).not.toContain('payments');
+    expect(portalNavigationFor(contextFor(RoleName.Gestor))).not.toContain('payments');
   });
 
   it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações, Fotos e Relatórios)', () => {

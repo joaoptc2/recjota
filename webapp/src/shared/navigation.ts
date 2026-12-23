@@ -41,8 +41,8 @@ export type AgencyNavKey = (typeof AGENCY_NAV)[number]['key'];
  * (TELAS-037, TELAS-421). O Calendário existe desde a Fase 1 (o mês dos posts
  * do cliente, só leitura; ARQUITETURA §34); "Fotos" (as galerias de prova e
  * entrega, Fase 2, ESPEC-FASES-2-4 A.18) ocupa o lugar do "Arquivos" em breve;
- * "Contratos" (Fase 3, orçamentos e contratos do cliente) fica só no menu do
- * topo (`menuOnly`); Solicitações continua "em breve", como no Laravel
+ * "Pagamentos" (Fase 4, as cobranças com o Pix) e "Contratos" (Fase 3,
+ * orçamentos e contratos do cliente) ficam só no menu do topo (`menuOnly`); Solicitações continua "em breve", como no Laravel
  * (ARQUITETURA seção 22).
  */
 export const PORTAL_NAV = [
@@ -50,6 +50,16 @@ export const PORTAL_NAV = [
   { key: 'calendar', label: 'Calendário', href: '/portal/calendario', icon: 'calendar' },
   { key: 'approvals', label: 'Aprovações', href: '/portal/aprovacoes', icon: 'approvals' },
   { key: 'galleries', label: 'Fotos', href: '/portal/galerias', icon: 'galleries' },
+  // Pagamentos (Fase 4, ESPEC-FASES-2-4 A.18, B20, B25 e H.2.6): as cobranças do cliente com o Pix
+  // pronto, só para o client_admin; no menu do topo e no cartão do "Seu painel", nunca na barra
+  // inferior (decisão I2: a cobrança chega quase sempre pelo link do WhatsApp).
+  {
+    key: 'payments',
+    label: 'Pagamentos',
+    href: '/portal/pagamentos',
+    icon: 'finance',
+    menuOnly: true,
+  },
   // Contratos (Fase 3, ESPEC-FASES-2-4 A.18 e G.2.7): orçamentos e contratos do cliente, só para o
   // client_admin; no menu do topo e no cartão do "Seu painel", nunca na barra inferior (decisão I2).
   {
@@ -108,13 +118,13 @@ export function agencyBottomNav<T extends { key: string; soon?: boolean }>(
  * original, 4 itens → Seu painel, Calendário, Aprovações, Fotos (desde a
  * Fase 2; Relatórios fica no menu do topo e no "Seu painel", decisão I2 da
  * ESPEC-FASES-2-4; no Laravel, sem "Seu painel": Aprovações, Relatórios,
- * Calendário, Arquivos, TELAS-037). Item `menuOnly` (Contratos, Fase 3) nunca
- * entra, nem quando sobra vaga.
+ * Calendário, Arquivos, TELAS-037). Item `menuOnly` (Contratos, Fase 3, e
+ * Pagamentos, Fase 4) nunca entra, nem quando sobra vaga.
  */
 export function portalBottomNav<T extends { key: string; soon?: boolean; menuOnly?: boolean }>(
   items: readonly T[],
 ): T[] {
-  // Contratos (e, na Fase 4, Pagamentos) ficam fora da barra: chegam pelo menu e pelo "Seu painel".
+  // Contratos e Pagamentos ficam fora da barra: chegam pelo menu e pelo "Seu painel".
   const candidates = items.filter((item) => item.menuOnly !== true);
   const ready = candidates.filter((item) => item.soon !== true);
   const soon = candidates.filter((item) => item.soon === true);
