@@ -145,6 +145,11 @@ export const RATE_LIMITS = Object.freeze({
   /** `/verificar/<código>` por IP: 30 por hora. */
   verifyDocumentIp: { name: 'verify-document-ip', max: 30, windowMs: HOUR },
   /*
+   * Contrato (ESPEC-FASES-2-4, G.5.5; passo C7a): "Lembrar signatário", 3 por dia por signatário.
+   */
+  /** "Lembrar signatário" por signatário: 3 por dia. */
+  contractRemindSigner: { name: 'contract-remind-signer', max: 3, windowMs: 24 * HOUR },
+  /*
    * Financeiro (ESPEC-FASES-2-4, H.9; passos F4-3 e F4-4): arquivos do título e da nota e a senha
    * da troca da chave Pix.
    */

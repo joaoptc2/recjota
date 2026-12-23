@@ -34,6 +34,12 @@ describe('RATE_LIMITS do código e do comercial', () => {
     expect(RATE_LIMITS.agencyOtp).toMatchObject({ max: 5, windowMs: HOUR });
     expect(RATE_LIMITS.commercialUpload).toMatchObject({ max: 20, windowMs: HOUR });
     expect(RATE_LIMITS.verifyDocumentIp).toMatchObject({ max: 30, windowMs: HOUR });
+    // Contrato (C7a): "Lembrar signatário", 3 por dia por signatário.
+    expect(RATE_LIMITS.contractRemindSigner).toEqual({
+      name: 'contract-remind-signer',
+      max: 3,
+      windowMs: 24 * HOUR,
+    });
   });
 
   it('nenhum nome de limite se repete (a chave do Redis é o nome)', () => {

@@ -250,9 +250,15 @@ export const jobDefinitions = {
   [JobName.GalleryCleanup]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.RenderCommercialPdf]: {
     queue: QueueName.Reports,
-    // Só o tipo e o id da linha (versão do orçamento ou aceite): o job relê o HTML guardado,
-    // confere o hash e grava o PDF uma vez só. O contrato (C7b) acrescenta os tipos dele.
-    schema: z.object({ kind: z.enum(['quote_version', 'quote_receipt']), id }).strict(),
+    // Só o tipo e o id da linha (versão do orçamento, aceite ou versão do contrato): o job relê o
+    // HTML guardado, confere o hash e grava o PDF uma vez só. Contrato (C7b): `contract_version`
+    // (o PDF enviado para assinatura) e `contract_final` (assinado, com a página de evidências).
+    schema: z
+      .object({
+        kind: z.enum(['quote_version', 'quote_receipt', 'contract_version', 'contract_final']),
+        id,
+      })
+      .strict(),
   },
 } as const satisfies Record<JobName, JobDefinition>;
 
