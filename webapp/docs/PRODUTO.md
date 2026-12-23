@@ -45,6 +45,10 @@ organiza o trabalho com cada cliente, do orçamento ao relatório:
 
 ### Fase 1: Organizador (sem publicação automática)
 
+**Feita** (ARQUITETURA §34). O desenho e o plano de implementação das Fases 2, 3 e 4 estão em
+`docs/ESPEC-FASES-2-4.md` (peças compartilhadas, modelo de dados, telas, testes e as decisões
+que ainda dependem da RecJota, cada uma com o padrão adotado enquanto não houver resposta).
+
 - A publicação automática no Instagram e as rotinas que dependem dela ficam
   desligadas (despachar publicações, checar containers, renovar tokens do Instagram
   e coletar métricas). O código fica guardado atrás de `INSTAGRAM_ENABLED`, desligado
