@@ -13,6 +13,10 @@ import { assertSameOrigin } from '@/server/lib/request-guards';
 import { isUlid, newUlid } from '@/server/lib/ulid';
 import { quoteAcceptanceAttachmentTarget } from '@/server/modules/commercial/attachments';
 import {
+  financeEntryAttachmentTarget,
+  financeInvoiceAttachmentTarget,
+} from '@/server/modules/finance/files';
+import {
   discardReceived,
   type ReceivedFile,
   receiveToTemporary,
@@ -20,6 +24,7 @@ import {
   UploadWriteError,
 } from '@/server/modules/media/upload-stream';
 import { getStorage } from '@/server/storage';
+import { cleanUploadedFilename, MEDIA_FILENAME_MAX } from '@/shared/rules/media';
 import {
   ATTACHMENT_FORMATS,
   type AttachmentKind,
@@ -63,12 +68,35 @@ export const ATTACHMENT_MESSAGES = Object.freeze({
 export const ATTACHMENT_TARGETS: Readonly<Record<string, AttachmentTarget>> = Object.freeze({
   // Fase 3 (comercial, C3)
   quote_acceptance: quoteAcceptanceAttachmentTarget,
+  // Fase 4 (financeiro, F4-4): comprovante/boleto do título e PDF/XML da nota
+  finance_entry: financeEntryAttachmentTarget,
+  finance_invoice: financeInvoiceAttachmentTarget,
 });
+
+/**
+ * O nome original do arquivo (`X-Filename`, codificado com `encodeURIComponent`), limpo e cortado
+ * em 255 caracteres; sem o cabeçalho, "arquivo". Só informativo (o nome guardado é o ULID).
+ */
+function originalNameOf(request: Request): string {
+  const raw = request.headers.get('x-filename');
+  let decoded = raw;
+  if (raw !== null) {
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      // Mantém o texto como veio.
+    }
+  }
+  const name = cleanUploadedFilename(decoded) ?? 'arquivo';
+  return [...name].slice(0, MEDIA_FILENAME_MAX).join('');
+}
 
 export interface UploadedAttachmentData {
   uploadUlid: string;
   kind: AttachmentKind;
   size: number;
+  /** O que o `register` do alvo devolveu (Fase 4). */
+  [extra: string]: unknown;
 }
 
 /** O começo do arquivo parece XML (declaração ou primeira tag), depois do BOM e de espaços? */
@@ -126,6 +154,7 @@ export async function receiveAttachmentRequest(
   request: Request,
 ): Promise<ActionResult<UploadedAttachmentData>> {
   let received: ReceivedFile | null = null;
+  let stored: string | null = null;
   let bodyRead = false;
   let targetName = '';
   try {
@@ -143,8 +172,19 @@ export async function receiveAttachmentRequest(
     if (target === undefined) {
       return failure(ATTACHMENT_MESSAGES.unknownTarget, 404);
     }
-    const destination = await target.authorize(ctx, url.searchParams.get('id') ?? '');
-    const limit = await consumeRateLimit(RATE_LIMITS.commercialUpload, `user:${user.id}`);
+    const destination = await target.authorize(
+      ctx,
+      url.searchParams.get('id') ?? '',
+      url.searchParams,
+    );
+    const kinds = destination.kinds ?? target.kinds;
+    const maxBytes = destination.maxBytes ?? target.maxBytes;
+    const messages = destination.messages ?? target.messages;
+    const originalName = originalNameOf(request);
+    const limit = await consumeRateLimit(
+      target.rateLimit ?? RATE_LIMITS.commercialUpload,
+      `user:${user.id}`,
+    );
     if (limit.limited) {
       throw new RateLimitedError(limit.retryAfterSeconds, ATTACHMENT_MESSAGES.tooMany);
     }
@@ -152,29 +192,47 @@ export async function receiveAttachmentRequest(
     bodyRead = true;
     try {
       received = await receiveToTemporary(request.body, {
-        maxBytes: target.maxBytes,
+        maxBytes,
         declaredLength: request.headers.get('content-length'),
       });
     } catch (error) {
       if (error instanceof PayloadTooLargeError) {
-        return failure(target.messages.tooLarge, 413);
+        return failure(messages.tooLarge, 413);
       }
       throw error;
     }
-    const kind = await detectAttachmentKind(received.path, target.kinds);
-    if (kind === null || !target.kinds.includes(kind)) {
-      return failure(target.messages.badType, 415);
+    const kind = await detectAttachmentKind(received.path, kinds);
+    if (kind === null || !kinds.includes(kind)) {
+      return failure(messages.badType, 415);
     }
     const uploadUlid = newUlid();
     const relative = `${destination.directory}/${uploadUlid}.${ATTACHMENT_FORMATS[kind].extension}`;
     await getStorage().moveIn(received.path, relative);
+    stored = relative;
     const size = received.size;
     received = null;
+    let extra: Record<string, unknown> = {};
+    if (target.register !== undefined) {
+      extra = await target.register(ctx, {
+        uploadUlid,
+        relativePath: relative,
+        kind,
+        size,
+        sha256: await sha256OfStoredFile(relative),
+        originalName,
+        params: url.searchParams,
+      });
+    }
+    stored = null;
     logger.info(
       { alvo: target.name, client_id: destination.clientId, upload: uploadUlid, kind, size },
       'Anexo recebido',
     );
-    return { ok: true, message: ATTACHMENT_MESSAGES.received, data: { uploadUlid, kind, size } };
+    return {
+      ok: true,
+      message: ATTACHMENT_MESSAGES.received,
+      data: { ...extra, uploadUlid, kind, size },
+    };
   } catch (error) {
     if (error instanceof UploadWriteError) {
       logger.error(
@@ -189,6 +247,10 @@ export async function receiveAttachmentRequest(
     return actionFailure(error);
   } finally {
     await discardReceived(received);
+    if (stored !== null) {
+      // O registro do alvo recusou (ou caiu): o arquivo guardado não fica órfão.
+      await getStorage().delete(stored);
+    }
     if (!bodyRead) {
       // Recusado antes de ler: o corpo não é guardado nem lido.
       await request.body?.cancel().catch(() => undefined);

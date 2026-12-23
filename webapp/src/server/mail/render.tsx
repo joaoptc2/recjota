@@ -12,6 +12,7 @@ import {
   type MailTemplateName,
   mailTemplates,
 } from './templates/definitions';
+import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
 import {
   GalleryExpiringMail,
   GalleryInviteMail,
@@ -73,6 +74,9 @@ const components: Components = {
   'gallery-expiring': GalleryExpiringMail,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   'email-otp': EmailOtpMail,
+  // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3)
+  'finance-pix-key-changed': FinancePixKeyChangedMail,
+  'finance-receipt': FinanceReceiptMail,
 };
 
 export interface RenderedMail {

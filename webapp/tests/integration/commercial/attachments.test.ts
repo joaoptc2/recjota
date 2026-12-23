@@ -196,7 +196,8 @@ describe('envio de anexo (POST /api/anexos/enviar, alvo quote_acceptance)', () =
     const total = 2 * 1024 * 1024;
 
     const unknown = chunkedBody(total);
-    const a = await upload({ alvo: 'finance_entry', id: draft.ulid }, unknown.stream);
+    // `finance_entry` e `finance_invoice` existem desde o F4-4: o alvo desconhecido é outro nome.
+    const a = await upload({ alvo: 'alvo_inexistente', id: draft.ulid }, unknown.stream);
     expect(a.response.status).toBe(404);
     expect(unknown.counter.read).toBeLessThan(total);
 

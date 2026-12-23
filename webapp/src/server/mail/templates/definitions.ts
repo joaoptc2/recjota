@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
 import { define } from './define';
+import { financeTemplates } from './finance-definitions';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
 import { otpTemplates } from './otp-definitions';
@@ -269,6 +270,8 @@ export const mailTemplates = {
   ...galleryTemplates,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   ...otpTemplates,
+  // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3): troca da chave Pix e recibo
+  ...financeTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;
