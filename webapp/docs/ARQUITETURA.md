@@ -1148,7 +1148,9 @@ Registrar aqui toda dependência adicionada e o porquê. Todas foram instaladas
 de uma vez na Fase A (versões atuais do registro em 2026-12), para que passos
 paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 A Fase 2 (galerias, seção 36) não acrescentou nenhuma: usa o sharp e o
-archiver que já estavam.
+archiver que já estavam. A Fase 4 acrescentou uma, o `uqr` (passo F4-6,
+decisão F-D8), com versão exata no `package.json` (detalhes em
+`docs/_notas/f46.md`).
 
 ### Execução (dependencies)
 
@@ -1179,6 +1181,7 @@ archiver que já estavam.
 | mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`src/server/modules/import/mysql-source.ts`, `dist/import-laravel.js`; seção 31) |
 | archiver | 8.0 | Zip da exportação LGPD e, na Fase 2, o .zip das fotos liberadas das galerias (as duas pelas funções de `src/server/lib/zip-stream.ts`) |
 | @fontsource-variable/inter, /inter-tight, /jetbrains-mono | 5.3 | Fontes da identidade RecJota (seção 33) servidas pelo próprio app: o CSS e os `.woff2` entram no build do Next, sem Google Fonts em runtime (a CSP `font-src 'self'` bloquearia) |
+| uqr | 0.1.3 (exata) | Matriz do QR Code do Pix na cobrança (`src/server/modules/finance/pix-qr.ts`, passo F4-6; ESPEC-FASES-2-4, H, decisão F-D8). MIT, sem dependências, ESM puro (~20 KB); só a função `encode` no servidor, e o SVG é montado à mão (o `renderSVG` do pacote não deixa pôr `role`, `aria-label` e o fundo branco fixo). Nada vai para o navegador |
 
 ### Desenvolvimento (devDependencies)
 

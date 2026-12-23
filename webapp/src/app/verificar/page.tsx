@@ -22,9 +22,11 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function VerifyPage({ searchParams }: { searchParams: Query }) {
   const query = await searchParams;
   const raw = Array.isArray(query.codigo) ? query.codigo[0] : query.codigo;
+  // Com `noValidate` (TELAS-427), quem responde é o servidor: enviado vazio ou malformado, o
+  // erro aparece junto do campo; só a primeira visita (sem `?codigo=`) vem sem erro.
   let invalid = false;
-  if (raw !== undefined && raw.trim() !== '') {
-    const code = normalizeVerificationCode(raw);
+  if (raw !== undefined) {
+    const code = raw.trim() === '' ? null : normalizeVerificationCode(raw);
     if (code !== null) {
       redirect(COMMERCIAL_ROUTES.verifyCode(code));
     }
@@ -38,6 +40,7 @@ export default async function VerifyPage({ searchParams }: { searchParams: Query
       <form
         method="get"
         action={COMMERCIAL_ROUTES.verify}
+        noValidate
         className="card mt-6 space-y-4 p-5"
         data-testid="verify-form"
       >

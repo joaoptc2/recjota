@@ -175,9 +175,15 @@ describe('contrato pelo link, verificação e portal (C11b)', () => {
     expect(tab).toContain('data-testid="portal-contract-row"');
   });
 
-  it('verificação: código malformado fica no formulário; inexistente responde igual a "não encontrado"', async () => {
+  it('verificação: código malformado ou vazio fica no formulário; inexistente responde igual a "não encontrado"', async () => {
     const invalid = await markup(VerifyPage(query({ codigo: '12' })));
     expect(invalid).toContain(VERIFY_MESSAGES.invalid);
+    // O formulário tem noValidate (TELAS-427): enviado vazio, quem avisa é o servidor, no campo.
+    const empty = await markup(VerifyPage(query({ codigo: '  ' })));
+    expect(empty).toContain(VERIFY_MESSAGES.invalid);
+    expect(empty).toMatch(/novalidate=""/i);
+    const firstVisit = await markup(VerifyPage(query({})));
+    expect(firstVisit).not.toContain(VERIFY_MESSAGES.invalid);
     const missing = await markup(VerifyCodePage(params({ codigo: 'AAAA-BBBB-CCCC-DDDD' })));
     expect(missing).toContain('data-testid="verify-not-found"');
     const garbage = await markup(VerifyCodePage(params({ codigo: 'nada' })));
