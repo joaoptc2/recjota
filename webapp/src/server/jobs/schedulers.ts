@@ -1,4 +1,8 @@
 import 'server-only';
+import {
+  FINANCE_DAILY_PATTERN,
+  FINANCE_DAILY_SCHEDULER_ID,
+} from '../../shared/rules/finance-daily';
 import { routinesForInstagramMode } from '../../shared/rules/instagram-mode';
 import { HEARTBEAT_PATTERN } from '../../shared/rules/system-health';
 import type { Logger } from '../lib/logger';
@@ -153,6 +157,16 @@ export const schedulers: SchedulerDefinition[] = [
     pattern: '40 3 * * *',
     description:
       'Diário 03:40 UTC: apaga as prévias (prova e grade) das galerias encerradas há mais de 90 dias, a trilha das galerias com mais de 365 dias (PIN errado e link bloqueado, 90), as pastas de galeria sem registro e os .zip sem pedido ativo. Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  // Financeiro (ESPEC-FASES-2-4, A.11 e H.8; passo F4-5): fora de `INSTAGRAM_ROUTINES` e parado
+  // enquanto a lista do `posts:before-restore` estiver pendente ou ilegível.
+  defineScheduler({
+    id: FINANCE_DAILY_SCHEDULER_ID,
+    job: JobName.RunFinanceDaily,
+    payload: {},
+    pattern: FINANCE_DAILY_PATTERN,
+    description:
+      'Diário 09:17 UTC (06:17 em Recife): gera as parcelas dos fees mensais ativos (2 meses à frente, um fee por transação), avisa reajuste e fim dos fees 30 dias antes (uma vez só), confere o financeiro (recebimentos, situações e numeração) e grava o batimento "financeiro". Uma execução por vez (a mesma trava do cli finance:daily); pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
   }),
 ];
 

@@ -53,6 +53,8 @@ describe('rotinas do worker conforme INSTAGRAM_ENABLED', () => {
       'limpar-sessoes',
       'galerias-rotina',
       'galerias-limpeza',
+      // Financeiro (Fase 4, passo F4-5): também fora de INSTAGRAM_ROUTINES.
+      'financeiro-diario',
     ]);
   });
 

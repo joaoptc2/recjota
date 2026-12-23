@@ -1595,6 +1595,8 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       JobName.PurgeExpiredSessions, // { removed }
       JobName.GalleryRoutines, // { ran, reminders, deadlines, expiryNotices, closed, zipsExpired, proofsRequeued }
       JobName.GalleryCleanup, // { ran, proofsPurged, proofFiles, events, folders, zipFiles }
+      // Financeiro (F4-5): { ran, today, status, durationMs, summary, generated, recurrences, … }
+      JobName.RunFinanceDaily,
     ];
     const withClientText: readonly string[] = Object.values(ROUTINES_WITH_CLIENT_TEXT).flat();
     const scheduled = [...new Set(schedulers.map((definition) => definition.job))].sort();

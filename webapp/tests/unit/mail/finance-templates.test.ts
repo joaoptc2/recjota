@@ -112,3 +112,83 @@ describe('e-mails do financeiro', () => {
     expect(definition.aboutClient?.({})).toBe(true);
   });
 });
+
+describe('aviso do fee mensal (F4-5)', () => {
+  const RECURRENCE_ULID = '01JABCDEFGHJKMNPQRSTVWXYZ1';
+
+  it('reajuste: assunto e frase de H.2.2-B com cliente e mês, botão para o fee; fala de um cliente', () => {
+    const mail = renderMail(
+      'finance-recurrence-alert',
+      {
+        recipientName: 'Ana Souza',
+        clientName: 'Padaria Sol',
+        kind: 'adjustment',
+        competence: '2027-03-01',
+        recurrenceUlid: RECURRENCE_ULID,
+        feeUrl: `https://app.test/painel/financeiro/fees/${RECURRENCE_ULID}`,
+      },
+      BRANDING,
+    );
+    expect(mail.subject).toBe('Reajuste do fee de Padaria Sol em mar/2027');
+    expect(mail.text).toContain('Olá, Ana.');
+    expect(mail.text).toContain(
+      'Reajuste do fee de Padaria Sol em mar/2027: confira o índice do período e aplique em Financeiro → Fee mensal.',
+    );
+    expect(mail.text).toContain(
+      `Abrir o fee e aplicar o reajuste: https://app.test/painel/financeiro/fees/${RECURRENCE_ULID}`,
+    );
+    expect(mail.html).toContain(
+      `href="https://app.test/painel/financeiro/fees/${RECURRENCE_ULID}"`,
+    );
+    expect(mail.text).not.toMatch(/R\$/);
+    const definition = mailTemplates['finance-recurrence-alert'] as {
+      aboutClient?: (data: unknown) => boolean;
+      sensitive: boolean;
+    };
+    expect(definition.aboutClient?.({})).toBe(true);
+    expect(definition.sensitive).toBe(false);
+  });
+
+  it('fim: "O fee de {cliente} termina em {mês} (última parcela). Renove ou encerre."', () => {
+    const mail = renderMail(
+      'finance-recurrence-alert',
+      {
+        recipientName: null,
+        clientName: 'Estúdio Mar',
+        kind: 'end',
+        competence: '2027-06-01',
+        recurrenceUlid: RECURRENCE_ULID,
+        feeUrl: `https://app.test/painel/financeiro/fees/${RECURRENCE_ULID}`,
+      },
+      BRANDING,
+    );
+    expect(mail.subject).toBe('O fee de Estúdio Mar termina em jun/2027');
+    expect(mail.text).toContain(
+      'O fee de Estúdio Mar termina em jun/2027 (última parcela). Renove ou encerre.',
+    );
+    expect(mail.text).not.toContain('Olá');
+  });
+
+  it('competência fora do dia 1 ou tipo desconhecido não passa pelo schema', () => {
+    const base = {
+      recipientName: null,
+      clientName: 'X',
+      recurrenceUlid: RECURRENCE_ULID,
+      feeUrl: 'https://app.test/x',
+    };
+    expect(() =>
+      renderMail(
+        'finance-recurrence-alert',
+        { ...base, kind: 'end', competence: '2027-06-10' },
+        BRANDING,
+      ),
+    ).toThrow();
+    expect(() =>
+      renderMail(
+        'finance-recurrence-alert',
+        { ...base, kind: 'pix', competence: '2027-06-01' },
+        BRANDING,
+      ),
+    ).toThrow();
+  });
+});

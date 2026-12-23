@@ -22,6 +22,7 @@ import {
   mailTemplates,
 } from './templates/definitions';
 import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
+import { FinanceRecurrenceAlertMail } from './templates/finance-recurrence-mail';
 import {
   GalleryExpiringMail,
   GalleryInviteMail,
@@ -94,6 +95,8 @@ const components: Components = {
   // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3)
   'finance-pix-key-changed': FinancePixKeyChangedMail,
   'finance-receipt': FinanceReceiptMail,
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5)
+  'finance-recurrence-alert': FinanceRecurrenceAlertMail,
 };
 
 export interface RenderedMail {

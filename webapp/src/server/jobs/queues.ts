@@ -85,6 +85,9 @@ export const JobName = {
   // comercial: PDF com a marca a partir do HTML guardado (versão enviada do orçamento ou comprovante
   // do aceite), na fila `reports` (um Chromium por vez; ESPEC-FASES-2-4, A.7 e G.7; passo C5)
   RenderCommercialPdf: 'render-commercial-pdf',
+  // financeiro: fees do mês, avisos de reajuste e de fim, conferência e batimento `financeiro`
+  // (agendador `financeiro-diario`, 06:17 em Recife; ESPEC-FASES-2-4, H.8; passo F4-5)
+  RunFinanceDaily: 'run-finance-daily',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -254,6 +257,8 @@ export const jobDefinitions = {
     // confere o hash e grava o PDF uma vez só. O contrato (C7b) acrescenta os tipos dele.
     schema: z.object({ kind: z.enum(['quote_version', 'quote_receipt']), id }).strict(),
   },
+  // Financeiro (passo F4-5): disparo sem dados; a rotina usa a trava `finance-daily` (uma por vez).
+  [JobName.RunFinanceDaily]: { queue: QueueName.Default, schema: tickPayload },
 } as const satisfies Record<JobName, JobDefinition>;
 
 type Definitions = typeof jobDefinitions;

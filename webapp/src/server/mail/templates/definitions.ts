@@ -5,6 +5,7 @@ import { firstName } from '@/shared/rules/approvals';
 import { commercialTemplates } from './commercial-definitions';
 import { define } from './define';
 import { financeTemplates } from './finance-definitions';
+import { financeRecurrenceTemplates } from './finance-recurrence-definitions';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
 import { otpTemplates } from './otp-definitions';
@@ -275,6 +276,8 @@ export const mailTemplates = {
   ...commercialTemplates,
   // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3): troca da chave Pix e recibo
   ...financeTemplates,
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5): aviso de reajuste e de fim do fee
+  ...financeRecurrenceTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;
