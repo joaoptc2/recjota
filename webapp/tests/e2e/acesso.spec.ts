@@ -235,7 +235,12 @@ test('client_admin demo entra no portal com a marca do cliente e nada técnico',
   const nav = isMobile(page)
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
-  await expect(nav.getByRole('link')).toHaveText(['Seu painel', 'Aprovações', 'Relatórios']);
+  await expect(nav.getByRole('link')).toHaveText([
+    'Seu painel',
+    'Calendário',
+    'Aprovações',
+    'Relatórios',
+  ]);
   for (const technical of ['Integrações', 'Configurações', 'Clientes']) {
     await expect(page.getByText(technical, { exact: true })).toHaveCount(0);
   }
@@ -537,7 +542,7 @@ test('enquanto a ação não responde (envio segurado), "Entrar", "Salvar dados 
     );
     branding.release();
     await expect(
-      page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
+      page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.'),
     ).toBeVisible();
     // Recusa com erro de campo: o foco sai do botão para o campo recusado
     // (TELAS-ERRO-DE-CAMPO-SEM-AVISO).

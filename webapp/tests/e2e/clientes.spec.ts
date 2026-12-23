@@ -419,7 +419,7 @@ test('Configurações: owner vê equipe e convites; cor inválida mostra o erro 
   await page.getByRole('textbox', { name: 'Cor primária' }).fill('roxo');
   await page.getByRole('button', { name: 'Salvar dados da agência' }).click();
   await expect(
-    page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'),
+    page.getByText('A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.'),
   ).toBeVisible();
   // O foco vai ao campo recusado, lido com a mensagem (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
   await expect(page.getByRole('textbox', { name: 'Cor primária' })).toBeFocused();

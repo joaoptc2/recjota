@@ -304,7 +304,7 @@ describe('clientes: cadastro, edição e configuração', () => {
         'Data inválida. Escolha a data de início do contrato no calendário ou deixe em branco.',
       ],
       status: ['Escolha uma situação válida para o cliente.'],
-      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'],
+      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.'],
     });
     expect(await getDb().select().from(clients)).toHaveLength(0);
     expect(await getDb().select().from(activityLog)).toHaveLength(0);

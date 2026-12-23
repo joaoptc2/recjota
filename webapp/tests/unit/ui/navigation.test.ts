@@ -26,11 +26,13 @@ describe('navegação do painel e do portal', () => {
     ]);
   });
 
-  it('menu do portal: "Seu painel" na frente e Calendário, Arquivos e Solicitações "em breve" (TELAS-035, TELAS-210)', () => {
+  it('menu do portal: "Seu painel" na frente, Calendário de verdade (Fase 1) e Arquivos e Solicitações "em breve" (TELAS-035, TELAS-210)', () => {
     expect(PORTAL_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
       // Divergência: no Laravel nada levava de volta a "Seu painel" (TELAS-210, TELAS-421).
       ['Seu painel', '/portal', 'dashboard'],
-      ['Calendário', null, 'calendar'],
+      // Divergência: no Laravel o Calendário era "em breve"; desde a Fase 1 é o mês dos posts
+      // do cliente (ARQUITETURA §34).
+      ['Calendário', '/portal/calendario', 'calendar'],
       ['Aprovações', '/portal/aprovacoes', 'approvals'],
       ['Arquivos', null, 'files'],
       ['Relatórios', '/portal/relatorios', 'reports'],
@@ -71,17 +73,21 @@ describe('navegação do painel e do portal', () => {
   it('barra inferior do portal: disponíveis primeiro, na ordem original (TELAS-037)', () => {
     expect(portalBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
       'Seu painel',
+      'Calendário',
       'Aprovações',
       'Relatórios',
-      'Calendário',
     ]);
-    // Sem Aprovações (usuário sem posts.view): os "em breve" completam as quatro vagas.
-    const withoutApprovals = PORTAL_NAV.filter((item) => item.key !== 'approvals');
-    expect(portalBottomNav(withoutApprovals).map((item) => item.label)).toEqual([
+    const calendar = PORTAL_NAV.find((item) => item.key === 'calendar');
+    expect(calendar !== undefined && isNavItemActive(calendar, '/portal/calendario')).toBe(true);
+    // Sem Calendário e Aprovações (usuário sem posts.view): os "em breve" completam as vagas.
+    const withoutPosts = PORTAL_NAV.filter(
+      (item) => item.key !== 'approvals' && item.key !== 'calendar',
+    );
+    expect(portalBottomNav(withoutPosts).map((item) => item.label)).toEqual([
       'Seu painel',
       'Relatórios',
-      'Calendário',
       'Arquivos',
+      'Solicitações',
     ]);
   });
 

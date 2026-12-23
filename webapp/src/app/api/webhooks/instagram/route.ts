@@ -1,5 +1,6 @@
 import { clientIpFromHeaders } from '@/server/auth/request-meta';
 import { PayloadTooLargeError } from '@/server/lib/errors';
+import { instagramEnabled, instagramRouteDisabled } from '@/server/lib/features';
 import { readBodyWithLimit } from '@/server/lib/request-body';
 import {
   receiveInstagramWebhook,
@@ -12,7 +13,8 @@ import {
 /**
  * Webhook do Instagram (`/webhooks/instagram` no Laravel; recadastrar
  * `/api/webhooks/instagram` na Meta). Público, sem sessão e sem CSRF: a assinatura HMAC
- * substitui o token (seção 24). Só delega; respostas `text/plain` fixas.
+ * substitui o token (seção 24). Só delega; respostas `text/plain` fixas. Com a publicação
+ * automática desligada, 404 nos dois métodos, sem ler o corpo (§34).
  */
 
 function text({ status, body }: WebhookResponse): Response {
@@ -27,11 +29,17 @@ function text({ status, body }: WebhookResponse): Response {
 }
 
 export async function GET(request: Request) {
+  if (!instagramEnabled()) {
+    return instagramRouteDisabled('webhook');
+  }
   const params = new URL(request.url).searchParams;
   return text(await verifyInstagramWebhook(params, clientIpFromHeaders(request.headers)));
 }
 
 export async function POST(request: Request) {
+  if (!instagramEnabled()) {
+    return instagramRouteDisabled('webhook');
+  }
   let body: Uint8Array;
   try {
     body = await readBodyWithLimit(request, WEBHOOK_MAX_BYTES);

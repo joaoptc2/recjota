@@ -5,6 +5,7 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { clients, posts, socialAccounts } from '@/server/db/schema';
 import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
+import { INSTAGRAM_DISABLED_LOG, instagramEnabled } from '@/server/lib/features';
 import type { Logger } from '@/server/lib/logger';
 import { postScopes } from '@/server/modules/posts/scopes';
 import { prunePublishLogsBatched } from '@/server/modules/system/retention';
@@ -77,6 +78,8 @@ export interface DispatchResult {
   ran: boolean;
   /** A lista do `posts:before-restore` não foi aplicada: nada foi despachado. */
   suspended?: true;
+  /** Publicação automática desligada (`INSTAGRAM_ENABLED`, ARQUITETURA §34): nada foi despachado. */
+  disabled?: true;
   dispatched: number;
   skipped: number;
   lines: string[];
@@ -102,6 +105,18 @@ export async function dispatchDuePosts(
   options: { limit?: number } = {},
 ): Promise<DispatchResult> {
   const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.dispatchLimit));
+  // Modo organizador: o agendamento não é registrado; um disparo que sobrou na fila não despacha.
+  if (!instagramEnabled()) {
+    deps.logger.info(INSTAGRAM_DISABLED_LOG);
+    return {
+      ran: true,
+      disabled: true,
+      dispatched: 0,
+      skipped: 0,
+      lines: [],
+      summary: INSTAGRAM_DISABLED_LOG,
+    };
+  }
   const suspended = await restoreSuspension(deps.logger);
   if (suspended !== null) {
     return { ran: true, suspended: true, dispatched: 0, skipped: 0, lines: [], summary: suspended };
@@ -175,6 +190,8 @@ export interface CheckContainersResult {
   ran: boolean;
   /** A lista do `posts:before-restore` não foi aplicada: nada foi retomado. */
   suspended?: true;
+  /** Publicação automática desligada (`INSTAGRAM_ENABLED`, ARQUITETURA §34): nada foi retomado. */
+  disabled?: true;
   /** Checagens de status reenfileiradas. */
   requeued: number;
   /** Publicações retomadas (estado preso de INSTAGRAM-347). */
@@ -200,6 +217,18 @@ export async function checkContainers(
   options: { limit?: number } = {},
 ): Promise<CheckContainersResult> {
   const limit = Math.max(1, Math.trunc(options.limit ?? PUBLISHING_ENGINE.checkContainersLimit));
+  // Modo organizador: um post que ficou "Publicando" de antes do deploy fica como está.
+  if (!instagramEnabled()) {
+    deps.logger.info(INSTAGRAM_DISABLED_LOG);
+    return {
+      ran: true,
+      disabled: true,
+      requeued: 0,
+      resumed: 0,
+      lines: [],
+      summary: INSTAGRAM_DISABLED_LOG,
+    };
+  }
   const suspended = await restoreSuspension(deps.logger);
   if (suspended !== null) {
     return { ran: true, suspended: true, requeued: 0, resumed: 0, lines: [], summary: suspended };

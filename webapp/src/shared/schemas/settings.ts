@@ -16,7 +16,7 @@ export const AGENCY_NAME_MAX = 80;
 /** `#RRGGBB` (seis dígitos, como a regra `regex:/^#[0-9a-fA-F]{6}$/` do Laravel). */
 export const HEX_COLOR_6 = /^#[0-9a-fA-F]{6}$/;
 
-export const COLOR_FORMAT_MESSAGE = 'A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.';
+export const COLOR_FORMAT_MESSAGE = 'A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.';
 
 export const agencyBrandingSchema = z.object({
   agencyName: z

@@ -97,6 +97,7 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
           autoPublishOnApproval: false,
           brandGuidelines: '',
         }}
+        autoPublishLabel="Publicar ao aprovar"
       />,
     );
     expect(maxLengthOf(html, 'brandGuidelines')).toBe(GUIDELINES_MAX);
@@ -154,6 +155,7 @@ describe('maxLength dos campos de texto = limite do schema (B1/B2)', () => {
             canConnectInstagram: true,
           },
           removedMediaCount: 0,
+          instagramEnabled: true,
           cloud: null,
         }}
       />,

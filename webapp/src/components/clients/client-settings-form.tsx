@@ -39,10 +39,16 @@ const FIELDS = [
 export const ClientSettingsForm = withActionConnection(function ClientSettingsForm({
   action,
   initial,
+  autoPublishLabel,
   connection,
 }: {
   action: (state: State, formData: FormData) => Promise<State>;
   initial: ClientSettingsValues;
+  /**
+   * Rótulo da opção "Publicar ao aprovar" conforme a publicação automática
+   * (`autoPublishOnApprovalLabels`): sem ela, "Agendar ao aprovar".
+   */
+  autoPublishLabel: string;
 } & ConnectionProp) {
   const connected = useConnectedActionState<State>(connection, action, null);
   const { state, formAction, draft } = connected;
@@ -98,7 +104,7 @@ export const ClientSettingsForm = withActionConnection(function ClientSettingsFo
               id="autoPublishOnApproval"
               name="autoPublishOnApproval"
               defaultChecked={checked('autoPublishOnApproval')}
-              label="Publicar ao aprovar: o post aprovado já vai para a fila de publicação"
+              label={autoPublishLabel}
             />
           </fieldset>
           <Field

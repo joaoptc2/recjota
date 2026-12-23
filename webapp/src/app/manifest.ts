@@ -18,7 +18,7 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
     id: '/',
     name: branding.name,
     short_name: pwaShortName(branding.name),
-    description: 'Gestão de conteúdo, aprovação e publicação no Instagram.',
+    description: 'Conteúdo, aprovações, galerias e financeiro.',
     lang: 'pt-BR',
     dir: 'ltr',
     start_url: '/',

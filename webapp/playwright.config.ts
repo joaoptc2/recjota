@@ -165,6 +165,10 @@ export default defineConfig({
         VAPID_PUBLIC_KEY: E2E_VAPID.publicKey,
         VAPID_PRIVATE_KEY: E2E_VAPID.privateKey,
         VAPID_SUBJECT: 'mailto:e2e@recjota.test',
+        // Publicação automática ligada (Fase 1, ARQUITETURA §34): os specs do motor, das métricas
+        // e do painel continuam cobrindo o comportamento antigo; "Marcar como publicado" aparece
+        // nos dois modos. `E2E_INSTAGRAM_ENABLED=false` sobe o servidor no modo organizador.
+        INSTAGRAM_ENABLED: process.env.E2E_INSTAGRAM_ENABLED ?? 'true',
         // Instagram do e2e: credenciais falsas e as APIs no servidor falso (só loopback; em
         // produção de verdade o env.ts recusa a troca).
         IG_APP_ID: 'e2e-app-id',

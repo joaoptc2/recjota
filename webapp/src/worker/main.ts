@@ -19,7 +19,12 @@ import {
   WORKER_RECONNECT_ATTEMPT_MAX_MS,
   withTimeout,
 } from '@/server/jobs/queues';
-import { type SchedulerDefinition, schedulers, syncSchedulers } from '@/server/jobs/schedulers';
+import {
+  activeSchedulers,
+  type SchedulerDefinition,
+  schedulers,
+  syncSchedulers,
+} from '@/server/jobs/schedulers';
 import { scrubDatabaseErrors } from '@/server/lib/db-errors';
 import { getEnv, productionWarnings } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
@@ -292,7 +297,12 @@ export async function startWorker(options: StartWorkerOptions = {}): Promise<Wor
   });
 
   await Promise.all(workers.map((worker) => worker.waitUntilReady()));
-  await syncSchedulers(options.schedulers ?? schedulers, log);
+  // Sem a publicação automática (INSTAGRAM_ENABLED desligada, o padrão), as rotinas do Instagram
+  // não são registradas e as que estavam no Redis saem (ARQUITETURA §34).
+  await syncSchedulers(
+    options.schedulers ?? activeSchedulers(schedulers, getEnv().INSTAGRAM_ENABLED),
+    log,
+  );
   if (options.bootHeartbeat ?? options.schedulers === undefined) {
     // Duas réplicas subindo juntas batem duas vezes: o batimento se enfileira na trava dele.
     await enqueue(JobName.Heartbeat, {}).catch((error: unknown) => {

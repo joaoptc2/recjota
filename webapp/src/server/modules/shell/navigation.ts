@@ -57,12 +57,14 @@ export function agencyNavigationFor(ctx: RequestContext): AgencyNavKey[] {
 
 /**
  * Itens do menu do portal que o usuário vê: "Seu painel" e os "em breve"
- * sempre; Aprovações com `posts.view` e Relatórios com `reports.view` — a
- * mesma checagem das páginas. No Laravel os dois ficavam no menu para o
- * usuário do cliente sem papel, que recebia 403 ao abrir (TELAS-419); o
- * painel da agência já filtrava assim (ARQUITETURA, seção 15).
+ * sempre; Calendário (Fase 1) e Aprovações com `posts.view` e Relatórios com
+ * `reports.view` — a mesma checagem das páginas. No Laravel Aprovações e
+ * Relatórios ficavam no menu para o usuário do cliente sem papel, que recebia
+ * 403 ao abrir (TELAS-419); o painel da agência já filtrava assim
+ * (ARQUITETURA, seção 15).
  */
 const PORTAL_CAN_OPEN: Partial<Record<PortalNavKey, (ctx: RequestContext) => boolean>> = {
+  calendar: (ctx) => can(ctx, postPolicy, 'viewAny'),
   approvals: (ctx) => can(ctx, postPolicy, 'viewAny'),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
 };

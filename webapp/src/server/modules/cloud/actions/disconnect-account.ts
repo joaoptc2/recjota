@@ -7,6 +7,7 @@ import { assertCan } from '@/server/authz/policy';
 import { withTransaction } from '@/server/db/client';
 import { clients, cloudConnections, MorphType } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
+import { instagramEnabled } from '@/server/lib/features';
 import { createLogger } from '@/server/lib/logger';
 import { ConnectionStatus } from '@/shared/enums/connection-status';
 import { CLOUD_MESSAGES, cloudConnectionLabel } from '@/shared/rules/cloud';
@@ -86,7 +87,7 @@ export async function disconnectCloudAccount(
       'Nuvem: conta desconectada',
     );
     return {
-      message: CLOUD_MESSAGES.disconnected(locked.provider, affected),
+      message: CLOUD_MESSAGES.disconnected(locked.provider, affected, instagramEnabled()),
       clientUlid: client?.ulid ?? '',
     };
   });

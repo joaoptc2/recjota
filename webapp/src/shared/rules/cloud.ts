@@ -255,17 +255,26 @@ export const CLOUD_MESSAGES = Object.freeze({
     'A conexão com a nuvem não foi concluída. Volte à página do cliente e clique em "Conectar" de novo.',
   unavailable:
     'Não foi possível iniciar a conexão com a nuvem porque um serviço interno está fora do ar. Tente de novo em alguns minutos.',
-  disconnected: (provider: CloudProvider, assets: number) =>
-    assets > 0
-      ? `${providerLabel(provider)} desconectado. ${assets} arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`
-      : `${providerLabel(provider)} desconectado.`,
+  /**
+   * `automatic`: publicação automática ligada (`INSTAGRAM_ENABLED`). Desligada (o organizador,
+   * Fase 1; ARQUITETURA §34) nada é publicado pelo sistema: o aviso não fala de publicar nem de
+   * "Publicar de novo" (que não existe nesse modo).
+   */
+  disconnected: (provider: CloudProvider, assets: number, automatic = true) =>
+    assets === 0
+      ? `${providerLabel(provider)} desconectado.`
+      : automatic
+        ? `${providerLabel(provider)} desconectado. ${assets} arquivo(s) importado(s) continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`
+        : `${providerLabel(provider)} desconectado. ${assets} arquivo(s) importado(s) continuam na biblioteca; para importar novos, conecte de novo.`,
   disconnectedLastError:
     'Conexão desfeita pela equipe. Clique em "Reconectar" para voltar a usar arquivos desta conta.',
   noRefreshToken: (provider: CloudProvider) =>
     `A conexão com o ${providerLabel(provider)} não tem token de renovação. Clique em "Reconectar" e autorize novamente.`,
   pickerReconnect: 'A conexão precisa ser refeita. Clique em "Reconectar" na página do cliente.',
-  disconnectConfirm: (provider: CloudProvider, label: string) =>
-    `Desconectar ${providerLabel(provider)} (${label})? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`,
+  disconnectConfirm: (provider: CloudProvider, label: string, automatic = true) =>
+    automatic
+      ? `Desconectar ${providerLabel(provider)} (${label})? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar. ${CLOUD_SCHEDULED_POSTS_NOTE}`
+      : `Desconectar ${providerLabel(provider)} (${label})? Os arquivos já importados continuam na biblioteca; para importar novos desta conta, conecte de novo.`,
   connectionGone:
     'Esta conexão de nuvem não existe mais. Atualize a página para ver as conexões como estão agora.',
   clientGone:

@@ -254,6 +254,9 @@ export const COMPOSER_MESSAGES = Object.freeze({
   storyNeedsBusiness: 'Stories por API exigem conta Business. Esta conta é Creator.',
   datePast: 'A data de agendamento já passou.',
   dateInvalid: 'A data de agendamento não é válida.',
+  /** As mesmas, com a publicação automática desligada (a data é só o planejamento). */
+  plannedDatePast: 'A data planejada já passou. Escolha uma data a partir de agora.',
+  plannedDateInvalid: 'A data planejada não é válida. Use o formato dia/mês/ano e hora.',
   fixBeforeSending: 'Corrija os pontos listados antes de enviar para aprovação.',
   /** "Salvar rascunho" recusado por erro de campo: repetido junto dos botões, com a lista. */
   saveFieldErrors: 'O rascunho não foi salvo. Corrija o que está indicado e tente de novo:',
@@ -351,6 +354,13 @@ export interface ComposerCheckInput {
   currentScheduledAt?: Date | null;
   timeZone: string;
   now: Date;
+  /**
+   * Publicação automática no Instagram ligada (`INSTAGRAM_ENABLED`; padrão: ligada, o
+   * comportamento do Laravel). Desligada (Fase 1, o organizador; ARQUITETURA §34), a equipe
+   * posta à mão: a conta deixa de ser exigida (nem o tipo Business do Story) e a data é a
+   * "data planejada".
+   */
+  instagramEnabled?: boolean;
 }
 
 /**
@@ -404,7 +414,9 @@ export function composerBlockingIssues(input: ComposerCheckInput): string[] {
       `${PostType.label(type)} precisa de pelo menos ${min} itens; com um só, escolha Imagem ou Vídeo.`,
     );
   }
-  if (input.account === null) {
+  const automatic = input.instagramEnabled !== false;
+  // Sem publicação automática a conta é só informação: quem posta é a equipe, à mão.
+  if (automatic && input.account === null) {
     issues.push(
       input.clientHasAccounts ? COMPOSER_MESSAGES.chooseAccount : COMPOSER_MESSAGES.noAccountAtAll,
     );
@@ -424,6 +436,7 @@ export function composerBlockingIssues(input: ComposerCheckInput): string[] {
     issues.push(`São ${counters.mentions} menções; o limite é ${PLATFORM_LIMITS.mentionsMax}.`);
   }
   if (
+    automatic &&
     PostType.requiresBusinessAccount(type) &&
     input.account !== null &&
     !AccountType.canPublishStories(input.account.accountType)
@@ -437,9 +450,9 @@ export function composerBlockingIssues(input: ComposerCheckInput): string[] {
       input.currentScheduledAt ?? null,
     );
     if (date === null) {
-      issues.push(COMPOSER_MESSAGES.dateInvalid);
+      issues.push(automatic ? COMPOSER_MESSAGES.dateInvalid : COMPOSER_MESSAGES.plannedDateInvalid);
     } else if (date.getTime() < input.now.getTime()) {
-      issues.push(COMPOSER_MESSAGES.datePast);
+      issues.push(automatic ? COMPOSER_MESSAGES.datePast : COMPOSER_MESSAGES.plannedDatePast);
     }
   }
   issues.push(...mediaKindErrors(type, media));
@@ -455,10 +468,16 @@ export function composerBlockingIssues(input: ComposerCheckInput): string[] {
  * escolhida sem conexão.
  */
 export function composerWarnings(
-  input: Pick<ComposerCheckInput, 'type' | 'media' | 'account'>,
+  input: Pick<ComposerCheckInput, 'type' | 'media' | 'account' | 'instagramEnabled'>,
 ): string[] {
   const warnings: string[] = [];
-  if (input.account !== null && !ConnectionStatus.isHealthy(input.account.connectionStatus)) {
+  // A conexão da conta só importa para a publicação automática (sem ela, nada técnico do
+  // Instagram aparece no composer).
+  if (
+    input.instagramEnabled !== false &&
+    input.account !== null &&
+    !ConnectionStatus.isHealthy(input.account.connectionStatus)
+  ) {
     warnings.push(
       `A conta ${accountHandle(input.account)} está com "${ConnectionStatus.label(input.account.connectionStatus)}": reconecte a conta antes da data de publicação, senão o post não sai.`,
     );

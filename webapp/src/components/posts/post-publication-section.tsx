@@ -8,6 +8,12 @@ import type { PostPublicationView } from '@/shared/posts-view';
 import { RETRY_MESSAGES } from '@/shared/rules/publishing';
 
 /**
+ * Com a publicação automática desligada (`automatic: false`, Fase 1; ARQUITETURA §34) a seção se
+ * chama "Publicação" e não mostra nada do motor: nem erro do Instagram, nem tentativas, nem
+ * "Publicar de novo" — o post publicado diz "Publicado em <data> · Ver no Instagram", o post que
+ * falhou antes do desligamento diz como voltar a "Agendado", e o "Marcar como publicado" fica na
+ * seção dele (`PostMarkPublished`).
+ *
  * Seção "Publicação no Instagram" da página do post (Fase C, passo C2; ARQUITETURA, seção 25):
  * o resultado do motor para a agência — publicando, publicado com "Ver no Instagram", falhou
  * (o motivo, a tentativa, a próxima tentativa automática e "Publicar de novo", ou, quando ele
@@ -30,35 +36,41 @@ export function PostPublicationSection({
       data-testid="post-publication"
     >
       <h2 id="publicacao" className="text-sm font-semibold">
-        Publicação no Instagram
+        {publication.automatic ? 'Publicação no Instagram' : 'Publicação'}
       </h2>
       <div className="mt-3 space-y-3 text-sm">
         {publication.kind === 'publishing' && (
           <p className="text-slate-600 dark:text-slate-300">
-            O Instagram está processando a mídia deste post. O resultado aparece aqui quando ele
-            terminar: atualize a página em alguns minutos.
+            {publication.automatic
+              ? 'O Instagram está processando a mídia deste post. O resultado aparece aqui quando ele terminar: atualize a página em alguns minutos.'
+              : 'Este post estava sendo publicado pelo sistema quando a publicação automática foi desligada. Confira no perfil do Instagram se ele saiu; para mudar a situação dele, fale com quem cuida do sistema.'}
           </p>
         )}
 
         {publication.kind === 'published' && (
           <>
-            <p className="text-slate-600 dark:text-slate-300">
+            {/* "Publicado em <data> · Ver no Instagram" (Fase 1, ARQUITETURA §34). */}
+            <p className="text-slate-600 dark:text-slate-300" data-testid="published-line">
               {publication.publishedAtLabel === null
-                ? 'Publicado.'
-                : `Publicado em ${publication.publishedAtLabel}.`}
+                ? 'Publicado'
+                : `Publicado em ${publication.publishedAtLabel}`}
+              {publication.permalink !== null && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <a
+                    href={publication.permalink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 font-medium text-brand-700 underline underline-offset-2 dark:text-brand-300"
+                  >
+                    Ver no Instagram
+                    <ExternalLink aria-hidden="true" size={14} />
+                    <span className="sr-only">(abre em outra aba)</span>
+                  </a>
+                </>
+              )}
             </p>
-            {publication.permalink !== null ? (
-              <a
-                href={publication.permalink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-brand-700 underline underline-offset-2 dark:text-brand-300"
-              >
-                Ver no Instagram
-                <ExternalLink aria-hidden="true" size={14} />
-                <span className="sr-only">(abre em outra aba)</span>
-              </a>
-            ) : (
+            {publication.linkMissingNote && (
               <p className="text-slate-600 dark:text-slate-300">
                 Link do Instagram indisponível: o post saiu no perfil, mas o Instagram não devolveu
                 o endereço. Confira direto no perfil da conta.
@@ -67,7 +79,18 @@ export function PostPublicationSection({
           </>
         )}
 
-        {publication.kind === 'failed' && (
+        {publication.kind === 'failed' && !publication.automatic && (
+          <p
+            className="min-w-0 text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300"
+            data-testid="publication-failed-off"
+          >
+            {publication.canReschedule
+              ? 'A publicação automática não conseguiu publicar este post antes de ser desligada. Reagende-o pelo calendário: ele volta para "Agendado" e pode ser marcado como publicado quando for ao ar.'
+              : 'A publicação automática não conseguiu publicar este post antes de ser desligada. Peça a quem pode agendar posts deste cliente para reagendá-lo pelo calendário; depois ele pode ser marcado como publicado.'}
+          </p>
+        )}
+
+        {publication.kind === 'failed' && publication.automatic && (
           <>
             <Alert type="error" live={false} data-testid="publication-error">
               <p>{publication.lastError ?? 'O Instagram não publicou este post.'}</p>

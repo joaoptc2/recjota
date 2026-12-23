@@ -75,6 +75,12 @@ export interface DashboardShortcut {
 }
 
 export interface AgencyDashboard {
+  /**
+   * `automatic`: publicação automática ligada (`INSTAGRAM_ENABLED`), o painel de sempre, com
+   * "Publicações com falha" e "Contas que vão parar de publicar". `organizer` (Fase 1,
+   * ARQUITETURA §34): no lugar deles, "Para publicar hoje" e "Atrasados".
+   */
+  mode: 'automatic' | 'organizer';
   hasClients: boolean;
   seesEveryClient: boolean;
   /** "Ir para Clientes" no vazio de quem vê todos os clientes e pode abrir a lista. */
@@ -82,8 +88,20 @@ export interface AgencyDashboard {
   stats: DashboardStat[];
   shortcuts: DashboardShortcut[];
   stuck: DashboardPostRow[];
+  /** Só no modo `automatic` (vazio no organizador). */
   failed: DashboardFailedRow[];
+  /** Só no modo `automatic` (vazio no organizador). */
   expiringAccounts: DashboardAccountRow[];
+  /**
+   * Modo `organizer`: aprovados ou agendados para o resto de hoje (no fuso de cada cliente), na
+   * ordem em que vão sair. Vazio no modo `automatic`.
+   */
+  today: DashboardPostRow[];
+  /**
+   * Modo `organizer`: aprovados ou agendados cuja hora já passou sem serem marcados como
+   * publicados, do mais recente ao mais antigo. Vazio no modo `automatic`.
+   */
+  overdue: DashboardPostRow[];
   myTasks: DashboardTaskRow[];
   upcoming: DashboardPostRow[];
   volume: DashboardVolumeRow[];

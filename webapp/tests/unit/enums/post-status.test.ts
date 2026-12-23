@@ -8,23 +8,70 @@ const phpTransitions = (laravelEnums.PostStatus?.methods.allowedTransitions ?? {
   string[]
 >;
 
+/**
+ * As transições manuais da Fase 1 (o organizador; ARQUITETURA §34): approved → published e
+ * scheduled → published, o "Marcar como publicado". Única divergência da máquina do Laravel,
+ * e só por acréscimo no fim da lista.
+ */
+const MANUAL_PUBLISH: Record<string, string[]> = {
+  approved: ['published'],
+  scheduled: ['published'],
+};
+const webappTransitions: Record<string, string[]> = Object.fromEntries(
+  Object.entries(phpTransitions).map(([from, to]) => [
+    from,
+    [...to, ...(MANUAL_PUBLISH[from] ?? [])],
+  ]),
+);
+
 const pairs = PostStatus.values.flatMap((from) =>
   PostStatus.values.map((to) => [from, to] as const),
 );
-const allowedPairs = pairs.filter(([from, to]) => phpTransitions[from]?.includes(to));
-const illegalPairs = pairs.filter(([from, to]) => !phpTransitions[from]?.includes(to));
+const allowedPairs = pairs.filter(([from, to]) => webappTransitions[from]?.includes(to));
+const illegalPairs = pairs.filter(([from, to]) => !webappTransitions[from]?.includes(to));
 
 describe('máquina de estados do post (PostStatus)', () => {
-  it('as transições permitidas são as do PHP, estado a estado e na mesma ordem', () => {
+  it('as transições permitidas são as do PHP, estado a estado e na mesma ordem, mais as manuais da Fase 1 no fim', () => {
     expect(Object.keys(phpTransitions)).toEqual([...PostStatus.values]);
     for (const status of PostStatus.values) {
-      expect(PostStatus.allowedTransitions(status), status).toEqual(phpTransitions[status]);
+      expect(PostStatus.allowedTransitions(status), status).toEqual(webappTransitions[status]);
+      // A ordem do PHP é o começo da lista do webapp: nada mudou de lugar nem sumiu.
+      expect(
+        PostStatus.allowedTransitions(status).slice(0, phpTransitions[status]?.length),
+        status,
+      ).toEqual(phpTransitions[status]);
     }
   });
 
-  it('cobre todos os 121 pares de estados', () => {
+  it('cobre todos os 121 pares de estados: os 39 do PHP mais os 2 manuais', () => {
     expect(allowedPairs.length + illegalPairs.length).toBe(121);
-    expect(allowedPairs).toHaveLength(39);
+    expect(allowedPairs).toHaveLength(41);
+  });
+
+  it('"Marcar como publicado": aprovado e agendado vão para publicado; nenhum outro estado vai sem passar pelo motor', () => {
+    expect(PostStatus.canTransitionTo(PostStatus.Approved, PostStatus.Published)).toBe(true);
+    expect(PostStatus.canTransitionTo(PostStatus.Scheduled, PostStatus.Published)).toBe(true);
+    expect(PostStatus.values.filter((s) => PostStatus.canBeMarkedPublished(s))).toEqual([
+      PostStatus.Approved,
+      PostStatus.Scheduled,
+    ]);
+    // Quem chega a publicado: o motor (publicando) e as duas transições manuais.
+    expect(
+      PostStatus.values.filter((s) => PostStatus.canTransitionTo(s, PostStatus.Published)),
+    ).toEqual([PostStatus.Approved, PostStatus.Scheduled, PostStatus.Publishing]);
+    for (const from of [
+      PostStatus.Draft,
+      PostStatus.InReview,
+      PostStatus.AwaitingClient,
+      PostStatus.ChangesRequested,
+      PostStatus.Rejected,
+      PostStatus.Failed,
+      PostStatus.Canceled,
+    ]) {
+      expect(() => PostStatus.assertCanTransitionTo(from, PostStatus.Published), from).toThrow(
+        InvalidStateTransition,
+      );
+    }
   });
 
   it.each(allowedPairs)('%s → %s é permitida', (from, to) => {

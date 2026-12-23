@@ -54,6 +54,24 @@ import { accountHandle } from '@/shared/rules/posts';
 
 const UPCOMING_LIMIT = 6;
 
+/**
+ * Fuso do portal: o do cliente da marca do cabeçalho (o primeiro vínculo, APROVACAO-068); sem
+ * cliente, o padrão da agência. É o "hoje" e o mês do "Seu painel" e do calendário do portal
+ * (cada post continua no fuso do **seu** cliente).
+ */
+export async function portalTimeZone(ctx: RequestContext): Promise<string> {
+  const portalClient = ctx.user === null ? null : await getPortalClient(ctx.user.id);
+  if (portalClient === null) {
+    return displayTimezone(null);
+  }
+  const [row] = await getDb()
+    .select({ timezone: clients.timezone })
+    .from(clients)
+    .where(eq(clients.ulid, portalClient.ulid))
+    .limit(1);
+  return displayTimezone(row?.timezone ?? null);
+}
+
 interface PortalRow {
   id: number;
   ulid: string;
@@ -111,18 +129,7 @@ export async function getPortalHome(
   const options = await listClientOptions(ctx);
   const showClient = options.length > 1;
   const canDecide = allowsGlobally(ctx, Permission.ApprovalsDecide);
-  const portalClient = ctx.user === null ? null : await getPortalClient(ctx.user.id);
-  const portalZone = displayTimezone(
-    portalClient === null
-      ? null
-      : ((
-          await db
-            .select({ timezone: clients.timezone })
-            .from(clients)
-            .where(eq(clients.ulid, portalClient.ulid))
-            .limit(1)
-        )[0]?.timezone ?? null),
-  );
+  const portalZone = await portalTimeZone(ctx);
   const monthLabel = formatIn(now, "MMMM 'de' yyyy", portalZone);
 
   if (options.length === 0) {

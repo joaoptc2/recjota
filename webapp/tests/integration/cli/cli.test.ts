@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSession, validateSessionToken } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import {
@@ -12,7 +12,8 @@ import {
   users,
 } from '@/server/db/schema';
 import { getQueue, JobName, QUEUE_NAMES, QueueName } from '@/server/jobs/queues';
-import { parseEnv } from '@/server/lib/env';
+import { parseEnv, resetEnvCache } from '@/server/lib/env';
+import { INSTAGRAM_ROUTINE_DISABLED_LOG } from '@/server/lib/features';
 import { CLI_TEXT, type CliIo, EXIT, runCli } from '@/server/modules/cli/commands';
 import { dispatchDuePosts } from '@/server/modules/publishing/dispatcher';
 import { restoreInvalidMessage } from '@/server/modules/publishing/restore-list';
@@ -320,6 +321,31 @@ describe('coletas de métricas', () => {
     expect(await run.run('metrics:sync-posts', '--dias=30', '--limite=2')).toBe(EXIT.ok);
     expect(await jobs(QueueName.Metrics)).toHaveLength(2);
     expect(run.out.join('')).toContain('2 post(s) enfileirado(s)');
+  });
+
+  it('publicação automática desligada (Fase 1, ARQUITETURA §34): as duas coletas recusam com o código 1, dizem por quê e não enfileiram nada', async () => {
+    vi.stubEnv('INSTAGRAM_ENABLED', 'false');
+    resetEnvCache();
+    try {
+      const account = await createSocialAccount();
+      await createPost({
+        clientId: account.clientId,
+        socialAccountId: account.id,
+        state: 'published',
+        externalPostId: '18000000000009',
+        publishedAt: new Date(NOW.getTime() - 86_400_000),
+      });
+      for (const command of ['metrics:sync-accounts', 'metrics:sync-posts']) {
+        const run = cli();
+        expect(await run.run(command), command).toBe(EXIT.failed);
+        expect(run.err.join('\n'), command).toBe(INSTAGRAM_ROUTINE_DISABLED_LOG);
+        expect(run.out, command).toEqual([]);
+      }
+      expect(await jobs(QueueName.Metrics)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
   });
 });
 

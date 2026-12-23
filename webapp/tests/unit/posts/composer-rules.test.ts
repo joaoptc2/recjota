@@ -566,3 +566,51 @@ describe('composer restaurado pelo histórico (VS-03)', () => {
     expect(newComposerOverSavedPost(null)).toBe(false);
   });
 });
+
+describe('bloqueios com a publicação automática desligada (Fase 1, o organizador; ARQUITETURA §34)', () => {
+  it('sem conta não bloqueia, nem com o cliente sem conta nenhuma; Story em conta Creator também não', () => {
+    const organizer = { instagramEnabled: false } as const;
+    expect(check({ ...organizer, account: null, clientHasAccounts: true })).not.toContain(
+      COMPOSER_MESSAGES.chooseAccount,
+    );
+    expect(check({ ...organizer, account: null, clientHasAccounts: false })).not.toContain(
+      COMPOSER_MESSAGES.noAccountAtAll,
+    );
+    expect(
+      check({
+        ...organizer,
+        type: 'story',
+        account: {
+          accountType: 'creator',
+          connectionStatus: 'connected',
+          username: 'acme',
+          displayName: null,
+        },
+      }),
+    ).not.toContain(COMPOSER_MESSAGES.storyNeedsBusiness);
+    // Ligada (o padrão), o comportamento do Laravel continua.
+    expect(check({ account: null, clientHasAccounts: false })).toContain(
+      COMPOSER_MESSAGES.noAccountAtAll,
+    );
+  });
+
+  it('a data é a "data planejada" nas mensagens; mídia continua obrigatória', () => {
+    const past = check({ instagramEnabled: false, scheduledAt: '2000-01-01T10:00' });
+    expect(past).toContain(COMPOSER_MESSAGES.plannedDatePast);
+    expect(past).not.toContain(COMPOSER_MESSAGES.datePast);
+    expect(check({ instagramEnabled: false, media: [] })).toContain(COMPOSER_MESSAGES.noMedia);
+  });
+
+  it('conta desconectada não gera aviso: a conexão só importa para a publicação automática', () => {
+    const account = {
+      accountType: 'business',
+      connectionStatus: 'expired',
+      username: 'acme',
+      displayName: null,
+    } as const;
+    expect(composerWarnings({ type: 'feed_image', media: [], account })).toHaveLength(1);
+    expect(
+      composerWarnings({ type: 'feed_image', media: [], account, instagramEnabled: false }),
+    ).toEqual([]);
+  });
+});

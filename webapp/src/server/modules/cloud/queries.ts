@@ -6,13 +6,19 @@ import { cloudConnectionPolicy } from '@/server/authz/policies/cloud-connection'
 import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
-import { cloudConnections, mediaAssets } from '@/server/db/schema';
+import { clients, cloudConnections, mediaAssets } from '@/server/db/schema';
 import { formatDate } from '@/server/lib/dates';
-import { findClientByUlid } from '@/server/modules/clients/queries';
+import { byName, findClientByUlid } from '@/server/modules/clients/queries';
 import { canUploadToClient } from '@/server/modules/media/access';
-import type { ClientCloudSection, CloudPickerData, CloudPickerProvider } from '@/shared/cloud-view';
+import type {
+  ClientCloudSection,
+  CloudOverview,
+  CloudPickerData,
+  CloudPickerProvider,
+} from '@/shared/cloud-view';
 import { CloudProvider } from '@/shared/enums/cloud-provider';
 import { ConnectionStatus } from '@/shared/enums/connection-status';
+import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { CLOUD_ROUTES, cloudConnectionLabel, cloudNeedsReconnection } from '@/shared/rules/cloud';
 
 /**
@@ -80,6 +86,54 @@ export async function getClientCloudSection(
         canDisconnect: !broken && can(ctx, cloudConnectionPolicy, 'delete', target),
       };
     }),
+  };
+}
+
+/**
+ * "Arquivos na nuvem" em Integrações (`/painel/integracoes` com a publicação automática
+ * desligada; Fase 1, ARQUITETURA §34): todas as conexões do Google Drive e do OneDrive dos
+ * clientes que a pessoa alcança (`tenantScope`, sem clientes arquivados), por cliente e por
+ * ordem de criação, com os arquivos importados e o último erro de quem precisa reconectar.
+ * Conectar, reconectar e desconectar continuam na página do cliente (o link de cada linha).
+ * `viewAny` de CloudConnection (`media.view`); a página já exige a área de Integrações.
+ */
+export async function getCloudOverview(ctx: RequestContext): Promise<CloudOverview> {
+  assertCan(ctx, cloudConnectionPolicy, 'viewAny');
+  const db = getDb();
+  const rows = await db
+    .select({ connection: cloudConnections, clientName: clients.name, clientUlid: clients.ulid })
+    .from(cloudConnections)
+    .innerJoin(clients, eq(clients.id, cloudConnections.clientId))
+    .where(and(tenantScope(ctx, cloudConnections.clientId), isNull(clients.deletedAt)))
+    .orderBy(byName(clients.name), asc(cloudConnections.id));
+  const counts =
+    rows.length === 0
+      ? []
+      : await db
+          .select({ connectionId: mediaAssets.externalAccountId, total: count() })
+          .from(mediaAssets)
+          .where(and(tenantScope(ctx, mediaAssets.clientId), isNull(mediaAssets.deletedAt)))
+          .groupBy(mediaAssets.externalAccountId);
+  const byConnection = new Map(counts.map((row) => [row.connectionId, row.total]));
+  const connections = rows.map(({ connection, clientName, clientUlid }) => {
+    const broken = cloudNeedsReconnection(connection.status);
+    return {
+      ulid: connection.ulid,
+      providerLabel: CloudProvider.label(connection.provider),
+      label: cloudConnectionLabel(connection),
+      clientName,
+      clientHref: `${CLIENT_ROUTES.show(clientUlid)}#arquivos-na-nuvem`,
+      assetCount: byConnection.get(connection.id) ?? 0,
+      statusLabel: ConnectionStatus.label(connection.status),
+      healthy: ConnectionStatus.isHealthy(connection.status),
+      lastError: broken && connection.lastError ? connection.lastError : null,
+    };
+  });
+  const healthy = connections.filter((row) => row.healthy).length;
+  return {
+    stats: { total: connections.length, healthy, needReconnect: connections.length - healthy },
+    connections,
+    canConnect: can(ctx, cloudConnectionPolicy, 'create'),
   };
 }
 

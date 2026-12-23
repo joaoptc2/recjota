@@ -585,7 +585,12 @@ test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicia
   const nav = isMobile(page)
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
-  await expect(nav.getByRole('link')).toHaveText(['Seu painel', 'Aprovações', 'Relatórios']);
+  await expect(nav.getByRole('link')).toHaveText([
+    'Seu painel',
+    'Calendário',
+    'Aprovações',
+    'Relatórios',
+  ]);
   await expect(nav.getByRole('link', { name: 'Seu painel' })).toHaveAttribute(
     'aria-current',
     'page',

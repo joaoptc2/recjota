@@ -389,7 +389,7 @@ Agência (valores de reserva até alguém salvar em Configurações):
 
 - `AGENCY_NAME` — Nome da agência nos e-mails e nas telas públicas.
 - `AGENCY_SUPPORT_EMAIL` — E-mail de suporte no rodapé (vazio = sem rodapé).
-- `AGENCY_PRIMARY_COLOR` — Cor principal, **entre aspas** (`"#4F46E5"`): sem
+- `AGENCY_PRIMARY_COLOR` — Cor principal, **entre aspas** (`"#0A0A0A"`, a tinta da RecJota, é o padrão): sem
   elas o `#` vira comentário.
 - `AGENCY_DEFAULT_TIMEZONE` — Fuso padrão dos clientes novos
   (`America/Sao_Paulo`).
@@ -407,6 +407,18 @@ contas dos clientes: `instagram_business_basic`,
 `instagram_business_manage_insights` (sem a última, a conta publica mas fica
 sem métricas; seção 11.1).
 
+- `INSTAGRAM_ENABLED` — Publicação automática no Instagram (e, com ela, a
+  renovação dos tokens, a coleta de métricas e o relatório mensal por e-mail).
+  Padrão `false`: o sistema organiza os posts e a equipe marca cada um como
+  publicado (ARQUITETURA §34). Só mude para `true` com o app da Meta aprovado e
+  as variáveis abaixo preenchidas; reinicie o worker (`docker compose restart
+  worker`) para ele registrar ou tirar as rotinas do Instagram. Com `false`, o
+  "Conectar Instagram", o retorno da autorização e o webhook do Instagram
+  respondem 404, e a página "Integrações" mostra só o Google Drive e o OneDrive.
+  Uma rotina do Instagram que já estava na fila quando o worker subiu (por
+  exemplo, a renovação das 03:00 vencida durante o deploy) sai da fila sem
+  rodar, e os comandos `metrics:sync-accounts` e `metrics:sync-posts` recusam
+  com o código 1, dizendo por quê.
 - `IG_APP_ID` / `IG_APP_SECRET` — O "Instagram app ID" e o "Instagram app
   secret" do app. Sem eles, "Conectar Instagram" avisa que a integração não
   está configurada.
@@ -1577,8 +1589,8 @@ mensagem diz o que usar). As opções globais do Artisan (`-q`, `-v`, `-n`,
 | Tentar de novo um job (o `fila:id` vem da lista acima) | `docker compose exec worker node /app/worker/dist/cli.js queue:retry <fila:id>` |
 | Gerar e enviar o relatório de um mês a quem ainda não recebeu o daquele mês (quem já recebeu é pulado, e a saída diz) | `docker compose exec worker node /app/worker/dist/cli.js reports:monthly --mes=<AAAA-MM>` |
 | Só gerar (ou gerar de novo) os PDFs de um mês, sem e-mail, inclusive os já enviados | `docker compose exec worker node /app/worker/dist/cli.js reports:monthly --mes=<AAAA-MM> --sem-envio` |
-| Coletar de novo as métricas das contas de um dia (UTC, já terminado) | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-accounts --dia=<AAAA-MM-DD>` |
-| Coletar as métricas dos posts recentes | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-posts --dias=30 --limite=200` |
+| Coletar de novo as métricas das contas de um dia (UTC, já terminado; só com `INSTAGRAM_ENABLED=true`) | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-accounts --dia=<AAAA-MM-DD>` |
+| Coletar as métricas dos posts recentes (só com `INSTAGRAM_ENABLED=true`) | `docker compose exec worker node /app/worker/dist/cli.js metrics:sync-posts --dias=30 --limite=200` |
 | Limpar logs antigos agora (o mesmo de todo dia às 02:50) | `docker compose exec worker node /app/worker/dist/cli.js logs:cleanup` |
 | Limpar temporários e reenfileirar miniaturas pendentes | `docker compose exec worker node /app/worker/dist/cli.js media:cleanup-temp` |
 | Gerar todas as miniaturas pendentes (depois da importação) | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |

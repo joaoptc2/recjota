@@ -41,14 +41,14 @@ describe('configurações da agência (branding)', () => {
   it('sem nada salvo vale o .env (CLIENTES-042, CLIENTES-217); o formulário abre com os valores efetivos', async () => {
     expect(await getAgencyBranding()).toEqual({
       name: 'Recjota',
-      primaryColor: '#4F46E5',
+      primaryColor: '#0A0A0A',
       supportEmail: null,
     });
     const owner = await createUser({ role: RoleName.Owner });
     expect(await getAgencyBrandingForm(await contextFor(owner))).toEqual({
       agencyName: 'Recjota',
       supportEmail: '',
-      primaryColor: '#4F46E5',
+      primaryColor: '#0A0A0A',
     });
 
     vi.stubEnv('AGENCY_SUPPORT_EMAIL', 'ajuda@env.test');
@@ -220,7 +220,7 @@ describe('configurações da agência (branding)', () => {
     expect((error as ValidationError).fieldErrors).toEqual({
       agencyName: ['Informe o nome da agência.'],
       supportEmail: ['O e-mail de suporte não parece válido.'],
-      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'],
+      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.'],
     });
 
     const empty = await saveAgencyBranding(ctx, {}).then(
@@ -245,7 +245,7 @@ describe('configurações da agência (branding)', () => {
     expect(long?.fieldErrors).toEqual({
       agencyName: ['O nome da agência pode ter no máximo 80 caracteres. Abrevie e tente de novo.'],
       supportEmail: ['O e-mail pode ter no máximo 255 caracteres. Confira o endereço digitado.'],
-      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.'],
+      primaryColor: ['A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.'],
     });
     expect(await rows()).toEqual([]);
   });

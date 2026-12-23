@@ -40,7 +40,7 @@ describe('leituras das cascas (layouts)', () => {
     resetEnvCache();
     await closeDb();
     try {
-      expect(await getShellBranding()).toMatchObject({ name: 'Recjota', primaryColor: '#4F46E5' });
+      expect(await getShellBranding()).toMatchObject({ name: 'Recjota', primaryColor: '#0A0A0A' });
       await expect(getAgencyBranding()).rejects.toThrow();
     } finally {
       vi.unstubAllEnvs();
@@ -69,7 +69,7 @@ describe('leituras das cascas (layouts)', () => {
     await getDb().update(clients).set({ deletedAt: new Date() }).where(eq(clients.id, acme.id));
     expect(await getPortalClient(user.id)).toMatchObject({
       name: 'Bonsai Studio',
-      primaryColor: '#4F46E5',
+      primaryColor: '#0A0A0A',
       initial: 'B',
     });
   });

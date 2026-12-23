@@ -127,7 +127,8 @@ describe('componentes da Fase B (clientes)', () => {
     expect(html).toContain('aria-label="Escolher cor"');
     expect(html).toContain('value="#ab12cd"');
     expect(html).toContain('maxLength="7"');
-    expect(html).toContain('placeholder="#4F46E5"');
+    // Placeholder = a cor padrão da agência (a tinta da RecJota desde a Fase 1).
+    expect(html).toContain('placeholder="#0A0A0A"');
   });
 
   it('seletor de cliente: some com um cliente só; "Todos os clientes" quando a tela permite; mantém os outros filtros', () => {

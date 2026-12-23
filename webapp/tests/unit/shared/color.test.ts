@@ -4,6 +4,7 @@ import {
   chartLineColors,
   contrastRatio,
   DARK_TEXT,
+  DEFAULT_PRIMARY_COLOR,
   GRAPHIC_CONTRAST,
   graphicColorOn,
   LIGHT_TEXT,
@@ -29,7 +30,7 @@ describe('cor de texto legível sobre a cor do cliente', () => {
   it('razão de contraste da WCAG (preto × branco = 21)', () => {
     expect(contrastRatio('#000000', '#FFFFFF')).toBeCloseTo(21, 5);
     expect(contrastRatio('#FFFFFF', '#FFFFFF')).toBeCloseTo(1, 5);
-    // A cor padrão da agência com texto branco: 6,3:1.
+    // O índigo do Laravel (padrão da agência até a Fase 1) com texto branco: 6,3:1.
     expect(contrastRatio('#4F46E5', '#FFFFFF')).toBeGreaterThan(6);
   });
 
@@ -60,13 +61,30 @@ describe('cor de texto legível sobre a cor do cliente', () => {
  * dois temas; ARQUITETURA §27). A cor da marca fica quando passa; senão escurece (tema claro) ou
  * clareia (tema escuro) só o necessário, mantendo o tom.
  */
+describe('cor padrão da agência (Fase 1: a tinta da RecJota, ARQUITETURA §33 e §34)', () => {
+  it('é #0A0A0A, com texto branco em 19,8:1 no quadrado da inicial do portal', () => {
+    expect(DEFAULT_PRIMARY_COLOR).toBe('#0A0A0A');
+    expect(readableTextColor(DEFAULT_PRIMARY_COLOR)).toBe(LIGHT_TEXT);
+    expect(contrastRatio(DEFAULT_PRIMARY_COLOR, LIGHT_TEXT)).toBeGreaterThan(19);
+  });
+
+  it('a linha do gráfico fica preta no tema claro e clareia no escuro até 3:1', () => {
+    const colors = chartLineColors(DEFAULT_PRIMARY_COLOR);
+    expect(colors.light).toBe(DEFAULT_PRIMARY_COLOR);
+    expect(colors.dark).not.toBe(DEFAULT_PRIMARY_COLOR);
+    expect(contrastRatio(colors.dark, CARD_BACKGROUND.dark)).toBeGreaterThanOrEqual(
+      GRAPHIC_CONTRAST,
+    );
+  });
+});
+
 describe('cor da linha do gráfico sobre o cartão', () => {
   it('cor que já passa nos dois temas fica como está', () => {
     expect(chartLineColors('#B45309')).toEqual({ light: '#B45309', dark: '#B45309' });
     expect(chartLineColors('#059669')).toEqual({ light: '#059669', dark: '#059669' });
   });
 
-  it('o índigo padrão da agência (2,8:1 no escuro) clareia no tema escuro e fica no claro', () => {
+  it('o índigo do Laravel (2,8:1 no escuro) clareia no tema escuro e fica no claro', () => {
     expect(contrastRatio('#4F46E5', CARD_BACKGROUND.dark)).toBeLessThan(GRAPHIC_CONTRAST);
     const colors = chartLineColors('#4F46E5');
     expect(colors.light).toBe('#4F46E5');

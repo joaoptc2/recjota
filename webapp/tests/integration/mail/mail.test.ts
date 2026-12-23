@@ -86,7 +86,7 @@ describe('e-mail (fila mail + worker)', () => {
   it('branding salvo em Configurações vence o .env; cor inválida cai no padrão', async () => {
     expect(await getAgencyBranding()).toEqual({
       name: 'Recjota',
-      primaryColor: '#4F46E5',
+      primaryColor: '#0A0A0A',
       supportEmail: null,
     });
     await getDb()
@@ -106,7 +106,7 @@ describe('e-mail (fila mail + worker)', () => {
 
     await getDb().update(settings).set({ value: 'vermelho' });
     await invalidateAgencySettingsCache();
-    expect((await getAgencyBranding()).primaryColor).toBe('#4F46E5');
+    expect((await getAgencyBranding()).primaryColor).toBe('#0A0A0A');
   });
 
   it('template desconhecido falha sem nova tentativa', async () => {

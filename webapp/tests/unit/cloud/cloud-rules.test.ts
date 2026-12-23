@@ -319,6 +319,14 @@ describe('importação (MIDIA-083, MIDIA-143 a MIDIA-150, MIDIA-016)', () => {
     expect(CLOUD_MESSAGES.disconnectConfirm(O, 'one@x.com')).toBe(
       'Desconectar OneDrive (one@x.com)? Os arquivos importados continuam na biblioteca, mas só publicam depois de reconectar. Posts agendados com esses arquivos que vencerem antes disso falham; depois de reconectar, use "Publicar de novo" em cada um.',
     );
+    // Publicação automática desligada (Fase 1, ARQUITETURA §34): sem prometer publicação.
+    expect(CLOUD_MESSAGES.disconnectConfirm(O, 'one@x.com', false)).toBe(
+      'Desconectar OneDrive (one@x.com)? Os arquivos já importados continuam na biblioteca; para importar novos desta conta, conecte de novo.',
+    );
+    expect(CLOUD_MESSAGES.disconnected(G, 2, false)).toBe(
+      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca; para importar novos, conecte de novo.',
+    );
+    expect(CLOUD_MESSAGES.disconnected(G, 0, false)).toBe('Google Drive desconectado.');
   });
 });
 

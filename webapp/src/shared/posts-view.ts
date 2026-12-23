@@ -131,6 +131,12 @@ export interface ComposerData {
   /** Mídias do post que foram excluídas da biblioteca (saem no próximo salvamento). */
   removedMediaCount: number;
   /**
+   * Publicação automática no Instagram ligada neste servidor (`INSTAGRAM_ENABLED`). Desligada
+   * (Fase 1, ARQUITETURA §34): sem "Conta", sem "Publicar também em", a conta não é exigida e
+   * "Agendar para" vira "Data planejada".
+   */
+  instagramEnabled: boolean;
+  /**
    * Seletor da nuvem dentro da biblioteca do composer (MIDIA-034, MIDIA-355; ARQUITETURA,
    * seção 26): nulo para quem não envia arquivos ao cliente.
    */
@@ -163,6 +169,16 @@ export interface MediaPickerPage {
  */
 export interface PostPublicationView {
   kind: 'publishing' | 'published' | 'failed' | 'rescheduled';
+  /**
+   * Publicação automática ligada neste servidor (`INSTAGRAM_ENABLED`, ARQUITETURA §34)?
+   * Desligada, a seção não mostra erro do Instagram, tentativas nem "Publicar de novo".
+   */
+  automatic: boolean;
+  /**
+   * Publicado pelo motor sem o link (o Instagram não devolveu o endereço): a seção explica.
+   * Marcado à mão sem link: nada a explicar.
+   */
+  linkMissingNote: boolean;
   /** "Publicado em 10/12/2026 09:01" (fuso do cliente) ou `null`. */
   publishedAtLabel: string | null;
   /** Link do post no Instagram, ou `null` ("Link do Instagram indisponível"). */
@@ -190,3 +206,20 @@ export interface PostPublicationView {
    */
   canReschedule: boolean;
 }
+
+/**
+ * "Marcar como publicado" da página do post (Fase 1; ARQUITETURA §34), para post aprovado ou
+ * agendado de cliente ativo. `canMark`: quem tem `publish` no post vê o formulário (data e hora
+ * no fuso do cliente, o link opcional e o `lock_version` da tela); os outros veem o que fazer.
+ */
+export type PostMarkPublishedView =
+  | {
+      canMark: true;
+      /** Token de concorrência que a tela manda de volta (409 se o post mudou). */
+      lockVersion: number;
+      /** "Agora" no fuso do cliente, no formato do campo `datetime-local` (o valor inicial). */
+      nowLocal: string;
+      /** "horário de Brasília" etc.: o fuso em que a data é lida. */
+      timeZoneLabel: string;
+    }
+  | { canMark: false; hint: string };

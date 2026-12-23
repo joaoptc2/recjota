@@ -282,7 +282,7 @@ describe('telas da fila e do portal', () => {
     const shell = markup(await PortalLayout({ children: 'conteúdo' }));
     expect(shell).toContain('Seu perfil');
     expect(shell).toMatch(/data-testid="portal-initial"[^>]*>\?</);
-    expect(shell).toContain('--portal-primary:#4F46E5');
+    expect(shell).toContain('--portal-primary:#0A0A0A');
     expect(await portalLayoutMetadata()).toEqual({
       title: { default: 'Portal — Recjota', template: '%s — Recjota' },
     });

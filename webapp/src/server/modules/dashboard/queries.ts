@@ -20,6 +20,7 @@ import { can, seesEveryClient } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts, tasks } from '@/server/db/schema';
+import { instagramEnabled } from '@/server/lib/features';
 import { receivesAgencyPush } from '@/server/modules/approvals/records';
 import { byName, displayTimezone } from '@/server/modules/clients/queries';
 import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
@@ -39,10 +40,13 @@ import {
   DASHBOARD_DUE_SOON_HOURS,
   DASHBOARD_LIST_LIMIT,
   DASHBOARD_MESSAGES,
+  DASHBOARD_TODAY_WINDOW_HOURS,
   DASHBOARD_TOKEN_DAYS,
   dashboardCaption,
   dashboardErrorExcerpt,
+  isLaterToday,
   myTaskDueLabel,
+  overdueTone,
   problemTone,
   stuckDeadlineLine,
   stuckMetaLine,
@@ -163,24 +167,32 @@ export async function getAgencyDashboard(
       ),
     );
 
+  // Publicação automática (`INSTAGRAM_ENABLED`): ligada, os blocos do Instagram; desligada (o
+  // organizador, Fase 1; ARQUITETURA §34), "Para publicar hoje" e "Atrasados" no lugar deles.
+  const automatic = instagramEnabled();
+
   // --- Publicações com falha ---------------------------------------------------------------
   const failedWhere = and(visiblePost, eq(posts.status, PostStatus.Failed));
-  const [failedCount] = await db
-    .select({ total: count() })
-    .from(posts)
-    .innerJoin(clients, eq(clients.id, posts.clientId))
-    .where(failedWhere);
-  const failedRows = await db
-    .select({
-      ulid: posts.ulid,
-      caption: posts.caption,
-      lastError: posts.lastError,
-    })
-    .from(posts)
-    .innerJoin(clients, eq(clients.id, posts.clientId))
-    .where(failedWhere)
-    .orderBy(desc(posts.updatedAt), desc(posts.id))
-    .limit(DASHBOARD_LIST_LIMIT);
+  const [failedCount] = !automatic
+    ? [{ total: 0 }]
+    : await db
+        .select({ total: count() })
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .where(failedWhere);
+  const failedRows = !automatic
+    ? []
+    : await db
+        .select({
+          ulid: posts.ulid,
+          caption: posts.caption,
+          lastError: posts.lastError,
+        })
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .where(failedWhere)
+        .orderBy(desc(posts.updatedAt), desc(posts.id))
+        .limit(DASHBOARD_LIST_LIMIT);
 
   // --- Contas que vão parar de publicar (e "Tokens expirando") -----------------------------
   const tokenLimit = new Date(now.getTime() + DASHBOARD_TOKEN_DAYS * 86_400_000);
@@ -191,25 +203,29 @@ export async function getAgencyDashboard(
     isNotNull(socialAccounts.tokenExpiresAt),
     lte(socialAccounts.tokenExpiresAt, tokenLimit),
   );
-  const [expiringCount] = await db
-    .select({ total: count() })
-    .from(socialAccounts)
-    .innerJoin(clients, eq(clients.id, socialAccounts.clientId))
-    .where(expiringWhere);
-  const expiringRows = await db
-    .select({
-      ulid: socialAccounts.ulid,
-      username: socialAccounts.username,
-      displayName: socialAccounts.displayName,
-      tokenExpiresAt: socialAccounts.tokenExpiresAt,
-      clientName: clients.name,
-      clientTimezone: clients.timezone,
-    })
-    .from(socialAccounts)
-    .innerJoin(clients, eq(clients.id, socialAccounts.clientId))
-    .where(expiringWhere)
-    .orderBy(asc(socialAccounts.tokenExpiresAt), asc(socialAccounts.id))
-    .limit(DASHBOARD_LIST_LIMIT);
+  const [expiringCount] = !automatic
+    ? [{ total: 0 }]
+    : await db
+        .select({ total: count() })
+        .from(socialAccounts)
+        .innerJoin(clients, eq(clients.id, socialAccounts.clientId))
+        .where(expiringWhere);
+  const expiringRows = !automatic
+    ? []
+    : await db
+        .select({
+          ulid: socialAccounts.ulid,
+          username: socialAccounts.username,
+          displayName: socialAccounts.displayName,
+          tokenExpiresAt: socialAccounts.tokenExpiresAt,
+          clientName: clients.name,
+          clientTimezone: clients.timezone,
+        })
+        .from(socialAccounts)
+        .innerJoin(clients, eq(clients.id, socialAccounts.clientId))
+        .where(expiringWhere)
+        .orderBy(asc(socialAccounts.tokenExpiresAt), asc(socialAccounts.id))
+        .limit(DASHBOARD_LIST_LIMIT);
 
   // --- Minhas tarefas ------------------------------------------------------------------------
   const taskRows =
@@ -270,6 +286,74 @@ export async function getAgencyDashboard(
     .orderBy(asc(posts.scheduledAt), asc(posts.id))
     .limit(DASHBOARD_LIST_LIMIT);
 
+  // --- Para publicar hoje e Atrasados (só no organizador) -----------------------------------
+  // Aprovados ou agendados: os que vão sair (o motor desligado não os publica). "Para hoje": do
+  // agora ao fim do dia no fuso de cada cliente (a janela da consulta cobre qualquer fuso e cada
+  // linha é conferida no do seu cliente); "Atrasados": a hora já passou, do mais recente ao mais
+  // antigo. Os dois contam tudo (como os outros indicadores) e listam até 8.
+  const readyPost = and(
+    visiblePost,
+    inArray(posts.status, [PostStatus.Approved, PostStatus.Scheduled]),
+  );
+  const organizerRow = {
+    ulid: posts.ulid,
+    status: posts.status,
+    caption: posts.caption,
+    scheduledAt: posts.scheduledAt,
+    clientName: clients.name,
+    clientTimezone: clients.timezone,
+    username: socialAccounts.username,
+    displayName: socialAccounts.displayName,
+    accountId: socialAccounts.id,
+  };
+  const todayCandidates = automatic
+    ? []
+    : await db
+        .select(organizerRow)
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .leftJoin(
+          socialAccounts,
+          and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
+        )
+        .where(
+          and(
+            readyPost,
+            gte(posts.scheduledAt, now),
+            lt(
+              posts.scheduledAt,
+              new Date(now.getTime() + DASHBOARD_TODAY_WINDOW_HOURS * 3_600_000),
+            ),
+          ),
+        )
+        .orderBy(asc(posts.scheduledAt), asc(posts.id));
+  const todayRows = todayCandidates.filter(
+    (row) =>
+      row.scheduledAt !== null &&
+      isLaterToday(row.scheduledAt, now, displayTimezone(row.clientTimezone)),
+  );
+  const overdueWhere = and(readyPost, lt(posts.scheduledAt, now));
+  const [overdueCount] = automatic
+    ? [{ total: 0 }]
+    : await db
+        .select({ total: count() })
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .where(overdueWhere);
+  const overdueRows = automatic
+    ? []
+    : await db
+        .select(organizerRow)
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .leftJoin(
+          socialAccounts,
+          and(eq(socialAccounts.id, posts.socialAccountId), isNull(socialAccounts.deletedAt)),
+        )
+        .where(overdueWhere)
+        .orderBy(desc(posts.scheduledAt), desc(posts.id))
+        .limit(DASHBOARD_LIST_LIMIT);
+
   // --- Volume publicado no mês (no fuso de cada cliente) -----------------------------------
   const window = monthWindowAround(now);
   const publishedRows =
@@ -318,20 +402,39 @@ export async function getAgencyDashboard(
       tone: 'warn',
       href: approvalsHref,
     },
-    {
-      label: DASHBOARD_MESSAGES.statFailed,
-      value: failedCount?.total ?? 0,
-      hint: DASHBOARD_MESSAGES.statFailedHint,
-      tone: problemTone(failedCount?.total ?? 0),
-      href: null,
-    },
-    {
-      label: DASHBOARD_MESSAGES.statTokens,
-      value: expiringCount?.total ?? 0,
-      hint: DASHBOARD_MESSAGES.statTokensHint,
-      tone: problemTone(expiringCount?.total ?? 0),
-      href: null,
-    },
+    ...(automatic
+      ? [
+          {
+            label: DASHBOARD_MESSAGES.statFailed,
+            value: failedCount?.total ?? 0,
+            hint: DASHBOARD_MESSAGES.statFailedHint,
+            tone: problemTone(failedCount?.total ?? 0),
+            href: null,
+          },
+          {
+            label: DASHBOARD_MESSAGES.statTokens,
+            value: expiringCount?.total ?? 0,
+            hint: DASHBOARD_MESSAGES.statTokensHint,
+            tone: problemTone(expiringCount?.total ?? 0),
+            href: null,
+          },
+        ]
+      : [
+          {
+            label: DASHBOARD_MESSAGES.statToday,
+            value: todayRows.length,
+            hint: DASHBOARD_MESSAGES.statTodayHint,
+            tone: 'default' as const,
+            href: null,
+          },
+          {
+            label: DASHBOARD_MESSAGES.statOverdue,
+            value: overdueCount?.total ?? 0,
+            hint: DASHBOARD_MESSAGES.statOverdueHint,
+            tone: overdueTone(overdueCount?.total ?? 0),
+            href: null,
+          },
+        ]),
   ];
 
   const shortcuts: DashboardShortcut[] = [];
@@ -369,6 +472,7 @@ export async function getAgencyDashboard(
   };
 
   return {
+    mode: automatic ? 'automatic' : 'organizer',
     hasClients: clientRows.length > 0,
     seesEveryClient: seesEveryClient(ctx),
     clientsHref: opensClients ? CLIENT_ROUTES.list : null,
@@ -412,6 +516,10 @@ export async function getAgencyDashboard(
       };
     }),
     upcoming: upcomingRows.map((row) => postRow(row, null)),
+    today: todayRows.slice(0, DASHBOARD_LIST_LIMIT).map((row) => postRow(row, null)),
+    overdue: overdueRows.map((row) =>
+      postRow(row, { text: DASHBOARD_MESSAGES.overdueLine, overdue: true }),
+    ),
     volume: clientRows.map((row) => {
       const clientMonth = monthLabelIn(zoneByClient.get(row.id) ?? displayTimezone(null));
       return {

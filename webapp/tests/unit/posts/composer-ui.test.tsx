@@ -89,6 +89,7 @@ function data(overrides: Partial<ComposerData> = {}): ComposerData {
       canConnectInstagram: true,
     },
     removedMediaCount: 0,
+    instagramEnabled: true,
     cloud: null,
     ...overrides,
   };
@@ -159,6 +160,75 @@ describe('composer renderizado', () => {
     expect(html).toContain('name="expectedVersion" value="4"');
     // O token de concorrência que a tela recebeu vai em cada salvamento (B-06 a B-08).
     expect(html).toContain('name="expectedLockVersion" value="9"');
+  });
+});
+
+describe('composer com a publicação automática desligada (Fase 1, o organizador; ARQUITETURA §34)', () => {
+  it('sem "Conta", sem o aviso de conta do Instagram e sem "Publicar também em"; "Data planejada" no lugar de "Agendar para"; a conta gravada segue em campo oculto', () => {
+    const html = text(
+      <PostComposer
+        data={data({
+          instagramEnabled: false,
+          accounts: [ACCOUNT, { ...ACCOUNT, ulid: '01JCONTA000000000000000001', handle: '@outra' }],
+        })}
+      />,
+    );
+    expect(html).toContain('>Data planejada</label>');
+    expect(html).not.toContain('Agendar para');
+    expect(html).toContain('aria-label="Data planejada e campanha"');
+    expect(html).toContain('aria-label="Tipo"');
+    expect(html).not.toContain('id="post-account"');
+    expect(html).toContain(
+      '<input type="hidden" name="socialAccount" value="01JCONTA000000000000000000"/>',
+    );
+    expect(html).not.toContain('Publicar também em');
+    expect(html).not.toContain('Instagram conectada');
+  });
+
+  it('cliente sem conta nenhuma: nada de bloqueio de conta, e o Story em conta Creator não é bloqueio (quem posta é a equipe)', () => {
+    const noAccount = text(
+      <PostComposer
+        data={data({
+          instagramEnabled: false,
+          accounts: [],
+          initial: {
+            ...data().initial,
+            socialAccount: '',
+            media: [media('FOTO')],
+          },
+        })}
+      />,
+    );
+    expect(noAccount).not.toContain('Resolva antes de enviar para aprovação');
+    expect(noAccount).not.toContain('composer-no-account');
+    const creatorStory = text(
+      <PostComposer
+        data={data({
+          instagramEnabled: false,
+          initial: {
+            ...data().initial,
+            type: 'story',
+            media: [media('VERTICAL', { width: 1080, height: 1920 })],
+          },
+          accounts: [{ ...ACCOUNT, accountType: 'creator', label: '@acme · Creator' }],
+        })}
+      />,
+    );
+    expect(creatorStory).not.toContain('Stories por API exigem conta Business');
+  });
+
+  it('criador: a explicação fala da data planejada', () => {
+    const html = text(
+      <PostComposer
+        data={data({
+          instagramEnabled: false,
+          permissions: { ...data().permissions, canSchedule: false },
+        })}
+      />,
+    );
+    expect(html).toContain(
+      'Seu papel não define a data planejada: um gestor define a data do post.',
+    );
   });
 });
 

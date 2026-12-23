@@ -45,7 +45,7 @@ export function ApprovalShell({
           ) : (
             <span
               aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary,#4f46e5) text-sm font-semibold text-(--portal-on-primary,#fff)"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary,#0a0a0a) text-sm font-semibold text-(--portal-on-primary,#fff) dark:ring-1 dark:ring-white/20"
             >
               {brand?.initial ?? '?'}
             </span>

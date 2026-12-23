@@ -27,6 +27,7 @@ import {
 } from '@/server/db/schema';
 import { formatInTimeZone } from '@/server/lib/dates';
 import { NotFoundError } from '@/server/lib/errors';
+import { instagramEnabled } from '@/server/lib/features';
 import { memoizePerRequest, memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
   byName,
@@ -46,6 +47,7 @@ import type {
   ComposerData,
   ComposerMedia,
   ComposerPostState,
+  PostMarkPublishedView,
   PostPublicationView,
 } from '@/shared/posts-view';
 import {
@@ -54,7 +56,12 @@ import {
   bestPostingHours,
   type MeasuredPost,
 } from '@/shared/rules/best-hours';
-import { formatDateTimeIn, formatLocalWithUtcIn, toLocalInputIn } from '@/shared/rules/datetime';
+import {
+  formatDateTimeIn,
+  formatLocalWithUtcIn,
+  timezoneLabel,
+  toLocalInputIn,
+} from '@/shared/rules/datetime';
 import {
   accountHandle,
   accountOptionLabel,
@@ -325,6 +332,7 @@ async function composerDataFor(
       canConnectInstagram: can(ctx, socialAccountPolicy, 'create'),
     },
     removedMediaCount,
+    instagramEnabled: instagramEnabled(),
     cloud: await getLibraryCloudPicker(ctx, client.ulid, null),
   };
 }
@@ -420,6 +428,8 @@ export interface PostDetail {
   }>;
   /** Resultado do motor de publicação (ARQUITETURA, seção 25), ou `null` antes de publicar. */
   publication: PostPublicationView | null;
+  /** "Marcar como publicado" (post aprovado ou agendado de cliente ativo; ARQUITETURA §34). */
+  markPublished: PostMarkPublishedView | null;
   permissions: {
     canEdit: boolean;
     /** `comments.create` (todos os papéis). */
@@ -552,7 +562,9 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       post,
       timeZone,
       active && can(ctx, postPolicy, 'reschedule', post),
+      instagramEnabled(),
     ),
+    markPublished: markPublishedView(post, timeZone, active, can(ctx, postPolicy, 'publish', post)),
     permissions: {
       canEdit: active && can(ctx, postPolicy, 'update', post),
       canComment: active && can(ctx, commentPolicy, 'create'),
@@ -572,8 +584,11 @@ function publicationView(
   post: PostRow,
   timeZone: string,
   canReschedule: boolean,
+  automatic: boolean,
 ): PostPublicationView | null {
   const base = {
+    automatic,
+    linkMissingNote: false,
     publishedAtLabel: null,
     permalink: null,
     lastError: post.lastError,
@@ -597,8 +612,17 @@ function publicationView(
         publishedAtLabel:
           post.publishedAt === null ? null : formatDateTimeIn(post.publishedAt, timeZone),
         permalink: safePermalink(post.externalPermalink),
+        // O motor publicou e o link não veio (ou veio fora do instagram.com): a seção explica.
+        // Marcado à mão sem link (nem mídia do Instagram, nem link gravado): nada a explicar.
+        linkMissingNote:
+          safePermalink(post.externalPermalink) === null &&
+          (post.externalPostId !== null || post.externalPermalink !== null),
       };
     case PostStatus.Failed:
+      if (!automatic) {
+        // Modo organizador: nada do motor (motivo do Instagram, tentativas, "Publicar de novo").
+        return { ...base, kind: 'failed', lastError: null, attemptsLabel: null };
+      }
       return {
         ...base,
         kind: 'failed',
@@ -611,11 +635,43 @@ function publicationView(
         canRetry: canReschedule && !retryWouldDuplicate(post) && !publishOutcomeUnknown(post),
       };
     case PostStatus.Scheduled:
-      return post.lastError === null ? null : { ...base, kind: 'rescheduled', attemptsLabel: null };
+      // O aviso do adiamento por cota é do motor: no modo organizador não aparece.
+      return post.lastError === null || !automatic
+        ? null
+        : { ...base, kind: 'rescheduled', attemptsLabel: null };
     default:
       return null;
   }
 }
+
+/**
+ * "Marcar como publicado" na página do post (Fase 1; ARQUITETURA §34): só para post aprovado ou
+ * agendado de cliente ativo. Quem tem `publish` (posts.publish no cliente) vê o formulário com
+ * "agora" no fuso do cliente; os outros (o criador), o que fazer.
+ */
+function markPublishedView(
+  post: PostRow,
+  timeZone: string,
+  active: boolean,
+  canPublish: boolean,
+  now: Date = new Date(),
+): PostMarkPublishedView | null {
+  if (!active || !PostStatus.canBeMarkedPublished(post.status)) {
+    return null;
+  }
+  if (!canPublish) {
+    return { canMark: false, hint: MARK_PUBLISHED_HINT };
+  }
+  return {
+    canMark: true,
+    lockVersion: post.lockVersion,
+    nowLocal: toLocalInputIn(now, timeZone),
+    timeZoneLabel: timezoneLabel(timeZone),
+  };
+}
+
+const MARK_PUBLISHED_HINT =
+  'Quando o post for ao ar no Instagram, peça a quem pode publicar posts deste cliente para marcá-lo como publicado aqui.';
 
 // ---------------------------------------------------------------------------
 // "Últimos posts" da página do cliente (CLIENTES-022, CLIENTES-145)

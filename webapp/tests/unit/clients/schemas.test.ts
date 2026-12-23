@@ -50,7 +50,7 @@ describe('schema do branding da agência (CLIENTES-089, CLIENTES-090, CLIENTES-0
     ).toEqual({
       agencyName: 'O nome da agência pode ter no máximo 80 caracteres. Abrevie e tente de novo.',
       supportEmail: 'O e-mail de suporte não parece válido.',
-      primaryColor: 'A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.',
+      primaryColor: 'A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.',
     });
     expect(
       agencyBrandingSchema.safeParse({
@@ -135,7 +135,7 @@ describe('schema do cliente', () => {
       contractStart:
         'Data inválida. Escolha a data de início do contrato no calendário ou deixe em branco.',
       status: 'Escolha uma situação válida para o cliente.',
-      primaryColor: 'A cor precisa estar no formato #RRGGBB, por exemplo #4F46E5.',
+      primaryColor: 'A cor precisa estar no formato #RRGGBB, por exemplo #0A0A0A.',
     });
     expect(issues(clientFormSchema.safeParse({ name: 'A', status: 'active' })).timezone).toBe(
       'Escolha o fuso horário do cliente.',

@@ -3,6 +3,7 @@ import { tentarDeNovo } from '@/app/_actions/system';
 import { ActionButton } from '@/components/feedback/page-feedback';
 import { Stat } from '@/components/ui/display';
 import type { SystemHealthPanel } from '@/server/modules/system/queries';
+import { INSTAGRAM_MODE_TEXT } from '@/shared/rules/instagram-mode';
 import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
 
 /**
@@ -15,7 +16,7 @@ import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
  * quebra em qualquer ponto (`min-w-0` + `overflow-wrap: anywhere`): a 390 px nada alarga a tela.
  */
 export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
-  const { publishing, heartbeat, queue, tokens, backups } = panel;
+  const { publishing, automaticPublishing, heartbeat, queue, tokens, backups } = panel;
   return (
     <section className="card" aria-labelledby="saude-do-sistema" data-testid="system-health">
       <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -61,13 +62,25 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
               : SYSTEM_HEALTH_TEXT.queueUnavailableHint
           }
         />
-        <Stat
-          className="min-w-0 [overflow-wrap:anywhere]"
-          label={SYSTEM_HEALTH_TEXT.tokensLabel}
-          value={tokens.count}
-          tone={tokens.count === 0 ? 'good' : 'warn'}
-          hint={SYSTEM_HEALTH_TEXT.tokensHint}
-        />
+        {automaticPublishing.enabled ? (
+          <Stat
+            className="min-w-0 [overflow-wrap:anywhere]"
+            label={SYSTEM_HEALTH_TEXT.tokensLabel}
+            value={tokens.count}
+            tone={tokens.count === 0 ? 'good' : 'warn'}
+            hint={SYSTEM_HEALTH_TEXT.tokensHint}
+          />
+        ) : (
+          // Sem a publicação automática ninguém renova os tokens do Instagram: contar os que vencem
+          // seria um alarme falso (ARQUITETURA §34).
+          <Stat
+            className="min-w-0 [overflow-wrap:anywhere]"
+            testId="tokens-stat-off"
+            label={SYSTEM_HEALTH_TEXT.tokensLabel}
+            value={INSTAGRAM_MODE_TEXT.statOff}
+            hint={INSTAGRAM_MODE_TEXT.statOffHint}
+          />
+        )}
         <Stat
           className="min-w-0 [overflow-wrap:anywhere]"
           testId="queue-stat"
@@ -107,7 +120,33 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
         </div>
       )}
 
-      {tokens.accounts.length > 0 && (
+      {!automaticPublishing.enabled && (
+        <div
+          className="border-t border-slate-100 px-4 py-3 dark:border-slate-800"
+          data-testid="instagram-routines-off"
+        >
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {INSTAGRAM_MODE_TEXT.routinesTitle}
+          </h3>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            {INSTAGRAM_MODE_TEXT.routinesIntro}
+          </p>
+          <ul className="mt-2 space-y-1 text-sm">
+            {automaticPublishing.routines.map((routine) => (
+              <li
+                key={routine.id}
+                className="flex flex-wrap items-baseline justify-between gap-x-2"
+                data-testid="instagram-routine-off"
+              >
+                <span className="min-w-0 [overflow-wrap:anywhere]">{routine.label}</span>
+                <span className="text-xs text-slate-600 dark:text-slate-300">{routine.status}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {automaticPublishing.enabled && tokens.accounts.length > 0 && (
         <div className="border-t border-slate-100 px-4 py-3 dark:border-slate-800">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             {SYSTEM_HEALTH_TEXT.tokensTitle}

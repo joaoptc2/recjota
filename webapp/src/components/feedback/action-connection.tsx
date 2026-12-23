@@ -298,7 +298,7 @@ export function withActionConnection<P extends object>(
   return Connected;
 }
 
-export interface ConnectedActionOptions {
+export interface ConnectedActionOptions<S = unknown> {
   /** Os textos do aviso (padrão: os do formulário de edição). Um texto só vale para "sem conexão". */
   messages?: string | ConnectionMessages;
   /**
@@ -307,6 +307,15 @@ export interface ConnectedActionOptions {
    * aviso para pôr junto do botão.
    */
   onLost?: (message: string) => void;
+  /**
+   * Recebe o retorno da Server Action dentro da própria ação, no mesmo render
+   * que traz a tela nova: para o formulário que some no sucesso (a resposta do
+   * `refresh()` já vem sem ele, como "Marcar como publicado") pôr o aviso num
+   * lugar que fica, o alerta do topo. Um efeito sobre `state` não rodaria: o
+   * formulário desmonta nesse mesmo render. Sem esta opção, a Server Action
+   * vai direto ao `useActionState`, como sempre.
+   */
+  onResult?: (state: S) => void;
 }
 
 export interface ConnectedActionState<S> {
@@ -340,9 +349,23 @@ export function useConnectedActionState<S>(
   connection: ActionConnection<FormDraft>,
   action: (state: Awaited<S>, payload: FormData) => S | Promise<S>,
   initialState: Awaited<S>,
-  options: ConnectedActionOptions = {},
+  options: ConnectedActionOptions<Awaited<S>> = {},
 ): ConnectedActionState<Awaited<S>> {
-  const [state, formAction, pending] = useActionState(action, initialState);
+  const onResult = useRef(options.onResult);
+  onResult.current = options.onResult;
+  const reporting = useCallback(
+    async (previous: Awaited<S>, payload: FormData): Promise<Awaited<S>> => {
+      // A falha de comunicação (a promessa rejeita) segue para a borda, como sem o embrulho.
+      const result = await action(previous, payload);
+      onResult.current?.(result);
+      return result;
+    },
+    [action],
+  );
+  const [state, formAction, pending] = useActionState(
+    options.onResult === undefined ? action : reporting,
+    initialState,
+  );
   const { lost, arm, settle } = connection;
   // O rascunho desta montagem: a borda monta o formulário de novo a cada falha.
   const mountedDraft = useRef(lost?.draft ?? null);

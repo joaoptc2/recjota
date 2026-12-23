@@ -14,9 +14,25 @@ import { ERROR_TEXT, HEALTHY_BADGE, MUTED_TEXT, UNHEALTHY_BADGE } from './badges
  * OAuth e da desconexão aparece uma vez só, no alerta do topo (no Laravel o erro aparecia
  * também numa faixa da seção, MIDIA-367). Conta e erro quebram em qualquer ponto (390 px).
  */
-export function CloudConnectionsSection({ section }: { section: ClientCloudSection }) {
+export function CloudConnectionsSection({
+  section,
+  wide = false,
+  automaticPublishing = true,
+}: {
+  section: ClientCloudSection;
+  /** Linha inteira da grade (sem a seção do Instagram ao lado: publicação automática desligada). */
+  wide?: boolean;
+  /**
+   * Publicação automática ligada (`INSTAGRAM_ENABLED`)? Desligada, a confirmação de "Desconectar"
+   * não fala de publicar nem de "Publicar de novo" (ARQUITETURA §34).
+   */
+  automaticPublishing?: boolean;
+}) {
   return (
-    <section className="card min-w-0 lg:col-span-1" aria-labelledby="arquivos-na-nuvem">
+    <section
+      className={`card min-w-0 ${wide ? 'lg:col-span-3' : 'lg:col-span-1'}`}
+      aria-labelledby="arquivos-na-nuvem"
+    >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <h2 id="arquivos-na-nuvem" className="text-sm font-semibold">
           Arquivos na nuvem
@@ -80,6 +96,7 @@ export function CloudConnectionsSection({ section }: { section: ClientCloudSecti
                     confirm={CLOUD_MESSAGES.disconnectConfirm(
                       connection.provider,
                       connection.label,
+                      automaticPublishing,
                     )}
                     confirmLabel="Desconectar"
                     pendingLabel="Desconectando…"

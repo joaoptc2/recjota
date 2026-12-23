@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test --pass-with-no-tests",
+    "e2e:organizador": "E2E_INSTAGRAM_ENABLED=false playwright test tests/e2e/organizador-telas.spec.ts tests/e2e/marcar-publicado.spec.ts tests/e2e/portal-calendario.spec.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/migrate.ts",
     "db:seed": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs scripts/seed.ts",

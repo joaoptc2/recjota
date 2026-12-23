@@ -146,6 +146,15 @@ jobs:
           E2E_REDIS_URL: redis://localhost:6379
         run: npm run e2e
 
+      # Fase 1 (ARQUITETURA §34): o modo organizador (INSTAGRAM_ENABLED=false) é o padrão de
+      # produção, e os specs dele ficam pulados no e2e acima (que sobe com a flag ligada para cobrir
+      # o motor). Aqui o servidor sobe de novo com a flag desligada e roda os specs do organizador.
+      - name: E2E no modo organizador (publicação automática desligada)
+        env:
+          E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_REDIS_URL: redis://localhost:6379
+        run: npm run e2e:organizador
+
       - name: Relatório do Playwright
         if: failure()
         uses: actions/upload-artifact@v4

@@ -4,6 +4,8 @@ import { type ActionResult, actionFailure, formText } from '@/server/lib/action-
 import { withPanelNotice } from '@/shared/panel-notices';
 import { type ComposerSaveData, POST_ROUTES } from '@/shared/posts-view';
 import { POST_FORM_FIELDS } from '@/shared/schemas/posts';
+import { MARK_PUBLISHED_FIELDS } from '@/shared/schemas/publishing';
+import { markPostPublished } from './actions/mark-published';
 import { type SaveMode, savePostDraft } from './actions/save-post';
 import { savedAtLabel, toPostState } from './queries';
 import { POST_MESSAGES } from './rules';
@@ -86,5 +88,31 @@ export async function autosaveAction(
     return { ok: true, data: (await save(formData, 'autosave', now)).data };
   } catch (error) {
     return actionFailure(error);
+  }
+}
+
+/**
+ * "Marcar como publicado" (Fase 1; ARQUITETURA §34): o formulário da seção de publicação da
+ * página do post (ULID, `lock_version` da tela, data e hora local opcional e o link opcional).
+ * Erro de domínio (situação que não deixa, post que mudou, data no futuro, link que não é do
+ * Instagram) vira mensagem na tela; o que foi digitado volta em `values` para o formulário.
+ */
+export async function markPublishedAction(formData: FormData): Promise<ActionResult> {
+  const F = MARK_PUBLISHED_FIELDS;
+  const input = {
+    postUlid: formText(formData, F.postUlid) ?? '',
+    expectedLockVersion: formText(formData, F.expectedLockVersion),
+    publishedAt: formText(formData, F.publishedAt),
+    publishedAtShown: formText(formData, F.publishedAtShown),
+    permalink: formText(formData, F.permalink),
+  };
+  try {
+    const ctx = await getRequestContext();
+    const result = await markPostPublished(ctx, input);
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error, {
+      values: { publishedAt: input.publishedAt ?? '', permalink: input.permalink ?? '' },
+    });
   }
 }

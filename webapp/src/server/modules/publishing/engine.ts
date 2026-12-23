@@ -8,6 +8,7 @@ import { getSocialPublisher } from '@/server/integrations/instagram';
 import { InstagramApiError } from '@/server/integrations/instagram/errors';
 import type { PublisherAccount, SocialPublisher } from '@/server/integrations/instagram/publisher';
 import { type EnqueueItem, enqueueMany, JobName } from '@/server/jobs/queues';
+import { INSTAGRAM_DISABLED_LOG, instagramEnabled } from '@/server/lib/features';
 import { createLogger, type Logger } from '@/server/lib/logger';
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { MediaBridgeError } from '@/server/modules/media/public-url';
@@ -140,6 +141,13 @@ async function runPostStep(
   deps: EngineDeps,
   step: (followUps: EnqueueItem[], lock: HeldLock) => Promise<string>,
 ): Promise<PostJobResult> {
+  // Modo organizador (Fase 1, ARQUITETURA §34): um job que entrou na fila antes do deploy (ou a
+  // sobra de um despacho) não fala com o Instagram nem mexe no post — sem trava, sem "Falhou",
+  // sem jobs seguintes. O post fica como está, para a equipe marcar como publicado.
+  if (!instagramEnabled()) {
+    deps.logger.warn({ post_id: input.postId, versao: input.version }, INSTAGRAM_DISABLED_LOG);
+    return { outcome: 'instagram_disabled', followUps: [] };
+  }
   const followUps: EnqueueItem[] = [];
   const locked = await withTryAdvisoryLock(postStepLockKey(input.postId), (lock) =>
     step(followUps, lock),

@@ -10,6 +10,7 @@ import { ClientSettingsForm } from '@/components/clients/client-settings-form';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
+import { instagramEnabled } from '@/server/lib/features';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientEditPage } from '@/server/modules/clients/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -21,6 +22,7 @@ import {
   panelErrorText,
   panelNoticeText,
 } from '@/shared/panel-notices';
+import { autoPublishOnApprovalLabels } from '@/shared/rules/instagram-mode';
 import { BRAZIL_TIMEZONES, otherTimeZones } from '@/shared/rules/timezones';
 
 type Params = { params: Promise<{ ulid: string }> };
@@ -98,6 +100,7 @@ export default async function EditClientPage({ params, searchParams }: PageProps
                 <ClientSettingsForm
                   action={salvarConfiguracaoCliente.bind(null, data.ulid)}
                   initial={data.settings}
+                  autoPublishLabel={autoPublishOnApprovalLabels(instagramEnabled()).checkbox}
                 />
               </section>
             )}

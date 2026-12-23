@@ -110,7 +110,7 @@ cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 | Convidar pessoas do cliente | sim | sim | sim | — | — | — |
 | Convidar a equipe, mudar papel, desativar usuário | sim | sim | — | — | — | — |
 | Criar e editar posts, salvar rascunho | sim | sim | sim | sim | — | — |
-| Definir a data ("Agendar para") e reagendar | sim | sim | sim | — | — | — |
+| Definir a data ("Data planejada"; "Agendar para" com a publicação automática ligada) e reagendar | sim | sim | sim | — | — | — |
 | Mandar para aprovação, gerar e revogar links | sim | sim | sim | — | — | — |
 | Aprovar, pedir ajustes ou reprovar | sim | sim | — | — | sim | — |
 | Comentar no post | sim | sim | sim | sim | sim | sim |
@@ -143,9 +143,10 @@ e os papéis são os mesmos. A mudança que mais aparece é a do "Criador de
 conteúdo": no sistema antigo ele também preenchia "Agendar para" e clicava em
 "Enviar para aprovação"; no novo, como mostra a tabela acima, ele não define a
 data nem manda o post ao cliente. Ele salva o rascunho e avisa um gestor — o
-composer diz "Seu papel não define a data de publicação: um gestor agenda o
-post." e "Seu papel não envia posts para aprovação: quando estiver pronto,
-avise um gestor.". Se na sua agência os criadores mandavam os posts ao
+composer diz "Seu papel não define a data planejada: um gestor define a data do
+post." (com a publicação automática ligada, "Seu papel não define a data de
+publicação: um gestor agenda o post.") e "Seu papel não envia posts para
+aprovação: quando estiver pronto, avise um gestor.". Se na sua agência os criadores mandavam os posts ao
 cliente, quem cuida disso passa a "Gestor de contas": o Proprietário ou o
 Administrador muda o papel em Configurações › "Usuários da agência" › "Mudar
 papel" (veja a [seção 14](#14-configurações-da-agência)).
@@ -155,9 +156,13 @@ papel" (veja a [seção 14](#14-configurações-da-agência)).
 ## 3. Painel da agência
 
 "Painel" é a primeira tela da agência: "O que exige ação agora". Ela reúne os
-posts parados com o cliente, as publicações com falha, as contas cujo acesso
-vai vencer, as suas tarefas e as próximas publicações. Cada bloco vazio diz o
-que acontece quando houver algo. No fim da tela fica o botão "Avisos neste
+posts parados com o cliente, os posts "Para publicar hoje" (aprovados ou agendados
+para o resto do dia, no fuso de cada cliente), os "Atrasados" (a hora passou e
+ninguém marcou como publicado), as suas tarefas e as próximas publicações. Cada
+bloco vazio diz o que acontece quando houver algo. Com a publicação automática
+ligada no servidor (veja a [seção 10](#10-publicação-no-instagram)), no lugar de
+"Para publicar hoje" e "Atrasados" aparecem as publicações com falha e as contas
+cujo acesso vai vencer. No fim da tela fica o botão "Avisos neste
 aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app))
 para quem recebe avisos da agência: o Gestor e o Criador ligados a algum
 cliente, e o Proprietário e o Administrador só enquanto algum cliente estiver
@@ -186,7 +191,10 @@ precisar e clique em "Salvar dados do cliente"), a "Logo" ("Enviar logo",
 
 - "Aprovação obrigatória: o cliente precisa aprovar antes de publicar";
 - "Revisão interna antes: a equipe revisa antes de enviar ao cliente";
-- "Publicar ao aprovar: o post aprovado já vai para a fila de publicação";
+- "Agendar ao aprovar: o post aprovado vai direto para "Agendado", na data
+  planejada (sem data, na hora da aprovação)" — com a publicação automática
+  ligada, a mesma opção se chama "Publicar ao aprovar: o post aprovado já vai
+  para a fila de publicação";
 - "Prazo de decisão (horas)": quanto tempo o cliente tem para decidir;
 - "Diretrizes da marca (opcional)": texto de apoio para a equipe.
 
@@ -208,8 +216,9 @@ Clique em "Salvar configuração de aprovação".
   em "Convites pendentes deste cliente", onde dá para "Reenviar" ou
   "Cancelar".
 
-A página do cliente também mostra os "Últimos posts", as contas do Instagram
-conectadas e os "Arquivos na nuvem" (veja a [seção 12](#12-integrações-instagram-google-drive-e-onedrive)).
+A página do cliente também mostra os "Últimos posts" e os "Arquivos na nuvem"
+e, com a publicação automática ligada, as contas do Instagram conectadas (veja
+a [seção 12](#12-integrações-instagram-google-drive-e-onedrive)).
 
 ---
 
@@ -255,9 +264,11 @@ arquivo está na Biblioteca como se tivesse sido enviado daqui.
    "Últimos posts").
 2. Escolha o "Cliente".
 3. Escolha o "Tipo" ("Imagem no feed", "Vídeo no feed", "Carrossel", "Reel" ou
-   "Story") e a "Conta" do Instagram. Em "Publicar também em" dá para criar o
-   mesmo post em outras contas do cliente: cada conta recebe um post
-   independente, com sua própria aprovação.
+   "Story"). Com a publicação automática ligada, escolha também a "Conta" do
+   Instagram; em "Publicar também em" dá para criar o mesmo post em outras
+   contas do cliente: cada conta recebe um post independente, com sua própria
+   aprovação. Com ela desligada (o padrão), o post não precisa de conta: quem
+   posta no Instagram é a equipe, à mão (veja a [seção 10](#10-publicação-no-instagram)).
 4. Em "Mídia", clique em "Escolher da biblioteca" e escolha os arquivos (o
    seletor tem busca e filtro por tipo; "Fechar biblioteca" o esconde). As
    mídias escolhidas aparecem em fila, na ordem do post; arrume com os botões
@@ -269,18 +280,20 @@ arquivo está na Biblioteca como se tivesse sido enviado daqui.
    em "Resolva antes de enviar para aprovação"). Os botões com "+" e o nome de um
    conjunto inserem grupos de hashtags prontos. O "Primeiro comentário" sai
    logo depois do post.
-6. Quem pode agendar preenche "Agendar para" e escolhe a "Campanha" (ou "Sem
-   campanha"). Ao lado da data aparece a sugestão "Melhores horários" da
-   conta, tirada dos posts já publicados com métricas; sem histórico
-   suficiente, ela diz que está indisponível e por quê. O Criador de conteúdo
-   vê "Seu papel não define a data de publicação: um gestor agenda o
-   post.".
+6. Quem pode agendar preenche a "Data planejada" (o dia e a hora em que o post
+   deve ir ao ar) e escolhe a "Campanha" (ou "Sem campanha"). Com a publicação
+   automática ligada, o campo se chama "Agendar para" e, ao lado da data,
+   aparece a sugestão "Melhores horários" da conta, tirada dos posts já
+   publicados com métricas; sem histórico suficiente, ela diz que está
+   indisponível e por quê. O Criador de conteúdo vê "Seu papel não define a
+   data planejada: um gestor define a data do post.".
 7. "Como vai aparecer" mostra a prévia do post no Instagram.
 8. Clique em "Salvar rascunho" para guardar, ou em "Enviar para aprovação"
    quando estiver pronto (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
 
-Se faltar algo para enviar (mídia, conta, data no passado), o composer lista
-os pontos em "Resolva antes de enviar para aprovação". O Criador de conteúdo
+Se faltar algo para enviar (mídia, data no passado e, com a publicação
+automática ligada, a conta), o composer lista os pontos em "Resolva antes de
+enviar para aprovação". O Criador de conteúdo
 vê "Seu papel não envia posts para aprovação: quando estiver pronto, avise um
 gestor.".
 
@@ -396,17 +409,47 @@ padrão: esperando o cliente e, na agência, a revisão interna), "Com ajustes",
 filtros. O "Aprovador do cliente" faz o mesmo pelo portal e ainda tem
 "Aprovar todos" (veja a [seção 16](#16-portal-do-cliente)).
 
-**Depois da decisão.** Aprovado, o post vai para "Aprovado" e sai na data
-marcada; com "Publicar ao aprovar" ligado no cliente, entra direto na fila de
-publicação (sem data, sai logo). Ajustes ou reprovação devolvem o post para a
-equipe, com o comentário do cliente na "Conversa".
+**Depois da decisão.** Aprovado, o post vai para "Aprovado" e espera a data
+planejada, quando a equipe posta no Instagram e marca como publicado; com
+"Agendar ao aprovar" ligado no cliente, ele vai direto para "Agendado" (sem
+data, fica com a hora da aprovação e aparece em "Atrasados" no "Painel" até ser
+marcado). Com a publicação automática ligada, a opção se chama "Publicar ao
+aprovar" e o post entra na fila de publicação (sem data, sai logo). Ajustes ou
+reprovação devolvem o post para a equipe, com o comentário do cliente na
+"Conversa".
 
 ---
 
 ## 10. Publicação no Instagram
 
-O sistema publica sozinho na data marcada. A seção "Publicação no Instagram"
-da página do post mostra a situação:
+**Como funciona hoje (o organizador).** O sistema não posta no Instagram: a
+equipe planeja, o cliente aprova e, na hora marcada, alguém posta direto no
+Instagram. Depois, na página do post, use "Marcar como publicado" (Proprietário,
+Administrador e Gestor do cliente; o Criador vê o aviso para pedir a quem pode):
+
+1. Abra o post aprovado ou agendado (o "Painel" lista os "Para publicar hoje" e
+   os "Atrasados").
+2. Em "Publicado em", deixe como está se ele foi ao ar agora (vale a hora do
+   clique, mesmo que a página tenha ficado aberta por horas) ou troque pela hora
+   em que ele foi ao ar (no fuso do cliente). Data no futuro não é aceita.
+3. Se quiser, cole em "Link do post no Instagram (opcional)" o endereço copiado
+   pelo menu "Compartilhar" do post no Instagram (https://www.instagram.com/…).
+4. Clique em "Marcar como publicado".
+
+O post vira "Publicado", sai do "Painel" e a seção "Publicação" mostra "Publicado
+em" a data e, com o link, "Ver no Instagram". Os links de aprovação que ainda
+valiam para esse post deixam de funcionar. Se outra pessoa mudou o post enquanto
+a tela estava aberta, o sistema avisa: recarregue a página e marque de novo. Se
+outra pessoa marcou o mesmo post antes de você, o aviso diz que ele já está
+marcado como publicado (nada é gravado em dobro). Um
+post que tinha falhado na publicação automática antes de ela ser desligada volta
+pelo calendário: reagende-o, e ele fica "Agendado", pronto para ser marcado.
+
+**Com a publicação automática ligada** (só com um app da Meta aprovado; quem
+cuida do servidor liga em `INSTAGRAM_ENABLED`, DEPLOY.md), o sistema publica
+sozinho na data marcada, e "Marcar como publicado" continua disponível para o
+que for postado à mão. A seção "Publicação no Instagram" da página do post mostra
+a situação:
 
 - "Agendado": esperando a data;
 - "Publicando": enviando para o Instagram;
@@ -455,6 +498,12 @@ o e-mail) o encontra.
 
 Proprietário, Administrador e Gestor conectam as contas na página do cliente.
 
+**Com a publicação automática desligada (o padrão).** O sistema não se conecta
+ao Instagram: a página do cliente não tem a seção do Instagram e "Integrações"
+mostra só as conexões do Google Drive e do OneDrive (veja abaixo). O que vem a
+seguir sobre o Instagram vale só quando quem cuida do servidor liga a
+publicação automática.
+
 **Instagram.** Em "Contas conectadas", clique em "Conectar Instagram", entre
 na conta do Instagram do cliente e autorize. A conta aparece na lista e passa
 a poder publicar. O acesso é renovado sozinho; se a renovação falhar ou a
@@ -481,7 +530,13 @@ desse cliente mostra "Escolher do Google Drive" ou "Escolher do OneDrive"
 (veja a [seção 5](#5-biblioteca-e-arquivos-da-nuvem)). Se aparecer "Esta
 conexão precisa ser refeita.", use "Reconectar".
 
-**Página "Integrações".** Mostra a saúde de todas as contas conectadas:
+**Página "Integrações" com a publicação automática desligada.** Lista as
+conexões do Google Drive e do OneDrive de cada cliente, com "Conexões",
+"Saudáveis" e "Precisam reconectar"; o nome do cliente leva aos "Arquivos na
+nuvem" dele, onde se reconecta. Sem nenhuma conexão, a tela diz "Nenhuma nuvem
+conectada" e "Ir para Clientes" leva à lista para conectar.
+
+**Página "Integrações" com a publicação automática ligada.** Mostra a saúde de todas as contas conectadas:
 "Saudáveis", "Precisam reconectar", "Token vence em" (quando o acesso vence) e
 "Cota (24h)" (quantas publicações a conta usou nas últimas 24 horas, diante do
 limite do próprio Instagram). Em cada conta, "Histórico de publicação"
@@ -595,6 +650,18 @@ mídias e a legenda. O "Aprovador do cliente" decide com "Aprovar",
 "Aprovar todos" aprova de uma vez o que estiver pendente. O "Visualizador do
 cliente" acompanha, sem decidir.
 
+**"Calendário".** Os seus posts do mês, numa grade (no computador) ou numa
+lista por dia (no celular), com a situação de cada um em palavras: "Aguardando
+você", "Ajustes pedidos", "Aprovado", "Agendado", "Publicado" (e, quando for o
+caso, "Reprovado", "Publicando", "Aguardando nova data" ou "Cancelado"). O post
+publicado aparece no dia em que foi ao ar; os outros, no dia planejado. Use
+"Mês anterior", "Próximo mês" e "Hoje" para navegar; tocar num post abre a
+página dele. No topo, quando há posts esperando decisão, aparece quantos são
+(por exemplo, 2 posts aguardando sua aprovação) e o botão "Decidir em
+Aprovações" (o "Visualizador do cliente" vê "Ver em Aprovações"). Mês sem posts
+mostra "Nenhum post neste mês". Os horários seguem o fuso do cliente, dito
+abaixo do mês. O calendário só mostra; para decidir, use "Aprovações".
+
 **Página do post.** Abrindo um post, você vê o conteúdo, as mídias e os
 "Comentários", e pode comentar. Se o post aguarda a sua decisão, a tela diz
 "Este post aguarda a sua decisão." e o botão "Decidir em Aprovações" leva até
@@ -609,8 +676,8 @@ Número que o Instagram não entregou aparece como "indisponível".
 **Link do e-mail.** O aprovador também pode decidir sem entrar no portal,
 direto pelo link do e-mail (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
 
-**Ainda não disponível.** "Calendário", "Arquivos" e "Solicitações" aparecem
-no menu com a marca "em breve" e ainda não abrem.
+**Ainda não disponível.** "Arquivos" e "Solicitações" aparecem no menu com a
+marca "em breve" e ainda não abrem.
 
 **Esqueceu a senha?** Na tela de entrada, use "Esqueci a senha" (veja a
 [seção 1](#1-entrar-senha-e-convite)).
@@ -628,7 +695,8 @@ comuns:
 | "Você não tem acesso a isto" | o seu papel não permite essa tela, ou o cliente não está entre os seus | peça a quem administra a agência (veja a [seção 2](#2-papéis-quem-vê-e-faz-o-quê)) |
 | "Este link não está mais válido" | o link de aprovação foi revogado, venceu ou foi trocado por um novo | peça à agência um link novo |
 | Uma mensagem que começa com "Sem conexão com o servidor" | a internet caiu no meio da ação e a tela não sabe se ela chegou | confira a conexão e atualize a página antes de repetir: a mensagem diz o que conferir |
-| "Falhou" na publicação do post | o Instagram recusou ou não respondeu | leia a mensagem na seção "Publicação no Instagram" do post; corrija o que ela pede e use "Publicar de novo" ([seção 10](#10-publicação-no-instagram)) |
+| "Falhou" na publicação do post | o Instagram recusou ou não respondeu | leia a mensagem na seção "Publicação no Instagram" do post; corrija o que ela pede e use "Publicar de novo" ([seção 10](#10-publicação-no-instagram)). Com a publicação automática desligada, reagende o post pelo calendário e use "Marcar como publicado" depois de postar |
+| Post aparece em "Atrasados" no "Painel" | a hora marcada passou e ninguém marcou o post como publicado | se ele já foi ao ar, abra o post e use "Marcar como publicado" com a hora certa; se não, reagende pelo calendário ([seção 10](#10-publicação-no-instagram)) |
 | "Reconectar" numa conta do Instagram, ou "Esta conexão precisa ser refeita." | o acesso à conta venceu ou foi retirado | clique em "Reconectar" e autorize de novo ([seção 12](#12-integrações-instagram-google-drive-e-onedrive)) |
 | "Métricas indisponíveis: reconecte e aceite a permissão de métricas." numa conta "Conectada" | a conta foi conectada sem a permissão de métricas; ela publica normalmente, mas os relatórios dela ficam vazios | clique em "Reconectar" e aceite todas as permissões no Instagram ([seção 12](#12-integrações-instagram-google-drive-e-onedrive)) |
 | "O post foi reagendado automaticamente para" e uma data | a conta chegou ao limite de 50 publicações em 24 horas | nada: ele sai na nova data ([seção 10](#10-publicação-no-instagram)) |

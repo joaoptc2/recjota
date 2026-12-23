@@ -8,6 +8,7 @@ import { clients, socialAccounts, systemHeartbeats } from '@/server/db/schema';
 import { getRedis, whenRedisReady, withTimeout } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { ServiceUnavailableError } from '@/server/lib/errors';
+import { instagramEnabled } from '@/server/lib/features';
 import type { Logger } from '@/server/lib/logger';
 import { MailOutbox } from '@/server/modules/notifications/outbox';
 import {
@@ -467,25 +468,33 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
   }
 
   let expiringTokens: number | null = null;
-  try {
-    // Todas as contas de todos os clientes: contexto de sistema explícito (CLIENTES-174).
-    const accounts = await connectedAccountsExpiringWithin(systemContext(), TOKEN_ALERT_DAYS, now);
-    expiringTokens = accounts.length;
-    if (accounts.length > 0) {
-      lines.push(`${accounts.length} token(s) vencem em menos de ${TOKEN_ALERT_DAYS} dias.`);
-      await send(
-        expiringTokensAlert(
-          accounts.map((account) => ({
-            handle: account.handle,
-            clientName: account.clientName,
-            clientUlid: account.clientUlid,
-          })),
-        ),
+  // Sem a publicação automática (INSTAGRAM_ENABLED desligada) ninguém renova os tokens do
+  // Instagram, e o aviso de "tokens vencendo" seria um alarme falso a cada 12 h (ARQUITETURA §34).
+  if (instagramEnabled()) {
+    try {
+      // Todas as contas de todos os clientes: contexto de sistema explícito (CLIENTES-174).
+      const accounts = await connectedAccountsExpiringWithin(
+        systemContext(),
+        TOKEN_ALERT_DAYS,
+        now,
       );
+      expiringTokens = accounts.length;
+      if (accounts.length > 0) {
+        lines.push(`${accounts.length} token(s) vencem em menos de ${TOKEN_ALERT_DAYS} dias.`);
+        await send(
+          expiringTokensAlert(
+            accounts.map((account) => ({
+              handle: account.handle,
+              clientName: account.clientName,
+              clientUlid: account.clientUlid,
+            })),
+          ),
+        );
+      }
+    } catch (error) {
+      problems.push(`tokens: ${shortReason(error)}`);
+      log.warn({ err: error }, 'Batimento: não foi possível conferir os tokens que vencem');
     }
-  } catch (error) {
-    problems.push(`tokens: ${shortReason(error)}`);
-    log.warn({ err: error }, 'Batimento: não foi possível conferir os tokens que vencem');
   }
 
   const status = problems.length > 0 ? 'erro' : 'ok';

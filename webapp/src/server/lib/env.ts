@@ -1,6 +1,7 @@
 import 'server-only';
 import path from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_PRIMARY_COLOR } from '@/shared/rules/color';
 import { isValidTimeZone } from './timezone';
 
 /**
@@ -36,7 +37,7 @@ const HINTS: Record<string, string> = {
   SMTP_PORT: 'informe um número de porta, ex.: 465 ou 587',
   SMTP_SECURE: 'use true (porta 465, TLS direto) ou false (587, STARTTLS)',
   MAIL_FROM: 'use o formato "Nome <email@dominio>" ou só o e-mail',
-  AGENCY_PRIMARY_COLOR: 'use uma cor hexadecimal, ex.: #4F46E5',
+  AGENCY_PRIMARY_COLOR: 'use uma cor hexadecimal entre aspas, ex.: "#0A0A0A"',
   AGENCY_SUPPORT_EMAIL: 'informe um e-mail, ex.: contato@suaagencia.com.br, ou deixe vazio',
   AGENCY_DEFAULT_TIMEZONE: 'use um fuso IANA, ex.: America/Sao_Paulo',
   IG_REDIRECT_URI:
@@ -151,12 +152,19 @@ const envShape = {
     z
       .string()
       .regex(/^#(?:[0-9a-fA-F]{3}){1,2}$/, 'precisa ser uma cor hexadecimal')
-      .default('#4F46E5'),
+      .default(DEFAULT_PRIMARY_COLOR),
   ),
   AGENCY_DEFAULT_TIMEZONE: fromEnv(
     z.string().refine(isValidTimeZone, 'fuso horário desconhecido').default('America/Sao_Paulo'),
   ),
 
+  /**
+   * Publicação automática no Instagram e tudo que depende dela (despacho, containers,
+   * renovação de tokens, coleta de métricas, relatório mensal por e-mail). Desligada por
+   * padrão: o sistema é um organizador e a equipe marca o post como publicado
+   * (docs/PRODUTO.md, Fase 1; ARQUITETURA §34).
+   */
+  INSTAGRAM_ENABLED: fromEnv(z.stringbool().default(false)),
   IG_APP_ID: optionalText(),
   IG_APP_SECRET: optionalText(),
   IG_REDIRECT_URI: optionalUrl(),

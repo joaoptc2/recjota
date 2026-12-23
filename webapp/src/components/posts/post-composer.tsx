@@ -720,6 +720,9 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
     post?.scheduledAtIso === null || post?.scheduledAtIso === undefined
       ? null
       : new Date(post.scheduledAtIso);
+  // Publicação automática desligada (Fase 1, ARQUITETURA §34): sem conta exigida, sem "Conta"
+  // nem "Publicar também em" na tela, e a data é a "Data planejada".
+  const automatic = data.instagramEnabled;
   const blockers = composerBlockingIssues({
     type: fields.type,
     media: fields.media,
@@ -730,14 +733,20 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
     currentScheduledAt,
     timeZone: data.client.timeZone,
     now: new Date(),
+    instagramEnabled: automatic,
   });
-  const warnings = composerWarnings({ type: fields.type, media: fields.media, account });
+  const warnings = composerWarnings({
+    type: fields.type,
+    media: fields.media,
+    account,
+    instagramEnabled: automatic,
+  });
   const hint = scheduleHint(fields.scheduledAt, data.client.timeZone, currentScheduledAt);
-  const bestHours = account === null ? null : (data.bestHours[account.ulid] ?? null);
+  const bestHours = !automatic || account === null ? null : (data.bestHours[account.ulid] ?? null);
   const approved =
     post !== null && (post.status === PostStatus.Approved || post.status === PostStatus.Scheduled);
   const extraOptions = data.accounts.filter((item) => item.ulid !== fields.socialAccount);
-  const showExtra = startedNew && data.accounts.length > 1;
+  const showExtra = automatic && startedNew && data.accounts.length > 1;
 
   // Escolher na biblioteca ou "✕": entra no fim (até o máximo do tipo) ou sai (POSTS-068).
   const toggleMedia = useCallback((item: ComposerMedia) => {
@@ -946,7 +955,8 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
           }
           saveInFlight.current = true;
         }}
-        // Sem envio implícito: o Enter num campo de linha única ("Agendar para", as caixas
+        // Sem envio implícito: o Enter num campo de linha única ("Agendar para" ou "Data
+        // planejada", as caixas
         // de "Publicar também em") não é o "Salvar rascunho", que sai só do botão (como no
         // Laravel, onde o composer não era formulário).
         onKeyDown={preventImplicitSubmit}
@@ -1020,7 +1030,7 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
             </Alert>
           ))}
 
-          <section className="card p-4" aria-label="Tipo e conta">
+          <section className="card p-4" aria-label={automatic ? 'Tipo e conta' : 'Tipo'}>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field id="post-type" label="Tipo" errors={errors(F.type)}>
                 <Select
@@ -1036,23 +1046,29 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
                   ))}
                 </Select>
               </Field>
-              <Field id="post-account" label="Conta" errors={errors(F.socialAccount)}>
-                <Select
-                  {...fieldA11y('post-account', errors(F.socialAccount))}
-                  name={F.socialAccount}
-                  value={fields.socialAccount}
-                  onChange={(event) => set('socialAccount', event.target.value)}
-                >
-                  <option value="">A definir</option>
-                  {data.accounts.map((item) => (
-                    <option key={item.ulid} value={item.ulid}>
-                      {item.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+              {automatic ? (
+                <Field id="post-account" label="Conta" errors={errors(F.socialAccount)}>
+                  <Select
+                    {...fieldA11y('post-account', errors(F.socialAccount))}
+                    name={F.socialAccount}
+                    value={fields.socialAccount}
+                    onChange={(event) => set('socialAccount', event.target.value)}
+                  >
+                    <option value="">A definir</option>
+                    {data.accounts.map((item) => (
+                      <option key={item.ulid} value={item.ulid}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              ) : (
+                // Sem publicação automática a conta não aparece; a que o post já tinha (de antes
+                // da Fase 1) continua gravada.
+                <input type="hidden" name={F.socialAccount} value={fields.socialAccount} />
+              )}
             </div>
-            {data.accounts.length === 0 && (
+            {automatic && data.accounts.length === 0 && (
               // O próximo passo real (PostComposer.php: "Conecte uma na página do cliente antes
               // de agendar"): o link para quem conecta, a quem pedir para quem não conecta.
               <p
@@ -1320,10 +1336,15 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
             )}
           </section>
 
-          <section className="card p-4" aria-label="Agendamento e campanha">
+          <section
+            className="card p-4"
+            aria-label={automatic ? 'Agendamento e campanha' : 'Data planejada e campanha'}
+          >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="min-w-0">
-                <Label htmlFor="post-scheduled-at">Agendar para</Label>
+                <Label htmlFor="post-scheduled-at">
+                  {automatic ? 'Agendar para' : 'Data planejada'}
+                </Label>
                 <Input
                   {...fieldA11y('post-scheduled-at', errors(F.scheduledAt))}
                   type="datetime-local"
@@ -1337,7 +1358,9 @@ function ComposerForm({ data, clientPicker }: { data: ComposerData; clientPicker
                 <FieldError id="post-scheduled-at" messages={errors(F.scheduledAt)} />
                 {dateReadOnly && (
                   <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                    Seu papel não define a data de publicação: um gestor agenda o post.
+                    {automatic
+                      ? 'Seu papel não define a data de publicação: um gestor agenda o post.'
+                      : 'Seu papel não define a data planejada: um gestor define a data do post.'}
                   </p>
                 )}
                 {bestHours !== null && (

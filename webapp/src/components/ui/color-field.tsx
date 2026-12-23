@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { DEFAULT_PRIMARY_COLOR } from '@/shared/rules/color';
 import { cn } from './cn';
 import { FieldError, fieldA11y, Label } from './form';
 
@@ -17,7 +18,7 @@ export function ColorField({
   label,
   name = id,
   defaultValue,
-  placeholder = '#4F46E5',
+  placeholder = DEFAULT_PRIMARY_COLOR,
   errors,
   hint,
   optional = false,
@@ -34,7 +35,11 @@ export function ColorField({
   className?: string;
 }) {
   const [value, setValue] = useState(defaultValue);
-  const swatch = HEX6.test(value) ? value : HEX6.test(placeholder) ? placeholder : '#4F46E5';
+  const swatch = HEX6.test(value)
+    ? value
+    : HEX6.test(placeholder)
+      ? placeholder
+      : DEFAULT_PRIMARY_COLOR;
   return (
     <div className={className}>
       <Label htmlFor={id}>{label}</Label>

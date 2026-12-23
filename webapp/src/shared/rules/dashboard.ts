@@ -54,6 +54,21 @@ export const DASHBOARD_MESSAGES = Object.freeze({
   upcomingEmptyHint:
     'Quando um post for aprovado com data de publicação, ele aparece aqui na ordem em que vai sair.',
   volumeTitle: 'Volume publicado no mês',
+  // Modo organizador (Fase 1, ARQUITETURA §34): no lugar de falhas e tokens do Instagram.
+  statToday: 'Para publicar hoje',
+  statTodayHint: 'aprovados para hoje',
+  statOverdue: 'Atrasados',
+  statOverdueHint: 'passaram da hora sem ser marcados',
+  todayTitle: 'Para publicar hoje',
+  todayEmpty: 'Nada para publicar hoje',
+  todayEmptyHint:
+    'Os posts aprovados ou agendados para hoje aparecem aqui, na ordem em que vão ao ar. Depois de postar no Instagram, abra o post e use "Marcar como publicado".',
+  overdueTitle: 'Atrasados',
+  overdueEmpty: 'Nenhum post atrasado',
+  overdueEmptyHint:
+    'Quando a hora de um post aprovado passar sem ele ser marcado como publicado, ele aparece aqui. Abra o post e marque como publicado, ou reagende pelo calendário.',
+  /** Linha de "Atrasados": o que fazer. */
+  overdueLine: 'passou da hora: marque como publicado ou reagende',
   /** Linha cujo mês no fuso do cliente não é o do subtítulo (virada do mês). */
   volumeClientMonth: (month: string) => `${month}, no fuso do cliente`,
   shortcutsLabel: 'Atalhos',
@@ -145,4 +160,33 @@ export function myTaskDueLabel(dueAt: Date | null, timeZone: string, overdue: bo
 /** Tom dos indicadores de falha e de token: verde com zero, vermelho com algum (TELAS-112). */
 export function problemTone(count: number): 'good' | 'alert' {
   return count === 0 ? 'good' : 'alert';
+}
+
+/**
+ * Janela da consulta de "Para publicar hoje": de agora até agora + 26 h cobre o fim do dia em
+ * qualquer fuso (o fim do dia local está a no máximo 24 h, mais a folga de um dia de 25 h no fim
+ * do horário de verão); cada post é conferido no fuso do seu cliente (`isLaterToday`).
+ */
+export const DASHBOARD_TODAY_WINDOW_HOURS = 26;
+
+/**
+ * O post sai no resto de hoje, no fuso do cliente: a hora ainda não passou (`now` ou depois) e o
+ * dia civil é o de `now` nesse fuso. A hora que já passou é "Atrasado" (decisão da Fase 1,
+ * ARQUITETURA §34: os dois blocos não repetem post).
+ */
+export function isLaterToday(scheduledAt: Date, now: Date, timeZone: string): boolean {
+  return (
+    scheduledAt.getTime() >= now.getTime() &&
+    formatIn(scheduledAt, 'yyyy-MM-dd', timeZone) === formatIn(now, 'yyyy-MM-dd', timeZone)
+  );
+}
+
+/** "Atrasado": a hora marcada já passou (antes de `now`). Sem data, nunca. */
+export function isOverdue(scheduledAt: Date | null, now: Date): boolean {
+  return scheduledAt !== null && scheduledAt.getTime() < now.getTime();
+}
+
+/** Tom dos indicadores do organizador: "Atrasados" vermelho com algum; "Para hoje" neutro. */
+export function overdueTone(count: number): 'good' | 'alert' {
+  return problemTone(count);
 }

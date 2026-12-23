@@ -1163,7 +1163,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
   está no ambiente), para web e worker usarem a mesma `APP_KEY` e o mesmo
   banco. Sem `.env` valem os padrões de desenvolvimento. Testes, e2e e a
   imagem Docker não leem `.env` (o compose passa as variáveis). Valor com `#`
-  vai entre aspas (`AGENCY_PRIMARY_COLOR="#4F46E5"`): sem elas o Node e o
+  vai entre aspas (`AGENCY_PRIMARY_COLOR="#0A0A0A"`): sem elas o Node e o
   dotenv do Next leem um comentário; o teste do `.env.example` confere isso.
 - Testes de integração: o `globalSetup` cria o banco-modelo
   `rjt_<host>_<pid>_tpl` com as migrations; cada arquivo de teste roda num
@@ -1333,7 +1333,8 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   vai para `/portal` (o `requireAgency()` do layout do painel), em vez de 403
   (TELAS-007, AUTH-090): ambos negam, sem tela técnica para o cliente.
 - **Portal:** o item ativo é marcado; "Seu painel" é o primeiro item do
-  menu e da barra inferior (Seu painel, Aprovações, Relatórios, Calendário),
+  menu e da barra inferior (Seu painel, Calendário, Aprovações, Relatórios;
+  o Calendário do portal existe desde a Fase 1, §34),
   e o nome/inicial do cliente também leva a `/portal` (no Laravel nada
   levava, TELAS-210). O menu do portal é filtrado por permissão como o do
   painel (`portalNavigationFor`: Aprovações com `posts.view`, Relatórios com
@@ -1593,7 +1594,8 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   convite, também com convite inválido; sem sessão, o título ou o 404
   (TELAS-002)").
 - **PWA:** `src/app/manifest.ts` (dinâmico: nome e cor da agência), ícones
-  em `public/icons` gerados por `node scripts/generate-icons.mjs`,
+  em `public/icons` gerados por `node scripts/generate-icons.mjs` (o símbolo da
+  RecJota, §33),
   `public/sw.js` com cache só do que é estático e versionado (páginas e dados
   nunca vêm do cache), página "Sem conexão" e Web Push (`{title, body, url,
   tag}`; o clique abre a URL do próprio site). O SW é registrado pela casca
@@ -4595,11 +4597,12 @@ Push são do D3. Onde mora cada coisa:
   sem exportação, sem PDF e sem nada técnico; sem coleta, o vazio "Ainda não
   há métricas para este período", sem zero inventado.
 - **Casca:** "Seu painel" é o primeiro item do menu (no Laravel não havia
-  link para ele, TELAS-210); barra inferior = Seu painel, Aprovações,
-  Relatórios, Calendário. O menu só mostra Aprovações com `posts.view` e
-  Relatórios com `reports.view` (no Laravel o usuário sem papel via os itens
-  e recebia 403, TELAS-419); Calendário, Arquivos e Solicitações continuam
-  "em breve", como no Laravel. Cor do cliente: pinta só o quadrado da
+  link para ele, TELAS-210); barra inferior = Seu painel, Calendário,
+  Aprovações, Relatórios. O menu só mostra Calendário e Aprovações com
+  `posts.view` e Relatórios com `reports.view` (no Laravel o usuário sem papel
+  via os itens e recebia 403, TELAS-419); Arquivos e Solicitações continuam
+  "em breve", como no Laravel. O Calendário do portal (`/portal/calendario`)
+  deixou de ser "em breve" na Fase 1 (§34). Cor do cliente: pinta só o quadrado da
   inicial (seção 21), e a letra é branca ou preta por `readableTextColor` —
   pelo menos 4,5:1 com qualquer cor (o pior caso dá 4,58 com preto puro),
   também nas telas do link. Logo pela rota autenticada (seção 16). Título
@@ -8731,8 +8734,8 @@ contra o código, o proxy conferido para a versão da imagem e as pendências qu
 - `docs/MANUAL.md`: manual da agência e dos clientes, por papel (a tabela vem da matriz de
   `src/shared/enums/permission.ts` e das policies) e por tarefa, com os rótulos exatos das telas
   entre aspas retas; nomes do navegador ou do celular vão em itálico. Descreve só o que existe
-  (o portal mostra "Calendário", "Arquivos" e "Solicitações" com "em breve"; instalar como app é
-  pelo menu do navegador, sem botão próprio).
+  (o portal mostra "Arquivos" e "Solicitações" com "em breve" e, desde a Fase 1, o "Calendário"
+  de verdade; instalar como app é pelo menu do navegador, sem botão próprio).
 - `tests/unit/docs/implantacao-manual.test.ts`: as checagens da documentação (abaixo).
 
 ### Testes da documentação
@@ -9551,4 +9554,251 @@ e-mails).
 - nos demais domínios (o do painel), `/` segue levando ao login ou à tela do usuário, e a
   página fica acessível em `/site` como prévia;
 - o botão "Área do cliente" leva ao `APP_URL` (`/entrar`).
+
+
+## 34. Virada para organizador (Fase 1): como ficou e decisões
+
+A Fase 1 de `docs/PRODUTO.md` tira a publicação automática do caminho principal: a equipe
+planeja, o cliente aprova e, quando alguém posta à mão no Instagram, marca o post como publicado
+no sistema. O motor de publicação (§25), a renovação de tokens (§24), as métricas (§27) e o
+relatório mensal (§28) continuam no código, atrás de `INSTAGRAM_ENABLED` (`src/server/lib/env.ts`,
+`z.stringbool`, padrão `false`; lida por `instagramEnabled()` em `src/server/lib/features.ts`).
+Com a flag ligada o comportamento é o de antes, mais o "Marcar como publicado".
+
+### Parte de servidor, regras do post e painel
+
+- **Rotinas do worker.** `INSTAGRAM_ROUTINES` (`src/shared/rules/instagram-mode.ts`) lista as seis
+  que só existem para a publicação automática: `despachar-publicacoes`, `checar-containers`,
+  `renovar-tokens`, `coletar-metricas-contas`, `coletar-metricas-posts` e `relatorios-mensais`.
+  A função pura `routinesForInstagramMode` (exposta como `activeSchedulers` em
+  `src/server/jobs/schedulers.ts`) tira essas seis da lista quando a flag está desligada; o
+  `startWorker` registra `activeSchedulers(schedulers, INSTAGRAM_ENABLED)`, e o `syncSchedulers`
+  apaga do Redis as que um deploy anterior tinha registrado. Decisão: `schedulers` continua sendo
+  a lista **completa** — é o contrato que os testes de cada rotina e o "Contrato das rotinas" da
+  limpeza da LGPD (§30, `ROUTINES_WITH_CLIENT_TEXT`) conferem; o filtro é só do que o worker
+  registra. Teste unitário: `tests/unit/jobs/schedulers-instagram.test.ts`; integração (a subida
+  tira do Redis as do deploy anterior): `tests/integration/publishing/instagram-disabled.test.ts`.
+- **Jobs que já estavam na fila.** Com a flag desligada, `runPostStep` (as três etapas do motor:
+  `create-container`, `check-container-status`, `publish-container`) e as rotinas
+  `dispatchDuePosts`/`checkContainers` recusam antes de tocar no post: log `warn` (por post) ou
+  `info` (rotina) com a frase de `INSTAGRAM_DISABLED_LOG`, resultado `instagram_disabled`/
+  `disabled: true`, sem trava, sem jobs seguintes e **sem ir para "Falhou"** (o post fica como
+  estava, para a equipe marcar à mão). Um post que estava "Publicando" no deploy continua
+  "Publicando": a página diz que a publicação automática foi desligada no meio e para conferir o
+  perfil (sair desse estado é coisa do responsável técnico, pela CLI de manutenção).
+- **Saúde do sistema** (decisão: mostrar, não omitir). A tela não tem um status por rotina — só o
+  batimento, que continua registrado. Com a flag desligada, o painel ganha
+  `automaticPublishing: { enabled: false, routines }` e a seção lista as seis rotinas como
+  "Desligada (publicação automática desligada)", com a explicação de que isso não é falha; o
+  cartão "Tokens vencendo" diz "Desligada" em vez de contar contas que ninguém mais renova, e a
+  lista "Tokens que vencem em 7 dias" some. O batimento também deixa de mandar o alerta de
+  tokens vencendo (seria um alarme falso a cada 12 h). Nada disso aparece como "nunca executado"
+  ou "parado". Testes: `tests/integration/system/instagram-mode.test.ts`.
+- **Máquina de estados.** `approved → published` e `scheduled → published` foram acrescentadas
+  **no fim** das listas de `PostStatus` (a ordem do PHP fica como prefixo), com
+  `PostStatus.canBeMarkedPublished`. É a única divergência da máquina do Laravel: o teste de
+  paridade (`tests/unit/enums/parity.test.ts`) registra as duas listas em `DIVERGENCES`, com o valor
+  do PHP conferido, e `tests/unit/enums/post-status.test.ts` deriva as transições do webapp das do
+  PHP + as duas manuais (41 pares permitidos em vez de 39) e confere que ninguém mais chega a
+  "Publicado" sem o motor.
+- **"Marcar como publicado"** (`markPostPublished`, `src/server/modules/posts/actions/mark-published.ts`;
+  Server Action `marcarComoPublicado`; formulário `PostMarkPublished`):
+  - autoriza `publish` no post (posts.publish: owner, admin e gestor vinculado; o criador vê o
+    que fazer; o cliente nunca) — post de outro cliente → 403, inexistente/ULID malformado → 404;
+  - na transação, com o post `FOR UPDATE`: cliente arquivado → 404; situação que não seja
+    aprovado/agendado → 409 com o motivo e o que fazer (`notMarkableMessage`) — conferida
+    **antes** do `lock_version`, para quem perde a corrida de dois cliques ler "já está marcado
+    como publicado"; `lock_version` diferente do que a tela recebeu → 409 neutro ("o post mudou
+    depois que esta tela abriu…"); post travado pelo motor (só com a flag ligada) → 409;
+  - `published_at`: agora, ou a data e hora local no fuso do cliente (`localInputToUtc`, a mesma
+    regra de horário de verão do composer). Decisão: data no futuro é recusada (folga de 1 min
+    para o minuto da tela), o passado é aceito sem limite. O campo chega preenchido com o "agora"
+    de quando a página abriu; mandado sem mexer (igual ao oculto `publishedAtShown`), vale o
+    agora do envio (`chosenPublishedAt`), não a hora da abertura;
+  - `external_permalink` opcional: só `https://instagram.com/…` ou `https://www.instagram.com/…`,
+    com caminho, sem porta nem usuário (`parseInstagramPermalink`), guardado normalizado — o
+    mesmo formato que `safePermalink` mostra;
+  - transita por `transitionPost`, zerando o que era do motor (próxima tentativa, trava, aviso de
+    erro, próxima checagem de container); não cria versão (o conteúdo não mudou);
+  - revoga os links de aprovação do post que ainda valiam (o link de lote não é tocado: ele
+    recusa post fora de "Aguardando cliente"). Pedidos de aprovação pendentes não existem para
+    post aprovado/agendado da versão atual, e `ApprovalStatus` não tem estado "cancelado": os de
+    versões antigas ficam como estão (a fila e o lembrete só olham a versão atual);
+  - auditoria: o `updated` do status (`auditModelChange`) e a linha "Marcado como publicado"
+    (`event: marked_published`) com a situação anterior, a data, o link e quantos links caíram.
+  - Decisão sobre a tela: o formulário fica numa seção própria ("Marcar como publicado",
+    `data-testid="post-mark-published"`) para post aprovado/agendado, nos dois modos; a seção do
+    motor continua a de antes com a flag ligada e, desligada, se chama "Publicação" e não mostra
+    erro do Instagram, tentativas nem "Publicar de novo" (o post que falhou antes do
+    desligamento diz como voltar a "Agendado": reagendar pelo calendário; o aviso do adiamento
+    por cota some). O post publicado mostra "Publicado em <data> · Ver no Instagram" (sem link,
+    só a data; o aviso "Link do Instagram indisponível" fica só para o publicado pelo motor sem
+    o endereço). O sucesso vai para o alerta do topo pela opção nova `onResult` de
+    `useConnectedActionState`, chamada dentro da própria ação: a resposta do `refresh()` já traz a
+    tela sem a seção, e um efeito sobre o estado do formulário (que desmonta nesse render) não
+    rodaria. Sem `onResult`, a Server Action continua indo direto ao `useActionState`.
+  - Testes: `tests/integration/posts/mark-published.test.ts` (papéis, tenancy, situações,
+    `lock_version`, fuso, link, auditoria, Server Action e página nos dois modos) e
+    `tests/unit/publishing/manual-publish.test.ts`. "Desfazer publicado" fica de fora por ora.
+- **Painel inicial** (`getAgencyDashboard`, `mode: 'organizer'` com a flag desligada): no lugar de
+  "Publicações com falha" e "Contas que vão parar de publicar" (blocos e cartões), "Para publicar
+  hoje" e "Atrasados", com o escopo de tenant de sempre. Decisões:
+  - "Para publicar hoje" = aprovado/agendado com `scheduled_at` **de agora até o fim do dia no
+    fuso de cada cliente** (`isLaterToday`; a consulta pega uma janela de 26 h e confere cada
+    linha no fuso do seu cliente, como o volume do mês); "Atrasados" = aprovado/agendado com
+    `scheduled_at` **antes de agora**. Assim os dois blocos não repetem post: o das 9h que às 14h
+    ainda não foi marcado é atrasado, não "de hoje";
+  - "Atrasados" vem do mais recente ao mais antigo (o que acabou de passar é o mais acionável;
+    um post esquecido há meses não ocupa o topo), e a linha diz "passou da hora: marque como
+    publicado ou reagende";
+  - os cartões contam tudo (como os outros indicadores); "Atrasados" fica vermelho com algum.
+  - Testes: `tests/integration/dashboard/organizer.test.ts` (os dois modos, fusos, tenancy, página).
+- **Textos.** A descrição do manifesto e do layout raiz passou a "Conteúdo, aprovações, galerias e
+  financeiro.".
+- **Testes com a flag.** O `vitest.config.ts` roda a suíte com `INSTAGRAM_ENABLED=true` (os testes
+  do motor, das métricas, do relatório e do painel de sempre continuam valendo sem mudança); os
+  testes do modo organizador a desligam com `vi.stubEnv('INSTAGRAM_ENABLED', 'false')` +
+  `resetEnvCache()`. O servidor do e2e (`playwright.config.ts`) sobe com `INSTAGRAM_ENABLED: 'true'`
+  pelo mesmo motivo; `E2E_INSTAGRAM_ENABLED=false` sobe o servidor no modo organizador
+  (`npm run e2e:organizador` roda assim os specs do organizador, e o CI tem um passo para isso).
+
+### Parte de telas: calendário do portal, integrações, composer e cor padrão
+
+- **Calendário do portal** (`/portal/calendario`; `getPortalCalendar` em
+  `src/server/modules/portal/calendar.ts`, regras puras em `src/shared/rules/portal-calendar.ts`,
+  tela em `src/components/portal/portal-calendar.tsx`). Só leitura. Decisões:
+  - **Quem vê:** `viewAny` de Post (`posts.view`: aprovador e visualizador do cliente), como
+    `/portal/aprovacoes`; sem ele, 403 e o item some do menu (`PORTAL_CAN_OPEN.calendar`). O item
+    deixou de ser "em breve": menu e barra inferior = Seu painel, Calendário, Aprovações,
+    Relatórios (Arquivos e Solicitações continuam "em breve"). Usuário sem cliente vinculado vê o
+    mesmo aviso do resto do portal (`QUEUE_MESSAGES.portalNoClient*`).
+  - **O que entra:** `tenantScope` (clientes vinculados, sem arquivados), sem excluídos e sem
+    rascunho/revisão interna (`CLIENT_HIDDEN_STATUSES`, a regra de todo o portal). Cancelado,
+    reprovado e "Publicando" aparecem, como na fila do portal. O publicado cai no dia em que foi
+    ao ar (`published_at`, com `scheduled_at` de reserva); os outros, na data planejada
+    (`portalCalendarDate`). Post sem data não entra no mês (aparece em "Aprovações" se precisar
+    de decisão).
+  - **Datas:** reaproveita `calendarPeriod('mes', …)`, `periodQueryRange` e `dayKeyIn` do calendário
+    da agência (semanas inteiras, faixa UTC com folga, dia conferido no fuso de cada cliente) e a
+    miniatura (`coverMedia`, agora exportada). "Hoje" e o mês padrão seguem o fuso do portal
+    (`portalTimeZone`, extraído de `getPortalHome`); a nota "Dias e horas no seu fuso (…)" diz qual.
+    O mês vem de `?mes=AAAA-MM` (`parsePortalMonth`, dentro de `CIVIL_DATE_RANGE`; valor inválido
+    volta ao mês atual, sem erro). Navegação por links ("Mês anterior", "Hoje", "Próximo mês"),
+    sem JavaScript.
+  - **Vocabulário do cliente** (`CLIENT_STATUS_LABELS`): Aguardando você, Ajustes pedidos,
+    Reprovado, Aprovado, Agendado, Publicando, Publicado, Aguardando nova data (falhou: o cliente
+    não vê erro técnico), Cancelado. Cor = a do `PostStatus` (mesmo contraste já testado), e o
+    texto sempre junto da cor. Só o calendário usa esse vocabulário por ora: o "Seu painel" e a
+    página do post continuam com os rótulos do `PostStatus`.
+  - **Topo:** "N posts aguardando sua aprovação" (quem decide; o visualizador lê "aguardando
+    aprovação") com link para "Aprovações" ("Decidir em Aprovações"/"Ver em Aprovações"); conta
+    todos os aguardando, de qualquer mês. Sem pendência, "Nada pendente." e, se houver, "Próximo
+    post previsto para dd/mm/aaaa." (aprovado/agendado com data a partir de agora).
+  - **Layout:** grade de 7 colunas a partir de 640px (`sm:`) e, abaixo, lista por dia só com os
+    dias que têm post; cada post leva a `/portal/posts/[ulid]`. Mês vazio: "Nenhum post neste mês"
+    com o próximo passo (usar as setas; a equipe planeja e o post aparece aqui).
+  - Testes: `tests/unit/portal/portal-calendar.test.ts`, `tests/integration/portal/calendar.test.ts`
+    (tenancy, ocultos, fuso, mês, contador, página) e `tests/e2e/portal-calendario.spec.ts`
+    (celular e desktop).
+- **Integrações sem Instagram** (flag desligada):
+  - `/painel/integracoes` vira a visão das nuvens (`getCloudOverview` em
+    `src/server/modules/cloud/queries.ts`; `CloudOverviewList`): conexões Google Drive/OneDrive
+    por cliente, com contagem de saudáveis e das que precisam ser refeitas e link para a seção
+    "Arquivos na nuvem" do cliente; vazio = "Nenhuma nuvem conectada" com "Ir para Clientes". Uma
+    nota diz que a conexão com o Instagram está desligada nesta instalação. Com a flag ligada a
+    tela é a de antes (saúde das contas do Instagram), sem mudança.
+  - Página do cliente: sem a seção "Instagram" (nem a consulta das contas, nem avisos de token);
+    "Arquivos na nuvem" ocupa a largura toda. A opção `auto_publish_on_approval` continua (é
+    configuração do cliente, não conexão), mas com o nome "Agendar ao aprovar" no modo
+    organizador (revisão abaixo).
+  - Rotas: `/painel/integracoes/instagram/conectar/[ulid]` e `/api/oauth/instagram/callback`
+    respondem 404 com a página de erro própria ("Conexão com o Instagram desligada", com o que
+    aconteceu e "Ir para Clientes"); o webhook (`GET`/`POST /api/webhooks/instagram`) responde 404
+    em texto puro (a Meta não precisa de página). `instagramRouteDisabled` em
+    `src/server/lib/features.ts`; a checagem vem antes de qualquer leitura de sessão ou corpo.
+  - Testes: `tests/integration/instagram/organizer-screens.test.ts` e o e2e
+    `tests/e2e/organizador-telas.spec.ts` (integrações, cliente, rotas em 404, composer e, desde a
+    revisão, o painel e a Saúde), que só roda com o servidor no modo organizador
+    (`E2E_INSTAGRAM_ENABLED=false`) e fica pulado no padrão do e2e — o CI o roda num passo
+    próprio (`npm run e2e:organizador`).
+- **Composer no modo organizador** (`ComposerData.instagramEnabled`; regras com
+  `ComposerCheckInput.instagramEnabled`): sem conta do Instagram o post salva e vai para aprovação
+  (`composerBlockingIssues` e `composerWarnings` pulam a conta e o aviso de conexão; a checagem
+  de Story com conta comercial também); o seletor de conta e "Publicar também em" somem (a conta
+  já gravada vai num campo oculto, para não se perder ao salvar); "Agendar para" vira "Data
+  planejada", com mensagens próprias de data no passado/inválida; o "melhor horário" (que vem
+  das métricas) não aparece. Com a flag ligada, nada muda. Testes: `tests/unit/posts/composer-rules.test.ts`,
+  `tests/unit/posts/composer-ui.test.tsx` e a integração acima (salvar e enviar sem conta).
+- **Cor padrão da agência:** `#0A0A0A` (a tinta da RecJota, `DEFAULT_PRIMARY_COLOR` em
+  `src/shared/rules/color.ts`) em vez do índigo `#4F46E5` do Laravel: padrão de
+  `AGENCY_PRIMARY_COLOR`, reserva de `resolvePrimaryColor`, placeholder do campo de cor e exemplo
+  das mensagens de formato. Texto sobre ela é branco (19,8:1); no tema escuro o quadrado da
+  inicial do portal e do link mágico ganha um anel claro para não sumir no fundo, e a cor dos
+  gráficos clareia como já fazia com qualquer cor escura (§27). No `.env.example` o valor vai
+  entre aspas (sem elas o `#` vira comentário). Testes: `tests/unit/lib/env.test.ts`,
+  `tests/unit/shared/color.test.ts`, `tests/integration/shell/shell-queries.test.ts`.
+
+### Revisão adversarial da Fase 1: achados e correções
+
+Revisão do diff das duas partes (servidor e telas) procurando furos de tenancy/autorização,
+transições ilegais, corridas, fuso, rotinas que ainda rodam e textos que prometem publicação com a
+flag desligada. O que se confirmou e foi corrigido (cada um com teste que reprovava antes):
+
+- **Rotina do Instagram vencida durante o deploy rodava uma última vez.** O `startWorker` liga os
+  workers (`waitUntilReady`) antes do `syncSchedulers` tirar as rotinas do Redis; o job agendado
+  que venceu com o worker parado (renovar-tokens às 03:00 — meia-noite em Brasília, hora comum de
+  deploy —, as métricas às 04:10/04:40, o relatório do dia 1) é promovido e processado logo na
+  subida. A renovação de tokens chamava a Graph API. Decisão: as rotinas só do Instagram
+  (`refresh-social-tokens`, `dispatch-account-metrics`, `dispatch-post-metrics`,
+  `sync-account-metrics`, `sync-post-metrics`, `send-monthly-reports`) passam por
+  `instagramOnly` em `src/worker/processors.ts`: com a flag desligada o job sai da fila com
+  `{ disabled: true, summary: INSTAGRAM_ROUTINE_DISABLED_LOG }` e um log `info`, sem chamar o
+  Instagram nem enfileirar. Ficam de fora o webhook que já estava na fila (só grava no banco, e
+  pedidos de exclusão de dados da Meta devem ser atendidos) e o `generate-monthly-report` (o PDF
+  pedido na tela é feito das métricas guardadas). Os comandos `metrics:sync-accounts` e
+  `metrics:sync-posts` da CLI recusam com o código 1 e a mesma frase (antes enfileiravam jobs que
+  agora seriam recusados); `reports:monthly` continua (ação manual explícita, sem chamar o
+  Instagram). Testes: `tests/integration/publishing/instagram-disabled.test.ts` e
+  `tests/integration/cli/cli.test.ts`.
+- **Dois "Marcar como publicado" ao mesmo tempo:** a trava `FOR UPDATE` + `lock_version` já
+  impedia gravar em dobro, mas quem perdia lia o 409 neutro "o post mudou…". A situação passou a
+  ser conferida antes do `lock_version` (acima). Teste de corrida com `Promise.allSettled`: uma
+  marcação vale, a outra recebe `notMarkableMessage(published)`, uma linha só de auditoria.
+- **"Publicado em" velho.** O campo vinha com o "agora" da renderização e a dica "deixe como está
+  se ele foi ao ar agora": com a página aberta por horas, o post ficava com a hora da abertura. O
+  oculto `publishedAtShown` + `chosenPublishedAt` (regra pura, teste unitário) fazem o valor sem
+  mexer valer o agora do envio; o trocado continua valendo.
+- **"Publicar ao aprovar" prometia fila de publicação.** No modo organizador a opção só leva o
+  post aprovado a "Agendado" (`schedulePostAfterApproval`), sem nada sair sozinho. Na página e no
+  formulário do cliente ela vira "Agendar ao aprovar: o post aprovado vai direto para "Agendado",
+  na data planejada (sem data, na hora da aprovação)" (`autoPublishOnApprovalLabels`); ligada, o
+  texto de sempre. Testes: `tests/integration/instagram/organizer-screens.test.ts` e o unitário em
+  `tests/unit/jobs/schedulers-instagram.test.ts`.
+- **"Desconectar" da nuvem prometia publicação e "Publicar de novo".** A confirmação e o aviso
+  diziam que os arquivos "só publicam depois de reconectar" e mandavam usar "Publicar de novo"
+  (que não existe no modo organizador). `CLOUD_MESSAGES.disconnectConfirm`/`disconnected` ganham
+  o modo (`automatic`, padrão ligado): desligada, "os arquivos já importados continuam na
+  biblioteca; para importar novos, conecte de novo". Testes: `tests/integration/cloud/oauth.test.ts`
+  e `tests/unit/cloud/cloud-rules.test.ts`.
+- **O modo organizador (o padrão de produção) não tinha e2e no CI.** Os specs do organizador
+  ficavam pulados no `npm run e2e` (servidor com a flag ligada). Agora `npm run e2e:organizador`
+  sobe o servidor com `E2E_INSTAGRAM_ENABLED=false` e roda `organizador-telas`, `marcar-publicado`
+  e `portal-calendario`, e o `.github/workflows/webapp.yml` tem esse passo. O `organizador-telas`
+  ganhou o painel ("Para publicar hoje" e "Atrasados", com um gestor só do teste para a lista não
+  disputar posts com outros specs; o atrasado leva ao post, que é marcado e sai da lista) e a
+  Saúde (as seis rotinas "Desligada (publicação automática desligada)" e "Tokens vencendo" =
+  "Desligada").
+
+Conferido e sem furo: autorização do "Marcar como publicado" (posts.publish; criador e cliente
+recebem 403; outro cliente 403, ULID malformado 404), tenancy do painel e do calendário do portal
+(`tenantScope`, rascunho e revisão interna fora do portal), transições (só approved/scheduled →
+published), o motor recusando post já publicado à mão (as etapas conferem a situação na trava), o
+"hoje" do painel no fuso de cada cliente com a janela de 26 h (dia de 25 h no fim do horário de
+verão) e o `localInputToUtc` no horário de verão.
+
+Fica em aberto (não corrigido nesta revisão): o e-mail "Reconecte a nuvem"
+(`cloud-connection-expired`) ainda diz que os posts com arquivos da nuvem "não serão publicados"
+até reconectar — o texto é o do Laravel (APROVACAO-175) e o template não sabe o modo; e o aviso do
+"Publicar de novo" pela Server Action direta (sem botão na tela no modo organizador) ainda diz que
+o despachante publica em até um minuto.
 

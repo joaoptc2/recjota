@@ -20,6 +20,7 @@ import { InviteForm } from '@/components/users/invite-form';
 import { LinkMemberForm } from '@/components/users/link-member-form';
 import { RoleForm } from '@/components/users/role-form';
 import { formatCalendarDate } from '@/server/lib/dates';
+import { instagramEnabled } from '@/server/lib/features';
 import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
@@ -32,6 +33,7 @@ import { getClientPeople } from '@/server/modules/users/queries';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
+import { autoPublishOnApprovalLabels } from '@/shared/rules/instagram-mode';
 
 type Params = { params: Promise<{ ulid: string }> };
 
@@ -58,7 +60,8 @@ function YesNo({ value }: { value: boolean }) {
  * editar o cliente; a exclusão, só para quem pode excluí-lo (o proprietário).
  * "Contas conectadas" (Instagram, seção 24) e "Arquivos na nuvem" (Google Drive e
  * OneDrive, seção 26) são blocos reais desde a Fase C, com o retorno do OAuth no
- * alerta do topo (`?retorno=`). "Últimos posts" (CLIENTES-145, TELAS-123): os
+ * alerta do topo (`?retorno=`); com a publicação automática desligada (Fase 1, §34), só
+ * "Arquivos na nuvem", na largura toda. "Últimos posts" (CLIENTES-145, TELAS-123): os
  * 10 últimos por data decrescente, os sem data por último, com "Novo post".
  */
 export default async function ClientPage({
@@ -70,7 +73,12 @@ export default async function ClientPage({
   const detail = await withPageErrors(() => loadClientDetailPage(ctx, ulid));
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
   const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
-  const instagram = await withPageErrors(() => getClientInstagramSection(ctx, ulid));
+  // Publicação automática desligada (Fase 1, ARQUITETURA §34): sem a seção do Instagram (nem a
+  // consulta dela); Google Drive e OneDrive continuam.
+  const showInstagram = instagramEnabled();
+  const instagram = showInstagram
+    ? await withPageErrors(() => getClientInstagramSection(ctx, ulid))
+    : null;
   const cloud = await withPageErrors(() => getClientCloudSection(ctx, ulid));
   const query = await searchParams;
   // Retorno do OAuth (Instagram e nuvem): aviso de leitura única do usuário (`?retorno=`, seção 24).
@@ -138,7 +146,9 @@ export default async function ClientPage({
                   <dd>{approval.minApprovals}</dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-slate-500 dark:text-slate-400">Publicar ao aprovar</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {autoPublishOnApprovalLabels(showInstagram).short}
+                  </dt>
                   <dd>
                     <YesNo value={approval.autoPublishOnApproval} />
                   </dd>
@@ -234,9 +244,15 @@ export default async function ClientPage({
               </div>
             </section>
 
-            <InstagramAccountsSection section={instagram} clientName={detail.name} />
+            {instagram !== null && (
+              <InstagramAccountsSection section={instagram} clientName={detail.name} />
+            )}
 
-            <CloudConnectionsSection section={cloud} />
+            <CloudConnectionsSection
+              section={cloud}
+              wide={!showInstagram}
+              automaticPublishing={showInstagram}
+            />
 
             {recent.canView && (
               <section className="card min-w-0 lg:col-span-3" aria-labelledby="ultimos-posts">

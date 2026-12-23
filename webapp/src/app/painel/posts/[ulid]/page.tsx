@@ -5,6 +5,7 @@ import { PostCommentForm } from '@/components/approvals/post-comment-form';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
+import { PostMarkPublished } from '@/components/posts/post-mark-published';
 import { PostPublicationSection } from '@/components/posts/post-publication-section';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState } from '@/components/ui/display';
@@ -178,6 +179,9 @@ export default async function PostPage({
         <div className="min-w-0 space-y-4 lg:col-span-1">
           {post.publication !== null && (
             <PostPublicationSection postUlid={post.ulid} publication={post.publication} />
+          )}
+          {post.markPublished !== null && (
+            <PostMarkPublished postUlid={post.ulid} view={post.markPublished} />
           )}
           <PostApprovalSection panel={approval} />
           <section className="card min-w-0" aria-labelledby="conversa">

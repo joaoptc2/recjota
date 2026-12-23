@@ -112,7 +112,7 @@ describe('página do post: seção "Publicação no Instagram"', () => {
     await signIn(gestor.id);
     const html = await agencyPage(post.ulid);
     expect(html).toContain('Publicação no Instagram');
-    expect(html).toContain('Publicado em 10/12/2026 09:00.');
+    expect(html).toContain('Publicado em 10/12/2026 09:00');
     expect(html).toContain(
       '<a href="https://www.instagram.com/p/CxYz123AbCd/" target="_blank" rel="noopener noreferrer"',
     );

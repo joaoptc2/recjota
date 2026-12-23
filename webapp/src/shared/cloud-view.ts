@@ -71,3 +71,29 @@ export type CloudImportStatus =
   | { id: string; state: 'pending'; name: string | null }
   | { id: string; state: 'imported' | 'already'; name: string; message: string; assetUlid: string }
   | { id: string; state: 'failed'; name: string | null; message: string };
+
+/**
+ * Linha de "Arquivos na nuvem" em Integrações com a publicação automática desligada (Fase 1,
+ * ARQUITETURA §34): uma conexão do Google Drive ou do OneDrive de um cliente que a pessoa
+ * alcança, com o caminho para a página do cliente (onde se conecta, reconecta e desconecta).
+ */
+export interface CloudOverviewRow {
+  ulid: string;
+  providerLabel: string;
+  label: string;
+  clientName: string;
+  /** Página do cliente, na seção "Arquivos na nuvem". */
+  clientHref: string;
+  assetCount: number;
+  statusLabel: string;
+  healthy: boolean;
+  /** Último erro, só quando precisa reconectar. */
+  lastError: string | null;
+}
+
+export interface CloudOverview {
+  stats: { total: number; healthy: number; needReconnect: number };
+  connections: CloudOverviewRow[];
+  /** Quem pode conectar (o próximo passo do estado vazio). */
+  canConnect: boolean;
+}

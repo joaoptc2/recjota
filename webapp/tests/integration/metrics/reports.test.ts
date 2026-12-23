@@ -353,7 +353,7 @@ describe('Relatórios da agência (getAgencyReports)', () => {
     });
   });
 
-  it('linha dos gráficos com 3:1 contra o cartão nos dois temas: a cor do cliente fica quando passa; quase branca escurece no claro; o índigo padrão da agência clareia no escuro (WCAG 1.4.11, METRICAS-133)', async () => {
+  it('linha dos gráficos com 3:1 contra o cartão nos dois temas: a cor do cliente fica quando passa; quase branca escurece no claro; o preto padrão da agência (#0A0A0A) clareia no escuro (WCAG 1.4.11, METRICAS-133)', async () => {
     const owner = await contextFor(await createUser({ role: RoleName.Owner }));
     const pale = await createClient({ name: 'Marca Clara', brandColors: { primary: '#FEFEFE' } });
     const plain = await createClient({ name: 'Marca Padrão', brandColors: null });
@@ -366,8 +366,8 @@ describe('Relatórios da agência (getAgencyReports)', () => {
     expect(paleColors.dark).toBe('#FEFEFE');
 
     const plainColors = await chartOf(plain.ulid);
-    expect(plainColors.light).toBe('#4F46E5');
-    expect(plainColors.dark).not.toBe('#4F46E5');
+    expect(plainColors.light).toBe('#0A0A0A');
+    expect(plainColors.dark).not.toBe('#0A0A0A');
     expect(contrastRatio(plainColors.dark, CARD_BACKGROUND.dark)).toBeGreaterThanOrEqual(3);
     // Seguidores: o verde do Laravel passa nos dois temas e fica como está.
     const followers = asPage(await getAgencyReports(owner, { cliente: plain.ulid }, deps)).dashboard

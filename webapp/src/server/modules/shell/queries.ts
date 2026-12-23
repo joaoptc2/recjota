@@ -11,6 +11,7 @@ import {
   defaultBranding,
   getAgencyBranding,
 } from '@/server/modules/settings/agency';
+import { DEFAULT_PRIMARY_COLOR } from '@/shared/rules/color';
 
 /**
  * Leituras das cascas (layouts) do painel, do portal e das telas públicas.
@@ -50,12 +51,15 @@ export interface PortalClient {
   logoUrl: string | null;
 }
 
-/** Cor primária do cliente ou, sem cor válida, a da agência (`Client::primaryColor()`). */
+/**
+ * Cor primária do cliente ou, sem cor válida, a da agência (`Client::primaryColor()`); sem
+ * nenhuma das duas, a padrão (`DEFAULT_PRIMARY_COLOR`, a tinta da RecJota).
+ */
 export function resolvePrimaryColor(clientColor: unknown, agencyColor: string): string {
   if (typeof clientColor === 'string' && HEX_COLOR.test(clientColor.trim())) {
     return clientColor.trim();
   }
-  return HEX_COLOR.test(agencyColor) ? agencyColor : '#4F46E5';
+  return HEX_COLOR.test(agencyColor) ? agencyColor : DEFAULT_PRIMARY_COLOR;
 }
 
 /** Primeira letra do nome (como `mb_substr($nome, 0, 1)`), "?" sem nome. */

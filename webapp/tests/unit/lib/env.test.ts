@@ -57,6 +57,8 @@ describe('parseEnv', () => {
     expect(parsed.SMTP_PORT).toBe(587);
     expect(parsed.SMTP_SECURE).toBe(false);
     expect(parsed.AGENCY_DEFAULT_TIMEZONE).toBe('America/Sao_Paulo');
+    // A tinta da RecJota (Fase 1, ARQUITETURA §34); até ali era o índigo #4F46E5 do Laravel.
+    expect(parsed.AGENCY_PRIMARY_COLOR).toBe('#0A0A0A');
     expect(parsed.IG_API_VERSION).toMatch(/^v\d+\.\d+$/);
     expect(parsed.IG_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/instagram/callback');
     expect(parsed.GOOGLE_REDIRECT_URI).toBe('http://localhost:3000/api/oauth/google/callback');
@@ -261,6 +263,11 @@ describe('.env.example', () => {
     expect(() =>
       parseEnv({ ...example, NODE_ENV: 'production', APP_KEY: VALID_KEY }),
     ).not.toThrow();
+  });
+
+  it('traz a cor padrão da RecJota entre aspas (sem elas o # viraria comentário)', () => {
+    expect(example.AGENCY_PRIMARY_COLOR).toBe('#0A0A0A');
+    expect(readFileSync(file, 'utf8')).toContain('AGENCY_PRIMARY_COLOR="#0A0A0A"');
   });
 
   it('não traz senha do Postgres nem MAIL_DRIVER preenchidos (o compose exige a senha; vazio = smtp)', () => {

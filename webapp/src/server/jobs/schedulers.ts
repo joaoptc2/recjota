@@ -1,4 +1,5 @@
 import 'server-only';
+import { routinesForInstagramMode } from '../../shared/rules/instagram-mode';
 import { HEARTBEAT_PATTERN } from '../../shared/rules/system-health';
 import type { Logger } from '../lib/logger';
 import {
@@ -33,7 +34,11 @@ export function defineScheduler<N extends JobName>(
   return definition as unknown as SchedulerDefinition;
 }
 
-/** Agendamentos ativos. Preenchidos pelos módulos à medida que forem implementados. */
+/**
+ * Todos os agendamentos declarados (o contrato das rotinas). O worker registra
+ * `activeSchedulers(schedulers, INSTAGRAM_ENABLED)`: sem a publicação automática, as rotinas
+ * do Instagram ficam de fora (ARQUITETURA §34).
+ */
 export const schedulers: SchedulerDefinition[] = [
   defineScheduler({
     id: 'lembrar-aprovacoes',
@@ -132,6 +137,20 @@ export const schedulers: SchedulerDefinition[] = [
       'Diário 02:40 UTC: apaga as sessões vencidas (e, em cascata, as inscrições de avisos presas a elas).',
   }),
 ];
+
+/**
+ * As rotinas que o worker registra conforme `INSTAGRAM_ENABLED` (Fase 1; ARQUITETURA §34):
+ * com a publicação automática desligada, as de `INSTAGRAM_ROUTINES` (despacho, containers,
+ * tokens do Instagram, métricas e relatório mensal) ficam de fora, e o `syncSchedulers` as tira
+ * do Redis se já estavam lá. `schedulers` continua sendo a lista completa (o contrato que os
+ * testes de cada rotina e o da limpeza da LGPD conferem).
+ */
+export function activeSchedulers(
+  definitions: readonly SchedulerDefinition[],
+  instagramEnabled: boolean,
+): SchedulerDefinition[] {
+  return routinesForInstagramMode(definitions, instagramEnabled);
+}
 
 export interface SyncResult {
   upserted: string[];

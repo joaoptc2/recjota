@@ -3,12 +3,14 @@ import type { RequestContext } from '@/server/authz/context';
 import { settingPolicy, systemHeartbeatPolicy } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
 import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates';
+import { instagramEnabled } from '@/server/lib/features';
 import {
   CLI_RUN,
   restoreListArg,
   restoreListState,
   shellArg,
 } from '@/server/modules/publishing/restore-list';
+import { INSTAGRAM_MODE_TEXT, INSTAGRAM_ROUTINES } from '@/shared/rules/instagram-mode';
 import { daysUntilTokenExpires } from '@/shared/rules/integrations';
 import {
   backupCountLabel,
@@ -61,6 +63,16 @@ export interface HealthTokensView {
   accounts: Array<{ ulid: string; handle: string; clientName: string | null; due: string }>;
 }
 
+/**
+ * A publicação automática (`INSTAGRAM_ENABLED`, Fase 1, ARQUITETURA §34). Ligada, nada muda na
+ * tela. Desligada, as rotinas do Instagram aparecem como "Desligada (publicação automática
+ * desligada)" — de propósito, não "nunca executado" nem "parado" — e o cartão dos tokens diz
+ * "Desligada" em vez de contar contas que ninguém mais renova.
+ */
+export type HealthAutomaticPublishingView =
+  | { enabled: true }
+  | { enabled: false; routines: Array<{ id: string; label: string; status: string }> };
+
 export type HealthBackupsView =
   | {
       status: 'ok';
@@ -81,6 +93,7 @@ export type HealthPublishingView =
 export interface SystemHealthPanel {
   /** Vem primeiro: com a publicação suspensa, nada sai, por mais que o resto esteja verde. */
   publishing: HealthPublishingView;
+  automaticPublishing: HealthAutomaticPublishingView;
   heartbeat: HealthHeartbeatView;
   queue: HealthQueueView;
   tokens: HealthTokensView;
@@ -107,10 +120,11 @@ export async function getSystemHealthPanel(
   }
   const timeZone = resolveTimeZone(ctx.user?.timezone);
   const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
+  const automatic = instagramEnabled();
   const [beat, queue, accounts, backups, restoreList] = await Promise.all([
     readHeartbeat(),
     readQueueHealth(),
-    connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now),
+    automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
     canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
     restoreListState(),
   ]);
@@ -197,6 +211,16 @@ export async function getSystemHealthPanel(
 
   return {
     publishing,
+    automaticPublishing: automatic
+      ? { enabled: true }
+      : {
+          enabled: false,
+          routines: INSTAGRAM_ROUTINES.map((routine) => ({
+            id: routine.id,
+            label: routine.label,
+            status: INSTAGRAM_MODE_TEXT.routineOff,
+          })),
+        },
     heartbeat,
     queue: queueView,
     tokens,

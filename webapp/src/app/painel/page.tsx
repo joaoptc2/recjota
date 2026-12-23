@@ -16,7 +16,9 @@ export const metadata: Metadata = { title: 'Painel' };
 /**
  * `/painel` — painel inicial da agência (TELAS-112 a TELAS-117,
  * CLIENTES-159 a CLIENTES-164): os quatro indicadores, "Travado com o
- * cliente", "Publicações com falha", "Contas que vão parar de publicar",
+ * cliente", "Publicações com falha", "Contas que vão parar de publicar" (no modo
+ * organizador, com a publicação automática desligada, "Para publicar hoje" e "Atrasados" no lugar
+ * desses dois; ARQUITETURA §34),
  * "Minhas tarefas", "Próximas publicações" e "Volume publicado no mês", mais
  * os atalhos. Como no Laravel, não chama policy (AUTH-318, TELAS-419): toda
  * consulta passa pelo escopo do usuário (`getAgencyDashboard`). Sem cliente
@@ -124,64 +126,104 @@ export default async function DashboardPage() {
               ))}
             </DashboardSection>
 
-            <DashboardSection
-              id="falhas"
-              title={DASHBOARD_MESSAGES.failedTitle}
-              testId="dashboard-failed"
-              empty={
-                dashboard.failed.length === 0 && (
-                  <EmptyState title={DASHBOARD_MESSAGES.failedEmpty}>
-                    {DASHBOARD_MESSAGES.failedEmptyHint}
-                  </EmptyState>
-                )
-              }
-            >
-              {dashboard.failed.map((post) => (
-                <li key={post.ulid} className={ROW_BORDER}>
-                  <NextLink href={post.href} prefetch={false} className={ROW_LINK}>
-                    <span className="block min-w-0">
-                      <span className="block text-sm font-medium">{post.caption}</span>
-                      <span className="block text-xs text-rose-700 dark:text-rose-400">
-                        {post.error}
-                      </span>
-                    </span>
-                  </NextLink>
-                </li>
-              ))}
-            </DashboardSection>
-
-            <DashboardSection
-              id="tokens"
-              title={DASHBOARD_MESSAGES.tokensTitle}
-              testId="dashboard-tokens"
-              empty={
-                dashboard.expiringAccounts.length === 0 && (
-                  <EmptyState title={DASHBOARD_MESSAGES.tokensEmpty}>
-                    {DASHBOARD_MESSAGES.tokensEmptyHint}
-                  </EmptyState>
-                )
-              }
-            >
-              {dashboard.expiringAccounts.map((account) => (
-                <li
-                  key={account.ulid}
-                  className={cn(
-                    ROW_BORDER,
-                    'flex min-w-0 items-center justify-between gap-3 px-4 py-3',
-                  )}
+            {dashboard.mode === 'automatic' ? (
+              <>
+                <DashboardSection
+                  id="falhas"
+                  title={DASHBOARD_MESSAGES.failedTitle}
+                  testId="dashboard-failed"
+                  empty={
+                    dashboard.failed.length === 0 && (
+                      <EmptyState title={DASHBOARD_MESSAGES.failedEmpty}>
+                        {DASHBOARD_MESSAGES.failedEmptyHint}
+                      </EmptyState>
+                    )
+                  }
                 >
-                  <span className="block min-w-0 [overflow-wrap:anywhere]">
-                    <span className="block text-sm font-medium">{account.handle}</span>
-                    <span className="block text-xs text-slate-600 dark:text-slate-400">
-                      {account.clientName}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-400">
-                    {account.expiryLabel}
-                  </span>
-                </li>
-              ))}
-            </DashboardSection>
+                  {dashboard.failed.map((post) => (
+                    <li key={post.ulid} className={ROW_BORDER}>
+                      <NextLink href={post.href} prefetch={false} className={ROW_LINK}>
+                        <span className="block min-w-0">
+                          <span className="block text-sm font-medium">{post.caption}</span>
+                          <span className="block text-xs text-rose-700 dark:text-rose-400">
+                            {post.error}
+                          </span>
+                        </span>
+                      </NextLink>
+                    </li>
+                  ))}
+                </DashboardSection>
+
+                <DashboardSection
+                  id="tokens"
+                  title={DASHBOARD_MESSAGES.tokensTitle}
+                  testId="dashboard-tokens"
+                  empty={
+                    dashboard.expiringAccounts.length === 0 && (
+                      <EmptyState title={DASHBOARD_MESSAGES.tokensEmpty}>
+                        {DASHBOARD_MESSAGES.tokensEmptyHint}
+                      </EmptyState>
+                    )
+                  }
+                >
+                  {dashboard.expiringAccounts.map((account) => (
+                    <li
+                      key={account.ulid}
+                      className={cn(
+                        ROW_BORDER,
+                        'flex min-w-0 items-center justify-between gap-3 px-4 py-3',
+                      )}
+                    >
+                      <span className="block min-w-0 [overflow-wrap:anywhere]">
+                        <span className="block text-sm font-medium">{account.handle}</span>
+                        <span className="block text-xs text-slate-600 dark:text-slate-400">
+                          {account.clientName}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-400">
+                        {account.expiryLabel}
+                      </span>
+                    </li>
+                  ))}
+                </DashboardSection>
+              </>
+            ) : (
+              <>
+                <DashboardSection
+                  id="para-publicar-hoje"
+                  title={DASHBOARD_MESSAGES.todayTitle}
+                  testId="dashboard-today"
+                  empty={
+                    dashboard.today.length === 0 && (
+                      <EmptyState title={DASHBOARD_MESSAGES.todayEmpty}>
+                        {DASHBOARD_MESSAGES.todayEmptyHint}
+                      </EmptyState>
+                    )
+                  }
+                >
+                  {dashboard.today.map((post) => (
+                    <PostLine key={post.ulid} post={post} />
+                  ))}
+                </DashboardSection>
+
+                <DashboardSection
+                  id="atrasados"
+                  title={DASHBOARD_MESSAGES.overdueTitle}
+                  testId="dashboard-overdue"
+                  empty={
+                    dashboard.overdue.length === 0 && (
+                      <EmptyState title={DASHBOARD_MESSAGES.overdueEmpty}>
+                        {DASHBOARD_MESSAGES.overdueEmptyHint}
+                      </EmptyState>
+                    )
+                  }
+                >
+                  {dashboard.overdue.map((post) => (
+                    <PostLine key={post.ulid} post={post} />
+                  ))}
+                </DashboardSection>
+              </>
+            )}
 
             <DashboardSection
               id="minhas-tarefas"

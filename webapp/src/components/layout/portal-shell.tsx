@@ -71,7 +71,7 @@ export function PortalShell({
               <span
                 aria-hidden="true"
                 data-testid="portal-initial"
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary) text-sm font-semibold text-(--portal-on-primary)"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--portal-primary) text-sm font-semibold text-(--portal-on-primary) dark:ring-1 dark:ring-white/20"
               >
                 {clientInitial}
               </span>

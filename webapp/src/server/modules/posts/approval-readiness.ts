@@ -6,6 +6,7 @@ import { assertCan, can } from '@/server/authz/policy';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { clients, mediaAssets, postMedia, socialAccounts } from '@/server/db/schema';
 import { ValidationError } from '@/server/lib/errors';
+import { instagramEnabled } from '@/server/lib/features';
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { toLocalInputIn } from '@/shared/rules/datetime';
 import {
@@ -97,6 +98,7 @@ export async function computeApprovalReadiness(
     currentScheduledAt: post.scheduledAt,
     timeZone,
     now,
+    instagramEnabled: instagramEnabled(),
   };
   return {
     blockers: composerBlockingIssues(input),

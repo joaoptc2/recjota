@@ -12,6 +12,7 @@ import { mediaAssets, users } from '@/server/db/schema';
 import { enqueue, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
 import { EnvValidationError, getEnv } from '@/server/lib/env';
 import { DomainError, ServiceUnavailableError, ValidationError } from '@/server/lib/errors';
+import { INSTAGRAM_ROUTINE_DISABLED_LOG, instagramEnabled } from '@/server/lib/features';
 import type { Logger } from '@/server/lib/logger';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { clientWasErased } from '@/server/modules/lgpd/records';
@@ -521,6 +522,12 @@ export const COMMANDS: readonly CliCommand[] = [
       'Enfileira a coleta das métricas diárias de cada conta do Instagram conectada (dia em UTC; padrão: ontem, o único já fechado).',
     options: { dia: { type: 'string' } },
     async run(values, _positionals, io, deps) {
+      // Sem a publicação automática não há coleta (Fase 1, ARQUITETURA §34): o job enfileirado
+      // seria recusado no worker; a recusa vem aqui, com o porquê.
+      if (!instagramEnabled()) {
+        io.err(INSTAGRAM_ROUTINE_DISABLED_LOG);
+        return EXIT.failed;
+      }
       const now = deps.now();
       const parsed = z
         .object({
@@ -556,6 +563,10 @@ export const COMMANDS: readonly CliCommand[] = [
       'Enfileira a coleta das métricas dos posts publicados recentemente (até o limite, que protege a cota horária da API).',
     options: { dias: { type: 'string' }, limite: { type: 'string' } },
     async run(values, _positionals, io, deps) {
+      if (!instagramEnabled()) {
+        io.err(INSTAGRAM_ROUTINE_DISABLED_LOG);
+        return EXIT.failed;
+      }
       const parsed = z
         .object({ dias: intOption('--dias', 365), limite: intOption('--limite', 5000) })
         .safeParse(values);

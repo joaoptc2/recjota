@@ -36,12 +36,26 @@ function call(target: AnyEnum, method: string, ...args: unknown[]): unknown {
  * - `PostStatus::badgeClasses()` de `canceled` (ARQUITETURA §15, contraste,
  *   B-27): no claro, `text-slate-500` sobre `bg-slate-100` dá 4,35:1, abaixo
  *   dos 4,5:1 da WCAG AA; o webapp usa `text-slate-600` (7:1). O escuro fica.
+ * - `PostStatus::allowedTransitions()` de `approved` e `scheduled` (ARQUITETURA
+ *   §34, Fase 1 — o organizador): o webapp acrescenta `published` **no fim**,
+ *   o "Marcar como publicado" de quem postou à mão no Instagram. Só essas duas
+ *   listas mudam, e só pelo acréscimo: a ordem do PHP fica como prefixo.
  */
 const DIVERGENCES: Record<
   string,
   Record<string, Record<string, { laravel: unknown; webapp: unknown }>>
 > = {
   PostStatus: {
+    allowedTransitions: {
+      approved: {
+        laravel: ['scheduled', 'publishing', 'awaiting_client', 'draft', 'canceled'],
+        webapp: ['scheduled', 'publishing', 'awaiting_client', 'draft', 'canceled', 'published'],
+      },
+      scheduled: {
+        laravel: ['publishing', 'awaiting_client', 'approved', 'draft', 'canceled'],
+        webapp: ['publishing', 'awaiting_client', 'approved', 'draft', 'canceled', 'published'],
+      },
+    },
     badgeClasses: {
       canceled: {
         laravel:

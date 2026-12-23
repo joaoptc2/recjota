@@ -654,6 +654,22 @@ describe('callback', () => {
 });
 
 describe('desconectar e token do Picker', () => {
+  it('publicação automática desligada (Fase 1, ARQUITETURA §34): o aviso de "Desconectar" não promete publicação nem "Publicar de novo" — os arquivos importados continuam na biblioteca', async () => {
+    vi.stubEnv('INSTAGRAM_ENABLED', 'false');
+    resetEnvCache();
+    const { client, gestor } = await setup();
+    const connection = await createCloudConnection({ clientId: client.id });
+    await cloudAsset(connection, 'a');
+    await cloudAsset(connection, 'b');
+    const result = await disconnectCloudAccount(await contextFor(gestor), {
+      connectionUlid: connection.ulid,
+    });
+    expect(result.message).toBe(
+      'Google Drive desconectado. 2 arquivo(s) importado(s) continuam na biblioteca; para importar novos, conecte de novo.',
+    );
+    expect(result.message).not.toMatch(/publica|Publicar de novo/i);
+  });
+
   it('desconectar apaga os tokens, marca revoked, audita e avisa quantos arquivos dependem; aceita conexão expirada pela Server Action; outro cliente → 403 (MIDIA-074 a MIDIA-076, MIDIA-164, MIDIA-165, MIDIA-261, MIDIA-318, MIDIA-359)', async () => {
     const { client, gestor } = await setup();
     const connection = await createCloudConnection({ clientId: client.id });

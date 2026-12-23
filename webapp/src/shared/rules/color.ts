@@ -10,6 +10,14 @@
 const HEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 /**
+ * Cor primária padrão da agência quando nada foi configurado (`AGENCY_PRIMARY_COLOR` vazio e
+ * nada salvo em Configurações): a tinta da identidade RecJota (ARQUITETURA §33 e §34). Até a
+ * Fase 1 era o índigo `#4F46E5` do Laravel. O texto sobre ela sai branco (`readableTextColor`,
+ * 19,8:1).
+ */
+export const DEFAULT_PRIMARY_COLOR = '#0A0A0A';
+
+/**
  * As duas opções de texto. Preto puro (não o `slate-900` do tema): com ele, o
  * pior caso (um cinza médio, igualmente perto dos dois) ainda dá 4,58:1, acima
  * dos 4,5:1 da WCAG para texto normal; com o `#0F172A` o pior caso ficava em

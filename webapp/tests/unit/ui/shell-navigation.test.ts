@@ -88,7 +88,7 @@ describe('white-label do portal', () => {
     expect(resolvePrimaryColor(' #0f766e ', '#4F46E5')).toBe('#0f766e');
     expect(resolvePrimaryColor('red; background:url(x)', '#4F46E5')).toBe('#4F46E5');
     expect(resolvePrimaryColor(undefined, '#4F46E5')).toBe('#4F46E5');
-    expect(resolvePrimaryColor(undefined, 'roxo')).toBe('#4F46E5');
+    expect(resolvePrimaryColor(undefined, 'roxo')).toBe('#0A0A0A');
   });
 
   it('inicial do nome do cliente, "?" sem nome (TELAS-026)', () => {
@@ -112,10 +112,9 @@ describe('menu do portal por papel (TELAS-419)', () => {
     );
   });
 
-  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403', () => {
+  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações e Relatórios)', () => {
     expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual([
       'home',
-      'calendar',
       'files',
       'briefs',
     ]);

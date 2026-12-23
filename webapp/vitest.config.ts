@@ -44,6 +44,10 @@ export default defineConfig({
       LOG_LEVEL: 'silent',
       AGENCY_DEFAULT_TIMEZONE: 'America/Sao_Paulo',
       IG_API_VERSION: 'v23.0',
+      // Fase 1 (ARQUITETURA §34): em produção a publicação automática vem desligada; os testes
+      // existentes do motor, das métricas, do relatório mensal e do painel rodam com ela ligada,
+      // e os testes do modo organizador a desligam com vi.stubEnv('INSTAGRAM_ENABLED', 'false').
+      INSTAGRAM_ENABLED: 'true',
     },
     setupFiles: ['./tests/setup/common.ts'],
     exclude: ['**/node_modules/**', '**/.next/**', '**/.tmp/**', '**/dist/**', 'tests/e2e/**'],

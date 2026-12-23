@@ -27,7 +27,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: { default: branding.name, template: `%s — ${branding.name}` },
     applicationName: branding.name,
-    description: 'Gestão de conteúdo, aprovação e publicação no Instagram.',
+    description: 'Conteúdo, aprovações, galerias e financeiro.',
     appleWebApp: { capable: true, title: branding.name, statusBarStyle: 'default' },
     icons: {
       icon: [

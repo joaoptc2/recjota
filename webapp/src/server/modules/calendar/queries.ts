@@ -160,7 +160,7 @@ interface CalendarRow {
 }
 
 /** Primeira mídia (não excluída) de cada post e quantas o post tem. */
-async function coverMedia(
+export async function coverMedia(
   postIds: readonly number[],
   db: DbOrTx,
 ): Promise<Map<number, { thumb: CalendarThumb; count: number }>> {
