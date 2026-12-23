@@ -12,6 +12,7 @@ import { type StandalonePage, standaloneErrorResponse } from '@/server/lib/stand
 import { getStorage } from '@/server/storage';
 import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
 import { QUOTE_SCREEN_MESSAGES, waitLabel } from '@/shared/rules/commercial/quote-screens';
+import type { ContractPdfFile } from './contract-pdf';
 import type { QuotePdfFile } from './pdf-job';
 
 const FILE_HEADERS = Object.freeze({
@@ -49,10 +50,14 @@ function statusOf(error: unknown): StandalonePage['status'] | null {
  * sendo gerado…", "Este orçamento venceu em…"), o que fazer e o botão de volta ao orçamento. Nada
  * técnico no corpo; o token só volta no endereço de quem já o tem.
  */
-export async function publicQuoteFileResponse(
+async function documentFileResponse(
   request: Request,
-  token: string,
-  resolve: () => Promise<QuotePdfFile>,
+  resolve: () => Promise<QuotePdfFile | ContractPdfFile>,
+  page: {
+    back: { href: string; label: string };
+    todo: Readonly<Record<StandalonePage['status'], string>>;
+    notFoundTitle: string;
+  },
 ): Promise<Response> {
   try {
     const file = await resolve();
@@ -85,14 +90,11 @@ export async function publicQuoteFileResponse(
           : status === 503
             ? QUOTE_SCREEN_MESSAGES.serviceDownTitle
             : status === 404
-              ? QUOTE_SCREEN_MESSAGES.notFoundTitle
+              ? page.notFoundTitle
               : 'Não foi possível baixar agora',
       message,
-      todo: TODO[status],
-      action:
-        status === 404
-          ? { href: '/', label: 'Ir para a página inicial' }
-          : { href: COMMERCIAL_ROUTES.publicQuote(token), label: 'Voltar ao orçamento' },
+      todo: page.todo[status],
+      action: status === 404 ? { href: '/', label: 'Ir para a página inicial' } : page.back,
     });
     if (error instanceof RateLimitedError) {
       response.headers.set('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterSeconds))));
@@ -100,4 +102,44 @@ export async function publicQuoteFileResponse(
     response.headers.set('Referrer-Policy', 'no-referrer');
     return response;
   }
+}
+
+/** "Baixar PDF" pelo link do orçamento (passo C11a). */
+export function publicQuoteFileResponse(
+  request: Request,
+  token: string,
+  resolve: () => Promise<QuotePdfFile>,
+): Promise<Response> {
+  return documentFileResponse(request, resolve, {
+    back: { href: COMMERCIAL_ROUTES.publicQuote(token), label: 'Voltar ao orçamento' },
+    todo: TODO,
+    notFoundTitle: QUOTE_SCREEN_MESSAGES.notFoundTitle,
+  });
+}
+
+const CONTRACT_TODO: Readonly<Record<StandalonePage['status'], string>> = Object.freeze({
+  403: 'Volte ao contrato pelo link que você recebeu.',
+  404: 'Confira se o link chegou inteiro. Se continuar, peça um link novo à RecJota pelo WhatsApp.',
+  409: 'Volte ao contrato e tente baixar de novo daqui a alguns segundos.',
+  410: 'Volte ao contrato para ver a situação atual e o que fazer.',
+  413: 'Volte ao contrato.',
+  429: 'Espere um pouco e tente de novo pelo contrato.',
+  503: 'Espere alguns minutos e tente de novo. Se continuar, fale com a RecJota pelo WhatsApp.',
+});
+
+/**
+ * "Baixar PDF" pelo link do contrato (`/contrato/<token>/pdf`; passo C11b): o PDF enviado
+ * enquanto falta assinar, o final depois de todos assinarem; as recusas viram a página própria com
+ * "Voltar ao contrato".
+ */
+export function publicContractFileResponse(
+  request: Request,
+  token: string,
+  resolve: () => Promise<ContractPdfFile>,
+): Promise<Response> {
+  return documentFileResponse(request, resolve, {
+    back: { href: COMMERCIAL_ROUTES.publicContract(token), label: 'Voltar ao contrato' },
+    todo: CONTRACT_TODO,
+    notFoundTitle: 'Contrato não encontrado',
+  });
 }

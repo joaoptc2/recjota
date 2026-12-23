@@ -54,6 +54,10 @@ const ALLOWED_ROUTES = new Set([
   '/redefinir-senha/[token]',
   '/painel/comercial/contatos/novo',
   '/painel/comercial/contatos/[ulid]',
+  // Verificação pública do documento assinado (G.2.8, passo C11b): confere o PDF pelo código,
+  // não é verificação de e-mail nem tela de conta.
+  '/verificar',
+  '/verificar/[codigo]',
 ]);
 
 function suspiciousRoutes(all: string[]): string[] {

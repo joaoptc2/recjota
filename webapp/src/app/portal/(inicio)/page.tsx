@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { PushToggle } from '@/components/notifications/push-toggle';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
+import { portalContractsAwaitingYou } from '@/server/modules/commercial/contract-public-screens';
 import {
   canOpenPortalContracts,
   portalCommercialPending,
@@ -15,6 +16,7 @@ import { requireClientContext } from '@/server/modules/shell/guards';
 import { COMMERCIAL_ROUTES, QUOTE_STATUS_BADGES } from '@/shared/commercial-view';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { PORTAL_CONTRACT_MESSAGES } from '@/shared/rules/commercial/contract-screens';
 import { QUOTE_SCREEN_MESSAGES } from '@/shared/rules/commercial/quote-screens';
 import { formatBrl } from '@/shared/rules/money';
 
@@ -56,6 +58,7 @@ export default async function PortalHomePage() {
     portalCommercialPending(ctx),
   ]);
   const showContractsLink = pendingCommercial === null && canOpenPortalContracts(ctx);
+  const awaitingContracts = await portalContractsAwaitingYou(ctx);
 
   return (
     <>
@@ -162,6 +165,30 @@ export default async function PortalHomePage() {
             </section>
           )}
 
+          {awaitingContracts.length > 0 && (
+            <section aria-labelledby="contratos-aguardando" data-testid="portal-contracts-pending">
+              <h2 id="contratos-aguardando" className="text-base font-semibold">
+                {PORTAL_CONTRACT_MESSAGES.pendingContracts(awaitingContracts.length)}
+              </h2>
+              <ul className="mt-2 space-y-2">
+                {awaitingContracts.slice(0, PENDING_QUOTES_SHOWN).map((row) => (
+                  <li key={row.ulid}>
+                    <NextLink
+                      href={row.href}
+                      prefetch={false}
+                      className="card flex min-h-11 min-w-0 flex-col p-4 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-brand-600 dark:hover:bg-slate-900"
+                    >
+                      <span className="eyebrow">CONTRATO {row.number}</span>
+                      <span className="mt-1 font-medium [overflow-wrap:anywhere]">{row.title}</span>
+                      <span className="text-sm text-slate-600 dark:text-slate-400">
+                        {PORTAL_CONTRACT_MESSAGES.open}
+                      </span>
+                    </NextLink>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {pendingCommercial !== null && (
             <section aria-labelledby="comercial-aguardando" data-testid="portal-commercial-pending">
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/60">
