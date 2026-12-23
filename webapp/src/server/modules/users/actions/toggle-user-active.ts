@@ -126,7 +126,7 @@ export async function toggleUserActive(
       throw new NotFoundError(MESSAGES.userNotFound);
     }
     const revokedLinks = updated.isActive
-      ? { approvalLinks: 0, galleryLinks: 0 }
+      ? { approvalLinks: 0, galleryLinks: 0, commercialLinks: 0 }
       : await revokePublicLinksOfEmail(tx, { email: updated.email, clientIds: 'all', now });
     await auditModelChange(
       {

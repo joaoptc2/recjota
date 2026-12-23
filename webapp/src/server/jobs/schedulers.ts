@@ -1,5 +1,11 @@
 import 'server-only';
 import {
+  EXPIRE_QUOTES_PATTERN,
+  EXPIRE_QUOTES_SCHEDULER_ID,
+  REMIND_COMMERCIAL_PATTERN,
+  REMIND_COMMERCIAL_SCHEDULER_ID,
+} from '../../shared/rules/commercial/routines';
+import {
   FINANCE_DAILY_PATTERN,
   FINANCE_DAILY_SCHEDULER_ID,
 } from '../../shared/rules/finance-daily';
@@ -167,6 +173,24 @@ export const schedulers: SchedulerDefinition[] = [
     pattern: FINANCE_DAILY_PATTERN,
     description:
       'Diário 09:17 UTC (06:17 em Recife): gera as parcelas dos fees mensais ativos (2 meses à frente, um fee por transação), avisa reajuste e fim dos fees 30 dias antes (uma vez só), confere o financeiro (recebimentos, situações e numeração) e grava o batimento "financeiro". Uma execução por vez (a mesma trava do cli finance:daily); pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  // Comercial (ESPEC-FASES-2-4, A.11 e G.7; passo C8): fora de `INSTAGRAM_ROUTINES` e parados
+  // enquanto a lista do `posts:before-restore` estiver pendente ou ilegível.
+  defineScheduler({
+    id: EXPIRE_QUOTES_SCHEDULER_ID,
+    job: JobName.ExpireQuotes,
+    payload: {},
+    pattern: EXPIRE_QUOTES_PATTERN,
+    description:
+      'De hora em hora (minuto 7): vence os orçamentos enviados cuja validade passou (lotes de 200, um por transação, pulando o que está travado), grava o evento quote.expired e avisa a equipe ("O orçamento 2026/113 venceu sem resposta."). Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  defineScheduler({
+    id: REMIND_COMMERCIAL_SCHEDULER_ID,
+    job: JobName.RemindCommercial,
+    payload: {},
+    pattern: REMIND_COMMERCIAL_PATTERN,
+    description:
+      'Diário 12:20 UTC (09:20 em Recife): lembra o orçamento 3 dias antes do vencimento e no último dia, e o contrato ao contratante 3 e 7 dias depois de chegar a vez dele; cada lembrete leva link novo (revoga o anterior do mesmo e-mail) e o estágio é gravado antes do e-mail. Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
   }),
 ];
 

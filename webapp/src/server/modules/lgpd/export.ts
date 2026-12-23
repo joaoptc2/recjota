@@ -62,6 +62,7 @@ import { getAgencyBranding } from '@/server/modules/settings/agency';
 import { getStorage } from '@/server/storage';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { LGPD_MESSAGES } from '@/shared/rules/lgpd';
+import { appendCommercialFiles, commercialJsonEntries } from './export-commercial';
 import {
   auditEntry,
   exportFilename,
@@ -489,6 +490,12 @@ function jsonEntries(
       name: 'galerias_downloads.json',
       content: list(clientRows(tx, ctx, galleryDownloads, clientId)),
     },
+    // Comercial (Fase 3, ESPEC A.14; passo C9): orçamentos, contratos, trilha, links e o contato de
+    // origem (`export-commercial.ts`).
+    ...commercialJsonEntries(tx, ctx, clientId).map((entry) => ({
+      name: entry.name,
+      content: list(entry.batches()),
+    })),
   ];
 }
 
@@ -557,6 +564,8 @@ async function writeArchive(
       }
     }
   }
+  // Comercial (Fase 3): HTML congelado das versões e os PDFs de prova.
+  await appendCommercialFiles(archive, tx, ctx, client.id, log);
   await finalizeArchive(archive);
 }
 

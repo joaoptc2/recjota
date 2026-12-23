@@ -12,8 +12,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { DialogClose, DialogContent, DialogRoot } from '@/components/ui/dialog';
 import { Alert } from '@/components/ui/display';
-import { FieldError, fieldA11y, Input, Label } from '@/components/ui/form';
+import { Checkbox, FieldError, fieldA11y, Input, Label } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
+import {
+  COMMERCIAL_LGPD_TEXT,
+  SIGNED_CONTRACTS_FIELD,
+  signedContractsWarning,
+} from '@/shared/rules/commercial/lgpd';
 import {
   CONFIRMATION_MAX,
   deleteConfirmQuestion,
@@ -28,19 +33,23 @@ import {
  * "Dados do cliente (LGPD)" na página do cliente (o bloco do Blade `agency/clients/show`;
  * ARQUITETURA §30): quem pode editar o cliente (`update`) exporta o .zip; só quem pode excluí-lo
  * (`delete`, o proprietário) vê o aviso em vermelho, o campo da confirmação e "Excluir
- * definitivamente".
+ * definitivamente". Com contrato assinado (Fase 3, C-D6), o aviso dos contratos e a caixa "Já
+ * baixei os PDFs assinados" vêm antes do botão (o servidor também exige a caixa).
  */
 export function ClientDataSection({
   clientUlid,
   clientName,
   exportUrl,
   canDelete,
+  signedContracts = 0,
 }: {
   clientUlid: string;
   clientName: string;
   /** `CLIENT_ROUTES.exportData(ulid)`. */
   exportUrl: string;
   canDelete: boolean;
+  /** Contratos assinados do cliente (Fase 3): com algum, aviso e caixa obrigatória. */
+  signedContracts?: number;
 }) {
   return (
     <section className="card min-w-0 lg:col-span-3" aria-labelledby="dados-lgpd">
@@ -52,7 +61,13 @@ export function ClientDataSection({
       </header>
       <div className="grid min-w-0 gap-6 p-4 lg:grid-cols-2">
         <ClientExport url={exportUrl} />
-        {canDelete && <ClientDeleteForm clientUlid={clientUlid} clientName={clientName} />}
+        {canDelete && (
+          <ClientDeleteForm
+            clientUlid={clientUlid}
+            clientName={clientName}
+            signedContracts={signedContracts}
+          />
+        )}
       </div>
     </section>
   );
@@ -223,6 +238,7 @@ function ClientExport({ url }: { url: string }) {
 
 const FIELD = 'confirmacao';
 const FIELD_ID = 'confirmacao';
+const CONTRACTS_ID = 'contratos-baixados';
 
 /**
  * "Excluir definitivamente": o nome digitado (exato, como no Laravel) e a confirmação num diálogo
@@ -234,8 +250,9 @@ const FIELD_ID = 'confirmacao';
 const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
   clientUlid,
   clientName,
+  signedContracts,
   connection,
-}: { clientUlid: string; clientName: string } & ConnectionProp) {
+}: { clientUlid: string; clientName: string; signedContracts: number } & ConnectionProp) {
   const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<FormState>(
     connection,
     excluirCliente.bind(null, clientUlid),
@@ -251,12 +268,20 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
   const returnFocus = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const errors = fieldErrors(state, FIELD);
+  const contractErrors = fieldErrors(state, SIGNED_CONTRACTS_FIELD);
+  const contractsRef = useRef<HTMLInputElement>(null);
 
   // A recusa (nome errado, vazio) leva o foco ao campo: quem usa teclado ou leitor de tela ouve o
   // erro ligado a ele e corrige ali (nunca o `<body>`).
   useEffect(() => {
     if (state !== null && !state.ok && (state.errors[FIELD]?.length ?? 0) > 0) {
       inputRef.current?.focus();
+    } else if (
+      state !== null &&
+      !state.ok &&
+      (state.errors[SIGNED_CONTRACTS_FIELD]?.length ?? 0) > 0
+    ) {
+      contractsRef.current?.focus();
     }
   }, [state]);
 
@@ -305,7 +330,15 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
       data-testid="client-delete-form"
     >
       <p className="text-sm text-rose-700 dark:text-rose-300">{LGPD_TEXTS.deleteWarning}</p>
-      <FormAlerts state={state} fields={[FIELD]} className="" />
+      {signedContracts > 0 && (
+        <p
+          className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 [overflow-wrap:anywhere] dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
+          data-testid="client-delete-signed-contracts"
+        >
+          {signedContractsWarning(signedContracts)}
+        </p>
+      )}
+      <FormAlerts state={state} fields={[FIELD, SIGNED_CONTRACTS_FIELD]} className="" />
       <div className="min-w-0">
         <Label htmlFor={FIELD_ID}>{LGPD_TEXTS.confirmLabel}</Label>
         <Input
@@ -323,6 +356,19 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
         />
         <FieldError id={FIELD_ID} messages={errors} />
       </div>
+      {signedContracts > 0 && (
+        <div className="min-w-0">
+          <Checkbox
+            {...fieldA11y(CONTRACTS_ID, contractErrors)}
+            ref={contractsRef}
+            name={SIGNED_CONTRACTS_FIELD}
+            value="1"
+            className="items-start [overflow-wrap:anywhere]"
+            label={COMMERCIAL_LGPD_TEXT.checkboxLabel}
+          />
+          <FieldError id={CONTRACTS_ID} messages={contractErrors} />
+        </div>
+      )}
       {lostAlert}
       <SubmitButton
         ref={submitRef}

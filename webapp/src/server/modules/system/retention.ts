@@ -5,12 +5,14 @@ import { PASSWORD_RESET_TTL_MS } from '@/server/auth/tokens';
 import { getDb } from '@/server/db/client';
 import {
   activityLog,
+  commercialOtpChallenges,
   passwordResetTokens,
   publishLogs,
   ReportRequestStatus,
   reportRequests,
 } from '@/server/db/schema';
 import type { Logger } from '@/server/lib/logger';
+import { COMMERCIAL_OTP_RETENTION_DAYS } from '@/shared/rules/commercial/routines';
 import {
   AUDIT_RETENTION_DAYS,
   FAILED_REPORT_REQUEST_RETENTION_DAYS,
@@ -33,7 +35,11 @@ import {
  * - pedidos de redefinição de senha vencidos (mais de 60 minutos, `password_reset_tokens`): o
  *   Laravel só os apagava no `auth:clear-resets`, que nunca foi agendado; aqui o e-mail de quem
  *   pediu e não usou não fica guardado para sempre (LGPD; a exclusão definitiva do cliente apaga
- *   os da pessoa removida na hora, §30). Uma linha por e-mail: um comando só, sem lotes.
+ *   os da pessoa removida na hora, §30). Uma linha por e-mail: um comando só, sem lotes;
+ * - desafios de código do comercial (`commercial_otp_challenges`) com mais de 30 dias (Fase 3,
+ *   A.11 e G.7; passo C8): o desafio só serve na hora do aceite ou da assinatura. Não toca em
+ *   eventos nem em aceites — a prova fica no aceite, no signatário e na trilha; a FK
+ *   `otp_challenge_id` deles vira nulo (`on delete set null`, permitido pelos gatilhos).
  *
  * Tudo em lotes de 1.000 linhas por comando (`DELETE … WHERE id IN (SELECT … LIMIT 1000 FOR
  * UPDATE SKIP LOCKED)`), cada um na própria transação curta: nada de trava longa nem transação
@@ -124,6 +130,22 @@ export async function pruneFailedReportRequests(
   );
 }
 
+/** Desafios de código do comercial com mais de 30 dias (Fase 3, passo C8). */
+export async function pruneCommercialOtpChallenges(
+  now: Date,
+  options: BatchPruneOptions = {},
+): Promise<{ deleted: number; batches: number; complete: boolean }> {
+  return pruneInBatches(
+    {
+      table: commercialOtpChallenges,
+      id: commercialOtpChallenges.id,
+      createdAt: commercialOtpChallenges.createdAt,
+    },
+    retentionCutoff(now, COMMERCIAL_OTP_RETENTION_DAYS),
+    options,
+  );
+}
+
 /** Pedidos de redefinição de senha que já não valem (o corte é a validade do token). */
 export async function pruneExpiredPasswordResets(now: Date): Promise<number> {
   const deleted = await getDb()
@@ -138,6 +160,8 @@ export interface RetentionOutcome {
   auditLog: number;
   failedReportRequests: number;
   expiredPasswordResets: number;
+  /** Desafios de código do comercial com mais de 30 dias (Fase 3, passo C8). */
+  commercialOtpChallenges: number;
   /** Alguma tabela parou no teto de lotes (o resto sai no próximo disparo). */
   incomplete: string[];
 }
@@ -165,10 +189,16 @@ export async function runLogRetention(deps: {
   );
   const resets = await pruneExpiredPasswordResets(deps.now);
   deps.logger.info({ removidos: resets }, 'Limpeza: pedidos de redefinição de senha vencidos');
+  const challenges = await pruneCommercialOtpChallenges(deps.now, deps.batch);
+  deps.logger.info(
+    { removidos: challenges.deleted, lotes: challenges.batches },
+    'Limpeza: desafios de código do comercial com mais de 30 dias',
+  );
   const incomplete = [
     publish.complete ? null : 'publish_logs',
     audit.complete ? null : 'activity_log',
     requests.complete ? null : 'report_requests',
+    challenges.complete ? null : 'commercial_otp_challenges',
   ].filter((name): name is string => name !== null);
   if (incomplete.length > 0) {
     deps.logger.warn(
@@ -181,6 +211,7 @@ export async function runLogRetention(deps: {
     auditLog: audit.deleted,
     failedReportRequests: requests.deleted,
     expiredPasswordResets: resets,
+    commercialOtpChallenges: challenges.deleted,
     incomplete,
   };
 }

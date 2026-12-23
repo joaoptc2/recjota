@@ -17,6 +17,9 @@ import {
   clients,
   clientUser,
   cloudConnections,
+  commercialLeads,
+  contracts,
+  contractVersions,
   galleries,
   galleryDownloads,
   galleryItems,
@@ -29,6 +32,9 @@ import {
   passwordResetTokens,
   postMedia,
   posts,
+  quoteAcceptances,
+  quotes,
+  quoteVersions,
   reportRequests,
   reports,
   socialAccounts,
@@ -48,6 +54,7 @@ import { NotFoundError } from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { type ClientMailMarkers, purgeClientMailJobs } from '@/server/mail/purge';
 import { forgetClientCloudImports } from '@/server/modules/cloud/import';
+import { leadStorageFolder } from '@/server/modules/commercial/actions/erase-lead';
 import { purgeAccountWebhookJobs } from '@/server/modules/instagram/webhook';
 import { cloudPublishTempRelative } from '@/server/modules/media/public-url';
 import { forgetClientMetricsSummaries } from '@/server/modules/metrics/summary';
@@ -152,7 +159,56 @@ async function filesOfClient(tx: DbOrTx, clientId: number, logoPath: string | nu
     paths.add(value);
   }
   if (logoPath) paths.add(logoPath);
+  for (const value of await commercialPathsOfClient(tx, clientId)) {
+    paths.add(value);
+  }
   return [...paths];
+}
+
+/**
+ * Os arquivos do comercial do cliente (Fase 3, ESPEC A.14; passo C9), lidos na transação: os PDFs
+ * das versões enviadas, os comprovantes e os anexos do aceite informado, os PDFs das versões do
+ * contrato e os assinados. Quase todos ficam em `clients/<id>/comercial/` e saem com a pasta; o
+ * orçamento feito ainda como contato guarda o PDF e o anexo em `agencia/contatos/<ulid>/`, e esses
+ * saem um a um (e a pasta do contato convertido sai inteira, `convertedLeadFolders`).
+ */
+async function commercialPathsOfClient(tx: DbOrTx, clientId: number): Promise<string[]> {
+  const versionPaths = await tx
+    .select({ pdf: quoteVersions.pdfPath })
+    .from(quoteVersions)
+    .innerJoin(quotes, eq(quotes.id, quoteVersions.quoteId))
+    .where(and(eq(quotes.clientId, clientId), isNotNull(quoteVersions.pdfPath)));
+  const acceptancePaths = await tx
+    .select({
+      receipt: quoteAcceptances.receiptPdfPath,
+      evidence: quoteAcceptances.reportedEvidencePath,
+    })
+    .from(quoteAcceptances)
+    .innerJoin(quotes, eq(quotes.id, quoteAcceptances.quoteId))
+    .where(eq(quotes.clientId, clientId));
+  const contractPaths = await tx
+    .select({ pdf: contractVersions.pdfPath, final: contractVersions.finalPdfPath })
+    .from(contractVersions)
+    .innerJoin(contracts, eq(contracts.id, contractVersions.contractId))
+    .where(eq(contracts.clientId, clientId));
+  const paths: string[] = [];
+  for (const row of versionPaths) {
+    if (row.pdf) paths.push(row.pdf);
+  }
+  for (const row of acceptancePaths) {
+    if (row.receipt) paths.push(row.receipt);
+    if (row.evidence) paths.push(row.evidence);
+  }
+  for (const row of contractPaths) {
+    if (row.pdf) paths.push(row.pdf);
+    if (row.final) paths.push(row.final);
+  }
+  return paths;
+}
+
+/** As pastas `agencia/contatos/<ulid>` dos contatos que viraram este cliente (saem inteiras). */
+export function convertedLeadFolders(leadUlids: readonly string[]): string[] {
+  return leadUlids.map((ulid) => leadStorageFolder(ulid));
 }
 
 /** Apaga os arquivos depois do commit; o que falhar fica para a varredura (só registra). */
@@ -160,9 +216,21 @@ export async function eraseClientFiles(
   clientId: number,
   paths: readonly string[],
   log: Logger = rootLogger,
+  /** Pastas fora de `clients/<id>` que saem inteiras (a do contato convertido, Fase 3). */
+  trees: readonly string[] = [],
 ): Promise<number> {
   const storage = getStorage();
   let removed = 0;
+  for (const tree of trees) {
+    try {
+      removed += await storage.removeTree(tree);
+    } catch (error) {
+      log.warn(
+        { err: error, client_id: clientId },
+        'Exclusão LGPD: pasta do contato convertido não apagada (fica para a limpeza)',
+      );
+    }
+  }
   for (const relative of paths) {
     if (insideClientFolder(relative, clientId)) {
       continue; // sai com a pasta inteira, abaixo (contado lá)
@@ -215,6 +283,10 @@ const CLIENT_ROWS_LOCK_ORDER = [
   campaigns,
   calendarEvents,
   reportRequests,
+  // Comercial (Fase 3, ESPEC A.14; passo C9): o orçamento antes do contrato, como os casos de uso
+  // (quotes → quote_versions → contracts → …); o resto do comercial sai em cascata.
+  quotes,
+  contracts,
   clientSettings,
 ] as const;
 
@@ -259,6 +331,20 @@ export async function eraseClient(
       .select({ ulid: galleries.ulid })
       .from(galleries)
       .where(eq(galleries.clientId, client.id));
+    // O comercial dele (Fase 3, passo C9): os e-mails do orçamento e do contrato levam o ULID do
+    // documento nos dados, e os do tempo de contato, o do contato (que vira este cliente).
+    const quoteUlids = await tx
+      .select({ ulid: quotes.ulid })
+      .from(quotes)
+      .where(eq(quotes.clientId, client.id));
+    const contractUlids = await tx
+      .select({ ulid: contracts.ulid })
+      .from(contracts)
+      .where(eq(contracts.clientId, client.id));
+    const leadUlids = await tx
+      .select({ ulid: commercialLeads.ulid })
+      .from(commercialLeads)
+      .where(eq(commercialLeads.convertedClientId, client.id));
     // As contas do Instagram dele (também as desconectadas): os eventos do webhook na fila e o @
     // delas no texto do alerta de tokens vencendo.
     const accounts = await tx
@@ -338,22 +424,24 @@ export async function eraseClient(
       .select({ createdAt: notifications.createdAt })
       .from(notifications)
       .where(citedByAlert);
-    await tx
-      .delete(notifications)
-      .where(
-        or(
-          exclusiveIds.length > 0
-            ? and(
-                eq(notifications.notifiableType, MorphType.User),
-                inArray(notifications.notifiableId, exclusiveIds),
-              )
-            : sql`false`,
-          sql`${notifications.data} ->> 'client_ulid' = ${client.ulid}`,
-          sql`${notifications.data} ->> 'post_ulid' in (select ${posts.ulid} from ${posts} where ${posts.clientId} = ${client.id})`,
-          sql`${notifications.data} ->> 'report_ulid' in (select ${reports.ulid} from ${reports} where ${reports.clientId} = ${client.id})`,
-          citedByAlert,
-        ),
-      );
+    await tx.delete(notifications).where(
+      or(
+        exclusiveIds.length > 0
+          ? and(
+              eq(notifications.notifiableType, MorphType.User),
+              inArray(notifications.notifiableId, exclusiveIds),
+            )
+          : sql`false`,
+        sql`${notifications.data} ->> 'client_ulid' = ${client.ulid}`,
+        sql`${notifications.data} ->> 'post_ulid' in (select ${posts.ulid} from ${posts} where ${posts.clientId} = ${client.id})`,
+        sql`${notifications.data} ->> 'report_ulid' in (select ${reports.ulid} from ${reports} where ${reports.clientId} = ${client.id})`,
+        // Comercial (Fase 3): avisos do orçamento e do contrato, e os do tempo de contato.
+        sql`${notifications.data} ->> 'quote_ulid' in (select ${quotes.ulid} from ${quotes} where ${quotes.clientId} = ${client.id})`,
+        sql`${notifications.data} ->> 'contract_ulid' in (select ${contracts.ulid} from ${contracts} where ${contracts.clientId} = ${client.id})`,
+        sql`${notifications.data} ->> 'lead_ulid' in (select ${commercialLeads.ulid} from ${commercialLeads} where ${commercialLeads.convertedClientId} = ${client.id})`,
+        citedByAlert,
+      ),
+    );
 
     // Auditoria: a do cliente e dos registros dele (o mesmo conjunto que a exportação leva) e a
     // dos usuários removidos (CLIENTES-301, MIDIA-404). Fica só o `erase`, gravado abaixo.
@@ -402,6 +490,9 @@ export async function eraseClient(
       ...postUlids.map((row) => row.ulid),
       ...reportUlids.map((row) => row.ulid),
       ...galleryUlids.map((row) => row.ulid),
+      ...quoteUlids.map((row) => row.ulid),
+      ...contractUlids.map((row) => row.ulid),
+      ...leadUlids.map((row) => row.ulid),
     ]);
     const markers: ClientQueueMarkers = {
       mail: {
@@ -413,10 +504,11 @@ export async function eraseClient(
       accounts: new Set(accounts.map((row) => row.externalId)),
       expiringTokensAlertAt: new Set(alertTimes.map((row) => toLaravelIso8601(row.createdAt))),
     };
-    return { name: client.name, paths, people: activePeople, markers };
+    const trees = convertedLeadFolders(leadUlids.map((row) => row.ulid));
+    return { name: client.name, paths, trees, people: activePeople, markers };
   });
 
-  const files = await eraseClientFiles(clientId, outcome.paths, log);
+  const files = await eraseClientFiles(clientId, outcome.paths, log, outcome.trees);
   const queued = await purgeQueuedClientJobs(clientId, outcome.markers, log);
   log.info(
     {

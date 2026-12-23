@@ -13,14 +13,25 @@ export function currentPasswordPolicy(): PasswordPolicyOptions {
 }
 
 /**
- * Que links a revogação ao perder acesso desativou (G8): o texto cita só as áreas que tinham link.
- * Sem galeria, o texto é o de antes ("os links de aprovação").
+ * Que links a revogação ao perder acesso desativou (G8; comerciais no passo C9): o texto cita só
+ * as áreas que tinham link. Sem galeria nem comercial, o texto é o de antes ("os links de
+ * aprovação").
  */
-export function revokedLinksNoun(revoked: { approvalLinks: number; galleryLinks: number }): string {
-  if (revoked.galleryLinks > 0 && revoked.approvalLinks > 0) {
-    return 'links de aprovação e de galeria';
+export function revokedLinksNoun(revoked: {
+  approvalLinks: number;
+  galleryLinks: number;
+  commercialLinks?: number;
+}): string {
+  const areas = [
+    revoked.approvalLinks > 0 ? 'de aprovação' : null,
+    revoked.galleryLinks > 0 ? 'de galeria' : null,
+    (revoked.commercialLinks ?? 0) > 0 ? 'de orçamento ou contrato' : null,
+  ].filter((area): area is string => area !== null);
+  if (areas.length === 0) {
+    return 'links de aprovação';
   }
-  return revoked.galleryLinks > 0 ? 'links de galeria' : 'links de aprovação';
+  const last = areas.pop() as string;
+  return areas.length === 0 ? `links ${last}` : `links ${areas.join(', ')} e ${last}`;
 }
 
 /**

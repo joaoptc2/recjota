@@ -201,7 +201,7 @@ describe('links de galeria de quem perde o acesso', () => {
         now: T1,
       }),
     );
-    expect(counted).toEqual({ approvalLinks: 0, galleryLinks: 1 });
+    expect(counted).toEqual({ approvalLinks: 0, galleryLinks: 1, commercialLinks: 0 });
     expect((await reviewerRow(s.bonsaiLink.id)).linkRevokedAt).toEqual(T1);
     expect((await reviewerRow(s.acmeLink.id)).linkRevokedAt).toBeNull();
     // De novo: nada (já está desativado).
@@ -209,11 +209,11 @@ describe('links de galeria de quem perde o acesso', () => {
       await withTransaction((tx) =>
         revokePublicLinksOfEmail(tx, { email: s.approver.email, clientIds: 'all', now: T1 }),
       ),
-    ).toEqual({ approvalLinks: 0, galleryLinks: 1 });
+    ).toEqual({ approvalLinks: 0, galleryLinks: 1, commercialLinks: 0 });
     expect(
       await withTransaction((tx) =>
         revokePublicLinksOfEmail(tx, { email: s.approver.email, clientIds: 'all', now: T1 }),
       ),
-    ).toEqual({ approvalLinks: 0, galleryLinks: 0 });
+    ).toEqual({ approvalLinks: 0, galleryLinks: 0, commercialLinks: 0 });
   });
 });
