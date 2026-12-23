@@ -20,6 +20,7 @@ import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { formatDocumentNumber } from '@/shared/rules/document-number';
 import { isKnownTimeZone } from '@/shared/rules/timezones';
 import { convertLeadSchema } from '@/shared/schemas/commercial';
+import { billingReleaseActor, onQuoteBillingReleased } from '../billing-release';
 import { appendCommercialEvent, leadDocumentKey, userActor } from '../events';
 import { convertedLeadConflict, findLeadByUlid, leadRecord } from '../lead-records';
 
@@ -40,7 +41,8 @@ import { convertedLeadConflict, findLeadByUlid, leadRecord } from '../lead-recor
  *   responsável (se pedido e se ele é gestor ou criador: owner e admin já veem todos) → contato
  *   `converted`. Na mesma transação: auditoria do contato (com o `client_id`, que a exclusão LGPD
  *   do cliente usa) e o evento `lead.converted`.
- * - Na Fase 4, aqui entra o gancho `materializeReleasedQuote` dos orçamentos liberados (F4-8).
+ * - Na Fase 4 (F4-8), os orçamentos do contato que já estavam liberados ganham a cobrança aqui
+ *   (`onQuoteBillingReleased` → `materializeReleasedQuote`), depois de gravar o cliente.
  */
 
 async function clientWithDocument(document: string): Promise<{ name: string } | undefined> {
@@ -122,7 +124,7 @@ export async function convertLeadToClient(
       throw new ConflictError(COMMERCIAL_MESSAGES.leads.conflict);
     }
     const leadQuotes = await tx
-      .select({ id: quotes.id })
+      .select({ id: quotes.id, billingReleasedAt: quotes.billingReleasedAt })
       .from(quotes)
       .where(eq(quotes.leadId, lead.id))
       .orderBy(asc(quotes.id))
@@ -153,6 +155,13 @@ export async function convertLeadToClient(
 
     if (leadQuotes.length > 0) {
       await tx.update(quotes).set({ clientId: client.id }).where(eq(quotes.leadId, lead.id));
+    }
+    // F4-8: o orçamento do contato aceito (sem contrato) já estava liberado, mas sem cliente não
+    // havia a quem cobrar. Com o cliente gravado, a cobrança nasce aqui, na mesma transação e
+    // depois das travas dos orçamentos (já seguros acima, em ordem de id).
+    const release = billingReleaseActor(ctx);
+    for (const released of leadQuotes.filter((row) => row.billingReleasedAt !== null)) {
+      await onQuoteBillingReleased(tx, released.id, release);
     }
 
     if (data.grantAccessToOwner && lead.ownerUserId !== null) {

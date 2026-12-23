@@ -144,6 +144,8 @@ export interface FinanceDailyCounts {
   endAlerts: number;
   /** Divergências da conferência. */
   issues: number;
+  /** Orçamentos liberados que a rede de segurança do F4-8 transformou em cobrança agora. */
+  materialized: number;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -179,7 +181,11 @@ export function financeDailySummary(counts: FinanceDailyCounts): string {
     counts.locked + counts.failed === 0
       ? ''
       : ` ${plural(counts.locked + counts.failed, 'fee ou aviso ficou', 'fees ou avisos ficaram')} para a próxima execução (veja o log do worker).`;
-  return `${generated}; ${alerts}; ${check}.${pending}`;
+  const materialized =
+    counts.materialized === 0
+      ? ''
+      : ` ${plural(counts.materialized, 'orçamento liberado virou cobrança', 'orçamentos liberados viraram cobrança')} pela rede de segurança.`;
+  return `${generated}; ${alerts}; ${check}.${materialized}${pending}`;
 }
 
 export const FINANCE_DAILY_TEXT = Object.freeze({

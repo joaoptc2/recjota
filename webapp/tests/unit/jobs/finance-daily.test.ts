@@ -16,6 +16,7 @@ import {
   FINANCE_DAILY_STATUS,
   FINANCE_HEARTBEAT_NAME,
   FINANCE_HEARTBEAT_STALE_HOURS,
+  type FinanceDailyCounts,
   financeCheckLine,
   financeDailyStatus,
   financeDailySummary,
@@ -32,7 +33,7 @@ import { isInstagramRoutine } from '@/shared/rules/instagram-mode';
  * `tests/integration/finance/daily.test.ts`.
  */
 
-const ZERO = {
+const ZERO: FinanceDailyCounts = {
   generated: 0,
   recurrences: 0,
   locked: 0,
@@ -40,6 +41,7 @@ const ZERO = {
   adjustmentAlerts: 0,
   endAlerts: 0,
   issues: 0,
+  materialized: 0,
 };
 
 describe('agendador financeiro-diario', () => {
@@ -169,6 +171,13 @@ describe('batimento e resumo', () => {
       '3 parcelas de fee geradas (2 fees); 1 aviso de reajuste e 1 de fim; a conferência achou 2 divergências: rode cli finance:check para ver quais. 1 fee ou aviso ficou para a próxima execução (veja o log do worker).',
     );
     expect(busy).not.toMatch(/R\$|@/);
+    // F4-8: a rede de segurança só aparece quando materializou algo (só a contagem).
+    expect(financeDailySummary({ ...ZERO, materialized: 2 })).toBe(
+      'Nenhuma parcela de fee nova; 0 avisos de reajuste e nenhum de fim; conferência sem divergência. 2 orçamentos liberados viraram cobrança pela rede de segurança.',
+    );
+    expect(financeDailySummary({ ...ZERO, materialized: 1 })).toContain(
+      ' 1 orçamento liberado virou cobrança pela rede de segurança.',
+    );
   });
 
   it('linha da conferência para o terminal e contagem por tipo', () => {

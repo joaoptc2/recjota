@@ -33,7 +33,9 @@ export async function generateMetadata({
  * `/painel/galerias/nova?cliente=` (ESPEC-FASES-2-4, F.2.1-A e F.6.1): `galleries.manage` (sem
  * ela → 403); o cliente sugerido pelo `?cliente=` (alheio → 403, inexistente → 404). Padrões:
  * escolha em 7 dias às 18:00 do cliente e disponível por 90 dias (decisão G-D9). No sucesso, a
- * página da galeria com "Galeria criada. Agora envie as fotos."
+ * página da galeria com "Galeria criada. Agora envie as fotos." Com contrato assinado que traz
+ * fotos incluídas (passo C12), o formulário oferece "Usar o combinado do contrato: …"; sem
+ * JavaScript o atalho reabre a página com `?pacote=contrato` e os campos já preenchidos.
  */
 export default async function NewGalleryPage({ searchParams }: { searchParams: Query }) {
   const ctx = await requireAgencyContext();
@@ -68,13 +70,14 @@ export default async function NewGalleryPage({ searchParams }: { searchParams: Q
               timeZoneLabel={timezoneLabel(page.timeZone)}
               submitLabel="Criar galeria"
               cancelHref={back}
+              contractOffers={page.contractOffers}
               initial={{
                 title: '',
                 mode: GalleryMode.Selection,
                 sessionDate: '',
-                includedCount: '',
-                allowExtras: true,
-                extraPrice: '',
+                includedCount: page.contractPrefill?.includedCount ?? '',
+                allowExtras: page.contractPrefill?.allowExtras ?? true,
+                extraPrice: page.contractPrefill?.extraPrice ?? '',
                 dueLocal: page.defaults.dueLocal,
                 deadlineRule: GalleryDeadlineRule.KeepOpen,
                 expiresOn: page.defaults.expiresOn,

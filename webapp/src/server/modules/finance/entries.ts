@@ -498,3 +498,6 @@ export async function reopenEntry(
   });
   return { entry, message: FINANCE_CORE_MESSAGES.entryReopened };
 }
+
+/** **Definir vencimento** da parcela "na entrega" (F4-8): o caso de uso mora em `from-quote.ts`. */
+export { setInstallmentDueDate } from './from-quote';

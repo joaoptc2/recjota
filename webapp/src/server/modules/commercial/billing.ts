@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, gt, isNotNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, or } from 'drizzle-orm';
 import type { DbOrTx } from '@/server/db/client';
 import {
   contracts,
@@ -288,4 +288,51 @@ export async function activeCommercialTermsOfClient(
     terms: row.version.terms,
     entitlements: entitlementsFromTerms(row.version.terms),
   };
+}
+
+/**
+ * `activeCommercialTermsOfClient` de vários clientes numa consulta (F4-8/C12: a "Nova galeria"
+ * oferece o combinado de cada cliente do seletor). Mesma escolha: por cliente, o contrato assinado
+ * mais recente (`signed_at` e depois id, decrescentes). Clientes sem contrato assinado ficam fora.
+ * Os ids vêm de quem chamou, já com o escopo de tenant aplicado.
+ */
+export async function activeCommercialTermsOfClients(
+  db: DbOrTx,
+  clientIds: readonly number[],
+): Promise<Map<number, ActiveCommercialTerms>> {
+  const result = new Map<number, ActiveCommercialTerms>();
+  if (clientIds.length === 0) {
+    return result;
+  }
+  const rows = await db
+    .select({ contract: contracts, version: contractVersions })
+    .from(contracts)
+    .innerJoin(
+      contractVersions,
+      and(
+        eq(contractVersions.contractId, contracts.id),
+        eq(contractVersions.status, ContractVersionStatus.Signed),
+      ),
+    )
+    .where(
+      and(
+        inArray(contracts.clientId, [...new Set(clientIds)]),
+        eq(contracts.status, ContractStatus.Signed),
+      ),
+    )
+    .orderBy(asc(contracts.clientId), desc(contracts.signedAt), desc(contracts.id));
+  for (const row of rows) {
+    const clientId = row.contract.clientId;
+    if (clientId === null || result.has(clientId)) {
+      continue;
+    }
+    result.set(clientId, {
+      contractUlid: row.contract.ulid,
+      version: row.version.version,
+      signedAt: row.contract.signedAt,
+      terms: row.version.terms,
+      entitlements: entitlementsFromTerms(row.version.terms),
+    });
+  }
+  return result;
 }
