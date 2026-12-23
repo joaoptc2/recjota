@@ -53,6 +53,8 @@ vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHea
 
 setupTemporaryStorage('rj-contratos-final-');
 
+const chromium = await resolveChromiumExecutable();
+
 /** Renderizador falso: o "PDF" carrega o hash do HTML (muda quando o HTML muda). */
 function fakeRenderer(seen: PdfRenderInput[]) {
   return {
@@ -222,7 +224,6 @@ describe('PDF final e verificação', () => {
     );
   });
 
-  const chromium = resolveChromiumExecutable();
   it.skipIf(chromium === null && !isCi())(
     'pelo Chromium de verdade: o PDF final é um PDF, sem requisição de rede, e o hash gravado é o do arquivo',
     async () => {
