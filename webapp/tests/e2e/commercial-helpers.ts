@@ -176,8 +176,9 @@ export function linkInWhatsApp(href: string, prefix: '/orcamento/' | '/contrato/
 }
 
 /**
- * CNPJ válido na contratada (Configurações › Comercial do banco do e2e): o da marca falha o dígito
- * verificador e o envio do orçamento bloquearia (pendência registrada no C5). Idempotente.
+ * CNPJ válido na contratada (Configurações › Comercial do banco do e2e): as configurações nascem
+ * sem CNPJ (decisão C-D16) e, sem um válido, o envio do orçamento e do contrato bloqueia.
+ * Idempotente.
  */
 export async function ensureValidContractor(): Promise<void> {
   await withDatabase(async (db) => {

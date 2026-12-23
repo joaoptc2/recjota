@@ -41,6 +41,7 @@ const COUNTS = {
   adjustmentAlerts: 0,
   endAlerts: 0,
   issues: 0,
+  materialized: 0,
 };
 
 async function ownerPanel(): Promise<SystemHealthPanel> {

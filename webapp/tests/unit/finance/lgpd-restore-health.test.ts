@@ -162,8 +162,13 @@ describe('Saúde do sistema: "Rotina do financeiro"', () => {
       issues: 2,
       locked: 0,
       failed: 0,
+      materialized: 0,
     };
     expect(financeDivergenceCount('divergencia', financeDailySummary(counts))).toBe(2);
+    // O resumo com a rede de segurança do F4-8 (orçamentos liberados que viraram cobrança agora).
+    expect(
+      financeDivergenceCount('divergencia', financeDailySummary({ ...counts, materialized: 3 })),
+    ).toBe(2);
     expect(
       financeDivergenceCount('divergencia', financeDailySummary({ ...counts, issues: 1 })),
     ).toBe(1);
