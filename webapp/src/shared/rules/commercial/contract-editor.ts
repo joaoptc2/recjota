@@ -271,6 +271,39 @@ export function contractDraftPayload(input: {
   };
 }
 
+/**
+ * Corpo do envio do contrato (`sendContractSchema` sem o `contractUlid`, que a
+ * Server Action amarrada já leva). O `lockVersion` é o que o salvamento logo
+ * antes devolveu: o estado do componente só muda no próximo render, e mandar o
+ * valor da tela dava 409 ("Outra pessoa salvou este contrato…") em todo envio
+ * (achado do e2e do C13).
+ */
+export function contractSendPayload(refs: {
+  versionUlid: string;
+  savedLockVersion: number;
+}): Record<string, unknown> {
+  return {
+    versionUlid: refs.versionUlid,
+    lockVersion: refs.savedLockVersion,
+    authorRightsAttested: true,
+  };
+}
+
+/**
+ * Salva e, se deu certo, envia com o `lockVersion` que o salvamento devolveu.
+ * `save` devolve `null` quando falhou (o erro já foi mostrado); aí não envia.
+ */
+export async function saveThenSend<T>(
+  save: () => Promise<number | null>,
+  send: (savedLockVersion: number) => Promise<T>,
+): Promise<T | null> {
+  const saved = await save();
+  if (saved === null) {
+    return null;
+  }
+  return send(saved);
+}
+
 /** Id do campo na tela para um caminho de erro ("terms.payment.lateFeeBps" → "c-terms-payment-lateFeeBps"). */
 export function contractFieldId(path: string): string {
   return `c-${path.replace(/[^a-zA-Z0-9]+/g, '-')}`;

@@ -100,7 +100,8 @@ export default async function QuoteDetailPage({
             <Badge classes={QUOTE_STATUS_BADGES[page.status]} data-testid="quote-status">
               {QuoteStatus.label(page.status)}
             </Badge>
-            <span>
+            {/* Nome longo sem espaço (até 120 caracteres) quebra aqui, sem rolagem lateral (C13). */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">
               {page.party.kind === 'client' ? M.partyClient : M.partyLead}:{' '}
               {page.party.href === null ? (
                 page.party.name

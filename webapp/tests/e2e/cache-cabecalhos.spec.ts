@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
+import { seedQuote } from './commercial-helpers';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
 import { GALLERY_PIN, reviewerLastOpenedAt, seedGallery } from './gallery-helpers';
 import { planningClient, suffix } from './planning-helpers';
@@ -21,6 +22,12 @@ import { planningClient, suffix } from './planning-helpers';
  *   'none'`; a página tem `<meta name="referrer">`; a prova sai `nosniff` e `private, max-age=600`;
  *   sem o cookie da sessão (ou antes da liberação) o arquivo dá 404; e abrir a página sem JS (a
  *   prévia do WhatsApp, um robô) não conta como "abriu".
+ * - Comercial (ESPEC-FASES-2-4, A.4 e D.3, passo C13): `/orcamento/<token>`, `/contrato/<token>` e
+ *   `/verificar/<código>` são prefixos de token — `no-referrer`, `X-Robots-Tag`, `DENY`,
+ *   `frame-ancestors 'none'`, `no-store` e nenhum cookie, no 200 e no 404. O formulário
+ *   `/verificar` (sem código no caminho) fica com os cabeçalhos comuns, mas também `no-store`; um
+ *   código válido em `?codigo=` vai por redirecionamento para `/verificar/<código>`. O contrato de
+ *   verdade (200) é conferido em `comercial-contrato.spec.ts`, que gera o link pela tela.
  */
 
 async function uniquePng(): Promise<Buffer> {
@@ -216,4 +223,52 @@ test('galeria por link: página e arquivos com no-referrer, X-Robots-Tag, X-Fram
   const early = await fetchFile(download, 'same-origin');
   expect(early.status).toBe(404);
   expectTokenHeaders(early.headers, download);
+});
+
+test('comercial por link: /orcamento/, /contrato/ e /verificar/ com no-referrer, X-Robots-Tag, DENY, frame-ancestors none, no-store e sem cookie (200 e 404); /verificar sem código só no-store', async ({
+  page,
+}) => {
+  const quote = await seedQuote('sent', 'c13cab');
+  const randomToken = () => randomBytes(32).toString('hex');
+
+  const expectTokenPage = (headers: Record<string, string>, what: string) => {
+    expect(headers['referrer-policy'], what).toBe('no-referrer');
+    expect(headers['x-robots-tag'], what).toBe('noindex, nofollow, noarchive');
+    expect(headers['x-frame-options'], what).toBe('DENY');
+    expect(headers['x-content-type-options'], what).toBe('nosniff');
+    expect(headers['content-security-policy'], what).toContain("frame-ancestors 'none'");
+    expect(headers['cache-control'], what).toContain('no-store');
+    expect(headers['set-cookie'], what).toBeUndefined();
+  };
+
+  for (const [url, status] of [
+    [`/orcamento/${quote.token}`, 200],
+    [`/orcamento/${randomToken()}`, 404],
+    [`/contrato/${randomToken()}`, 404],
+    // Código inexistente: a página responde igual à de um código malformado (sem enumerar).
+    ['/verificar/ZZZZ-ZZZZ-ZZZZ-ZZZZ', null],
+    ['/verificar/nao-e-um-codigo', null],
+  ] as const) {
+    const response = await page.request.get(url, { maxRedirects: 0 });
+    if (status !== null) {
+      expect(response.status(), url).toBe(status);
+    }
+    expectTokenPage(response.headers(), url);
+  }
+
+  // O formulário não leva token no caminho: cabeçalhos comuns, mas nada em cache e nenhum cookie.
+  const form = await page.request.get('/verificar', { maxRedirects: 0 });
+  expect(form.status()).toBe(200);
+  expect(form.headers()['cache-control']).toContain('no-store');
+  expect(form.headers()['set-cookie']).toBeUndefined();
+  // Um código bem formado em ?codigo= não fica na URL do formulário: vai para /verificar/<código>.
+  const redirected = await page.request.get('/verificar?codigo=zzzz-zzzz-zzzz-zzzz', {
+    maxRedirects: 0,
+  });
+  expect([303, 307, 308]).toContain(redirected.status());
+  expect(redirected.headers().location).toMatch(/\/verificar\/[0-9A-Z-]{16,19}$/);
+
+  // No navegador, a página do orçamento também declara o referrer (prévia antes dos cabeçalhos).
+  await page.goto(`/orcamento/${quote.token}`);
+  await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
 });

@@ -49,6 +49,20 @@ function go(result: ActionResult<unknown>): void {
   }
 }
 
+/**
+ * Relê a página só quando a ação falhou. Usado nas ações que devolvem um link de uso único
+ * ("Orçamento enviado" com "Abrir WhatsApp"; "Assinar pela RecJota" com o link do contratante):
+ * no sucesso, reler a página trocava o editor pelo aviso "Esta versão já foi enviada" (ou tirava
+ * "Assinar pela RecJota" da tela) e o painel com o link sumia antes de a pessoa tocar nele — o link
+ * só volta essa vez (achado do e2e do C13). O painel tem "Abrir a página do orçamento" ou
+ * "Atualizar a página" para ver o resto já atualizado.
+ */
+function refreshUnlessOk(result: ActionResult<unknown>): void {
+  if (!result.ok) {
+    refresh();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Orçamento
 
@@ -72,7 +86,7 @@ export async function enviarOrcamento(
   input: unknown,
 ): Promise<ActionResult<SentQuoteData>> {
   const result = await sendQuoteAction(quoteUlid, input);
-  refresh();
+  refreshUnlessOk(result);
   return result;
 }
 
@@ -209,7 +223,7 @@ export async function confirmarAssinaturaDaAgencia(
   formData: FormData,
 ): Promise<ActionResult<AgencySignedData>> {
   const result = await confirmAgencySignatureAction(contractUlid, formData);
-  refresh();
+  refreshUnlessOk(result);
   return result;
 }
 

@@ -17,6 +17,8 @@ import {
   contractDraftPayload,
   contractFieldId,
   contractIssueFieldId,
+  contractSendPayload,
+  saveThenSend,
 } from '@/shared/rules/commercial/contract-editor';
 import {
   type ContractTermsIssue,
@@ -157,7 +159,8 @@ export function ContractEditor(props: ContractEditorProps) {
     );
   }
 
-  async function runSave(): Promise<boolean> {
+  /** Salva; devolve o `lockVersion` novo, ou `null` se falhou (o erro já aparece na tela). */
+  async function runSave(): Promise<number | null> {
     const result = await callActionSafely(
       () =>
         props.save(
@@ -174,7 +177,7 @@ export function ContractEditor(props: ContractEditorProps) {
     );
     if (!result.ok) {
       fail(result);
-      return false;
+      return null;
     }
     const data = result.data as SavedContractData;
     setLockVersion(data.lockVersion);
@@ -184,7 +187,7 @@ export function ContractEditor(props: ContractEditorProps) {
     setErrors({});
     setGeneral(null);
     setStatus(result.message ?? null);
-    return true;
+    return data.lockVersion;
   }
 
   function onSave() {
@@ -213,30 +216,21 @@ export function ContractEditor(props: ContractEditorProps) {
     setAction('send');
     startTransition(async () => {
       // Salva antes: o envio congela o rascunho gravado, não o que está na tela.
-      const saved = await runSave();
-      if (!saved) {
-        setAction(null);
-        return;
-      }
-      const result = await callActionSafely(
-        () =>
-          props.send({
-            versionUlid: props.versionUlid,
-            lockVersion: lockVersionRef.current,
-            authorRightsAttested: true,
-          }),
-        QUOTE_CONNECTION_MESSAGES,
+      // O envio usa o `lockVersion` devolvido pelo salvamento, não o estado
+      // (que só muda no próximo render).
+      const result = await saveThenSend(runSave, (savedLockVersion) =>
+        callActionSafely(
+          () =>
+            props.send(contractSendPayload({ versionUlid: props.versionUlid, savedLockVersion })),
+          QUOTE_CONNECTION_MESSAGES,
+        ),
       );
       setAction(null);
-      if (!result.ok) {
+      if (result !== null && !result.ok) {
         fail(result);
       }
     });
   }
-
-  // O `lockVersion` novo do salvamento logo antes do envio (o estado só muda no próximo render).
-  const lockVersionRef = useRef(lockVersion);
-  lockVersionRef.current = lockVersion;
 
   return (
     <div ref={rootRef} className="space-y-8" data-testid="contract-editor">
