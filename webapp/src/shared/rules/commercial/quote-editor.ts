@@ -454,6 +454,27 @@ export function editorPayload(
   };
 }
 
+/**
+ * O objeto de `sendQuoteSchema` sem o `quoteUlid` (a Server Action o amarra): a versão, a trava
+ * otimista do último salvamento (o "Revisar e enviar" salva antes) e os destinatários, com o
+ * WhatsApp vazio como `null`. Sem o `lockVersion`, o Zod do servidor recusava todo envio pela tela
+ * como "página desatualizada" (achado do e2e do passo C13).
+ */
+export function sendPayload(
+  refs: { versionUlid: string; lockVersion: number },
+  recipients: ReadonlyArray<{ name: string; email: string; phone: string }>,
+): Record<string, unknown> {
+  return {
+    versionUlid: refs.versionUlid,
+    lockVersion: refs.lockVersion,
+    recipients: recipients.map((recipient) => ({
+      name: recipient.name,
+      email: recipient.email,
+      phone: recipient.phone.trim() === '' ? null : recipient.phone,
+    })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Condições: os blocos que faltam ("Adicionar bloco")
 

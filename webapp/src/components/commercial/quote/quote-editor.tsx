@@ -47,6 +47,7 @@ import {
   itemFromCatalog,
   liveTotals,
   missingConditionKeys,
+  sendPayload,
 } from '@/shared/rules/commercial/quote-editor';
 import { QUOTE_CONNECTION_MESSAGES } from '@/shared/rules/commercial/quote-screens';
 import { formatBrl } from '@/shared/rules/money';
@@ -340,15 +341,7 @@ export function QuoteEditor(props: QuoteEditorProps) {
     setAction('send');
     startTransition(async () => {
       const result = await callActionSafely(
-        () =>
-          props.send({
-            versionUlid: props.versionUlid,
-            recipients: recipients.map((recipient) => ({
-              name: recipient.name,
-              email: recipient.email,
-              phone: recipient.phone.trim() === '' ? null : recipient.phone,
-            })),
-          }),
+        () => props.send(sendPayload({ versionUlid: props.versionUlid, lockVersion }, recipients)),
         QUOTE_CONNECTION_MESSAGES,
       );
       setAction(null);
@@ -356,8 +349,11 @@ export function QuoteEditor(props: QuoteEditorProps) {
         const recipientErrors = Object.fromEntries(
           Object.entries(result.errors).filter(([path]) => path.startsWith('recipients')),
         );
+        // A trava otimista (outra aba salvou) não é pendência do orçamento: vai para o aviso geral
+        // com "Recarregar a página".
+        const stale = result.errors.lockVersion !== undefined;
         const blockerEntries = Object.entries(result.errors).filter(
-          ([path]) => !path.startsWith('recipients') && path !== '_form',
+          ([path]) => !path.startsWith('recipients') && path !== '_form' && path !== 'lockVersion',
         );
         if (result.status === 422 && blockerEntries.length > 0) {
           setSendBlockers(
@@ -370,9 +366,14 @@ export function QuoteEditor(props: QuoteEditorProps) {
         }
         setErrors(screenErrors(recipientErrors, state));
         setGeneral(
-          Object.keys(recipientErrors).length > 0 && blockerEntries.length === 0
+          Object.keys(recipientErrors).length > 0 && blockerEntries.length === 0 && !stale
             ? null
-            : { message: result.message, reload: result.status === 409 },
+            : {
+                message: stale
+                  ? (result.errors.lockVersion?.[0] ?? result.message)
+                  : result.message,
+                reload: stale || result.status === 409,
+              },
         );
         return;
       }

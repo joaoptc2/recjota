@@ -4,6 +4,7 @@ import { closeDb, getDb } from '@/server/db/client';
 import { commercialSettings, quoteVersions, users } from '@/server/db/schema';
 import { DEMO_PASSWORD } from '@/server/db/seed';
 import { closeQueues } from '@/server/jobs/queues';
+import { reviseQuote } from '@/server/modules/commercial/actions/quotes';
 import { sendQuote } from '@/server/modules/commercial/actions/send-quote';
 import { ensureCommercialSettings } from '@/server/modules/commercial/settings';
 import { RoleName } from '@/shared/enums';
@@ -20,15 +21,30 @@ import { createClient, createUser } from '../helpers/factories';
  * enfileira o PDF e o e-mail (o worker do e2e processa). Imprime em JSON o token do link, o ULID do
  * orçamento e os e-mails de quem responde — só para o spec, nunca para log da aplicação.
  *
- * Uso: tsx --import ./scripts/server-only-hook.mjs tests/e2e/seed-quote.ts <tag> [expired]
+ * Modos (2º argumento):
+ * - `sent` (padrão): a versão 1 enviada;
+ * - `expired`: enviada e já vencida (validade congelada para ontem);
+ * - `superseded`: a versão 1 enviada e, depois, a versão 2 enviada ao mesmo destinatário — o
+ *   token impresso é o da versão 1, que passa a abrir como "substituída";
+ * - `contract`: enviada (exige contrato) com o representante da RecJota configurado — o owner do
+ *   seed, sempre o mesmo, para dois testes simultâneos não trocarem o representante um do outro
+ *   (passo C13, tests/e2e/comercial-contrato.spec.ts).
+ *
+ * Todo modo cria também um client_viewer do cliente (`viewerEmail`), para o portal (403 em
+ * Contratos).
+ *
+ * Uso: tsx --import ./scripts/server-only-hook.mjs tests/e2e/seed-quote.ts <tag> [modo]
  */
 
 const DAY = 24 * 60 * 60 * 1000;
 
 async function main(): Promise<void> {
-  const [tag, mode] = process.argv.slice(2);
+  const [tag, mode = 'sent'] = process.argv.slice(2);
   if (tag === undefined || !/^[a-z0-9-]{4,40}$/.test(tag)) {
     throw new Error('Passe uma marca (letras minúsculas, números e hífen) para o orçamento.');
+  }
+  if (!['sent', 'expired', 'superseded', 'contract'].includes(mode)) {
+    throw new Error(`Modo desconhecido: ${mode}.`);
   }
   const db = getDb();
 
@@ -43,6 +59,12 @@ async function main(): Promise<void> {
   if (owner === undefined) {
     throw new Error('O owner do seed de demonstração não está no banco do e2e.');
   }
+  if (mode === 'contract') {
+    // Idempotente e igual em todo teste: quem assina pela RecJota é o owner do seed.
+    await db
+      .update(commercialSettings)
+      .set({ signerUserId: owner.id, signerTitle: 'Sócia-administradora' });
+  }
   const client = await createClient({
     name: `Clínica Sol ${tag}`,
     legalName: `Clínica Sol ${tag} Ltda.`,
@@ -56,6 +78,14 @@ async function main(): Promise<void> {
     password: await hashPassword(DEMO_PASSWORD),
     clients: [client],
   });
+  const viewerEmail = `vera-${tag}@clinica.test`;
+  await createUser({
+    role: RoleName.ClientViewer,
+    name: 'Vera Leitora',
+    email: viewerEmail,
+    password: await hashPassword(DEMO_PASSWORD),
+    clients: [client],
+  });
 
   const recipientEmail = `ana-${tag}@clinica.test`;
   const quote = await createQuote({ clientId: client.id, title: `Cobertura do evento ${tag}` });
@@ -66,16 +96,41 @@ async function main(): Promise<void> {
       contractRequired: true,
     },
   });
-  const sent = await sendQuote(await contextFor(owner), {
+  // Quem envia é um dono só deste seed: o limite `quote-send` (30 em 10 min) é por pessoa, e com
+  // `--repeat-each` e os dois projetos o owner do seed passava dele (429 no meio da rodada).
+  const sender = await createUser({
+    role: RoleName.Owner,
+    name: `Envio ${tag}`,
+    email: `envio-${tag}@agencia.test`,
+  });
+  const ownerCtx = await contextFor(sender);
+  const recipients = [{ name: 'Ana Souza', email: recipientEmail }];
+  const sent = await sendQuote(ownerCtx, {
     quoteUlid: quote.ulid,
     versionUlid: version.ulid,
     lockVersion: version.lockVersion,
-    recipients: [{ name: 'Ana Souza', email: recipientEmail }],
+    recipients,
   });
   const url = sent.recipients[0]?.url;
   const token = url === undefined ? undefined : new URL(url).pathname.split('/').pop();
   if (token === undefined || token === '') {
     throw new Error('O envio não devolveu o link do destinatário.');
+  }
+  let number = sent.number;
+  let currentToken = token;
+
+  if (mode === 'superseded') {
+    // A versão 2 sai para o mesmo destinatário: o link da versão 1 vira "substituído".
+    const revised = await reviseQuote(ownerCtx, { quoteUlid: quote.ulid });
+    const resent = await sendQuote(ownerCtx, {
+      quoteUlid: quote.ulid,
+      versionUlid: revised.version.ulid,
+      lockVersion: revised.version.lockVersion,
+      recipients,
+    });
+    number = resent.number;
+    const nextUrl = resent.recipients[0]?.url;
+    currentToken = nextUrl === undefined ? '' : (new URL(nextUrl).pathname.split('/').pop() ?? '');
   }
 
   if (mode === 'expired') {
@@ -94,10 +149,14 @@ async function main(): Promise<void> {
   process.stdout.write(
     `${JSON.stringify({
       token,
+      currentToken,
       quoteUlid: quote.ulid,
-      number: sent.number,
+      clientUlid: client.ulid,
+      clientName: client.name,
+      number,
       recipientEmail,
       clientAdminEmail,
+      viewerEmail,
     })}\n`,
   );
 }
