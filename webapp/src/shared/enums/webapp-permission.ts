@@ -18,12 +18,22 @@ const base = defineEnum(
     GalleriesManage: 'galleries.manage',
     GalleriesShare: 'galleries.share',
     GalleriesDeliver: 'galleries.deliver',
+    // Fase 4 (financeiro; H.4), em bloco próprio.
+    FinanceView: 'finance.view',
+    FinanceManage: 'finance.manage',
+    FinanceReceivables: 'finance.receivables',
+    FinancePortal: 'finance.portal',
   },
   {
     'galleries.view': 'Ver galerias',
     'galleries.manage': "Montar galerias (fotos, marca d'água, editadas)",
     'galleries.share': 'Publicar galerias e cuidar de links, pessoas e PIN',
     'galleries.deliver': 'Liberar downloads e marcar extras como pagas',
+    'finance.view': 'Ver o financeiro da agência (resumo, a pagar, contas, fluxo, margem e notas)',
+    'finance.manage':
+      'Lançar títulos, registrar recebimentos e notas, cuidar de fees, contas e categorias',
+    'finance.receivables': 'Ver e cobrar o a receber dos clientes',
+    'finance.portal': 'Ver os pagamentos e as notas fiscais no portal',
   },
 );
 export type WebappPermission = (typeof base.values)[number];
@@ -56,16 +66,50 @@ const MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.f
   [RoleName.ClientViewer]: frozenList<WebappPermission>(W.GalleriesView),
 });
 
+/**
+ * Financeiro (Fase 4; H.4 e E.1 I8), em bloco próprio: owner e admin veem e fazem tudo; o gestor
+ * só vê e cobra o a receber — `finance.receivables`, que as policies conferem com `allows()` por
+ * cliente (só os vinculados) —, sem caixa, a pagar, margem nem recebimento; o criador não vê; só o
+ * `client_admin` vê os pagamentos no portal. A chave Pix, a alíquota e a régua são do owner pelo
+ * `billing.manage` do Laravel (`settingPolicy.manageFinance`), não por estas permissões.
+ */
+const FINANCE_MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.freeze({
+  [RoleName.Owner]: frozenList<WebappPermission>(
+    W.FinanceView,
+    W.FinanceManage,
+    W.FinanceReceivables,
+  ),
+  [RoleName.Admin]: frozenList<WebappPermission>(
+    W.FinanceView,
+    W.FinanceManage,
+    W.FinanceReceivables,
+  ),
+  [RoleName.Gestor]: frozenList<WebappPermission>(W.FinanceReceivables),
+  [RoleName.Criador]: frozenList<WebappPermission>(),
+  [RoleName.ClientAdmin]: frozenList<WebappPermission>(W.FinancePortal),
+  [RoleName.ClientViewer]: frozenList<WebappPermission>(),
+});
+
+/** A matriz inteira: a das fases anteriores (`MATRIX`) seguida da do financeiro. */
+const FULL_MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.freeze(
+  Object.fromEntries(
+    RoleName.values.map((role) => [
+      role,
+      frozenList<WebappPermission>(...MATRIX[role], ...FINANCE_MATRIX[role]),
+    ]),
+  ) as Record<RoleName, readonly WebappPermission[]>,
+);
+
 export const WebappPermission = Object.freeze({
   ...base,
 
   /** Permissões do webapp que o papel tem, na ordem do catálogo. */
   forRole(role: RoleName): readonly WebappPermission[] {
-    return MATRIX[role];
+    return FULL_MATRIX[role];
   },
 
   /** `true` se o papel tem a permissão do webapp. */
   roleHas(role: RoleName, permission: WebappPermission): boolean {
-    return MATRIX[role].includes(permission);
+    return FULL_MATRIX[role].includes(permission);
   },
 });
