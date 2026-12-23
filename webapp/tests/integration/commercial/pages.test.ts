@@ -14,6 +14,9 @@ import CommercialSettingsPage from '@/app/painel/configuracoes/comercial/page';
 import SettingsPage from '@/app/painel/configuracoes/page';
 import { ERROR_CONTENT } from '@/components/errors/error-content';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
+import { getDb } from '@/server/db/client';
+import { commercialSettings } from '@/server/db/schema';
+import { ensureCommercialSettings } from '@/server/modules/commercial/settings';
 import { COMMERCIAL_MESSAGES } from '@/shared/commercial-view';
 import { LeadStatus, RoleName } from '@/shared/enums';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
@@ -262,6 +265,23 @@ describe('telas do Comercial', () => {
     const lostPage = await markup(lead(lost.ulid));
     expect(lostPage).toContain('Voltar para em negociação');
     expect(lostPage).toContain('Motivo: Achou caro');
+  });
+
+  it('Configurações › Comercial com o CNPJ inválido de uma linha antiga: aviso de número errado, não de falta', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    await ensureCommercialSettings(getDb());
+    await getDb().update(commercialSettings).set({ contractorDocument: '41882106000147' });
+    await signIn(owner.id);
+    const editable = await markup(CommercialSettingsPage());
+    expect(editable).toContain('data-testid="settings-cnpj-invalid"');
+    expect(editable).toContain(COMMERCIAL_SCREEN_MESSAGES.settings.cnpjInvalid);
+    expect(editable).not.toContain('data-testid="settings-cnpj-missing"');
+
+    const gestor = await createUser({ role: RoleName.Gestor });
+    await signIn(gestor.id);
+    const readOnly = await markup(CommercialSettingsPage());
+    expect(readOnly).toContain(COMMERCIAL_SCREEN_MESSAGES.settings.cnpjInvalidReadOnly);
+    expect(readOnly).not.toContain('data-testid="settings-cnpj-missing"');
   });
 
   it('Configurações › Comercial: owner edita com o próximo número; gestor lê sem botões; criador → 403; card em Configurações', async () => {

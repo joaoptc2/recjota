@@ -182,6 +182,28 @@ describe('Configurações → Comercial', () => {
     expect((await commercialSettingsView(ctx)).cnpjMissing).toBe(true);
   });
 
+  it('linha antiga com o CNPJ inválido da marca: aviso de número errado (não de falta), e o envio segue bloqueado', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    await saveCommercialSettings(ctx, validInput({ document: '' }));
+    // Uma linha gravada antes da decisão C-D16 (o padrão vinha do material da marca).
+    await getDb().update(commercialSettings).set({ contractorDocument: '41882106000147' });
+    const view = await commercialSettingsView(ctx);
+    expect(view.fields.document).toBe('41.882.106/0001-47');
+    expect(view.cnpjMissing).toBe(false);
+    expect(view.cnpjInvalid).toBe(true);
+
+    await getDb().update(commercialSettings).set({ contractorDocument: '' });
+    const blank = await commercialSettingsView(ctx);
+    expect(blank.cnpjMissing).toBe(true);
+    expect(blank.cnpjInvalid).toBe(false);
+
+    await getDb().update(commercialSettings).set({ contractorDocument: TEST_CONTRACTOR_CNPJ });
+    const valid = await commercialSettingsView(ctx);
+    expect(valid.cnpjMissing).toBe(false);
+    expect(valid.cnpjInvalid).toBe(false);
+  });
+
   it('CNPJ inválido e representante que não é owner/admin ativo voltam no campo (422)', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     const gestor = await createUser({ role: RoleName.Gestor });

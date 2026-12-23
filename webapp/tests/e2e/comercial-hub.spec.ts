@@ -252,7 +252,8 @@ test('Configurações › Comercial: CNPJ inválido dá erro no campo e nada é 
   );
 
   // O número do material da marca não fecha o dígito verificador: o servidor recusa sem gravar.
-  const before = await storedContractorCnpj();
+  // Confere só que o número recusado não foi gravado: o teste do CNPJ em branco (desktop) regrava a
+  // mesma linha única e pode rodar ao mesmo tempo no outro projeto.
   await cnpj.fill('41.882.106/0001-47');
   await form.getByRole('button', { name: 'Salvar dados da contratada' }).click();
   await expect(cnpj).toHaveAttribute('aria-invalid', 'true');
@@ -261,7 +262,7 @@ test('Configurações › Comercial: CNPJ inválido dá erro no campo e nada é 
   );
   await expect(cnpj).toHaveValue('41.882.106/0001-47');
   await expect(page.getByText(SETTINGS_SAVED)).toHaveCount(0);
-  expect(await storedContractorCnpj()).toBe(before);
+  expect(await storedContractorCnpj()).not.toBe('41882106000147');
   await expectNoOverflowAt(page, [390, 320]);
 });
 

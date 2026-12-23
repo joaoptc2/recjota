@@ -19,8 +19,8 @@ import { readCommercialSettings } from '../settings';
  * Configurações → Comercial (ESPEC-FASES-2-4, G.2.1 e G.6): o que a tela mostra. Lê sem gravar
  * (a linha única nasce só quando alguém salva). Quem tem `commercial.view` lê; só quem tem
  * `commercial.configure` (owner e admin) edita (`canEdit`). Os percentuais saem no formato do
- * campo ("2,00"), o CNPJ formatado (em branco enquanto o dono não cadastra: `''`, e
- * `cnpjMissing` liga o aviso de que orçamento e contrato não saem) e o "Próximo número" do ano de
+ * campo ("2,00"), o CNPJ formatado (em branco enquanto o dono não cadastra: `''`; `cnpjMissing` e
+ * `cnpjInvalid` ligam o aviso de que orçamento e contrato não saem) e o "Próximo número" do ano de
  * Recife já calculado (o que o próximo envio receberia; o campo só aceita igual ou maior).
  */
 
@@ -36,10 +36,15 @@ export interface CommercialSettingsView {
   /** Ainda ninguém salvou: a tela mostra os padrões de `SITE` (o CNPJ vem em branco). */
   usingDefaults: boolean;
   /**
-   * Sem CNPJ válido (em branco até o dono cadastrar, ou um antigo que não fecha o dígito):
-   * orçamento e contrato não podem ser enviados (`contratadaBlocker`). A tela avisa.
+   * CNPJ em branco (até o dono cadastrar): orçamento e contrato não podem ser enviados
+   * (`contratadaBlocker`). A tela avisa que falta.
    */
   cnpjMissing: boolean;
+  /**
+   * Há um CNPJ salvo, mas ele não fecha o dígito (uma linha antiga, de antes da decisão C-D16):
+   * os envios também bloqueiam, e o aviso diz que o número salvo está errado, não que falta.
+   */
+  cnpjInvalid: boolean;
   year: number;
   fields: {
     legalName: string;
@@ -114,7 +119,8 @@ export async function commercialSettingsView(ctx: RequestContext): Promise<Comme
     canEdit: can(ctx, commercialSettingsPolicy, 'update', undefined),
     lockVersion: row.lockVersion,
     usingDefaults: row.updatedBy === null && row.lockVersion === 0,
-    cnpjMissing: !isValidCnpj(row.contractorDocument),
+    cnpjMissing: row.contractorDocument.trim() === '',
+    cnpjInvalid: row.contractorDocument.trim() !== '' && !isValidCnpj(row.contractorDocument),
     year,
     fields: {
       legalName: row.contractorLegalName,

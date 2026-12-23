@@ -59,6 +59,11 @@ export default async function CommercialSettingsPage() {
                 {view.canEdit ? S.cnpjMissing : S.cnpjMissingReadOnly}
               </Alert>
             )}
+            {view.cnpjInvalid && (
+              <Alert type="error" live={false} data-testid="settings-cnpj-invalid">
+                {view.canEdit ? S.cnpjInvalid : S.cnpjInvalidReadOnly}
+              </Alert>
+            )}
             {view.usingDefaults && view.canEdit && (
               <p className="text-sm text-slate-600 dark:text-slate-300">{S.usingDefaults}</p>
             )}
