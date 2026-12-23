@@ -4,6 +4,7 @@ import { ActionButton } from '@/components/feedback/page-feedback';
 import { Stat } from '@/components/ui/display';
 import type { SystemHealthPanel } from '@/server/modules/system/queries';
 import { COMMERCIAL_HEALTH_TEXT } from '@/shared/rules/commercial/routines';
+import { FINANCE_HEALTH_TEXT } from '@/shared/rules/finance-health';
 import { INSTAGRAM_MODE_TEXT } from '@/shared/rules/instagram-mode';
 import {
   DISK_WARN_PERCENT,
@@ -29,6 +30,7 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
     tokens,
     galleries,
     commercial,
+    finance,
     disk,
     backups,
   } = panel;
@@ -152,6 +154,7 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
           )}
         </div>
         <CommercialHealthCard commercial={commercial} canRetry={panel.canRetry} />
+        <FinanceHealthCard finance={finance} />
       </div>
 
       {diskFilling && disk.percent !== null && (
@@ -469,6 +472,69 @@ function CommercialHealthCard({
           data-testid="commercial-unavailable"
         >
           {commercial.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Rotina do financeiro" (Fase 4, ESPEC A.17 e H.8; passo F4-9): a última execução da rotina
+ * `financeiro-diario` com o resumo (só contagens), o aviso de atenção com mais de 26 h sem rodar e
+ * "Conferência do financeiro" quando a última conferência achou divergência. Antes da primeira
+ * execução, só diz quando ela roda (sem alarme). Tudo quebra em qualquer ponto: a 390 px nada
+ * alarga a tela.
+ */
+function FinanceHealthCard({ finance }: { finance: SystemHealthPanel['finance'] }) {
+  return (
+    <div
+      className="card min-w-0 p-4 [overflow-wrap:anywhere] sm:col-span-2"
+      data-testid="finance-health"
+    >
+      <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        {FINANCE_HEALTH_TEXT.title}
+      </p>
+      {finance.available ? (
+        <>
+          <p
+            className={
+              finance.state === 'stale'
+                ? 'mt-1 text-sm font-medium text-amber-700 dark:text-amber-300'
+                : 'mt-1 text-sm text-slate-700 dark:text-slate-200'
+            }
+            data-testid={`finance-routine-${finance.state}`}
+          >
+            {finance.value}
+          </p>
+          {finance.hint !== '' && (
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{finance.hint}</p>
+          )}
+          {finance.warning !== null && (
+            <div
+              className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100"
+              data-testid="finance-stale"
+            >
+              {finance.warning}
+            </div>
+          )}
+          {finance.divergence !== null && (
+            <div
+              className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm dark:border-rose-900 dark:bg-rose-950/60"
+              data-testid="finance-divergence"
+            >
+              <p className="font-semibold text-rose-900 dark:text-rose-200">
+                {FINANCE_HEALTH_TEXT.checkTitle}
+              </p>
+              <p className="mt-0.5 text-rose-800 dark:text-rose-300">{finance.divergence}</p>
+            </div>
+          )}
+        </>
+      ) : (
+        <p
+          className="mt-1 text-sm text-slate-600 dark:text-slate-300"
+          data-testid="finance-unavailable"
+        >
+          {finance.message}
         </p>
       )}
     </div>

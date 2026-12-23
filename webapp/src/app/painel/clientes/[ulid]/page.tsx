@@ -30,7 +30,7 @@ import { getClientCloudSection } from '@/server/modules/cloud/queries';
 import { clientCommercialSection } from '@/server/modules/commercial/queries/client-section';
 import { loadClientGalleriesSection } from '@/server/modules/galleries/pages';
 import { getClientInstagramSection } from '@/server/modules/instagram/queries';
-import { signedContractsForErase } from '@/server/modules/lgpd/queries';
+import { retainedFinanceForErase, signedContractsForErase } from '@/server/modules/lgpd/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial } from '@/server/modules/shell/queries';
@@ -92,6 +92,10 @@ export default async function ClientPage({
   const signedContracts = detail.permissions.delete
     ? await withPageErrors(() => signedContractsForErase(ctx, ulid))
     : 0;
+  // Tela LGPD (Fase 4, H.9): recebimentos e notas ficam guardados sem o nome (retenção fiscal).
+  const retainedFinance = detail.permissions.delete
+    ? await withPageErrors(() => retainedFinanceForErase(ctx, ulid))
+    : false;
   const query = await searchParams;
   // Retorno do OAuth (Instagram e nuvem): aviso de leitura única do usuário (`?retorno=`, seção 24).
   const flash = ctx.user === null ? null : await takeFlash(ctx.user.id, query[FLASH_PARAM]);
@@ -374,6 +378,7 @@ export default async function ClientPage({
                 exportUrl={CLIENT_ROUTES.exportData(detail.ulid)}
                 canDelete={detail.permissions.delete}
                 signedContracts={signedContracts}
+                retainedFinance={retainedFinance}
               />
             )}
 

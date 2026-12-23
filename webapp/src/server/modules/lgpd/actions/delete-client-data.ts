@@ -6,6 +6,8 @@ import { assertCan } from '@/server/authz/policy';
 import { ValidationError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
 import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
+import { financeActor } from '@/server/modules/finance/events';
+import { FinanceEventSource } from '@/shared/enums';
 import { COMMERCIAL_LGPD_TEXT, SIGNED_CONTRACTS_FIELD } from '@/shared/rules/commercial/lgpd';
 import { CONFIRMATION_MAX, confirmationMatches, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { cleanSingleLineText } from '@/shared/rules/text';
@@ -47,7 +49,11 @@ export async function deleteClientData(
   ctx: RequestContext,
   clientUlid: string,
   input: DeleteClientDataInput,
-  options: { logger?: Logger } = {},
+  options: {
+    logger?: Logger;
+    /** De onde veio a exclusão, para o histórico do financeiro (o painel, ou a CLI). */
+    source?: typeof FinanceEventSource.Painel | typeof FinanceEventSource.Cli;
+  } = {},
 ): Promise<EraseResult> {
   const client = await findClientByUlidWithArchived(clientUlid);
   assertCan(ctx, clientPolicy, 'delete', client);
@@ -64,5 +70,9 @@ export async function deleteClientData(
   if (input.contratosBaixados !== true && (await countSignedContracts(client.id)) > 0) {
     throw ValidationError.field(SIGNED_CONTRACTS_FIELD, COMMERCIAL_LGPD_TEXT.checkboxRequired);
   }
-  return eraseClient(client.id, { causerId: ctx.user?.id ?? null, logger: options.logger });
+  return eraseClient(client.id, {
+    causerId: ctx.user?.id ?? null,
+    logger: options.logger,
+    financeActor: financeActor(ctx, options.source ?? FinanceEventSource.Painel),
+  });
 }

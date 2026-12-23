@@ -5,6 +5,7 @@ import { clientPolicy } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { clients } from '@/server/db/schema';
+import { clientHasRetainedFinance } from '@/server/modules/finance/lgpd';
 import { countSignedContracts } from './records';
 
 /**
@@ -25,4 +26,24 @@ export async function signedContractsForErase(
     return 0;
   }
   return countSignedContracts(client.id);
+}
+
+/**
+ * Para a tela LGPD (Fase 4, ESPEC H.9; passo F4-9): o cliente tem recebimento ou nota fiscal que
+ * fica guardado sem o nome na exclusão? Mostra o aviso da retenção fiscal. `false` para quem não pode
+ * excluir o cliente e para o cliente que não existe.
+ */
+export async function retainedFinanceForErase(
+  ctx: RequestContext,
+  clientUlid: string,
+): Promise<boolean> {
+  const [client] = await getDb()
+    .select({ id: clients.id, ulid: clients.ulid, deletedAt: clients.deletedAt })
+    .from(clients)
+    .where(eq(clients.ulid, clientUlid.toUpperCase()))
+    .limit(1);
+  if (client === undefined || !can(ctx, clientPolicy, 'delete', client)) {
+    return false;
+  }
+  return clientHasRetainedFinance(getDb(), client.id);
 }

@@ -23,6 +23,12 @@ import {
 import { checkFinanceIntegrity, FINANCE_CHECK_DETAIL_LIMIT } from '@/server/modules/finance/check';
 import { runFinanceDaily } from '@/server/modules/finance/daily';
 import { exportFinanceCsv } from '@/server/modules/finance/export';
+import {
+  type AppliedFinanceRestore,
+  countFinanceForRollback,
+  type FinanceRestoreSnapshot,
+  listFinanceRestore,
+} from '@/server/modules/finance/restore';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { clientWasErased } from '@/server/modules/lgpd/records';
 import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
@@ -87,6 +93,13 @@ import {
   sequencesSkippedLine,
 } from '@/shared/rules/commercial/restore';
 import { FINANCE_DAILY_TEXT, financeCheckLine } from '@/shared/rules/finance-daily';
+import {
+  createdBeforeLine,
+  FINANCE_RESTORE_TEXT,
+  financeEntryLabel,
+  settledBeforeLine,
+  voidedLine,
+} from '@/shared/rules/finance-restore';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
 import {
@@ -372,6 +385,51 @@ function commercialAfterLines(applied: AppliedCommercialRestore): string[] {
     lines.push(...applied.marked.map((doc) => resendOrCheckLine(doc.number, doc.party, doc.ulid)));
   }
   lines.push(...applied.missing.map(missingAfterRestoreLine));
+  return lines;
+}
+
+/** As linhas do financeiro na lista do `posts:before-restore` (Fase 4, passo F4-9). */
+function financeBeforeLines(snapshot: FinanceRestoreSnapshot): string[] {
+  const lines: string[] = [];
+  if (snapshot.settled.length > 0) {
+    lines.push(
+      `${FINANCE_RESTORE_TEXT.beforeHeading} ${FINANCE_RESTORE_TEXT.settled(snapshot.settled.length)}`,
+    );
+    lines.push(...snapshot.settled.map(settledBeforeLine));
+  }
+  if (snapshot.created.length > 0) {
+    lines.push(
+      `${FINANCE_RESTORE_TEXT.beforeHeading} ${FINANCE_RESTORE_TEXT.created(snapshot.created.length)}`,
+    );
+    lines.push(...snapshot.created.map(createdBeforeLine));
+  }
+  if (snapshot.voided.length > 0) {
+    lines.push(
+      `${FINANCE_RESTORE_TEXT.beforeHeading} ${FINANCE_RESTORE_TEXT.voided(snapshot.voided.length)}`,
+    );
+    lines.push(...snapshot.voided.map((payment) => voidedLine(payment, payment.entry)));
+  }
+  return lines;
+}
+
+/** As linhas do financeiro no `posts:after-restore` (Fase 4, passo F4-9). */
+function financeAfterLines(applied: AppliedFinanceRestore): string[] {
+  const lines: string[] = [];
+  if (applied.settled.length > 0) {
+    lines.push(FINANCE_RESTORE_TEXT.afterSettled);
+    lines.push(...applied.settled.map((entry) => `${entry.ulid}  ${financeEntryLabel(entry)}`));
+  }
+  if (applied.linksRevoked > 0) {
+    lines.push(FINANCE_RESTORE_TEXT.linksRevoked(applied.linksRevoked));
+  }
+  if (applied.missing.length > 0) {
+    lines.push(FINANCE_RESTORE_TEXT.afterCreated);
+    lines.push(...applied.missing);
+  }
+  if (applied.voided.length > 0) {
+    lines.push(FINANCE_RESTORE_TEXT.afterVoided);
+    lines.push(...applied.voided.map((payment) => voidedLine(payment, payment.entry)));
+  }
   return lines;
 }
 
@@ -795,7 +853,7 @@ export const COMMANDS: readonly CliCommand[] = [
           systemContext(),
           ulid,
           { confirmacao: typed },
-          { logger: deps.logger },
+          { logger: deps.logger, source: FinanceEventSource.Cli },
         );
         io.out(clientErasedMessage(result.name, result.files, result.people));
         return EXIT.ok;
@@ -985,6 +1043,7 @@ export const COMMANDS: readonly CliCommand[] = [
       let erased: ErasedClient[];
       let revoked: RevokedAccess;
       let commercial: CommercialRestoreSnapshot;
+      let finance: FinanceRestoreSnapshot;
       // A lista que existe e não se lê não é sobrescrita: o banco pode já ter voltado, e ela era o
       // que guardava o publicado (a mensagem diz quando descartá-la).
       if ((await restoreListState()).kind === 'invalid') {
@@ -1006,10 +1065,9 @@ export const COMMANDS: readonly CliCommand[] = [
         candidates = await listGuardCandidates(systemContext(), point);
         erased = await listErasedClients(point);
         revoked = await listRevokedAccess(systemContext(), point);
-        commercial = await listCommercialRestore(
-          systemContext(),
-          point.kind === 'instant' ? point.at : await importMark(),
-        );
+        const since = point.kind === 'instant' ? point.at : await importMark();
+        commercial = await listCommercialRestore(systemContext(), since);
+        finance = await listFinanceRestore(systemContext(), since);
       } catch (error) {
         const failure = databaseFailure(error);
         if (failure === 'down') {
@@ -1042,6 +1100,9 @@ export const COMMANDS: readonly CliCommand[] = [
       for (const line of commercialBeforeLines(commercial)) {
         io.out(terminalSafe(line));
       }
+      for (const line of financeBeforeLines(finance)) {
+        io.out(terminalSafe(line));
+      }
       const saved = await saveRestoreList(
         point,
         desde,
@@ -1056,6 +1117,11 @@ export const COMMANDS: readonly CliCommand[] = [
           commercial: {
             acceptedQuotes: commercial.acceptedQuotes.map((doc) => doc.ulid),
             signedContracts: commercial.signedContracts.map((doc) => doc.ulid),
+          },
+          finance: {
+            settled: finance.settled.map((entry) => entry.ulid),
+            created: finance.created.map((entry) => entry.ulid),
+            voided: finance.voided.map((payment) => payment.ulid),
           },
         },
         now,
@@ -1161,6 +1227,11 @@ export const COMMANDS: readonly CliCommand[] = [
           io.out(terminalSafe(line));
         }
       }
+      if (applied.finance !== null) {
+        for (const line of financeAfterLines(applied.finance)) {
+          io.out(terminalSafe(line));
+        }
+      }
       const count = (kind: GuardResult['kind']) =>
         applied.posts.filter((result) => result.kind === kind).length;
       const reErased = applied.clients.filter((result) => result.kind === 'erased').length;
@@ -1174,7 +1245,8 @@ export const COMMANDS: readonly CliCommand[] = [
         revocations.memberships +
         revocations.roleChanges +
         revocations.galleryLinks +
-        revocations.closedGalleries;
+        revocations.closedGalleries +
+        revocations.financeChargeLinks;
       io.out(
         `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança, ${reErased} cliente(s) excluído(s) de novo, ${reRevoked} acesso(s) retirado(s) de novo e ${revocations.sessions} sessão(ões) encerrada(s). Agora confira o posts:due antes de ligar o worker.`,
       );
@@ -1183,14 +1255,25 @@ export const COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'posts:laravel-rollback',
-    usage: 'posts:laravel-rollback',
+    usage: 'posts:laravel-rollback [--aceito-perder-financeiro]',
     summary:
       'Plano de volta ao Laravel (com o web e o worker parados): lista o que o sistema novo publicou, cancelou ou mudou, os clientes que ele excluiu (LGPD) e os acessos que ele retirou desde a importação, e imprime o SQL que, no phpMyAdmin do Laravel, cancela o publicado e os posts dos clientes excluídos, devolve o resto a rascunho, sobe a versão (o pedido de aprovação antigo não decide mais), revoga os links de aprovação deles e retira de novo os acessos (links e convites, contas, pessoas, acessos a cliente) — antes de tirar o Laravel da manutenção e de recriar o cron dele.',
-    async run(_values, _positionals, io, deps) {
+    options: { 'aceito-perder-financeiro': { type: 'boolean' } },
+    async run(values, _positionals, io, deps) {
       if (
         await refuseWithWorkerRunning(io, deps.now(), 'depois de a lista do Laravel ser gerada')
       ) {
         return EXIT.failed;
+      }
+      // O financeiro só existe no sistema novo (ESPEC A.15, passo F4-9): a volta o tira do ar, e
+      // isso só segue com a confirmação explícita — antes de gerar qualquer lista ou SQL.
+      const finance = await countFinanceForRollback();
+      if (finance.entries + finance.other > 0) {
+        if (values['aceito-perder-financeiro'] !== true) {
+          io.err(FINANCE_RESTORE_TEXT.rollbackRefused(finance.entries, finance.payments, CLI_RUN));
+          return EXIT.failed;
+        }
+        io.out(FINANCE_RESTORE_TEXT.rollbackAccepted(finance.entries, finance.payments));
       }
       const point = parseRestorePoint('importacao', deps.now()) as RestorePoint;
       const candidates = await listGuardCandidates(systemContext(), point);

@@ -58,6 +58,11 @@ import {
 } from '@/server/lib/zip-stream';
 import { findClientByUlid } from '@/server/modules/clients/queries';
 import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
+import {
+  appendClientFinanceFiles,
+  clientFinanceJsonEntries,
+  exportIncludesInvoices,
+} from '@/server/modules/finance/lgpd';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import { getStorage } from '@/server/storage';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
@@ -496,6 +501,12 @@ function jsonEntries(
       name: entry.name,
       content: list(entry.batches()),
     })),
+    // Financeiro (Fase 4, ESPEC A.14 e H.9; passo F4-9): cobranças, recebimentos, notas, fees,
+    // links e histórico de cobrança do cliente (`finance/lgpd.ts`); o a pagar da agência não entra.
+    ...clientFinanceJsonEntries(tx, ctx, clientId).map((entry) => ({
+      name: entry.name,
+      content: list(entry.batches()),
+    })),
   ];
 }
 
@@ -513,9 +524,15 @@ async function writeArchive(
     await appendAndWait(archive, source, { name: entry.name });
   }
   const branding = await getAgencyBranding();
-  await appendAndWait(archive, exportReadme(client.name, branding.name, now), {
-    name: 'LEIA-ME.txt',
-  });
+  await appendAndWait(
+    archive,
+    exportReadme(client.name, branding.name, now, {
+      financeWithoutInvoices: !exportIncludesInvoices(ctx),
+    }),
+    {
+      name: 'LEIA-ME.txt',
+    },
+  );
 
   for await (const batch of keyset((after) =>
     tx
@@ -566,6 +583,8 @@ async function writeArchive(
   }
   // Comercial (Fase 3): HTML congelado das versões e os PDFs de prova.
   await appendCommercialFiles(archive, tx, ctx, client.id, log);
+  // Financeiro (Fase 4): comprovantes, boletos e as notas (PDF e XML) do a receber do cliente.
+  await appendClientFinanceFiles(archive, tx, ctx, client.id, log);
   await finalizeArchive(archive);
 }
 

@@ -4,6 +4,8 @@ import { getDb } from '@/server/db/client';
 import {
   approvals,
   clients,
+  financeEntries,
+  financePayments,
   galleries,
   gallerySubmissions,
   posts,
@@ -15,13 +17,23 @@ import {
   openQuoteLink,
   requestAcceptanceCode,
 } from '@/server/modules/commercial/public-quote';
+import { registerPayment } from '@/server/modules/finance/payments';
 import { enterGallery } from '@/server/modules/galleries/access';
 import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { eraseClient } from '@/server/modules/lgpd/erase';
+import { RoleName } from '@/shared/enums';
 import { approvalScenario, readyPost } from '../../helpers/approvals';
-import { TEST_META } from '../../helpers/auth';
+import { contextFor, TEST_META } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
-import { createGallery, createGalleryItem, createGalleryReviewer } from '../../helpers/factories';
+import {
+  createClient,
+  createGallery,
+  createGalleryItem,
+  createGalleryReviewer,
+  createUser,
+} from '../../helpers/factories';
+import { createFinanceAccount, createFinanceEntry } from '../../helpers/finance';
+import { paymentInput } from '../../helpers/finance-core';
 import { holdLock, settle, sqlState, waitForLockWaiters } from '../../helpers/locks';
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
@@ -172,5 +184,41 @@ describe('exclusão definitiva: ordem das travas', () => {
     const db = getDb();
     expect(await db.select().from(clients).where(eq(clients.id, world.client.id))).toEqual([]);
     expect(await db.select().from(quotes).where(eq(quotes.id, sent.quote.id))).toEqual([]);
+  });
+
+  it('exclusão × "Registrar recebimento" do mesmo cliente ao mesmo tempo: sem impasse; o cliente sai e o recebimento que chegou depois recebe "não existe" (os títulos antes do cliente — ESPEC A.14 e H.9, passo F4-9)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    const client = await createClient({ name: 'Clínica Corrida' });
+    const portal = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
+    const entry = await createFinanceEntry({ clientId: client.id });
+    const account = await createFinanceAccount();
+
+    // A exclusão para na pessoa do portal (só deste cliente) já com os títulos e o cliente
+    // travados; o recebimento chega e para no título. Sem os títulos na ordem da exclusão, o
+    // recebimento travava o título e a exclusão esperava por ele para apagá-lo depois de travar o
+    // cliente: a ordem inversa da dos casos de uso do financeiro.
+    const hold = await holdLock('select id from users where id = $1 for update', [portal.id]);
+    const erase = settle(eraseClient(client.id, { causerId: null }));
+    await waitForLockWaiters(1);
+    const pay = settle(registerPayment(ctx, paymentInput(entry, account)));
+    await waitForLockWaiters(2);
+    await hold.release();
+    const [erased, paid] = await Promise.all([erase, pay]);
+
+    for (const result of [erased, paid]) {
+      if (!result.ok) {
+        expect(sqlState(result.error), String(result.error)).not.toBe('40P01');
+      }
+    }
+    expect(erased.ok, String(!erased.ok && erased.error)).toBe(true);
+    expect(paid).toMatchObject({ ok: false, error: { status: 404 } });
+    const db = getDb();
+    expect(await db.select().from(clients).where(eq(clients.id, client.id))).toEqual([]);
+    // O título em aberto, sem recebimento nem nota, saiu com o cliente; nenhum recebimento ficou.
+    expect(await db.select().from(financeEntries).where(eq(financeEntries.id, entry.id))).toEqual(
+      [],
+    );
+    expect(await db.select().from(financePayments)).toEqual([]);
   });
 });
