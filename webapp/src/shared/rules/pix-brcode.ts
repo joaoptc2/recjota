@@ -229,7 +229,7 @@ export function maskPixKey(key: string): string {
 }
 
 /**
- * A chave para ler na tela da agência (admin vê, só o owner troca): CNPJ "41.882.106/0001-47",
+ * A chave para ler na tela da agência (admin vê, só o owner troca): CNPJ "12.345.678/0001-95",
  * CPF "123.456.789-09", celular "+55 81 99412-3340"; e-mail e chave aleatória como estão.
  */
 export function formatPixKey(type: FinancePixKeyType, key: string): string {

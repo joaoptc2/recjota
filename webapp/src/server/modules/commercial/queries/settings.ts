@@ -8,7 +8,7 @@ import { getDb } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { dbClock } from '@/server/lib/evidence';
 import { agencyYear } from '@/shared/rules/agency-time';
-import { formatBrDocument } from '@/shared/rules/br-document';
+import { formatBrDocument, isValidCnpj } from '@/shared/rules/br-document';
 import type { QuoteCondition } from '@/shared/rules/commercial/conditions';
 import { nextNumberOf } from '@/shared/rules/commercial/next-number';
 import { bpsToInput } from '@/shared/rules/money';
@@ -19,8 +19,9 @@ import { readCommercialSettings } from '../settings';
  * Configurações → Comercial (ESPEC-FASES-2-4, G.2.1 e G.6): o que a tela mostra. Lê sem gravar
  * (a linha única nasce só quando alguém salva). Quem tem `commercial.view` lê; só quem tem
  * `commercial.configure` (owner e admin) edita (`canEdit`). Os percentuais saem no formato do
- * campo ("2,00"), o CNPJ formatado e o "Próximo número" do ano de Recife já calculado (o que o
- * próximo envio receberia; o campo só aceita igual ou maior).
+ * campo ("2,00"), o CNPJ formatado (em branco enquanto o dono não cadastra: `''`, e
+ * `cnpjMissing` liga o aviso de que orçamento e contrato não saem) e o "Próximo número" do ano de
+ * Recife já calculado (o que o próximo envio receberia; o campo só aceita igual ou maior).
  */
 
 export interface SignerCandidate {
@@ -32,8 +33,13 @@ export interface SignerCandidate {
 export interface CommercialSettingsView {
   canEdit: boolean;
   lockVersion: number;
-  /** Ainda ninguém salvou: a tela mostra os padrões de `SITE`. */
+  /** Ainda ninguém salvou: a tela mostra os padrões de `SITE` (o CNPJ vem em branco). */
   usingDefaults: boolean;
+  /**
+   * Sem CNPJ válido (em branco até o dono cadastrar, ou um antigo que não fecha o dígito):
+   * orçamento e contrato não podem ser enviados (`contratadaBlocker`). A tela avisa.
+   */
+  cnpjMissing: boolean;
   year: number;
   fields: {
     legalName: string;
@@ -108,6 +114,7 @@ export async function commercialSettingsView(ctx: RequestContext): Promise<Comme
     canEdit: can(ctx, commercialSettingsPolicy, 'update', undefined),
     lockVersion: row.lockVersion,
     usingDefaults: row.updatedBy === null && row.lockVersion === 0,
+    cnpjMissing: !isValidCnpj(row.contractorDocument),
     year,
     fields: {
       legalName: row.contractorLegalName,

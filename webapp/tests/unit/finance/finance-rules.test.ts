@@ -613,3 +613,18 @@ describe('WhatsApp da cobrança (A.10 e H.7)', () => {
     );
   });
 });
+
+describe('conferência do recebedor na página de cobrança (H.2.5; decisão de 2026-12-23)', () => {
+  it('mostra o CNPJ das Configurações → Comercial só quando cadastrado; sem ele, só o nome', () => {
+    expect(FINANCE_MESSAGES.receiverCheck('RECJOTA COMUNICACAO LTDA', '12.345.678/0001-95')).toBe(
+      'Recebedor: RECJOTA COMUNICACAO LTDA · CNPJ 12.345.678/0001-95. Confira o nome no app do banco antes de confirmar.',
+    );
+    for (const missing of [null, '', '  ']) {
+      const text = FINANCE_MESSAGES.receiverCheck('RECJOTA COMUNICACAO LTDA', missing);
+      expect(text).toBe(
+        'Recebedor: RECJOTA COMUNICACAO LTDA. Confira o nome no app do banco antes de confirmar.',
+      );
+      expect(text).not.toContain('CNPJ');
+    }
+  });
+});

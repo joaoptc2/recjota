@@ -777,7 +777,9 @@ lateral entre 320 e 390 px, alvos de 44 px.
   `cleanSingleLineText`, `cleanMultilineText`; `buildCsv`, `csvText`; `localInputToUtc` e
   `formatDateTimeIn` (`src/shared/rules/datetime.ts`); `displayTimezone`
   (`src/server/modules/clients/queries.ts`); `toUtc` (`src/server/lib/dates.ts`); `BRAZIL_TIMEZONES`;
-  `SITE` com razão social "RecJota Comunicação Ltda." e CNPJ 41.882.106/0001-47.
+  `SITE` com razão social "RecJota Comunicação Ltda." e **sem CNPJ** (`SITE.cnpj = null`): o número
+  impresso no material da marca não fecha o dígito verificador e o dono informa o real (decisão C-D16,
+  de 2026-12-23, em E.3). A página inicial só mostra a linha "CNPJ …" quando `SITE.cnpj` existir.
 - **Versões instaladas:** next 16.4.6, drizzle-orm 0.45.4, zod 4.6.7, bullmq 6.7.10, sharp 0.35.6,
   archiver 8.0.0, file-type 22.3.0, lucide-react 1.84.0 (`Images`, `Handshake`, `Signature`, `Wallet`
   existem).
@@ -1225,7 +1227,9 @@ batimento `financeiro`, agendador `financeiro-diario` (pula com a lista pendente
 **F4-6 · Cobrança** — servidor. Links (`public-links`), `openChargeLink`, "Já paguei", QR (`uqr@0.1.3`,
 registrado na ARQUITETURA §14), WhatsApp, e-mail manual, régua `lembrar-cobrancas`, descarte no
 `processSendMail`, templates, limites, chaves `brcode`, `pixKey` e `boletoLine` no `SENSITIVE_KEYS` do logger; `PUBLIC_TOKEN_PREFIXES` += `/pagar/`, regex do Caddy e caso no
-script. Testes `charge-link`, `reminders`, `payer`. **Depende de:** F4-3, F4-5.
+script. A conferência do recebedor na página `/pagar/<token>` usa o CNPJ de Configurações → Comercial
+(`commercial_settings.contractor_document`) e só aparece quando cadastrado (H.2.5; nunca `SITE.cnpj`,
+decisão C-D16). Testes `charge-link`, `reminders`, `payer`. **Depende de:** F4-3, F4-5.
 
 **F4-7 · Consultas e exportação** — servidor. Resumo, listas, saldos, fluxo, margem, sem nota, portal,
 CSV (`/api/financeiro/exportar`), CLI `finance:export`. Testes `queries`, `cashflow`, `margin`, `export`.
@@ -1338,6 +1342,7 @@ das fases; elas ajustam valores, textos e quem pode o quê.
 | C-D12 | Aceite informado | só owner ou admin, com anexo obrigatório e selo de prova mais fraca |
 | C-D14 | Fundo do PDF | papel `#F4EFE6` (troca para branco numa linha) |
 | C-D15 | Uso em portfólio | não, por padrão (LGPD, art. 11, §4º) |
+| C-D16 | CNPJ da contratada (decidido em 2026-12-23) | nenhum CNPJ pré-preenchido: Configurações → Comercial nasce com o CNPJ em branco e o dono cadastra o número real ("Eu cadastro o CNPJ depois"). Motivo: o CNPJ impresso no material da marca (41.882.106/0001-47) não fecha o dígito verificador, e o sistema não inventa nem "corrige" o número. Até o cadastro, orçamento e contrato não são enviados (`contratadaBlocker`, mesmo texto nos dois), a tela avisa, a página inicial não mostra CNPJ (`SITE.cnpj = null`) e a futura página Pix (F4-6) mostra o CNPJ das Configurações → Comercial só quando cadastrado |
 
 ### E.4 Financeiro (Fase 4)
 
@@ -2351,8 +2356,14 @@ Voz direta e calma, sem jargão na tela (o jurídico fica no documento). Na tela
 `AGENCY_TIMEZONE`; no documento, o cabeçalho em mono e caixa alta (`14 SET 2026`); no banco, UTC.
 
 **G.2.1 Preparar uma vez (owner e admin).**
-1. **Configurações → Comercial → "Dados da contratada"**, preenchidos com `SITE` (`legalName`, `cnpj`,
-   `city`, `email`, `phoneDisplay`, `url`): razão social, CNPJ, endereço, cidade/UF, e-mail, telefone,
+1. **Configurações → Comercial → "Dados da contratada"**, preenchidos com `SITE` (`legalName`, `city`,
+   `email`, `phoneDisplay`, `url`); o **CNPJ nasce em branco** e o dono cadastra o número real (decisão
+   C-D16): o campo pode ser salvo em branco; preenchido, só CNPJ válido ("Este CNPJ não é válido. Confira
+   os números e as letras e tente de novo."). Sem CNPJ válido, a tela avisa "Falta o CNPJ da agência.
+   Sem ele, nenhum orçamento ou contrato pode ser enviado. Preencha o campo CNPJ abaixo e toque em
+   'Salvar dados da contratada'." (quem só lê: "… Peça a um proprietário ou administrador para preencher
+   nesta tela.") e o envio do orçamento (item 4 de G.2.2) e o do contrato (item 3 de G.2.4) bloqueiam.
+   Campos: razão social, CNPJ, endereço, cidade/UF, e-mail, telefone,
    site; representante que assina (owner ou admin ativo) e cargo; foro (Recife/PE), validade (15 dias),
    prazo para assinar (30 dias); multa e juros para PJ (2% e 1% a.m.), índice (IPCA), aviso de incidente
    LGPD (2 dias úteis) e suboperadores; "Próximo número de orçamento em 2026" e "Próximo número de
@@ -2457,7 +2468,12 @@ materializa a cobrança liberada (F4-8).
    videomakers para licenciar estas obras (Lei 9.610, art. 50)." e a confirmação "O contrato ganha o
    número CONTRATO 2026/045 e não muda mais. Se precisar corrigir, você cria uma nova versão e as
    assinaturas recomeçam." Erros: sem a caixa; sem representante ("O representante da RecJota não está
-   definido. Peça a um proprietário para configurar em Configurações → Comercial.").
+   definido. Peça a um proprietário para configurar em Configurações → Comercial."); contratada sem
+   razão social ou sem CNPJ válido (422 na lista, campo `contratada`, com o mesmo texto do orçamento:
+   "Faltam os dados da contratada (CNPJ). Peça a um proprietário para preencher em Configurações →
+   Comercial."; regra pura `contratadaBlocker`, a mesma dos dois envios). O rascunho do contrato nasce
+   sem essa conferência; o envio (inclusive o da versão corrigida) confere antes de qualquer gravação:
+   bloqueado, nada sai, nenhum número, evento ou link é gasto.
 4. **A RecJota assina primeiro:** se quem enviou é o representante, abre **"Assinar pela RecJota"**
    ("Enviamos um código para r•••@recjota.com.br." → **"Confirmar assinatura"**) → "Contrato 2026/045
    assinado pela RecJota e enviado para Ana Souza. Mande também pelo WhatsApp:". Se não, o representante
@@ -2597,7 +2613,8 @@ LeadStatus: open → converted | lost;  lost → open
 `lock_version integer nn default 0` com o trigger `commercial_bump_lock_version()`.
 
 1. **`commercial_settings`** (linha única criada sob demanda por `ensureCommercialSettings(tx)` com
-   `INSERT … ON CONFLICT DO NOTHING` e os padrões de `SITE`; a migration não cria a linha): `id smallint`
+   `INSERT … ON CONFLICT DO NOTHING` e os padrões de `SITE`, com `contractor_document = ''` até o dono
+   cadastrar o CNPJ (decisão C-D16; a coluna é `nn` sem CHECK); a migration não cria a linha): `id smallint`
    PK (CHECK `commercial_settings_singleton_check`: `id = 1`); `contractor_legal_name nn`,
    `contractor_trade_name`, `contractor_document nn`, `contractor_address`, `contractor_city_uf`,
    `contractor_email`, `contractor_phone`, `contractor_website`; `signer_user_id` → users set null,
@@ -2817,7 +2834,7 @@ contrato trava antes o orçamento dele). Erros: `ConflictError`, `GoneError`, `V
 
 | Caso de uso | Entrada (Zod) | Autoriza | Transação | Efeitos | Erros |
 |---|---|---|---|---|---|
-| `saveCommercialSettings` | `{ legalName, tradeName?, document (CNPJ válido), address?, cityUf?, email?: z.email(), phone?, website?, signerUserUlid?: z.ulid(), signerTitle?, forumCityUf, quoteValidityDays: z.int().min(1).max(90), signatureDeadlineDays, lateFeeBpsPj, interestMonthlyBpsPj, correctionIndex, incidentNoticeBusinessDays, suboperators?, nextQuoteNumber?, nextContractNumber?, lockVersion }` | `commercialSettingsPolicy.update` | `ensureCommercialSettings`, linha 1 `FOR UPDATE` + lock; `setSequenceFloor` | auditoria | 422 representante e número; 409 lock |
+| `saveCommercialSettings` | `{ legalName, tradeName?, document? (em branco grava vazio; preenchido, CNPJ válido), address?, cityUf?, email?: z.email(), phone?, website?, signerUserUlid?: z.ulid(), signerTitle?, forumCityUf, quoteValidityDays: z.int().min(1).max(90), signatureDeadlineDays, lateFeeBpsPj, interestMonthlyBpsPj, correctionIndex, incidentNoticeBusinessDays, suboperators?, nextQuoteNumber?, nextContractNumber?, lockVersion }` | `commercialSettingsPolicy.update` | `ensureCommercialSettings`, linha 1 `FOR UPDATE` + lock; `setSequenceFloor` | auditoria | 422 representante e número; 409 lock |
 | `saveDefaultConditions` | `{ conditions: [{key,title ..80,body ..4000}] (..12), lockVersion }` | update | idem | auditoria | 409 |
 | `createCatalogItem` / `updateCatalogItem` / `archiveCatalogItem` / `seedSuggestedCatalog` | `{ name 1..120, description? ..2000, unit, unitLabel?, defaultPrice (BRL → centavos, 0..1e9), billing, includedRevisionRounds? 0..20, deliveryBusinessDays? 0..365, licenseDefaults? }` | catálogo | `FOR UPDATE` + lock; sugestão idempotente por nome | auditoria | 422 "Já existe um serviço com este nome. Use outro nome ou edite o existente."; 409 |
 | `createLead` / `updateLead` / `markLeadLost` / `reopenLead` | `{ contactName, organizationName?, document? (válido), email?, phone?, city?, source?, notes?, ownerUserUlid? }` | lead | lead `FOR UPDATE` | evento `lead.*` | 422; 409 |
@@ -2903,7 +2920,7 @@ texto cita "cartório" nem a Lei 14.063 como base.
 |---|---|---|---|---|---|
 | `createContractFromQuote` | `{ quoteUlid }` | `contractPolicy.create` + view | quote `FOR UPDATE` (accepted, `contract_required`, com cliente) | contract + v1 draft (`defaultContractTerms`); signatários; `contract.created` | 409 "Cadastre o cliente antes de gerar o contrato."; 409 "Este orçamento já tem contrato (CONTRATO 2026/045)." |
 | `saveContractDraft` | `{ contractUlid, versionUlid, lockVersion, terms, specialConditions? ..4000, signers: { contratante } }` | update | quote → contract → version | auditoria | 409; 422 |
-| `sendContractForSignature` | `{ contractUlid, versionUlid, lockVersion, authorRightsAttested: z.literal(true) }` | `send` | quote → contract → version → `validateContractTerms` → cláusulas → snapshot → HTML → hash → `verification_code` → `frozen_at`, `sent`, `signing_deadline_at` → signatários → contract `awaiting_signatures` → 1º envio: número por último | job PDF (`contract_version`); `ContractSignatureNeeded` ao representante | 422; 409 sem representante |
+| `sendContractForSignature` | `{ contractUlid, versionUlid, lockVersion, authorRightsAttested: z.literal(true) }` | `send` | quote → contract → version → `validateContractTerms` + signatário + contratada (`contratadaBlocker`: razão social e CNPJ válido), antes de gravar → cláusulas → snapshot → HTML → hash → `verification_code` → `frozen_at`, `sent`, `signing_deadline_at` → signatários → contract `awaiting_signatures` → 1º envio: número por último | job PDF (`contract_version`); `ContractSignatureNeeded` ao representante | 422; 409 sem representante |
 | `requestAgencySignatureCode` / `confirmAgencySignature` | `{ contractUlid }` / `{ challengeUlid, code }` | `signAsAgency`, `user.id = signer_user_id` e e-mail = signatário contratada; `agencyOtp` | … → signer (vez 1) → desafio | signer `signed`; link do contratante e `contract-signature-request` (sensível) | 403 "Só o representante cadastrado em Configurações → Comercial assina pela RecJota." |
 | `openContractLink` / `requestSignatureCode` / `confirmSignature` | token; `{ documentConfirm, readConfirmed, esignConfirmed, contentSha256 }`; `{ challengeUlid, code }` | link; limites + `documentConfirmLink` | quote → contract → version (`sent`) → signer (pending, **na vez**) → link → desafio | última assinatura: version `signed`, `completed_at`, contract `signed`, **`quotes.billing_released_at`** (`contract_signed`) — e, na Fase 4, `materializeReleasedQuote` —, `contract.completed`, job `contract_final` | os do aceite; 409 "Ainda falta a assinatura da RecJota."; 422 CPF |
 | `declineSignature` | `{ reason? ..500 }` | link | idem | signer `declined`; `ContractSignerDeclined` | 409 |
@@ -3328,8 +3345,11 @@ página do cliente; outras áreas → 403. **H.2.4 Criador:** não vê.
 "Venceu em 10/01/2027 (há 5 dias)". **Pagar com Pix:** código numa caixa e **Copiar código Pix** ("Código
 copiado. Abra o app do banco, escolha Pix copia e cola e cole."; falha: "Não deu para copiar
 automaticamente. Toque e segure no código acima para copiar."); QR (aberto no desktop; **Ver QR Code** no
-celular); "Recebedor: RECJOTA COMUNICACAO LTDA · CNPJ 41.882.106/0001-47. Confira o nome no app do banco
-antes de confirmar." Boleto: **Abrir boleto (bb.com.br) ↗**, **Copiar linha digitável**, **Baixar boleto
+celular); "Recebedor: RECJOTA COMUNICACAO LTDA · CNPJ {CNPJ}. Confira o nome no app do banco antes de
+confirmar.", com o CNPJ de Configurações → Comercial (`contractor_document`, formatado, o mesmo dos
+orçamentos e contratos) e só quando cadastrado; sem ele, "Recebedor: RECJOTA COMUNICACAO LTDA. Confira o
+nome no app do banco antes de confirmar." (`FINANCE_MESSAGES.receiverCheck`; nunca o CNPJ de `SITE`,
+decisão C-D16). Boleto: **Abrir boleto (bb.com.br) ↗**, **Copiar linha digitável**, **Baixar boleto
 (PDF)**. "Depois de pagar, a RecJota confirma o recebimento em até 1 dia útil." **Já paguei, avisar a
 RecJota** ("Algum recado? (opcional)" → **Avisar que paguei** → "Pronto, avisamos a RecJota. A confirmação
 sai em até 1 dia útil. Se tiver o comprovante, mande pelo WhatsApp.") e **Falar no WhatsApp**. Estados
@@ -3785,8 +3805,9 @@ inalterada (o Financeiro fica em **Mais**, A.18).
   exclusão do cliente (cascata).
 
 **Chave Pix** é o ponto de fraude: só owner (`billing.manage`), com senha, evento com a chave mascarada,
-aviso por e-mail a todos os owners e notificação; a página mostra o nome do recebedor e o CNPJ de `SITE`
-para o cliente conferir no app do banco. Admin vê a chave, não troca.
+aviso por e-mail a todos os owners e notificação; a página mostra o nome do recebedor e, quando cadastrado,
+o CNPJ de Configurações → Comercial (`contractor_document`, nunca o de `SITE`; decisão C-D16) para o
+cliente conferir no app do banco. Admin vê a chave, não troca.
 
 **Boleto:** só URL `https:` (CHECK + Zod), mostrada com o host ("Abrir boleto (bb.com.br) ↗"),
 `rel="noopener noreferrer"`, `target="_blank"`; linha digitável com 47 ou 48 dígitos.

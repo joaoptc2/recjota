@@ -222,7 +222,7 @@ describe('máscaras (Fase 3)', () => {
   it('maskDocument: CPF, CNPJ numérico e alfanumérico', () => {
     expect(maskDocument('123.456.789-09')).toBe('***.456.789-**');
     expect(maskDocument('12345678909')).toBe('***.456.789-**');
-    expect(maskDocument('41.882.106/0001-43')).toBe('**.***.106/0001-**');
+    expect(maskDocument('12.345.678/0001-95')).toBe('**.***.678/0001-**');
     expect(maskDocument('12ABC34501DE35')).toBe('**.***.345/01DE-**');
     expect(maskDocument('123')).toBe('***');
     expect(maskDocument(null)).toBe('***');

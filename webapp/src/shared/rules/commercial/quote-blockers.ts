@@ -72,9 +72,44 @@ export interface QuoteBlockerInput {
   totalOnceCents: number;
   monthlyDueDay: number | null;
   validDays: number | null;
-  contratada: { legalName: string | null; document: string | null } | null;
+  contratada: ContratadaRequired | null;
   /** Só no envio (o editor não tem os destinatários ainda). */
   recipients?: readonly { email: string | null }[] | null;
+}
+
+/** Os dados da contratada que o documento precisa (o orçamento e o contrato). */
+export interface ContratadaRequired {
+  legalName: string | null;
+  document: string | null;
+}
+
+/**
+ * O que falta na contratada para o documento sair, na ordem da mensagem ("razão social", "CNPJ"):
+ * razão social em branco ou CNPJ em branco/inválido (o CNPJ nasce em branco nas configurações e o
+ * dono cadastra depois). Lista vazia = completa.
+ */
+export function contratadaMissing(contratada: ContratadaRequired | null): string[] {
+  const missing: string[] = [];
+  if ((contratada?.legalName ?? '').trim() === '') {
+    missing.push('razão social');
+  }
+  if (!isValidCnpj(contratada?.document ?? '')) {
+    missing.push('CNPJ');
+  }
+  return missing;
+}
+
+/**
+ * A pendência da contratada, igual no envio do orçamento e no do contrato (campo `contratada`,
+ * texto de `QUOTE_BLOCKER_MESSAGES.contratada`); completa = `null`.
+ */
+export function contratadaBlocker(
+  contratada: ContratadaRequired | null,
+): { field: 'contratada'; message: string } | null {
+  const missing = contratadaMissing(contratada);
+  return missing.length === 0
+    ? null
+    : { field: 'contratada', message: QUOTE_BLOCKER_MESSAGES.contratada(missing.join(' e ')) };
 }
 
 function validValidity(days: number | null): boolean {
@@ -150,15 +185,9 @@ export function quoteSendBlockers(input: QuoteBlockerInput): QuoteBlocker[] {
     add('validity', 'validDays', QUOTE_BLOCKER_MESSAGES.validity);
   }
 
-  const missing: string[] = [];
-  if ((input.contratada?.legalName ?? '').trim() === '') {
-    missing.push('razão social');
-  }
-  if (!isValidCnpj(input.contratada?.document ?? '')) {
-    missing.push('CNPJ');
-  }
-  if (missing.length > 0) {
-    add('contratada', 'contratada', QUOTE_BLOCKER_MESSAGES.contratada(missing.join(' e ')));
+  const contratada = contratadaBlocker(input.contratada);
+  if (contratada !== null) {
+    add('contratada', contratada.field, contratada.message);
   }
 
   if (

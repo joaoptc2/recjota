@@ -4,12 +4,18 @@ import { closeDb, getDb } from '@/server/db/client';
 import { commercialSettings, quoteVersions, users } from '@/server/db/schema';
 import { DEMO_PASSWORD } from '@/server/db/seed';
 import { closeQueues } from '@/server/jobs/queues';
+import { ValidationError } from '@/server/lib/errors';
 import { sendQuote } from '@/server/modules/commercial/actions/send-quote';
 import { ensureCommercialSettings } from '@/server/modules/commercial/settings';
 import { RoleName } from '@/shared/enums';
 import { isValidCnpj } from '@/shared/rules/br-document';
 import { contextFor } from '../helpers/auth';
-import { createQuote, createQuoteVersion, TEST_CNPJ, testContratante } from '../helpers/commercial';
+import {
+  createQuote,
+  createQuoteVersion,
+  TEST_CONTRACTOR_CNPJ,
+  testContratante,
+} from '../helpers/commercial';
 import { createClient, createUser } from '../helpers/factories';
 
 /**
@@ -25,19 +31,22 @@ import { createClient, createUser } from '../helpers/factories';
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** Grava o CNPJ fictício da ESPEC (`TEST_CONTRACTOR_CNPJ`) quando o das configurações não vale. */
+async function ensureValidContractorCnpj(): Promise<void> {
+  const db = getDb();
+  await ensureCommercialSettings(db);
+  const [settings] = await db.select().from(commercialSettings).limit(1);
+  if (settings === undefined || !isValidCnpj(settings.contractorDocument ?? '')) {
+    await db.update(commercialSettings).set({ contractorDocument: TEST_CONTRACTOR_CNPJ });
+  }
+}
+
 async function main(): Promise<void> {
   const [tag, mode] = process.argv.slice(2);
   if (tag === undefined || !/^[a-z0-9-]{4,40}$/.test(tag)) {
     throw new Error('Passe uma marca (letras minúsculas, números e hífen) para o orçamento.');
   }
   const db = getDb();
-
-  // O CNPJ da contratada precisa passar no dígito verificador, senão o envio bloqueia.
-  await ensureCommercialSettings(db);
-  const [settings] = await db.select().from(commercialSettings).limit(1);
-  if (settings === undefined || !isValidCnpj(settings.contractorDocument ?? '')) {
-    await db.update(commercialSettings).set({ contractorDocument: TEST_CNPJ });
-  }
 
   const [owner] = await db.select().from(users).where(eq(users.email, 'owner@agencia.test'));
   if (owner === undefined) {
@@ -66,12 +75,32 @@ async function main(): Promise<void> {
       contractRequired: true,
     },
   });
-  const sent = await sendQuote(await contextFor(owner), {
-    quoteUlid: quote.ulid,
-    versionUlid: version.ulid,
-    lockVersion: version.lockVersion,
-    recipients: [{ name: 'Ana Souza', email: recipientEmail }],
-  });
+  const ctx = await contextFor(owner);
+  const send = () =>
+    sendQuote(ctx, {
+      quoteUlid: quote.ulid,
+      versionUlid: version.ulid,
+      lockVersion: version.lockVersion,
+      recipients: [{ name: 'Ana Souza', email: recipientEmail }],
+    });
+  // As configurações nascem sem CNPJ (o dono cadastra o real depois) e, sem um CNPJ válido, o
+  // envio bloqueia antes de gravar qualquer coisa: grava o fictício da ESPEC quando falta. O e2e
+  // das configurações (tests/e2e/comercial-hub.spec.ts) salva o CNPJ em branco por alguns
+  // segundos em outro worker; se o envio pegar essa janela, grava de novo e tenta outra vez.
+  let sent: Awaited<ReturnType<typeof sendQuote>> | undefined;
+  for (let attempt = 1; sent === undefined; attempt += 1) {
+    await ensureValidContractorCnpj();
+    try {
+      sent = await send();
+    } catch (error) {
+      const contratadaMissing =
+        error instanceof ValidationError && error.fieldErrors.contratada !== undefined;
+      if (!contratadaMissing || attempt >= 5) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
   const url = sent.recipients[0]?.url;
   const token = url === undefined ? undefined : new URL(url).pathname.split('/').pop();
   if (token === undefined || token === '') {

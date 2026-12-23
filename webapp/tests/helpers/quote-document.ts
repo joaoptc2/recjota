@@ -5,6 +5,13 @@ import {
 import { SITE } from '@/shared/site';
 
 /**
+ * CNPJ fictício (válido) da contratada nos testes, o mesmo dos exemplos da ESPEC. As configurações
+ * nascem sem CNPJ e o dono cadastra o real; nos testes, nunca o número do material da marca (que
+ * não fecha o dígito verificador).
+ */
+export const TEST_CONTRACTOR_CNPJ = '12345678000195';
+
+/**
  * Retrato de orçamento para os testes do documento (C3): o "ORÇAMENTO 2026/112" do wireframe, com
  * um grupo de itens únicos, um item mensal, desconto percentual, duas parcelas e as condições.
  * Puro: não toca banco nem relógio (serve ao teste de unidade e ao do Chromium).
@@ -36,7 +43,7 @@ export function quoteDocumentSnapshot(
     contratada: {
       legalName: SITE.legalName,
       tradeName: 'RecJota',
-      document: '41882106000147',
+      document: TEST_CONTRACTOR_CNPJ,
       address: null,
       cityUf: 'Recife/PE',
       email: SITE.email,

@@ -1,12 +1,13 @@
 import { SITE } from '../../site';
-import { normalizeBrDocument } from '../br-document';
 import { type QuoteCondition, suggestedConditions } from './conditions';
 
 /**
  * Padrões das Configurações → Comercial (ESPEC-FASES-2-4, G.2.1 e G.3.2, `commercial_settings`).
  * A linha única é criada sob demanda (`ensureCommercialSettings`, passo C2) com estes valores,
- * preenchidos com os dados públicos da RecJota (`SITE`). Sem coluna de fuso: vale
- * `AGENCY_TIMEZONE` (A.8). Código puro.
+ * preenchidos com os dados públicos da RecJota (`SITE`), **menos o CNPJ**: ele nasce em branco e o
+ * dono cadastra o número real na tela (decisão de 2026-12-23, Parte E). Sem CNPJ válido, orçamento
+ * e contrato não saem (`contratadaBlocker`). Sem coluna de fuso: vale `AGENCY_TIMEZONE` (A.8).
+ * Código puro.
  */
 
 export const COMMERCIAL_SETTINGS_LIMITS = Object.freeze({
@@ -23,6 +24,7 @@ export const COMMERCIAL_SETTINGS_LIMITS = Object.freeze({
 export interface CommercialSettingsDefaults {
   contractorLegalName: string;
   contractorTradeName: string | null;
+  /** CNPJ normalizado (14 posições) ou `''` enquanto o dono não cadastra. */
   contractorDocument: string;
   contractorAddress: string | null;
   contractorCityUf: string | null;
@@ -51,7 +53,8 @@ export function commercialSettingsDefaults(): CommercialSettingsDefaults {
   return {
     contractorLegalName: SITE.legalName,
     contractorTradeName: 'RecJota',
-    contractorDocument: normalizeBrDocument(SITE.cnpj),
+    // Em branco: o número do material da marca não fecha o dígito; o dono informa o real.
+    contractorDocument: '',
     contractorAddress: null,
     contractorCityUf: toCityUf(SITE.city),
     contractorEmail: SITE.email,

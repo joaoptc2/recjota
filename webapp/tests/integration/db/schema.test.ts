@@ -650,7 +650,7 @@ describe('check constraints dos enums', () => {
     await db.insert(documentSequences).values({ scope: 'quote', year: 2026, lastValue: 112 });
     await db.insert(commercialSettings).values({
       contractorLegalName: 'RecJota Comunicação Ltda.',
-      contractorDocument: '41882106000147',
+      contractorDocument: '12345678000195',
       defaultConditions: suggestedConditions(),
     });
     await createCatalogItem();

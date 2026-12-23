@@ -274,6 +274,13 @@ describe('telas do Comercial', () => {
     expect(editable).toContain('Restaurar texto sugerido');
     expect(editable).toMatch(/Próximo número de orçamento em \d{4}/);
     expect(editable).toContain('Marina Dona (Proprietário)');
+    // Nasce sem CNPJ: aviso com o que acontece e o que fazer, e a dica no campo.
+    expect(editable).toContain('data-testid="settings-cnpj-missing"');
+    expect(editable).toContain(
+      'Falta o CNPJ da agência. Sem ele, nenhum orçamento ou contrato pode ser enviado. Preencha o campo CNPJ abaixo',
+    );
+    expect(editable).toContain('Pode ficar em branco por enquanto');
+    expect(editable).not.toContain('41.882.106');
 
     const settings = await markup(SettingsPage());
     expect(settings).toContain('data-testid="settings-commercial"');
@@ -283,6 +290,7 @@ describe('telas do Comercial', () => {
     await signIn(gestor.id);
     const readOnly = await markup(CommercialSettingsPage());
     expect(readOnly).toContain(COMMERCIAL_SCREEN_MESSAGES.settings.readOnly);
+    expect(readOnly).toContain(COMMERCIAL_SCREEN_MESSAGES.settings.cnpjMissingReadOnly);
     expect(readOnly).not.toContain('Salvar dados da contratada');
     expect(readOnly).not.toContain('Salvar condições');
 

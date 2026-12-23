@@ -281,7 +281,7 @@ export function maskEmail(email: string | null | undefined): string {
 }
 
 /**
- * CPF "123.456.789-09" → "***.456.789-**"; CNPJ "41.882.106/0001-47" → "**.***.106/0001-**" (o
+ * CPF "123.456.789-09" → "***.456.789-**"; CNPJ "12.345.678/0001-95" → "**.***.678/0001-**" (o
  * alfanumérico também: "**.***.345/01DE-**"). Outro tamanho vira "***".
  */
 export function maskDocument(document: string | null | undefined): string {

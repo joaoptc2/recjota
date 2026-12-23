@@ -49,6 +49,7 @@ import {
   nextSequence,
   randomAlphanumeric,
 } from './factories';
+import { TEST_CONTRACTOR_CNPJ } from './quote-document';
 
 /**
  * Fábricas do comercial (ESPEC-FASES-2-4, G.10): gravam direto no banco de teste (ou no `db` de
@@ -90,6 +91,14 @@ function first<T>(rows: T[], what: string): T {
 export const TEST_CPF = '52998224725';
 export const TEST_CNPJ = '11222333000181';
 
+/**
+ * CNPJ fictício (válido) da contratada nos testes: o mesmo que a ESPEC usa nos exemplos. As
+ * configurações nascem sem CNPJ (o dono cadastra o real depois), então quem envia orçamento ou
+ * contrato nos testes grava este explicitamente (`configureContratada`). Nunca o número do material
+ * da marca, que não fecha o dígito.
+ */
+export { TEST_CONTRACTOR_CNPJ };
+
 /** Contratante PJ preenchido (Clínica Sol Ltda.). */
 export function testContratante(overrides: Partial<PartySnapshot> = {}): PartySnapshot {
   return {
@@ -105,12 +114,12 @@ export function testContratante(overrides: Partial<PartySnapshot> = {}): PartySn
   };
 }
 
-/** Contratada como sai no congelamento (os dados públicos da RecJota). */
+/** Contratada como sai no congelamento (os dados públicos da RecJota com o CNPJ fictício). */
 export function testContratada(): ContratadaSnapshot {
   return {
     legalName: SITE.legalName,
     tradeName: 'RecJota',
-    document: '41882106000147',
+    document: TEST_CONTRACTOR_CNPJ,
     address: null,
     cityUf: 'Recife/PE',
     email: SITE.email,

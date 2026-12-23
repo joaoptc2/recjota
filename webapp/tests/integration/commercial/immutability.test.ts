@@ -77,7 +77,7 @@ describe('comercial: imutabilidade e integridade no banco', () => {
       const { contract, version: contractVersion } = await createContract();
       await getDb().insert(commercialSettings).values({
         contractorLegalName: 'RecJota Comunicação Ltda.',
-        contractorDocument: '41882106000147',
+        contractorDocument: '12345678000195',
         defaultConditions: suggestedConditions(),
       });
       const targets: Array<[string, number]> = [
@@ -528,7 +528,7 @@ describe('comercial: imutabilidade e integridade no banco', () => {
     const VIOLATIONS: Record<string, (ids: Fixture) => [string, unknown[]]> = {
       commercial_settings_singleton_check: () => [
         `insert into commercial_settings (id, contractor_legal_name, contractor_document, default_conditions)
-           values (2, 'X', '41882106000147', '[]')`,
+           values (2, 'X', '12345678000195', '[]')`,
         [],
       ],
       commercial_settings_validity_days_check: () => [
@@ -600,7 +600,7 @@ describe('comercial: imutabilidade e integridade no banco', () => {
     async function fixture(): Promise<Fixture> {
       await getDb().insert(commercialSettings).values({
         contractorLegalName: 'RecJota Comunicação Ltda.',
-        contractorDocument: '41882106000147',
+        contractorDocument: '12345678000195',
         defaultConditions: suggestedConditions(),
       });
       const catalog = await createCatalogItem();

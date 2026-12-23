@@ -10,7 +10,7 @@ import { contextFor } from './auth';
 import {
   createQuote,
   createQuoteVersion,
-  TEST_CNPJ,
+  TEST_CONTRACTOR_CNPJ,
   TEST_CPF,
   testContratante,
 } from './commercial';
@@ -18,9 +18,10 @@ import { createClient, createUser, type UserRow } from './factories';
 import { mailsTo } from './mail';
 
 /**
- * O fluxo do orçamento nos testes do C5/C6: Configurações › Comercial com um CNPJ válido (o padrão
- * do site não passa no dígito verificador, então o envio bloquearia), rascunho pela fábrica e envio
- * pelo caso de uso real (`sendQuote`), que devolve o link pessoal com o token.
+ * O fluxo do orçamento nos testes do C5/C6: Configurações › Comercial com o CNPJ fictício válido
+ * gravado explicitamente (as configurações nascem sem CNPJ, e sem ele o envio do orçamento e o do
+ * contrato bloqueiam), rascunho pela fábrica e envio pelo caso de uso real (`sendQuote`), que
+ * devolve o link pessoal com o token.
  */
 
 export const ANA: Readonly<{ name: string; email: string }> = Object.freeze({
@@ -35,9 +36,10 @@ export const BETO: Readonly<{ name: string; email: string }> = Object.freeze({
 export async function configureContratada(): Promise<void> {
   const db = getDb();
   await ensureCommercialSettings(db);
-  await db
-    .update(commercialSettings)
-    .set({ contractorDocument: TEST_CNPJ, contractorLegalName: 'RECJOTA COMUNICAÇÃO LTDA.' });
+  await db.update(commercialSettings).set({
+    contractorDocument: TEST_CONTRACTOR_CNPJ,
+    contractorLegalName: 'RECJOTA COMUNICAÇÃO LTDA.',
+  });
 }
 
 export interface QuoteWorld {
