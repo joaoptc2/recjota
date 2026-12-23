@@ -18,7 +18,8 @@ import {
   monthOf,
   weekEndOf,
 } from './rules/finance';
-import { formatBrl } from './rules/money';
+import type { MarginPeriod, Projection, RealizedMonth } from './rules/finance-cashflow';
+import { formatBps, formatBrl } from './rules/money';
 
 /**
  * Formas que o servidor entrega às telas do financeiro (ESPEC-FASES-2-4, H.7), os endereços
@@ -429,6 +430,12 @@ export const FINANCE_PAYER_CONNECTION_MESSAGES: ConnectionMessages = Object.free
 
 /** Cartões do Resumo (H.2.2-A); `null` = "indisponível". */
 export interface FinanceSummaryView {
+  /** "Hoje" de Recife (`AAAA-MM-DD`) em que o resumo foi montado. */
+  today: string;
+  /** Domingo da semana (o fim de "A receber até domingo"). */
+  weekEnd: string;
+  /** Nenhuma conta e nenhum título ainda: "Seu financeiro começa aqui." (H.2.1). */
+  firstRun: boolean;
   dueThisWeek: { amountCents: number; count: number };
   overdue: { amountCents: number; clientCount: number };
   companyBalanceCents: number | null;
@@ -553,6 +560,18 @@ export interface FinanceEntryDetailView {
   files: FinanceFileRow[];
   collections: FinanceCollectionRow[];
   events: FinanceEventRow[];
+  /** O que quem vê pode fazer (as policies, conferidas de novo em cada caso de uso). */
+  can: {
+    update: boolean;
+    cancel: boolean;
+    reopen: boolean;
+    registerPayment: boolean;
+    voidPayment: boolean;
+    manageInvoice: boolean;
+    collect: boolean;
+    recordContact: boolean;
+    manageFiles: boolean;
+  };
 }
 
 /** O bloco do Pix (página do link e portal): o código só aqui. */
@@ -651,3 +670,272 @@ export function dueDayLabel(dueDay: number, dueMonthOffset: number): string {
     ? `Vence todo dia ${dueDay} do mês seguinte`
     : `Vence todo dia ${dueDay}`;
 }
+
+// ---------------------------------------------------------------------------
+// Consultas, fluxo, margem e exportação (passo F4-7)
+
+/** Situação no filtro das listas A receber e A pagar (padrão: só o que está em aberto). */
+export const FINANCE_STATUS_FILTERS = Object.freeze([
+  'abertos',
+  'pagos',
+  'cancelados',
+  'todos',
+] as const);
+export type FinanceStatusFilter = (typeof FINANCE_STATUS_FILTERS)[number];
+
+export const FINANCE_STATUS_FILTER_LABELS: Readonly<Record<FinanceStatusFilter, string>> =
+  Object.freeze({
+    abertos: 'Em aberto',
+    pagos: 'Pagos',
+    cancelados: 'Cancelados',
+    todos: 'Todas as situações',
+  });
+
+/** `?situacao=`; desconhecido ou ausente → "Em aberto". */
+export function parseFinanceStatusFilter(value: unknown): FinanceStatusFilter {
+  return typeof value === 'string' && (FINANCE_STATUS_FILTERS as readonly string[]).includes(value)
+    ? (value as FinanceStatusFilter)
+    : 'abertos';
+}
+
+/** Itens por página nas listas do financeiro. */
+export const FINANCE_PAGE_SIZE = 20;
+
+/** Uma página de lista, com o total sem filtro (vazio "nenhum ainda" × "nenhum com estes filtros"). */
+export interface FinancePage<Row> {
+  rows: Row[];
+  page: number;
+  totalPages: number;
+  total: number;
+  unfilteredTotal: number;
+}
+
+/** Cliente no filtro da lista (só os que a pessoa alcança). */
+export interface FinanceClientOption {
+  ulid: string;
+  name: string;
+}
+
+/** A receber (H.7): filtros, totais do recorte e quem pode lançar. */
+export interface FinanceReceivablesView extends FinancePage<FinanceReceivableRow> {
+  today: string;
+  filter: FinanceDueFilter;
+  status: FinanceStatusFilter;
+  clientUlid: string | null;
+  clients: FinanceClientOption[];
+  /** Saldo em aberto e quantidade do recorte inteiro (não só da página). */
+  totals: { balanceCents: number; count: number };
+  /** **Novo a receber** (`finance.manage`). */
+  canCreate: boolean;
+}
+
+/** A pagar (H.7, só owner e admin). */
+export interface FinancePayablesView extends FinancePage<FinancePayableRow> {
+  today: string;
+  filter: FinanceDueFilter;
+  status: FinanceStatusFilter;
+  totals: { balanceCents: number; count: number };
+  canCreate: boolean;
+}
+
+/** "Parcelas aguardando data": parcela "na entrega" de orçamento liberado, ainda sem título. */
+export interface FinancePendingInstallmentRow {
+  installmentUlid: string;
+  quoteUlid: string;
+  /** "2026/112". */
+  quoteNumberLabel: string;
+  clientUlid: string;
+  clientName: string;
+  /** "Saldo na entrega". */
+  label: string;
+  /** "Entrega das fotos editadas". */
+  milestoneLabel: string | null;
+  amountCents: number;
+  /** **Definir vencimento** (`finance.manage` no cliente). */
+  canSetDueDate: boolean;
+}
+
+/** "Recebimentos sem nota" (H.5): a receber pago, sem nota e sem "Nota não exigida". */
+export interface FinanceWithoutInvoiceRow {
+  ulid: string;
+  code: string | null;
+  clientUlid: string;
+  clientName: string;
+  description: string;
+  competenceLabel: string;
+  paidOn: string | null;
+  paidOnLabel: string | null;
+  amountCents: number;
+}
+
+/** Nota fiscal registrada (aba Notas). */
+export interface FinanceInvoiceListRow {
+  ulid: string;
+  number: string;
+  /** "Cliente excluído" depois da exclusão LGPD. */
+  clientName: string;
+  issuedOn: string;
+  issuedOnLabel: string;
+  amountCents: number;
+  status: 'issued' | 'canceled';
+  statusLabel: string;
+  /** Quantos títulos a nota cobre. */
+  entryCount: number;
+  visibleToClient: boolean;
+}
+
+/** Linha do histórico de valores do fee. */
+export interface FinanceRecurrenceAmountRow {
+  validFrom: string;
+  /** "a partir de mar/2027". */
+  validFromLabel: string;
+  amountCents: number;
+  reason: string | null;
+}
+
+/** Detalhe do fee (`/painel/financeiro/fees/[ulid]`). */
+export interface FinanceRecurrenceDetailView {
+  row: FinanceRecurrenceRow;
+  startsOn: string;
+  endsOn: string | null;
+  monthsAhead: number;
+  dueDay: number;
+  dueMonthOffset: number;
+  adjustmentMonth: number | null;
+  /** Próxima competência de reajuste (dia 1), quando há índice e o fee não acabou. */
+  nextAdjustment: string | null;
+  lockVersion: number;
+  amounts: FinanceRecurrenceAmountRow[];
+  /** Títulos já gerados (os mais recentes primeiro). */
+  entries: FinanceReceivableRow[];
+  canManage: boolean;
+}
+
+/** Seção **Financeiro** na página do cliente: "A receber deste cliente" (H.7). */
+export interface FinanceClientCard {
+  clientUlid: string;
+  open: { amountCents: number; count: number };
+  overdue: { amountCents: number; count: number };
+  nextDue: { dueOn: string; dueLabel: string; balanceCents: number } | null;
+  recurrences: FinanceRecurrenceRow[];
+  /** Títulos em aberto primeiro, pelo vencimento (até 5). */
+  entries: FinanceReceivableRow[];
+  contact: { name: string | null; email: string | null; phone: string | null } | null;
+  /** Sem e-mail nem WhatsApp de cobrança: o aviso de `FINANCE_MESSAGES.noChargeContact`. */
+  hasChargeContact: boolean;
+  /** **Novo fee mensal**, **Novo a receber** (`finance.manage` no cliente). */
+  canManage: boolean;
+}
+
+/** Cartão "Você tem N pagamento(s) em aberto" do "Seu painel" (só client_admin). */
+export interface FinancePortalSummary {
+  openCount: number;
+  openCents: number;
+}
+
+/** Nota fiscal no portal (aba Notas fiscais). */
+export interface FinancePortalInvoiceRow {
+  ulid: string;
+  number: string;
+  issuedOnLabel: string;
+  amountCents: number;
+  /** PDF da nota visível ao cliente (rota do portal), ou `null`. */
+  pdfUrl: string | null;
+}
+
+/** `/portal/pagamentos`: a aba pedida e as contagens das três. */
+export interface FinancePortalView {
+  tab: FinancePortalTab;
+  counts: Readonly<Record<FinancePortalTab, number>>;
+  payments: FinancePortalPaymentCard[];
+  invoices: FinancePortalInvoiceRow[];
+}
+
+/** `/portal/pagamentos/[ulid]`: o que o cliente vê (nunca observação interna nem histórico). */
+export interface FinancePortalPaymentDetail {
+  card: FinancePortalPaymentCard;
+  code: string | null;
+  competenceLabel: string;
+  installment: string | null;
+  boleto: FinanceBoletoData | null;
+  files: Array<{ ulid: string; kindLabel: string; url: string }>;
+  invoice: { number: string; issuedOnLabel: string; pdfUrl: string | null } | null;
+  /** Em aberto: mostra o Pix (montado pela cobrança) e o **Já paguei**. */
+  canPay: boolean;
+}
+
+/** Fluxo de caixa (`/painel/financeiro/fluxo`, H.5 e E7). */
+export interface FinanceCashflowView {
+  today: string;
+  /** Meses do realizado (do mais antigo ao atual). */
+  realized: RealizedMonthView[];
+  /** "As retiradas dos últimos 3 meses…" ou `null`. */
+  drawsWarning: string | null;
+  horizon: 30 | 60 | 90;
+  countOverdue: boolean;
+  /** `null` = "indisponível": falta o saldo de alguma conta (`FINANCE_EMPTY_STATES.cashflowNoBalance`). */
+  startBalanceCents: number | null;
+  projection: Projection | null;
+  /** A alíquota foi informada? Sem ela, a provisão do imposto fica "indisponível". */
+  taxConfigured: boolean;
+  /** "E se {cliente} atrasar N dias" (0 a 90); `null` sem simulação pedida. */
+  simulation: {
+    clientUlid: string;
+    clientName: string;
+    days: number;
+    projection: Projection | null;
+  } | null;
+  /** Clientes com algo a receber (para o seletor da simulação). */
+  simulationClients: FinanceClientOption[];
+}
+
+/** Um mês do realizado, com o rótulo. */
+export interface RealizedMonthView {
+  month: string;
+  /** "jan/2027". */
+  label: string;
+  incomeCents: number;
+  refundCents: number;
+  expenseCents: number;
+  taxCents: number;
+  drawCents: number;
+  contributionCents: number;
+  resultCents: number;
+}
+
+/** Linha da margem por cliente (regime de caixa; `null` = "indisponível", nunca 100%). */
+export interface FinanceMarginRow {
+  clientUlid: string;
+  clientName: string;
+  receivedCents: number;
+  refundCents: number;
+  expenseCents: number;
+  marginCents: number | null;
+  marginBps: number | null;
+  /** "Ligue as despesas…" quando falta despesa ligada; senão `null`. */
+  hint: string | null;
+}
+
+/** Margem por cliente (`/painel/financeiro/margem`). */
+export interface FinanceMarginView {
+  period: MarginPeriod;
+  periodLabel: string;
+  from: string;
+  to: string;
+  rows: FinanceMarginRow[];
+  /** Algum recebimento no período? Sem nenhum: `FINANCE_EMPTY_STATES.marginEmpty`. */
+  hasReceipts: boolean;
+}
+
+/** "23,45%" ou "-4%" a partir de pontos-base (a margem pode ser negativa). */
+export function marginPercentText(bps: number): string {
+  return bps < 0 ? `-${formatBps(-bps)}` : formatBps(bps);
+}
+
+/** "jan/2027" de cada mês do realizado. */
+export function realizedMonthViews(months: readonly RealizedMonth[]): RealizedMonthView[] {
+  return months.map((month) => ({ ...month, label: competenceLabel(month.month) }));
+}
+
+/** Nome mostrado no lugar do cliente excluído pela LGPD (H.9: `counterparty_name`). */
+export const FINANCE_ERASED_CLIENT_LABEL = 'Cliente excluído';

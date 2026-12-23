@@ -54,7 +54,12 @@ h1{margin:.25rem 0 0;font-size:1.25rem}p{margin:.75rem 0 0}.muted{color:var(--mu
 h2{margin:1rem 0 0;font-size:.875rem}a.btn{display:inline-block;margin-top:1.25rem;padding:.5rem 1rem;border-radius:.5rem;background:var(--brand);color:var(--brand-text);font-weight:600;font-size:.875rem;text-decoration:none}
 a.btn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}`;
 
-export async function standaloneErrorResponse(page: StandalonePage): Promise<Response> {
+/** Os códigos aceitos pela página: os de `StandalonePage` e o 422 (entrada inválida num download). */
+export type StandaloneErrorStatus = StandalonePage['status'] | 422;
+
+export async function standaloneErrorResponse(
+  page: Omit<StandalonePage, 'status'> & { status: StandaloneErrorStatus },
+): Promise<Response> {
   let agency = getEnv().AGENCY_NAME;
   try {
     agency = (await getShellBranding()).name;

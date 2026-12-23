@@ -22,6 +22,7 @@ import {
 } from '@/server/modules/commercial/restore';
 import { checkFinanceIntegrity, FINANCE_CHECK_DETAIL_LIMIT } from '@/server/modules/finance/check';
 import { runFinanceDaily } from '@/server/modules/finance/daily';
+import { exportFinanceCsv } from '@/server/modules/finance/export';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { clientWasErased } from '@/server/modules/lgpd/records';
 import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
@@ -106,6 +107,7 @@ import {
   roleChangeCounts,
 } from '@/shared/rules/restore-guard';
 import { SYSTEM_HEALTH_TEXT, WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
+import { financeExportQuerySchema } from '@/shared/schemas/finance';
 
 /**
  * A CLI de manutenção no container (`scripts/cli.ts` → `dist/cli.js`; ARQUITETURA §31): o
@@ -119,6 +121,10 @@ import { SYSTEM_HEALTH_TEXT, WORKER_STALE_MINUTES } from '@/shared/rules/system-
  */
 
 export const EXIT = Object.freeze({ ok: 0, failed: 1, usage: 2, noEquivalent: 3 });
+
+/** `finance:export` sem período ou tipo válidos (passo F4-7). */
+export const CLI_FINANCE_EXPORT_USAGE =
+  'Informe o período e o tipo do CSV: cli finance:export --de=AAAA-MM-DD --ate=AAAA-MM-DD --tipo=movimentos (ou --tipo=titulos). O período vai até 5 anos, com --de no mesmo dia ou antes de --ate.';
 
 export interface CliIo {
   out: (text: string) => void;
@@ -1407,6 +1413,31 @@ export const COMMANDS: readonly CliCommand[] = [
       }
       io.out(FINANCE_DAILY_TEXT.checkFooter(result.total));
       return EXIT.failed;
+    },
+  },
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-7): o CSV para o contador.
+  {
+    name: 'finance:export',
+    usage: 'finance:export --de=AAAA-MM-DD --ate=AAAA-MM-DD --tipo=movimentos|titulos',
+    summary:
+      'Gera o CSV para o contador (o mesmo de Financeiro → Exportar): movimentos (recebimentos e pagamentos pela data do crédito) ou títulos (pela competência) de um período de até 5 anos. A saída do comando é o próprio CSV: redirecione para um arquivo (> financeiro.csv); o resumo sai no stderr.',
+    options: { de: { type: 'string' }, ate: { type: 'string' }, tipo: { type: 'string' } },
+    async run(values, _positionals, io) {
+      const parsed = financeExportQuerySchema.safeParse({
+        de: values.de,
+        ate: values.ate,
+        tipo: values.tipo,
+      });
+      if (!parsed.success) {
+        io.err(CLI_FINANCE_EXPORT_USAGE);
+        return EXIT.usage;
+      }
+      const file = await exportFinanceCsv(systemContext(), parsed.data);
+      io.out(file.content.endsWith('\n') ? file.content.slice(0, -1) : file.content);
+      io.err(
+        `CSV de ${parsed.data.tipo === 'movimentos' ? 'movimentos' : 'títulos'} de ${parsed.data.de} a ${parsed.data.ate}: ${file.rows} linha(s), sem contar o cabeçalho.`,
+      );
+      return EXIT.ok;
     },
   },
   equivalent(
