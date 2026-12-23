@@ -35,17 +35,78 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
   separados por vírgula, para o filtro "Contém").
 - Excluir a galeria apagando da Biblioteca as fotos que não estão em nenhum post (hoje as fotos
   sempre continuam na Biblioteca do cliente).
-- PIN por e-mail (código de uso único), quando existir o núcleo `email-otp` da Fase 3.
-- Prévia que fica parada com o job dela em "Jobs falhados": a rotina de hora em hora não a põe de
-  novo na fila enquanto o job falho existe com o mesmo identificador, e ela só volta com "Tentar de
-  novo" na "Saúde do sistema" (MANUAL seção 18; DEPLOY 10.5). Tratar quando houver caso real:
-  a rotina pode remover o job falho antigo antes de reenfileirar.
-- Resto do achado G13-08 da revisão adversarial (ARQUITETURA §33 e §36): no domínio do site, o
-  `GET /api/midia/enviar` responde 405 (do próprio Next, sem corpo) e o `/_next/image` otimiza os
-  arquivos públicos do build ali mesmo, sem o 308 para o `APP_URL`. Nenhum dos dois lê sessão nem
-  devolve dado de cliente; o `POST` do envio já vai com 308. Fechar se algum dia o otimizador de
-  imagens passar a servir arquivo que não seja público (ex.: um handler leve que recuse o host do
-  site).
+- PIN por e-mail (código de uso único), agora que o núcleo `email-otp` existe (ARQUITETURA §35).
+- "Remover acesso" de alguém da equipe da agência: o diálogo diz só que a pessoa perde o acesso;
+  se havia link de galeria no e-mail dela para aquele cliente, quem avisa é o retorno depois da
+  remoção. Avisar antes é trocar o texto desse ramo de `MESSAGES.memberUnlinkConfirm` e o e2e
+  `tests/e2e/clientes.spec.ts` que o confere (ARQUITETURA §36, "Polimento da Fase 2").
+
+## Fase 3 — Comercial (orçamentos e contratos)
+
+### Antes de usar com clientes
+
+- **Revisão jurídica.** A minuta `contrato-v1` (`src/shared/rules/commercial/contract-clauses.ts`)
+  e os textos de aceite e assinatura (`aceite-v1`, `assinatura-v1`, em `messages.ts` e
+  `contract-flow.ts`) precisam da revisão do advogado da RecJota antes do primeiro contrato real.
+  Mudança de texto sobe a versão do modelo (o documento já enviado guarda o texto da época). Os
+  testes recusam "cartório" e a Lei 14.063 como base (ARQUITETURA §37).
+- **CNPJ da contratada.** Configurações › Comercial nasce sem CNPJ (decisão C-D16): o dono
+  cadastra o número real antes do primeiro envio; sem ele, nenhum orçamento ou contrato sai. Um
+  banco que já tinha gravado o CNPJ do material da marca (que não fecha o dígito verificador)
+  mostra o aviso até alguém salvar o número certo.
+
+### Deixado pelas frentes da Fase 3 (revisão C15/C16 ou depois)
+
+- **Botão "Conferi o comprovante" sem tela.** Depois de uma restauração, o orçamento ou o
+  contrato marcado mostra o aviso e bloqueia enviar, revisar e gerar contrato; o aviso manda tocar
+  em "Conferi o comprovante", mas o botão não existe nas páginas (o caso de uso
+  `clearRestoreAttention`, de `src/server/modules/commercial/restore.ts`, está pronto e testado).
+  Pôr o botão (owner/admin) nas páginas do orçamento e do contrato, com e2e. Até lá, o MANUAL
+  manda falar com quem cuida do servidor.
+- **"Reenviar link" do orçamento perde o link novo.** `reenviarLinkDoOrcamento` devolve o link de
+  uso único e chama `refresh()`: a reemissão revoga a linha antiga e o botão dela some, levando o
+  painel com o link novo antes do toque (o e-mail com o link sai mesmo assim). Mostrar o painel do
+  link novo fora da linha, ou na linha nova pela chave do link emitido, como o "Enviar orçamento"
+  (`refreshUnlessOk`, ARQUITETURA §37).
+- **Pedido de conversão do gestor sem tela.** "Pedir para cadastrar o cliente" grava
+  `LeadConversionNeeded` para owners e admins, mas nenhuma tela lê essas notificações (sino ou
+  lista no hub).
+- **Alerta de integridade só no log.** Documento guardado cujo hash não confere (página não mostra
+  nada, `alert: 'commercial_integrity'` no log): ligar a um alerta da Saúde do sistema.
+- **Anexo enviado e nunca usado.** O print do aceite informado que não virou aceite fica no disco
+  (`*/comercial/anexos/*`); falta a limpeza diária (mais de 24 h sem aceite).
+- **Portal no celular.** "Contratos" fica fora da barra de baixo (E.1 I2): o caminho é o cartão do
+  "Seu painel" ou o link "Ver orçamentos e contratos". Se o portal ganhar um menu "Mais" no
+  celular, "Contratos" entra nele. Entre 640 e ~870 px o menu de cima tem sete itens e os rótulos
+  podem encolher.
+- **Data crua no portal.** A mensagem de orçamento vencido do portal (`portalStateError`) mostra a
+  validade como AAAA-MM-DD; a do link já escreve por extenso.
+- **e2e do contrato com vários workers.** `seedKnownCode` (`tests/e2e/commercial-helpers.ts`) troca
+  o código do desafio aberto mais novo do e-mail; dois testes de contrato ao mesmo tempo com o dono
+  DEMO poderiam trocar o código um do outro. Hoje rodam com `--workers=1`; para paralelizar, o seed
+  passa a devolver o ULID do desafio.
+- **Exclusão LGPD × contrato assinado no mesmo instante.** A caixa "Já baixei os PDFs assinados…"
+  é conferida pela contagem antes da exclusão; um contrato assinado entre a contagem e a exclusão
+  passa sem a caixa (a caixa é aviso, não trava).
+- **Orçamento cancelado depois de liberado** mantém os títulos já gerados no financeiro (a baixa
+  ou o cancelamento é manual). Automatizar só se a RecJota pedir.
+
+### Depois (fora do escopo da Fase 3; ESPEC-FASES-2-4 G.1 e G.12)
+
+- Modelos de cláusula editáveis pela tela, com marcadores `{{…}}` (hoje as cláusulas são código
+  versionado, `contrato-v1`).
+- Aditivo e rescisão de contrato assinado (hoje: novo orçamento, e o texto da tela diz isso), e
+  "Gerar aditivo a partir dos extras do mês".
+- Registrar uma assinatura feita fora do sistema (papel ou outra plataforma).
+- Dossiê .zip do documento (HTML, PDFs, trilha e evidências num arquivo só).
+- Conferência semanal das trilhas e comando `commercial:verify` na CLI.
+- Guardar os contratos assinados depois da exclusão LGPD do cliente (decisão do advogado; hoje
+  saem junto, com o aviso e a caixa na tela).
+- Desconto por item e teto de desconto para o gestor.
+- Funil de contatos e limpeza automática dos perdidos.
+- Testemunhas e carimbo de tempo RFC 3161 (hoje: hora do Postgres + NTP + e-mail com o hash às
+  partes, decisão D16).
+- Código por SMS para quem não usa e-mail (hoje: aceite informado pela agência).
 
 ## Fase E — Revisão
 
@@ -163,6 +224,8 @@ resultado volta para cá (resolvido ou com a correção a fazer).
   push de verdade (nem o completo no modo headless novo: "permission denied",
   e a inscrição dependeria do serviço do Google), então o e2e usa um
   `PushManager` falso e o envio VAPID é conferido na integração (§23).
-- E-mail real (11.8): SPF e DKIM do domínio do remetente, chegada na caixa de
-  entrada (APROVACAO-184).
+- E-mail real (11.8): SPF, DKIM e DMARC do domínio do remetente, chegada na
+  caixa de entrada (APROVACAO-184) e o código de 6 números do aceite chegando
+  em menos de 1 minuto no Gmail e no Outlook (sem ele, o cliente não aceita nem
+  assina).
 - PDF mensal (11.9): "Gerar PDF" e o envio do dia 1 com dados reais.

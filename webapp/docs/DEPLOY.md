@@ -220,8 +220,17 @@ sudo timedatectl set-timezone UTC
 timedatectl
 ```
 
-Para conferir: `Time zone: Etc/UTC` e `System clock synchronized: yes`. Se o
-relógio não estiver sincronizado, rode `sudo timedatectl set-ntp true`.
+Para conferir: `Time zone: Etc/UTC`, `System clock synchronized: yes` e
+`NTP service: active`. Se o relógio não estiver sincronizado, rode
+`sudo timedatectl set-ntp true` e confira de novo com `timedatectl` depois de
+um minuto.
+
+O relógio certo não é só conforto: a hora do aceite de um orçamento e de cada
+assinatura de contrato (o comercial, MANUAL seção 19) é a hora do Postgres,
+que segue o relógio da VPS, e vai para a trilha e para a página de evidências
+do PDF assinado. Com o NTP desligado essa hora deriva. Depois de cada
+reinício da VPS, `timedatectl` deve continuar dizendo `System clock
+synchronized: yes`.
 
 ### 2.7 Swap (só com menos de 4 GB de RAM)
 
@@ -402,8 +411,11 @@ E-mail:
   `SMTP_SEND_DEADLINE_MS` — Prazos do SMTP em milissegundos. Deixe vazios (10 s
   para conectar, 30 s por silêncio do servidor, 40 s para o envio inteiro).
 - `MAIL_FROM` — Remetente, entre aspas: `"Nome <nao-responda@suaagencia.com.br>"`.
-  O domínio do remetente precisa de SPF e DKIM configurados no DNS
-  (passo 11.8), senão os e-mails caem no spam.
+  O domínio do remetente precisa de SPF e DKIM configurados no DNS, e de
+  preferência de um registro DMARC (passo 11.8), senão os e-mails caem no spam.
+  Isso pesa mais no comercial: o cliente aceita o orçamento e assina o contrato
+  com um código de 6 números que chega por e-mail e vale 10 minutos; no spam ou
+  atrasado, ele não consegue confirmar.
 
 Agência (valores de reserva até alguém salvar em Configurações):
 
@@ -1135,7 +1147,9 @@ Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
    As galerias de fotos só existem no sistema novo: o comando avisa quantas
    há, e com a volta elas saem do ar (os links e o portal deixam de abrir as
    fotos). Avise os clientes antes e combine outro jeito de entregar o que
-   falta.
+   falta. O mesmo vale para o comercial: orçamentos e contratos só existem no
+   sistema novo (o comando avisa quantos); baixe antes os PDFs assinados em
+   Comercial › Contratos e guarde-os fora do servidor.
    Um papel promovido no sistema novo continua o antigo no Laravel (que não muda
    papel pela tela; o comando mostra quem), e o SQL nunca rebaixa o último
    proprietário ativo. Senhas trocadas no sistema novo voltam como estavam no
@@ -1247,16 +1261,20 @@ de `SITE_HOSTS` e recrie do mesmo jeito (o certificado antigo fica no volume
 
 **Logs sem os links secretos.** O log de acesso do Caddy (`docker compose logs
 caddy`) troca por `[REDACTED]` tudo o que vem depois de `/redefinir-senha/`,
-`/convite/`, `/aprovar/lote/`, `/aprovar/`, `/m/` e `/galeria/` (o regex de
-`log_sem_segredos` no `docker/Caddyfile`): o token de um link de galeria (e o
-caminho das fotos, `/galeria/s/…`) nunca vai para o log. O CI confere isso com o
-`scripts/check-caddy-logs.sh`. Para conferir na VPS, abra um link de galeria e
-rode `docker compose logs caddy | grep galeria`: as linhas mostram
-`/galeria/[REDACTED]`, nunca o código do link. As páginas e os arquivos desses
+`/convite/`, `/aprovar/lote/`, `/aprovar/`, `/m/`, `/galeria/`, `/orcamento/`,
+`/contrato/`, `/verificar/` e `/pagar/` (o regex de `log_sem_segredos` no
+`docker/Caddyfile`): o token de um link de galeria (e o caminho das fotos,
+`/galeria/s/…`), de um orçamento, de um contrato, o código de verificação de um
+contrato assinado e o link de uma cobrança nunca vão para o log. O CI confere
+isso com o `scripts/check-caddy-logs.sh`. Para conferir na VPS, abra um link de
+galeria ou de orçamento e rode `docker compose logs caddy | grep -E
+'galeria|orcamento'`: as linhas mostram `/galeria/[REDACTED]` e
+`/orcamento/[REDACTED]`, nunca o código do link. As páginas e os arquivos desses
 links saem com `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow,
 noarchive` e sem poder abrir dentro de outro site (`curl -sI
-https://<seu-domínio>/galeria/<link>` mostra os cabeçalhos); não os remova num
-`header` do Caddy.
+https://<seu-domínio>/galeria/<link>` mostra os cabeçalhos; vale o mesmo para
+`/orcamento/<link>`, `/contrato/<link>` e `/verificar/<código>`); não os remova
+num `header` do Caddy.
 
 **Contingência do `/m/<token>`.** A Meta baixa a mídia de cada publicação por
 `https://<seu-domínio>/m/<token>`. Essa resposta sai sem `Content-Length`, em
@@ -1445,6 +1463,20 @@ resto das galerias volta como estava no backup: escolhas, envios, liberações e
 fotos enviadas depois dele se perdem (as pastas de galeria sem registro e os
 .zip sem pedido saem na limpeza das galerias). As rotinas das galerias (lembretes,
 encerramento, limpeza) não rodam enquanto a lista não for aplicada.
+
+**Comercial na restauração.** A lista também guarda a numeração dos
+orçamentos e contratos e quais foram aceitos ou assinados depois do backup. O
+`posts:after-restore` sobe a numeração (um número já usado num documento
+enviado não se repete; os números pulados ficam registrados no histórico),
+desativa **todos** os links de orçamento e de contrato que ainda valiam e marca
+os documentos aceitos ou assinados depois do ponto: a página deles mostra o
+aviso de que o banco foi restaurado e não deixa enviar, revisar nem gerar
+contrato até alguém conferir o comprovante que foi por e-mail às partes. A
+saída do comando termina com a lista "Reenvie ou confira: 2026/113 (Clínica
+Sol)…" e com o que "Não existe no banco restaurado": guarde-a e passe à
+agência, que reenvia os links pela tela (MANUAL, seção 19). As rotinas do
+comercial (vencimento e lembretes) também não rodam enquanto a lista não for
+aplicada.
 
 1. Pare o `web` e o `worker` e guarde a lista do que foi publicado, cancelado ou
    alterado, dos clientes excluídos e dos acessos retirados desde a hora do
@@ -1810,11 +1842,20 @@ biblioteca (só saem quando alguém as exclui ou com a exclusão do cliente).
 
 **Prévia que não fica pronta.** A linha "Galerias" da Saúde mostra "Prévias
 aguardando há mais de 15 min: N" acima de zero. A rotina das galerias devolve
-essas prévias à fila de hora em hora; se o número não baixar, veja `docker
-compose logs --tail=100 worker` e, em "Jobs falhados", toque em "Tentar de
-novo" nos `generate-gallery-proof`: uma prova cujo job ficou em "Jobs falhados"
-não volta sozinha (a rotina reenfileira com o mesmo id, e a fila recusa id
-repetido enquanto o falhado estiver guardado).
+essas prévias à fila de hora em hora, inclusive as que deram erro (ela tira o
+job falho antigo de "Jobs falhados" antes); se o número não baixar, veja `docker
+compose logs --tail=100 worker`: um erro que se repete (disco cheio, logo da
+marca d'água ausente) aparece uma vez em "Jobs falhados" e volta a falhar a cada
+hora até ser corrigido. "Tentar de novo" nos `generate-gallery-proof` põe a
+prévia na fila na hora, sem esperar a rotina.
+
+**PDF de orçamento ou de contrato que não fica pronto.** A linha "Documentos
+comerciais" da Saúde mostra "PDFs com falha" e "PDFs esperando há mais de 10
+min" acima de zero. Veja `docker compose logs --tail=100 worker` (o Chromium do
+worker gera o PDF; disco cheio ou memória curta o derrubam) e toque em "Gerar
+PDF de novo" na própria linha (ou "Tentar de novo" nos `render-commercial-pdf`
+de "Jobs falhados"). O documento enviado continua valendo enquanto isso: o
+cliente lê e aceita pela página do link, e o PDF chega depois.
 
 ### 10.6 Certificados
 
@@ -1942,13 +1983,19 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 - Se o botão disser que não está disponível: faltam as chaves VAPID no `.env`
   (seção 4) ou o `docker compose up -d` depois de colocá-las.
 
-### 11.8 E-mail real (SPF e DKIM)
+### 11.8 E-mail real (SPF, DKIM e DMARC)
 
-- Fazer: em Configurações, convide a si mesmo e peça "Esqueci a senha".
-- Observar: chegam na caixa de entrada (não no spam). No e-mail recebido,
-  "Mostrar original" diz `SPF: PASS` e `DKIM: PASS`.
+- Fazer: em Configurações, convide a si mesmo e peça "Esqueci a senha". Depois,
+  envie um orçamento de teste para um e-mail seu num provedor grande (Gmail e
+  Outlook) e, pelo link, peça o código de aceite.
+- Observar: chegam na caixa de entrada (não no spam), e o código em menos de 1
+  minuto. No e-mail recebido, "Mostrar original" diz `SPF: PASS`, `DKIM: PASS`
+  e, com o registro publicado, `DMARC: PASS`.
 - Se cair no spam ou não chegar: configure no DNS o SPF e o DKIM que o seu
-  provedor de e-mail indicar; confira `docker compose logs worker | grep -i smtp`.
+  provedor de e-mail indicar e um registro DMARC (`_dmarc.<seu-domínio>`, tipo
+  TXT, começando por `p=none` para observar); confira `docker compose logs
+  worker | grep -i smtp`. Sem isso, o cliente não recebe o código e não consegue
+  aceitar nem assinar.
 
 ### 11.9 PDF mensal
 
@@ -1977,6 +2024,9 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 | A Saúde mostra "O disco do servidor está N% cheio." | volume do `storage` acima de 90% | seção 10.5 |
 | Posts agendados não saem | worker parado, conta desconectada, cota de 50 por dia ou publicação suspensa (lista do `posts:before-restore` pendente ou ilegível: o aviso vermelho "A publicação está suspensa") | Saúde do sistema; Integrações; a mensagem na página do post; `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` (com a lista, diz o que rodar) |
 | E-mails não chegam | SMTP errado, `MAIL_DRIVER=log` ou sem SPF/DKIM | `docker compose logs worker | grep -i smtp`; seção 4 (E-mail); passo 11.8 |
+| O cliente não recebe o código de 6 números do orçamento ou do contrato | e-mail no spam ou atrasado (sem SPF, DKIM ou DMARC), fila de e-mail parada ou o worker fora | peça para conferir o spam e usar "Enviar outro código" depois de 1 minuto; `docker compose logs worker | grep -i smtp`; passo 11.8. Se ele só usa WhatsApp, a agência registra o aceite informado (MANUAL, seção 19) |
+| "PDFs com falha" acima de zero na linha "Documentos comerciais" | o Chromium do worker falhou (memória, disco) ou o worker estava parado | seção 10.5, "PDF de orçamento ou de contrato que não fica pronto" |
+| A hora do aceite ou da assinatura parece errada | relógio da VPS fora de sincronia (NTP desligado) | passo 2.6: `timedatectl` e `sudo timedatectl set-ntp true` |
 | "Avisos neste aparelho" indisponível | sem chaves VAPID | seção 4 (VAPID) e `docker compose up -d` |
 | Miniaturas não aparecem | worker parado ou mídia pendente | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
 | A exportação .zip para no meio | a conexão do navegador caiu (o servidor não corta por tempo) | exporte de novo numa conexão estável |
