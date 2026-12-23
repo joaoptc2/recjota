@@ -144,6 +144,14 @@ export const RATE_LIMITS = Object.freeze({
   commercialUpload: { name: 'commercial-upload', max: 20, windowMs: HOUR },
   /** `/verificar/<código>` por IP: 30 por hora. */
   verifyDocumentIp: { name: 'verify-document-ip', max: 30, windowMs: HOUR },
+  /*
+   * Financeiro (ESPEC-FASES-2-4, H.9; passos F4-3 e F4-4): arquivos do título e da nota e a senha
+   * da troca da chave Pix.
+   */
+  /** Arquivos do financeiro (`/api/anexos/enviar`, alvos `finance_*`) por usuário: 60 por hora. */
+  financeUpload: { name: 'finance-upload', max: 60, windowMs: HOUR },
+  /** "Salvar chave Pix" (confere a senha) por usuário: 5 a cada 15 minutos. */
+  financePixKey: { name: 'finance-pix-key', max: 5, windowMs: 15 * MINUTE },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

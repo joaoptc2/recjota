@@ -21,6 +21,7 @@ import {
   type MailTemplateName,
   mailTemplates,
 } from './templates/definitions';
+import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
 import {
   GalleryExpiringMail,
   GalleryInviteMail,
@@ -90,6 +91,9 @@ const components: Components = {
   'quote-change-requested': QuoteChangeRequestedMail,
   'quote-renewal-requested': QuoteRenewalRequestedMail,
   'quote-canceled': QuoteCanceledMail,
+  // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3)
+  'finance-pix-key-changed': FinancePixKeyChangedMail,
+  'finance-receipt': FinanceReceiptMail,
 };
 
 export interface RenderedMail {

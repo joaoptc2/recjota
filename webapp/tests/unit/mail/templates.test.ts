@@ -10,13 +10,15 @@ const BRANDING: AgencyBranding = {
 };
 
 describe('templates de e-mail', () => {
-  it('catálogo: redefinição de senha, convite, os três de aprovação, os sete operacionais (passo D3), os oito da galeria (Fase 2) o código por e-mail (Fase 3, C2) e os sete do orçamento (C5/C6)', () => {
+  it('catálogo: redefinição de senha, convite, os três de aprovação, os sete operacionais (passo D3), os oito da galeria (Fase 2), o código por e-mail (Fase 3, C2), os sete do orçamento (C5/C6) e os dois do núcleo do financeiro (Fase 4, F4-3)', () => {
     expect(MAIL_TEMPLATE_NAMES.sort()).toEqual([
       'approval-deadline',
       'approval-decided',
       'approval-requested',
       'cloud-connection-expired',
       'email-otp',
+      'finance-pix-key-changed',
+      'finance-receipt',
       'gallery-expiring',
       'gallery-invite',
       'gallery-receipt',

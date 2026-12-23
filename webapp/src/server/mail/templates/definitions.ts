@@ -4,6 +4,7 @@ import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
 import { commercialTemplates } from './commercial-definitions';
 import { define } from './define';
+import { financeTemplates } from './finance-definitions';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
 import { otpTemplates } from './otp-definitions';
@@ -272,6 +273,8 @@ export const mailTemplates = {
   ...otpTemplates,
   // Orçamento (ESPEC-FASES-2-4, G.7; passos C5 e C6)
   ...commercialTemplates,
+  // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3): troca da chave Pix e recibo
+  ...financeTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;
