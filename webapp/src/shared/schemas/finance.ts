@@ -1019,6 +1019,10 @@ export const financeExportQuerySchema = z
     tipo: choice(FINANCE_EXPORT_KINDS),
   })
   .superRefine((data, context) => {
+    // A data inválida (31/02) já tem o erro do campo e não chega a `daysBetween` (lançaria).
+    if (!isCalendarDate(data.de) || !isCalendarDate(data.ate)) {
+      return;
+    }
     if (data.de > data.ate || daysBetween(data.de, data.ate) > FINANCE_LIMITS.exportMaxDays) {
       context.addIssue({
         code: 'custom',
