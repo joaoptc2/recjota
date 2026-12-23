@@ -6,9 +6,11 @@ import { assertCan } from '@/server/authz/policy';
 import { ValidationError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
 import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
+import { COMMERCIAL_LGPD_TEXT, SIGNED_CONTRACTS_FIELD } from '@/shared/rules/commercial/lgpd';
 import { CONFIRMATION_MAX, confirmationMatches, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { cleanSingleLineText } from '@/shared/rules/text';
 import { type EraseResult, eraseClient } from '../erase';
+import { countSignedContracts } from '../records';
 
 /**
  * "Excluir definitivamente" (`ClientDataController::destroy` do Laravel; ARQUITETURA §30):
@@ -23,7 +25,9 @@ import { type EraseResult, eraseClient } from '../erase';
  *    tamanho do nome (255); vazia → "Digite o nome do cliente…" (no Laravel, a chave crua
  *    `validation.required`, CLIENTES-094); diferente do nome exato → a mensagem do Laravel
  *    (CLIENTES-093) e nada é apagado;
- * 4. `eraseClient`: transação, depois os arquivos.
+ * 4. com contrato assinado (Fase 3, C-D6; passo C9), a caixa "Já baixei os PDFs assinados" tem
+ *    de vir marcada — sem ela, 422 no campo e nada é apagado (a tela mostra o aviso e a caixa);
+ * 5. `eraseClient`: transação, depois os arquivos.
  */
 
 const confirmationSchema = z
@@ -35,6 +39,8 @@ const confirmationSchema = z
 
 export interface DeleteClientDataInput {
   confirmacao?: string | null;
+  /** A caixa "Já baixei os PDFs assinados" (obrigatória com contrato assinado). */
+  contratosBaixados?: boolean;
 }
 
 export async function deleteClientData(
@@ -54,6 +60,9 @@ export async function deleteClientData(
   }
   if (!confirmationMatches(parsed.data, client.name)) {
     throw ValidationError.field('confirmacao', LGPD_MESSAGES.confirmMismatch);
+  }
+  if (input.contratosBaixados !== true && (await countSignedContracts(client.id)) > 0) {
+    throw ValidationError.field(SIGNED_CONTRACTS_FIELD, COMMERCIAL_LGPD_TEXT.checkboxRequired);
   }
   return eraseClient(client.id, { causerId: ctx.user?.id ?? null, logger: options.logger });
 }

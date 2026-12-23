@@ -36,11 +36,13 @@ import {
   clients,
   clientUser,
   cloudConnections,
+  commercialLeads,
   galleries,
   galleryReviewers,
   invitations,
   MorphType,
   posts,
+  quotes,
   sessions,
   socialAccounts,
   systemHeartbeats,
@@ -49,6 +51,10 @@ import {
 import { NotFoundError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
 import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
+import {
+  type AppliedCommercialRestore,
+  applyCommercialRestore,
+} from '@/server/modules/commercial/restore';
 import { recordGalleryActivity, recordGalleryEvent } from '@/server/modules/galleries/activity';
 import { transitionGallery } from '@/server/modules/galleries/transition';
 import { eraseClient } from '@/server/modules/lgpd/erase';
@@ -506,6 +512,12 @@ export async function ownersAmong(ulids: readonly string[]): Promise<number> {
  * (servidor novo, volume recriado). Uma lista tirada dele sairia vazia e mentiria.
  */
 export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boolean> {
+  // Fase 3 (ESPEC A.15): orçamentos e contatos também contam (a agência que só usa o comercial).
+  const [quoteCount] = await getDb()
+    .select({ total: count() })
+    .from(quotes)
+    .where(tenantScope(ctx, quotes.clientId));
+  const [leadCount] = await getDb().select({ total: count() }).from(commercialLeads);
   const [clientCount] = await getDb()
     .select({ total: count() })
     .from(clients)
@@ -521,7 +533,9 @@ export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boole
   return (
     (clientCount?.total ?? 0) === 0 &&
     (postCount?.total ?? 0) === 0 &&
-    (galleryCount?.total ?? 0) === 0
+    (galleryCount?.total ?? 0) === 0 &&
+    (quoteCount?.total ?? 0) === 0 &&
+    (leadCount?.total ?? 0) === 0
   );
 }
 
@@ -1299,6 +1313,8 @@ export interface AppliedRestoreList {
   clients: ClientGuardResult[];
   /** `null` quando algum post estava travado (nada além dos posts foi aplicado: rode de novo). */
   revocations: RevocationResult | null;
+  /** O comercial (Fase 3): numeração, links revogados e documentos marcados; `null` com post travado. */
+  commercial: AppliedCommercialRestore | null;
 }
 
 /**
@@ -1323,13 +1339,15 @@ export async function applyRestoreList(
     }
   }
   if (results.some((result) => result.kind === 'locked')) {
-    return { posts: results, clients: [], revocations: null };
+    return { posts: results, clients: [], revocations: null, commercial: null };
   }
   const erased: ClientGuardResult[] = [];
   for (const ulid of list.erasedClients) {
     erased.push(await reEraseClient(ctx, ulid, logger));
   }
   const revocations = await reapplyRevocations(ctx, list.revoked, now);
+  // Comercial (Fase 3, ESPEC A.15): depois dos clientes (os excluídos de novo levam os documentos).
+  const commercial = await applyCommercialRestore(list, list.pointLabel, now);
   await writeRestoreList({ ...list, appliedAt: now.toISOString() });
-  return { posts: results, clients: erased, revocations };
+  return { posts: results, clients: erased, revocations, commercial };
 }

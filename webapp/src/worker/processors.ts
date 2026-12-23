@@ -9,6 +9,7 @@ import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { runCloudImport } from '@/server/modules/cloud/import';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { renderCommercialPdf } from '@/server/modules/commercial/pdf-job';
+import { runCommercialReminders, runExpireQuotes } from '@/server/modules/commercial/routines';
 import { runFinanceDaily } from '@/server/modules/finance/daily';
 import { buildGalleryZip } from '@/server/modules/galleries/downloads';
 import { generateGalleryProof } from '@/server/modules/galleries/proofs';
@@ -201,4 +202,8 @@ export const processors: ProcessorRegistry = {
   // Financeiro: fees do mês, avisos do fee, conferência e batimento (ESPEC-FASES-2-4, H.8; passo
   // F4-5). Só contagens no resultado (`withoutClientText`); para com a lista do before-restore.
   [JobName.RunFinanceDaily]: (_data, { logger }) => runFinanceDaily({ logger }),
+  // Comercial: vencimento dos orçamentos e lembretes com link novo (ESPEC-FASES-2-4, G.7; passo
+  // C8). Só contagens no resultado (`withoutClientText`); param com a lista do before-restore.
+  [JobName.ExpireQuotes]: (_data, { logger }) => runExpireQuotes({ logger }),
+  [JobName.RemindCommercial]: (_data, { logger }) => runCommercialReminders({ logger }),
 };

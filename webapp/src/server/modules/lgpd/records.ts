@@ -1,15 +1,19 @@
 import 'server-only';
-import { and, eq, inArray, or, type SQL, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, or, type SQL, sql } from 'drizzle-orm';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import {
   activityLog,
   clientSettings,
   cloudConnections,
+  commercialLeads,
+  contracts,
   MorphType,
   posts,
+  quotes,
   socialAccounts,
 } from '@/server/db/schema';
 import { isUlid } from '@/server/lib/ulid';
+import { ContractStatus } from '@/shared/enums';
 
 /**
  * Auditoria "do cliente" (ARQUITETURA §30) — o mesmo conjunto vai para o `auditoria.json` da
@@ -56,6 +60,29 @@ export function clientAuditCondition(clientId: number): SQL {
         sql`(select ${cloudConnections.id} from ${cloudConnections} where ${cloudConnections.clientId} = ${clientId})`,
       ),
     ),
+    // Comercial (Fase 3, ESPEC A.14; passo C9): os orçamentos e contratos do cliente e o contato
+    // que virou este cliente (o mesmo conjunto vai para a exportação e sai na exclusão).
+    and(
+      eq(activityLog.subjectType, MorphType.Quote),
+      inArray(
+        activityLog.subjectId,
+        sql`(select ${quotes.id} from ${quotes} where ${quotes.clientId} = ${clientId})`,
+      ),
+    ),
+    and(
+      eq(activityLog.subjectType, MorphType.Contract),
+      inArray(
+        activityLog.subjectId,
+        sql`(select ${contracts.id} from ${contracts} where ${contracts.clientId} = ${clientId})`,
+      ),
+    ),
+    and(
+      eq(activityLog.subjectType, MorphType.CommercialLead),
+      inArray(
+        activityLog.subjectId,
+        sql`(select ${commercialLeads.id} from ${commercialLeads} where ${commercialLeads.convertedClientId} = ${clientId})`,
+      ),
+    ),
   ) as SQL;
 }
 
@@ -81,4 +108,20 @@ export async function clientWasErased(clientUlid: string, db: DbOrTx = getDb()):
     )
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * Quantos contratos assinados o cliente tem (Fase 3, C-D6; passo C9): com algum, a tela LGPD avisa
+ * e a exclusão exige a caixa "Já baixei os PDFs assinados". Sem escopo de tenant: quem chama já
+ * autorizou o cliente (a exclusão é só do proprietário, que alcança todos).
+ */
+export async function countSignedContracts(
+  clientId: number,
+  db: DbOrTx = getDb(),
+): Promise<number> {
+  const [row] = await db
+    .select({ total: count() })
+    .from(contracts)
+    .where(and(eq(contracts.clientId, clientId), eq(contracts.status, ContractStatus.Signed)));
+  return Number(row?.total ?? 0);
 }

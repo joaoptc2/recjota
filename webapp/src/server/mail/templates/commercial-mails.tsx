@@ -57,6 +57,10 @@ export function QuoteSentMail({ data, branding }: QuoteMailProps) {
   return <CommercialMail name="quote-sent" data={data} branding={branding} />;
 }
 
+export function QuoteExpiringMail({ data, branding }: QuoteMailProps) {
+  return <CommercialMail name="quote-expiring" data={data} branding={branding} />;
+}
+
 export function QuoteAcceptedReceiptMail({ data, branding }: QuoteMailProps) {
   return <CommercialMail name="quote-accepted-receipt" data={data} branding={branding} />;
 }

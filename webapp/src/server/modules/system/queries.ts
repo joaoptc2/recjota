@@ -5,6 +5,7 @@ import { can } from '@/server/authz/policy';
 import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates';
 import { instagramEnabled } from '@/server/lib/features';
 import { createLogger } from '@/server/lib/logger';
+import { readCommercialHealth } from '@/server/modules/commercial/health';
 import { readGalleryHealth } from '@/server/modules/galleries/health';
 import {
   CLI_RUN,
@@ -12,6 +13,7 @@ import {
   restoreListState,
   shellArg,
 } from '@/server/modules/publishing/restore-list';
+import { COMMERCIAL_HEALTH_TEXT } from '@/shared/rules/commercial/routines';
 import { INSTAGRAM_MODE_TEXT, INSTAGRAM_ROUTINES } from '@/shared/rules/instagram-mode';
 import { daysUntilTokenExpires } from '@/shared/rules/integrations';
 import {
@@ -109,6 +111,23 @@ export type HealthGalleriesView =
   | { available: false; message: string };
 
 /**
+ * A linha "Documentos comerciais" (Fase 3, ESPEC A.17; passo C8): PDFs com falha e presos
+ * (`pending` há mais de 10 min; amarelo acima de 0, com "Gerar PDF de novo") e a última execução
+ * das rotinas `expirar-orcamentos` e `lembrar-comercial` ("nunca executado" antes da primeira).
+ * `available: false` se a consulta falhou (a página não cai).
+ */
+export type HealthCommercialView =
+  | {
+      available: true;
+      failedPdfs: number;
+      stuckPdfs: number;
+      failedText: string;
+      stuckText: string;
+      routines: Array<{ id: string; label: string; value: string; hint: string; never: boolean }>;
+    }
+  | { available: false; message: string };
+
+/**
  * "Espaço em disco" do volume do `STORAGE_PATH` (Fase 2, ESPEC A.17): porcentagem usada com a cor
  * (amarelo ≥ 80%, vermelho ≥ 90%) e "{usado} usados de {total}"; `null` no valor ("indisponível")
  * se o `statfs` falhar.
@@ -130,6 +149,8 @@ export interface SystemHealthPanel {
   queue: HealthQueueView;
   tokens: HealthTokensView;
   galleries: HealthGalleriesView;
+  /** Fase 3 (passo C8). */
+  commercial: HealthCommercialView;
   disk: HealthDiskView;
   /** Só para quem tem `viewAny` em Setting (no Laravel, a mesma tela; aqui conferido à parte). */
   backups: HealthBackupsView | null;
@@ -155,8 +176,8 @@ export async function getSystemHealthPanel(
   const timeZone = resolveTimeZone(ctx.user?.timezone);
   const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
   const automatic = instagramEnabled();
-  const [beat, queue, accounts, backups, restoreList, galleryHealth, diskUsage] = await Promise.all(
-    [
+  const [beat, queue, accounts, backups, restoreList, galleryHealth, diskUsage, commercialHealth] =
+    await Promise.all([
       readHeartbeat(),
       readQueueHealth(),
       automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
@@ -167,8 +188,11 @@ export async function getSystemHealthPanel(
         return null;
       }),
       readStorageDisk(),
-    ],
-  );
+      readCommercialHealth(now).catch((error: unknown) => {
+        log.warn({ err: error }, 'Saúde do sistema: não foi possível ler os documentos comerciais');
+        return null;
+      }),
+    ]);
 
   const publishing: HealthPublishingView =
     restoreList.kind === 'pending'
@@ -228,6 +252,39 @@ export async function getSystemHealthPanel(
           stuckProofs: galleryHealth.stuckProofs,
           stuckText: stuckProofsLabel(galleryHealth.stuckProofs),
           zipsText: storedZipsLabel(galleryHealth.storedZips, galleryHealth.storedZipBytes),
+        };
+
+  const routineLine = (id: string, label: string, at: Date | null) => ({
+    id,
+    label,
+    value:
+      at === null
+        ? COMMERCIAL_HEALTH_TEXT.neverRun
+        : COMMERCIAL_HEALTH_TEXT.lastRun(formatDateTime(at, timeZone)),
+    hint: at === null ? COMMERCIAL_HEALTH_TEXT.neverRunHint : '',
+    never: at === null,
+  });
+  const commercialView: HealthCommercialView =
+    commercialHealth === null
+      ? { available: false, message: COMMERCIAL_HEALTH_TEXT.unavailable }
+      : {
+          available: true,
+          failedPdfs: commercialHealth.failedPdfs,
+          stuckPdfs: commercialHealth.stuckPdfs,
+          failedText: COMMERCIAL_HEALTH_TEXT.failedLabel(commercialHealth.failedPdfs),
+          stuckText: COMMERCIAL_HEALTH_TEXT.stuckLabel(commercialHealth.stuckPdfs),
+          routines: [
+            routineLine(
+              'expirar-orcamentos',
+              COMMERCIAL_HEALTH_TEXT.expireLabel,
+              commercialHealth.expireLastRunAt,
+            ),
+            routineLine(
+              'lembrar-comercial',
+              COMMERCIAL_HEALTH_TEXT.remindLabel,
+              commercialHealth.remindLastRunAt,
+            ),
+          ],
         };
 
   const diskPercent = diskUsage === null ? null : diskUsedPercent(diskUsage);
@@ -292,6 +349,7 @@ export async function getSystemHealthPanel(
     queue: queueView,
     tokens,
     galleries: galleriesView,
+    commercial: commercialView,
     disk,
     backups: backupsView,
     canRetry: can(ctx, settingPolicy, 'create'),

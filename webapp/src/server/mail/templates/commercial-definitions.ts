@@ -44,6 +44,19 @@ export const quoteSentData = z.object({
   quoteUrl: httpUrl,
 });
 
+/** Lembrete da rotina `lembrar-comercial` (passo C8): leva o link novo, reemitido. */
+export const quoteExpiringData = z.object({
+  ...base,
+  recipientName: z.string().nullable(),
+  title: z.string().min(1),
+  version: z.number().int().min(1),
+  validUntil: day,
+  /** `three_days` (faltam 3 dias) ou `last_day` (hoje é o último dia). */
+  stage: z.enum(['three_days', 'last_day']),
+  /** O link pessoal novo (`/orcamento/<token>`); o anterior do mesmo e-mail foi revogado. */
+  quoteUrl: httpUrl,
+});
+
 export const quoteAcceptedReceiptData = z.object({
   ...base,
   recipientName: z.string().nullable(),
@@ -101,6 +114,7 @@ export const quoteCanceledData = z.object({
 
 export type QuoteMailName =
   | 'quote-sent'
+  | 'quote-expiring'
   | 'quote-accepted-receipt'
   | 'quote-accepted-agency'
   | 'quote-declined-agency'
@@ -173,6 +187,31 @@ export function quoteMailContent(
         button: { href: d.quoteUrl, label: 'Ver e aceitar o orçamento' },
         notes: [
           'O link é pessoal. Se você não esperava este e-mail, ignore: nada acontece sem a sua confirmação.',
+        ],
+      };
+    }
+    case 'quote-expiring': {
+      const d = quoteExpiringData.parse(data);
+      const lastDay = d.stage === 'last_day';
+      return {
+        subject: lastDay
+          ? `Hoje é o último dia do orçamento ${d.number} — ${branding.name}`
+          : `Faltam 3 dias para o orçamento ${d.number} vencer — ${branding.name}`,
+        preview: `${d.title} · válido até ${dateBr(d.validUntil)}`,
+        heading: lastDay
+          ? `Hoje é o último dia do orçamento ${d.number}`
+          : `Faltam 3 dias para o orçamento ${d.number} vencer`,
+        greeting: firstName(d.recipientName),
+        paragraphs: [
+          `O orçamento da ${branding.name} (${d.title}) vale até ${dateBr(d.validUntil)}.`,
+          lastDay
+            ? 'Se quiser seguir, aceite hoje pelo link abaixo. Depois disso, preços e prazos podem mudar.'
+            : 'Se quiser seguir, aceite pelo link abaixo antes do vencimento. Se tiver alguma dúvida, responda a este e-mail.',
+        ],
+        quote: null,
+        button: { href: d.quoteUrl, label: 'Ver e aceitar o orçamento' },
+        notes: [
+          'Este link é novo e pessoal; o link do e-mail anterior não abre mais. Se você não esperava este e-mail, ignore: nada acontece sem a sua confirmação.',
         ],
       };
     }
@@ -313,6 +352,8 @@ function quoteTemplate<S extends z.ZodType>(
 
 export const commercialTemplates = {
   'quote-sent': quoteTemplate('quote-sent', quoteSentData, { sensitive: true }),
+  // Lembrete do orçamento (passo C8): leva o link novo, então é sensível como o `quote-sent`.
+  'quote-expiring': quoteTemplate('quote-expiring', quoteExpiringData, { sensitive: true }),
   'quote-accepted-receipt': quoteTemplate('quote-accepted-receipt', quoteAcceptedReceiptData, {
     sensitive: false,
     attachments: (data) =>

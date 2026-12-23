@@ -1,8 +1,9 @@
 import Link from 'next/link';
-import { tentarDeNovo } from '@/app/_actions/system';
+import { gerarPdfsComerciaisDeNovo, tentarDeNovo } from '@/app/_actions/system';
 import { ActionButton } from '@/components/feedback/page-feedback';
 import { Stat } from '@/components/ui/display';
 import type { SystemHealthPanel } from '@/server/modules/system/queries';
+import { COMMERCIAL_HEALTH_TEXT } from '@/shared/rules/commercial/routines';
 import { INSTAGRAM_MODE_TEXT } from '@/shared/rules/instagram-mode';
 import {
   DISK_WARN_PERCENT,
@@ -20,8 +21,17 @@ import {
  * quebra em qualquer ponto (`min-w-0` + `overflow-wrap: anywhere`): a 390 px nada alarga a tela.
  */
 export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
-  const { publishing, automaticPublishing, heartbeat, queue, tokens, galleries, disk, backups } =
-    panel;
+  const {
+    publishing,
+    automaticPublishing,
+    heartbeat,
+    queue,
+    tokens,
+    galleries,
+    commercial,
+    disk,
+    backups,
+  } = panel;
   const diskFilling = disk.percent !== null && disk.percent >= DISK_WARN_PERCENT;
   return (
     <section className="card" aria-labelledby="saude-do-sistema" data-testid="system-health">
@@ -141,6 +151,7 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
             </p>
           )}
         </div>
+        <CommercialHealthCard commercial={commercial} canRetry={panel.canRetry} />
       </div>
 
       {diskFilling && disk.percent !== null && (
@@ -370,5 +381,96 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * "Documentos comerciais" (Fase 3, ESPEC A.17; passo C8): PDFs com falha e presos (amarelo acima de
+ * 0, com "Gerar PDF de novo" para quem pode tentar de novo) e a última execução das rotinas do
+ * comercial. Os números e as datas quebram em qualquer ponto: a 390 px nada alarga a tela.
+ */
+function CommercialHealthCard({
+  commercial,
+  canRetry,
+}: {
+  commercial: SystemHealthPanel['commercial'];
+  canRetry: boolean;
+}) {
+  const attention = commercial.available && commercial.failedPdfs + commercial.stuckPdfs > 0;
+  return (
+    <div
+      className="card min-w-0 p-4 [overflow-wrap:anywhere] sm:col-span-2"
+      data-testid="commercial-health"
+    >
+      <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        {COMMERCIAL_HEALTH_TEXT.title}
+      </p>
+      {commercial.available ? (
+        <>
+          <ul className="mt-1 space-y-1 text-sm">
+            <li
+              className={
+                commercial.failedPdfs > 0
+                  ? 'font-medium text-amber-700 dark:text-amber-300'
+                  : 'text-slate-700 dark:text-slate-200'
+              }
+              data-testid={
+                commercial.failedPdfs > 0 ? 'commercial-failed-warn' : 'commercial-failed'
+              }
+            >
+              {commercial.failedText}
+            </li>
+            <li
+              className={
+                commercial.stuckPdfs > 0
+                  ? 'font-medium text-amber-700 dark:text-amber-300'
+                  : 'text-slate-700 dark:text-slate-200'
+              }
+              data-testid={commercial.stuckPdfs > 0 ? 'commercial-stuck-warn' : 'commercial-stuck'}
+            >
+              {commercial.stuckText}
+            </li>
+            {commercial.routines.map((routine) => (
+              <li
+                key={routine.id}
+                className="text-slate-700 dark:text-slate-200"
+                data-testid={`commercial-routine-${routine.id}`}
+              >
+                <span className="font-medium">{routine.label}:</span> {routine.value}
+                {routine.never && (
+                  <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    {routine.hint}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {attention && (
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <p className="min-w-0 flex-1 text-xs text-slate-500 dark:text-slate-400">
+                {COMMERCIAL_HEALTH_TEXT.advice}
+              </p>
+              {canRetry && (
+                <div className="shrink-0">
+                  <ActionButton
+                    action={gerarPdfsComerciaisDeNovo}
+                    pendingLabel={COMMERCIAL_HEALTH_TEXT.retryPending}
+                  >
+                    {COMMERCIAL_HEALTH_TEXT.retry}
+                  </ActionButton>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <p
+          className="mt-1 text-sm text-slate-600 dark:text-slate-300"
+          data-testid="commercial-unavailable"
+        >
+          {commercial.message}
+        </p>
+      )}
+    </div>
   );
 }

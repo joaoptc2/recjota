@@ -12,6 +12,7 @@ import {
   QuoteCanceledMail,
   QuoteChangeRequestedMail,
   QuoteDeclinedAgencyMail,
+  QuoteExpiringMail,
   QuoteRenewalRequestedMail,
   QuoteSentMail,
 } from './templates/commercial-mails';
@@ -100,6 +101,8 @@ const components: Components = {
   'quote-change-requested': QuoteChangeRequestedMail,
   'quote-renewal-requested': QuoteRenewalRequestedMail,
   'quote-canceled': QuoteCanceledMail,
+  // Lembrete do orçamento (ESPEC-FASES-2-4, G.7; passo C8)
+  'quote-expiring': QuoteExpiringMail,
   // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3)
   'finance-pix-key-changed': FinancePixKeyChangedMail,
   'finance-receipt': FinanceReceiptMail,

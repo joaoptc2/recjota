@@ -4,6 +4,7 @@ import { type ActionResult, actionFailure, formText } from '@/server/lib/action-
 import { NotFoundError } from '@/server/lib/errors';
 import { FLASH_PARAM, putFlash } from '@/server/lib/flash';
 import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
+import { SIGNED_CONTRACTS_FIELD } from '@/shared/rules/commercial/lgpd';
 import { clientErasedMessage } from '@/shared/rules/lgpd';
 import { cleanSingleLineText } from '@/shared/rules/text';
 import { deleteClientData } from './actions/delete-client-data';
@@ -24,9 +25,10 @@ export async function deleteClientDataAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const confirmacao = formText(formData, 'confirmacao');
+  const contratosBaixados = formData.get(SIGNED_CONTRACTS_FIELD) === '1';
   try {
     const ctx = await getRequestContext();
-    const result = await deleteClientData(ctx, clientUlid, { confirmacao });
+    const result = await deleteClientData(ctx, clientUlid, { confirmacao, contratosBaixados });
     const message = clientErasedMessage(result.name, result.files, result.people);
     const flashId =
       ctx.user === null ? null : await putFlash(ctx.user.id, { tone: 'success', message });

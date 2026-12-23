@@ -14,6 +14,12 @@ import { EnvValidationError, getEnv } from '@/server/lib/env';
 import { DomainError, ServiceUnavailableError, ValidationError } from '@/server/lib/errors';
 import { INSTAGRAM_ROUTINE_DISABLED_LOG, instagramEnabled } from '@/server/lib/features';
 import type { Logger } from '@/server/lib/logger';
+import {
+  type AppliedCommercialRestore,
+  type CommercialRestoreSnapshot,
+  countCommercialDocuments,
+  listCommercialRestore,
+} from '@/server/modules/commercial/restore';
 import { checkFinanceIntegrity, FINANCE_CHECK_DETAIL_LIMIT } from '@/server/modules/finance/check';
 import { runFinanceDaily } from '@/server/modules/finance/daily';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
@@ -41,6 +47,7 @@ import {
   type ErasedClient,
   type GuardCandidate,
   type GuardResult,
+  importMark,
   listErasedClients,
   listGuardCandidates,
   listRevokedAccess,
@@ -72,6 +79,12 @@ import {
   RoleName,
   UserType,
 } from '@/shared/enums';
+import {
+  COMMERCIAL_RESTORE_TEXT,
+  missingAfterRestoreLine,
+  resendOrCheckLine,
+  sequencesSkippedLine,
+} from '@/shared/rules/commercial/restore';
 import { FINANCE_DAILY_TEXT, financeCheckLine } from '@/shared/rules/finance-daily';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
@@ -312,6 +325,48 @@ function roleChangeLine(
 /** Resumo de uma lista (descartada, somada). */
 function listSize(list: StoredRestoreList): string {
   return `${list.published.length + list.changed.length} post(s), ${list.erasedClients.length} cliente(s) e ${revokedAccessCount(list.revoked)} acesso(s) retirado(s)`;
+}
+
+/** As linhas do comercial na lista do `posts:before-restore` (Fase 3, passo C9). */
+function commercialBeforeLines(snapshot: CommercialRestoreSnapshot): string[] {
+  const lines: string[] = [];
+  const doc = (d: { ulid: string; number: string | null; party: string | null }) =>
+    `${d.ulid}  ${d.number ?? 'sem número'}${d.party ? `  ${d.party}` : ''}`;
+  if (snapshot.acceptedQuotes.length > 0) {
+    lines.push(
+      `${COMMERCIAL_RESTORE_TEXT.beforeHeading} ${COMMERCIAL_RESTORE_TEXT.acceptedQuotes(snapshot.acceptedQuotes.length)}`,
+    );
+    lines.push(...snapshot.acceptedQuotes.map(doc));
+  }
+  if (snapshot.signedContracts.length > 0) {
+    lines.push(
+      `${COMMERCIAL_RESTORE_TEXT.beforeHeading} ${COMMERCIAL_RESTORE_TEXT.signedContracts(snapshot.signedContracts.length)}`,
+    );
+    lines.push(...snapshot.signedContracts.map(doc));
+  }
+  const used = snapshot.sequences.filter((row) => row.last > 0).length;
+  if (used > 0) {
+    lines.push(
+      `${COMMERCIAL_RESTORE_TEXT.beforeHeading} ${COMMERCIAL_RESTORE_TEXT.sequences(used)}`,
+    );
+  }
+  return lines;
+}
+
+/** As linhas do comercial no `posts:after-restore` (Fase 3, passo C9). */
+function commercialAfterLines(applied: AppliedCommercialRestore): string[] {
+  const lines = applied.sequencesRaised.map((row) =>
+    sequencesSkippedLine(row.scope, row.year, row.from, row.to),
+  );
+  if (applied.linksRevoked > 0) {
+    lines.push(COMMERCIAL_RESTORE_TEXT.linksRevoked(applied.linksRevoked));
+  }
+  if (applied.marked.length > 0) {
+    lines.push(COMMERCIAL_RESTORE_TEXT.marked(applied.marked.length));
+    lines.push(...applied.marked.map((doc) => resendOrCheckLine(doc.number, doc.party, doc.ulid)));
+  }
+  lines.push(...applied.missing.map(missingAfterRestoreLine));
+  return lines;
 }
 
 /** Lê o `--desde` do posts:before-restore e do posts:after-restore. */
@@ -613,7 +668,7 @@ export const COMMANDS: readonly CliCommand[] = [
     async run(_values, _positionals, io, deps) {
       const result = await runLogRetention({ now: deps.now(), logger: deps.logger });
       io.out(
-        `Limpeza feita: ${result.publishLogs} linha(s) do log de publicação, ${result.auditLog} da auditoria, ${result.failedReportRequests} pedido(s) de PDF falho(s) e ${result.expiredPasswordResets} pedido(s) de redefinição de senha vencido(s).`,
+        `Limpeza feita: ${result.publishLogs} linha(s) do log de publicação, ${result.auditLog} da auditoria, ${result.failedReportRequests} pedido(s) de PDF falho(s) , ${result.expiredPasswordResets} pedido(s) de redefinição de senha vencido(s) e ${result.commercialOtpChallenges} desafio(s) de código do comercial com mais de 30 dias.`,
       );
       if (result.incomplete.length > 0) {
         io.out(
@@ -923,6 +978,7 @@ export const COMMANDS: readonly CliCommand[] = [
       let candidates: GuardCandidate[];
       let erased: ErasedClient[];
       let revoked: RevokedAccess;
+      let commercial: CommercialRestoreSnapshot;
       // A lista que existe e não se lê não é sobrescrita: o banco pode já ter voltado, e ela era o
       // que guardava o publicado (a mensagem diz quando descartá-la).
       if ((await restoreListState()).kind === 'invalid') {
@@ -944,6 +1000,10 @@ export const COMMANDS: readonly CliCommand[] = [
         candidates = await listGuardCandidates(systemContext(), point);
         erased = await listErasedClients(point);
         revoked = await listRevokedAccess(systemContext(), point);
+        commercial = await listCommercialRestore(
+          systemContext(),
+          point.kind === 'instant' ? point.at : await importMark(),
+        );
       } catch (error) {
         const failure = databaseFailure(error);
         if (failure === 'down') {
@@ -973,6 +1033,9 @@ export const COMMANDS: readonly CliCommand[] = [
       for (const change of await describeRoleChanges(revoked.roleChanges)) {
         io.out(terminalSafe(roleChangeLine(change, point)));
       }
+      for (const line of commercialBeforeLines(commercial)) {
+        io.out(terminalSafe(line));
+      }
       const saved = await saveRestoreList(
         point,
         desde,
@@ -981,6 +1044,13 @@ export const COMMANDS: readonly CliCommand[] = [
           changed: candidates.filter((c) => c.group === 'changed').map((c) => c.ulid),
           erasedClients: erased.map((client) => client.ulid),
           revoked,
+          sequences: commercial.sequences
+            .filter((row) => row.last > 0)
+            .map(({ scope, year, last }) => ({ scope, year, last })),
+          commercial: {
+            acceptedQuotes: commercial.acceptedQuotes.map((doc) => doc.ulid),
+            signedContracts: commercial.signedContracts.map((doc) => doc.ulid),
+          },
         },
         now,
       );
@@ -1080,6 +1150,11 @@ export const COMMANDS: readonly CliCommand[] = [
       for (const role of revocations.rolesToRedo) {
         io.out(terminalSafe(roleToRedoLine(role, point)));
       }
+      if (applied.commercial !== null) {
+        for (const line of commercialAfterLines(applied.commercial)) {
+          io.out(terminalSafe(line));
+        }
+      }
       const count = (kind: GuardResult['kind']) =>
         applied.posts.filter((result) => result.kind === kind).length;
       const reErased = applied.clients.filter((result) => result.kind === 'erased').length;
@@ -1129,6 +1204,16 @@ export const COMMANDS: readonly CliCommand[] = [
       if (galleryCount > 0) {
         io.out(
           `${galleryCount} galeria(s) só existem no sistema novo: com a volta ao Laravel, as galerias saem do ar (os links e o portal deixam de abrir as fotos e ninguém mais escolhe nem baixa por elas). Avise os clientes antes e combine outro jeito de entregar o que falta.`,
+        );
+      }
+      // O comercial também só existe no sistema novo (ESPEC A.15, passo C9): o aviso, sem SQL.
+      const commercialCount = await countCommercialDocuments(systemContext());
+      if (commercialCount.quotes + commercialCount.contracts > 0) {
+        io.out(
+          COMMERCIAL_RESTORE_TEXT.laravelRollback(
+            commercialCount.quotes,
+            commercialCount.contracts,
+          ),
         );
       }
       if (sqlText === null) {

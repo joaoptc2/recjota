@@ -104,6 +104,7 @@ describe('limpar-logs', () => {
       auditLog: 2,
       failedReportRequests: 1,
       expiredPasswordResets: 0,
+      commercialOtpChallenges: 0,
       incomplete: [],
     });
     const logs = await getDb().select({ id: publishLogs.id }).from(publishLogs);
@@ -131,6 +132,7 @@ describe('limpar-logs', () => {
       auditLog: 0,
       failedReportRequests: 0,
       expiredPasswordResets: 0,
+      commercialOtpChallenges: 0,
       incomplete: [],
     });
   });

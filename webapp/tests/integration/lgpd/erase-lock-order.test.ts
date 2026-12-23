@@ -1,8 +1,20 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { approvals, clients, galleries, gallerySubmissions, posts } from '@/server/db/schema';
+import {
+  approvals,
+  clients,
+  galleries,
+  gallerySubmissions,
+  posts,
+  quotes,
+} from '@/server/db/schema';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import {
+  confirmAcceptance,
+  openQuoteLink,
+  requestAcceptanceCode,
+} from '@/server/modules/commercial/public-quote';
 import { enterGallery } from '@/server/modules/galleries/access';
 import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { eraseClient } from '@/server/modules/lgpd/erase';
@@ -14,6 +26,7 @@ import { holdLock, settle, sqlState, waitForLockWaiters } from '../../helpers/lo
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
+import { ANA, lastCodeTo, pjCodeInput, quoteWorld, sentQuote } from '../../helpers/quote-flow';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
@@ -124,5 +137,40 @@ describe('exclusão definitiva: ordem das travas', () => {
     expect(await db.select().from(clients).where(eq(clients.id, s.client.id))).toEqual([]);
     expect(await db.select().from(galleries).where(eq(galleries.id, gallery.id))).toEqual([]);
     expect(await db.select().from(gallerySubmissions)).toEqual([]);
+  });
+  it('exclusão × aceite do orçamento do mesmo cliente ao mesmo tempo: sem impasse; o cliente sai e o aceite que chegou depois não grava (os orçamentos e contratos antes do cliente — ESPEC A.14, passo C9)', async () => {
+    const world = await quoteWorld();
+    const sent = await sentQuote(world);
+    const token = sent.tokens[0] as string;
+    const opened = await openQuoteLink(token);
+    if (opened.state !== 'open') throw new Error('link deveria abrir');
+    const code = await requestAcceptanceCode(token, pjCodeInput(opened.view.contentSha256));
+
+    // A exclusão para na pessoa do portal (só deste cliente) já com os orçamentos e o cliente
+    // travados; o aceite chega e para no orçamento. Sem os orçamentos na ordem da exclusão, o
+    // aceite travava o orçamento e esperava o cliente (o aceite aponta para ele), e a exclusão
+    // esperava o orçamento para apagá-lo: 40P01.
+    const hold = await holdLock('select id from users where id = $1 for update', [
+      world.clientAdmin.id,
+    ]);
+    const erase = settle(eraseClient(world.client.id, { causerId: null }));
+    await waitForLockWaiters(1);
+    const accept = settle(
+      confirmAcceptance(token, { challengeUlid: code.challengeUlid, code: lastCodeTo(ANA.email) }),
+    );
+    await waitForLockWaiters(2);
+    await hold.release();
+    const [erased, accepted] = await Promise.all([erase, accept]);
+
+    for (const result of [erased, accepted]) {
+      if (!result.ok) {
+        expect(sqlState(result.error), String(result.error)).not.toBe('40P01');
+      }
+    }
+    expect(erased.ok, String(!erased.ok && erased.error)).toBe(true);
+    expect(accepted.ok).toBe(false);
+    const db = getDb();
+    expect(await db.select().from(clients).where(eq(clients.id, world.client.id))).toEqual([]);
+    expect(await db.select().from(quotes).where(eq(quotes.id, sent.quote.id))).toEqual([]);
   });
 });

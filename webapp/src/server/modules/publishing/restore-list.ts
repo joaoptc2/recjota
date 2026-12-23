@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { resolveStoragePath } from '@/server/storage';
+import { DocumentSequenceScope } from '@/shared/enums/document-sequence-scope';
 import {
   isMembershipKey,
   isPostUlid,
@@ -51,6 +52,30 @@ const revokedSchema = z
     closedGalleries: [],
   });
 
+/**
+ * A numeração usada no banco que esteve no ar (Fase 3, seção compartilhada com a Fase 4; ESPEC
+ * A.15): o after-restore sobe cada sequência ao que já tinha saído (`setSequenceFloor`). A lista
+ * guardada antes dela não tem o campo: nenhuma.
+ */
+const sequencesSchema = z
+  .array(
+    z.object({
+      scope: z.enum(DocumentSequenceScope.values),
+      year: z.number().int().min(2000).max(2999),
+      last: z.number().int().min(0),
+    }),
+  )
+  .max(10_000)
+  .optional();
+
+/** Orçamentos aceitos e contratos assinados depois do ponto (Fase 3): marcados para conferência. */
+const commercialSchema = z
+  .object({
+    acceptedQuotes: ulidList.default([]),
+    signedContracts: ulidList.default([]),
+  })
+  .optional();
+
 const storedListSchema = z.object({
   format: z.literal(1),
   point: z.string().max(64),
@@ -64,9 +89,12 @@ const storedListSchema = z.object({
   erasedClients: ulidList.default([]),
   /** Acessos retirados depois do ponto: o `posts:after-restore` os retira de novo. */
   revoked: revokedSchema,
+  sequences: sequencesSchema,
+  commercial: commercialSchema,
   appliedAt: z.iso.datetime().nullable(),
 });
 export type StoredRestoreList = z.infer<typeof storedListSchema>;
+type SequenceList = NonNullable<StoredRestoreList['sequences']>;
 
 export async function writeRestoreList(list: StoredRestoreList): Promise<void> {
   const file = resolveStoragePath(RESTORE_LIST_PATH);
@@ -145,6 +173,25 @@ export interface RestoreListContent {
   changed: readonly string[];
   erasedClients: readonly string[];
   revoked: RevokedAccess;
+  /** A numeração do banco atual (Fase 3; a Fase 4 usa a mesma seção). */
+  sequences?: SequenceList;
+  /** O comercial depois do ponto (Fase 3). */
+  commercial?: { acceptedQuotes: readonly string[]; signedContracts: readonly string[] };
+}
+
+/** A maior numeração de cada (escopo, ano) entre as duas listas (somar nunca desce). */
+function mergeSequences(...lists: ReadonlyArray<SequenceList>): SequenceList {
+  const byKey = new Map<string, SequenceList[number]>();
+  for (const row of lists.flat()) {
+    const key = `${row.scope}:${row.year}`;
+    const current = byKey.get(key);
+    if (current === undefined || row.last > current.last) {
+      byKey.set(key, { scope: row.scope, year: row.year, last: row.last });
+    }
+  }
+  return [...byKey.values()].sort((a, b) =>
+    a.scope === b.scope ? a.year - b.year : a.scope.localeCompare(b.scope),
+  );
 }
 
 export interface SavedRestoreList {
@@ -192,6 +239,17 @@ export async function saveRestoreList(
       mergedWith?.revoked ?? NO_REVOKED_ACCESS,
       content.revoked,
     ) as StoredRestoreList['revoked'],
+    sequences: mergeSequences(mergedWith?.sequences ?? [], content.sequences ?? []),
+    commercial: {
+      acceptedQuotes: union(
+        mergedWith?.commercial?.acceptedQuotes ?? [],
+        content.commercial?.acceptedQuotes ?? [],
+      ),
+      signedContracts: union(
+        mergedWith?.commercial?.signedContracts ?? [],
+        content.commercial?.signedContracts ?? [],
+      ),
+    },
     appliedAt: null,
   };
   await writeRestoreList(list);
