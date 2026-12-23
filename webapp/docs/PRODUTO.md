@@ -90,6 +90,11 @@ propósito, está em `docs/PENDENCIAS.md` ("Fase 2 — Galerias de prova e entre
 
 ### Fase 3: Comercial (orçamentos e contratos)
 
+**Feita** (ARQUITETURA §35 e §37; uso no MANUAL, seção 19). Antes do primeiro contrato real, o
+advogado revisa a minuta `contrato-v1` e os textos de aceite e assinatura, e o dono cadastra o CNPJ
+da agência em Configurações › Comercial. O que ficou para depois, de propósito, e o que as frentes
+deixaram estão em `docs/PENDENCIAS.md` ("Fase 3 — Comercial").
+
 - **Catálogo de serviços.** Unidade (diária, peça, pacote mensal), preço padrão,
   rodadas incluídas e prazo.
 - **Orçamento** no layout do modelo "Orçamento 2026/112":
@@ -110,7 +115,8 @@ propósito, está em `docs/PENDENCIAS.md` ("Fase 2 — Galerias de prova e entre
   - página de evidências no PDF final. A base legal é a MP 2.200-2/2001, art. 10,
     §2º; a Lei 14.063/2020 só serve de referência técnica, porque afasta as relações
     entre particulares.
-- O plano de pagamento do orçamento aceito vira contas a receber (Fase 4).
+- O plano de pagamento do orçamento aceito vira contas a receber (Fase 4), e o combinado de
+  fotos do contrato assinado pré-preenche a "Nova galeria" (Fase 2).
 
 ### Fase 4: Financeiro
 

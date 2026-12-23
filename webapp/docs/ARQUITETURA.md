@@ -900,8 +900,8 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   o gravou), e ela vale onde o proxy não passa (o `api/midia/enviar`, fora do
   matcher). Ficam fora do matcher, sem os cabeçalhos:
   `_next/static` e `_next/image` (arquivos versionados), `api/midia/enviar`
-  (o envio em stream; a resposta é JSON) e as requisições de prefetch do
-  roteador. Testes: `tests/integration/shell/proxy.test.ts` ("com a tabela de
+  e `api/anexos/enviar` (os envios em stream; a resposta é JSON; o segundo
+  desde a Fase 3, seção 35) e as requisições de prefetch do roteador. Testes: `tests/integration/shell/proxy.test.ts` ("com a tabela de
   usuários vazia, toda página vai para /primeiro-acesso, com os cabeçalhos de
   segurança no redirecionamento (AUTH-105, CLIENTES-285)") e o e2e
   `layout.spec.ts` ("cabeçalhos de segurança em toda resposta: 404
@@ -1148,7 +1148,9 @@ Registrar aqui toda dependência adicionada e o porquê. Todas foram instaladas
 de uma vez na Fase A (versões atuais do registro em 2026-12), para que passos
 paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 A Fase 2 (galerias, seção 36) não acrescentou nenhuma: usa o sharp e o
-archiver que já estavam. A Fase 4 acrescentou uma, o `uqr` (passo F4-6,
+archiver que já estavam. A Fase 3 (comercial, seção 37) também não: o PDF usa o
+`playwright-core` e as fontes `@fontsource-variable` que já estavam, e o anexo
+do aceite usa o `file-type`. A Fase 4 acrescentou uma, o `uqr` (passo F4-6,
 decisão F-D8), com versão exata no `package.json` (detalhes em
 `docs/_notas/f46.md`).
 
@@ -1180,7 +1182,7 @@ decisão F-D8), com versão exata no `package.json` (detalhes em
 | playwright-core | 1.65 | PDF dos relatórios com o Chromium do sistema (sem baixar navegador) |
 | mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`src/server/modules/import/mysql-source.ts`, `dist/import-laravel.js`; seção 31) |
 | archiver | 8.0 | Zip da exportação LGPD e, na Fase 2, o .zip das fotos liberadas das galerias (as duas pelas funções de `src/server/lib/zip-stream.ts`) |
-| @fontsource-variable/inter, /inter-tight, /jetbrains-mono | 5.3 | Fontes da identidade RecJota (seção 33) servidas pelo próprio app: o CSS e os `.woff2` entram no build do Next, sem Google Fonts em runtime (a CSP `font-src 'self'` bloquearia) |
+| @fontsource-variable/inter, /inter-tight, /jetbrains-mono | 5.3 | Fontes da identidade RecJota (seção 33) servidas pelo próprio app: o CSS e os `.woff2` entram no build do Next, sem Google Fonts em runtime (a CSP `font-src 'self'` bloquearia); no PDF do comercial, os mesmos `.woff2` vão embutidos em `data:` (`src/server/documents/fonts.ts`, seção 35) |
 | uqr | 0.1.3 (exata) | Matriz do QR Code do Pix na cobrança (`src/server/modules/finance/pix-qr.ts`, passo F4-6; ESPEC-FASES-2-4, H, decisão F-D8). MIT, sem dependências, ESM puro (~20 KB); só a função `encode` no servidor, e o SVG é montado à mão (o `renderSVG` do pacote não deixa pôr `role`, `aria-label` e o fundo branco fixo). Nada vai para o navegador |
 
 ### Desenvolvimento (devDependencies)
@@ -2308,8 +2310,11 @@ Decisões e diferenças em relação ao Laravel:
   diferenciar maiúsculas); os do mesmo e-mail em outro cliente continuam
   valendo. O link revogado mostra "Link indisponível" e a decisão por ele
   recebe 410. Para usuário do cliente, o diálogo diz "A pessoa deixa de ver
-  este cliente na próxima página que abrir, e os links de aprovação enviados
-  a ela para este cliente deixam de valer." e o retorno, "{nome} não tem mais
+  este cliente na próxima página que abrir, e os links de aprovação e de
+  galeria enviados a ela para este cliente deixam de valer." (texto em
+  `MESSAGES.memberUnlinkConfirm` de `src/server/modules/users/rules.ts`, com
+  teste em `tests/unit/users/messages.test.ts`; os links de orçamento e de
+  contrato também caem, seção 37) e o retorno, "{nome} não tem mais
   acesso a {cliente}. Os links de aprovação enviados a essa pessoa para este
   cliente deixaram de valer." Antes a tela prometia que a pessoa perdia o
   acesso e ela continuava abrindo o link do e-mail e decidindo (com
@@ -7693,14 +7698,32 @@ pendência 2 da D3b).
   de `QUEUE_NAMES`). "Tentar de novo" de um `build-gallery-zip` reabre o pedido
   (`failed → pending`) ou, se a liberação mudou ou já há outro .zip ativo, só
   tira o job da lista com o aviso de `retryZipResolvedMessage`. Uma prova
-  (`generate-gallery-proof`) que falhou por erro do servidor também fica ali, e
-  "Tentar de novo" é o caminho para ela: a rotina horária não a reenfileira
-  enquanto o job com o mesmo id estiver em "Jobs falhados" (seção 36).
+  (`generate-gallery-proof`) que falhou por erro do servidor também fica ali; a
+  rotina horária tira esse job falho antigo e põe a prévia de novo na fila
+  (polimento da Fase 2, seção 36), e "Tentar de novo" continua valendo para
+  não esperar a hora seguinte.
 - **Rotinas novas** `galerias-rotina` e `galerias-limpeza` (seção 6): contagens
   só, em `withoutClientText`, e paradas com a lista da guarda pendente.
 - Testes: `tests/integration/galleries/health.test.ts` (as duas linhas e o
   alerta do disco pelo batimento) e `tests/unit/system/system-health-rules.test.ts`
   (limiares e `diskUsageFromStatfs`).
+
+### Fase 3: documentos comerciais
+
+- **Linha "Documentos comerciais"** (`src/server/modules/commercial/health.ts`, textos em
+  `COMMERCIAL_HEALTH_TEXT` de `src/shared/rules/commercial/routines.ts`): "PDFs com falha: N" e
+  "PDFs esperando há mais de 10 min: N" (versão do orçamento, comprovante do aceite, versão e PDF
+  final do contrato), amarela acima de 0, e a última execução de "Vencimento dos orçamentos" e
+  "Lembretes do comercial" ("ainda não rodou neste servidor" enquanto não rodou: o teste da Saúde
+  com o Instagram desligado proíbe "nunca executado" na página). Banco que não responde a tempo
+  mostra o aviso próprio, não zero.
+- **"Gerar PDF de novo"** (`retryCommercialPdfs`, só quem tem `settingPolicy.create`): até 50 por
+  toque, `failed → pending` e job `render-commercial-pdf` com chave nova; fila fora → aviso próprio.
+  Contagens globais (a seção só aparece para owner e admin, que alcançam todos os clientes).
+- **Rotinas novas** `expirar-orcamentos` e `lembrar-comercial` (seção 37): contagens só, em
+  `withoutClientText`, paradas com a lista da guarda pendente, batimento só quando rodam.
+- Testes: `tests/integration/commercial/routines.test.ts` e os da Saúde em
+  `tests/integration/system/`.
 
 ## 30. Fase D — LGPD: exportação e exclusão definitiva, como ficou e decisões
 
@@ -8423,6 +8446,22 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   das galerias do cliente (as URLs dos convites, lembretes e avisos levam o ULID
   da galeria). As rotinas das galerias estão em `withoutClientText`.
 - Testes: `tests/integration/galleries/lgpd.test.ts` e os de `tests/integration/lgpd/`.
+
+### Fase 3: comercial na exportação e na exclusão
+
+- **Exportação:** 11 arquivos JSON do comercial e a pasta de documentos (HTML congelado, PDF da
+  versão do orçamento, comprovante, anexo do aceite, HTML do contrato e PDF assinado), pela
+  `export-commercial.ts`; os links saem sem o hash do token e a tabela de desafios do código não
+  sai. Lista e decisões na seção 37.
+- **Exclusão:** `quotes` e `contracts` entram em `CLIENT_ROWS_LOCK_ORDER` depois de
+  `reportRequests`; os arquivos do comercial e a pasta `agencia/contatos/<ulid>` do contato
+  convertido saem depois do commit; as notificações saem por `quote_ulid`, `contract_ulid` e
+  `lead_ulid`, e a auditoria por `Quote`, `Contract` e `CommercialLead`. Com contrato assinado, a
+  tela pede a caixa "Já baixei os PDFs assinados…", conferida também no servidor (`ValidationError`
+  no campo). O contato em negociação que não virou cliente sai por "Excluir contato"
+  (`eraseLead`).
+- Testes: `tests/integration/lgpd/commercial.test.ts`, `export.test.ts` (contagem de JSON),
+  `erase-lock-order.test.ts` (aceite × exclusão) e `tests/integration/commercial/leads.test.ts`.
 
 ## 31. Fase D — importador do Laravel e CLI de manutenção: como ficou e decisões
 
@@ -9636,6 +9675,19 @@ ganharam a decisão no passo E3, entre elas a 17 de telas.md, TELAS-389).
   cobria as telas novas: todo `submitLabel` das galerias aparece entre aspas no
   manual, e todo texto entre aspas existe no código.
 
+### Fase 3 (comercial) no DEPLOY e no MANUAL
+
+- **DEPLOY.md:** passo 2.6 (relógio sincronizado por NTP com `timedatectl`: a hora da assinatura
+  e do aceite é a do Postgres, que segue o relógio da VPS), variável `MAIL_FROM` e passo 11.8 (SPF,
+  DKIM e DMARC do remetente: o código de 6 números chega por e-mail, e no spam ele não serve),
+  seção 7 (o regex do log do Caddy com `orcamento`, `contrato` e `verificar`) e seção 8.4 (o que a
+  guarda refaz no comercial: numeração, links revogados, documentos marcados para conferência).
+- **MANUAL.md:** a seção 19 "Comercial" (catálogo, contatos, configurações, orçamento, aceite,
+  contrato, assinatura, verificação e portal, com os rótulos exatos), a linha da tabela de papéis,
+  o bloco do painel inicial (seção 3), "Contratos" no portal (seção 16), a linha "Documentos
+  comerciais" da Saúde (seção 14), o aviso da exclusão LGPD (seção 15) e o que fazer quando o
+  código não chega ou o link não abre (seção 18). O teste de rótulos cobre as telas novas.
+
 ## 33. Identidade visual RecJota e página inicial pública
 
 O sistema deixa o visual herdado do Laravel (índigo + slate, fonte do sistema, TELAS-044 e
@@ -9733,9 +9785,16 @@ Assim ninguém faz login em `recjota.com.br/entrar` e fica com o cookie de sess�
     repetido no `APP_URL`.
   - Fora do matcher (o envio de mídia vai em stream para o disco e não passa pelo proxy): o
     `POST /api/midia/enviar` chama `siteHostRedirect` (`src/server/lib/site-host.ts`) antes de ler
-    o corpo e responde o mesmo 308 `no-store` para o `APP_URL` (revisão G13-08). Ficam de fora, de
-    propósito: o `GET` dessa rota (405 do próprio Next, sem corpo nem dado) e o `/_next/image`,
-    que só otimiza arquivos públicos do build (`/icons/…`) e não lê sessão.
+    o corpo e responde o mesmo 308 `no-store` para o `APP_URL` (revisão G13-08); o `GET` (e o
+    `HEAD` que o Next deriva dele) faz o mesmo no domínio do site e, no do painel, responde 405
+    com `Allow: POST`, sem corpo (polimento da Fase 2,
+    `tests/integration/media/upload-site-host.test.ts` e o e2e `site-dominio.spec.ts`). Fica de
+    fora, de propósito, só o `/_next/image`: sem `images` no `next.config.ts` não há
+    `remotePatterns`, e o `fetchInternalImage` do Next 16.4 chama a rota local com cabeçalhos
+    vazios (sem cookie nem sessão), então ele só alcança o que já é público (`public/`, a página
+    inicial, o `/m/<token>` assinado); a mídia privada responde 401/404 a ele e o app não usa
+    `next/image` para ela. Se um dia o otimizador passar a alcançar arquivo que não seja público,
+    um 308 no Caddy para `/_next/image` no bloco do domínio do site resolve.
   - Nenhuma resposta no domínio do site leva `Set-Cookie`. O matcher pula o prefetch (cabeçalhos
     `next-router-prefetch`/`purpose: prefetch`): um prefetch ali não passa pelo 308, mas também
     não grava cookie; a página inicial não tem `<Link>` interno (o "Área do cliente" é um `<a>`
@@ -10019,9 +10078,10 @@ o despachante publica em até um minuto.
 
 As três áreas novas do produto (galerias na Fase 2, comercial na 3, financeiro na 4) usam as
 mesmas peças. O desenho completo está em `docs/ESPEC-FASES-2-4.md` (Parte A); esta seção diz o
-que **já existe no código** depois da Fase 2 e as regras que valem para quem acrescentar mais. As
-Fases 3 e 4 ampliam esta seção (OTP, documento e PDF, numeração, anexos, `INTEGRITY_CHECKS`,
-triggers genéricos).
+que **já existe no código** e as regras que valem para quem acrescentar mais. A Fase 2 criou a
+maior parte; a Fase 3 (comercial, §37) acrescentou o código por e-mail, o documento com a marca e o
+PDF, a numeração anual, a porta de anexos, os `INTEGRITY_CHECKS` e os triggers genéricos de
+imutabilidade (subseções próprias abaixo). O que a Fase 4 acrescenta entra no passo F4-14.
 
 ### Permissões, policies e auditoria (A.1 a A.3, A.6 em parte)
 
@@ -10029,7 +10089,9 @@ triggers genéricos).
   permissões, admin com 30; `tests/unit/enums/permission.test.ts` compara item a item). As
   permissões novas moram em `src/shared/enums/webapp-permission.ts` (`WebappPermission`, `forRole`,
   `roleHas`, matriz por papel). Na Fase 2: `galleries.view` (todos), `galleries.manage` (owner,
-  admin, gestor, criador), `galleries.share` e `galleries.deliver` (owner, admin, gestor). O tipo
+  admin, gestor, criador), `galleries.share` e `galleries.deliver` (owner, admin, gestor). Na Fase
+  3: `commercial.view` e `commercial.manage` (owner, admin, gestor), `commercial.configure` e
+  `contracts.sign_for_agency` (owner, admin) e `commercial.portal` (só `client_admin`). O tipo
   `AnyPermission = Permission | WebappPermission` (`src/server/authz/permissions.ts`) decide pela
   origem em `rolesHavePermission`; `hasPermission`, `allows` e `allowsGlobally` aceitam os dois.
   `tests/unit/enums/webapp-permission.test.ts` fixa a matriz e confere que nenhum valor coincide
@@ -10039,10 +10101,12 @@ triggers genéricos).
   do webapp sem policy em `WEBAPP_TABLES_WITHOUT_POLICY` (somadas a `TABLES_WITHOUT_POLICY`, com o
   motivo). `tests/unit/authz/policy-coverage.test.ts` deixou de ter contagem fixa: toda tabela está
   num dos três registros, nenhuma chave aponta para tabela que não existe, e o total é 33 + as do
-  webapp (42 depois da Fase 2: 6 com policy e 3 sem). As 5 ações valem nos dois registros.
+  webapp (42 depois da Fase 2: 6 com policy e 3 sem; 57 depois da Fase 3: mais 9 com policy e 6
+  sem). As 5 ações valem nos dois registros.
 - **Auditoria de entidade do webapp.** `AUDITABLE_ATTRIBUTES` continua igual ao `$auditable` do
   Laravel. `src/server/audit/webapp.ts` tem `WEBAPP_AUDITABLE_ATTRIBUTES` (Fase 2: `Gallery` com
-  título, status, modo, pacote, preço da extra, prazo, validade e paciente) e
+  título, status, modo, pacote, preço da extra, prazo, validade e paciente; Fase 3: `Quote`,
+  `Contract`, `CommercialLead`, `ServiceCatalogItem` e `CommercialSettings`) e
   `auditWebappChange(tx, change)`, no mesmo formato de `auditModelChange` e **sempre** com
   `properties.client_id` (é por ele que a exclusão LGPD apaga a auditoria do cliente).
   `MorphType.Gallery` fica fora de `LARAVEL_MORPH_CLASSES`.
@@ -10054,26 +10118,32 @@ triggers genéricos).
   calendário em `date` (string); `lock_version` com soma explícita onde uma escrita do cliente não
   pode dar 409 a quem edita (galerias). A Fase 2 não tem CHECK além dos de enum: "paciente exige
   validade", "preço exigido com extras" e "atalho ou texto" ficam no Zod e no caso de uso, com
-  teste de integração. O inventário das tabelas novas está em `EXPECTED_TABLES` (42),
+  teste de integração. Da Fase 3 em diante, todo CHECK que não é de enum entra em
+  `INTEGRITY_CHECKS` (subseção própria abaixo). O inventário das tabelas novas está em `EXPECTED_TABLES` (42),
   `ENUM_COLUMNS` (+10), `WEBAPP_ONLY_TABLES` de `tests/unit/import/tables.test.ts` (+9) e no
   `policy-coverage` (A.16).
 - **Evidência (A.6, a parte da Fase 2).** `src/shared/rules/evidence.ts` tem `canonicalJson`
   (chaves ordenadas, sem espaço, NFC), `sha256Hex` e `canonicalSha256` (o `snapshot_sha256` do
   comprovante da galeria). `src/server/lib/evidence.ts` tem `requestEvidence()` (IP e navegador
   cortado em 500 caracteres, de `getRequestMeta()`) e `dbClock(tx)` (`clock_timestamp()`: a hora do
-  evento vem do Postgres). Cadeia de hash e máscaras de documento chegam na Fase 3. Três níveis,
+  evento vem do Postgres). Na Fase 3 vieram a cadeia (`CHAIN_GENESIS`, `chainHash(prev, payload)`,
+  `verifyChain`, que aceita âncoras e diz onde quebrou: sequência, anterior, hash ou âncora) e as
+  máscaras `maskEmail`/`maskDocument` (listas e evidências mostram "a***@clinica.com.br" e o
+  documento cortado). Três níveis,
   cada um no seu lugar: `activity_log` (quem mudou o quê, podada aos 365 dias), a trilha da área
   (`gallery_events`) e o comprovante imutável protegido por trigger (`gallery_submissions`).
 - **Logger.** `SENSITIVE_KEYS` ganhou `pin`, `encrypted` (pega `token_encrypted` e `pin_encrypted`)
-  e `token_hash` (que `token` não pegava: a comparação é pelo fim da chave).
+  e `token_hash` (que `token` não pegava: a comparação é pelo fim da chave); na Fase 3, `otp`,
+  `otp_code` e `hmac` (pegam `otpCode` e `code_hmac`). O código por e-mail nunca vai na chave
+  `code`.
 
 ### Link público por token (A.4)
 
 Páginas abertas sem conta seguem o desenho do link mágico de aprovação (§21) e usam as mesmas
 funções:
 
-- `src/shared/public-links.ts` (puro): `PUBLIC_TOKEN_PREFIXES` (hoje `['/galeria/']`; as Fases 3 e 4
-  acrescentam `/orcamento/`, `/contrato/`, `/verificar/` e `/pagar/`), `isPublicTokenPath`,
+- `src/shared/public-links.ts` (puro): `PUBLIC_TOKEN_PREFIXES` (`/galeria/`; `/orcamento/`,
+  `/contrato/` e `/verificar/` da Fase 3; `/pagar/` da Fase 4), `isPublicTokenPath`,
   `firstUnavailableReason` (sempre na mesma ordem: inexistente → cliente arquivado ou excluído →
   substituído → revogado → vencido → encerrado → travado) e `isLinkPreviewBot` (prévia do WhatsApp,
   do Facebook, do Telegram etc. não conta como abertura).
@@ -10106,7 +10176,9 @@ funções:
   route handler). O proxy **não** grava `Cache-Control` nesses prefixos: as páginas dinâmicas já
   saem `no-store` e a mídia da galeria precisa de `private, max-age=600`.
 - **Log do Caddy.** O regex de `log_sem_segredos` (`docker/Caddyfile`) passou a
-  `(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria)/`: todo o caminho depois de
+  `(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria|orcamento|contrato|verificar|pagar)/`
+  (os três do meio vieram na Fase 3, com os casos SEGREDO23 a SEGREDO28 do
+  `scripts/check-caddy-logs.sh`): todo o caminho depois de
   `/galeria/` vira `[REDACTED]` (inclusive `/galeria/s/<pessoa>/…`), e aceita barras repetidas no
   começo (`^/*`; `//galeria/<token>`, que o Next atende com 308, também é redigido — revisão
   G13-09). `scripts/check-caddy-logs.sh` tem os casos (com `//galeria/` e `//convite/`) e
@@ -10117,8 +10189,9 @@ funções:
   fora → 503 (falha fechada).
 - **Revogação ao perder acesso.** `revokePublicLinksOfEmail(tx, { email, clientIds, now })`
   (`src/server/modules/public-links/revoke.ts`) chama, na mesma transação e nesta ordem,
-  `revokeValidLinksOfEmail` (aprovações) e `revokeGalleryLinksOfEmail` (galerias); a Fase 3
-  acrescenta o comercial. Os três casos de uso de usuários (`toggle-user-active.ts`,
+  `revokeValidLinksOfEmail` (aprovações), `revokeGalleryLinksOfEmail` (galerias) e
+  `revokeCommercialLinksOfEmail` (orçamentos e contratos, Fase 3, §37). Os três casos de uso de
+  usuários (`toggle-user-active.ts`,
   `change-user-role.ts`, `client-membership.ts`) chamam só o agregador.
 
 ### Dinheiro, WhatsApp, lembretes e fuso (A.8 em parte, A.9 a A.11)
@@ -10157,7 +10230,9 @@ funções:
   d'água em `agencia/marca-dagua/<sha256>.webp`, nunca sobrescrito), que não sai com cliente
   nenhum. `sweepOrphanClientFolders` só olha `clients/`; `agencia/` entra no `tar` do backup do
   volume como o resto de `STORAGE_PATH`. A Fase 2 usa só a porta da mídia (`/api/midia/enviar`); a
-  porta de anexos (`/api/anexos/enviar`) chega na Fase 3.
+  porta de anexos (`/api/anexos/enviar`) veio na Fase 3 (subseção própria abaixo). Contato em
+  negociação (sem cliente) guarda em `agencia/contatos/<ulid do contato>/…`, que sai com o contato
+  ou, convertido, com o cliente.
 - **Zip em stream.** `appendAndWait`, `appendStoredFile`, `finalizeArchive` e `zipResponseStream`
   saíram de `lgpd/export.ts` para `src/server/lib/zip-stream.ts`; a exportação LGPD e o .zip das
   galerias usam as mesmas funções (archiver, §14).
@@ -10171,9 +10246,123 @@ funções:
   o mapa do importador passou a ser derivado de `LARAVEL_NOTIFICATION_TYPES` (só os tipos que
   existem no PHP).
 - **Componentes.** `CopyButton`, `WhatsAppButton` e `MoneyInput` (`src/components/ui/`), além de
-  `PublicShell` e `PublicUnavailable`. Identidade da §33: REC RED só no acento (coração marcado,
+  `PublicShell` e `PublicUnavailable`; da Fase 3, `OtpInput` (subseção abaixo). Identidade da §33: REC RED só no acento (coração marcado,
   foco, ponto de gravação), sempre com texto junto; ação principal em tinta; 390 px sem rolagem
   lateral entre 320 e 390; alvos de 44 px.
+
+### Código por e-mail (A.5, Fase 3)
+
+- **Núcleo sem tabela** (`src/server/auth/email-otp.ts`): código de 6 números (`createOtpCode`),
+  `otpHmac(ulidDoDesafio, código)` com a chave `deriveKey('email-otp')` (o HMAC amarra o código ao
+  desafio: o mesmo número noutro desafio não vale), validade de 10 min (`OTP_TTL_MS`), 5 tentativas
+  (`OTP_MAX_ATTEMPTS`), reenvio só depois de 60 s (`OTP_RESEND_INTERVAL_MS`) e `verifyOtp` sempre
+  na mesma ordem: consumido → bloqueado → substituído → vencido (`now >= expires_at`) → HMAC em
+  tempo constante.
+- **Cada área guarda os seus desafios** com as colunas de `otpChallengeColumns()` (`_helpers.ts`):
+  e-mail, `code_hmac` (nulo depois de usado ou invalidado), tentativas, envio, validade, consumo,
+  invalidação e bloqueio. No comercial, `commercial_otp_challenges` (§37), apagada pela limpeza de
+  30 dias e fora da exportação LGPD.
+- **O erro conta.** A tentativa errada é gravada (commit) antes do 422, com quantas restam; a 5ª
+  bloqueia e já anula o `code_hmac`. O desafio invalidado por um reenvio responde como substituído
+  e não conta na espera do reenvio.
+- **Envio depois do commit.** Quem pede o código cria o desafio na transação e manda o e-mail
+  depois; se o e-mail não entra na fila, o desafio é invalidado numa transação curta e a resposta é
+  503 ("Não conseguimos enviar o código agora…"), liberando outro pedido na hora.
+- **Limites** (`RATE_LIMITS`): `otpSendLink` (3 por 15 min por alvo), `otpSendEmail` (6/h) e
+  `otpSendIp` (10/h), reservados por `reserveOtpSendLimits` depois da validação do formulário e
+  devolvidos se a conferência do documento falhar; `otpVerifyIp` (20 por 15 min), devolvido quando
+  o código nem chegou a ser conferido. Redis fora → 503, sem desafio válido.
+- **E-mail** `email-otp` (`otp-definitions.ts`, `otp-mail.tsx`): sensível, assunto sem o código,
+  código só no corpo e na chave `otpCode` dos dados, com `subjectUlid` para a limpeza LGPD achar o
+  job na fila.
+- **Tela:** `OtpInput` (`src/components/public/otp-input.tsx`) é um `<input>` só
+  (`inputmode=numeric`, `autocomplete=one-time-code`, `pattern=[0-9]*`, 16 px) por cima de seis
+  caixas `aria-hidden`: o leitor de tela lê um campo com rótulo e valor; colar "123 456" ou
+  "123-456" entra de uma vez (sem `maxLength`; `sanitizeOtp`, de `src/shared/rules/otp.ts`, limpa).
+- **e2e:** o e-mail vai para o driver `log` e o spec troca o `code_hmac` do desafio aberto pelo de
+  um código conhecido (`hmacOtpForApp`, `tests/e2e/app-crypto.ts`, a mesma derivação); o código
+  nunca é lido do log.
+
+### Documento com a marca e PDF (A.7, Fase 3)
+
+- `src/server/documents/`: `fonts.ts` (Inter, Inter Tight e JetBrains Mono do
+  `@fontsource-variable`, embutidas em `data:`; arquivo ausente lança), `brand-document.ts`
+  (`wrapBrandDocument`: CSP `default-src 'none'`, símbolo SVG inline, tokens INK `#0A0A0A`, PAPER
+  `#F4EFE6` e REC RED `#E63946` em variáveis `--rj-doc-*`; fundo branco por padrão, `paper: true`
+  liga o PAPER), `brand-footer.ts` ("RECJOTA COMUNICAÇÃO LTDA. · RECJOTA.COM.BR · <referência> ·
+  cód. <código> · pág. n/N", com `shortDocumentCode(sha256)`) e `render.ts` (`renderBrandPdf`, pelo
+  mesmo `getPdfRenderer()` do relatório mensal, §28: Chromium sem rede e `blockedRequests`
+  registrado).
+- **O que se guarda é o fragmento.** Cada área monta o HTML do documento com funções puras
+  (`escapeHtml` em todo texto do usuário, NUL e caracteres bidi tirados, nenhuma URL externa),
+  guarda o fragmento e o `content_sha256` dele; o invólucro e o rodapé ficam fora do hash. A tela
+  mostra o fragmento guardado byte a byte **depois** de conferir o hash; divergência → nada é
+  mostrado, erro 500 e log com `alert: 'commercial_integrity'` (ligar à Saúde está em PENDENCIAS).
+- **PDF fora da transação.** O job gera o PDF a partir do HTML guardado, grava o arquivo com o hash
+  no nome e, numa transação curta, confere o hash do HTML e grava caminho e SHA-256 do PDF uma vez
+  só. O renderizador é carregado por `import()` só dentro do job: com o import no topo, toda página
+  que tocava o comercial puxava o `playwright-core` no `web`, e no standalone (imagem Docker e e2e)
+  ele falha ao carregar (decisão do C11a; `src/server/modules/reports/pdf.ts` só importa tipos).
+- Teste com o Chromium de verdade (`tests/integration/commercial/documents-pdf.test.ts`): o texto
+  extraído tem "ORÇAMENTO 2026/112", "Escopo e valores", "Condições", "Nome, cargo e data" e o
+  rodapé; `blockedRequests` vazio; `pdffonts` mostra Inter Tight e Inter.
+
+### Numeração anual (A.8, Fase 3)
+
+- `document_sequences(scope, year, last_value, updated_at)` com `DocumentSequenceScope` (`quote`,
+  `contract`, `receivable`) e as funções de `src/server/lib/document-sequences.ts`:
+  `nextDocumentNumber(tx, scope)` (`INSERT … ON CONFLICT … DO UPDATE … RETURNING`; o ano é o da
+  agência pelo relógio do banco, `clock_timestamp() at time zone 'America/Recife'`),
+  `setSequenceFloor` (piso por `greatest`: o número nunca volta), `peekNextDocumentNumber` e
+  `readSequences`. `formatDocumentNumber` e `documentHeaderDate`
+  (`src/shared/rules/document-number.ts`) dão "2026/112" e "14 SET 2026".
+- **Número por último.** Quem numera chama `nextDocumentNumber` depois de todas as conferências e,
+  depois dele, só escreve no banco, sem E/S externa: o rollback devolve o número (sem buraco).
+  Teste: 20 envios simultâneos ganham 1 a 20; erro depois de alocar não gasta; virada de ano em
+  Recife (02:59:59Z ainda é 2026, 03:00Z já é 2027); o índice único pega duplicata manual.
+
+### Porta de anexos (A.12, Fase 3)
+
+- `POST /api/anexos/enviar?alvo=<alvo>&id=<ulid>` (`src/server/lib/attachments.ts`), **fora do
+  matcher do proxy** (o literal do matcher em `src/proxy.ts` e `tests/unit/lib/proxy-matcher.test.ts`;
+  dentro dele, o proxy guardaria o corpo em memória e cortaria em 3 MB).
+- **Autoriza antes de ler o corpo:** mesma origem → sessão (401) → alvo registrado em
+  `ATTACHMENT_TARGETS` (404; `Object.hasOwn`, nada de `__proto__`) → policy do alvo (403) → estado
+  do alvo (409) → limite por usuário (429) → só então lê. `Content-Length` acima do limite do alvo
+  dá 413 sem ler; o tipo é o do conteúdo (`file-type`): MIME ou extensão falsos dão 415 e o
+  temporário some.
+- **Sem tabela:** o arquivo fica em `<pasta do alvo>/<uploadUlid>.<ext>` e o caso de uso que o usa
+  acha caminho, tipo e SHA-256 por `findAttachmentUpload`. Alvo da Fase 3: `quote_acceptance`
+  (print ou PDF do aceite informado, até 10 MB, PDF/JPEG/PNG/WebP, em
+  `clients/<id>/comercial/anexos` ou `agencia/contatos/<ulid>/anexos`); a Fase 4 acrescenta os
+  seus. A entrega do anexo é por route handler próprio de cada área, com a policy.
+
+### `INTEGRITY_CHECKS` e triggers genéricos (A.3 e A.6, Fase 3)
+
+- **`INTEGRITY_CHECKS`** (`tests/integration/db/schema.test.ts`): todo CHECK que não é de enum
+  entra na lista com o motivo, com o nome `<tabela>_<regra>_check` (nunca
+  `<tabela>_<coluna>_check`, reservado ao enum) e um teste de violação por SQL direto. O teste de
+  schema recusa CHECK que não seja de enum nem esteja na lista. Os 14 do comercial:
+  `commercial_settings_singleton_check`, `commercial_settings_validity_days_check`,
+  `service_catalog_items_price_check`, `quotes_party_check`, `quotes_number_pair_check`,
+  `quote_versions_totals_check`, `quote_versions_monthly_due_day_range_check`,
+  `quote_versions_frozen_check`, `quote_items_quantity_check`, `quote_items_price_check`,
+  `quote_installments_amount_check`, `quote_installments_due_check`,
+  `commercial_links_target_check` e `quote_acceptances_document_check` (violados um a um em
+  `tests/integration/commercial/immutability.test.ts`).
+- **Funções genéricas** (no fim de `drizzle/0009_comercial.sql`): `recjota_forbid_update()` sem
+  argumento recusa todo UPDATE; com argumentos, só deixa essas FKs `ON DELETE SET NULL` virarem
+  nulas (a trilha comercial usa `recjota_forbid_update('actor_user_id')`); `recjota_forbid_delete()`
+  sempre recusa (a Fase 4 liga na trilha dela); `recjota_frozen_row_changes(old, new, mutáveis,
+  set_once, anuláveis)` compara a linha inteira (`to_jsonb`) menos as listas e devolve o que mudou,
+  e é a base dos guardas de cada área (coluna nova nasce congelada sem editar o trigger). Todas
+  lançam `P0001`, que `db-errors.ts` não traduz (é defeito de código, não do usuário).
+- **`lock_version` por trigger:** `commercial_bump_lock_version()` soma 1 em todo UPDATE (o valor que
+  o UPDATE tentar gravar é ignorado), no molde do `posts_bump_lock_version`, em
+  `commercial_settings`, `service_catalog_items`, `commercial_leads`, `quotes` e `contracts`.
+- No teste dos CHECKs de enum, os triggers de imutabilidade (`IMMUTABLE_TRIGGERS`) ficam desligados
+  e os CHECKs de integridade retirados dentro de uma transação desfeita, para o erro que chega ser
+  o do enum.
 
 ### LGPD, guarda de restauração e Saúde (A.14, A.15, A.17)
 
@@ -10181,19 +10370,28 @@ funções:
   approvalLinks, approvals, socialAccounts, cloudConnections, galleries, galleryItems,
   galleryReviewers, galleryDownloads, mediaFolders, mediaAssets, …` — a mesma ordem dos casos de
   uso das galerias (`galleries → gallery_items → gallery_reviewers → gallery_downloads →
-  media_folders → media_assets FOR SHARE`). Cada fase acrescenta um caso a
-  `tests/integration/lgpd/erase-lock-order.test.ts`. Detalhes da Fase 2 na §30 e na §36.
+  media_folders → media_assets FOR SHARE`). A Fase 3 pôs `quotes` e `contracts` depois de
+  `reportRequests` (a ordem dos casos de uso do comercial começa pelo orçamento). Cada fase
+  acrescenta um caso a `tests/integration/lgpd/erase-lock-order.test.ts`. Detalhes na §30, na §36
+  e na §37.
 - **Guarda de restauração** (`src/shared/rules/restore-guard.ts`): cada tipo de link novo entra em
   `RevokedAccess` com `.default([])` na lista guardada (lista antiga continua legível);
   `WEBAPP_ONLY_REVOKED_KINDS` diz quais o SQL do `posts:laravel-rollback` não cita (as tabelas não
   existem no Laravel) e `laravelRevokedCounts` zera esses tipos na contagem impressa;
-  `currentDatabaseIsEmpty` passou a olhar `galleries`. Detalhes na §32 e na §36.
+  `currentDatabaseIsEmpty` passou a olhar `galleries` (e, na Fase 3, `quotes` e
+  `commercial_leads`). A Fase 3 criou a seção `sequences` da lista, compartilhada pelas fases que
+  numeram documentos (`[{scope, year, last}]`, a maior por escopo e ano quando a lista soma; o
+  after-restore sobe cada uma por `setSequenceFloor`), opcional no schema para a lista antiga
+  continuar válida. Detalhes na §32, na §36 e na §37.
 - **Saúde.** As filas novas aparecem sozinhas em "Jobs falhados" (`QUEUE_NAMES`). Linhas e alertas
-  novos de cada fase ficam na §29.
+  novos de cada fase ficam na §29 (da Fase 3, "Documentos comerciais", §37).
 
 ### Testes das peças
 
-`tests/unit/shared/{money,whatsapp,reminders,agency-time,evidence,public-links}.test.ts`,
+`tests/unit/shared/{money,whatsapp,reminders,agency-time,evidence,public-links,br-document,document-number}.test.ts`,
+`tests/unit/auth/email-otp.test.ts`, `tests/unit/lib/proxy-matcher.test.ts`,
+`tests/integration/commercial/{numbering,email-otp,attachments,documents-pdf,immutability}.test.ts`,
+`tests/integration/db/schema.test.ts` (`INTEGRITY_CHECKS` e `IMMUTABLE_TRIGGERS`),
 `tests/unit/enums/webapp-permission.test.ts`, `tests/unit/authz/policy-coverage.test.ts`,
 `tests/unit/lib/security-headers.test.ts` (cabeçalhos dos prefixos de token),
 `tests/integration/shell/proxy.test.ts` (o proxy aplica `publicTokenHeaders` e não grava
@@ -10310,10 +10508,12 @@ agência), `open/submitted → delivered` (liberar), `submitted/delivered → op
   `failed` ("Falhou ao preparar"); erro do servidor (disco, banco, logo ausente) → o job falha e a
   prova fica `pending`.
 - **Prova presa cujo job foi para "Jobs falhados":** a rotina horária reenfileira o que está
-  `pending` há mais de 15 min, mas com o mesmo `jobId` de tentativa enquanto o item não muda; se o
-  job daquele id ficou em "Jobs falhados", o BullMQ não aceita outro com o mesmo id e a prova não
-  volta sozinha. O caminho é "Tentar de novo" em Configurações › Saúde do sistema (DEPLOY 10.5 e
-  MANUAL "Quando algo dá errado"). Registrado em PENDENCIAS ("Depois").
+  `pending` há mais de 15 min e, antes, tira do conjunto dos falhos os jobs **falhos** do mesmo item
+  e da mesma marca (`removeFailedProofJobs`: o do caso de uso e o da rotina com aquela tentativa);
+  sem isso o BullMQ recusaria outro job com o mesmo id e a prova não voltaria sozinha. Com um erro
+  que persiste (logo ausente), o job falha a cada hora e aparece uma vez só em "Jobs falhados"; com
+  o Redis fora, a passada para no primeiro item e a hora seguinte tenta de novo. "Tentar de novo"
+  em Configurações › Saúde do sistema continua valendo (polimento da Fase 2, abaixo).
 - Publicar exige todas as provas prontas ("Ainda estamos preparando N prévias…"). Vídeo não passa
   pelo worker: a prova é o export leve (até 100 MB) e a grade usa a miniatura da biblioteca.
 - **Prévia ao vivo** (`/api/galerias/[ulid]/previa-marca`): WebP de 800 px gerado na hora numa foto
@@ -10536,8 +10736,8 @@ e passa depois.
   (G13-07), com a liberação feita dentro do `freeBytes`.
 - **G13-08 (baixa).** No domínio do site, `/api/midia/enviar` (fora do matcher) respondia ali
   mesmo. Ver §33: `siteHostRedirect` na rota. Teste:
-  `tests/integration/media/upload-site-host.test.ts`. O `GET` (405) e o `/_next/image` ficam como
-  exceção registrada.
+  `tests/integration/media/upload-site-host.test.ts`. O `GET` foi fechado no polimento (abaixo); o
+  `/_next/image` fica como decisão registrada na §33.
 - **G13-09 (baixa).** O regex de log do Caddy não redigia `//galeria/<token>`. Ver §35 ("Log do
   Caddy"). Teste: `tests/unit/infra/caddy-log-redact.test.ts`; a prova com o Caddy de verdade é o
   `scripts/check-caddy-logs.sh` no CI (não há Docker nesta máquina).
@@ -10547,6 +10747,40 @@ e passa depois.
   decidia") e usa `zipChanged` (cliente: toque em "Baixar todas" de novo) ou
   `zipChangedAgency` ("Preparar .zip"). Testes: `zip.test.ts` (G13-10) e
   `tests/unit/galleries/delivery.test.ts`.
+
+### Polimento da Fase 2
+
+Depois da revisão, uma frente fechou o que ainda incomodava nas galerias (sem migration):
+
+- **Prévia parada com o job em "Jobs falhados":** a rotina horária tira o job falho antigo e
+  reenfileira (`removeFailedProofJobs`, em "Provas e marca d'água" acima). Teste:
+  `tests/integration/galleries/routines.test.ts` ("prévia parada com o job em 'Jobs falhados'
+  (polimento da Fase 2)"), que falha sem a correção.
+- **Foto ampliada:** "Foto anterior", "Próxima foto" e "Fechar a foto" ganharam `title` igual ao
+  `aria-label` (a convenção "Como ler" do MANUAL). No desktop, com o formulário de comentário
+  abaixo da foto, o contêiner da imagem encolhia e a imagem cobria o botão "Sugerir"/"Incluir"; o
+  contêiner passou a `flex-[1_0_auto]` (cresce, não encolhe; o diálogo já rola). Testes:
+  `tests/unit/galleries/viewer-ui.test.tsx` e o e2e `tests/e2e/galeria-polimento.spec.ts`.
+- **Destaque na grade da agência:** o botão diz "★ Destaque" com a foto destacada e "☆ Destacar"
+  sem, mantendo o `aria-pressed`; o nome acessível segue o texto visível sem a estrela, mais o nome
+  do arquivo ("Destacar: IMG_0001.jpg"), para o rótulo falado conter o que se vê (WCAG 2.5.3).
+  Desvio consciente do padrão ARIA (com `aria-pressed` o ideal seria rótulo fixo): o texto muda com
+  o estado e o nome muda junto. Funções puras `highlightToggleText` e `highlightToggleName` em
+  `src/shared/galleries-view.ts`; teste em `tests/unit/galleries/admin-ui.test.tsx`.
+- **Domínio do site:** `GET /api/midia/enviar` com o mesmo 308 do `POST` (§33); o `/_next/image`
+  fica como decisão registrada na §33.
+- **"Remover acesso":** o texto do diálogo saiu da página para `MESSAGES.memberUnlinkConfirm`
+  (`src/server/modules/users/rules.ts`, teste em `tests/unit/users/messages.test.ts`); para quem é
+  do cliente, cita os links de aprovação e de galeria. O ramo da equipe da agência só diz que a
+  pessoa perde o acesso; se houver link de galeria no e-mail dela, o retorno depois da remoção diz
+  que deixou de valer.
+- **E2E que faltavam** (`tests/e2e/galeria-polimento.spec.ts`, celular 390/320 e desktop): galeria
+  entregue pelo link (baixar pela grade e pela foto ampliada, o original byte a byte, Esc devolve o
+  foco, "Baixar todas" mostra o link do .zip sozinho pela releitura de 15 s, sem recarregar a
+  página, e o .zip tem as três fotos); quem só sugere ("Sugerir" → "Sugerida", e quem decide vê "…
+  sugeriu" e o filtro "Sugeridas (1)"); contraste AA, claro e escuro, nos filtros, no chip
+  "Destaque", no contador, na barra do visualizador e no cartão da galeria do portal (com e sem
+  capa).
 
 ### Testes
 
@@ -10571,3 +10805,361 @@ e passa depois.
   WebP como prova e grade). O nome do CSV e do .zip é conferido pelo `Content-Disposition` da
   resposta (`page.request`), e não por `download.suggestedFilename()`: o Chromium headless shell
   devolve "download" quando o `filename*` tem caractere fora do ASCII.
+
+## 37. Fase 3: comercial (catálogo, orçamentos e contratos), como ficou e decisões
+
+A agência cadastra o catálogo e os contatos, monta o orçamento no layout da marca, manda o link
+por e-mail e WhatsApp, o cliente aceita pelo celular com um código no e-mail e, quando o orçamento
+exige, as duas partes assinam o contrato eletronicamente (a RecJota primeiro). O desenho é a Parte
+G de `docs/ESPEC-FASES-2-4.md` (com os ajustes das Partes A e B, que prevalecem) e o plano foi o
+D.3 (C0 a C13). Esta seção diz como ficou e registra as decisões tomadas no caminho; as peças
+comuns (código por e-mail, documento e PDF, numeração, anexos, triggers) estão na §35.
+
+**Textos jurídicos.** A minuta `contrato-v1` (`src/shared/rules/commercial/contract-clauses.ts`)
+e os textos de aceite e assinatura (`aceite-v1`, `assinatura-v1`) ainda precisam da revisão do
+advogado (PENDENCIAS). É assinatura eletrônica simples com evidências: código por e-mail, IP,
+navegador, hora do banco e trilha encadeada por hash. A base citada é a MP 2.200-2/2001, art. 10,
+§2º; nenhum texto promete validade de cartório, "impossível de contestar" ou título executivo, nem
+cita a Lei 14.063/2020 como base (testes unitários e de integração conferem).
+
+### Onde fica
+
+- **Schema:** `src/server/db/schema/commercial.ts` (14 tabelas) e `document_sequences` (§35),
+  relações em `relations.ts`, migration `drizzle/0009_comercial.sql` com as funções e os triggers
+  escritos à mão no fim. Enums em `src/shared/enums/` (24, com `DocumentSequenceScope`).
+- **Regras puras:** `src/shared/rules/commercial/` — `totals` (meio para cima por linha com BigInt,
+  grupos, desconto só sobre o cobrado uma vez, fee à parte), `payment-plan`
+  (`resolveInstallmentDueDate`), `validity` (15 dias até 23:59:59 de Recife), `quote-blockers`,
+  `contract-terms`, `contract-clauses`, `contract-flow`, `license`, `whatsapp`, `messages`
+  (`COMMERCIAL_MESSAGES`), `agency-screens`, `quote-screens`, `contract-screens`, `screens`, `hub`,
+  `catalog`, `leads`, `next-number`, `settings`, `routines`, `restore`, `lgpd`, `dashboard` e
+  `gallery-package`; mais `br-document`, `document-number`, `evidence` e os acréscimos de `money`
+  (`parseQuantityMilli`, `applyBpsHalfUp`, `percentToBps`…) em `src/shared/rules/`. Zod em
+  `src/shared/schemas/commercial.ts`; tipos de tela em `src/shared/commercial-view.ts`.
+- **Servidor:** `src/server/modules/commercial/` — casos de uso em `actions/` (`settings`,
+  `catalog`, `leads`, `convert-lead`, `erase-lead`, `quotes`, `send-quote`, `quote-links`,
+  `reported-acceptance`, `contracts`, `contract-signatures`, `retry-commercial-pdfs`), o aceite
+  (`public-quote.ts`, `portal-quote.ts`, `acceptance.ts`), o contrato (`signatures.ts`,
+  `signature-otp.ts`, `public-contract.ts`, `portal-contract.ts`, `contract-pdf.ts`,
+  `verification.ts`), as peças (`records.ts`, `numbering.ts`, `events.ts`, `links.ts`, `otp.ts`,
+  `settings.ts`, `attachments.ts`, `pdf-job.ts`), a leitura para as outras fases (`billing.ts`,
+  `billing-release.ts`), `routines.ts`, `health.ts`, `restore.ts`, `revoke.ts`, consultas em
+  `queries/` e os dados das telas (`pages.ts`, `quote-screens.ts`, `contract-screens.ts`,
+  `contract-public-screens.ts`, `public-quote-page.ts`). Documentos em `documents/`
+  (`quote-html.ts` com o modelo `orcamento-v1`, `contract-html.ts`, `evidence-html.ts`, `parts.ts`).
+- **Telas:** `src/app/painel/comercial/` (hub, catálogo, contatos, orçamento novo, editor e página;
+  editor e página do contrato), `src/app/painel/configuracoes/comercial/`, `src/app/orcamento/[token]`,
+  `src/app/contrato/[token]`, `src/app/verificar/` e `src/app/portal/contratos/`; componentes em
+  `src/components/commercial/`. Server Actions finas em `src/app/_actions/commercial.ts`,
+  `commercial-documents.ts`, `quote-link.ts`, `contract-link.ts` e `portal-commercial.ts`.
+- **Rotas de arquivo:** `/api/comercial/orcamentos/[ulid]/versoes/[versao]/pdf`,
+  `/api/comercial/orcamentos/[ulid]/comprovante`, `/api/comercial/aceites/[ulid]/anexo`,
+  `/api/comercial/contratos/[ulid]/pdf?tipo=enviado|assinado`, os do portal em
+  `/api/portal/contratos/…` e, por token, `/orcamento/<token>/pdf`, `/orcamento/<token>/comprovante`
+  e `/contrato/<token>/pdf`. Todas com `private, no-store`, `nosniff` e `attachment`; recusa no
+  público vira página própria com o que fazer (nunca corpo vazio).
+
+### Modelo de dados
+
+| Tabela | Para quê |
+|---|---|
+| `commercial_settings` | linha única (id = 1): dados da contratada, quem assina pela RecJota, condições padrão, validade, prazo para assinar, multa, juros, índice; `lock_version` |
+| `service_catalog_items` | catálogo: unidade, preço padrão (centavos), cobrança única ou mensal, rodadas, prazo, licença padrão, arquivamento |
+| `commercial_leads` | contato em negociação (sem `client_id`), responsável, situação, motivo de perda, `converted_client_id` |
+| `quotes` | o orçamento de um cliente **ou** de um contato: número anual (`number_year` + `number_seq`, nulos até o 1º envio), situação, versão atual, `billing_released_at` e motivo, `restore_attention_at`, `reminder_stage` |
+| `quote_versions` | cada versão: contratante, totais, plano, condições, validade, `document_html` + `content_sha256` congelados no envio, PDF (`pdf_status`, caminho e SHA-256 gravados uma vez) |
+| `quote_items`, `quote_installments` | itens e parcelas relacionais por versão (presos à versão congelada) |
+| `commercial_links` | links por token (`token_hash`) de aceite e de assinatura, por destinatário, com validade, revogação e motivo, abertura só informativa |
+| `commercial_otp_challenges` | desafios do código por e-mail (`otpChallengeColumns()`), com propósito, alvo e o retrato do que se confirma |
+| `quote_acceptances` | o aceite (link, portal ou informado): quem, CPF/CNPJ, cargo, e-mail confirmado, IP, navegador, hora do banco, hash do documento e do PDF, texto exato das caixas, anexo do informado, comprovante em PDF |
+| `contracts`, `contract_versions` | o contrato do orçamento aceito e as versões (termos, HTML congelado, código de verificação, PDF enviado e PDF final com as evidências) |
+| `contract_signers` | quem assina e em que ordem (RecJota primeiro), com a evidência de cada assinatura |
+| `commercial_events` | a trilha jurídica de cada documento, encadeada por hash (`document_key` + `seq`, `prev_hash`, `event_hash`) |
+| `document_sequences` | a numeração anual compartilhada (§35) |
+
+Tudo de cliente cascateia por `client_id` (ou `converted_client_id` do contato) e tem índice
+próprio; todas têm `ulid`, menos `commercial_settings` (linha única) e `document_sequences`.
+Inventário: `EXPECTED_TABLES` 57 ao fim da Fase 3, `WEBAPP_ONLY_TABLES` +15 (o importador não
+muda: orçamento de cliente recusa pelo `clients`, o de contato pela pessoa que o criou), `MorphType`
++5 (`quote`, `contract`, `commercial_lead`, `service_catalog_item`, `commercial_settings`, fora de
+`LARAVEL_MORPH_CLASSES`), `NotificationType` +9 (`QuoteAccepted`, `QuoteDeclined`,
+`QuoteChangeRequested`, `QuoteRenewalRequested`, `QuoteExpired`, `LeadConversionNeeded`,
+`ContractSignatureNeeded`, `ContractSigned`, `ContractSignerDeclined`, com `client_ulid` e/ou
+`lead_ulid` nos dados) e `WEBAPP_AUDITABLE_ATTRIBUTES` +5.
+
+**Guardas no banco (decisões do C1).** Os triggers estão na §35. Cada guarda tem três listas —
+mutáveis, *set-once* (só de nulo para valor) e anuláveis (FK `ON DELETE SET NULL`) — porque a
+exclusão LGPD apaga as pessoas antes do cliente, a limpeza de 30 dias apaga desafios e a exclusão de
+usuário anula autoria: sem a terceira lista, o guarda recusaria o `SET NULL` e quebraria a
+exclusão. A comparação é de linha inteira, então coluna nova nasce congelada. `contract_signers`
+decide pela `signed_at` (assinado e depois anulado continua imutável: só `signed → voided`).
+`updated_at` é do app (`$onUpdate`) e entra como mutável. Sem trigger de DELETE no comercial: a
+cascata da LGPD passa (testado em `immutability.test.ts`).
+
+### Permissões e policies
+
+- Matriz (`WebappPermission`, §35): owner e admin fazem tudo; o gestor vê e faz orçamentos e
+  contratos **dos clientes vinculados** e dos contatos de que é responsável, mas não configura, não
+  assina pela RecJota e não converte contato em cliente (não tem `clients.create`); o criador não
+  vê o comercial (menu oculto, URL → 403); só o `client_admin` vê, aceita e assina no portal (o
+  `client_viewer` não vê valores).
+- 9 policies em arquivos próprios (`quote`, `quote-version`, `contract`, `contract-version`,
+  `contract-signer`, `commercial-link`, `commercial-lead`, `commercial-settings`,
+  `service-catalog-item`) e 6 tabelas sem policy, lidas e escritas só pelo caso de uso do pai.
+  Orçamento de contato: `allowsGlobally` + (vê todos os clientes ou é responsável). Rascunho nunca
+  sai para o portal (403). `registerReportedAcceptance` exige `update` e ver todos os clientes
+  (owner/admin).
+- **Contato não é dado de cliente:** `commercial_leads` não tem `client_id`, a lista de contatos
+  não passa por `tenantScope` e o filtro de cliente ativo do painel esconde os orçamentos de
+  contato na aba Orçamentos.
+
+### Configuração, catálogo e contatos
+
+- `ensureCommercialSettings` cria a linha única sob demanda (`INSERT … ON CONFLICT DO NOTHING`) com
+  os padrões de `SITE`. **O CNPJ nasce em branco** (decisão C-D16: o dono cadastra o número real,
+  porque o do material da marca não fecha o dígito verificador e o sistema não inventa nem
+  "corrige"): Configurações › Comercial salva sem CNPJ, recusa CNPJ inválido e, enquanto faltar,
+  mostra o aviso; o envio do orçamento e do contrato bloqueia pela mesma regra pura
+  (`contratadaBlocker`). Leitores omitem a linha "CNPJ" quando não há. Uma linha antiga com o CNPJ
+  inválido da marca continua lá: a tela avisa e os envios bloqueiam até o dono salvar o número.
+- Os dois formulários de Configurações › Comercial dividem a mesma `lock_version`; o gestor lê
+  com os campos desabilitados. "Restaurar texto sugerido" só troca o texto no navegador.
+- "Próximo número" usa `setSequenceFloor`; `number-floor.ts` só lê o maior número gravado em
+  `quotes`/`contracts` para recusar um número que voltaria.
+- Catálogo sugerido entra com preço R$ 0,00 ("Preço a definir"): nenhum preço é inventado.
+- `insertClientRow` saiu de `create-client.ts` sem mudar o comportamento; `convertLeadToClient`
+  usa a mesma inserção (ou vincula a um cliente existente) e leva os orçamentos do contato.
+  `requestLeadConversion` grava `LeadConversionNeeded` para owners e admins, que ainda não tem tela
+  (PENDENCIAS). `eraseLead` apaga o contato, os orçamentos dele, a auditoria, as notificações com o
+  `lead_ulid`, a pasta `agencia/contatos/<ulid>` e os e-mails na fila; contato convertido sai pela
+  LGPD do cliente.
+
+### Orçamento: rascunho, envio e versões
+
+- **Rascunho** só nasce no envio do formulário "Novo orçamento" (para um cliente ativo ou um
+  contato). O editor calcula os totais ao vivo com a mesma `computeQuoteTotals` do servidor; salvar
+  usa `lock_version` (409 com o texto de recarregar).
+- **Bloqueios de envio** (`quote-blockers`, textos exatos): sem itens discriminados, revisões,
+  prazos, exclusões, plano que feche o total, multa e juros, validade e dados completos da
+  contratada (CNPJ válido), o envio responde 422 com a lista.
+- **Envio** (`sendQuote`): confere versão, `lock_version`, cliente arquivado (409), marca de
+  restauração e bloqueios; **o número vem por último** (§35); congela o HTML e o `content_sha256`,
+  marca a versão anterior como `superseded` e revoga os links dela, emite um link por destinatário
+  (até 3) e, depois do commit, enfileira o PDF e os e-mails. A resposta traz o link de cada
+  destinatário **uma vez só** ("Abrir WhatsApp" e "Copiar link"; no banco fica só o hash).
+- **Versões:** "Criar nova versão" copia a anterior em rascunho; a enviada continua valendo até a
+  nova sair; descartar a v1 nunca enviada apaga o orçamento. Cancelar (`expectedStatus`) revoga os
+  links e derruba os contratos abertos; com contrato assinado, 409.
+- **Links:** `reissueQuoteLink` revoga os outros do mesmo e-mail na versão; `revokeQuoteLink`
+  (já desativado → 409). Validade do link = validade da versão + 30 dias, só para ler o estado e o
+  comprovante.
+- **PDF** pelo job `render-commercial-pdf` (`quote_version`, `quote_receipt`, `contract_version`,
+  `contract_final`; fila `reports`, prioridade sob demanda): idempotente, confere o hash antes de
+  renderizar, falha → `failed` e "Jobs falhados"; "Tentar de novo" reabre (`failed → pending`) por
+  `reopenFailedCommercialPdf`. Na página do orçamento, "Gerar PDF de novo".
+
+### Aceite: link, portal e informado
+
+- `applyAcceptance` é o núcleo único dos três canais: trava na ordem global (orçamento → versão →
+  link → desafio, `FOR NO KEY UPDATE`), confere o hash do documento, grava o aceite imutável (IP,
+  navegador, `clock_timestamp()`, e-mail mascarado no evento, texto exato das caixas), o evento
+  `quote.accepted` (cujo hash vira o `event_hash` do aceite), libera a cobrança quando o orçamento
+  não exige contrato e, depois do commit, pede o comprovante em PDF e avisa a equipe (notificação,
+  e-mail e push só com cliente).
+- **Quem aceita:** PF com o CPF de quem aceita (igual ao do orçamento quando o orçamento tem CPF:
+  422 "O CPF não confere…"); PJ com o CPF da pessoa, cargo e a caixa de poderes.
+- **Corridas:** código errado grava a tentativa e confirma a transação antes do 422; o mesmo
+  desafio já consumido por este aceite devolve o mesmo comprovante (toque duplo); revisão em
+  rascunho é descartada pelo aceite (aviso à agência); revisão enviada derruba os links da v1 (410);
+  vencimento por `now > expires_at` na hora do banco (23:59:59.999 de Recife ainda vale).
+- **Recusa, ajuste e versão atualizada** guardam no evento só o SHA-256 do texto do cliente; o
+  texto vai para a notificação e o e-mail da equipe. "Pedir versão atualizada" vale para vencido,
+  link vencido e substituído (1 por link por dia de Recife).
+- **Portal:** `client_admin` com `acceptInPortal`; o código vai para o e-mail da conta e o desafio
+  fica preso ao usuário e à versão; nada técnico (token, IP, hash, trilha) sai no portal, só o
+  código curto do documento. O portal confere o hash antes de mostrar o documento (decisão do C11a).
+- **Aceite informado** (owner/admin): anexo obrigatório por `POST /api/anexos/enviar?alvo=quote_acceptance`
+  (§35), data em Recife convertida para UTC, nunca no futuro, antes do envio ou depois do
+  vencimento; selo "prova mais fraca" no comprovante. Só com o orçamento `sent` (não há
+  `expired → accepted`).
+- **Limites:** toda chamada pública passa por `commercialLinkIp` e `commercialLinkPerLink` (pelo
+  hash do token); `commercialPublicAction` (5/dia por link) no ajuste e na versão atualizada;
+  `documentConfirmLink` (5/h) no pedido de código do contrato; `quoteSend` (30 em 10 min por
+  pessoa); `agencyOtp` (5/h); `commercialUpload` (20/h); `verifyDocumentIp` (30/h);
+  `contractRemindSigner` (3 em 24 h por signatário). Página que estoura mostra a tela própria (200);
+  ação responde 429.
+
+### Contrato: rascunho, assinatura, PDF final e verificação
+
+- **Criar** só do orçamento aceito com "Exige contrato" e com cliente (contato precisa ser
+  convertido antes). Termos `contrato-v1` com PF consumidor por padrão (multa 2%, juros pela taxa
+  legal, arrependimento de 7 dias) e portfólio desligado; só owner/admin desmarca "consumidor", com
+  justificativa. O editor mostra o que o servidor ajustou, os avisos e as pendências.
+- **Enviar** congela HTML e `content_sha256`, gera o código de verificação (80 bits, guardado sem
+  hífen, mostrado em blocos de 4), pede o PDF da versão e avisa o representante da RecJota. A
+  confirmação da cessão dos autores (Lei 9.610, art. 50) é obrigatória no envio.
+- **Ordem (C-D7): RecJota primeiro, contratante fecha.** O signatário da RecJota é o usuário de
+  Configurações › Comercial; nome, cargo, CNPJ e e-mail são relidos no envio. O link do contratante
+  só é emitido depois da assinatura da RecJota (evento `contract.signer_link_issued`); até lá o link
+  mostra `waiting_agency` e o portal, "Aguardando a RecJota". Assinar fora da vez → 409.
+- **Código:** agência com propósito `agency_signature` (só o signatário configurado, com o e-mail
+  dele: senão 403); link com `linkId` + signatário; portal sem link, com o e-mail da conta. O
+  desafio guarda o `content_sha256`, a versão dos textos, os textos e o CPF; hash diferente na
+  confirmação → 410 "corrigido". A abertura do link só é contada (não há `contract.link_opened`).
+- **Conclusão** (`applySignature`, na última assinatura): versão `signed` + `completed_at`,
+  contrato `signed`, `quotes.billing_released_at` (motivo `contract_signed`, só se ainda não estava
+  liberado), evento `contract.completed`, notificações, auditoria e o pedido do `contract_final`.
+- **PDF final:** documento congelado + página de evidências (`buildEvidencePages`: signatários com
+  documento e e-mail mascarados, IP, navegador, hora do banco, trilha conferida, código e endereço
+  da verificação); grava `final_pdf_sha256`, emite `contract.final_pdf_generated` e manda
+  `contract-signed` com o anexo e o SHA-256 a todos os signatários. O carimbo de tempo é o relógio
+  do Postgres + NTP no servidor (DEPLOY 2.6) + o e-mail com o hash às partes (D16; RFC 3161 fica
+  para depois).
+- **Corrigir** cria a versão seguinte (a enviada vira `superseded`, assinaturas anuladas, links
+  revogados) com a trava em `contracts.lock_version`; **cancelar** deixa a versão enviada como
+  `sent`, descarta o rascunho e revoga os links. Os dois mandam `contract-voided` (template a mais
+  que a G.7). Lembrar e trocar e-mail depois do prazo → 409 (o caminho é corrigir).
+- **Verificação** (`verifyDocument`, `/verificar/<código>`): número, versão, situação, iniciais,
+  `content_sha256`, SHA do PDF enviado e, só depois de concluído, o do PDF assinado. O SHA-256 do
+  arquivo é calculado **no navegador** (`crypto.subtle.digest`; o arquivo não sai do aparelho).
+  Código malformado e inexistente dão a mesma resposta (sem enumeração). `/verificar` (formulário
+  GET sem JavaScript, `noValidate`) não é prefixo de token: tem os cabeçalhos comuns e `no-store`;
+  `?codigo=` bem formado vai por 307 para `/verificar/<código>`, que tem os de token.
+- **Integridade antes de servir ou assinar:** `assertContractIntegrity` recalcula o SHA do HTML
+  congelado; divergência → erro de integridade no log (sem assinar nem servir).
+
+### Liberação da cobrança e leitura para as outras fases
+
+- `billing.ts`: `listReleasedQuotes`, `installmentsOfReleasedQuote` (vencimentos resolvidos com a
+  data da liberação), `monthlyFeeOfReleasedQuote` e `activeCommercialTermsOfClient(s)` (termos e
+  escopo contado do último contrato assinado).
+- **Gancho da Fase 4** (passo F4-8): `onQuoteBillingReleased(tx, quoteId)`
+  (`billing-release.ts`) roda `materializeReleasedQuote` num SAVEPOINT dentro da transação de
+  `applyAcceptance`, `applySignature` e `convertLeadToClient`: se o financeiro falhar, o aceite e a
+  assinatura valem do mesmo jeito (só ids no log) e a rede de segurança da rotina diária tenta de
+  novo. O que o financeiro faz com isso fica na seção do financeiro (§38, passo F4-14).
+- **Galerias** (passo C12): na "Nova galeria", com contrato assinado que traz `photosIncluded`
+  (entre 1 e o teto da galeria), o formulário oferece "Usar o combinado do contrato: 25 fotos,
+  R$ 40,00 a extra": com JavaScript, um botão que preenche "Fotos incluídas", "Permitir fotos
+  extras" e o preço sem apagar o resto; sem JavaScript, um link para `?pacote=contrato`. Tudo
+  continua editável.
+
+### Rotinas, e-mails e avisos
+
+- `expirar-orcamentos` (`7 * * * *`, job `expire-quotes` na `default`): vence o orçamento enviado
+  sem resposta (`quote.expired` e notificação à equipe; nada ao cliente). **Vencer não revoga o
+  link:** ele abre só para leitura na carência.
+- `lembrar-comercial` (`20 12 * * *` = 09:20 de Recife, job `remind-commercial`): orçamento 3 dias
+  antes e no último dia (e-mail `quote-expiring`), contrato 3 e 7 dias depois da vez do contratante
+  (`contract-signature-reminder`). O estágio é reivindicado antes do e-mail (sem destinatário
+  válido, reivindica mesmo assim); cada lembrete emite um **link novo** e revoga o anterior do mesmo
+  e-mail como `reissued`; cliente arquivado e documento marcado pela restauração não recebem.
+- As duas seguem o padrão de rotina da §35 (trava por item com `SKIP LOCKED`, contagens só,
+  `withoutClientText`, fora de `INSTAGRAM_ROUTINES`, param com a lista da guarda pendente ou
+  ilegível) e gravam batimento só quando rodam. A limpeza `limpar-logs` apaga os desafios de código
+  com mais de 30 dias (aceite e signatário ficam: FK `set null`).
+- E-mails (`aboutClient` com cliente; o ULID do documento nos dados; os com link são sensíveis):
+  `email-otp`, `quote-sent`, `quote-expiring`, `quote-accepted-receipt` (com o PDF da versão, se
+  pronto), `quote-accepted-agency`, `quote-declined-agency`, `quote-change-requested`,
+  `quote-renewal-requested`, `quote-canceled`, `contract-agency-turn`,
+  `contract-signature-request`, `contract-signature-reminder`, `contract-signer-declined`,
+  `contract-voided` e `contract-signed` (anexo + SHA-256 + link de verificação). Push só com
+  cliente ("… aceitou o orçamento 2026/113", "Contrato 2026/045 assinado").
+
+### LGPD, guarda de restauração, usuários e Saúde
+
+- **Exportação** (`export-commercial.ts`): 11 JSON (`orcamentos`, `versoes_de_orcamento`,
+  `itens_de_orcamento`, `parcelas_de_orcamento`, `aceites`, `contratos`, `versoes_de_contrato`,
+  `signatarios`, `trilha_comercial`, `links_comerciais` sem o hash do token, `contato_de_origem`) e
+  os documentos (HTML congelado, PDF da versão do orçamento, comprovante, anexo do aceite, HTML do
+  contrato e PDF assinado; o PDF regenerável da versão do contrato fica de fora). A tabela de
+  desafios não sai; `EXPORT_OMITTED_BY_TABLE` tira `lock_version`, caminhos e o HTML guardado das
+  linhas (o HTML vai como arquivo).
+- **Exclusão:** `quotes` e `contracts` em `CLIENT_ROWS_LOCK_ORDER` depois de `reportRequests`;
+  PDFs, comprovantes, anexos e a pasta do contato convertido saem depois do commit; notificações por
+  `quote_ulid`, `contract_ulid` e `lead_ulid`, e a auditoria (`Quote`, `Contract`,
+  `CommercialLead`). Com contrato assinado, a tela LGPD mostra o aviso da G.9 e exige a caixa
+  marcada, conferida também no servidor (a caixa é aviso, não trava de concorrência). Teste da
+  corrida aceite × exclusão sem `40P01` em `erase-lock-order.test.ts`.
+- **Guarda** (A.15): seções `sequences` (compartilhada) e `commercial` (`acceptedQuotes`,
+  `signedContracts`), opcionais no schema (lista antiga continua válida). O `posts:after-restore`
+  sobe a numeração por `greatest` com a auditoria "Números … pulados pela restauração", revoga
+  **todos** os links comerciais válidos (motivo `restore`), grava `restore_attention_at` + o evento
+  `restore.attention` (a tela mostra o aviso e bloqueia enviar, revisar e gerar contrato) e imprime
+  "Reenvie ou confira: 2026/113 (Clínica Sol)". O caso de uso `clearRestoreAttention` (owner/admin,
+  evento `restore.cleared`) existe, mas o botão que o aviso cita ainda não está na tela
+  (PENDENCIAS). `currentDatabaseIsEmpty` olha `quotes` e `commercial_leads`; o
+  `posts:laravel-rollback` avisa que orçamentos e contratos não existem no Laravel.
+- **Usuários:** `revokeCommercialLinksOfEmail` entra no agregador `revokePublicLinksOfEmail` (§35)
+  com o motivo `access_removed`, revoga também o link vencido ainda legível e **não grava evento na
+  trilha** (o evento exige a trava do documento, e travar o orçamento dentro do caso de uso de
+  usuários inverteria a ordem com um aceite em andamento).
+- **Saúde** (§29): linha "Documentos comerciais" (PDFs com falha e presos há mais de 10 min, e a
+  última execução das duas rotinas — "ainda não rodou neste servidor" enquanto não rodou) com
+  "Gerar PDF de novo" (`retryCommercialPdfs`, owner/admin, até 50 por toque). Contagens globais: a
+  seção só aparece para quem alcança todos os clientes.
+
+### Telas
+
+- **Agência:** "Comercial" no menu depois de Briefings (ícone `Handshake`), hub
+  `/painel/comercial?aba=` (Orçamentos, Contratos, Contatos, Catálogo; cartões de contagem, filtro,
+  busca, paginação e estados vazios com o próximo passo), "Novo orçamento" no hub e na página do
+  contato, editor com rodapé preso (`sticky`, com `scroll-padding` próprio acima da barra inferior)
+  e "Revisar e enviar" na mesma página (salva antes, mostra a prévia do rascunho salvo, as
+  pendências que levam ao campo e até 3 destinatários), página do orçamento (versões, links, aceite,
+  contrato, trilha com "Trilha íntegra" e ações), editor e página do contrato, seção "Comercial" na
+  página do cliente e bloco "Comercial" no painel inicial (A.18: "Aguardando aceite", "Vencem em 3
+  dias", "Aguardando assinatura", "Falta a sua assinatura" e "Aceitos sem contrato", até 5 por grupo,
+  some quando nada pede ação; o alcance é o do hub).
+- **Cliente:** `/orcamento/<token>` e `/contrato/<token>` na `PublicShell` com o documento guardado,
+  rodapé de ações e cada estado com o que aconteceu e o que fazer (404 genérico só para token que
+  não existe); `/verificar`. Dois `<h1>` na página do orçamento (o do resumo e o do documento
+  imutável), numa região rotulada.
+- **Portal:** "Contratos" (ícone `Signature`, `menuOnly`: no menu de cima, fora da barra de baixo no
+  celular, E.1 I2) com as abas Orçamentos e Contratos, as páginas de cada documento e o cartão
+  "Orçamento ou contrato aguardando você" no "Seu painel" (o caminho no celular). Só `client_admin`.
+- **Avisos de redirecionamento** por chave em `PANEL_NOTICES` (orçamento criado, nova versão,
+  rascunho descartado, contrato criado, enviado, corrigido).
+
+### Decisões registradas
+
+- **Hash do evento cobre IP e navegador, nunca `actor_user_id`.** `commercialEventHash` usa
+  `{documentKey, seq, type, actorKind, actorLabel, data, occurredAt, ip, userAgent}`: IP e navegador
+  são evidência e não podem mudar sem quebrar a cadeia; `actor_user_id` vira nulo quando a pessoa é
+  excluída e quebraria a cadeia. Conflito de `seq` → 409 (os casos de uso travam o documento antes).
+- **Link de uso único na tela:** "Enviar orçamento" e "Assinar pela RecJota" devolvem o link do
+  destinatário só uma vez; a Server Action relê a página só na falha (`refreshUnlessOk`), porque no
+  Next 16 o `refresh()` desmontava o painel com o link antes do toque (achado do C13).
+- **Envio com o `lockVersion` devolvido pelo salvamento** (`sendPayload`, `saveThenSend`,
+  `contractSendPayload`): o editor mandava o do estado antigo e o servidor respondia 409 ou "Esta
+  página ficou desatualizada" (achados do C13).
+- **Anexo sem tabela:** o arquivo fica em `<pasta>/<uploadUlid>.<ext>` e o aceite informado o acha
+  por `findAttachmentUpload`. Upload que nunca vira aceite fica no disco (PENDENCIAS).
+- **Hub antes do editor**, rotas com "contatos" e `/verificar` no `ALLOWED_ROUTES` do inventário de
+  rotas (o teste barra "conta" e "verif" por padrão), `ActionForm` das galerias reaproveitado.
+- **Gestor não converte:** ele vê "Pedir para cadastrar o cliente"; o texto não promete aviso de
+  volta (não há `NotificationType` para isso).
+
+### Testes
+
+- Unitários: `tests/unit/commercial/*` (totais, plano, validade, bloqueios, termos e cláusulas sem
+  "cartório" nem a Lei 14.063, fluxo do contrato, HTML do documento com escape e bytes estáveis,
+  limites, telas, payloads do C13), `tests/unit/shared/{br-document,document-number,money,evidence}.test.ts`,
+  `tests/unit/auth/email-otp.test.ts`, `tests/unit/authz/commercial-policies.test.ts`,
+  `tests/unit/lib/proxy-matcher.test.ts` e os de navegação.
+- Integração (`tests/integration/commercial/`): `immutability`, `numbering`, `links`,
+  `email-otp`, `trail`, `attachments`, `documents-pdf` (Chromium real), `settings`, `catalog`,
+  `leads`, `hub`, `pages`, `drafts`, `send`, `acceptance`, `acceptance-races`, `tenancy`,
+  `contracts`, `contract-races`, `finalize`, `routines`, `document-screens`, `c12-pages`,
+  `c13-one-time-link` e `restore-guard-commercial`; mais `tests/integration/lgpd/*`, o
+  `importer.test.ts` e `tests/integration/db/schema.test.ts`.
+- E2E (celular e desktop, duas vezes seguidas no C13, `--workers=1`): `comercial-hub`,
+  `comercial-orcamento` (catálogo sugerido → contato de 120 caracteres → orçamento → 50/50 →
+  bloqueio → envio → WhatsApp; sem rolagem lateral a 390 e 320; acordeão sem armadilha de Tab),
+  `comercial-aceite` (código errado e certo, vencido, orçamento vencido, versão substituída,
+  recusa, ajuste, sem conexão, link inexistente), `comercial-contrato` (gerar → enviar → RecJota
+  assina → cliente assina → PDF final → `/verificar` com o arquivo idêntico e com um byte trocado),
+  `comercial-portal`, `comercial-painel-galeria` e o bloco do comercial em
+  `cache-cabecalhos.spec.ts`. O código do e-mail é semeado com `hmacOtpForApp`; o orçamento é
+  enviado pelo `sendQuote` de verdade num processo à parte (`tests/e2e/seed-quote.ts`), cada seed
+  com um dono próprio (o limite de 30 envios em 10 min é por pessoa).

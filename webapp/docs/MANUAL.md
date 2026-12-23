@@ -41,7 +41,7 @@ Sumário:
 16. [Portal do cliente](#16-portal-do-cliente)
 17. [Galerias de fotos](#17-galerias-de-fotos)
 18. [Quando algo dá errado](#18-quando-algo-dá-errado)
-19. [Comercial: catálogo, contatos e configurações](#19-comercial-catálogo-contatos-e-configurações)
+19. [Comercial: orçamentos, contratos e assinatura](#19-comercial-orçamentos-contratos-e-assinatura)
 
 ---
 
@@ -133,6 +133,11 @@ cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 | Galerias no portal ("Fotos"): escolher e enviar a escolha | — | — | — | — | sim | — |
 | Galerias no portal ("Fotos"): sugerir fotos para quem decide | — | — | — | — | — | sim |
 | Galerias no portal ("Fotos"): pedir ajuste numa foto | — | — | — | — | sim | sim |
+| Comercial: ver orçamentos, contratos, contatos e catálogo | sim | sim | sim | — | — | — |
+| Comercial: fazer e enviar orçamentos e contratos, cuidar de contatos e links | sim | sim | sim | — | — | — |
+| Comercial: catálogo, Configurações › Comercial, converter contato em cliente, "Registrar aceite informado" | sim | sim | — | — | — | — |
+| "Assinar pela RecJota" (só quem está cadastrado como representante) | sim | sim | — | — | — | — |
+| Comercial no portal ("Contratos"): ver, aceitar e assinar | — | — | — | — | sim | — |
 | "Exportar dados (.zip)" do cliente (LGPD) | sim | sim | sim | — | — | — |
 | "Excluir definitivamente" um cliente | sim | — | — | — | — | — |
 
@@ -174,6 +179,11 @@ cujo acesso vai vencer. O bloco "Galerias pedindo ação" junta as galerias de
 fotos ([seção 17](#17-galerias-de-fotos)) em "Escolha recebida: falta entregar",
 "Paradas há 7 dias ou mais" e "Prazo de escolha nos próximos 3 dias"; sem
 nenhuma, ele diz "Nenhuma galeria pedindo ação hoje." e oferece "Ver galerias".
+Para quem abre o Comercial ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)),
+o bloco "Comercial" mostra o que pede ação: "Aguardando aceite", "Vencem em 3
+dias", "Aguardando assinatura", "Falta a sua assinatura" e "Aceitos sem
+contrato", até cinco em cada grupo, com "Ver todos (N)" quando há mais. Sem nada
+pendente, o bloco não aparece.
 No fim da tela fica o botão "Avisos neste
 aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app))
 para quem recebe avisos da agência: o Gestor e o Criador ligados a algum
@@ -592,7 +602,7 @@ aviso vale por aparelho: ative em cada celular ou computador que quiser.
 
 ## 14. Configurações da agência
 
-"Configurações" (Proprietário e Administrador) tem cinco partes.
+"Configurações" (Proprietário e Administrador) tem seis partes.
 
 **"Dados e branding da agência".** "Nome da agência", "E-mail de suporte" e
 "Cor primária". Aparecem no painel, nos e-mails e nos relatórios. Clique em
@@ -604,6 +614,11 @@ Em "Logo da marca d'água", "Enviar logo" guarda o logo usado quando a marca é
 aparece "Trocar logo"). Em "Marca d'água padrão" ficam os mesmos campos da
 marca de cada galeria; clique em "Salvar marca d'água padrão". Ela vale para as
 galerias criadas daqui em diante; cada galeria pode mudar a sua.
+
+**"Comercial".** O cartão "Comercial" leva aos dados da contratada, à
+numeração e às condições padrão dos orçamentos (veja a
+[seção 19](#19-comercial-orçamentos-contratos-e-assinatura)). O Gestor também
+abre essa tela, só para ler.
 
 **"Usuários da agência".** Lista a equipe. "Mudar papel" troca o papel de uma
 pessoa; "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
@@ -638,6 +653,11 @@ pendente tem "Reenviar" e "Cancelar".
   guardados. Se o número de prévias não baixar, abra "Jobs falhados": a prévia
   que deu erro aparece lá e volta com "Tentar de novo"; sem nada lá, avise
   quem cuida do servidor.
+- "Documentos comerciais": os PDFs de orçamento e de contrato que deram erro
+  ("PDFs com falha") ou que esperam há mais de 10 minutos, e quando rodaram o
+  vencimento dos orçamentos e os lembretes do comercial. "Gerar PDF de novo"
+  põe esses PDFs na fila outra vez; se voltarem a falhar, avise quem cuida do
+  servidor.
 - "Espaço em disco": quanto do disco do servidor está usado. Fica amarelo a
   partir de 80% e vermelho a partir de 90%, com o aviso "O disco do servidor
   está 92% cheio." (o número muda). Com o disco cheio, envios de fotos, prévias,
@@ -667,7 +687,12 @@ Na página do cliente, a seção "Dados do cliente (LGPD)":
 - **"Excluir definitivamente"** (só o Proprietário): apaga o cliente com
   posts, mídias, relatórios, contas e os usuários do portal que só pertencem a
   ele. Não pode ser desfeito. Digite o nome do cliente em "Digite o nome do
-  cliente para confirmar" e confirme.
+  cliente para confirmar" e confirme. Se o cliente tem contrato assinado, a
+  tela avisa, por exemplo, "Este cliente tem 2 contratos assinados. A exclusão
+  apaga também os contratos e as evidências de assinatura. Baixe os PDFs
+  assinados antes, em Comercial → Contratos.", e só exclui com a caixa "Já
+  baixei os PDFs assinados (ou não preciso deles) e entendo que os contratos e
+  as evidências de assinatura serão apagados." marcada.
 
 ---
 
@@ -724,6 +749,18 @@ publicada, a tela diz "Nenhuma galeria ainda". Uma galeria que saiu do ar ou
 que não é deste perfil mostra "Galeria não disponível", com o botão "Ver suas
 galerias".
 
+**"Contratos".** Só para o "Aprovador do cliente": "Orçamentos e contratos com
+a RecJota", nas abas "Orçamentos" e "Contratos", cada um com a situação em
+palavras ("Aguardando sua resposta", "Aceito", "Aguardando sua assinatura",
+"Aguardando a RecJota", "Assinado"…). "Ver orçamento" abre o documento com
+"Aceitar orçamento" e "Ver contrato" abre o contrato com a assinatura; o código
+de 6 números vai para o e-mail da conta e vale 10 minutos. Os PDFs e o
+comprovante ficam ali para baixar. No computador, "Contratos" fica no menu de
+cima; no celular, fora da barra de baixo: chegue pelo cartão "Orçamento ou
+contrato aguardando você" do "Seu painel" ("Ver todos em Contratos") ou pelo
+link "Ver orçamentos e contratos". Sem nada enviado ainda, a tela diz "Nenhum
+orçamento ou contrato ainda".
+
 **Link do e-mail.** O aprovador também pode decidir sem entrar no portal,
 direto pelo link do e-mail (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
 
@@ -766,7 +803,11 @@ o bloco "Galerias pedindo ação" mostra o que espera a agência
    "Travar a escolha"), "Disponível até" (depois desse dia a galeria sai do ar
    sozinha), "Tem fotos de paciente" e o "Recado para o cliente (opcional)",
    que aparece no topo da galeria. O prazo e a validade já vêm preenchidos;
-   as datas seguem o fuso do cliente.
+   as datas seguem o fuso do cliente. Quando o cliente tem contrato assinado
+   com as fotos incluídas ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)),
+   o formulário oferece, por exemplo, "Usar o combinado do contrato: 25 fotos,
+   R$ 40,00 a extra": ele preenche as fotos incluídas, liga as extras e põe o
+   preço; tudo continua editável.
 5. Clique em "Criar galeria".
 
 Galeria com fotos de paciente exige PIN e validade de no máximo 90 dias, e não
@@ -939,12 +980,19 @@ comuns:
 | "O post foi reagendado automaticamente para" e uma data | a conta chegou ao limite de 50 publicações em 24 horas | nada: ele sai na nova data ([seção 10](#10-publicação-no-instagram)) |
 | "indisponível" no lugar de um número | o Instagram não entregou esse dado | nada a fazer; o número aparece quando o Instagram o entregar |
 | "Resolva antes de enviar para aprovação" | falta algo no post (mídia, conta, data no passado) | corrija os pontos listados logo abaixo e envie de novo |
-| Foto da galeria parada em "Preparando a prévia…" | a prévia com a marca d'água não ficou pronta | espere alguns minutos (a página se atualiza sozinha). Se não mudar, o Proprietário ou o Administrador abre "Saúde do sistema": a prévia que deu erro aparece em "Jobs falhados" e volta com "Tentar de novo"; sem nada lá, avise quem cuida do servidor ([seção 14](#14-configurações-da-agência)) |
+| Foto da galeria parada em "Preparando a prévia…" | a prévia com a marca d'água não ficou pronta | espere alguns minutos (a página se atualiza sozinha); a prévia que deu erro volta sozinha na hora seguinte. Para não esperar, o Proprietário ou o Administrador abre "Saúde do sistema": a prévia aparece em "Jobs falhados" e volta com "Tentar de novo". Se continuar parada, avise quem cuida do servidor ([seção 14](#14-configurações-da-agência)) |
 | "Falhou ao preparar" numa foto da galeria | o arquivo da foto parece corrompido | tire a foto da galeria e envie de novo ([seção 17](#17-galerias-de-fotos)) |
 | "Peça a um gestor para publicar e enviar o link." | o "Criador de conteúdo" monta a galeria, mas não publica nem manda o link | avise um gestor |
 | O cliente vê "Este link não vale mais" | o link dele foi trocado ("Gerar link novo") ou desativado | mande o link atual pela aba "Pessoas" da galeria |
 | O cliente vê "Link bloqueado" | houve 10 PINs errados nesse link | use "Desbloquear" na aba "Pessoas" e mande o PIN de novo, numa mensagem separada do link |
 | O cliente vê "Galeria encerrada" | a galeria foi encerrada ou passou da data de "Disponível até" | se ainda for preciso, use "Reativar galeria" na aba "Configurações" da galeria, com uma nova data |
+| "O que falta para enviar" ao revisar um orçamento ou contrato | falta algo que o orçamento ou o contrato precisa ter (itens, prazos, plano que feche o total, dados da contratada…) | toque em cada pendência: ela leva ao campo. Se for o CNPJ, o Proprietário ou o Administrador preenche em Configurações › Comercial ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)) |
+| "Outra pessoa salvou este orçamento enquanto você editava." | duas pessoas mexeram no mesmo rascunho | recarregue a página e refaça a sua mudança |
+| O cliente diz que o código de 6 números não chegou | o e-mail caiu no spam ou atrasou | peça para conferir o spam e tocar em "Enviar outro código" depois de 1 minuto. Se ele só usa WhatsApp, registre o aceite com "Registrar aceite informado" |
+| O cliente vê "Código incorreto" ou "Este código foi bloqueado depois de 5 tentativas" | o código digitado não é o último que chegou | ele toca em "Enviar outro código" e usa o último e-mail |
+| O cliente vê "Este orçamento venceu" ou "Este orçamento foi atualizado" | passou a validade ou a agência mandou uma versão nova | ele usa "Pedir versão atualizada" (ou "Pedir o link novo"); a agência cria uma versão nova e envia |
+| "Ainda falta a assinatura da RecJota." | o contratante tentou assinar antes da RecJota | o representante da RecJota usa "Assinar pela RecJota" no contrato; depois o link vai sozinho para o contratante |
+| "Gerar PDF de novo" na página do orçamento ou do contrato | o PDF não saiu (o gerador falhou) | toque em "Gerar PDF de novo"; se repetir, avise quem cuida do servidor (a linha "Documentos comerciais" da Saúde mostra quantos) |
 | "O servidor está sem espaço para montar o arquivo agora" ao baixar o .zip | o disco do servidor está cheio | o cliente baixa as fotos uma a uma; avise quem cuida do servidor (veja "Espaço em disco" na [seção 14](#14-configurações-da-agência)) |
 
 Se o problema continuar, avise quem cuida do servidor: o DEPLOY.md tem a
@@ -952,7 +1000,7 @@ lista de conferências e a solução dos problemas mais comuns.
 
 ---
 
-## 19. Comercial: catálogo, contatos e configurações
+## 19. Comercial: orçamentos, contratos e assinatura
 
 O "Comercial" fica no menu da agência, depois de "Briefings". O Proprietário, o
 Administrador e o Gestor abrem; o "Criador de conteúdo" e os usuários do
@@ -961,10 +1009,14 @@ A página tem as abas "Orçamentos", "Contratos", "Contatos" e "Catálogo". Cada
 aba tem o filtro "Situação", a busca e o botão "Filtrar" ("Limpar filtros"
 volta para a lista inteira). Em "Orçamentos", os cartões "Aguardando aceite" e
 "Vencem em 3 dias" abrem a lista já filtrada; em "Contratos", "Aguardando
-assinatura" e "Falta a sua assinatura". A montagem e o envio do orçamento e do
-contrato chegam numa próxima etapa; por enquanto as abas mostram o que já
-existe. A página do cliente tem a seção "Comercial", com os últimos orçamentos
-e contratos dele e o atalho "Abrir o Comercial".
+assinatura" e "Falta a sua assinatura". Cada linha abre a página do orçamento
+ou do contrato. A página do cliente tem a seção "Comercial", com os últimos
+orçamentos e contratos dele e o atalho "Abrir o Comercial".
+
+Os textos jurídicos (a minuta do contrato e as frases de aceite e assinatura)
+ainda serão revisados pelo advogado da RecJota. A assinatura é eletrônica
+simples, com evidências (código por e-mail, IP, data e hora do servidor e a
+trilha de cada documento); o sistema não promete validade de cartório.
 
 **Catálogo de serviços.** Só o Proprietário e o Administrador cadastram; o
 Gestor só consulta.
@@ -1009,3 +1061,156 @@ faltar, a tela avisa e nenhum orçamento ou contrato é enviado. Confira tudo e
 clique em "Salvar dados da contratada"; nas condições, mude os blocos e clique
 em "Salvar condições" ("Restaurar texto sugerido" põe o texto sugerido de volta
 nos campos, sem salvar). O Gestor só lê esta tela.
+
+**Fazer um orçamento.** Proprietário, Administrador e Gestor (o Gestor só para
+os clientes a que tem acesso e para os contatos de que é responsável).
+
+1. Em "Comercial" (ou na página do contato), clique em "Novo orçamento".
+   Escolha em "Para quem é o orçamento" o "Cliente" ou o "Contato em
+   negociação", dê o "Título do orçamento" e clique em "Criar orçamento". Ele
+   nasce como rascunho, sem número.
+2. No editor, preencha o "Contratante" (pessoa física com CPF ou empresa com
+   CNPJ; o documento pode ficar para depois enquanto for rascunho) e os "Itens":
+   "Adicionar do catálogo" traz um serviço cadastrado e "Item em branco" abre um
+   item para escrever. Cada item tem nome, descrição do que está incluído,
+   quantidade, preço unitário, cobrança ("Uma vez" ou "Todo mês") e, se quiser,
+   um grupo (itens do mesmo grupo saem com subtotal). O total aparece no rodapé
+   enquanto você digita.
+3. Em "Plano de pagamento", escolha um "Plano pronto" e clique em "Usar este
+   plano", ou monte as parcelas com "Adicionar parcela". As parcelas precisam
+   fechar o total ("As parcelas fecham o total."); orçamento só com fee mensal
+   não precisa de parcela. Se mudar um preço depois, aplique o plano de novo.
+4. Confira as "Condições" (vêm das condições padrão de Configurações ›
+   Comercial; "Adicionar bloco" põe um bloco opcional) e a validade. Marque
+   "Exige contrato" quando o serviço precisar de contrato assinado antes da
+   cobrança.
+5. "Salvar rascunho" guarda sem enviar. Quando estiver pronto, clique em
+   "Revisar e enviar": a página salva, mostra a "Prévia do documento", "O que
+   falta para enviar" (toque numa pendência para ir ao campo) e "Quem vai
+   receber" (até 3 pessoas, cada uma com um link próprio). Sem pendências, a
+   tela diz "Nada pendente. Confira os destinatários e envie." e você clica em
+   "Enviar orçamento".
+6. Aparece "Orçamento enviado", com "Abrir WhatsApp" e "Copiar link" para cada
+   pessoa. **Mande o link agora**: ele só aparece nesta hora (por segurança,
+   o sistema não guarda o link, só uma marca dele). Cada pessoa também recebe o
+   link por e-mail. O orçamento ganha o número do ano (por exemplo, 2026/112) e
+   o PDF fica pronto em segundos.
+
+O envio é recusado com a lista do que falta quando o orçamento não tem itens
+discriminados, revisões, prazos, o que não está incluído, um plano que feche o
+total, multa e juros, validade ou os dados da contratada (o CNPJ de
+Configurações › Comercial). Cliente arquivado não recebe orçamento.
+
+**Página do orçamento.** Abra o orçamento pela lista. Ali ficam:
+
+- as "Versões", cada uma com "Baixar PDF" (ou "Gerar PDF de novo", se o PDF não
+  saiu);
+- os "Links de aceite": se cada pessoa já abriu ("Ainda não aberto" ou
+  quantas vezes e quando foi a última; uma abertura logo depois do envio pode
+  ser a verificação automática do e-mail), "Reenviar link" (manda um link novo e
+  desativa o antigo daquela pessoa) e "Revogar link";
+- o "Aceite": quem aceitou, quando e por onde, com "Baixar comprovante";
+- o "Contrato" e a "Trilha" (cada registro com data e hora; "Trilha íntegra"
+  quando nada foi alterado);
+- as ações: "Continuar editando" e "Descartar rascunho" (enquanto há
+  rascunho), "Criar nova versão" (copia a versão enviada num rascunho; a
+  enviada continua valendo até a nova sair), "Cancelar orçamento" (desativa os
+  links; marque "Avisar por e-mail quem recebeu o orçamento" se quiser) e
+  "Gerar contrato".
+
+**Aceite informado pela agência.** Quando o cliente aceitou por WhatsApp, por
+e-mail ou pessoalmente, o Proprietário ou o Administrador usa "Registrar aceite
+informado": "Nome de quem aceitou", "CPF ou CNPJ", a data e a hora, "Por onde
+aceitou" e o "Print ou PDF da conversa (até 10 MB)" (obrigatório), e clica em
+"Registrar aceite". O comprovante sai com o selo "Prova mais fraca: aceite
+informado pela agência." Sempre que puder, peça ao cliente para aceitar pelo
+link.
+
+**Contato que aceitou.** O orçamento de um contato em negociação mostra "Para
+gerar o contrato, cadastre o cliente": converta o contato em cliente (acima) e
+o orçamento passa para ele.
+
+**O cliente aceita pelo link.** Quem recebe o link abre o orçamento no celular,
+sem conta, com o documento inteiro e o "Total". No rodapé:
+
+1. "Aceitar orçamento" abre "Confirme seus dados" (passo 1 de 2): "Seu nome
+   completo", "Seu CPF", o cargo (só quando quem contrata é empresa, com a
+   caixa de poderes) e "Seu e-mail (o código vai para ele)", mais as duas caixas
+   de concordância. "Enviar código" manda um código de 6 números ao e-mail; ele
+   vale por 10 minutos.
+2. Em "Digite o código" (passo 2 de 2), o cliente digita (ou cola) o código e
+   clica em "Confirmar aceite". "Enviar outro código" libera depois de 1 minuto;
+   "Trocar e-mail" volta ao passo 1. Depois de 5 códigos errados, o código é
+   bloqueado e é preciso pedir outro.
+3. A tela "Orçamento aceito" oferece "Baixar comprovante"; o comprovante também
+   vai para o e-mail. A agência recebe o aviso.
+
+"Pedir ajuste" manda um recado à agência ("Enviar pedido"), e "Não vou seguir"
+registra a recusa com o motivo ("Enviar resposta"). Com o orçamento vencido ou
+trocado por uma versão nova, o link mostra o que aconteceu e oferece "Pedir
+versão atualizada" ou "Pedir o link novo". O que fica registrado no aceite está
+escrito na própria tela: nome, CPF ou CNPJ, e-mail confirmado, data e hora,
+endereço IP, navegador e o código do documento (sem localização).
+
+**Contrato.** Só do orçamento aceito que exige contrato, e só com cliente
+cadastrado.
+
+1. Na página do orçamento, clique em "Gerar contrato". O editor do contrato
+   abre com os campos vindos do orçamento, por seção (escopo, peças e rodadas por
+   mês, prazos, licença de uso, LGPD, pagamento, sinal, consumidor, vigência,
+   rescisão, foro, condições especiais) e "Quem assina pelo contratante" (nome,
+   CPF, cargo e o e-mail que recebe o link e o código). Contratante pessoa física
+   é tratado como consumidor; só o Proprietário ou o Administrador desmarca
+   "Contratante é consumidor (CDC)", com a justificativa.
+2. "Salvar rascunho do contrato" guarda e mostra "Ajustamos sozinhos" (o que o
+   sistema corrigiu pelas regras), "Atenção" e "O que falta para enviar". A
+   nota no fim lembra que a minuta ainda será revisada pelo advogado e que a
+   assinatura é eletrônica simples, com evidências.
+3. Em "Enviar para assinatura", marque a confirmação de que a RecJota tem a
+   cessão escrita dos fotógrafos e videomakers e clique em "Enviar para
+   assinatura". O contrato ganha o número e um código de verificação.
+4. **A RecJota assina primeiro.** Quem está cadastrado como representante em
+   Configurações › Comercial abre o contrato e clica em "Assinar pela RecJota",
+   depois em "Enviar código", digita o código que chegou ao próprio e-mail e
+   clica em "Confirmar assinatura". Só então o link vai para o contratante; a
+   tela mostra o "Link de assinatura do contratante" com "Abrir WhatsApp" e
+   "Copiar link" (de novo, só nesta hora).
+5. O contratante abre o link, confere o documento, clica em "Assinar contrato",
+   confirma o CPF ("Confirme seu CPF"), marca as duas caixas, recebe o código
+   por e-mail e clica em "Confirmar assinatura". A tela diz "Assinatura
+   registrada" e, em segundos, oferece "Baixar contrato assinado": o PDF final,
+   com a página de evidências, vai por e-mail para todos que assinaram.
+   "Não vou assinar" registra a recusa e avisa a agência.
+
+Na página do contrato ficam as "Assinaturas" na ordem, o "PDF enviado" e o "PDF
+assinado", o código de verificação, o prazo para assinar e a trilha.
+"Lembrar signatário" reenvia o link (até 3 vezes por dia), "Trocar e-mail do
+signatário" corrige o endereço, "Corrigir contrato" cria uma versão nova (as
+assinaturas feitas são anuladas e todos assinam de novo) e "Cancelar contrato"
+encerra. Contrato assinado não muda: para mudar o combinado, faça um novo
+orçamento.
+
+**Conferir um contrato assinado.** Qualquer pessoa com o PDF assinado abre
+`/verificar` no endereço do sistema, digita o "Código de verificação" impresso
+no PDF (16 caracteres; maiúsculas e traços não importam) e clica em
+"Verificar". A página mostra o número, a situação e as iniciais de quem assinou;
+em "Confira seu arquivo", "Escolher PDF" compara o arquivo com o assinado sem
+enviá-lo a lugar nenhum e diz se ele é idêntico ou não.
+
+**No portal.** O "Aprovador do cliente" encontra os orçamentos e contratos em
+"Contratos" (veja a [seção 16](#16-portal-do-cliente)), aceita e assina com o
+código que chega ao e-mail da própria conta. O "Visualizador do cliente" não vê
+essa área.
+
+**Avisos e prazos automáticos.** O orçamento enviado e sem resposta vence
+sozinho no fim da validade (a agência recebe o aviso; o link continua abrindo
+só para leitura). Três dias antes e no último dia, quem recebeu o orçamento
+ganha um lembrete por e-mail com um link novo; o contratante que ainda não
+assinou recebe lembretes 3 e 7 dias depois de chegar a vez dele.
+
+**Depois de uma restauração do banco.** Se quem cuida do servidor restaurou um
+backup, os orçamentos aceitos e os contratos assinados depois daquele ponto
+aparecem com o aviso de que o banco foi restaurado, e a tela não deixa enviar,
+revisar nem gerar contrato. O comprovante enviado por e-mail às partes e os PDFs
+continuam valendo: confira com o cliente. O botão para liberar o documento
+ainda não está na tela; até lá, fale com quem cuida do servidor (DEPLOY 8.4).
