@@ -109,7 +109,7 @@ export function allowedHubTab(access: CommercialHubAccess, tab: CommercialTab): 
 }
 
 /** Condição SQL do alcance dos orçamentos (cliente pelo `tenantScope`, contato pela policy). */
-function quoteScope(ctx: RequestContext): SQL {
+export function quoteScope(ctx: RequestContext): SQL {
   const byClient = and(
     isNotNull(quotes.clientId),
     tenantScope(ctx, quotes.clientId),
@@ -128,7 +128,7 @@ function quoteScope(ctx: RequestContext): SQL {
   return or(byClient, byLead) as SQL;
 }
 
-function quoteFilterCondition(filter: QuoteHubFilter): SQL | undefined {
+export function quoteFilterCondition(filter: QuoteHubFilter): SQL | undefined {
   if (filter.kind === 'status') {
     return eq(quotes.status, filter.status);
   }
@@ -239,7 +239,7 @@ export async function listHubQuotes(
 }
 
 /** Contratos aguardando a assinatura de quem está vendo (signatário da contratada, pendente). */
-function mineToSignCondition(ctx: RequestContext): SQL {
+export function mineToSignCondition(ctx: RequestContext): SQL {
   const userId = ctx.user?.id;
   if (userId === undefined) {
     return sql`false`;
@@ -258,7 +258,7 @@ function mineToSignCondition(ctx: RequestContext): SQL {
   ) as SQL;
 }
 
-function contractScope(ctx: RequestContext): SQL {
+export function contractScope(ctx: RequestContext): SQL {
   return and(tenantScope(ctx, contracts.clientId), isNull(clients.deletedAt)) as SQL;
 }
 

@@ -20,6 +20,9 @@ import {
   commercialLeads,
   contracts,
   contractVersions,
+  financeEntries,
+  financePayments,
+  financeRecurrences,
   galleries,
   galleryDownloads,
   galleryItems,
@@ -288,6 +291,11 @@ const CLIENT_ROWS_LOCK_ORDER = [
   quotes,
   contracts,
   clientSettings,
+  // Financeiro (Fase 4, ESPEC A.14; passo F4-8): o fee e os títulos que o aceite e a assinatura
+  // criam, depois do comercial, como o gancho (quotes → … → finance_recurrences/finance_entries). A
+  // lista completa (notas, links, eventos de cobrança, perfil e arquivos) é do F4-9.
+  financeRecurrences,
+  financeEntries,
 ] as const;
 
 export async function eraseClient(
@@ -464,6 +472,27 @@ export async function eraseClient(
     if (exclusiveIds.length > 0) {
       await tx.delete(users).where(inArray(users.id, exclusiveIds));
     }
+
+    // Financeiro (F4-8): o aceite e a assinatura passaram a criar a cobrança do cliente. O título a
+    // receber sem recebimento nem nota sai com ele (os links e o histórico de cobrança vão em
+    // cascata); sem isto a chave estrangeira `set null` esbarrava no CHECK
+    // `finance_entries_client_check` e a exclusão inteira falhava. A retenção fiscal (anonimizar o
+    // que teve recebimento ou nota, H.9) é do F4-9 (`detachClientFinance`), que absorve este passo.
+    await tx
+      .delete(financeEntries)
+      .where(
+        and(
+          eq(financeEntries.clientId, client.id),
+          eq(financeEntries.direction, 'receivable'),
+          sql`${financeEntries.invoiceId} is null`,
+          notExists(
+            tx
+              .select({ one: sql`1` })
+              .from(financePayments)
+              .where(eq(financePayments.entryId, financeEntries.id)),
+          ),
+        ),
+      );
 
     // O cliente: as chaves estrangeiras em cascata levam o resto (CLIENTES-037).
     await tx.delete(clients).where(eq(clients.id, client.id));

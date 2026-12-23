@@ -35,7 +35,7 @@ import {
 } from '@/shared/rules/commercial/contract-flow';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { maskEmail } from '@/shared/rules/evidence';
-import { onQuoteBillingReleased } from './billing-release';
+import { billingReleaseActor, onQuoteBillingReleased } from './billing-release';
 import {
   contractNotificationData,
   contractSignedPush,
@@ -319,11 +319,10 @@ export async function applySignature(
     .where(eq(quotes.id, quote.id))
     .returning();
   if (quote.billingReleasedAt === null) {
-    // [F4-8] gancho da materialização do financeiro: a última assinatura liberou a cobrança
-    // (`billing_released_at`, motivo `contract_signed`), ainda nesta transação e depois das travas
-    // do orçamento, do contrato, da versão e dos signatários. A Fase 4 troca o corpo de
-    // `onQuoteBillingReleased` por `materializeReleasedQuote(tx, quoteId)`.
-    await onQuoteBillingReleased(tx, quote.id);
+    // F4-8: a última assinatura liberou a cobrança (`billing_released_at`, motivo
+    // `contract_signed`); os títulos e o fee nascem nesta transação, depois das travas do
+    // orçamento, do contrato, da versão e dos signatários (`materializeReleasedQuote`).
+    await onQuoteBillingReleased(tx, quote.id, billingReleaseActor(input.causer));
   }
   await appendCommercialEvent(tx, {
     ...base,

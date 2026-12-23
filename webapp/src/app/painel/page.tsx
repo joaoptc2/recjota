@@ -6,6 +6,10 @@ import { PushToggle } from '@/components/notifications/push-toggle';
 import { LinkButton } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
+import {
+  type CommercialDashboardBlock,
+  loadCommercialDashboardBlock,
+} from '@/server/modules/commercial/queries/dashboard';
 import { getAgencyDashboard } from '@/server/modules/dashboard/queries';
 import {
   type GalleryDashboardItem,
@@ -13,6 +17,10 @@ import {
 } from '@/server/modules/galleries/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import type { DashboardPostRow } from '@/shared/dashboard-view';
+import {
+  COMMERCIAL_DASHBOARD_TEXT,
+  dashboardGroupHeading,
+} from '@/shared/rules/commercial/dashboard';
 import { DASHBOARD_MESSAGES } from '@/shared/rules/dashboard';
 
 export const metadata: Metadata = { title: 'Painel' };
@@ -38,9 +46,10 @@ export const metadata: Metadata = { title: 'Painel' };
  */
 export default async function DashboardPage() {
   const ctx = await requireAgencyContext();
-  const [dashboard, galleries] = await Promise.all([
+  const [dashboard, galleries, commercial] = await Promise.all([
     getAgencyDashboard(ctx),
     loadGalleryDashboardBlock(ctx),
+    loadCommercialDashboardBlock(ctx),
   ]);
 
   return (
@@ -262,6 +271,8 @@ export default async function DashboardPage() {
               </DashboardSection>
             )}
 
+            {commercial !== null && <CommercialSection block={commercial} />}
+
             <DashboardSection
               id="minhas-tarefas"
               title={DASHBOARD_MESSAGES.tasksTitle}
@@ -455,6 +466,63 @@ function GalleryGroup({ title, items }: { title: string; items: GalleryDashboard
         ))}
       </ul>
     </li>
+  );
+}
+
+/**
+ * Bloco "Comercial" (ESPEC A.18, passo C12): só aparece com algo pedindo ação (sem estado vazio).
+ * Cada grupo diz a contagem no título e leva ao filtro do hub quando há mais que os mostrados.
+ */
+function CommercialSection({ block }: { block: CommercialDashboardBlock }) {
+  return (
+    <DashboardSection
+      id="comercial-acao"
+      title={COMMERCIAL_DASHBOARD_TEXT.title}
+      subtitle={COMMERCIAL_DASHBOARD_TEXT.subtitle}
+      testId="dashboard-commercial"
+    >
+      {block.groups.map((group) => (
+        <li
+          key={group.key}
+          className={ROW_BORDER}
+          data-testid={`dashboard-commercial-${group.key}`}
+        >
+          <p className="px-4 pt-3 text-xs font-semibold tracking-wide text-slate-600 uppercase dark:text-slate-400">
+            {dashboardGroupHeading(group.key, group.total)}
+          </p>
+          <ul>
+            {group.items.map((item) => (
+              <li key={item.ulid}>
+                <NextLink
+                  href={item.href}
+                  prefetch={false}
+                  className={cn(ROW_LINK, 'flex items-start justify-between gap-3')}
+                >
+                  <span className="block min-w-0 [overflow-wrap:anywhere]">
+                    <span className="block text-sm font-medium">{item.title}</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-400">
+                      {item.meta}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-right text-xs text-slate-600 dark:text-slate-400">
+                    {item.detail}
+                  </span>
+                </NextLink>
+              </li>
+            ))}
+          </ul>
+          {group.moreHref !== null && (
+            <NextLink
+              href={group.moreHref}
+              prefetch={false}
+              className="block px-4 pb-3 text-xs font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand-600"
+            >
+              {COMMERCIAL_DASHBOARD_TEXT.seeAll(group.total)}
+            </NextLink>
+          )}
+        </li>
+      ))}
+    </DashboardSection>
   );
 }
 

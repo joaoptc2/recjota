@@ -25,6 +25,7 @@ import {
 } from '@/shared/rules/finance-daily';
 import { checkFinanceIntegrity } from './check';
 import { financeActor } from './events';
+import { findUnmaterializedQuotes, materializeReleasedQuote } from './from-quote';
 import { generateRecurrenceEntries } from './generator';
 import { sendRecurrenceAlerts } from './recurrence-alerts';
 
@@ -40,8 +41,9 @@ import { sendRecurrenceAlerts } from './recurrence-alerts';
  * 2. gera os meses dos fees ativos (`generateRecurrenceEntries`, um fee por transação,
  *    `FOR UPDATE SKIP LOCKED`; o que um caso de uso segura agora fica para amanhã);
  * 3. avisos de reajuste e de fim 30 dias antes (`sendRecurrenceAlerts`, reivindicados uma vez só);
- * 4. [F4-8] rede de segurança da materialização do comercial
- *    (`findUnmaterializedQuotes` → `materializeReleasedQuote`) — entra no passo F4-8;
+ * 4. rede de segurança da materialização do comercial (F4-8): os orçamentos liberados, de cliente
+ *    ativo, que ficaram sem título ou sem fee (`findUnmaterializedQuotes` →
+ *    `materializeReleasedQuote`, um orçamento por transação, `SKIP LOCKED`);
  * 5. `checkFinanceIntegrity`: divergência vira log `error` (só tipos, contagens e ULIDs) e a
  *    situação `divergencia` do batimento;
  * 6. batimento `financeiro` em `system_heartbeats` (hora, duração, situação e o resumo só com
@@ -138,6 +140,42 @@ async function generateDueRecurrences(
   return counts;
 }
 
+/**
+ * Passo 4 (F4-8): a rede de segurança. O gancho do aceite, da assinatura e da conversão já cria a
+ * cobrança na mesma transação; aqui só entra o que escapou (a materialização falhou e voltou ao
+ * ponto de salvamento, ou o orçamento foi liberado antes do F4-8). Um orçamento por transação; o
+ * que outra transação segura agora fica para amanhã.
+ */
+async function materializeMissedQuotes(
+  source: FinanceEventSource,
+  logger: Logger,
+): Promise<{ materialized: number; locked: number; failed: number }> {
+  const counts = { materialized: 0, locked: 0, failed: 0 };
+  const actor = financeActor(systemContext(), source);
+  for (const candidate of await findUnmaterializedQuotes(getDb(), FINANCE_DAILY_BATCH)) {
+    try {
+      const result = await withTransaction((tx) =>
+        materializeReleasedQuote(tx, candidate.id, { actor, skipLocked: true }),
+      );
+      if (result.status === 'skipped' && result.reason === 'locked') {
+        counts.locked += 1;
+      } else if (
+        result.status === 'done' &&
+        (result.entries.length > 0 || result.recurrenceCreated)
+      ) {
+        counts.materialized += 1;
+      }
+    } catch (error) {
+      counts.failed += 1;
+      logger.warn(
+        { err: error, quote_ulid: candidate.ulid },
+        'Rotina do financeiro: a cobrança de um orçamento liberado ficou para a próxima execução',
+      );
+    }
+  }
+  return counts;
+}
+
 /** Passo 6: grava o batimento `financeiro` (nunca anda para trás). */
 async function recordFinanceHeartbeat(
   now: Date,
@@ -170,7 +208,7 @@ async function runSteps(
   const today = financeDailyToday(now);
   const generation = await generateDueRecurrences(today, source, logger);
   const alerts = await sendRecurrenceAlerts({ today, logger });
-  // [F4-8] rede de segurança da materialização do comercial entra aqui (findUnmaterializedQuotes).
+  const safetyNet = await materializeMissedQuotes(source, logger);
   const check = await checkFinanceIntegrity(getDb());
   if (!check.ok) {
     logger.error(
@@ -185,10 +223,12 @@ async function runSteps(
   }
   const counts: FinanceDailyCounts = {
     ...generation,
-    failed: generation.failed + alerts.failed,
+    failed: generation.failed + alerts.failed + safetyNet.failed,
+    locked: generation.locked + safetyNet.locked,
     adjustmentAlerts: alerts.adjustment,
     endAlerts: alerts.end,
     issues: check.total,
+    materialized: safetyNet.materialized,
   };
   const status = financeDailyStatus(counts);
   const summary = financeDailySummary(counts);
@@ -206,6 +246,7 @@ async function runSteps(
       adjustmentAlerts: counts.adjustmentAlerts,
       endAlerts: counts.endAlerts,
       issues: counts.issues,
+      materialized: counts.materialized,
     },
     'Rotina do financeiro concluída',
   );

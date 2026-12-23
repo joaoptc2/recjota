@@ -4,6 +4,7 @@ import { getDb } from '@/server/db/client';
 import {
   approvals,
   clients,
+  financeEntries,
   galleries,
   gallerySubmissions,
   posts,
@@ -172,5 +173,43 @@ describe('exclusão definitiva: ordem das travas', () => {
     const db = getDb();
     expect(await db.select().from(clients).where(eq(clients.id, world.client.id))).toEqual([]);
     expect(await db.select().from(quotes).where(eq(quotes.id, sent.quote.id))).toEqual([]);
+  });
+
+  // F4-8: o aceite sem contrato grava os títulos a receber na mesma transação (o orçamento travado,
+  // depois a numeração e o título, que aponta para o cliente). A exclusão que chega no meio espera
+  // no orçamento e, quando segue, leva os títulos junto (as linhas do financeiro antes do cliente).
+  it('aceite que vira cobrança × exclusão do mesmo cliente ao mesmo tempo: sem impasse; o aceite grava os títulos e a exclusão leva tudo (F4-8)', async () => {
+    const world = await quoteWorld();
+    const sent = await sentQuote(world, { contractRequired: false });
+    const token = sent.tokens[0] as string;
+    const opened = await openQuoteLink(token);
+    if (opened.state !== 'open') throw new Error('link deveria abrir');
+    const code = await requestAcceptanceCode(token, pjCodeInput(opened.view.contentSha256));
+
+    // A numeração dos títulos travada: o aceite para nela já com o orçamento travado.
+    const hold = await holdLock('lock table document_sequences in exclusive mode');
+    const accept = settle(
+      confirmAcceptance(token, { challengeUlid: code.challengeUlid, code: lastCodeTo(ANA.email) }),
+    );
+    await waitForLockWaiters(1);
+    // A exclusão chega e para no orçamento (antes de travar o cliente).
+    const erase = settle(eraseClient(world.client.id, { causerId: null }));
+    await waitForLockWaiters(2);
+    await hold.release();
+    const [accepted, erased] = await Promise.all([accept, erase]);
+
+    for (const result of [accepted, erased]) {
+      if (!result.ok) {
+        expect(sqlState(result.error), String(result.error)).not.toBe('40P01');
+      }
+    }
+    expect(accepted.ok, String(!accepted.ok && accepted.error)).toBe(true);
+    expect(erased.ok, String(!erased.ok && erased.error)).toBe(true);
+    const db = getDb();
+    expect(await db.select().from(clients).where(eq(clients.id, world.client.id))).toEqual([]);
+    expect(await db.select().from(quotes).where(eq(quotes.id, sent.quote.id))).toEqual([]);
+    expect(
+      await db.select().from(financeEntries).where(eq(financeEntries.clientId, world.client.id)),
+    ).toEqual([]);
   });
 });

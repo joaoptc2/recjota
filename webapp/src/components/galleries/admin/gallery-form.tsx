@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { GalleryFormState } from '@/app/_actions/galleries';
 import { FormAlerts, fieldErrors, fieldValue } from '@/components/auth/form-state';
 import {
@@ -9,13 +9,19 @@ import {
   withActionConnection,
 } from '@/components/feedback/action-connection';
 import { ClientField } from '@/components/planning/client-field';
-import { LinkButton } from '@/components/ui/button';
+import { buttonClasses, LinkButton } from '@/components/ui/button';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { MoneyInput } from '@/components/ui/money-input';
 import { SubmitButton } from '@/components/ui/submit-button';
 import { GalleryDeadlineRule } from '@/shared/enums/gallery-deadline-rule';
 import { GalleryMode } from '@/shared/enums/gallery-mode';
+import { GALLERY_ROUTES } from '@/shared/galleries-view';
+import {
+  CONTRACT_PACKAGE_PARAM,
+  CONTRACT_PACKAGE_VALUE,
+  type ContractGalleryOffer,
+} from '@/shared/rules/commercial/gallery-package';
 import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { GALLERY_LIMITS, GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { GALLERY_FORM_FIELDS as F } from '@/shared/schemas/galleries';
@@ -53,6 +59,14 @@ export interface GalleryFormInitial {
   lockVersion?: number;
 }
 
+/** O combinado aplicado pelo atalho (vale só para a montagem do formulário em que foi aplicado). */
+interface AppliedPackage {
+  offer: ContractGalleryOffer;
+  formKey: string;
+  includedTick: number;
+  extrasTick: number;
+}
+
 function checked(value: string | undefined, fallback: boolean): boolean {
   return value === undefined ? fallback : value === 'on' || value === 'true' || value === '1';
 }
@@ -77,6 +91,7 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   cancelHref,
   modeLocked = false,
   packageLockedNote = null,
+  contractOffers,
   connection,
 }: {
   action: (state: GalleryFormState, formData: FormData) => Promise<GalleryFormState>;
@@ -91,6 +106,11 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   modeLocked?: boolean;
   /** Escolha enviada: o pacote e o preço só mudam depois de reabrir. */
   packageLockedNote?: string | null;
+  /**
+   * Só na galeria nova (passo C12): o combinado do contrato assinado de cada cliente, por ULID. O
+   * atalho "Usar o combinado do contrato: …" preenche o pacote e a extra; tudo segue editável.
+   */
+  contractOffers?: Readonly<Record<string, ContractGalleryOffer>>;
 } & ConnectionProp) {
   const creating = clients !== undefined;
   const connected = useConnectedActionState<GalleryFormState>(connection, action, null, {
@@ -111,6 +131,30 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   const [mode, setMode] = useState<string>(text('mode'));
   const selection = mode !== GalleryMode.Delivery;
   const advancedHasError = ADVANCED.some((name) => (errors(name)?.length ?? 0) > 0);
+  // O atalho do contrato segue o cliente escolhido no seletor (o `select` não é controlado: o
+  // `onChange` do formulário acompanha). Sem JavaScript, é um link que reabre a página preenchida.
+  const [clientUlid, setClientUlid] = useState<string>(text('clientUlid'));
+  const [hydrated, setHydrated] = useState(false);
+  const [applied, setApplied] = useState<AppliedPackage | null>(null);
+  useEffect(() => setHydrated(true), []);
+  const offer = creating && clientUlid !== '' ? (contractOffers?.[clientUlid] ?? null) : null;
+  const current = applied !== null && applied.formKey === formKey ? applied : null;
+  const includedDefault = current?.offer.values.includedCount ?? text('includedCount');
+  const extrasValues =
+    current !== null && current.offer.values.allowExtras !== null ? current.offer.values : null;
+  const allowExtrasDefault = extrasValues?.allowExtras ?? flag('allowExtras');
+  const extraPriceDefault = extrasValues?.extraPrice ?? text('extraPrice');
+  function applyOffer(next: ContractGalleryOffer) {
+    setApplied((previous) => {
+      const base = previous !== null && previous.formKey === formKey ? previous : null;
+      return {
+        offer: next,
+        formKey,
+        includedTick: (base?.includedTick ?? 0) + 1,
+        extrasTick: (base?.extrasTick ?? 0) + (next.values.allowExtras === null ? 0 : 1),
+      };
+    });
+  }
 
   return (
     <>
@@ -120,6 +164,12 @@ export const GalleryForm = withActionConnection(function GalleryForm({
         onSubmit={(event) => {
           sizeGuard.onSubmit(event);
           connected.onSubmit(event);
+        }}
+        onChange={(event) => {
+          const target = event.target;
+          if (target instanceof HTMLSelectElement && target.name === F.clientUlid) {
+            setClientUlid(target.value);
+          }
         }}
         className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         noValidate
@@ -216,6 +266,44 @@ export const GalleryForm = withActionConnection(function GalleryForm({
                 {packageLockedNote}
               </p>
             )}
+            {offer !== null && selection && (
+              <div className="min-w-0 sm:col-span-2" data-testid="gallery-contract-offer">
+                {hydrated ? (
+                  <button
+                    type="button"
+                    onClick={() => applyOffer(offer)}
+                    aria-describedby="galeria-combinado-dica"
+                    className={buttonClasses('secondary', {
+                      className: 'h-auto min-h-11 max-w-full py-2 text-left whitespace-normal',
+                    })}
+                  >
+                    {offer.label}
+                  </button>
+                ) : (
+                  <a
+                    href={`${GALLERY_ROUTES.create(clientUlid)}&${CONTRACT_PACKAGE_PARAM}=${CONTRACT_PACKAGE_VALUE}`}
+                    aria-describedby="galeria-combinado-dica"
+                    className={buttonClasses('secondary', {
+                      className: 'h-auto min-h-11 max-w-full py-2 text-left whitespace-normal',
+                    })}
+                  >
+                    {offer.label}
+                  </a>
+                )}
+                <p
+                  id="galeria-combinado-dica"
+                  className="mt-1.5 text-xs text-slate-600 dark:text-slate-400"
+                >
+                  Do contrato assinado com o cliente. Preenche o pacote e a extra; você ainda pode
+                  mudar os campos.
+                </p>
+                <p role="status" className="mt-1 text-sm text-slate-700 dark:text-slate-200">
+                  {current !== null
+                    ? 'Combinado do contrato aplicado. Confira os campos abaixo.'
+                    : ''}
+                </p>
+              </div>
+            )}
             <Field
               id="galeria-incluidas"
               label="Fotos incluídas no pacote"
@@ -224,12 +312,13 @@ export const GalleryForm = withActionConnection(function GalleryForm({
               className={selection ? undefined : 'hidden'}
             >
               <Input
+                key={`incluidas-${current?.includedTick ?? 0}`}
                 {...fieldA11y('galeria-incluidas', errors('includedCount'))}
                 name={F.includedCount}
                 inputMode="numeric"
                 pattern="[0-9]*"
                 autoComplete="off"
-                defaultValue={text('includedCount')}
+                defaultValue={includedDefault}
               />
             </Field>
             <div className={selection ? 'min-w-0 space-y-3' : 'hidden'}>
@@ -238,19 +327,21 @@ export const GalleryForm = withActionConnection(function GalleryForm({
                 className="flex min-h-11 items-center gap-2 text-sm text-slate-700 dark:text-slate-200"
               >
                 <input
+                  key={`extras-${current?.extrasTick ?? 0}`}
                   id="galeria-extras"
                   type="checkbox"
                   name={F.allowExtras}
-                  defaultChecked={flag('allowExtras')}
+                  defaultChecked={allowExtrasDefault}
                   className="size-4 rounded border-slate-300 accent-slate-950"
                 />
                 Permitir fotos extras
               </label>
               <MoneyInput
+                key={`preco-extra-${current?.extrasTick ?? 0}`}
                 id="galeria-preco-extra"
                 name={F.extraPrice}
                 label="Preço da foto extra (R$)"
-                defaultValue={text('extraPrice')}
+                defaultValue={extraPriceDefault}
                 errors={errors('extraPrice')}
                 hint="O cliente vê o preço antes de escolher."
               />

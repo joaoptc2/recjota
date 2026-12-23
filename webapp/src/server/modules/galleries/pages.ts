@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { galleryPolicy, settingPolicy } from '@/server/authz/policies';
 import { assertCan, can, isAgency } from '@/server/authz/policy';
@@ -17,6 +17,7 @@ import {
   displayTimezone,
   resolveClientSelection,
 } from '@/server/modules/clients/queries';
+import { activeCommercialTermsOfClients } from '@/server/modules/commercial/billing';
 import { GalleryMode, GalleryStatus } from '@/shared/enums';
 import {
   GALLERY_ROUTES,
@@ -30,6 +31,14 @@ import {
   parseGalleryStatusFilter,
 } from '@/shared/galleries-view';
 import { addCalendarDays, localDateIn } from '@/shared/rules/agency-time';
+import {
+  CONTRACT_PACKAGE_PARAM,
+  CONTRACT_PACKAGE_VALUE,
+  type ContractGalleryFormValues,
+  type ContractGalleryOffer,
+  contractGalleryOffer,
+  contractGalleryPackage,
+} from '@/shared/rules/commercial/gallery-package';
 import { BRASILIA_TIMEZONE, formatIn, localInputToUtc } from '@/shared/rules/datetime';
 import {
   GALLERY_LIMITS,
@@ -180,6 +189,51 @@ export interface NewGalleryPage {
   /** Fuso do cliente escolhido (as datas do formulário são nele). */
   timeZone: string;
   defaults: { dueLocal: string; expiresOn: string };
+  /**
+   * O combinado do contrato assinado de cada cliente do seletor (por ULID), para o atalho "Usar o
+   * combinado do contrato: …" (passo C12). Só os clientes com `photosIncluded` aparecem.
+   */
+  contractOffers: Record<string, ContractGalleryOffer>;
+  /** `?pacote=contrato` com o cliente escolhido: o formulário já abre com o combinado (sem JS). */
+  contractPrefill: ContractGalleryFormValues | null;
+}
+
+/**
+ * O combinado de cada cliente que a pessoa alcança (os ULIDs vêm do seletor, já no escopo; a
+ * consulta repete `tenantScope`). Lê os termos por `activeCommercialTermsOfClients`, a versão em
+ * lote de `activeCommercialTermsOfClient` (uma consulta para o seletor inteiro).
+ */
+async function contractOffersOf(
+  ctx: RequestContext,
+  clientUlids: readonly string[],
+): Promise<Record<string, ContractGalleryOffer>> {
+  if (clientUlids.length === 0) {
+    return {};
+  }
+  const db = getDb();
+  const rows = await db
+    .select({ id: clients.id, ulid: clients.ulid })
+    .from(clients)
+    .where(
+      and(
+        inArray(clients.ulid, [...clientUlids]),
+        tenantScope(ctx, clients.id),
+        isNull(clients.deletedAt),
+      ),
+    );
+  const terms = await activeCommercialTermsOfClients(
+    db,
+    rows.map((row) => row.id),
+  );
+  const offers: Record<string, ContractGalleryOffer> = {};
+  for (const row of rows) {
+    const active = terms.get(row.id);
+    const pkg = active === undefined ? null : contractGalleryPackage(active.entitlements);
+    if (pkg !== null) {
+      offers[row.ulid] = contractGalleryOffer(pkg);
+    }
+  }
+  return offers;
 }
 
 /**
@@ -224,11 +278,19 @@ async function getNewGalleryPage(
       .limit(1);
     timeZone = displayTimezone(row?.timezone ?? null);
   }
+  const contractOffers = await contractOffersOf(
+    ctx,
+    selection.options.map((option) => option.ulid),
+  );
+  const wantsPackage = first(query[CONTRACT_PACKAGE_PARAM]) === CONTRACT_PACKAGE_VALUE;
+  const selectedOffer = selectedUlid === null ? undefined : contractOffers[selectedUlid];
   return {
     clientOptions: selection.options,
     selectedUlid,
     timeZone,
     defaults: newGalleryDefaults(now, timeZone),
+    contractOffers,
+    contractPrefill: wantsPackage && selectedOffer !== undefined ? selectedOffer.values : null,
   };
 }
 

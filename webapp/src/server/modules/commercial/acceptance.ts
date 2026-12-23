@@ -22,7 +22,7 @@ import {
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { ACCEPTANCE_CONSENT_VERSION, quotePdfFilename } from '@/shared/rules/commercial/quote-flow';
 import { maskEmail } from '@/shared/rules/evidence';
-import { onQuoteBillingReleased } from './billing-release';
+import { billingReleaseActor, onQuoteBillingReleased } from './billing-release';
 import { appendCommercialEvent, type CommercialEventActor, quoteDocumentKey } from './events';
 import {
   addTeamPush,
@@ -50,7 +50,8 @@ import type { QuoteAcceptanceRow, QuoteRow, QuoteVersionRow, QuoteWithParty } fr
  * 3. grava o comprovante imutável (`quote_acceptances`; o único em `quote_id` barra o segundo, 409);
  * 4. muda o orçamento para aceito, descarta o rascunho de revisão (com aviso) e, sem contrato
  *    exigido, grava a liberação da cobrança (`billing_released_at`, `accepted_without_contract`) e
- *    chama o gancho do financeiro (`onQuoteBillingReleased`, passo F4-8) **depois das travas**;
+ *    chama o gancho do financeiro (`onQuoteBillingReleased` → `materializeReleasedQuote`, passo
+ *    F4-8) **depois das travas**;
  * 5. notifica a equipe (`QuoteAccepted`, ou `LeadConversionNeeded` no orçamento de contato) e
  *    audita a mudança.
  *
@@ -237,8 +238,9 @@ export async function applyAcceptance(
     throw new Error('O orçamento não foi atualizado no aceite.');
   }
   if (billingReleased) {
-    // [F4-8] gancho da materialização do financeiro, depois das travas do orçamento e da versão.
-    await onQuoteBillingReleased(tx, quote.id);
+    // F4-8: a cobrança nasce aqui (títulos das parcelas e fee), na mesma transação e depois das
+    // travas do orçamento e da versão; uma falha do financeiro não derruba o aceite.
+    await onQuoteBillingReleased(tx, quote.id, billingReleaseActor(input.causer));
   }
 
   const team = await quoteTeam(tx, quote, party);
