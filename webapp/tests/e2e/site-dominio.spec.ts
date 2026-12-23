@@ -84,4 +84,20 @@ test.describe('domínio do site (SITE_HOSTS)', () => {
       expect(asset.headers()['set-cookie'], path).toBeUndefined();
     }
   });
+
+  test('envio de mídia (fora do matcher do proxy): no domínio do site o GET também vai com 308 para o APP_URL, como o POST; no domínio do painel, GET responde 405 com Allow: POST (polimento da Fase 2, resto do G13-08)', async ({
+    page,
+  }) => {
+    const query = '?cliente=01K00000000000000000000000';
+    const get = await page.request.get(`${SITE}/api/midia/enviar${query}`, { maxRedirects: 0 });
+    expect(get.status()).toBe(308);
+    expect(get.headers().location).toBe(`${APP}/api/midia/enviar${query}`);
+    expect(get.headers()['cache-control']).toBe('no-store');
+    expect(get.headers()['set-cookie']).toBeUndefined();
+
+    const panel = await page.request.get(`${APP}/api/midia/enviar${query}`, { maxRedirects: 0 });
+    expect(panel.status()).toBe(405);
+    expect(panel.headers().allow).toBe('POST');
+    expect(panel.headers().location).toBeUndefined();
+  });
 });

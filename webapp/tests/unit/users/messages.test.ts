@@ -42,3 +42,21 @@ describe('links revogados ao perder acesso', () => {
     );
   });
 });
+
+/**
+ * Diálogo de "Remover acesso" na página do cliente (polimento da Fase 2): a remoção revoga os links
+ * de aprovação e os de galeria enviados à pessoa para este cliente (G8), e o diálogo diz os dois.
+ */
+describe('confirmação de "Remover acesso"', () => {
+  it('pessoa do cliente: cita os links de aprovação e os de galeria deste cliente', () => {
+    expect(MESSAGES.memberUnlinkConfirm('Ana', 'Clínica Vida', false)).toBe(
+      'Remover o acesso de Ana a Clínica Vida? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação e de galeria enviados a ela para este cliente deixam de valer.',
+    );
+  });
+
+  it('equipe da agência: só o acesso ao cliente', () => {
+    expect(MESSAGES.memberUnlinkConfirm('Carla', 'Clínica Vida', true)).toBe(
+      'Remover o acesso de Carla a Clínica Vida? A pessoa deixa de ver este cliente na próxima página que abrir.',
+    );
+  });
+});

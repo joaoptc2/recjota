@@ -46,7 +46,7 @@ import {
 import { galleryDeadlinePassedPush } from '@/shared/rules/push';
 import { recordGalleryActivity, recordGalleryEvent } from './activity';
 import { galleryAudience } from './notify';
-import { enqueueGalleryProofs, galleryStorageFolder } from './proofs';
+import { enqueueGalleryProofs, galleryStorageFolder, removeFailedProofJobs } from './proofs';
 import { assertClientActive, type GalleryRow } from './records';
 import { transitionGallery } from './transition';
 
@@ -558,9 +558,13 @@ async function expireZips(now: Date, logger: Logger): Promise<number> {
 
 /**
  * Prévias pendentes há mais de 15 min, de galerias que não estão encerradas: voltam para a fila
- * `galleries` (o enfileiramento do caso de uso falhou com o Redis fora, ou o worker caiu no
- * meio). O id do job leva o `updated_at` do item: enquanto o mesmo job está na fila, a passada
- * seguinte não duplica.
+ * `galleries` (o enfileiramento do caso de uso falhou com o Redis fora, o worker caiu no meio ou o
+ * job falhou). O id do job leva o `updated_at` do item: enquanto o mesmo job está na fila, a
+ * passada seguinte não duplica. O job **falho** do mesmo item e da mesma marca (o do caso de uso e
+ * o desta tentativa) sai antes de reenfileirar (`removeFailedProofJobs`): com ele em "Jobs
+ * falhados", o BullMQ ignorava o `add` do mesmo id e a prévia só voltava com "Tentar de novo".
+ * Redis fora: a passada para no primeiro item (sem esperar o prazo de cada um) e a hora seguinte
+ * tenta de novo.
  */
 async function requeueStuckProofs(now: Date, logger: Logger): Promise<number> {
   const cutoff = new Date(now.getTime() - GALLERY_LIMITS.proofStuckMinutes * 60_000);
@@ -586,12 +590,17 @@ async function requeueStuckProofs(now: Date, logger: Logger): Promise<number> {
     .limit(GALLERY_ROUTINE_BATCH * 5);
   let queued = 0;
   for (const row of rows) {
-    if (
-      await enqueueGalleryProofs([row.id], row.hash, {
-        attempt: `s${row.updatedAt.getTime()}`,
-        logger,
-      })
-    ) {
+    const attempt = `s${row.updatedAt.getTime()}`;
+    try {
+      await removeFailedProofJobs(row.id, row.hash, attempt);
+    } catch (error) {
+      logger.warn(
+        { err: error },
+        'Rotina das galerias: não foi possível conferir os jobs falhos das prévias (a próxima passada tenta de novo)',
+      );
+      break;
+    }
+    if (await enqueueGalleryProofs([row.id], row.hash, { attempt, logger })) {
       queued += 1;
     }
   }

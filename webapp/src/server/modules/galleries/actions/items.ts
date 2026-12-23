@@ -416,7 +416,7 @@ export async function removeGalleryItems(
   return { message: GALLERY_MESSAGES.itemsRemoved(removed.length), removed: removed.length };
 }
 
-/** "★ Destaque" (F.2.1-B): `update` na galeria do item. */
+/** "☆ Destacar" / "★ Destaque" (F.2.1-B): `update` na galeria do item. */
 export async function setItemHighlight(
   ctx: RequestContext,
   input: unknown,

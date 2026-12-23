@@ -27,3 +27,23 @@ export async function POST(request: Request) {
     headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
 }
+
+/**
+ * `GET` (e o `HEAD`, que o Next deriva dele): o envio é só por `POST`. No domínio do site, o mesmo
+ * 308 do `POST` para o caminho e a query no `APP_URL` (resto do achado G13-08 da revisão
+ * adversarial; antes respondia o 405 do próprio Next ali mesmo); no domínio do painel, 405 com
+ * `Allow: POST`, como o Next responderia, sem corpo e sem ler nada.
+ */
+export async function GET(request: Request) {
+  return (
+    siteHostRedirect(request) ??
+    new Response(null, {
+      status: 405,
+      headers: {
+        Allow: 'POST',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
+  );
+}

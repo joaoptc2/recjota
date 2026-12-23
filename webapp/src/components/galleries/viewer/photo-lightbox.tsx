@@ -21,6 +21,11 @@ export type LightboxItem = GalleryViewerItem & { inSelection: boolean; mySuggest
  * caracteres), os pedidos já feitos e as respostas da agência, o aviso de que a prévia tem marca
  * e, depois da liberação, **Baixar**. Diálogo do Radix: foco preso, Esc fecha e o foco volta à
  * foto que abriu (`useReturnFocus`: aberto por estado, o diálogo não tem gatilho do Radix).
+ * Os botões só com ícone (anterior, próxima, fechar) têm `title` igual ao `aria-label`: o nome
+ * aparece ao parar o mouse, como o MANUAL os descreve ("Como ler"). A área da foto cresce mas não
+ * encolhe abaixo da altura da foto (`flex-[1_0_auto]`): com `flex-1` e o `min-h` explícito, no
+ * desktop ela encolhia a 50dvh quando havia pedido de ajuste embaixo, e a foto (até 70dvh) passava
+ * por cima de "Incluir"/"Sugerir" e do nome; agora o diálogo rola.
  */
 export function PhotoLightbox({
   items,
@@ -112,12 +117,13 @@ export function PhotoLightbox({
                 <RadixDialog.Close
                   className="flex size-11 items-center justify-center rounded-full text-slate-200 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-brand-400"
                   aria-label="Fechar a foto"
+                  title="Fechar a foto"
                 >
                   <X aria-hidden="true" size={22} strokeWidth={1.8} />
                 </RadixDialog.Close>
               </div>
               <div
-                className="relative flex min-h-[50dvh] flex-1 items-center justify-center px-2"
+                className="relative flex min-h-[50dvh] flex-[1_0_auto] items-center justify-center px-2"
                 onTouchStart={onTouchStart}
                 onTouchEnd={onTouchEnd}
               >
@@ -127,6 +133,7 @@ export function PhotoLightbox({
                   onClick={() => go(-1)}
                   disabled={index === 0}
                   aria-label="Foto anterior"
+                  title="Foto anterior"
                   className="absolute top-1/2 left-1 flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-950/70 text-white ring-1 ring-white/20 disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-brand-400"
                 >
                   <ChevronLeft aria-hidden="true" size={24} strokeWidth={2} />
@@ -136,6 +143,7 @@ export function PhotoLightbox({
                   onClick={() => go(1)}
                   disabled={index === items.length - 1}
                   aria-label="Próxima foto"
+                  title="Próxima foto"
                   className="absolute top-1/2 right-1 flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-950/70 text-white ring-1 ring-white/20 disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-brand-400"
                 >
                   <ChevronRight aria-hidden="true" size={24} strokeWidth={2} />
