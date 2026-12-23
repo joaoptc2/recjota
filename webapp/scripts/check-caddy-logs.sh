@@ -70,6 +70,12 @@ for path in \
   "/galeria/s/01J0000000000000000000SEG0/baixar/SEGREDO20" \
   "//galeria/SEGREDO21" \
   "//convite/SEGREDO22" \
+  "/orcamento/SEGREDO23" \
+  "/orcamento/SEGREDO24/pdf" \
+  "/contrato/SEGREDO25" \
+  "/verificar/SEGREDO26" \
+  "//orcamento/SEGREDO27" \
+  "/api/anexos/enviar?alvo=quote_acceptance&id=SEGREDO28" \
   "/api/oauth/instagram/callback?code=SEGREDO7&state=SEGREDO8" \
   "/api/webhooks/instagram?hub.verify_token=SEGREDO9&hub.challenge=1" \
   "/primeiro-acesso?chave=SEGREDO10" \
@@ -121,6 +127,10 @@ for expected in \
   '"uri":"/aprovar/lote/[REDACTED]"' \
   '"uri":"/m/[REDACTED]"' \
   '"uri":"/galeria/[REDACTED]"' \
+  '"uri":"/orcamento/[REDACTED]"' \
+  '"uri":"/contrato/[REDACTED]"' \
+  '"uri":"/verificar/[REDACTED]"' \
+  '"uri":"/api/anexos/enviar?[REDACTED]"' \
   '"uri":"/api/oauth/instagram/callback?[REDACTED]"' \
   '"uri":"/api/webhooks/instagram?[REDACTED]"' \
   '"uri":"/primeiro-acesso?[REDACTED]"' \

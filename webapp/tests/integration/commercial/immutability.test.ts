@@ -19,6 +19,7 @@ import {
   serviceCatalogItems,
   users,
 } from '@/server/db/schema';
+import { chainEventOf } from '@/server/modules/commercial/events';
 import { RoleName } from '@/shared/enums';
 import { suggestedConditions } from '@/shared/rules/commercial/conditions';
 import { verifyChain } from '@/shared/rules/evidence';
@@ -446,21 +447,9 @@ describe('comercial: imutabilidade e integridade no banco', () => {
         .orderBy(commercialEvents.seq);
       expect(rows.map((row) => row.actorUserId)).toEqual([null, null]);
       expect(second.prevHash).toBe(first.hash);
-      // O hash não depende do autor: remontado das colunas que ficam, a cadeia confere.
-      const chain = rows.map((row) => ({
-        seq: row.seq,
-        prevHash: row.prevHash,
-        hash: row.hash,
-        payload: {
-          documentKey: row.documentKey,
-          seq: row.seq,
-          type: row.type,
-          actorKind: row.actorKind,
-          actorLabel: row.actorLabel,
-          data: row.data,
-          occurredAt: row.occurredAt.toISOString(),
-        },
-      }));
+      // O hash não depende do autor: remontado das colunas que ficam (`chainEventOf`, o mesmo
+      // payload que `appendCommercialEvent` grava), a cadeia confere.
+      const chain = rows.map(chainEventOf);
       expect(verifyChain(chain)).toEqual({ ok: true, length: 2, lastHash: second.hash });
     });
 

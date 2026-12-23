@@ -5,6 +5,7 @@ import { firstName } from '@/shared/rules/approvals';
 import { define } from './define';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
+import { otpTemplates } from './otp-definitions';
 
 export type { MailAttachmentRef, MailTemplateDefinition } from './define';
 
@@ -266,6 +267,8 @@ export const mailTemplates = {
   }),
   ...operationalTemplates,
   ...galleryTemplates,
+  // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
+  ...otpTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

@@ -15,6 +15,27 @@ describe('matcher do src/proxy.ts', () => {
     expect(matches('/api/midia/enviar')).toBe(false);
   });
 
+  it('o envio de anexos (Fase 3, C3) também não passa pelo proxy, com ou sem query', () => {
+    expect(source).toBe('/((?!_next/static|_next/image|api/midia/enviar|api/anexos/enviar).*)');
+    expect(matches('/api/anexos/enviar')).toBe(false);
+    // A query não entra no pathname que o Next compara; o caminho continua fora.
+    expect(matches('/api/anexos/enviar?alvo=quote_acceptance&id=01J0000000000000000000000A')).toBe(
+      false,
+    );
+  });
+
+  it('a entrega do anexo e as páginas comerciais com token continuam passando', () => {
+    for (const pathname of [
+      '/api/comercial/aceites/01J0000000000000000000000A/anexo',
+      '/orcamento/abc.def',
+      '/contrato/abc.def',
+      '/verificar/3F2A-91C0-7B1E-0000',
+      '/api/anexos',
+    ]) {
+      expect(matches(pathname), pathname).toBe(true);
+    }
+  });
+
   it('páginas, entrega autenticada, ponte pública e a logo continuam passando', () => {
     for (const pathname of [
       '/painel/biblioteca',

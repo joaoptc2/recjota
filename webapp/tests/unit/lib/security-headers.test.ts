@@ -34,8 +34,16 @@ describe('cabeçalhos das páginas de token (publicTokenHeaders, frameAncestors)
     expect(token.replace("frame-ancestors 'none'", "frame-ancestors 'self'")).toBe(base);
   });
 
-  it('a galeria é o prefixo de token; o resto do site (e o link mágico, que tem os seus) não', () => {
-    expect([...PUBLIC_TOKEN_PREFIXES]).toEqual(['/galeria/']);
+  it('galeria e comercial são os prefixos de token; o resto do site (e o link mágico, que tem os seus) não', () => {
+    expect([...PUBLIC_TOKEN_PREFIXES]).toEqual([
+      '/galeria/',
+      '/orcamento/',
+      '/contrato/',
+      '/verificar/',
+    ]);
+    for (const path of ['/orcamento/abc', '/contrato/abc/pdf', '/verificar/ABCD-EFGH']) {
+      expect(isPublicTokenPath(path), path).toBe(true);
+    }
     for (const path of ['/galeria/abc', '/galeria/s/01J0000000000000000000SEG0/midia/x/prova']) {
       expect(isPublicTokenPath(path), path).toBe(true);
     }

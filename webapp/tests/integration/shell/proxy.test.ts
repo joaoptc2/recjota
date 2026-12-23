@@ -478,4 +478,27 @@ describe('proxy.ts: páginas de token (PUBLIC_TOKEN_PREFIXES, ESPEC-FASES-2-4 A.
     );
     expect(control.cookies.get(SESSION_COOKIE)?.value).toBe(token);
   });
+
+  it('as páginas do comercial (orçamento, contrato, verificação; passo C2) saem com os mesmos cabeçalhos e sem renovar a sessão', async () => {
+    const user = await createUser({ role: RoleName.Owner });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const { token } = await createSession(user.id, {}, { now: old });
+    const cookie = `${SESSION_COOKIE}=${encodeURIComponent(token)}`;
+    for (const path of [
+      '/orcamento/AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+      '/orcamento/AbCdEfGhIjKlMnOpQrStUvWxYz012345/pdf',
+      '/contrato/AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+      '/verificar/ABCD-EFGH-JKMN-PQRS',
+    ]) {
+      const response = await proxy(request(path, { cookie }));
+      expect(response.status, path).toBe(200);
+      expectTokenHeaders(response, path);
+      expect(response.headers.get('set-cookie'), path).toBeNull();
+    }
+    for (const path of ['/verificar', '/painel/comercial', '/portal/contratos']) {
+      const response = await proxy(request(path));
+      expect(response.headers.get('x-frame-options'), path).toBe('SAMEORIGIN');
+      expect(response.headers.get('x-robots-tag'), path).toBeNull();
+    }
+  });
 });
