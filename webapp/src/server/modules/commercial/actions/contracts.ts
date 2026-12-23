@@ -44,7 +44,7 @@ import {
 } from '@/shared/rules/commercial/contract-clauses';
 import {
   CONTRACT_FLOW_MESSAGES,
-  contratanteSignerBlockers,
+  contractPartyBlockers,
   signingDeadline,
 } from '@/shared/rules/commercial/contract-flow';
 import {
@@ -54,7 +54,7 @@ import {
   validateContractTerms,
 } from '@/shared/rules/commercial/contract-terms';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
-import { contratadaBlocker } from '@/shared/rules/commercial/quote-blockers';
+import type { ContratadaRequired } from '@/shared/rules/commercial/quote-blockers';
 import { QUOTE_FLOW_MESSAGES } from '@/shared/rules/commercial/quote-flow';
 import { maskEmail, sha256Hex } from '@/shared/rules/evidence';
 import {
@@ -173,19 +173,11 @@ function blockersError(blockers: readonly ContractTermsIssue[]): ValidationError
   });
 }
 
-/**
- * A pendência da contratada para o contrato sair (razão social e CNPJ válido das Configurações →
- * Comercial; o CNPJ nasce em branco e o dono cadastra depois): a mesma regra e o mesmo texto do
- * envio do orçamento (`contratadaBlocker`). O rascunho nasce sem ela; o envio recusa.
- */
-function contratadaIssues(
+/** Razão social e CNPJ das Configurações → Comercial, no formato de `contractPartyBlockers`. */
+function contratadaOf(
   settings: Pick<CommercialSettingsRow, 'contractorLegalName' | 'contractorDocument'>,
-): ContractTermsIssue[] {
-  const blocker = contratadaBlocker({
-    legalName: settings.contractorLegalName,
-    document: settings.contractorDocument,
-  });
-  return blocker === null ? [] : [blocker];
+): ContratadaRequired {
+  return { legalName: settings.contractorLegalName, document: settings.contractorDocument };
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -534,13 +526,15 @@ export async function saveContractDraft(
       warnings: validation.warnings,
       blockers: [
         ...validation.blockers,
-        ...contratanteSignerBlockers({
-          name: signer.name,
-          document: signer.document,
-          documentKind: 'cpf',
-          email: signer.email,
-        }),
-        ...contratadaIssues(settings),
+        ...contractPartyBlockers(
+          {
+            name: signer.name,
+            document: signer.document,
+            documentKind: 'cpf',
+            email: signer.email,
+          },
+          contratadaOf(settings),
+        ),
       ],
       message: CONTRACT_FLOW_MESSAGES.saved,
     };
@@ -610,7 +604,7 @@ export async function sendContractForSignature(
     // com pendência — inclusive a contratada sem razão social ou sem CNPJ válido —, nada sai.
     const blockers = [
       ...validation.blockers,
-      ...contratanteSignerBlockers(
+      ...contractPartyBlockers(
         contratanteSigner === undefined
           ? null
           : {
@@ -619,8 +613,8 @@ export async function sendContractForSignature(
               documentKind: contratanteSigner.documentKind,
               email: contratanteSigner.email,
             },
+        contratadaOf(settings),
       ),
-      ...contratadaIssues(settings),
     ];
     if (blockers.length > 0) {
       throw blockersError(blockers);

@@ -7,6 +7,7 @@ import { isValidCpf } from '../br-document';
 import { formatIn } from '../datetime';
 import type { ContractTerms, ContractTermsIssue } from './contract-terms';
 import { COMMERCIAL_MESSAGES } from './messages';
+import { type ContratadaRequired, contratadaBlocker } from './quote-blockers';
 import { documentCodeOf } from './quote-flow';
 
 /**
@@ -279,6 +280,19 @@ export function contratanteSignerBlockers(
     });
   }
   return issues;
+}
+
+/**
+ * O que impede o envio do contrato além dos termos: o signatário do contratante e a contratada
+ * (razão social e CNPJ válido das Configurações → Comercial; o CNPJ nasce em branco, decisão C-D16,
+ * com o mesmo texto do orçamento). A mesma lista no editor ao abrir, ao salvar e no envio.
+ */
+export function contractPartyBlockers(
+  signer: ContratanteSignerInput | null,
+  contratada: ContratadaRequired | null,
+): ContractTermsIssue[] {
+  const missing = contratadaBlocker(contratada);
+  return [...contratanteSignerBlockers(signer), ...(missing === null ? [] : [missing])];
 }
 
 // ---------------------------------------------------------------------------

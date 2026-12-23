@@ -5,6 +5,7 @@ import {
   contractDocumentsFolder,
   contractFinalFilename,
   contractFinalPdfName,
+  contractPartyBlockers,
   contractPdfFilename,
   contractVersionPdfName,
   contratanteSignerBlockers,
@@ -18,6 +19,7 @@ import {
   signingDeadline,
   verificationSituation,
 } from '@/shared/rules/commercial/contract-flow';
+import { QUOTE_BLOCKER_MESSAGES } from '@/shared/rules/commercial/quote-blockers';
 
 /**
  * Regras puras do contrato depois do rascunho (ESPEC-FASES-2-4, G.2.4, G.2.6, G.2.8 e G.5.6;
@@ -124,6 +126,33 @@ describe('vez de cada signatário (C-D7)', () => {
       ]),
     ).toBe(false);
     expect(earlierPendingCount([{ status: 'declined', signOrder: 1 }], 2)).toBe(1);
+  });
+});
+
+describe('contractPartyBlockers', () => {
+  const ana = {
+    name: 'Ana Souza',
+    document: '529.982.247-25',
+    documentKind: 'cpf',
+    email: 'ana@example.com',
+  };
+
+  it('signatário do contratante e contratada juntos: a mesma lista no editor e no envio', () => {
+    expect(
+      contractPartyBlockers(ana, { legalName: 'RecJota', document: '12.345.678/0001-95' }),
+    ).toEqual([]);
+    // CNPJ em branco (C-D16) ou o da marca, que não fecha o dígito: mesma pendência do orçamento.
+    for (const document of ['', '41.882.106/0001-47']) {
+      expect(contractPartyBlockers(ana, { legalName: 'RecJota', document })).toEqual([
+        { field: 'contratada', message: QUOTE_BLOCKER_MESSAGES.contratada('CNPJ') },
+      ]);
+    }
+    expect(contractPartyBlockers(null, null).map((issue) => issue.field)).toEqual([
+      'signers.contratante.name',
+      'signers.contratante.document',
+      'signers.contratante.email',
+      'contratada',
+    ]);
   });
 });
 

@@ -31,6 +31,7 @@ import {
   contractSignerFormOf,
   contractTermsFormOf,
 } from '@/shared/rules/commercial/contract-editor';
+import { contractPartyBlockers } from '@/shared/rules/commercial/contract-flow';
 import {
   type ContractTermsIssue,
   validateContractTerms,
@@ -176,7 +177,21 @@ async function getContractEditorPage(
     ),
     adjustments: validation.adjustments,
     warnings: validation.warnings,
-    blockers: validation.blockers,
+    // A mesma lista do salvar e do envio: termos, signatário do contratante e contratada (CNPJ).
+    blockers: [
+      ...validation.blockers,
+      ...contractPartyBlockers(
+        contratante === null
+          ? null
+          : {
+              name: contratante.name,
+              document: contratante.document,
+              documentKind: contratante.documentKind,
+              email: contratante.email,
+            },
+        { legalName: settings.contractorLegalName, document: settings.contractorDocument },
+      ),
+    ],
     agencySigner:
       agencySigner === null ? null : { name: agencySigner.name, title: settings.signerTitle },
     canUncheckConsumer: seesEveryClient(ctx),

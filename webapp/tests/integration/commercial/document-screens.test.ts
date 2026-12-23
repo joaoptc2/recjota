@@ -12,6 +12,8 @@ import PortalContractsPage from '@/app/portal/contratos/page';
 import VerifyCodePage from '@/app/verificar/[codigo]/page';
 import VerifyPage from '@/app/verificar/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
+import { getDb } from '@/server/db/client';
+import { commercialSettings } from '@/server/db/schema';
 import { QueueName } from '@/server/jobs/queues';
 import { RoleName } from '@/shared/enums';
 import {
@@ -22,6 +24,7 @@ import {
   CONTRACT_PUBLIC_MESSAGES,
   VERIFY_MESSAGES,
 } from '@/shared/rules/commercial/contract-screens';
+import { contratadaBlocker } from '@/shared/rules/commercial/quote-blockers';
 import {
   contractWorld,
   draftContract,
@@ -34,6 +37,7 @@ import { obliterateQueues } from '../../helpers/failed-jobs';
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
 import { fakeRequest, resetFakeRequest } from '../../helpers/next';
+import { TEST_CONTRACTOR_CNPJ } from '../../helpers/quote-document';
 import { draftQuote } from '../../helpers/quote-flow';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
@@ -142,6 +146,23 @@ describe('telas da agência do orçamento e do contrato (C10b)', () => {
     );
     expect(detail).toContain('data-testid="agency-sign"');
     expect(detail).toContain(CONTRACT_SCREEN_MESSAGES.signAsAgency);
+  });
+
+  it('editor do contrato sem CNPJ da contratada: a pendência aparece ao abrir, antes de salvar (C-D16)', async () => {
+    const world = await contractWorld();
+    const draft = await draftContract(world);
+    await signIn(world.owner.id);
+    const missing = contratadaBlocker({ legalName: 'RecJota', document: '' })?.message ?? '-';
+    const open = () =>
+      markup(ContractEditPage({ ...params({ ulid: draft.contractUlid }), ...query() }));
+
+    await getDb().update(commercialSettings).set({ contractorDocument: '' });
+    const blank = await open();
+    expect(blank).toContain('data-testid="contract-blockers"');
+    expect(blank).toContain(missing);
+
+    await getDb().update(commercialSettings).set({ contractorDocument: TEST_CONTRACTOR_CNPJ });
+    expect(await open()).not.toContain(missing);
   });
 });
 
