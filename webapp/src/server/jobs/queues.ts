@@ -82,6 +82,9 @@ export const JobName = {
   // galerias: provas de encerradas há 90 dias, trilha antiga, pastas e .zip sem registro
   // (agendador `galerias-limpeza`, diário; F.7)
   GalleryCleanup: 'gallery-cleanup',
+  // comercial: PDF com a marca a partir do HTML guardado (versão enviada do orçamento ou comprovante
+  // do aceite), na fila `reports` (um Chromium por vez; ESPEC-FASES-2-4, A.7 e G.7; passo C5)
+  RenderCommercialPdf: 'render-commercial-pdf',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -245,6 +248,12 @@ export const jobDefinitions = {
   },
   [JobName.GalleryRoutines]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.GalleryCleanup]: { queue: QueueName.Default, schema: tickPayload },
+  [JobName.RenderCommercialPdf]: {
+    queue: QueueName.Reports,
+    // Só o tipo e o id da linha (versão do orçamento ou aceite): o job relê o HTML guardado,
+    // confere o hash e grava o PDF uma vez só. O contrato (C7b) acrescenta os tipos dele.
+    schema: z.object({ kind: z.enum(['quote_version', 'quote_receipt']), id }).strict(),
+  },
 } as const satisfies Record<JobName, JobDefinition>;
 
 type Definitions = typeof jobDefinitions;
