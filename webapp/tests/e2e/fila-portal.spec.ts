@@ -585,12 +585,12 @@ test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicia
   const nav = isMobile(page)
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
-  await expect(nav.getByRole('link')).toHaveText([
-    'Seu painel',
-    'Calendário',
-    'Aprovações',
-    'Relatórios',
-  ]);
+  // Fotos (Fase 2) na barra do celular; Relatórios fica no menu do desktop (decisão I2).
+  await expect(nav.getByRole('link')).toHaveText(
+    isMobile(page)
+      ? ['Seu painel', 'Calendário', 'Aprovações', 'Fotos']
+      : ['Seu painel', 'Calendário', 'Aprovações', 'Fotos', 'Relatórios'],
+  );
   await expect(nav.getByRole('link', { name: 'Seu painel' })).toHaveAttribute(
     'aria-current',
     'page',

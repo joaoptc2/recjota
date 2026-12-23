@@ -18,6 +18,7 @@ import {
   approvals,
   clients,
   cloudConnections,
+  galleries,
   invitations,
   mediaAssets,
   mediaFolders,
@@ -55,7 +56,7 @@ import { createFirstOwner } from '@/server/modules/users/actions/create-first-ow
 import { login } from '@/server/modules/users/actions/login';
 import { TEST_META } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
-import { createUser } from '../../helpers/factories';
+import { createGallery, createUser } from '../../helpers/factories';
 import {
   createLaravelFixtureDb,
   type LaravelFixtureDb,
@@ -400,6 +401,22 @@ describe.skipIf(skip)('importador do Laravel', () => {
       owner.id,
     ]);
     expect(await count('clients')).toBe(0);
+    expect(readdirSync(storage.root())).toEqual([]);
+  });
+
+  it('importar num banco com galeria recusa: a galeria só existe com o cliente dela, que o assertEmpty já olha (ESPEC-FASES-2-4 A.16)', async () => {
+    const gallery = await createGallery({ state: 'published' });
+    const report = await runImport(options());
+    expect(report.outcome).toBe('failed');
+    expect(report.failure).toContain('O banco do webapp já tem dados (clients');
+    expect(report.failure).toContain(START_OVER);
+    expect(await count('galleries')).toBe(1);
+    expect(await count('clients')).toBe(1);
+    const [kept] = await getDb()
+      .select({ id: galleries.id })
+      .from(galleries)
+      .where(eq(galleries.id, gallery.id));
+    expect(kept?.id).toBe(gallery.id);
     expect(readdirSync(storage.root())).toEqual([]);
   });
 

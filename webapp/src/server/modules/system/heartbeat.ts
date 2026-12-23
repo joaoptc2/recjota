@@ -13,6 +13,7 @@ import type { Logger } from '@/server/lib/logger';
 import { MailOutbox } from '@/server/modules/notifications/outbox';
 import {
   deliverSystemAlert,
+  diskSpaceAlert,
   expiringTokensAlert,
   failedJobsAlert,
   SYSTEM_ALERT_COOLDOWN_HOURS,
@@ -23,7 +24,15 @@ import {
 import { ConnectionStatus } from '@/shared/enums';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { accountHandle } from '@/shared/rules/posts';
-import { HEARTBEAT_NAME, isHeartbeatStale, TOKEN_ALERT_DAYS } from '@/shared/rules/system-health';
+import {
+  DISK_ALERT_PERCENT,
+  type DiskUsage,
+  diskUsedPercent,
+  HEARTBEAT_NAME,
+  isHeartbeatStale,
+  TOKEN_ALERT_DAYS,
+} from '@/shared/rules/system-health';
+import { readStorageDisk } from './disk';
 import {
   advanceFailedWindow,
   countFailedJobsBetween,
@@ -198,6 +207,8 @@ export interface HeartbeatOutcome {
   failedLinkMails: number | null;
   /** Contas conectadas com o token vencendo em até 3 dias; `null` se a consulta falhou. */
   expiringTokens: number | null;
+  /** Porcentagem usada do volume do `STORAGE_PATH`; `null` se o `statfs` falhou (Fase 2). */
+  diskUsedPercent: number | null;
   alerts: Partial<Record<SystemAlertKind, AlertOutcome>>;
   status: 'ok' | 'erro';
   /** Outro batimento estava em andamento além da espera: este não gravou nem contou nada. */
@@ -211,6 +222,8 @@ export interface HeartbeatDeps {
   logger: Logger;
   /** Espera máxima pela trava do batimento (padrão `HEARTBEAT_RUN_LOCK_WAIT_MS`; testes encurtam). */
   lockWaitMs?: number;
+  /** Leitura do disco do `STORAGE_PATH` (padrão `readStorageDisk`; testes injetam o uso). */
+  readDisk?: () => Promise<DiskUsage | null>;
 }
 
 /**
@@ -283,6 +296,7 @@ function skippedOutcome(): HeartbeatOutcome {
     failedJobs: null,
     failedLinkMails: null,
     expiringTokens: null,
+    diskUsedPercent: null,
     alerts: {},
     status: 'ok',
     skipped: true,
@@ -497,6 +511,22 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
     }
   }
 
+  // Espaço em disco (Fase 2, ESPEC A.17): a partir de 90% usado, o alerta `espaco_em_disco` (com
+  // a trava de 12 h). Leitura que falha não conta como problema do batimento: a Saúde mostra
+  // "indisponível" e o próximo batimento tenta de novo.
+  let diskPercent: number | null = null;
+  const usage = await (deps.readDisk ?? readStorageDisk)().catch((error: unknown) => {
+    log.warn({ err: error }, 'Batimento: não foi possível ler o espaço em disco');
+    return null;
+  });
+  if (usage !== null) {
+    diskPercent = diskUsedPercent(usage);
+    if (diskPercent >= DISK_ALERT_PERCENT) {
+      lines.push(`Disco dos arquivos ${diskPercent}% cheio.`);
+      await send(diskSpaceAlert(usage, diskPercent));
+    }
+  }
+
   const status = problems.length > 0 ? 'erro' : 'ok';
   await getDb()
     .update(systemHeartbeats)
@@ -518,6 +548,7 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
       jobs_falhados: counts?.jobs ?? null,
       emails_com_link_falhos: counts?.linkMails ?? null,
       tokens_vencendo: expiringTokens,
+      disco_usado: diskPercent,
       alertas: alerts,
       status,
     },
@@ -529,6 +560,7 @@ async function runHeartbeatLocked(deps: HeartbeatDeps): Promise<HeartbeatOutcome
     failedJobs: counts?.jobs ?? null,
     failedLinkMails: counts?.linkMails ?? null,
     expiringTokens,
+    diskUsedPercent: diskPercent,
     alerts,
     status,
     lines,

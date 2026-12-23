@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  diskSpaceAlert,
   expiringTokensAlert,
   failedJobsAlert,
+  SYSTEM_ALERT_KINDS,
   workerStoppedAlert,
 } from '@/server/modules/notifications/system';
 import { failedJobErrorExcerpt } from '@/server/modules/system/failed-jobs';
@@ -9,6 +11,12 @@ import {
   AUDIT_RETENTION_DAYS,
   BACKUP_FILENAME,
   backupSizeLabel,
+  DISK_ALERT_PERCENT,
+  DISK_WARN_PERCENT,
+  diskTone,
+  diskUsageFromStatfs,
+  diskUsageHint,
+  diskUsedPercent,
   failedJobRef,
   HEARTBEAT_NAME,
   HEARTBEAT_PATTERN,
@@ -21,6 +29,8 @@ import {
   retentionCutoff,
   retryQueuedMessage,
   SYSTEM_HEALTH_TEXT,
+  storedZipsLabel,
+  stuckProofsLabel,
   tokenDueLabel,
   WORKER_STALE_MINUTES,
 } from '@/shared/rules/system-health';
@@ -278,5 +288,52 @@ describe('montagem dos alertas (textos da VPS)', () => {
     expect(tokens.kind).toBe('tokens_vencendo');
     expect(tokens.title).toBe('2 conta(s) do Instagram param de publicar em breve');
     expect(tokens.message).toContain('@acme (Acme), conta (sem cliente)');
+  });
+});
+
+describe('espaço em disco e galerias na Saúde (Fase 2, ESPEC A.17)', () => {
+  const GB = 1_073_741_824;
+  it('statfs vira uso como o df: usado = blocos - livres; total = usado + disponível (sem a reserva do root)', () => {
+    const usage = diskUsageFromStatfs({ blocks: 100, bfree: 30, bavail: 20, bsize: GB });
+    expect(usage).toEqual({ usedBytes: 70 * GB, totalBytes: 90 * GB, freeBytes: 20 * GB });
+    expect(diskUsedPercent(usage as NonNullable<typeof usage>)).toBe(77);
+    expect(diskUsageHint(usage as NonNullable<typeof usage>)).toBe('70,0 GB usados de 90,0 GB');
+    // bigint (o statfs com { bigint: true }) também serve; volume sem blocos não tem número.
+    expect(
+      diskUsageFromStatfs({ blocks: 10n, bfree: 5n, bavail: 5n, bsize: 4096n })?.totalBytes,
+    ).toBe(40_960);
+    expect(diskUsageFromStatfs({ blocks: 0, bfree: 0, bavail: 0, bsize: 4096 })).toBeNull();
+  });
+
+  it('cor: verde abaixo de 80%, amarelo de 80% a 89%, vermelho a partir de 90% (arredondado para baixo)', () => {
+    expect(DISK_WARN_PERCENT).toBe(80);
+    expect(DISK_ALERT_PERCENT).toBe(90);
+    expect(diskTone(79)).toBe('good');
+    expect(diskTone(80)).toBe('warn');
+    expect(diskTone(89)).toBe('warn');
+    expect(diskTone(90)).toBe('alert');
+    // 89,9% ainda é 89 (amarelo): a mesma conta decide a cor e o número da tela.
+    expect(diskUsedPercent({ usedBytes: 899, totalBytes: 1000, freeBytes: 101 })).toBe(89);
+    expect(diskUsedPercent({ usedBytes: 1000, totalBytes: 1000, freeBytes: 0 })).toBe(100);
+  });
+
+  it('textos da linha "Galerias": prévias presas há mais de 15 min e os .zip guardados em MB', () => {
+    expect(stuckProofsLabel(0)).toBe('Prévias aguardando há mais de 15 min: 0');
+    expect(stuckProofsLabel(3)).toBe('Prévias aguardando há mais de 15 min: 3');
+    expect(storedZipsLabel(2, 432_537_600)).toBe('Arquivos .zip guardados: 2 (412,5 MB)');
+    expect(storedZipsLabel(0, 0)).toBe('Arquivos .zip guardados: 0 (0,0 MB)');
+  });
+
+  it('alerta espaco_em_disco: porcentagem, usado, total e livre, sem cliente no texto', () => {
+    const alert = diskSpaceAlert(
+      { usedBytes: 92 * GB, totalBytes: 100 * GB, freeBytes: 8 * GB },
+      92,
+    );
+    expect(alert.kind).toBe(SYSTEM_ALERT_KINDS.DiskSpace);
+    expect(alert.kind).toBe('espaco_em_disco');
+    expect(alert.title).toBe('O disco do servidor está 92% cheio');
+    expect(alert.message).toContain('92,0 GB usados de 100,0 GB; restam 8,0 GB');
+    expect(alert.action).toContain('Saúde do sistema');
+    expect(alert.clientUlids).toBeUndefined();
   });
 });

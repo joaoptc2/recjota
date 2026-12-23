@@ -181,7 +181,9 @@ describe('seção Saúde do sistema', () => {
     await createSocialAccount({
       clientId: client.id,
       username: 'longe.de.vencer',
-      tokenExpiresAt: new Date('2026-12-30T15:00:00Z'),
+      // Longe dos dois relógios do teste (o NOW do painel e o de verdade da página): uma data fixa
+      // (2026-12-30) virou "vence em 7 dias" quando o calendário passou de 23/12/2026.
+      tokenExpiresAt: new Date(Math.max(NOW.getTime(), Date.now()) + 60 * 24 * 60 * 60 * 1000),
     });
 
     const panel = await getSystemHealthPanel(ctx, NOW);

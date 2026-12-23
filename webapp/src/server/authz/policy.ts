@@ -1,7 +1,7 @@
 import 'server-only';
 import { ForbiddenError } from '@/server/lib/errors';
 import type { RequestContext } from './context';
-import { type Permission, rolesHavePermission } from './permissions';
+import { type AnyPermission, rolesHavePermission } from './permissions';
 import { seesEveryClient as userSeesEveryClient } from './roles';
 import { canAccessClient } from './tenancy';
 
@@ -27,22 +27,22 @@ export function reachesClient(ctx: RequestContext, clientId: number | null | und
   return canAccessClient(ctx, clientId);
 }
 
-/** O papel de quem age tem a permissão? */
-export function hasPermission(ctx: RequestContext, permission: Permission): boolean {
+/** O papel de quem age tem a permissão (do catálogo do Laravel ou do webapp)? */
+export function hasPermission(ctx: RequestContext, permission: AnyPermission): boolean {
   return ctx.system || rolesHavePermission(ctx.roles, permission);
 }
 
 /** `allows` do TenantAware: alcança o cliente **e** tem a permissão (AUTH-133). */
 export function allows(
   ctx: RequestContext,
-  permission: Permission,
+  permission: AnyPermission,
   clientId: number | null | undefined,
 ): boolean {
   return reachesClient(ctx, clientId) && hasPermission(ctx, permission);
 }
 
 /** Ações sem registro (listar, criar): usuário ativo com a permissão (AUTH-134). */
-export function allowsGlobally(ctx: RequestContext, permission: Permission): boolean {
+export function allowsGlobally(ctx: RequestContext, permission: AnyPermission): boolean {
   if (ctx.system) {
     return true;
   }

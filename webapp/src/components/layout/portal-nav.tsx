@@ -13,8 +13,8 @@ import { NavLink } from './nav-link';
 
 /**
  * Navegação do portal (TELAS-027, TELAS-035 a TELAS-037): "Seu painel",
- * Calendário (Fase 1, ARQUITETURA §34), Aprovações e Relatórios; Arquivos e
- * Solicitações aparecem como "em breve", como no Laravel. O item ativo é marcado (no Laravel nunca era,
+ * Calendário (Fase 1, ARQUITETURA §34), Aprovações, Fotos (Fase 2, as
+ * galerias) e Relatórios; Solicitações aparece como "em breve", como no Laravel. O item ativo é marcado (no Laravel nunca era,
  * TELAS-210). O servidor passa as chaves que o usuário pode abrir. O item
  * tocado mostra a espera até a tela nova chegar (`NavLink`, ARQUITETURA §15).
  */

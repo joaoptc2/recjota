@@ -4,6 +4,8 @@ import { settingPolicy, systemHeartbeatPolicy } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
 import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates';
 import { instagramEnabled } from '@/server/lib/features';
+import { createLogger } from '@/server/lib/logger';
+import { readGalleryHealth } from '@/server/modules/galleries/health';
 import {
   CLI_RUN,
   restoreListArg,
@@ -16,15 +18,23 @@ import {
   backupCountLabel,
   backupSizeLabel,
   backupsUnreadableLabel,
+  type DiskTone,
+  diskTone,
+  diskUsageHint,
+  diskUsedPercent,
   failedJobMeta,
+  GALLERY_HEALTH_TEXT,
   isBackupStale,
   isHeartbeatStale,
   lastBackupLabel,
   SYSTEM_HEALTH_TEXT,
+  storedZipsLabel,
+  stuckProofsLabel,
   TOKEN_PANEL_DAYS,
   tokenDueLabel,
 } from '@/shared/rules/system-health';
 import { listBackups } from './backups';
+import { readStorageDisk } from './disk';
 import { readQueueHealth } from './failed-jobs';
 import { connectedAccountsExpiringWithin, readHeartbeat } from './heartbeat';
 
@@ -90,6 +100,28 @@ export type HealthPublishingView =
   | { state: 'ok' }
   | { state: 'pending' | 'invalid'; text: string; command: string };
 
+/**
+ * A linha "Galerias" (Fase 2, ESPEC A.17): prévias que esperam há mais de 15 min (amarelo acima
+ * de 0) e os .zip guardados. `available: false` se a consulta falhou (a página não cai).
+ */
+export type HealthGalleriesView =
+  | { available: true; stuckProofs: number; stuckText: string; zipsText: string }
+  | { available: false; message: string };
+
+/**
+ * "Espaço em disco" do volume do `STORAGE_PATH` (Fase 2, ESPEC A.17): porcentagem usada com a cor
+ * (amarelo ≥ 80%, vermelho ≥ 90%) e "{usado} usados de {total}"; `null` no valor ("indisponível")
+ * se o `statfs` falhar.
+ */
+export interface HealthDiskView {
+  value: string | null;
+  percent: number | null;
+  tone: DiskTone | 'default';
+  hint: string;
+}
+
+const log = createLogger({ component: 'system-health' });
+
 export interface SystemHealthPanel {
   /** Vem primeiro: com a publicação suspensa, nada sai, por mais que o resto esteja verde. */
   publishing: HealthPublishingView;
@@ -97,6 +129,8 @@ export interface SystemHealthPanel {
   heartbeat: HealthHeartbeatView;
   queue: HealthQueueView;
   tokens: HealthTokensView;
+  galleries: HealthGalleriesView;
+  disk: HealthDiskView;
   /** Só para quem tem `viewAny` em Setting (no Laravel, a mesma tela; aqui conferido à parte). */
   backups: HealthBackupsView | null;
   canRetry: boolean;
@@ -121,13 +155,20 @@ export async function getSystemHealthPanel(
   const timeZone = resolveTimeZone(ctx.user?.timezone);
   const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
   const automatic = instagramEnabled();
-  const [beat, queue, accounts, backups, restoreList] = await Promise.all([
-    readHeartbeat(),
-    readQueueHealth(),
-    automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
-    canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
-    restoreListState(),
-  ]);
+  const [beat, queue, accounts, backups, restoreList, galleryHealth, diskUsage] = await Promise.all(
+    [
+      readHeartbeat(),
+      readQueueHealth(),
+      automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
+      canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
+      restoreListState(),
+      readGalleryHealth(ctx, now).catch((error: unknown) => {
+        log.warn({ err: error }, 'Saúde do sistema: não foi possível ler as galerias');
+        return null;
+      }),
+      readStorageDisk(),
+    ],
+  );
 
   const publishing: HealthPublishingView =
     restoreList.kind === 'pending'
@@ -179,6 +220,32 @@ export async function getSystemHealthPanel(
     })),
   };
 
+  const galleriesView: HealthGalleriesView =
+    galleryHealth === null
+      ? { available: false, message: GALLERY_HEALTH_TEXT.galleriesUnavailable }
+      : {
+          available: true,
+          stuckProofs: galleryHealth.stuckProofs,
+          stuckText: stuckProofsLabel(galleryHealth.stuckProofs),
+          zipsText: storedZipsLabel(galleryHealth.storedZips, galleryHealth.storedZipBytes),
+        };
+
+  const diskPercent = diskUsage === null ? null : diskUsedPercent(diskUsage);
+  const disk: HealthDiskView =
+    diskUsage === null || diskPercent === null
+      ? {
+          value: null,
+          percent: null,
+          tone: 'default',
+          hint: GALLERY_HEALTH_TEXT.diskUnavailableHint,
+        }
+      : {
+          value: `${diskPercent}%`,
+          percent: diskPercent,
+          tone: diskTone(diskPercent),
+          hint: diskUsageHint(diskUsage),
+        };
+
   let backupsView: HealthBackupsView | null = null;
   if (backups !== null) {
     if (backups.status === 'ok') {
@@ -224,6 +291,8 @@ export async function getSystemHealthPanel(
     heartbeat,
     queue: queueView,
     tokens,
+    galleries: galleriesView,
+    disk,
     backups: backupsView,
     canRetry: can(ctx, settingPolicy, 'create'),
   };

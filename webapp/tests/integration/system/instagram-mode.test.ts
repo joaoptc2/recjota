@@ -20,6 +20,11 @@ import { mailsTo, useInlineMail } from '../../helpers/mail';
 import { fakeRequest, resetFakeRequest } from '../../helpers/next';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+// Componentes cliente com useRouter (logo da marca d'água das galerias) fora do roteador do Next.
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: () => undefined }),
+}));
 
 /**
  * Saúde do sistema e batimento com a publicação automática desligada (Fase 1; ARQUITETURA §34):

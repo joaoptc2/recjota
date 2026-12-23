@@ -2,9 +2,15 @@ import 'server-only';
 import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext, getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formText } from '@/server/lib/action-result';
-import { PayloadTooLargeError, ValidationError } from '@/server/lib/errors';
+import { DomainError, PayloadTooLargeError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
 import { assertSameOrigin } from '@/server/lib/request-guards';
+import {
+  attachUploadedItem,
+  type GalleryUploadRole,
+  parseGalleryUploadRole,
+  resolveGalleryUploadTarget,
+} from '@/server/modules/galleries/actions/items';
 import { UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
 import { deleteMediaAssets } from './actions/delete-media';
@@ -34,6 +40,8 @@ export interface UploadedMediaData {
   ulid: string;
   filename: string;
   duplicate: boolean;
+  /** Com `?galeria=`: a foto entrou na galeria (ou foi pareada como editada). */
+  attached?: boolean;
 }
 
 function decodeFilename(raw: string | null): string | null {
@@ -58,6 +66,12 @@ function failure(message: string, status: number): ActionResult<UploadedMediaDat
  * mensagem), destino e permissão (403/404) e nome — tudo **antes** de ler o
  * corpo —, depois o corpo em stream para a pasta temporária com teto de
  * 100 MB (acima: 413 com a mensagem, sem ler o resto) e o caso de uso.
+ *
+ * Com `galeria=<ulid>` (e `papel=final` para as editadas), também antes de ler o corpo: a galeria
+ * existe, é do mesmo cliente e a pessoa pode montá-la (ESPEC-FASES-2-4, F.9). Gravada a mídia
+ * (duplicata inclusive), ela entra na galeria (`attachUploadedItem`); a recusa da galeria (escolha
+ * já enviada, galeria encerrada, teto) volta com a mensagem dela e o status — a foto ficou na
+ * biblioteca, e a mensagem diz isso.
  */
 export async function uploadMediaRequest(
   request: Request,
@@ -75,7 +89,13 @@ export async function uploadMediaRequest(
     const url = new URL(request.url);
     clientUlid = url.searchParams.get('cliente') ?? '';
     const folderUlid = url.searchParams.get('pasta') || null;
-    await resolveUploadTarget(ctx, { clientUlid, folderUlid });
+    const target = await resolveUploadTarget(ctx, { clientUlid, folderUlid });
+    const galleryUlid = url.searchParams.get('galeria') || null;
+    let galleryRole: GalleryUploadRole | null = null;
+    if (galleryUlid !== null) {
+      galleryRole = parseGalleryUploadRole(url.searchParams.get('papel'));
+      await resolveGalleryUploadTarget(ctx, { galleryUlid, clientId: target.client.id });
+    }
     const filename = uploadDisplayName(decodeFilename(request.headers.get(UPLOAD_FILENAME_HEADER)));
 
     bodyRead = true;
@@ -86,6 +106,38 @@ export async function uploadMediaRequest(
     const file = received;
     received = null;
     const result = await storeUploadedMedia(ctx, { clientUlid, folderUlid, filename, file });
+    if (galleryUlid !== null && galleryRole !== null) {
+      try {
+        const attached = await attachUploadedItem(
+          ctx,
+          { galleryUlid, role: galleryRole },
+          {
+            asset: {
+              id: result.asset.id,
+              ulid: result.asset.ulid,
+              filename,
+              mimeType: result.asset.mimeType,
+            },
+            duplicate: result.duplicate,
+          },
+        );
+        return {
+          ok: true,
+          message: attached.message,
+          data: {
+            ulid: result.asset.ulid,
+            filename: result.asset.filename,
+            duplicate: result.duplicate,
+            attached: attached.attached,
+          },
+        };
+      } catch (error) {
+        if (error instanceof DomainError && error.status !== 403) {
+          return failure(error.message, error.status);
+        }
+        throw error;
+      }
+    }
     return {
       ok: true,
       message: result.message,

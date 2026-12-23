@@ -11,9 +11,12 @@ import { withTransaction } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
-import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
+import {
+  revokedPublicLinksTotal,
+  revokePublicLinksOfEmail,
+} from '@/server/modules/public-links/revoke';
 import { SET_USER_ACTIVE_MESSAGES, setUserActiveSchema } from '@/shared/schemas/users';
-import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
+import { MESSAGES, OWNER_GUARD_LOCK, revokedLinksNoun } from '../rules';
 
 /**
  * Desativa/reativa um usuário da agência (ToggleUserActive do Laravel,
@@ -123,8 +126,8 @@ export async function toggleUserActive(
       throw new NotFoundError(MESSAGES.userNotFound);
     }
     const revokedLinks = updated.isActive
-      ? 0
-      : await revokeValidLinksOfEmail(tx, { email: updated.email, clientIds: 'all', now });
+      ? { approvalLinks: 0, galleryLinks: 0 }
+      : await revokePublicLinksOfEmail(tx, { email: updated.email, clientIds: 'all', now });
     await auditModelChange(
       {
         model: 'User',
@@ -141,8 +144,8 @@ export async function toggleUserActive(
       user: toAuthUser(updated),
       message: updated.isActive
         ? MESSAGES.userReactivated(updated.name)
-        : revokedLinks > 0
-          ? MESSAGES.userDeactivatedLinksRevoked(updated.name)
+        : revokedPublicLinksTotal(revokedLinks) > 0
+          ? MESSAGES.userDeactivatedLinksRevoked(updated.name, revokedLinksNoun(revokedLinks))
           : MESSAGES.userDeactivated(updated.name),
       changed: true,
     };

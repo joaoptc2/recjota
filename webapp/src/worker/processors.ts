@@ -8,6 +8,9 @@ import { processSendMail } from '@/server/mail/processor';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { runCloudImport } from '@/server/modules/cloud/import';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
+import { buildGalleryZip } from '@/server/modules/galleries/downloads';
+import { generateGalleryProof } from '@/server/modules/galleries/proofs';
+import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/galleries/routines';
 import { refreshInstagramTokens } from '@/server/modules/instagram/token-refresh';
 import { processInstagramWebhook } from '@/server/modules/instagram/webhook';
 import { withoutLinesIfClientErased } from '@/server/modules/lgpd/erase';
@@ -78,6 +81,15 @@ export const processors: ProcessorRegistry = {
   [JobName.GenerateMediaDerivatives]: (data, { logger }) =>
     generateMediaDerivatives(data.assetId, logger),
   [JobName.CleanupTempMedia]: (_data, { logger }) => cleanupTemporaryMedia(new Date(), logger),
+  // Galerias: prova e grade de uma foto (fila `galleries`, uma por vez; ESPEC-FASES-2-4, F.7).
+  [JobName.GenerateGalleryProof]: (data, { logger }) =>
+    generateGalleryProof(data.itemId, data.watermarkHash, logger),
+  // Galerias: .zip das fotos liberadas (fila `deliveries`, um por vez; falha vai para "Jobs falhados").
+  [JobName.BuildGalleryZip]: (data, { logger }) => buildGalleryZip(data.downloadId, logger),
+  // Galerias: lembretes, prazo vencido, validade, vencidas, .zip e prévias presas (só contagens no
+  // resultado; param com a lista do posts:before-restore pendente; ESPEC-FASES-2-4, A.11).
+  [JobName.GalleryRoutines]: (_data, { logger }) => runGalleryRoutines({ logger }),
+  [JobName.GalleryCleanup]: (_data, { logger }) => runGalleryCleanup({ logger }),
   [JobName.RemindPendingApprovals]: (data, { logger }) =>
     remindPendingApprovals({ hours: data.hours, logger }),
   [JobName.PurgeExpiredSessions]: (_data, { logger }) => runSessionCleanup(logger),

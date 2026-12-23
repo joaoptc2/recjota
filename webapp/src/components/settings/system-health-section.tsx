@@ -4,7 +4,11 @@ import { ActionButton } from '@/components/feedback/page-feedback';
 import { Stat } from '@/components/ui/display';
 import type { SystemHealthPanel } from '@/server/modules/system/queries';
 import { INSTAGRAM_MODE_TEXT } from '@/shared/rules/instagram-mode';
-import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
+import {
+  DISK_WARN_PERCENT,
+  GALLERY_HEALTH_TEXT,
+  SYSTEM_HEALTH_TEXT,
+} from '@/shared/rules/system-health';
 
 /**
  * "Saúde do sistema" de Configurações (a seção do Blade do `AgencySettings`, adaptada ao worker
@@ -16,7 +20,9 @@ import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
  * quebra em qualquer ponto (`min-w-0` + `overflow-wrap: anywhere`): a 390 px nada alarga a tela.
  */
 export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
-  const { publishing, automaticPublishing, heartbeat, queue, tokens, backups } = panel;
+  const { publishing, automaticPublishing, heartbeat, queue, tokens, galleries, disk, backups } =
+    panel;
+  const diskFilling = disk.percent !== null && disk.percent >= DISK_WARN_PERCENT;
   return (
     <section className="card" aria-labelledby="saude-do-sistema" data-testid="system-health">
       <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -91,6 +97,81 @@ export function SystemHealthSection({ panel }: { panel: SystemHealthPanel }) {
           }
         />
       </div>
+
+      <div className="grid grid-cols-1 gap-3 px-4 pb-4 sm:grid-cols-2 sm:gap-4">
+        <Stat
+          className="min-w-0 [overflow-wrap:anywhere]"
+          testId="disk-stat"
+          label={GALLERY_HEALTH_TEXT.diskLabel}
+          value={disk.value}
+          tone={disk.tone}
+          hint={disk.hint}
+        />
+        <div className="card min-w-0 p-4 [overflow-wrap:anywhere]" data-testid="galleries-health">
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {GALLERY_HEALTH_TEXT.galleriesTitle}
+          </p>
+          {galleries.available ? (
+            <ul className="mt-1 space-y-1 text-sm">
+              <li
+                className={
+                  galleries.stuckProofs > 0
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-slate-700 dark:text-slate-200'
+                }
+                data-testid={galleries.stuckProofs > 0 ? 'stuck-proofs-warn' : 'stuck-proofs'}
+              >
+                {galleries.stuckText}
+              </li>
+              <li className="text-slate-700 dark:text-slate-200" data-testid="stored-zips">
+                {galleries.zipsText}
+              </li>
+              {galleries.stuckProofs > 0 && (
+                <li className="text-xs text-slate-500 dark:text-slate-400">
+                  {GALLERY_HEALTH_TEXT.stuckProofsAdvice}
+                </li>
+              )}
+            </ul>
+          ) : (
+            <p
+              className="mt-1 text-sm text-slate-600 dark:text-slate-300"
+              data-testid="galleries-unavailable"
+            >
+              {galleries.message}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {diskFilling && disk.percent !== null && (
+        <div
+          className={
+            disk.tone === 'alert'
+              ? 'mx-4 mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm [overflow-wrap:anywhere] dark:border-rose-900 dark:bg-rose-950/60'
+              : 'mx-4 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm [overflow-wrap:anywhere] dark:border-amber-900 dark:bg-amber-950/60'
+          }
+          data-testid={disk.tone === 'alert' ? 'disk-full' : 'disk-filling'}
+        >
+          <p
+            className={
+              disk.tone === 'alert'
+                ? 'font-semibold text-rose-900 dark:text-rose-200'
+                : 'font-semibold text-amber-900 dark:text-amber-200'
+            }
+          >
+            {GALLERY_HEALTH_TEXT.diskFullTitle(disk.percent)}
+          </p>
+          <p
+            className={
+              disk.tone === 'alert'
+                ? 'mt-0.5 text-rose-800 dark:text-rose-300'
+                : 'mt-0.5 text-amber-800 dark:text-amber-300'
+            }
+          >
+            {GALLERY_HEALTH_TEXT.diskFullText}
+          </p>
+        </div>
+      )}
 
       {heartbeat.state === 'never' && (
         <div

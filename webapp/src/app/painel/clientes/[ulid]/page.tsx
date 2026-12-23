@@ -10,6 +10,7 @@ import {
 } from '@/app/_actions/users';
 import { ClientDataSection } from '@/components/clients/client-data-section';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { GalleryCard } from '@/components/galleries/admin/gallery-card';
 import { CloudConnectionsSection } from '@/components/integrations/cloud-connections-section';
 import { InstagramAccountsSection } from '@/components/integrations/instagram-accounts-section';
 import { BackLink } from '@/components/layout/back-link';
@@ -25,6 +26,7 @@ import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
 import { getClientCloudSection } from '@/server/modules/cloud/queries';
+import { loadClientGalleriesSection } from '@/server/modules/galleries/pages';
 import { getClientInstagramSection } from '@/server/modules/instagram/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -80,6 +82,7 @@ export default async function ClientPage({
     ? await withPageErrors(() => getClientInstagramSection(ctx, ulid))
     : null;
   const cloud = await withPageErrors(() => getClientCloudSection(ctx, ulid));
+  const galleries = await withPageErrors(() => loadClientGalleriesSection(ctx, ulid));
   const query = await searchParams;
   // Retorno do OAuth (Instagram e nuvem): aviso de leitura única do usuário (`?retorno=`, seção 24).
   const flash = ctx.user === null ? null : await takeFlash(ctx.user.id, query[FLASH_PARAM]);
@@ -305,6 +308,53 @@ export default async function ClientPage({
               </section>
             )}
 
+            {galleries !== null && (
+              <section
+                className="card min-w-0 lg:col-span-3"
+                aria-labelledby="galerias"
+                data-testid="client-galleries"
+              >
+                <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                  <h2 id="galerias" className="text-sm font-semibold">
+                    Galerias
+                  </h2>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {galleries.rows.length > 0 && (
+                      <Link
+                        href={galleries.listHref}
+                        className="text-xs font-medium text-brand-700 underline underline-offset-2 dark:text-brand-300"
+                      >
+                        Ver todas
+                      </Link>
+                    )}
+                    {galleries.createHref !== null && (
+                      <LinkButton
+                        href={galleries.createHref}
+                        className="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs"
+                      >
+                        Nova galeria
+                      </LinkButton>
+                    )}
+                  </div>
+                </header>
+                {galleries.rows.length === 0 ? (
+                  <EmptyState title="Nenhuma galeria ainda">
+                    {galleries.createHref !== null
+                      ? 'Crie a primeira em "Nova galeria" e envie as fotos da sessão. O cliente escolhe pelo link, com marca d\'água nas prévias.'
+                      : 'Quando a equipe criar uma galeria para este cliente, ela aparece aqui.'}
+                  </EmptyState>
+                ) : (
+                  <ul className="grid grid-cols-1 gap-3 p-4 lg:grid-cols-2">
+                    {galleries.rows.map((row) => (
+                      <li key={row.ulid} className="min-w-0">
+                        <GalleryCard gallery={row} showClient={false} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
             {detail.permissions.update && (
               <ClientDataSection
                 clientUlid={detail.ulid}
@@ -367,7 +417,7 @@ export default async function ClientPage({
                             confirm={
                               member.isAgency
                                 ? `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir.`
-                                : `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação enviados a ela para este cliente deixam de valer.`
+                                : `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação e de galeria enviados a ela para este cliente deixam de valer.`
                             }
                             confirmLabel="Remover acesso"
                           >

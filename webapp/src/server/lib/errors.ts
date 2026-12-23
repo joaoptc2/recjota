@@ -31,6 +31,35 @@ export class NotFoundError extends DomainError {
 }
 
 /**
+ * O pedido esbarrou no estado atual do registro (409): outra pessoa salvou antes
+ * (`lock_version`), a escolha já foi enviada, o preço mudou durante a revisão. A mensagem diz o
+ * que mudou e o que fazer (recarregar, conferir, reabrir). Criado nas Fases 2 a 4
+ * (ESPEC-FASES-2-4, B5); a mudança de status ilegal continua com `InvalidStateTransition`.
+ */
+export class ConflictError extends DomainError {
+  constructor(
+    message = 'Esta página ficou desatualizada: outra pessoa mudou este registro enquanto você trabalhava. Recarregue a página e tente de novo.',
+    options: Omit<DomainErrorOptions, 'status'> = {},
+  ) {
+    super(message, { code: 'conflict', ...options, status: 409 });
+  }
+}
+
+/**
+ * O que foi pedido existiu, mas não vale mais (410): link substituído, arquivo .zip vencido,
+ * galeria encerrada numa ação ou arquivo. A página pública responde 200 com o estado na tela;
+ * o 410 é das Server Actions e dos route handlers (ESPEC-FASES-2-4, A.4).
+ */
+export class GoneError extends DomainError {
+  constructor(
+    message = 'Isto não está mais disponível. Peça um link novo a quem enviou ou volte para a página inicial.',
+    options: Omit<DomainErrorOptions, 'status'> = {},
+  ) {
+    super(message, { code: 'gone', ...options, status: 410 });
+  }
+}
+
+/**
  * Serviço interno (Redis, fila) fora do ar ou sem responder a tempo (503).
  * A falha é fechada: sem o Redis não há limite de tentativas, então o login
  * e as demais telas que dependem dele recusam em vez de seguir sem proteção.

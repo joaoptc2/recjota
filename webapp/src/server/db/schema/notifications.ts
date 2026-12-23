@@ -63,7 +63,8 @@ export const pushSubscriptions = pgTable(
  * Tipos de notificação gravados em `notifications.type`: o nome da classe do
  * Laravel sem o namespace (`App\Notifications\PostAwaitingApproval` →
  * `PostAwaitingApproval`). O importador converte com
- * `LARAVEL_NOTIFICATION_CLASSES`.
+ * `LARAVEL_NOTIFICATION_CLASSES`. Os tipos das áreas que só o webapp tem (galerias na Fase 2)
+ * vêm depois e ficam fora do mapa do importador (`LARAVEL_NOTIFICATION_TYPES`).
  */
 export const NotificationType = Object.freeze({
   PostAwaitingApproval: 'PostAwaitingApproval',
@@ -77,12 +78,33 @@ export const NotificationType = Object.freeze({
   MonthlyReportReady: 'MonthlyReportReady',
   SystemAlert: 'SystemAlert',
   // `UserInvited` não grava em `notifications` (só e-mail, para endereço avulso, APROVACAO-149).
+  // Só do webapp (ESPEC-FASES-2-4, F.3.3): `data` sempre com `client_ulid` e `gallery_ulid`.
+  GallerySelectionSubmitted: 'GallerySelectionSubmitted',
+  GalleryDeadlinePassed: 'GalleryDeadlinePassed',
 } as const);
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
+
+/**
+ * Os tipos que existem como classe em `../app/Notifications` (ESPEC-FASES-2-4, C-8): só estes
+ * entram no mapa do importador. Um tipo novo do webapp acrescentado acima não vira classe PHP
+ * inexistente.
+ */
+export const LARAVEL_NOTIFICATION_TYPES = Object.freeze([
+  NotificationType.PostAwaitingApproval,
+  NotificationType.ApprovalDeadlineApproaching,
+  NotificationType.ApprovalDecided,
+  NotificationType.PostPublished,
+  NotificationType.PostPublishFailed,
+  NotificationType.PostRescheduledByQuota,
+  NotificationType.SocialAccountExpired,
+  NotificationType.CloudConnectionExpired,
+  NotificationType.MonthlyReportReady,
+  NotificationType.SystemAlert,
+] as const satisfies readonly NotificationType[]);
 
 export const LARAVEL_NOTIFICATION_CLASSES: Readonly<Record<string, NotificationType>> =
   Object.freeze(
     Object.fromEntries(
-      Object.values(NotificationType).map((type) => [`App\\Notifications\\${type}`, type]),
+      LARAVEL_NOTIFICATION_TYPES.map((type) => [`App\\Notifications\\${type}`, type]),
     ),
   );

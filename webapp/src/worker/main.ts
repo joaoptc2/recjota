@@ -55,6 +55,10 @@ export const QUEUE_CONCURRENCY: Record<QueueName, number> = {
   reports: 1,
   // Só o batimento (rápido): fila própria para nunca esperar atrás da `default` (§29).
   system: 1,
+  // Provas das galerias (sharp, CPU): uma por vez, para não disputar o processador com o web.
+  galleries: 1,
+  // .zip das entregas (E/S de disco): um por vez.
+  deliveries: 1,
 };
 
 /** Tempo limite do encerramento: passado ele, o processo sai à força, com código 1. */

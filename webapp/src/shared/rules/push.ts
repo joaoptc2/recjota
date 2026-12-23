@@ -1,4 +1,5 @@
 import { queueHref } from '../approval-queue-view';
+import { GALLERY_ROUTES } from '../galleries-view';
 import { POST_ROUTES } from '../posts-view';
 import { captionExcerpt } from './approvals';
 import { limitText } from './text';
@@ -82,6 +83,48 @@ export function publishFailedPush(input: PostPushInput): PushMessage {
     `${captionExcerpt(input.caption, 90, input.typeLabel)}: abra o post para ver o motivo e reagendar.`,
     POST_ROUTES.show(input.postUlid),
     `falha-${input.postUlid}-v${input.version}`,
+  );
+}
+
+/**
+ * "Escolha recebida — {cliente}" para a equipe (ESPEC-FASES-2-4, F.9): leva à aba "Escolha" da
+ * galeria no painel; a `tag` com o ULID e a rodada não empilha avisos do mesmo envio.
+ */
+export function gallerySubmittedPush(input: {
+  clientName: string;
+  galleryTitle: string;
+  galleryUlid: string;
+  round: number;
+  itemCount: number;
+}): PushMessage {
+  const count = input.itemCount === 1 ? '1 foto' : `${input.itemCount} fotos`;
+  return message(
+    `Escolha recebida — ${input.clientName}`,
+    `${count} em "${input.galleryTitle}". Abra para copiar os nomes e preparar a entrega.`,
+    GALLERY_ROUTES.show(input.galleryUlid, 'escolha'),
+    `galeria-${input.galleryUlid}-r${input.round}`,
+  );
+}
+
+/**
+ * "Prazo de escolha vencido — {cliente}" para a equipe (ESPEC-FASES-2-4, G-D8 e F.7): a rotina das
+ * galerias avisa uma vez quando o prazo passa sem a escolha enviada. Leva à aba "Atividade" (quem
+ * abriu, quem falta); a `tag` com o ULID e a rodada não empilha avisos da mesma galeria.
+ */
+export function galleryDeadlinePassedPush(input: {
+  clientName: string;
+  galleryTitle: string;
+  galleryUlid: string;
+  round: number;
+  locked: boolean;
+}): PushMessage {
+  return message(
+    `Prazo de escolha vencido — ${input.clientName}`,
+    input.locked
+      ? `"${input.galleryTitle}": a escolha travou. Registre a escolha pela agência ou dê um novo prazo nas configurações da galeria.`
+      : `"${input.galleryTitle}" continua aberta sem a escolha enviada. Lembre o cliente pelo WhatsApp.`,
+    GALLERY_ROUTES.show(input.galleryUlid, 'atividade'),
+    `galeria-prazo-${input.galleryUlid}-r${input.round}`,
   );
 }
 

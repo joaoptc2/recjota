@@ -1,14 +1,21 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
-import { approvals, clients, posts } from '@/server/db/schema';
+import { approvals, clients, galleries, gallerySubmissions, posts } from '@/server/db/schema';
 import { submitPostForApproval } from '@/server/modules/approvals/actions/submit';
+import { enterGallery } from '@/server/modules/galleries/access';
+import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { eraseClient } from '@/server/modules/lgpd/erase';
 import { approvalScenario, readyPost } from '../../helpers/approvals';
+import { TEST_META } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
+import { createGallery, createGalleryItem, createGalleryReviewer } from '../../helpers/factories';
 import { holdLock, settle, sqlState, waitForLockWaiters } from '../../helpers/locks';
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
+import { resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
 /**
  * Ordem das travas da exclusão definitiva (ARQUITETURA §30 e §21): as linhas do cliente que os
@@ -25,6 +32,7 @@ describe('exclusão definitiva: ordem das travas', () => {
   beforeEach(async () => {
     await resetDb();
     await resetRedis();
+    resetFakeRequest();
   });
 
   it('exclusão × "Enviar para aprovação" do mesmo cliente ao mesmo tempo: sem impasse; o cliente sai e o envio que chegou depois recebe "não existe" (o post antes do cliente, a ordem dos casos de uso)', async () => {
@@ -61,5 +69,60 @@ describe('exclusão definitiva: ordem das travas', () => {
     expect(await db.select().from(clients).where(eq(clients.id, s.client.id))).toEqual([]);
     expect(await db.select().from(posts).where(eq(posts.id, post.id))).toEqual([]);
     expect(await db.select().from(approvals)).toEqual([]);
+  });
+
+  it('exclusão × "Enviar escolha" da galeria do mesmo cliente ao mesmo tempo: sem impasse; o cliente sai e o envio que chegou depois recebe "não existe" (a galeria antes do cliente, a ordem dos casos de uso das galerias — ESPEC A.14)', async () => {
+    const s = await approvalScenario();
+    if (s.approver === undefined) {
+      throw new Error('cenário sem aprovador');
+    }
+    const gallery = await createGallery({
+      clientId: s.client.id,
+      state: 'published',
+      includedCount: null,
+    });
+    const item = await createGalleryItem({ gallery });
+    const { token } = await createGalleryReviewer({ gallery });
+    const entered = await enterGallery(token as string, {}, { meta: TEST_META });
+    if (entered.kind !== 'entered') throw new Error('deveria entrar');
+    const access = {
+      kind: 'link' as const,
+      token: token as string,
+      sessionValue: entered.cookie.value,
+    };
+    const selected = await setSelected(access, { itemUlid: item.ulid, selected: 'on' });
+
+    // A exclusão para no aprovador (usuário só deste cliente) já com as linhas do cliente e o
+    // cliente travados; o envio chega e trava a galeria, depois grava o comprovante (que aponta
+    // para o cliente). Sem a galeria na ordem da exclusão, o envio segurava a galeria esperando o
+    // cliente e a exclusão esperava a galeria para apagá-la: 40P01.
+    const hold = await holdLock('select id from users where id = $1 for update', [s.approver.id]);
+    const erase = settle(eraseClient(s.client.id, { causerId: null }));
+    await waitForLockWaiters(1);
+    const submit = settle(
+      submitSelection(
+        access,
+        {
+          expectedSelectionVersion: String(selected.summary.selectionVersion),
+          acknowledgeExtras: '',
+        },
+        { meta: TEST_META },
+      ),
+    );
+    await waitForLockWaiters(2);
+    await hold.release();
+    const [erased, submitted] = await Promise.all([erase, submit]);
+
+    for (const result of [erased, submitted]) {
+      if (!result.ok) {
+        expect(sqlState(result.error), String(result.error)).not.toBe('40P01');
+      }
+    }
+    expect(erased.ok, String(!erased.ok && erased.error)).toBe(true);
+    expect(submitted).toMatchObject({ ok: false, error: { status: 404 } });
+    const db = getDb();
+    expect(await db.select().from(clients).where(eq(clients.id, s.client.id))).toEqual([]);
+    expect(await db.select().from(galleries).where(eq(galleries.id, gallery.id))).toEqual([]);
+    expect(await db.select().from(gallerySubmissions)).toEqual([]);
   });
 });

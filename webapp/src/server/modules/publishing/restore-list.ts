@@ -34,6 +34,9 @@ const revokedSchema = z
     memberships: z.array(z.string().refine(isMembershipKey)).max(100_000).default([]),
     /** A lista guardada antes dos papéis entrarem nela não tem o campo: nenhum. */
     roleChanges: z.array(z.string().refine(isRoleChangeKey)).max(100_000).default([]),
+    /** As galerias (Fase 2): a lista guardada antes delas não tem os campos — nenhuma. */
+    galleryLinks: ulidList.default([]),
+    closedGalleries: ulidList.default([]),
   })
   .default({
     approvalLinks: [],
@@ -44,6 +47,8 @@ const revokedSchema = z
     people: [],
     memberships: [],
     roleChanges: [],
+    galleryLinks: [],
+    closedGalleries: [],
   });
 
 const storedListSchema = z.object({
@@ -183,16 +188,10 @@ export async function saveRestoreList(
       (ulid) => !published.includes(ulid),
     ),
     erasedClients: union(mergedWith?.erasedClients ?? [], content.erasedClients),
-    revoked: mergeRevokedAccess(mergedWith?.revoked ?? NO_REVOKED_ACCESS, content.revoked) as {
-      approvalLinks: string[];
-      invitations: string[];
-      acceptedInvitations: string[];
-      instagramAccounts: string[];
-      cloudConnections: string[];
-      people: string[];
-      memberships: string[];
-      roleChanges: string[];
-    },
+    revoked: mergeRevokedAccess(
+      mergedWith?.revoked ?? NO_REVOKED_ACCESS,
+      content.revoked,
+    ) as StoredRestoreList['revoked'],
     appliedAt: null,
   };
   await writeRestoreList(list);

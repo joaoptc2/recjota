@@ -89,6 +89,7 @@ test('menu do painel com Calendário, Tarefas, Campanhas e Briefings, sem "em br
     ['Calendário', '/painel/calendario'],
     ['Aprovações', '/painel/aprovacoes'],
     ['Biblioteca', '/painel/biblioteca'],
+    ['Galerias', '/painel/galerias'],
     ['Tarefas', '/painel/tarefas'],
     ['Campanhas', '/painel/campanhas'],
     ['Briefings', '/painel/briefings'],

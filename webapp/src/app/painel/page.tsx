@@ -7,6 +7,10 @@ import { LinkButton } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
 import { getAgencyDashboard } from '@/server/modules/dashboard/queries';
+import {
+  type GalleryDashboardItem,
+  loadGalleryDashboardBlock,
+} from '@/server/modules/galleries/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import type { DashboardPostRow } from '@/shared/dashboard-view';
 import { DASHBOARD_MESSAGES } from '@/shared/rules/dashboard';
@@ -34,7 +38,10 @@ export const metadata: Metadata = { title: 'Painel' };
  */
 export default async function DashboardPage() {
   const ctx = await requireAgencyContext();
-  const dashboard = await getAgencyDashboard(ctx);
+  const [dashboard, galleries] = await Promise.all([
+    getAgencyDashboard(ctx),
+    loadGalleryDashboardBlock(ctx),
+  ]);
 
   return (
     <>
@@ -225,6 +232,36 @@ export default async function DashboardPage() {
               </>
             )}
 
+            {galleries !== null && (
+              <DashboardSection
+                id="galerias-acao"
+                title="Galerias pedindo ação"
+                subtitle="Escolhas para entregar, galerias paradas e prazos perto do fim"
+                testId="dashboard-galleries"
+                empty={
+                  galleries.empty && (
+                    <EmptyState
+                      title="Nenhuma galeria pedindo ação hoje."
+                      action={{ label: 'Ver galerias', href: galleries.listHref }}
+                    >
+                      Quando um cliente enviar a escolha, uma galeria ficar 7 dias sem atividade ou
+                      um prazo de escolha estiver nos próximos 3 dias, ela aparece aqui.
+                    </EmptyState>
+                  )
+                }
+              >
+                <GalleryGroup
+                  title="Escolha recebida: falta entregar"
+                  items={galleries.toDeliver}
+                />
+                <GalleryGroup title="Paradas há 7 dias ou mais" items={galleries.stalled} />
+                <GalleryGroup
+                  title="Prazo de escolha nos próximos 3 dias"
+                  items={galleries.dueSoon}
+                />
+              </DashboardSection>
+            )}
+
             <DashboardSection
               id="minhas-tarefas"
               title={DASHBOARD_MESSAGES.tasksTitle}
@@ -383,6 +420,41 @@ function DashboardSection({
       </header>
       {empty ? empty : <ul>{children}</ul>}
     </section>
+  );
+}
+
+/** Um grupo do bloco "Galerias pedindo ação" (sem itens, nada aparece). */
+function GalleryGroup({ title, items }: { title: string; items: GalleryDashboardItem[] }) {
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <li className={ROW_BORDER}>
+      <p className="px-4 pt-3 text-xs font-semibold tracking-wide text-slate-600 uppercase dark:text-slate-400">
+        {title}
+      </p>
+      <ul>
+        {items.map((item) => (
+          <li key={item.ulid}>
+            <NextLink
+              href={item.href}
+              prefetch={false}
+              className={cn(ROW_LINK, 'flex items-start justify-between gap-3')}
+            >
+              <span className="block min-w-0 [overflow-wrap:anywhere]">
+                <span className="block text-sm font-medium">{item.title}</span>
+                <span className="block text-xs text-slate-600 dark:text-slate-400">
+                  {item.clientName}
+                </span>
+              </span>
+              <span className="shrink-0 text-right text-xs text-slate-600 dark:text-slate-400">
+                {item.detail}
+              </span>
+            </NextLink>
+          </li>
+        ))}
+      </ul>
+    </li>
   );
 }
 

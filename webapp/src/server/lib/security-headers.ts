@@ -1,4 +1,5 @@
 import 'server-only';
+import { isPublicTokenPath, PUBLIC_TOKEN_PREFIXES } from '@/shared/public-links';
 
 /**
  * Cabeçalhos de segurança (docs/ARQUITETURA.md, seção 10; AUTH-097/098,
@@ -54,12 +55,18 @@ export interface CspOptions {
   https: boolean;
   /** Desenvolvimento: o React usa `eval` para reconstruir pilhas de erro. */
   development?: boolean;
+  /**
+   * Quem pode pôr a página num `<iframe>` (`frame-ancestors`). Padrão: `'self'` (o do Laravel);
+   * as páginas de token (`PUBLIC_TOKEN_PREFIXES`) usam `'none'` (ESPEC-FASES-2-4, A.4).
+   */
+  frameAncestors?: "'self'" | "'none'";
 }
 
 export function buildContentSecurityPolicy({
   nonce,
   https,
   development = false,
+  frameAncestors,
 }: CspOptions): string {
   const directives: string[] = [];
   for (const [name, sources] of Object.entries(CSP_DIRECTIVES)) {
@@ -72,7 +79,9 @@ export function buildContentSecurityPolicy({
             ...(development ? ["'unsafe-eval'"] : []),
             ...sources.slice(1),
           ]
-        : sources;
+        : name === 'frame-ancestors' && frameAncestors !== undefined
+          ? [frameAncestors]
+          : sources;
     directives.push(`${name} ${values.join(' ')}`);
   }
   if (https) {
@@ -99,6 +108,30 @@ export const STATIC_SECURITY_HEADERS = Object.freeze({
 });
 
 export const HSTS_HEADER = 'max-age=31536000; includeSubDomains';
+
+/**
+ * Páginas abertas sem conta por um link com token (`/galeria/<token>`; as Fases 3 e 4 acrescentam
+ * `/orcamento/`, `/contrato/`, `/verificar/` e `/pagar/`; ESPEC-FASES-2-4, A.4). O proxy aplica
+ * `publicTokenHeaders()` nesses caminhos (o cabeçalho do proxy vence o do route handler).
+ */
+export { isPublicTokenPath, PUBLIC_TOKEN_PREFIXES };
+
+const PUBLIC_TOKEN_HEADERS = Object.freeze({
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'X-Frame-Options': 'DENY',
+});
+
+/**
+ * Cabeçalhos das páginas de token, por cima dos fixos: o token na URL não vaza pelo `Referer`
+ * (`no-referrer`), o buscador não indexa nem guarda cópia (`X-Robots-Tag`, que só funciona se ele
+ * puder abrir a página: o `robots.txt` não bloqueia) e nenhum site põe a página num `<iframe>`
+ * (`X-Frame-Options: DENY`, com o `frame-ancestors 'none'` da CSP). Sem `Cache-Control` aqui: as
+ * páginas dinâmicas já saem `no-store` e a mídia da galeria precisa de `private, max-age=600`.
+ */
+export function publicTokenHeaders(): Readonly<Record<string, string>> {
+  return PUBLIC_TOKEN_HEADERS;
+}
 
 /** Nonce de 128 bits em base64 (novo a cada requisição). */
 export function generateNonce(): string {

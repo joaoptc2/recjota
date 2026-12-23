@@ -230,7 +230,19 @@ describe('exportação LGPD do cliente', () => {
       'convites.json',
       'ajustes_do_cliente.json',
     ];
-    for (const name of [...laravelFiles, ...extraFiles, 'LEIA-ME.txt']) {
+    // As galerias (Fase 2, ESPEC A.14): nove JSON, sem arquivo de prévia nem .zip.
+    const galleryFiles = [
+      'galerias.json',
+      'galerias_itens.json',
+      'galerias_pessoas.json',
+      'galerias_escolhas.json',
+      'galerias_sugestoes.json',
+      'galerias_comentarios.json',
+      'galerias_envios.json',
+      'galerias_eventos.json',
+      'galerias_downloads.json',
+    ];
+    for (const name of [...laravelFiles, ...extraFiles, ...galleryFiles, 'LEIA-ME.txt']) {
       expect(zip.has(name), name).toBe(true);
     }
     // Miniaturas pelo ULID, também da mídia na lixeira; o PDF do relatório; nada do outro cliente.
@@ -860,7 +872,7 @@ describe('exportação LGPD do cliente', () => {
     // A fotografia: os JSON saem completos, como estavam quando a exportação começou — inclusive
     // os gerados depois da exclusão.
     expect(zip.has('LEIA-ME.txt')).toBe(true);
-    expect(zip.names.filter((name) => name.endsWith('.json'))).toHaveLength(20);
+    expect(zip.names.filter((name) => name.endsWith('.json'))).toHaveLength(29);
     expect(zip.json<Array<{ caption: string }>>('posts.json').map((p) => p.caption)).toEqual([
       'Post exportado',
       'Post na lixeira',

@@ -5,6 +5,17 @@ import { calendarEvents } from './calendar';
 import { campaigns } from './campaigns';
 import { clientSettings, clients, clientUser } from './clients';
 import { comments } from './comments';
+import {
+  galleries,
+  galleryComments,
+  galleryDownloads,
+  galleryEvents,
+  galleryItems,
+  galleryReviewers,
+  gallerySelectionItems,
+  gallerySubmissions,
+  gallerySuggestions,
+} from './galleries';
 import { cloudConnections, mediaAssets, mediaFolders } from './media';
 import { metricsAccountDaily, metricsPost } from './metrics';
 import { pushSubscriptions } from './notifications';
@@ -53,6 +64,7 @@ export const clientsRelations = relations(clients, ({ one, many }) => ({
   tasks: many(tasks),
   briefs: many(briefs),
   calendarEvents: many(calendarEvents),
+  galleries: many(galleries),
   creator: one(users, { fields: [clients.createdBy], references: [users.id] }),
 }));
 
@@ -116,6 +128,8 @@ export const mediaAssetsRelations = relations(mediaAssets, ({ one, many }) => ({
     references: [cloudConnections.id],
   }),
   postMedia: many(postMedia),
+  galleryItems: many(galleryItems, { relationName: 'galleryItemMedia' }),
+  galleryFinals: many(galleryItems, { relationName: 'galleryItemFinal' }),
 }));
 
 export const postsRelations = relations(posts, ({ one, many }) => ({
@@ -238,4 +252,95 @@ export const settingsRelations = relations(settings, ({ one }) => ({
 export const pushSubscriptionsRelations = relations(pushSubscriptions, ({ one }) => ({
   user: one(users, { fields: [pushSubscriptions.userId], references: [users.id] }),
   session: one(sessions, { fields: [pushSubscriptions.sessionId], references: [sessions.id] }),
+}));
+
+// ---------------------------------------------------------------------------
+// Galerias (só do webapp; ESPEC-FASES-2-4, F.3)
+
+export const galleriesRelations = relations(galleries, ({ one, many }) => ({
+  client: one(clients, { fields: [galleries.clientId], references: [clients.id] }),
+  mediaFolder: one(mediaFolders, {
+    fields: [galleries.mediaFolderId],
+    references: [mediaFolders.id],
+  }),
+  creator: one(users, { fields: [galleries.createdBy], references: [users.id] }),
+  items: many(galleryItems),
+  reviewers: many(galleryReviewers),
+  selection: many(gallerySelectionItems),
+  suggestions: many(gallerySuggestions),
+  comments: many(galleryComments),
+  submissions: many(gallerySubmissions),
+  events: many(galleryEvents),
+  downloads: many(galleryDownloads),
+}));
+
+export const galleryItemsRelations = relations(galleryItems, ({ one, many }) => ({
+  gallery: one(galleries, { fields: [galleryItems.galleryId], references: [galleries.id] }),
+  mediaAsset: one(mediaAssets, {
+    fields: [galleryItems.mediaAssetId],
+    references: [mediaAssets.id],
+    relationName: 'galleryItemMedia',
+  }),
+  finalMediaAsset: one(mediaAssets, {
+    fields: [galleryItems.finalMediaAssetId],
+    references: [mediaAssets.id],
+    relationName: 'galleryItemFinal',
+  }),
+  releaser: one(users, { fields: [galleryItems.releasedBy], references: [users.id] }),
+  comments: many(galleryComments),
+}));
+
+export const galleryReviewersRelations = relations(galleryReviewers, ({ one, many }) => ({
+  gallery: one(galleries, { fields: [galleryReviewers.galleryId], references: [galleries.id] }),
+  user: one(users, { fields: [galleryReviewers.userId], references: [users.id] }),
+  suggestions: many(gallerySuggestions),
+}));
+
+export const gallerySelectionItemsRelations = relations(gallerySelectionItems, ({ one }) => ({
+  gallery: one(galleries, {
+    fields: [gallerySelectionItems.galleryId],
+    references: [galleries.id],
+  }),
+  item: one(galleryItems, {
+    fields: [gallerySelectionItems.itemId],
+    references: [galleryItems.id],
+  }),
+  addedByReviewer: one(galleryReviewers, {
+    fields: [gallerySelectionItems.addedByReviewerId],
+    references: [galleryReviewers.id],
+  }),
+}));
+
+export const gallerySuggestionsRelations = relations(gallerySuggestions, ({ one }) => ({
+  gallery: one(galleries, { fields: [gallerySuggestions.galleryId], references: [galleries.id] }),
+  item: one(galleryItems, { fields: [gallerySuggestions.itemId], references: [galleryItems.id] }),
+  reviewer: one(galleryReviewers, {
+    fields: [gallerySuggestions.reviewerId],
+    references: [galleryReviewers.id],
+  }),
+}));
+
+export const galleryCommentsRelations = relations(galleryComments, ({ one }) => ({
+  gallery: one(galleries, { fields: [galleryComments.galleryId], references: [galleries.id] }),
+  item: one(galleryItems, { fields: [galleryComments.itemId], references: [galleryItems.id] }),
+  reviewer: one(galleryReviewers, {
+    fields: [galleryComments.reviewerId],
+    references: [galleryReviewers.id],
+  }),
+}));
+
+export const gallerySubmissionsRelations = relations(gallerySubmissions, ({ one }) => ({
+  gallery: one(galleries, { fields: [gallerySubmissions.galleryId], references: [galleries.id] }),
+  reviewer: one(galleryReviewers, {
+    fields: [gallerySubmissions.reviewerId],
+    references: [galleryReviewers.id],
+  }),
+}));
+
+export const galleryEventsRelations = relations(galleryEvents, ({ one }) => ({
+  gallery: one(galleries, { fields: [galleryEvents.galleryId], references: [galleries.id] }),
+}));
+
+export const galleryDownloadsRelations = relations(galleryDownloads, ({ one }) => ({
+  gallery: one(galleries, { fields: [galleryDownloads.galleryId], references: [galleries.id] }),
 }));

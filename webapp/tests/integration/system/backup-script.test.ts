@@ -131,8 +131,20 @@ describe('docker/backup.sh', () => {
       child.stderr?.on('data', (chunk) => {
         stderr += String(chunk);
       });
+      // Quando o psql para no meio (ON_ERROR_STOP), o resto do dump não tem mais quem leia e a
+      // escrita termina em EPIPE: é o esperado no caso "por cima" (com as tabelas das galerias o
+      // dump passou do buffer do pipe). Outro erro de escrita falha o teste.
+      let stdinError: NodeJS.ErrnoException | null = null;
+      child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') {
+          stdinError = error;
+        }
+      });
       child.stdin?.end(dump);
       const code = await new Promise<number | null>((resolve) => child.on('exit', resolve));
+      if (stdinError !== null) {
+        throw stdinError;
+      }
       return { code, stderr };
     };
     const query = async (sql: string) => {

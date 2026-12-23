@@ -1,0 +1,65 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * O `request>uri regexp` do bloco `log_sem_segredos` do docker/Caddyfile (ARQUITETURA §10 e §36),
+ * aplicado aqui com o motor do JavaScript: a expressão só usa o que o RE2 do Caddy e o JavaScript
+ * leem igual (grupos `(?:…)`, classes `[^?]`, âncoras; `$1$2` com grupo vazio vira nada nos dois).
+ * O teste com o Caddy de verdade é o scripts/check-caddy-logs.sh (CI, job docker), que também
+ * passa a pedir `//galeria/SEGREDO`.
+ *
+ * Revisão adversarial da Fase 2, G13-09: o Next atende `//galeria/<token>` (308 para
+ * `/galeria/<token>`), e a expressão antiga, ancorada em uma barra só, deixava o token em claro.
+ */
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const caddyfile = readFileSync(`${root}docker/Caddyfile`, 'utf8');
+
+function uriRule(): { pattern: RegExp; replacement: string } {
+  const match = caddyfile.match(/request>uri regexp "([^"]+)" "([^"]+)"/);
+  if (match?.[1] === undefined || match[2] === undefined) {
+    throw new Error('regra request>uri regexp não encontrada no Caddyfile');
+  }
+  return { pattern: new RegExp(match[1]), replacement: match[2] };
+}
+
+function redact(uri: string): string {
+  const { pattern, replacement } = uriRule();
+  return uri.replace(pattern, replacement);
+}
+
+describe('Caddyfile: log de acesso sem os tokens do caminho (log_sem_segredos)', () => {
+  it('redige o token das rotas por token, com uma barra no começo', () => {
+    expect(redact('/galeria/AAAA1111')).toBe('/galeria/[REDACTED]');
+    expect(redact('/galeria/s/01J0000000000000000000SEG0/baixar/X')).toBe('/galeria/[REDACTED]');
+    expect(redact('/convite/SEGREDO?x=1')).toBe('/convite/[REDACTED]');
+    expect(redact('/aprovar/lote/SEGREDO')).toBe('/aprovar/lote/[REDACTED]');
+    expect(redact('/api/oauth/instagram/callback?code=SEGREDO')).toBe(
+      '/api/oauth/instagram/callback?[REDACTED]',
+    );
+    expect(redact('/primeiro-acesso?chave=SEGREDO')).toBe('/primeiro-acesso?[REDACTED]');
+  });
+
+  it('também com barras repetidas no começo (o Next atende e redireciona) (G13-09)', () => {
+    expect(redact('//galeria/AAAA1111')).toBe('/galeria/[REDACTED]');
+    expect(redact('///galeria/s/PESSOA/midia/ITEM/prova')).toBe('/galeria/[REDACTED]');
+    expect(redact('//convite/SEGREDO')).toBe('/convite/[REDACTED]');
+    expect(redact('//m/SEGREDO.jpg')).toBe('/m/[REDACTED]');
+    expect(redact('//api/webhooks/instagram?hub.verify_token=SEGREDO')).toBe(
+      '/api/webhooks/instagram?[REDACTED]',
+    );
+    expect(redact('//primeiro-acesso?chave=SEGREDO')).toBe('/primeiro-acesso?[REDACTED]');
+  });
+
+  it('não mexe no que não tem segredo', () => {
+    for (const uri of ['/painel', '/painel/galerias/01J0000000000000000000ABCD', '/', '//painel']) {
+      expect(redact(uri)).toBe(uri);
+    }
+  });
+
+  it('o script do CI pede a variante com duas barras', () => {
+    const script = readFileSync(`${root}scripts/check-caddy-logs.sh`, 'utf8');
+    expect(script).toContain('"//galeria/SEGREDO');
+  });
+});

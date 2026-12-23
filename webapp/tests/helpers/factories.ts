@@ -10,6 +10,10 @@ import {
   clientUser,
   cloudConnections,
   comments,
+  galleries,
+  galleryItems,
+  galleryReviewers,
+  gallerySubmissions,
   hashtagSets,
   invitations,
   MorphType,
@@ -30,6 +34,12 @@ import {
   ClientStatus,
   CloudProvider,
   ConnectionStatus,
+  GalleryItemKind,
+  GalleryMode,
+  GalleryProofStatus,
+  GalleryReviewerRole,
+  GalleryStatus,
+  GallerySubmissionChannel,
   MediaSource,
   PostStatus,
   PostType,
@@ -39,6 +49,15 @@ import {
   TaskStatus,
   UserType,
 } from '@/shared/enums';
+import {
+  defaultWatermark,
+  filenameStem,
+  type GallerySubmissionEntry,
+  sortSubmissionEntries,
+  submissionSnapshotSha256,
+  type WatermarkConfig,
+  watermarkHash,
+} from '@/shared/rules/galleries';
 import { APPROVAL_DEFAULTS } from '@/shared/rules/limits';
 
 /**
@@ -72,6 +91,10 @@ export type TaskRow = typeof tasks.$inferSelect;
 export type InvitationRow = typeof invitations.$inferSelect;
 export type HashtagSetRow = typeof hashtagSets.$inferSelect;
 export type CloudConnectionRow = typeof cloudConnections.$inferSelect;
+export type GalleryRow = typeof galleries.$inferSelect;
+export type GalleryItemRow = typeof galleryItems.$inferSelect;
+export type GalleryReviewerRow = typeof galleryReviewers.$inferSelect;
+export type GallerySubmissionRow = typeof gallerySubmissions.$inferSelect;
 
 export interface FactoryOptions {
   /** Banco ou transação onde gravar (padrão: o banco de teste do processo). */
@@ -818,4 +841,214 @@ export async function createInvitation(
     'convite',
   );
   return { invitation, token };
+}
+
+// ---------------------------------------------------------------------------
+// Galerias (só do webapp; ESPEC-FASES-2-4, F.3)
+
+export type GalleryAttrs = Partial<typeof galleries.$inferInsert> & {
+  /** Situação inicial pronta: `published` = aberta para escolha (com `published_at`). */
+  state?: 'draft' | 'published' | 'submitted' | 'delivered' | 'closed';
+};
+
+function galleryStateColumns(state: NonNullable<GalleryAttrs['state']>) {
+  const now = new Date();
+  switch (state) {
+    case 'draft':
+      return { status: GalleryStatus.Draft };
+    case 'published':
+      return { status: GalleryStatus.Open, publishedAt: now };
+    case 'submitted':
+      return { status: GalleryStatus.Submitted, publishedAt: now, submittedAt: now };
+    case 'delivered':
+      return {
+        status: GalleryStatus.Delivered,
+        publishedAt: now,
+        deliveredAt: now,
+        releaseVersion: 1,
+      };
+    case 'closed':
+      return {
+        status: GalleryStatus.Closed,
+        statusBeforeClose: GalleryStatus.Open,
+        publishedAt: now,
+        closedAt: now,
+        closedReason: 'agency' as const,
+      };
+  }
+}
+
+/**
+ * Galeria em rascunho no modo "Seleção e entrega" (pacote de 25 fotos, extra a R$ 40,00, escolha
+ * em 7 dias e disponível por 90), com a marca padrão e o hash dela.
+ */
+export async function createGallery(
+  attrs: GalleryAttrs = {},
+  options?: FactoryOptions,
+): Promise<GalleryRow> {
+  const { state = 'draft', ...columns } = attrs;
+  const n = nextSequence();
+  const clientId = columns.clientId ?? (await createClient({}, options)).id;
+  const watermark: WatermarkConfig = columns.watermark ?? defaultWatermark('RecJota');
+  return first(
+    await database(options)
+      .insert(galleries)
+      .values({
+        title: `Sessão ${n}`,
+        mode: GalleryMode.Selection,
+        includedCount: 25,
+        allowExtras: true,
+        extraPriceCents: 4000,
+        selectionDueAt: daysFromNow(7),
+        expiresAt: daysFromNow(90),
+        ...galleryStateColumns(state),
+        ...columns,
+        clientId,
+        watermark,
+        watermarkHash: columns.watermarkHash ?? watermarkHash(watermark),
+      })
+      .returning(),
+    'galeria',
+  );
+}
+
+export type GalleryItemAttrs = Partial<typeof galleryItems.$inferInsert> & {
+  /** Galeria do item (herda o cliente; padrão: uma galeria nova). */
+  gallery?: Pick<GalleryRow, 'id' | 'clientId'>;
+  /** Mídia da biblioteca (padrão: uma imagem nova do mesmo cliente). */
+  mediaAsset?: Pick<MediaAssetRow, 'id' | 'filename'>;
+};
+
+/** Foto da galeria sobre uma mídia da biblioteca do mesmo cliente, com a prova pronta. */
+export async function createGalleryItem(
+  attrs: GalleryItemAttrs = {},
+  options?: FactoryOptions,
+): Promise<GalleryItemRow> {
+  // A posição é reservada antes de qualquer await: itens criados em paralelo
+  // (Promise.all) ficam na ordem da chamada, não na ordem em que terminam.
+  const position = nextSequence();
+  const { gallery: given, mediaAsset: givenAsset, ...columns } = attrs;
+  const gallery = given ?? (await createGallery({}, options));
+  const asset = givenAsset ?? (await createMediaAsset({ clientId: gallery.clientId }, options));
+  const filename = columns.originalFilename ?? asset.filename;
+  return first(
+    await database(options)
+      .insert(galleryItems)
+      .values({
+        kind: GalleryItemKind.Photo,
+        position,
+        proofStatus: GalleryProofStatus.Ready,
+        ...columns,
+        clientId: gallery.clientId,
+        galleryId: gallery.id,
+        mediaAssetId: asset.id,
+        originalFilename: filename,
+        filenameStem: columns.filenameStem ?? filenameStem(filename),
+      })
+      .returning(),
+    'item da galeria',
+  );
+}
+
+export type GalleryReviewerAttrs = Partial<typeof galleryReviewers.$inferInsert> & {
+  gallery?: Pick<GalleryRow, 'id' | 'clientId'>;
+  /** Token em claro do link (padrão: 64 letras e números); `null` = pessoa do portal, sem link. */
+  token?: string | null;
+};
+
+/**
+ * Pessoa que decide, com link pessoal: grava o SHA-256 do token e a cópia cifrada, como o caso de
+ * uso, e devolve o token em claro (para abrir `/galeria/<token>` nos testes).
+ */
+export async function createGalleryReviewer(
+  attrs: GalleryReviewerAttrs = {},
+  options?: FactoryOptions,
+): Promise<{ reviewer: GalleryReviewerRow; token: string | null }> {
+  const { gallery: given, token: givenToken, ...columns } = attrs;
+  const gallery = given ?? (await createGallery({ state: 'published' }, options));
+  const n = nextSequence();
+  const token =
+    givenToken === null || columns.userId !== undefined
+      ? null
+      : (givenToken ?? randomAlphanumeric(64));
+  const reviewer = first(
+    await database(options)
+      .insert(galleryReviewers)
+      .values({
+        name: `Pessoa da galeria ${n}`,
+        email: `galeria-${n}@exemplo.test`,
+        role: GalleryReviewerRole.Decider,
+        ...columns,
+        clientId: gallery.clientId,
+        galleryId: gallery.id,
+        tokenHash: token === null ? null : hashToken(token),
+        tokenEncrypted: token === null ? null : encryptSecret(token),
+        tokenIssuedAt: token === null ? null : new Date(),
+      })
+      .returning(),
+    'pessoa da galeria',
+  );
+  return { reviewer, token };
+}
+
+export type GallerySubmissionAttrs = Partial<
+  Omit<typeof gallerySubmissions.$inferInsert, 'items'>
+> & {
+  gallery: Pick<
+    GalleryRow,
+    'id' | 'clientId' | 'ulid' | 'round' | 'includedCount' | 'extraPriceCents'
+  >;
+  /** Itens enviados (padrão: nenhum). */
+  items?: ReadonlyArray<Pick<GalleryItemRow, 'ulid' | 'originalFilename' | 'position'>>;
+};
+
+/** Comprovante da escolha pelo link, com o retrato ordenado e o SHA-256 calculados como no caso de uso. */
+export async function createGallerySubmission(
+  attrs: GallerySubmissionAttrs,
+  options?: FactoryOptions,
+): Promise<GallerySubmissionRow> {
+  const { gallery, items: chosen = [], ...columns } = attrs;
+  const entries: GallerySubmissionEntry[] = sortSubmissionEntries(
+    chosen.map((item) => ({ u: item.ulid, f: item.originalFilename, p: item.position })),
+  );
+  const included = gallery.includedCount;
+  const extraCount = included === null ? 0 : Math.max(0, entries.length - included);
+  const submittedAt = columns.submittedAt ?? new Date();
+  const name = columns.submittedByName ?? 'Dra. Ana';
+  const email = columns.submittedByEmail ?? 'ana@clinica.test';
+  const round = columns.round ?? gallery.round;
+  return first(
+    await database(options)
+      .insert(gallerySubmissions)
+      .values({
+        channel: GallerySubmissionChannel.Link,
+        itemCount: entries.length,
+        extraCount,
+        includedCountSnapshot: included,
+        extraUnitPriceCents: gallery.extraPriceCents,
+        extraTotalCents: extraCount * (gallery.extraPriceCents ?? 0),
+        ip: '203.0.113.7',
+        userAgent: 'Mozilla/5.0 (teste)',
+        snapshotSha256: submissionSnapshotSha256({
+          galleryUlid: gallery.ulid,
+          round,
+          items: entries,
+          includedCount: included,
+          extraCount,
+          extraUnitPriceCents: gallery.extraPriceCents,
+          submittedAt,
+          submittedBy: { name, email },
+        }),
+        ...columns,
+        clientId: gallery.clientId,
+        galleryId: gallery.id,
+        round,
+        items: entries,
+        submittedAt,
+        submittedByName: name,
+        submittedByEmail: email,
+      })
+      .returning(),
+    'comprovante da escolha',
+  );
 }

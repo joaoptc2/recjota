@@ -10,10 +10,10 @@ import { clientUser, MorphType, users } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
-import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
+import { revokePublicLinksOfEmail } from '@/server/modules/public-links/revoke';
 import { changeUserRoleSchema } from '@/shared/schemas/users';
 import { canChangeRoleOf } from '../role-change';
-import { MESSAGES, OWNER_GUARD_LOCK } from '../rules';
+import { MESSAGES, OWNER_GUARD_LOCK, revokedLinksNoun } from '../rules';
 
 /**
  * Muda o papel global de um usuário (tela nova: no Laravel não havia como,
@@ -124,13 +124,13 @@ export async function changeUserRole(
       .returning({ clientId: clientUser.clientId });
     const leavesApprover =
       target.role === RoleName.ClientAdmin && data.role !== RoleName.ClientAdmin;
-    if (leavesApprover) {
-      await revokeValidLinksOfEmail(tx, {
-        email: target.email,
-        clientIds: links.map((link) => link.clientId),
-        now,
-      });
-    }
+    const revokedLinks = leavesApprover
+      ? await revokePublicLinksOfEmail(tx, {
+          email: target.email,
+          clientIds: links.map((link) => link.clientId),
+          now,
+        })
+      : null;
     await recordActivity(
       {
         logName: 'User',
@@ -143,8 +143,12 @@ export async function changeUserRole(
       tx,
     );
     return {
-      message: leavesApprover
-        ? MESSAGES.roleChangedLinksRevoked(target.name, RoleName.label(data.role))
+      message: revokedLinks
+        ? MESSAGES.roleChangedLinksRevoked(
+            target.name,
+            RoleName.label(data.role),
+            revokedLinksNoun(revokedLinks),
+          )
         : MESSAGES.roleChanged(target.name, RoleName.label(data.role)),
       changed: true,
     };

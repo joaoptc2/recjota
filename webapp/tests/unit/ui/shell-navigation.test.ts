@@ -39,6 +39,7 @@ const EVERYTHING = [
   'calendar',
   'approvals',
   'media',
+  'galleries',
   'tasks',
   'campaigns',
   'briefs',
@@ -48,7 +49,7 @@ const EVERYTHING = [
 ];
 
 describe('menu do painel por papel (o que a página abre, o menu mostra)', () => {
-  it('owner e admin veem as onze áreas', () => {
+  it('owner e admin veem as doze áreas', () => {
     expect(agencyNavigationFor(contextFor(RoleName.Owner))).toEqual(EVERYTHING);
     expect(agencyNavigationFor(contextFor(RoleName.Admin))).toEqual(EVERYTHING);
   });
@@ -69,6 +70,11 @@ describe('menu do painel por papel (o que a página abre, o menu mostra)', () =>
   it('criador vê Tarefas, Campanhas e Briefings (tasks.view, posts.view, briefs.view; POSTS-159)', () => {
     const keys = agencyNavigationFor(contextFor(RoleName.Criador));
     expect(keys).toEqual(expect.arrayContaining(['tasks', 'campaigns', 'briefs']));
+  });
+
+  it('criador vê Galerias (galleries.view; ESPEC-FASES-2-4 F.4); sem papel, não', () => {
+    expect(agencyNavigationFor(contextFor(RoleName.Criador))).toContain('galleries');
+    expect(canOpenAgencyArea(contextFor(null), 'galleries')).toBe(false);
   });
 
   it('usuário sem papel só vê o Painel', () => {
@@ -101,9 +107,9 @@ describe('white-label do portal', () => {
 });
 
 describe('menu do portal por papel (TELAS-419)', () => {
-  const PORTAL_ALL = ['home', 'calendar', 'approvals', 'files', 'reports', 'briefs'];
+  const PORTAL_ALL = ['home', 'calendar', 'approvals', 'galleries', 'reports', 'briefs'];
 
-  it('aprovador e visualizador veem Aprovações e Relatórios', () => {
+  it('aprovador e visualizador veem Aprovações, Fotos e Relatórios', () => {
     expect(portalNavigationFor(contextFor(RoleName.ClientAdmin, UserType.Client))).toEqual(
       PORTAL_ALL,
     );
@@ -112,11 +118,7 @@ describe('menu do portal por papel (TELAS-419)', () => {
     );
   });
 
-  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações e Relatórios)', () => {
-    expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual([
-      'home',
-      'files',
-      'briefs',
-    ]);
+  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações, Fotos e Relatórios)', () => {
+    expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual(['home', 'briefs']);
   });
 });

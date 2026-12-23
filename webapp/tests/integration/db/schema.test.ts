@@ -15,6 +15,9 @@ import * as schema from '@/server/db/schema';
 import {
   briefs,
   calendarEvents,
+  galleryComments,
+  galleryDownloads,
+  galleryEvents,
   posts,
   publishLogs,
   ReportRequestStatus,
@@ -34,6 +37,17 @@ import {
   CloudProvider,
   ConnectionStatus,
   DecisionChannel,
+  GalleryClosedReason,
+  GalleryCommentShortcut,
+  GalleryDeadlineRule,
+  GalleryDownloadStatus,
+  GalleryEventKind,
+  GalleryItemKind,
+  GalleryMode,
+  GalleryProofStatus,
+  GalleryReviewerRole,
+  GalleryStatus,
+  GallerySubmissionChannel,
   MediaProcessingStatus,
   MediaSource,
   PostStatus,
@@ -52,6 +66,10 @@ import {
   createClient,
   createCloudConnection,
   createComment,
+  createGallery,
+  createGalleryItem,
+  createGalleryReviewer,
+  createGallerySubmission,
   createInvitation,
   createMediaAsset,
   createPost,
@@ -72,6 +90,15 @@ const EXPECTED_TABLES = [
   'clients',
   'cloud_connections',
   'comments',
+  'galleries',
+  'gallery_comments',
+  'gallery_downloads',
+  'gallery_events',
+  'gallery_items',
+  'gallery_reviewers',
+  'gallery_selection_items',
+  'gallery_submissions',
+  'gallery_suggestions',
   'hashtag_sets',
   'invitations',
   'media_assets',
@@ -94,6 +121,19 @@ const EXPECTED_TABLES = [
   'system_heartbeats',
   'tasks',
   'users',
+];
+
+/**
+ * Tabelas só do webapp cujo registro aparece em URL (ESPEC-FASES-2-4 A.3: `ulidColumn` só nelas).
+ * As demais tabelas novas (escolhas, sugestões, eventos) nunca saem do servidor por chave.
+ */
+const WEBAPP_ULID_TABLES: readonly string[] = [
+  'galleries',
+  'gallery_comments',
+  'gallery_downloads',
+  'gallery_items',
+  'gallery_reviewers',
+  'gallery_submissions',
 ];
 
 /** Tabelas do Laravel que não existem no webapp (fila/cache no Redis, papéis no código). */
@@ -138,7 +178,48 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['tasks', 'status', TaskStatus.values],
   ['calendar_events', 'type', CalendarEventType.values],
   ['briefs', 'status', BriefStatus.values],
+  // Galerias (só do webapp; ESPEC-FASES-2-4, F.3.2). `status_before_close` guarda o status de
+  // antes do encerramento e aceita os mesmos valores de `status`.
+  ['galleries', 'mode', GalleryMode.values],
+  ['galleries', 'status', GalleryStatus.values],
+  ['galleries', 'status_before_close', GalleryStatus.values],
+  ['galleries', 'deadline_rule', GalleryDeadlineRule.values],
+  ['galleries', 'closed_reason', GalleryClosedReason.values],
+  ['gallery_items', 'kind', GalleryItemKind.values],
+  ['gallery_items', 'proof_status', GalleryProofStatus.values],
+  ['gallery_reviewers', 'role', GalleryReviewerRole.values],
+  ['gallery_comments', 'shortcut', GalleryCommentShortcut.values],
+  ['gallery_submissions', 'channel', GallerySubmissionChannel.values],
+  ['gallery_events', 'kind', GalleryEventKind.values],
+  ['gallery_downloads', 'status', GalleryDownloadStatus.values],
 ];
+
+/**
+ * Triggers que recusam UPDATE de propósito (comprovante imutável). No teste dos checks eles
+ * ficam desligados dentro da transação desfeita, para o erro que chega ser o do check.
+ */
+const IMMUTABLE_TRIGGERS: Record<string, string> = {
+  gallery_submissions: 'gallery_submissions_immutable',
+};
+
+/** Roda `fn` numa transação sempre desfeita, com o trigger de imutabilidade da tabela desligado. */
+async function inRolledBackTransaction(
+  table: string,
+  fn: (conn: pg.PoolClient) => Promise<void>,
+): Promise<void> {
+  const conn = await getPool().connect();
+  try {
+    await conn.query('begin');
+    const trigger = IMMUTABLE_TRIGGERS[table];
+    if (trigger) {
+      await conn.query(`alter table ${quoteIdent(table)} disable trigger ${quoteIdent(trigger)}`);
+    }
+    await fn(conn);
+  } finally {
+    await conn.query('rollback');
+    conn.release();
+  }
+}
 
 function pgErrorCode(error: unknown): string | undefined {
   let current: unknown = error;
@@ -276,20 +357,39 @@ describe('check constraints dos enums', () => {
     await db.insert(briefs).values({ clientId: client.id, title: 'Campanha de verão' });
     await db.insert(reportRequests).values({ clientId: client.id, periodStart: '2026-09-01' });
 
+    const gallery = await createGallery({ clientId: client.id, state: 'published' });
+    const item = await createGalleryItem({ gallery });
+    const { reviewer } = await createGalleryReviewer({ gallery });
+    await createGallerySubmission({ gallery, items: [item], reviewerId: reviewer.id });
+    await db.insert(galleryComments).values({
+      clientId: client.id,
+      galleryId: gallery.id,
+      itemId: item.id,
+      authorName: 'Dra. Ana',
+      body: 'Clarear um pouco',
+    });
+    await db
+      .insert(galleryEvents)
+      .values({ clientId: client.id, galleryId: gallery.id, kind: GalleryEventKind.Opened });
+    await db.insert(galleryDownloads).values({
+      clientId: client.id,
+      galleryId: gallery.id,
+      releaseVersion: 1,
+      itemCount: 1,
+      estimatedBytes: 1000,
+    });
+
     for (const [table, column, values] of ENUM_COLUMNS) {
       const target = `${quoteIdent(table)} set ${quoteIdent(column)}`;
-      await expectPgError(getPool().query(`update ${target} = 'valor-fora-do-enum'`), '23514');
+      await inRolledBackTransaction(table, async (conn) => {
+        await expectPgError(conn.query(`update ${target} = 'valor-fora-do-enum'`), '23514');
+      });
       for (const value of values) {
         // Cada valor válido passa no check (dentro de transação desfeita no fim).
-        const conn = await getPool().connect();
-        try {
-          await conn.query('begin');
+        await inRolledBackTransaction(table, async (conn) => {
           const result = await conn.query(`update ${target} = $1`, [value]);
           expect(result.rowCount, `${table}.${column} = ${value}`).toBeGreaterThan(0);
-        } finally {
-          await conn.query('rollback');
-          conn.release();
-        }
+        });
       }
     }
   });
@@ -414,7 +514,11 @@ describe('unicidades e chaves estrangeiras', () => {
 
   it('ulid só nas 15 tabelas dos models com HasUlidKey: NOT NULL, único no banco e gerado na criação (AUTH-087)', async () => {
     const withUlid = (Object.values(schema) as unknown[]).flatMap((value) =>
-      is(value, PgTable) && 'ulid' in getTableColumns(value) ? [value] : [],
+      is(value, PgTable) &&
+      'ulid' in getTableColumns(value) &&
+      !WEBAPP_ULID_TABLES.includes(getTableName(value))
+        ? [value]
+        : [],
     );
     expect(withUlid.map((table) => getTableName(table)).sort()).toEqual([
       'approval_links',
@@ -441,6 +545,34 @@ describe('unicidades e chaves estrangeiras', () => {
       expect(first, name).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
       expect(second, name).not.toBe(first);
 
+      const { rows } = await getPool().query<{ nullable: string; unique: boolean }>(
+        `select c.is_nullable as nullable,
+                exists (
+                  select 1 from pg_index i
+                  join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+                  where i.indrelid = $1::regclass and i.indisunique and i.indnatts = 1
+                    and a.attname = 'ulid'
+                ) as unique
+           from information_schema.columns c
+          where c.table_schema = current_schema() and c.table_name = $2 and c.column_name = 'ulid'`,
+        [name, name],
+      );
+      expect(rows, name).toEqual([{ nullable: 'NO', unique: true }]);
+    }
+  });
+
+  it('as tabelas só do webapp com registro em URL também têm ulid NOT NULL, único e gerado na criação (ESPEC-FASES-2-4 A.3)', async () => {
+    const tables = (Object.values(schema) as unknown[]).flatMap((value) =>
+      is(value, PgTable) && WEBAPP_ULID_TABLES.includes(getTableName(value)) ? [value] : [],
+    );
+    expect(tables.map((table) => getTableName(table)).sort()).toEqual([...WEBAPP_ULID_TABLES]);
+    for (const table of tables) {
+      const name = getTableName(table);
+      const column = (getTableColumns(table) as Record<string, PgColumn>).ulid;
+      expect(column, name).toBeDefined();
+      const first = column?.defaultFn?.();
+      expect(first, name).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+      expect(column?.defaultFn?.(), name).not.toBe(first);
       const { rows } = await getPool().query<{ nullable: string; unique: boolean }>(
         `select c.is_nullable as nullable,
                 exists (

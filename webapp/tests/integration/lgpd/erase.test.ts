@@ -1593,6 +1593,8 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       JobName.Heartbeat, // contagens, alertas por tipo e linhas só com contagens e datas
       JobName.DispatchPostMetrics, // { queued, summary }
       JobName.PurgeExpiredSessions, // { removed }
+      JobName.GalleryRoutines, // { ran, reminders, deadlines, expiryNotices, closed, zipsExpired, proofsRequeued }
+      JobName.GalleryCleanup, // { ran, proofsPurged, proofFiles, events, folders, zipFiles }
     ];
     const withClientText: readonly string[] = Object.values(ROUTINES_WITH_CLIENT_TEXT).flat();
     const scheduled = [...new Set(schedulers.map((definition) => definition.job))].sort();

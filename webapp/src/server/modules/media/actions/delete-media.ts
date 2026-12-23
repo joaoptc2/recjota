@@ -8,7 +8,9 @@ import { mediaAssets, postMedia, posts } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { findClientByUlid } from '@/server/modules/clients/queries';
+import { galleryUsingMedia } from '@/server/modules/galleries/media-guard';
 import { getStorage } from '@/server/storage';
+import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { mediaSelectionSchema } from '@/shared/schemas/media';
 import { assertAgencyLibrary } from '../access';
 import { findMediaAssetByUlid, type MediaAssetRow } from '../queries';
@@ -23,7 +25,8 @@ import { MEDIA_MESSAGES } from '../rules';
  *   mas não o aberto na biblioteca → recusada (a ação confere o cliente);
  * - numa transação com a linha travada: conta os posts **não excluídos** que
  *   a usam (`post_media`, qualquer status, MIDIA-252, MIDIA-398); com algum,
- *   recusa com a mensagem do Laravel (MIDIA-127); senão faz o soft delete;
+ *   recusa com a mensagem do Laravel (MIDIA-127); foto ou editada de uma galeria também é
+ *   recusada (409 "Esta foto está na galeria…", ESPEC-FASES-2-4 F.9); senão faz o soft delete;
  * - depois do commit apaga do disco o original, a miniatura e o preview (no
  *   Laravel, antes do soft delete: uma falha no banco deixava o registro
  *   apontando para arquivos apagados).
@@ -63,6 +66,16 @@ export async function deleteMediaAsset(
         code: 'media_in_use',
         status: 409,
         details: { posts: inUse },
+      });
+    }
+    // Foto ou editada de uma galeria (G4): a galeria mostra a prova feita dela e a entrega o
+    // original; sair da biblioteca deixaria a galeria sem o arquivo. A transação que põe a foto
+    // na galeria trava a mídia FOR SHARE: com a trava desta (FOR UPDATE), uma espera a outra.
+    const galleryTitle = await galleryUsingMedia(asset.id, tx);
+    if (galleryTitle !== null) {
+      throw new DomainError(GALLERY_MESSAGES.assetInGallery(galleryTitle), {
+        code: 'media_in_gallery',
+        status: 409,
       });
     }
     await tx.update(mediaAssets).set({ deletedAt: new Date() }).where(eq(mediaAssets.id, asset.id));

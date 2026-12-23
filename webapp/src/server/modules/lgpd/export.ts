@@ -22,6 +22,15 @@ import {
   clientUser,
   cloudConnections,
   comments,
+  galleries,
+  galleryComments,
+  galleryDownloads,
+  galleryEvents,
+  galleryItems,
+  galleryReviewers,
+  gallerySelectionItems,
+  gallerySubmissions,
+  gallerySuggestions,
   hashtagSets,
   invitations,
   MorphType,
@@ -41,6 +50,12 @@ import {
 } from '@/server/db/schema';
 import { DomainError, describeWait, NotFoundError, RateLimitedError } from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
+import {
+  appendAndWait,
+  appendStoredFile,
+  finalizeArchive,
+  zipResponseStream,
+} from '@/server/lib/zip-stream';
 import { findClientByUlid } from '@/server/modules/clients/queries';
 import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
@@ -444,71 +459,37 @@ function jsonEntries(
     },
     { name: 'convites.json', content: list(clientRows(tx, ctx, invitations, clientId)) },
     { name: 'ajustes_do_cliente.json', content: list(clientRows(tx, ctx, settings, clientId)) },
+    // Galerias (Fase 2, ESPEC A.14): as linhas, sem segredo (PIN cifrado, token, hash da marca e
+    // caminhos das prévias e do .zip ficam em `EXPORT_OMITTED_BY_TABLE`). Os arquivos não entram:
+    // as prévias e o .zip se refazem, e os originais e finais são os da biblioteca (`midias.json`).
+    { name: 'galerias.json', content: list(clientRows(tx, ctx, galleries, clientId)) },
+    { name: 'galerias_itens.json', content: list(clientRows(tx, ctx, galleryItems, clientId)) },
+    {
+      name: 'galerias_pessoas.json',
+      content: list(clientRows(tx, ctx, galleryReviewers, clientId)),
+    },
+    {
+      name: 'galerias_escolhas.json',
+      content: list(clientRows(tx, ctx, gallerySelectionItems, clientId)),
+    },
+    {
+      name: 'galerias_sugestoes.json',
+      content: list(clientRows(tx, ctx, gallerySuggestions, clientId)),
+    },
+    {
+      name: 'galerias_comentarios.json',
+      content: list(clientRows(tx, ctx, galleryComments, clientId)),
+    },
+    {
+      name: 'galerias_envios.json',
+      content: list(clientRows(tx, ctx, gallerySubmissions, clientId)),
+    },
+    { name: 'galerias_eventos.json', content: list(clientRows(tx, ctx, galleryEvents, clientId)) },
+    {
+      name: 'galerias_downloads.json',
+      content: list(clientRows(tx, ctx, galleryDownloads, clientId)),
+    },
   ];
-}
-
-/** O zip foi abortado (aba fechada, conexão caída) antes de terminar. */
-class ExportAborted extends Error {
-  constructor() {
-    super('Exportação abortada antes do fim (a resposta foi cancelada).');
-    this.name = 'ExportAborted';
-  }
-}
-
-/**
- * Acrescenta uma entrada e espera o archiver gravá-la (uma de cada vez: o próximo lote só é lido
- * depois). Se a resposta for cancelada no meio, o archiver é destruído sem erro — sem esperar o
- * `close`, a espera nunca terminaria e a transação ficaria aberta.
- */
-async function appendAndWait(
-  archive: ZipArchive,
-  source: Readable | string,
-  entry: { name: string; store?: boolean },
-): Promise<void> {
-  if (archive.destroyed) {
-    throw new ExportAborted();
-  }
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = () => {
-      archive.off('entry', onEntry);
-      archive.off('error', onError);
-      archive.off('close', onClose);
-    };
-    const onEntry = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      if (typeof source !== 'string') source.destroy();
-      reject(error);
-    };
-    const onClose = () => {
-      cleanup();
-      // A entrada em andamento (um arquivo aberto) é fechada junto.
-      if (typeof source !== 'string') source.destroy();
-      reject(new ExportAborted());
-    };
-    archive.on('entry', onEntry);
-    archive.on('error', onError);
-    archive.on('close', onClose);
-    archive.append(source, entry);
-  });
-}
-
-/** Miniaturas (CLIENTES-032) e PDFs, lidos sem seguir link simbólico, um arquivo de cada vez. */
-async function appendStoredFile(archive: ZipArchive, relative: string, name: string, log: Logger) {
-  let opened: Awaited<ReturnType<ReturnType<typeof getStorage>['openForRead']>>;
-  try {
-    opened = await getStorage().openForRead(relative);
-  } catch (error) {
-    log.warn({ err: error, entrada: name }, 'Exportação LGPD: arquivo ilegível ficou de fora');
-    return;
-  }
-  if (opened === null) {
-    return;
-  }
-  await appendAndWait(archive, opened.handle.createReadStream(), { name, store: true });
 }
 
 async function writeArchive(
@@ -546,7 +527,7 @@ async function writeArchive(
     for (const asset of batch) {
       const name = thumbnailEntryName(asset.ulid);
       if (asset.thumb !== null && name !== null) {
-        await appendStoredFile(archive, asset.thumb, name, log);
+        await appendStoredFile(archive, asset.thumb, name, { log });
       }
     }
   }
@@ -572,28 +553,11 @@ async function writeArchive(
     for (const report of batch) {
       const name = reportEntryName(report.ulid, report.periodStart);
       if (name !== null) {
-        await appendStoredFile(archive, report.path, name, log);
+        await appendStoredFile(archive, report.path, name, { log });
       }
     }
   }
-  if (archive.destroyed) {
-    throw new ExportAborted();
-  }
-  // O `finalize` só resolve quando o zip termina de sair; cancelado no meio, nunca resolveria.
-  await new Promise<void>((resolve, reject) => {
-    const onClose = () => reject(new ExportAborted());
-    archive.once('close', onClose);
-    archive.finalize().then(
-      () => {
-        archive.off('close', onClose);
-        resolve();
-      },
-      (error: unknown) => {
-        archive.off('close', onClose);
-        reject(error);
-      },
-    );
-  });
+  await finalizeArchive(archive);
 }
 
 /**
@@ -750,52 +714,6 @@ export async function startClientExport(
     release();
     throw error;
   }
-}
-
-/**
- * O zip como Web Stream da resposta, **sem** `Readable.toWeb`: o archiver 8 é um Transform do
- * `readable-stream` da comunidade, que ainda emite um `data` agendado (um `resume` de antes) depois
- * de destruído; o `toWeb` do Node chamava `controller.enqueue` nesse evento, já com a resposta
- * cancelada, e a exceção (`ERR_INVALID_STATE`) escapava solta no processo a cada aba fechada no meio
- * do download. Aqui cada parte é pedida pelo `pull` (uma por vez: a contrapressão continua — sem
- * leitura, o archiver para), nada é enfileirado depois do cancelamento, e o `cancel` destrói o
- * archiver (que aborta a montagem e desfaz a transação, `appendAndWait`).
- */
-export function zipResponseStream(archive: Readable | ZipArchive): ReadableStream<Uint8Array> {
-  const source = archive as unknown as AsyncIterable<Buffer | Uint8Array | string> & {
-    destroy(error?: Error): void;
-    destroyed: boolean;
-  };
-  const iterator = source[Symbol.asyncIterator]();
-  let cancelled = false;
-  return new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        let next: IteratorResult<Buffer | Uint8Array | string>;
-        try {
-          next = await iterator.next();
-        } catch (error) {
-          if (!cancelled) controller.error(error);
-          return;
-        }
-        if (cancelled) {
-          return;
-        }
-        if (next.done) {
-          controller.close();
-          return;
-        }
-        const chunk = next.value;
-        controller.enqueue(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-      },
-      async cancel() {
-        cancelled = true;
-        if (!source.destroyed) source.destroy();
-        await iterator.return?.().catch(() => undefined);
-      },
-    },
-    { highWaterMark: 0 },
-  );
 }
 
 /** Quantas exportações estão em andamento neste processo (para os testes). */

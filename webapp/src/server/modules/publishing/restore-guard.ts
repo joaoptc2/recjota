@@ -19,6 +19,8 @@ import {
   approvalLinkPolicy,
   clientPolicy,
   cloudConnectionPolicy,
+  galleryPolicy,
+  galleryReviewerPolicy,
   invitationPolicy,
   postPolicy,
   socialAccountPolicy,
@@ -34,6 +36,8 @@ import {
   clients,
   clientUser,
   cloudConnections,
+  galleries,
+  galleryReviewers,
   invitations,
   MorphType,
   posts,
@@ -44,14 +48,23 @@ import {
 } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
-import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { findClientByUlidWithArchived } from '@/server/modules/clients/queries';
+import { recordGalleryActivity, recordGalleryEvent } from '@/server/modules/galleries/activity';
+import { transitionGallery } from '@/server/modules/galleries/transition';
 import { eraseClient } from '@/server/modules/lgpd/erase';
 import { recordPostVersion } from '@/server/modules/posts/persistence';
 import { transitionPost } from '@/server/modules/posts/transition';
+import { revokePublicLinksOfEmail } from '@/server/modules/public-links/revoke';
 import { readHeartbeat } from '@/server/modules/system/heartbeat';
 import { OWNER_GUARD_LOCK } from '@/server/modules/users/rules';
-import { ApprovalStatus, ConnectionStatus, PostStatus } from '@/shared/enums';
+import {
+  ApprovalStatus,
+  ConnectionStatus,
+  GalleryClosedReason,
+  GalleryEventKind,
+  GalleryStatus,
+  PostStatus,
+} from '@/shared/enums';
 import { CLOUD_MESSAGES } from '@/shared/rules/cloud';
 import { isLocked, requiresApproval } from '@/shared/rules/post-lifecycle';
 import {
@@ -347,6 +360,89 @@ export async function listRevokedAccess(
       roleChanges.push(roleChangeKey(row.user, row.atPoint, row.current));
     }
   }
+  // Galerias (Fase 2, ESPEC A.15). Os links: desativados ou reemitidos depois do ponto (o token
+  // velho voltaria a abrir) e todos os das galerias com o PIN trocado depois dele (o PIN velho
+  // voltaria a valer); a auditoria (`link_revoked`/`link_issued`) traz também as pessoas que já
+  // saíram da galeria (no banco restaurado voltam, com o link). Só as pessoas com link: quem entra
+  // pelo portal depende da sessão e do vínculo.
+  const reviewerRows = await db
+    .select({ ulid: galleryReviewers.ulid })
+    .from(galleryReviewers)
+    .innerJoin(galleries, eq(galleries.id, galleryReviewers.galleryId))
+    .where(
+      and(
+        tenantScope(ctx, galleryReviewers.clientId),
+        isNull(galleryReviewers.userId),
+        or(
+          and(isNotNull(galleryReviewers.linkRevokedAt), since(galleryReviewers.linkRevokedAt, at)),
+          and(isNotNull(galleryReviewers.tokenIssuedAt), since(galleryReviewers.tokenIssuedAt, at)),
+          and(isNotNull(galleries.pinChangedAt), since(galleries.pinChangedAt, at)),
+        ),
+      ),
+    )
+    .orderBy(asc(galleryReviewers.id));
+  const reviewerUlid = sql<string | null>`${activityLog.properties} ->> 'reviewer_ulid'`;
+  const linkActivityRows = await db
+    .selectDistinct({ ulid: reviewerUlid })
+    .from(activityLog)
+    .innerJoin(galleries, sql`${galleries.ulid} = ${activityLog.properties} ->> 'gallery_ulid'`)
+    .where(
+      and(
+        eq(activityLog.logName, 'Gallery'),
+        inArray(activityLog.description, ['link_revoked', 'link_issued']),
+        tenantScope(ctx, galleries.clientId),
+        since(activityLog.createdAt, at),
+        sql`${reviewerUlid} is not null`,
+      ),
+    );
+  // As galerias encerradas depois do ponto que continuam encerradas (reativada depois foi decisão
+  // da agência: fica como está).
+  const closedRows = await db
+    .select({ ulid: galleries.ulid })
+    .from(galleries)
+    .where(
+      and(
+        tenantScope(ctx, galleries.clientId),
+        eq(galleries.status, GalleryStatus.Closed),
+        isNotNull(galleries.closedAt),
+        since(galleries.closedAt, at),
+      ),
+    )
+    .orderBy(asc(galleries.id));
+  // E as encerradas depois do ponto que foram excluídas depois (só rascunho ou encerrada sai): no
+  // banco restaurado elas voltam no ar, com os links. A linha `closed` da auditoria guarda o ULID.
+  const closedGalleryUlid = sql<string | null>`${activityLog.properties} ->> 'gallery_ulid'`;
+  const closedThenDeletedRows = await db
+    .selectDistinct({ ulid: closedGalleryUlid })
+    .from(activityLog)
+    .innerJoin(clients, sql`${clients.id} = (${activityLog.properties} ->> 'client_id')::bigint`)
+    .leftJoin(galleries, sql`${galleries.ulid} = ${closedGalleryUlid}`)
+    .where(
+      and(
+        eq(activityLog.logName, 'Gallery'),
+        eq(activityLog.description, 'closed'),
+        tenantScope(ctx, clients.id),
+        since(activityLog.createdAt, at),
+        isNull(galleries.id),
+        sql`${closedGalleryUlid} is not null`,
+      ),
+    );
+  const closedGalleries = [
+    ...new Set([
+      ...ulids(closedRows),
+      ...closedThenDeletedRows.flatMap((row) =>
+        row.ulid !== null && isPostUlid(row.ulid) ? [row.ulid] : [],
+      ),
+    ]),
+  ];
+  const galleryLinks = [
+    ...new Set([
+      ...ulids(reviewerRows),
+      ...linkActivityRows.flatMap((row) =>
+        row.ulid !== null && isPostUlid(row.ulid) ? [row.ulid] : [],
+      ),
+    ]),
+  ];
   return {
     approvalLinks: ulids(approvalLinkRows),
     invitations: ulids(invitationRows),
@@ -358,6 +454,8 @@ export async function listRevokedAccess(
       .map((row) => membershipKey(row.user, row.client))
       .sort((a, b) => a.localeCompare(b)),
     roleChanges,
+    galleryLinks,
+    closedGalleries,
   };
 }
 
@@ -404,7 +502,7 @@ export async function ownersAmong(ulids: readonly string[]): Promise<number> {
 }
 
 /**
- * O banco atual não tem nenhum cliente nem post: não é o banco que esteve no ar depois do ponto
+ * O banco atual não tem nenhum cliente, post nem galeria: não é o banco que esteve no ar depois do ponto
  * (servidor novo, volume recriado). Uma lista tirada dele sairia vazia e mentiria.
  */
 export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boolean> {
@@ -416,7 +514,24 @@ export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boole
     .select({ total: count() })
     .from(posts)
     .where(tenantScope(ctx, posts.clientId));
-  return (clientCount?.total ?? 0) === 0 && (postCount?.total ?? 0) === 0;
+  const [galleryCount] = await getDb()
+    .select({ total: count() })
+    .from(galleries)
+    .where(tenantScope(ctx, galleries.clientId));
+  return (
+    (clientCount?.total ?? 0) === 0 &&
+    (postCount?.total ?? 0) === 0 &&
+    (galleryCount?.total ?? 0) === 0
+  );
+}
+
+/** Quantas galerias o banco atual tem (o aviso do `posts:laravel-rollback`: elas saem do ar). */
+export async function countGalleries(ctx: RequestContext): Promise<number> {
+  const [row] = await getDb()
+    .select({ total: count() })
+    .from(galleries)
+    .where(tenantScope(ctx, galleries.clientId));
+  return row?.total ?? 0;
 }
 
 /**
@@ -659,6 +774,10 @@ export interface RevocationResult {
   cloudConnections: number;
   people: number;
   memberships: number;
+  /** Links de galeria desativados de novo (Fase 2). */
+  galleryLinks: number;
+  /** Galerias encerradas de novo (Fase 2). */
+  closedGalleries: number;
   /** Proprietários que a lista desativaria e ficaram ativos: seriam os últimos ativos. */
   keptOwners: number;
   /**
@@ -726,6 +845,8 @@ export async function reapplyRevocations(
       cloudConnections: 0,
       people: 0,
       memberships: 0,
+      galleryLinks: 0,
+      closedGalleries: 0,
       keptOwners: 0,
       missing: 0,
       missingPeople: 0,
@@ -869,7 +990,7 @@ export async function reapplyRevocations(
         .where(eq(clientUser.userId, person.id))
         .returning({ clientId: clientUser.clientId });
       if (current === RoleName.ClientAdmin) {
-        await revokeValidLinksOfEmail(tx, {
+        await revokePublicLinksOfEmail(tx, {
           email: person.email,
           clientIds: linked.map((row) => row.clientId),
           now,
@@ -945,6 +1066,119 @@ export async function reapplyRevocations(
       }
       result.approvalLinks += ids.length;
       result.missing += part.length - rows.length;
+    }
+
+    // Galerias (Fase 2, ESPEC A.15), na ordem dos casos de uso delas (galeria → pessoa): as
+    // encerradas depois do ponto voltam a ser encerradas (o motivo: a validade, se já passou; senão
+    // a agência), e os links desativados, reemitidos ou com o PIN trocado são desativados de novo
+    // (a pessoa recebe outro pela tela, "Reemitir link").
+    const galleryIds = new Set<number>();
+    const closedUlids = new Set(valid(revoked.closedGalleries));
+    const reviewerTargets: Array<typeof galleryReviewers.$inferSelect> = [];
+    for (const part of chunks(valid(revoked.galleryLinks))) {
+      const rows = await tx
+        .select()
+        .from(galleryReviewers)
+        .where(
+          and(inArray(galleryReviewers.ulid, part), tenantScope(ctx, galleryReviewers.clientId)),
+        );
+      result.missing += part.length - rows.length;
+      for (const row of rows) {
+        galleryIds.add(row.galleryId);
+        reviewerTargets.push(row);
+      }
+    }
+    const closedTargets: Array<typeof galleries.$inferSelect> = [];
+    for (const part of chunks([...closedUlids])) {
+      const rows = await tx
+        .select()
+        .from(galleries)
+        .where(and(inArray(galleries.ulid, part), tenantScope(ctx, galleries.clientId)));
+      result.missing += part.length - rows.length;
+      for (const row of rows) {
+        galleryIds.add(row.id);
+        closedTargets.push(row);
+      }
+    }
+    const lockedGalleries = new Map<number, typeof galleries.$inferSelect>();
+    for (const part of chunks([...galleryIds].sort((a, b) => a - b))) {
+      const rows = await tx
+        .select()
+        .from(galleries)
+        .where(inArray(galleries.id, part))
+        .orderBy(asc(galleries.id))
+        .for('no key update');
+      for (const row of rows) {
+        lockedGalleries.set(row.id, row);
+      }
+    }
+    for (const target of closedTargets) {
+      const before = lockedGalleries.get(target.id);
+      if (before === undefined) {
+        continue;
+      }
+      assertCan(ctx, galleryPolicy, 'share', before);
+      if (!GalleryStatus.isLive(before.status)) {
+        continue;
+      }
+      const after = await transitionGallery(tx, before, GalleryStatus.Closed, {
+        statusBeforeClose: before.status,
+        closedAt: now,
+        closedReason:
+          before.expiresAt !== null && before.expiresAt.getTime() <= now.getTime()
+            ? GalleryClosedReason.Expired
+            : GalleryClosedReason.Agency,
+      });
+      lockedGalleries.set(after.id, after);
+      await recordGalleryEvent(tx, {
+        gallery: after,
+        kind: GalleryEventKind.Closed,
+        details: { reason: 'restore' },
+      });
+      await recordGalleryActivity(tx, {
+        ctx,
+        gallery: after,
+        description: 'closed',
+        properties: { reason: 'restore' },
+      });
+      result.closedGalleries += 1;
+    }
+    for (const part of chunks(
+      [...reviewerTargets].sort((a, b) => a.id - b.id).map((row) => row.id),
+    )) {
+      const rows = await tx
+        .select()
+        .from(galleryReviewers)
+        .where(inArray(galleryReviewers.id, part))
+        .orderBy(asc(galleryReviewers.id))
+        .for('update');
+      for (const row of rows) {
+        const gallery = lockedGalleries.get(row.galleryId);
+        if (gallery === undefined) {
+          continue;
+        }
+        assertCan(ctx, galleryReviewerPolicy, 'update', { gallery });
+        if (row.userId !== null || row.tokenHash === null || row.linkRevokedAt !== null) {
+          continue;
+        }
+        await tx
+          .update(galleryReviewers)
+          .set({ linkRevokedAt: now, linkRevokedBy: null, updatedAt: now })
+          .where(eq(galleryReviewers.id, row.id));
+        await recordGalleryEvent(tx, {
+          gallery,
+          kind: GalleryEventKind.LinkRevoked,
+          reviewerId: row.id,
+          details: { reason: 'restore' },
+        });
+        await recordGalleryActivity(tx, {
+          ctx,
+          gallery,
+          description: 'link_revoked',
+          properties: { reviewer_ulid: row.ulid, reason: 'restore' },
+        });
+        result.galleryLinks += 1;
+      }
     }
 
     // O revogado e o aceito depois do ponto: no banco restaurado, os dois estão pendentes (o aceito

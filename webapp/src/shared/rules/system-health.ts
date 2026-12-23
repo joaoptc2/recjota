@@ -9,6 +9,7 @@
  * `PublishLog::prunable`.
  */
 
+import { GALLERY_LIMITS } from './galleries';
 import { phpNumberFormat } from './metrics';
 
 /**
@@ -55,6 +56,14 @@ export const FAILED_REPORT_REQUEST_RETENTION_DAYS = 7;
 export const RETENTION_BATCH_SIZE = 1_000;
 /** Lotes por execução (no máximo 1 milhão de linhas por tabela a cada disparo diário). */
 export const RETENTION_MAX_BATCHES = 1_000;
+
+/**
+ * Espaço em disco do volume do `STORAGE_PATH` (Fase 2, ESPEC A.17): a linha da Saúde fica amarela
+ * a partir de 80% usado e vermelha a partir de 90%; a partir de 90% o batimento manda o alerta
+ * `espaco_em_disco` aos owners (com a mesma trava de 12 h dos outros alertas).
+ */
+export const DISK_WARN_PERCENT = 80;
+export const DISK_ALERT_PERCENT = 90;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -246,7 +255,90 @@ export function retryReportResolvedMessage(name: string, queue: string, jobId: s
   return `Job ${name} (${jobId}) devolvido à fila ${queue}, mas o PDF desse mês já foi pedido de novo ou não é mais necessário: ele só sai desta lista. Acompanhe o PDF em Relatórios ("Gerar PDF" pede outro).`;
 }
 
+/** "Tentar de novo" num .zip de galeria cuja liberação mudou (ou que já tem outro .zip ativo). */
+export function retryZipResolvedMessage(name: string, queue: string, jobId: string): string {
+  return `Job ${name} (${jobId}) devolvido à fila ${queue}, mas as fotos foram liberadas de novo ou já há outro .zip desta liberação: ele só sai desta lista. O .zip novo sai quando alguém tocar em "Baixar todas" na galeria.`;
+}
+
 /** Linha "{data} · fila {fila}" do job falho (Blade). */
 export function failedJobMeta(formatted: string, queue: string): string {
   return `${formatted} · fila ${queue}`;
 }
+
+/**
+ * Uso do volume (o que o `df` mostra): usado = blocos - livres; o total é o usado mais o que
+ * ainda cabe para o sistema (`bavail`, sem a reserva do root, que o sistema não usa).
+ */
+export interface DiskUsage {
+  usedBytes: number;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+/** O `statfs` em bytes; `null` se os números não fazem sentido (volume sem blocos). */
+export function diskUsageFromStatfs(info: {
+  blocks: number | bigint;
+  bfree: number | bigint;
+  bavail: number | bigint;
+  bsize: number | bigint;
+}): DiskUsage | null {
+  const size = Number(info.bsize);
+  const used = (Number(info.blocks) - Number(info.bfree)) * size;
+  const free = Number(info.bavail) * size;
+  const total = used + free;
+  if (!Number.isFinite(total) || total <= 0 || used < 0 || free < 0) {
+    return null;
+  }
+  return { usedBytes: used, totalBytes: total, freeBytes: free };
+}
+
+/** Porcentagem usada, arredondada para baixo (o mesmo número decide a cor e aparece na tela). */
+export function diskUsedPercent(usage: DiskUsage): number {
+  return Math.min(100, Math.floor((usage.usedBytes * 100) / usage.totalBytes));
+}
+
+export type DiskTone = 'good' | 'warn' | 'alert';
+
+/** Verde abaixo de 80%, amarelo de 80% a 89%, vermelho a partir de 90%. */
+export function diskTone(percent: number): DiskTone {
+  return percent >= DISK_ALERT_PERCENT ? 'alert' : percent >= DISK_WARN_PERCENT ? 'warn' : 'good';
+}
+
+/** "12,3 GB" (base 1024, uma casa, vírgula decimal). */
+export function gigabytesLabel(bytes: number): string {
+  return `${phpNumberFormat(bytes / 1_073_741_824, 1)} GB`;
+}
+
+/** "412,5 MB" (base 1024, uma casa). */
+export function zipMegabytesLabel(bytes: number): string {
+  return `${phpNumberFormat(bytes / 1_048_576, 1)} MB`;
+}
+
+/** "{usado} usados de {total}" (a dica do cartão "Espaço em disco"). */
+export function diskUsageHint(usage: DiskUsage): string {
+  return `${gigabytesLabel(usage.usedBytes)} usados de ${gigabytesLabel(usage.totalBytes)}`;
+}
+
+/** "Prévias aguardando há mais de 15 min: N" (ESPEC A.17). */
+export function stuckProofsLabel(count: number): string {
+  return `Prévias aguardando há mais de ${GALLERY_LIMITS.proofStuckMinutes} min: ${count}`;
+}
+
+/** "Arquivos .zip guardados: N (X MB)" (ESPEC A.17). */
+export function storedZipsLabel(count: number, bytes: number): string {
+  return `Arquivos .zip guardados: ${count} (${zipMegabytesLabel(bytes)})`;
+}
+
+/** Textos das linhas "Galerias" e "Espaço em disco" (Fase 2, ESPEC A.17). */
+export const GALLERY_HEALTH_TEXT = Object.freeze({
+  galleriesTitle: 'Galerias',
+  galleriesUnavailable:
+    'Não foi possível ler as galerias agora (o banco não respondeu a tempo). Recarregue a página em instantes.',
+  stuckProofsAdvice:
+    'O worker gera as prévias na fila galleries e a rotina das galerias as devolve à fila a cada hora. Se o número não baixar, confira o worker no servidor ("docker compose logs worker").',
+  diskLabel: 'Espaço em disco',
+  diskUnavailableHint: 'não foi possível ler o volume dos arquivos (STORAGE_PATH) agora',
+  diskFullTitle: (percent: number) => `O disco do servidor está ${percent}% cheio.`,
+  diskFullText:
+    'Com o disco cheio, envios de fotos, prévias das galerias, arquivos .zip e backups falham. No servidor, apague backups antigos que já foram baixados para fora, encerre as galerias já entregues (as prévias saem 90 dias depois do encerramento) ou aumente o disco da VPS.',
+} as const);

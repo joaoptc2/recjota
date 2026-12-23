@@ -3,6 +3,7 @@ import { PostStatus } from '../enums/post-status';
 import { formatDateTimeIn } from './datetime';
 import { APPROVAL_DEFAULTS } from './limits';
 import { limitText } from './text';
+import { rawUrlEncode } from './whatsapp';
 
 /**
  * Regras puras da aprovação e do link mágico (código puro, servidor e
@@ -311,12 +312,8 @@ export function whatsAppApprovalUrl(input: WhatsAppApprovalInput): string {
   return `https://wa.me/${digits}?text=${rawUrlEncode(whatsAppApprovalText(input))}`;
 }
 
-export function rawUrlEncode(value: string): string {
-  return encodeURIComponent(value).replace(
-    /[!'()*]/g,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-}
+/** Mudou para `./whatsapp.ts` (ESPEC-FASES-2-4, A.10); reexportado sem mudar o comportamento. */
+export { rawUrlEncode };
 
 // ---------------------------------------------------------------------------
 // Textos

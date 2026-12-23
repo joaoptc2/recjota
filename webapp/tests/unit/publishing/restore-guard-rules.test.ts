@@ -5,6 +5,7 @@ import {
   isMembershipKey,
   isRoleChangeKey,
   isRoleDemotion,
+  laravelRevokedCounts,
   laravelRollbackSql,
   membershipKey,
   mergeRevokedAccess,
@@ -181,6 +182,8 @@ describe('laravelRollbackSql', () => {
       people: [U],
       memberships: [membershipKey(U, C), "x') OR 1=1 --:y"],
       roleChanges: [],
+      galleryLinks: [],
+      closedGalleries: [],
     });
     // O proprietário só sai se outro, fora da lista, continua ativo no Laravel (a contagem numa
     // tabela derivada com agregação: o MySQL recusa ler no UPDATE a tabela atualizada).
@@ -237,6 +240,36 @@ describe('acessos retirados', () => {
     expect(revokedAccessSummary(revokedAccessCounts(NO_REVOKED_ACCESS))).toBe(
       'nenhum acesso retirado',
     );
+  });
+});
+
+describe('galerias na guarda (Fase 2, ESPEC A.15)', () => {
+  const R = '01K0000000000000000000GR01';
+  const G = '01K0000000000000000000GA01';
+
+  it('links de galeria e galerias encerradas somam, contam e aparecem no resumo do before/after-restore', () => {
+    const merged = mergeRevokedAccess(
+      { ...NO_REVOKED_ACCESS, galleryLinks: [R], closedGalleries: [G] },
+      { ...NO_REVOKED_ACCESS, galleryLinks: [R], approvalLinks: [A] },
+    );
+    expect(merged.galleryLinks).toEqual([R]);
+    expect(merged.closedGalleries).toEqual([G]);
+    expect(revokedAccessCount(merged)).toBe(3);
+    expect(revokedAccessSummary(revokedAccessCounts(merged))).toBe(
+      '1 link(s) de aprovação revogado(s), 1 link(s) de galeria desativado(s) e 1 galeria(s) encerrada(s)',
+    );
+  });
+
+  it('o SQL do Laravel ignora as galerias (as tabelas não existem lá): sozinhas não geram SQL, e a contagem do rollback as zera', () => {
+    const onlyGalleries = { ...NO_REVOKED_ACCESS, galleryLinks: [R], closedGalleries: [G] };
+    expect(laravelRollbackSql([], [], [], onlyGalleries)).toBeNull();
+    const counts = laravelRevokedCounts({ ...onlyGalleries, approvalLinks: [A] });
+    expect(counts.galleryLinks).toBe(0);
+    expect(counts.closedGalleries).toBe(0);
+    expect(revokedAccessSummary(counts)).toBe('1 link(s) de aprovação revogado(s)');
+    const sql = laravelRollbackSql([], [], [], { ...onlyGalleries, approvalLinks: [A] });
+    expect(sql?.statements.join('\n')).not.toContain('galler');
+    expect(sql?.statements.join('\n')).not.toContain(R);
   });
 });
 

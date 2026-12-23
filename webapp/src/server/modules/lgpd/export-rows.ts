@@ -43,7 +43,8 @@ export const EXPORT_SECRET_COLUMNS: readonly string[] = Object.freeze([
  * - caminhos internos do armazenamento (`logo_path`, `avatar_path`, `local_*_path`,
  *   `public_temp_*`, `path`, `cover_path`): não servem a quem recebe e mudam de servidor para
  *   servidor (decisão, CLIENTES-304); os arquivos que vão no zip são citados pelo nome da entrada;
- * - colunas internas que o Laravel não tem (`posts.lock_version`, `media_assets.processing_status`).
+ * - colunas internas que o Laravel não tem (`posts.lock_version`, `media_assets.processing_status`);
+ * - das galerias (só do webapp), o que a tabela A.14 da ESPEC-FASES-2-4 manda omitir.
  */
 export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>> = Object.freeze({
   approval_links: ['token'],
@@ -62,6 +63,19 @@ export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>
   reports: ['path'],
   post_media: ['cover_path'],
   posts: ['lock_version'],
+  // Galerias (ESPEC-FASES-2-4, A.14): PIN cifrado e cópia cifrada do link pessoal nunca saem; o
+  // hash da marca d'água, os contadores de versão e os caminhos das provas, da grade e do .zip
+  // são internos (o `token_hash` da pessoa já sai por `EXPORT_SECRET_COLUMNS`).
+  galleries: [
+    'pin_encrypted',
+    'watermark_hash',
+    'lock_version',
+    'selection_version',
+    'release_version',
+  ],
+  gallery_items: ['proof_path', 'grid_path', 'proof_watermark_hash'],
+  gallery_reviewers: ['token_encrypted'],
+  gallery_downloads: ['path'],
 });
 
 /** Colunas JSON com respostas da API: passam de novo pela máscara de segredos. */
@@ -170,6 +184,8 @@ export function exportReadme(clientName: string, agencyName: string, now: Date):
     'A pasta miniaturas/ traz as miniaturas dos arquivos da biblioteca; os originais',
     'vindos de Google Drive/OneDrive continuam na nuvem do cliente.',
     'A pasta relatorios/ traz os PDFs dos relatórios mensais (o nome leva o mês e o ulid de relatorios.json).',
+    'As galerias saem nos arquivos galerias*.json (escolhas, comentários, envios e atividade); as',
+    "prévias com marca d'água e os arquivos .zip não entram: as fotos são as da biblioteca (midias.json).",
     '',
     `Gerado por ${agencyName}.`,
   ].join('\n');

@@ -13,6 +13,17 @@ export function currentPasswordPolicy(): PasswordPolicyOptions {
 }
 
 /**
+ * Que links a revogação ao perder acesso desativou (G8): o texto cita só as áreas que tinham link.
+ * Sem galeria, o texto é o de antes ("os links de aprovação").
+ */
+export function revokedLinksNoun(revoked: { approvalLinks: number; galleryLinks: number }): string {
+  if (revoked.galleryLinks > 0 && revoked.approvalLinks > 0) {
+    return 'links de aprovação e de galeria';
+  }
+  return revoked.galleryLinks > 0 ? 'links de galeria' : 'links de aprovação';
+}
+
+/**
  * Trava de transação que serializa as mudanças de ativação e de papel (regra
  * do último owner, AUTH-049): dois pedidos simultâneos não deixam a agência
  * sem proprietário ativo.
@@ -62,8 +73,8 @@ export const MESSAGES = Object.freeze({
   userAlreadyActive: (name: string) => `${name} já estava ativo(a). Nada mudou.`,
   userDeactivated: (name: string) =>
     `${name} desativado(a). Ele(a) não consegue mais entrar; nada foi apagado.`,
-  userDeactivatedLinksRevoked: (name: string) =>
-    `${name} desativado(a). Ele(a) não consegue mais entrar e os links de aprovação enviados a ele(a) deixaram de valer; nada foi apagado.`,
+  userDeactivatedLinksRevoked: (name: string, links = 'links de aprovação') =>
+    `${name} desativado(a). Ele(a) não consegue mais entrar e os ${links} enviados a ele(a) deixaram de valer; nada foi apagado.`,
   userNotFound:
     'Não encontramos este usuário na equipe da agência. Atualize a página para ver a lista atual.',
   invitationResent: (email: string) =>
@@ -77,8 +88,8 @@ export const MESSAGES = Object.freeze({
       ? 'Escolha um papel da equipe da agência (proprietário, administrador, gestor ou criador). Para dar acesso a alguém do cliente, envie um convite.'
       : 'Escolha um papel do cliente (aprovador ou visualizador). Para alguém da agência, envie um convite da equipe.',
   roleChanged: (name: string, roleLabel: string) => `${name} agora é ${roleLabel}.`,
-  roleChangedLinksRevoked: (name: string, roleLabel: string) =>
-    `${name} agora é ${roleLabel}. Os links de aprovação enviados a essa pessoa deixaram de valer.`,
+  roleChangedLinksRevoked: (name: string, roleLabel: string, links = 'links de aprovação') =>
+    `${name} agora é ${roleLabel}. Os ${links} enviados a essa pessoa deixaram de valer.`,
   roleUnchanged: (name: string, roleLabel: string) => `${name} já é ${roleLabel}. Nada mudou.`,
   memberNotLinkable:
     'Escolha alguém da equipe da agência com papel de gestor de contas ou criador de conteúdo (proprietário e administrador já enxergam todos os clientes).',
@@ -88,8 +99,8 @@ export const MESSAGES = Object.freeze({
     'Esta pessoa já não tem acesso a este cliente. Atualize a página para ver a lista atual.',
   cannotUnlinkSelf: 'Você não pode remover o seu próprio acesso. Peça a outro administrador.',
   memberUnlinked: (name: string, client: string) => `${name} não tem mais acesso a ${client}.`,
-  memberUnlinkedWithLinks: (name: string, client: string) =>
-    `${name} não tem mais acesso a ${client}. Os links de aprovação enviados a essa pessoa para este cliente deixaram de valer.`,
+  memberUnlinkedWithLinks: (name: string, client: string, links = 'links de aprovação') =>
+    `${name} não tem mais acesso a ${client}. Os ${links} enviados a essa pessoa para este cliente deixaram de valer.`,
   firstOwnerUnavailable:
     'O primeiro acesso já foi feito: o proprietário da agência já existe. Entre pela tela de login.',
   firstAccessKeyInvalid:

@@ -244,6 +244,15 @@ export interface RevokedAccess {
    * reaplica o rebaixamento (nunca tirando o último proprietário ativo) e imprime o resto.
    */
   roleChanges: readonly string[];
+  /**
+   * Links de galeria (Fase 2, ESPEC A.15), pelo ULID da pessoa da galeria: desativados ou
+   * reemitidos depois do ponto (o link velho voltaria a abrir com o banco) e todos os links das
+   * galerias cujo PIN mudou depois do ponto (o PIN velho voltaria a valer). O
+   * `posts:after-restore` desativa o link de novo (a pessoa recebe outro pela tela).
+   */
+  galleryLinks: readonly string[];
+  /** Galerias encerradas depois do ponto, pelo ULID: voltariam ao ar com o banco. */
+  closedGalleries: readonly string[];
 }
 
 export const REVOKED_KINDS = [
@@ -255,6 +264,17 @@ export const REVOKED_KINDS = [
   'people',
   'memberships',
   'roleChanges',
+  'galleryLinks',
+  'closedGalleries',
+] as const satisfies ReadonlyArray<keyof RevokedAccess>;
+
+/**
+ * Os tipos que só existem no webapp (as tabelas não existem no Laravel): o SQL do
+ * `posts:laravel-rollback` não os cita, e a volta ao Laravel tira as galerias do ar (ESPEC A.15).
+ */
+export const WEBAPP_ONLY_REVOKED_KINDS = [
+  'galleryLinks',
+  'closedGalleries',
 ] as const satisfies ReadonlyArray<keyof RevokedAccess>;
 
 export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
@@ -266,6 +286,8 @@ export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
   people: [],
   memberships: [],
   roleChanges: [],
+  galleryLinks: [],
+  closedGalleries: [],
 });
 
 const MEMBERSHIP = /^([0-9A-HJKMNP-TV-Z]{26}):([0-9A-HJKMNP-TV-Z]{26})$/;
@@ -395,6 +417,8 @@ const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
   people: 'pessoa(s) desativada(s)',
   memberships: 'acesso(s) a cliente removido(s)',
   roleChanges: 'papel(is) rebaixado(s)',
+  galleryLinks: 'link(s) de galeria desativado(s)',
+  closedGalleries: 'galeria(s) encerrada(s)',
 };
 
 /** "2 link(s) de aprovação revogado(s) e 1 pessoa(s) desativada(s)": só os tipos que há. */
@@ -416,6 +440,18 @@ export function revokedAccessCounts(revoked: RevokedAccess): Record<keyof Revoke
   for (const kind of REVOKED_KINDS) {
     counts[kind] =
       kind === 'roleChanges' ? roleChangeCounts(revoked).demotions : revoked[kind].length;
+  }
+  return counts;
+}
+
+/**
+ * A contagem por tipo do que o SQL do `posts:laravel-rollback` retira no Laravel: os tipos só do
+ * webapp (galerias) ficam em zero.
+ */
+export function laravelRevokedCounts(revoked: RevokedAccess): Record<keyof RevokedAccess, number> {
+  const counts = revokedAccessCounts(revoked);
+  for (const kind of WEBAPP_ONLY_REVOKED_KINDS) {
+    counts[kind] = 0;
   }
   return counts;
 }

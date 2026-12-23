@@ -43,7 +43,20 @@ const WEBAPP_ONLY_COLUMNS: Record<string, readonly string[]> = {
 };
 
 /** Tabelas que só o webapp tem (nada a importar). */
-const WEBAPP_ONLY_TABLES = ['push_subscriptions', 'report_requests'];
+const WEBAPP_ONLY_TABLES = [
+  'push_subscriptions',
+  'report_requests',
+  // Galerias (ESPEC-FASES-2-4, A.16): não existem no Laravel; o importador não as olha.
+  'galleries',
+  'gallery_items',
+  'gallery_reviewers',
+  'gallery_selection_items',
+  'gallery_suggestions',
+  'gallery_comments',
+  'gallery_submissions',
+  'gallery_events',
+  'gallery_downloads',
+];
 
 const webappTables = (Object.values(schema) as unknown[]).filter((value): value is PgTable =>
   is(value, PgTable),

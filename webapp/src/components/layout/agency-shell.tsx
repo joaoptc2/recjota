@@ -35,14 +35,14 @@ export function AgencyShell({
 }: AgencyShellProps) {
   return (
     // `data-shell`: o `scroll-padding` do globals.css (foco acima das barras fixas, B-25).
-    <div data-shell="agency" className="min-h-dvh pb-bottomnav lg:pb-0">
+    <div data-shell="agency" className="min-h-dvh pb-bottomnav lg:pb-0 print:pb-0">
       <SkipLink />
       {/* Foco dos links que somem com a navegação ("Limpar filtros", "Próxima" na última página). */}
       <FocusAfterNavigation />
       {/* Campo de várias linhas focado inteiro acima da barra inferior no celular (T-02). */}
       <RevealFocusedField />
       <div className="lg:flex">
-        <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:block lg:h-dvh dark:border-slate-800 dark:bg-slate-900">
+        <aside className="hidden w-64 shrink-0 print:hidden! border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:block lg:h-dvh dark:border-slate-800 dark:bg-slate-900">
           <div className="flex h-full flex-col p-4">
             {/* Nome da agência e do usuário (até 255 caracteres sem espaço) quebram em
                 qualquer ponto em vez de passar da barra de 256 px e alargar a página. */}
@@ -77,7 +77,7 @@ export function AgencyShell({
         <div className="min-w-0 flex-1">
           {/* Altura dada pela mesma variável do `scroll-padding-top` (`--spacing-topbar`, globals.css):
               uma fonte só, e o foco nunca para atrás do cabeçalho (B-25). */}
-          <header className="sticky top-0 z-20 flex h-topbar items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-2 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-900/90">
+          <header className="sticky top-0 z-20 flex h-topbar print:hidden items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-2 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-900/90">
             <div className="flex min-w-0 items-center gap-1">
               <AgencyMenuDrawer
                 keys={navKeys}
@@ -100,14 +100,17 @@ export function AgencyShell({
           {/* Alvo do "Pular para o conteúdo", que lhe dá o foco só na hora do salto (TELAS-018). */}
           <main
             id="conteudo"
-            className="mx-auto max-w-7xl px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
+            className="mx-auto max-w-7xl px-4 py-6 focus:outline-none sm:px-6 lg:px-8 print:max-w-none print:p-0"
           >
             {children}
           </main>
         </div>
       </div>
 
-      <AgencyBottomNav keys={navKeys} />
+      {/* Fora da impressão (o comprovante da galeria imprime só o conteúdo). */}
+      <div className="print:hidden">
+        <AgencyBottomNav keys={navKeys} />
+      </div>
     </div>
   );
 }

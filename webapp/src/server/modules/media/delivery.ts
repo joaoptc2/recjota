@@ -2,10 +2,11 @@ import 'server-only';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { mediaAssetPolicy } from '@/server/authz/policies';
-import { assertCan } from '@/server/authz/policy';
+import { assertCan, isAgency } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { clients } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
+import { isUnreleasedGalleryMedia } from '@/server/modules/galleries/media-guard';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import type { MediaVariant } from '@/shared/media-routes';
 import { isImageMime } from '@/shared/rules/media';
@@ -36,6 +37,10 @@ const MISSING_FILE = 'O arquivo desta mídia não está no servidor.';
  * - preview: `local_preview_path`, com o mesmo fallback;
  * - original: `local_path` com o `mime_type` (ou `application/octet-stream`).
  *
+ * Foto (ou editada) de galeria ainda não liberada, fora de post não excluído, é 404 em todas as
+ * variantes para quem não é da agência (ESPEC-FASES-2-4, F.8.6): o arquivo em alta só sai depois
+ * da liberação, e as rotas públicas da galeria leem só a prova e a grade.
+ *
  * Caminho nulo ou arquivo ausente no disco → 404. Mídia de cliente arquivado também é 404, antes
  * da policy (o arquivado não existe para as telas, como no route binding do Laravel; owner e admin,
  * que alcançam todos os clientes, também recebem 404; ARQUITETURA §30). Cliente excluído de vez
@@ -56,6 +61,9 @@ export async function resolveMediaFile(
     throw new NotFoundError(MEDIA_MESSAGES.assetNotFound);
   }
   assertCan(ctx, mediaAssetPolicy, 'view', asset);
+  if (!isAgency(ctx) && (await isUnreleasedGalleryMedia(asset.id))) {
+    throw new NotFoundError(MEDIA_MESSAGES.assetNotFound);
+  }
 
   const originalType = asset.mimeType ?? 'application/octet-stream';
   const derived = variant === 'miniatura' ? asset.localThumbPath : asset.localPreviewPath;

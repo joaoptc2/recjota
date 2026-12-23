@@ -10,6 +10,7 @@ import { newUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { findClientByUlid } from '@/server/modules/clients/queries';
 import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
+import { MEDIA_FOLDER_NAME_MAX } from '@/shared/rules/media';
 import { mediaFolderNameSchema } from '@/shared/schemas/media';
 import { assertAgencyLibrary, assertCanManageFoldersInClient } from '../access';
 import { findFolderInClient, findMediaFolderByUlid, type MediaFolderRow } from '../queries';
@@ -82,6 +83,117 @@ async function assertFolderClientActive(tx: Transaction, folder: MediaFolderRow)
   }
 }
 
+/** Nome livre entre as irmãs: o próprio ou com " (2)", " (3)"… (sem diferenciar maiúsculas). */
+async function freeSiblingName(
+  tx: Transaction,
+  folder: { clientId: number; parentId: number | null; name: string },
+): Promise<string> {
+  const rows = await tx
+    .select({ name: mediaFolders.name })
+    .from(mediaFolders)
+    .where(
+      and(
+        eq(mediaFolders.clientId, folder.clientId),
+        folder.parentId === null
+          ? isNull(mediaFolders.parentId)
+          : eq(mediaFolders.parentId, folder.parentId),
+      ),
+    );
+  const taken = new Set(rows.map((row) => row.name.toLocaleLowerCase('pt-BR')));
+  const room = MEDIA_FOLDER_NAME_MAX - ' (999)'.length;
+  const base = Array.from(folder.name).slice(0, room).join('').trim() || folder.name;
+  if (!taken.has(folder.name.toLocaleLowerCase('pt-BR'))) {
+    return folder.name;
+  }
+  for (let copy = 2; ; copy++) {
+    const candidate = `${base} (${copy})`;
+    if (!taken.has(candidate.toLocaleLowerCase('pt-BR'))) {
+      return candidate;
+    }
+  }
+}
+
+/**
+ * Grava uma pasta numa transação que já está aberta (a da "Nova pasta" e a da criação da galeria,
+ * que cria "Galerias › {título}" junto com a galeria). Trava as irmãs (cliente + pasta-mãe),
+ * confere que a pasta-mãe ainda existe e o nome: `onTaken: 'error'` recusa nome repetido (422);
+ * `'suffix'` acrescenta " (2)", " (3)"… O nome já vem limpo (`mediaFolderNameSchema`).
+ */
+export async function insertFolderInTx(
+  tx: Transaction,
+  input: {
+    clientId: number;
+    parent: Pick<MediaFolderRow, 'id' | 'path'> | null;
+    name: string;
+    onTaken?: 'error' | 'suffix';
+  },
+): Promise<MediaFolderRow> {
+  const parent = input.parent;
+  await lockSiblings(tx, input.clientId, parent?.id ?? null);
+  if (parent !== null) {
+    const [stillThere] = await tx
+      .select({ id: mediaFolders.id })
+      .from(mediaFolders)
+      .where(eq(mediaFolders.id, parent.id))
+      .for('share')
+      .limit(1);
+    if (stillThere === undefined) {
+      throw new NotFoundError(MEDIA_MESSAGES.folderNotFound);
+    }
+  }
+  const sibling = { clientId: input.clientId, parentId: parent?.id ?? null, name: input.name };
+  let name = input.name;
+  if (input.onTaken === 'suffix') {
+    name = await freeSiblingName(tx, sibling);
+  } else {
+    await assertNameFree(tx, sibling);
+  }
+  const ulid = newUlid();
+  const [created] = await tx
+    .insert(mediaFolders)
+    .values({
+      ulid,
+      clientId: input.clientId,
+      parentId: parent?.id ?? null,
+      name,
+      path: parent === null ? ulid : `${parent.path}/${ulid}`,
+    })
+    .returning();
+  if (created === undefined) {
+    throw new Error('Não foi possível gravar a pasta.');
+  }
+  return created;
+}
+
+/**
+ * Pasta de primeiro nível com este nome (sem diferenciar maiúsculas), criada se faltar — a
+ * "Galerias" da biblioteca do cliente. Trava as pastas da raiz antes de procurar: duas criações
+ * ao mesmo tempo não criam duas.
+ */
+export async function ensureRootFolderInTx(
+  tx: Transaction,
+  clientId: number,
+  name: string,
+): Promise<MediaFolderRow> {
+  await lockSiblings(tx, clientId, null);
+  const [existing] = await tx
+    .select()
+    .from(mediaFolders)
+    .where(
+      and(
+        eq(mediaFolders.clientId, clientId),
+        isNull(mediaFolders.parentId),
+        sql`lower(${mediaFolders.name} collate "und-x-icu") = lower(${name} collate "und-x-icu")`,
+      ),
+    )
+    .for('share')
+    .limit(1);
+  if (existing !== undefined) {
+    return existing;
+  }
+  return insertFolderInTx(tx, { clientId, parent: null, name });
+}
+
 /** "Nova pasta" (dentro da pasta aberta, ou na raiz). */
 export async function createMediaFolder(
   ctx: RequestContext,
@@ -95,36 +207,9 @@ export async function createMediaFolder(
       ? null
       : await findFolderInClient(ctx, client.id, input.parentUlid);
 
-  const folder = await withTransaction(async (tx) => {
-    await lockSiblings(tx, client.id, parent?.id ?? null);
-    if (parent !== null) {
-      const [stillThere] = await tx
-        .select({ id: mediaFolders.id })
-        .from(mediaFolders)
-        .where(eq(mediaFolders.id, parent.id))
-        .for('share')
-        .limit(1);
-      if (stillThere === undefined) {
-        throw new NotFoundError(MEDIA_MESSAGES.folderNotFound);
-      }
-    }
-    await assertNameFree(tx, { clientId: client.id, parentId: parent?.id ?? null, name });
-    const ulid = newUlid();
-    const [created] = await tx
-      .insert(mediaFolders)
-      .values({
-        ulid,
-        clientId: client.id,
-        parentId: parent?.id ?? null,
-        name,
-        path: parent === null ? ulid : `${parent.path}/${ulid}`,
-      })
-      .returning();
-    if (created === undefined) {
-      throw new Error('Não foi possível gravar a pasta.');
-    }
-    return created;
-  });
+  const folder = await withTransaction((tx) =>
+    insertFolderInTx(tx, { clientId: client.id, parent, name }),
+  );
   return { folder, message: MEDIA_MESSAGES.folderCreated(folder.name) };
 }
 

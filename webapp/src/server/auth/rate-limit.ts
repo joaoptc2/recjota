@@ -82,6 +82,35 @@ export const RATE_LIMITS = Object.freeze({
    * cliente e segura uma conexão do banco enquanto o .zip sai; no Laravel não havia limite.
    */
   clientExport: { name: 'client-export', max: 5, windowMs: 10 * MINUTE },
+  /**
+   * Prévia da marca d'água de uma galeria (ESPEC-FASES-2-4, F.8.4), por usuário: 30 a cada 10
+   * minutos. Cada prévia decodifica uma foto e monta a marca com o sharp na hora, sem gravar.
+   */
+  watermarkPreview: { name: 'watermark-preview', max: 30, windowMs: 10 * MINUTE },
+  /*
+   * Galeria pelo link e no portal (ESPEC-FASES-2-4, F.8.4; convenção de A.4: `<area>Page`,
+   * `<area>Action`). As imagens não passam pelo Redis (só a sessão do cookie é conferida).
+   */
+  /** GET da página `/galeria/<token>` por IP: 120 a cada 10 minutos. */
+  galleryPage: { name: 'gallery-page-ip', max: 120, windowMs: 10 * MINUTE },
+  /** "Ver as fotos"/"Entrar" por IP: 30 a cada 10 minutos. */
+  galleryEnter: { name: 'gallery-enter-ip', max: 30, windowMs: 10 * MINUTE },
+  /**
+   * PIN por pessoa (link): 5 palpites a cada 15 minutos, reservados antes de conferir (o acerto
+   * devolve a vaga). Com a trava de 10 erros seguidos, no máximo 10 palpites em 10⁶ antes de a
+   * agência intervir.
+   */
+  galleryPin: { name: 'gallery-pin', max: 5, windowMs: 15 * MINUTE },
+  /** PIN por IP (todas as galerias): 20 palpites por hora. */
+  galleryPinIp: { name: 'gallery-pin-ip', max: 20, windowMs: HOUR },
+  /** Coração, sugestão e pedido de ajuste por pessoa: 600 a cada 10 minutos. */
+  galleryAction: { name: 'gallery-action', max: 600, windowMs: 10 * MINUTE },
+  /** "Enviar minha escolha" por pessoa: 10 por hora. */
+  gallerySubmit: { name: 'gallery-submit', max: 10, windowMs: HOUR },
+  /** Download de foto liberada por pessoa: 600 por hora. */
+  galleryDownload: { name: 'gallery-download', max: 600, windowMs: HOUR },
+  /** Pedido do .zip por galeria: 5 por hora. */
+  galleryZip: { name: 'gallery-zip', max: 5, windowMs: HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

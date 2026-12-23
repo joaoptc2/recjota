@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
 import { define } from './define';
+import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
 
 export type { MailAttachmentRef, MailTemplateDefinition } from './define';
@@ -75,6 +76,32 @@ export const approvalDecidedData = z.object({
   note: z.string().nullable(),
   postUrl: httpUrl,
 });
+
+/**
+ * Convite da galeria (ESPEC-FASES-2-4, F.9: `gallery-invite`): o link pessoal da pessoa, com o
+ * pacote, o preço da extra e o prazo. O PIN nunca vai aqui (vai em mensagem separada). O ULID da
+ * galeria vai nos dados: é por ele que a exclusão LGPD acha o e-mail na fila.
+ */
+export const galleryInviteData = z.object({
+  recipientName: z.string().nullable(),
+  clientName: z.string().min(1),
+  galleryTitle: z.string().min(1),
+  galleryUlid: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/),
+  mode: z.enum(['selection', 'delivery']),
+  /** "Seu pacote inclui 25 fotos; cada extra custa R$ 40,00." (nulo sem pacote). */
+  packageText: z.string().nullable(),
+  dueAt: z.iso.datetime({ offset: true }).nullable(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+  timezone: z.string().min(1),
+  hasPin: z.boolean(),
+  galleryUrl: httpUrl,
+});
+
+export function galleryInviteSubject(data: z.output<typeof galleryInviteData>): string {
+  return data.mode === 'delivery'
+    ? `Suas fotos estão liberadas para baixar — ${data.clientName}`
+    : `Suas fotos estão prontas para escolher — ${data.clientName}`;
+}
 
 export function approvalDueText(data: { dueAt: string | null; timezone: string }): string | null {
   return data.dueAt === null ? null : formatDateTime(data.dueAt, data.timezone);
@@ -204,7 +231,41 @@ export const mailTemplates = {
         branding.name,
       ].join('\n'),
   }),
+  'gallery-invite': define({
+    schema: galleryInviteData,
+    sensitive: true,
+    aboutClient: () => true,
+    subject: (data) => galleryInviteSubject(data),
+    text: (data, branding) => {
+      const greeting = firstName(data.recipientName);
+      return [
+        data.mode === 'delivery' ? 'Suas fotos estão liberadas' : 'Suas fotos estão prontas',
+        '',
+        ...(greeting === null ? [] : [`Olá, ${greeting}.`, '']),
+        data.mode === 'delivery'
+          ? `As fotos de "${data.galleryTitle}" estão liberadas para baixar.`
+          : `As fotos de "${data.galleryTitle}" estão prontas para você escolher. Você não precisa criar conta.`,
+        ...(data.packageText === null ? [] : [data.packageText]),
+        ...(data.dueAt === null
+          ? []
+          : [`Escolha até ${formatDateTime(data.dueAt, data.timezone)}.`]),
+        '',
+        `${data.mode === 'delivery' ? 'Ver e baixar as fotos' : 'Ver as fotos'}: ${data.galleryUrl}`,
+        '',
+        ...(data.hasPin
+          ? ['A galeria pede um PIN de 6 números. Ele vai numa mensagem separada.']
+          : []),
+        ...(data.expiresAt === null
+          ? []
+          : [`A galeria fica disponível até ${formatDateTime(data.expiresAt, data.timezone)}.`]),
+        'Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.',
+        '',
+        branding.name,
+      ].join('\n');
+    },
+  }),
   ...operationalTemplates,
+  ...galleryTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

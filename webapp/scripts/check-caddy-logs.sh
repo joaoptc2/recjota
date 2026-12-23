@@ -27,9 +27,13 @@ docker network create "$NETWORK" >/dev/null
 # Endereço com http://: sem certificado. Na primeira parte não há web, então
 # toda requisição cai no handle_errors: a página 503 "O sistema está em
 # manutenção" (TELAS-194), com o motivo no campo upstream_error do log de acesso.
+# Sobe pela mesma entrada do serviço no compose (docker/caddy-start.sh, que monta
+# a lista dos domínios do site), para o teste cobrir o Caddy como ele roda na VPS.
 docker run -d --name "$NAME" --network "$NETWORK" -p "127.0.0.1:$PORT:$PORT" \
-  -e APP_DOMAIN="$BASE" -e ACME_EMAIL=ti@exemplo.com.br \
-  -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9 >/dev/null
+  -e APP_DOMAIN="$BASE" -e ACME_EMAIL=ti@exemplo.com.br -e SITE_HOSTS= \
+  -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -v "$PWD/docker/caddy-start.sh:/usr/local/bin/caddy-start.sh:ro" \
+  --entrypoint /bin/sh caddy:2.11.9 /usr/local/bin/caddy-start.sh run >/dev/null
 
 get() {
   curl -s --noproxy '*' -A "$UA" -o /dev/null -w '%{http_code}' "$@"
@@ -62,6 +66,10 @@ for path in \
   "/aprovar/SEGREDO4" \
   "/aprovar/lote/SEGREDO5" \
   "/m/SEGREDO6" \
+  "/galeria/SEGREDO19" \
+  "/galeria/s/01J0000000000000000000SEG0/baixar/SEGREDO20" \
+  "//galeria/SEGREDO21" \
+  "//convite/SEGREDO22" \
   "/api/oauth/instagram/callback?code=SEGREDO7&state=SEGREDO8" \
   "/api/webhooks/instagram?hub.verify_token=SEGREDO9&hub.challenge=1" \
   "/primeiro-acesso?chave=SEGREDO10" \
@@ -112,6 +120,7 @@ for expected in \
   '"uri":"/aprovar/[REDACTED]"' \
   '"uri":"/aprovar/lote/[REDACTED]"' \
   '"uri":"/m/[REDACTED]"' \
+  '"uri":"/galeria/[REDACTED]"' \
   '"uri":"/api/oauth/instagram/callback?[REDACTED]"' \
   '"uri":"/api/webhooks/instagram?[REDACTED]"' \
   '"uri":"/primeiro-acesso?[REDACTED]"' \

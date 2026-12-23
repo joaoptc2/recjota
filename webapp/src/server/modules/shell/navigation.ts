@@ -4,6 +4,7 @@ import {
   briefPolicy,
   campaignPolicy,
   clientPolicy,
+  galleryPolicy,
   mediaAssetPolicy,
   postPolicy,
   reportPolicy,
@@ -27,6 +28,8 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
   calendar: (ctx) => can(ctx, postPolicy, 'viewAny'),
   approvals: (ctx) => can(ctx, postPolicy, 'viewAny'),
   media: (ctx) => can(ctx, mediaAssetPolicy, 'viewAny'),
+  // `galleries.view` (ESPEC-FASES-2-4 F.4): toda a agência; a lista confere de novo.
+  galleries: (ctx) => can(ctx, galleryPolicy, 'viewAny'),
   tasks: (ctx) => can(ctx, taskPolicy, 'viewAny'),
   campaigns: (ctx) => can(ctx, campaignPolicy, 'viewAny'),
   briefs: (ctx) => can(ctx, briefPolicy, 'viewAny'),
@@ -57,7 +60,8 @@ export function agencyNavigationFor(ctx: RequestContext): AgencyNavKey[] {
 
 /**
  * Itens do menu do portal que o usuário vê: "Seu painel" e os "em breve"
- * sempre; Calendário (Fase 1) e Aprovações com `posts.view` e Relatórios com
+ * sempre; Calendário (Fase 1) e Aprovações com `posts.view`, Fotos (Fase 2)
+ * com `galleries.view` (`galleryPolicy.viewAny`) e Relatórios com
  * `reports.view` — a mesma checagem das páginas. No Laravel Aprovações e
  * Relatórios ficavam no menu para o usuário do cliente sem papel, que recebia
  * 403 ao abrir (TELAS-419); o painel da agência já filtrava assim
@@ -66,6 +70,8 @@ export function agencyNavigationFor(ctx: RequestContext): AgencyNavKey[] {
 const PORTAL_CAN_OPEN: Partial<Record<PortalNavKey, (ctx: RequestContext) => boolean>> = {
   calendar: (ctx) => can(ctx, postPolicy, 'viewAny'),
   approvals: (ctx) => can(ctx, postPolicy, 'viewAny'),
+  // Galerias de prova e entrega (ESPEC-FASES-2-4 A.18 e F.4): client_admin e client_viewer.
+  galleries: (ctx) => can(ctx, galleryPolicy, 'viewAny'),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
 };
 

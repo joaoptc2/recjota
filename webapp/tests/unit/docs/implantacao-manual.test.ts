@@ -98,6 +98,12 @@ import { SYSTEM_HEALTH_TEXT } from '@/shared/rules/system-health';
  *    (DEPLOY.md e .env.example) o importador aceita, o próximo passo e o recomeçar que o
  *    importador imprime são os comandos do DEPLOY.md, e o gerador do VAPID é o mesmo no
  *    DEPLOY.md, no .env.example e no aviso do start.
+ * 12. Domínio do site (ARQUITETURA §33): o `caddy` do compose sobe pelo `docker/caddy-start.sh`
+ *    (entrypoint, `command: ["run"]` e o volume só leitura) e recebe `SITE_HOSTS`; o Caddyfile
+ *    põe `{$CADDY_SITE_HOSTS}` no endereço do bloco do `APP_DOMAIN`; o DEPLOY.md manda recriar
+ *    `caddy web` (`docker compose up -d caddy web`) depois de mudar `SITE_HOSTS`, nunca cita
+ *    `caddy reload` (o processo do `exec` não tem a lista montada pelo script) e não manda
+ *    `restart` num parágrafo de `SITE_HOSTS` (o restart não relê o `.env`).
  *
  * O script do backup semanal (8.2) roda de verdade, com o disco simulado, em
  * tests/unit/docs/backup-semanal.test.ts.
@@ -2460,6 +2466,89 @@ function caddyProblems(files: Readonly<Record<string, string>>): Problem[] {
 }
 
 // ---------------------------------------------------------------------------
+// 12. Domínio do site (SITE_HOSTS)
+
+/** As linhas do serviço `caddy` no docker-compose.yml (chaves de 4 espaços em diante). */
+function caddyServiceLines(yaml: string): string[] {
+  const lines = yaml.split('\n');
+  const start = lines.findIndex((line) => /^ {2}caddy:\s*$/.test(line));
+  if (start < 0) {
+    return [];
+  }
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/**
+ * O Caddy só atende os domínios do site se subir pelo `docker/caddy-start.sh`: o Caddyfile não
+ * aceita a lista com vírgula de `SITE_HOSTS`, e o script a monta com espaço em
+ * `CADDY_SITE_HOSTS`. No compose, o `caddy` usa o script como entrypoint (montado só leitura) e
+ * recebe `SITE_HOSTS`. No guia, mudar `SITE_HOSTS` pede recriar o `caddy` e o `web` (os dois
+ * leem a variável); `caddy reload` por dentro do container perderia a lista, e o `restart` não
+ * relê o `.env`.
+ */
+/** O valor de `SITE_HOSTS` no `environment` do caddy: a variável do `.env`, vazia por padrão. */
+const COMPOSE_SITE_HOSTS = `"\${SITE_HOSTS:-}"`;
+
+function siteHostsProblems(yaml: string, caddyfile: string, deploy: string): Problem[] {
+  const problems: Problem[] = [];
+  const caddy = caddyServiceLines(yaml);
+  const has = (pattern: RegExp) => caddy.some((line) => pattern.test(line));
+  if (!has(/^ {4}entrypoint:\s*\["\/bin\/sh",\s*"\/usr\/local\/bin\/caddy-start\.sh"\]\s*$/)) {
+    problems.push(
+      'docker-compose.yml: o caddy não sobe pelo script (entrypoint: ["/bin/sh", "/usr/local/bin/caddy-start.sh"])',
+    );
+  }
+  if (!has(/^ {4}command:\s*\["run"\]\s*$/)) {
+    problems.push('docker-compose.yml: o caddy sem command: ["run"]');
+  }
+  if (!has(/^ {6}- \.\/docker\/caddy-start\.sh:\/usr\/local\/bin\/caddy-start\.sh:ro\s*$/)) {
+    problems.push(
+      'docker-compose.yml: o caddy sem o volume ./docker/caddy-start.sh:/usr/local/bin/caddy-start.sh:ro',
+    );
+  }
+  if (!has(/^ {6}SITE_HOSTS:\s*"\$\{SITE_HOSTS:-\}"\s*$/)) {
+    problems.push(`docker-compose.yml: o caddy não recebe SITE_HOSTS (${COMPOSE_SITE_HOSTS})`);
+  }
+  const siteBlock = caddyfile
+    .split('\n')
+    .map((line) => line.replace(/#.*$/, '').trim())
+    .some((line) => line === '{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {');
+  if (!siteBlock) {
+    problems.push(
+      'docker/Caddyfile: o bloco do site não é "{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {" (os domínios do site ficam de fora)',
+    );
+  }
+  for (const match of deploy.matchAll(/caddy reload/g)) {
+    problems.push(
+      `${DEPLOY}:${lineOf(deploy, match.index ?? 0)}: "caddy reload" perde os domínios do site (a lista é montada pelo script na subida; recrie com docker compose up -d caddy web)`,
+    );
+  }
+  let offset = 0;
+  let recreate = false;
+  for (const paragraph of deploy.split(/(\n[ \t]*\n)/)) {
+    if (/\bSITE_HOSTS\b/.test(paragraph)) {
+      if (/docker compose up (?:-d|--detach) (?:caddy web|web caddy)\b/.test(paragraph)) {
+        recreate = true;
+      }
+      for (const match of paragraph.matchAll(/docker compose restart\b[^\n`]*/g)) {
+        problems.push(
+          `${DEPLOY}:${lineOf(deploy, offset + (match.index ?? 0))}: "${match[0].trim()}" junto de SITE_HOSTS (o restart não relê o .env; recrie com docker compose up -d caddy web)`,
+        );
+      }
+    }
+    offset += paragraph.length;
+  }
+  if (!recreate) {
+    problems.push(
+      `${DEPLOY}: nenhum parágrafo de SITE_HOSTS manda recriar o caddy e o web (docker compose up -d caddy web)`,
+    );
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
 // Dados reais
 
 const deployText = read(DEPLOY);
@@ -2647,6 +2736,8 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
         people: [],
         memberships: [],
         roleChanges: [],
+        galleryLinks: [],
+        closedGalleries: [],
       },
       appliedAt: null,
     });
@@ -2705,6 +2796,15 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
     expect(deployText).toContain(VAPID_GENERATE_COMMAND);
     expect(exampleText).toContain(VAPID_GENERATE_COMMAND.replace(/\\'/g, "'"));
     expect(exampleText).not.toContain('/root/importacao.env');
+  });
+
+  it('domínio do site: o caddy sobe pelo script (entrypoint e volume) com SITE_HOSTS, só ele publica portas, e o DEPLOY manda recriar caddy web sem citar caddy reload', () => {
+    expect(
+      siteHostsProblems(read('docker-compose.yml'), read('docker/Caddyfile'), deployText),
+    ).toEqual([]);
+    expect(publishedPortsProblems(read('docker-compose.yml'))).toEqual([]);
+    expect(existsSync(path.join(root, 'docker', 'caddy-start.sh'))).toBe(true);
+    expect(manualText).not.toContain('caddy reload');
   });
 
   it('a imagem do Caddy é a mesma versão fixada no compose, no CI e no script, e o Caddyfile não liga buffer nem prazo total', () => {
@@ -4156,6 +4256,65 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'docker-compose.yml:8: o serviço "redis" publica portas (só o caddy pode)',
       'docker-compose.yml:11: o serviço "postgres" usa o host direto (network_mode: host)',
       'docker-compose.yml:12: o serviço "postgres" roda privilegiado',
+    ]);
+  });
+
+  it('domínio do site: caddy sem o script, sem o volume ou sem SITE_HOSTS, Caddyfile sem a lista, caddy reload, restart junto de SITE_HOSTS e sem recriar caddy web são citados', () => {
+    const compose = read('docker-compose.yml');
+    const caddyfile = read('docker/Caddyfile');
+    const deploy = [
+      '# Guia',
+      '',
+      '- `SITE_HOSTS`: depois de mudar, `docker compose up -d caddy web`.',
+    ].join('\n');
+    expect(siteHostsProblems(compose, caddyfile, deploy)).toEqual([]);
+
+    const noScript = compose
+      .replace(/^ {4}entrypoint: .*\n/m, '')
+      .replace(/^ {4}command: \["run"\]\n/m, '')
+      .replace(/^ {6}- \.\/docker\/caddy-start\.sh:.*\n/m, '')
+      .replace(/^ {6}SITE_HOSTS: .*\n/m, '');
+    expect(noScript).not.toBe(compose);
+    expect(siteHostsProblems(noScript, caddyfile, deploy)).toEqual([
+      'docker-compose.yml: o caddy não sobe pelo script (entrypoint: ["/bin/sh", "/usr/local/bin/caddy-start.sh"])',
+      'docker-compose.yml: o caddy sem command: ["run"]',
+      'docker-compose.yml: o caddy sem o volume ./docker/caddy-start.sh:/usr/local/bin/caddy-start.sh:ro',
+      `docker-compose.yml: o caddy não recebe SITE_HOSTS (${COMPOSE_SITE_HOSTS})`,
+    ]);
+    // O SITE_HOSTS do web (env_file) não conta: o caddy precisa recebê-lo.
+    const onWeb = noScript.replace(
+      /^ {2}web:\n/m,
+      `  web:\n    environment:\n      SITE_HOSTS: ${COMPOSE_SITE_HOSTS}\n`,
+    );
+    expect(siteHostsProblems(onWeb, caddyfile, deploy)).toContain(
+      `docker-compose.yml: o caddy não recebe SITE_HOSTS (${COMPOSE_SITE_HOSTS})`,
+    );
+
+    const onlyApp = caddyfile.replace('{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {', '{$APP_DOMAIN} {');
+    expect(onlyApp).not.toBe(caddyfile);
+    expect(siteHostsProblems(compose, onlyApp, deploy)).toEqual([
+      'docker/Caddyfile: o bloco do site não é "{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {" (os domínios do site ficam de fora)',
+    ]);
+
+    const reload = [
+      '# Guia',
+      '',
+      '- `SITE_HOSTS`: depois de mudar, `docker compose restart caddy`.',
+      '',
+      'Ou `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.',
+      '',
+      'Sem a variável: `docker compose restart caddy` depois de um erro de certificado.',
+    ].join('\n');
+    expect(siteHostsProblems(compose, caddyfile, reload)).toEqual([
+      `${DEPLOY}:5: "caddy reload" perde os domínios do site (a lista é montada pelo script na subida; recrie com docker compose up -d caddy web)`,
+      `${DEPLOY}:3: "docker compose restart caddy" junto de SITE_HOSTS (o restart não relê o .env; recrie com docker compose up -d caddy web)`,
+      `${DEPLOY}: nenhum parágrafo de SITE_HOSTS manda recriar o caddy e o web (docker compose up -d caddy web)`,
+    ]);
+    // Só o caddy (o web continuaria com a lista velha e mandaria o domínio novo para o login).
+    expect(
+      siteHostsProblems(compose, caddyfile, deploy.replace('up -d caddy web', 'up -d caddy')),
+    ).toEqual([
+      `${DEPLOY}: nenhum parágrafo de SITE_HOSTS manda recriar o caddy e o web (docker compose up -d caddy web)`,
     ]);
   });
 

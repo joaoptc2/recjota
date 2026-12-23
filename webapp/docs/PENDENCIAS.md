@@ -4,6 +4,49 @@ Itens já identificados e aceitos, com a fase em que serão tratados. Quem
 revisar não precisa relatar de novo o que está aqui, a não ser que haja fato
 novo. Ao resolver um item, apague-o daqui no mesmo commit.
 
+## Fase 2 — Galerias de prova e entrega
+
+### Depois (fora do escopo da Fase 2; ESPEC-FASES-2-4 F.12.4)
+
+O que o desenho das galerias deixou de propósito para depois. Nada aqui bloqueia o uso; cada item
+diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
+
+- Seções ou capítulos dentro da galeria e ordenação manual das fotos. Hoje a ordem é a de entrada
+  na galeria (a posição), e o número que o cliente vê é essa posição.
+- Limite máximo de escolha além do pacote (hoje o pacote limita só o que entra sem custo; as extras
+  não têm teto quando a galeria aceita extras).
+- Mostrar à agência em quantos aparelhos cada link foi aberto ("aberto em N aparelhos"); hoje a aba
+  "Atividade" mostra só a última abertura e o histórico.
+- Anonimizar uma pessoa a pedido (LGPD) sem apagar a galeria: o nome no comprovante (o snapshot)
+  continua como foi enviado; hoje só a exclusão da galeria ou do cliente apaga.
+- .zip em partes para galerias liberadas acima do teto de 8 GB (hoje o cliente baixa foto por foto
+  e a tela diz isso).
+- Base de 1600 px sem marca d'água guardada à parte, para refazer a marca sem voltar ao original.
+- Logo do cliente (e não só o da agência) como marca d'água.
+- Comandos de manutenção próprios das galerias na CLI (`galleries:proofs`, `galleries:purge`,
+  `storage:usage`); hoje as rotinas `galerias-rotina` e `galerias-limpeza` fazem isso sozinhas.
+- Prazo de escolha das galerias no Calendário da agência (hoje aparece no "Painel", em "Galerias
+  pedindo ação", e na lista de galerias).
+- Variáveis de ambiente para os tetos (.zip, retenção, reserva de disco); hoje são constantes em
+  `src/shared/rules/galleries.ts` (decisão D19).
+- Chave estrangeira composta `(gallery_id, client_id)` nas tabelas filhas da galeria; hoje o
+  `client_id` de cada linha é conferido pelos casos de uso e pelos testes de tenancy.
+- Formato "OR" do Windows Explorer na cópia de nomes (hoje só o formato do Lightroom: nomes
+  separados por vírgula, para o filtro "Contém").
+- Excluir a galeria apagando da Biblioteca as fotos que não estão em nenhum post (hoje as fotos
+  sempre continuam na Biblioteca do cliente).
+- PIN por e-mail (código de uso único), quando existir o núcleo `email-otp` da Fase 3.
+- Prévia que fica parada com o job dela em "Jobs falhados": a rotina de hora em hora não a põe de
+  novo na fila enquanto o job falho existe com o mesmo identificador, e ela só volta com "Tentar de
+  novo" na "Saúde do sistema" (MANUAL seção 18; DEPLOY 10.5). Tratar quando houver caso real:
+  a rotina pode remover o job falho antigo antes de reenfileirar.
+- Resto do achado G13-08 da revisão adversarial (ARQUITETURA §33 e §36): no domínio do site, o
+  `GET /api/midia/enviar` responde 405 (do próprio Next, sem corpo) e o `/_next/image` otimiza os
+  arquivos públicos do build ali mesmo, sem o 308 para o `APP_URL`. Nenhum dos dois lê sessão nem
+  devolve dado de cliente; o `POST` do envio já vai com 308. Fechar se algum dia o otimizador de
+  imagens passar a servir arquivo que não seja público (ex.: um handler leve que recuse o host do
+  site).
+
 ## Fase E — Revisão
 
 ### Melhorias depois da troca (não bloqueiam)

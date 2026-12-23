@@ -1,3 +1,4 @@
+import { siteHostRedirect } from '@/server/lib/site-host';
 import { uploadMediaRequest } from '@/server/modules/media/form-actions';
 
 /**
@@ -15,6 +16,11 @@ import { uploadMediaRequest } from '@/server/modules/media/form-actions';
  * cliente, teto, caso de uso).
  */
 export async function POST(request: Request) {
+  // Fora do matcher do proxy: a regra do domínio do site (308 para o APP_URL) vale aqui também.
+  const elsewhere = siteHostRedirect(request);
+  if (elsewhere !== null) {
+    return elsewhere;
+  }
   const result = await uploadMediaRequest(request);
   return Response.json(result, {
     status: result.ok ? 200 : result.status,

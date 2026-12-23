@@ -17,6 +17,10 @@ import {
   clients,
   clientUser,
   cloudConnections,
+  galleries,
+  galleryDownloads,
+  galleryItems,
+  galleryReviewers,
   MorphType,
   mediaAssets,
   mediaFolders,
@@ -198,6 +202,12 @@ const CLIENT_ROWS_LOCK_ORDER = [
   approvals,
   socialAccounts,
   cloudConnections,
+  // Galerias (Fase 2, ESPEC A.14): a mesma ordem dos casos de uso delas (galeria → itens →
+  // pessoas → downloads → pastas e mídia).
+  galleries,
+  galleryItems,
+  galleryReviewers,
+  galleryDownloads,
   mediaFolders,
   mediaAssets,
   tasks,
@@ -243,6 +253,12 @@ export async function eraseClient(
       .select({ ulid: reports.ulid })
       .from(reports)
       .where(eq(reports.clientId, client.id));
+    // As galerias dele: o ULID está nas URLs dos e-mails e dos avisos das galerias (convite,
+    // lembrete, escolha recebida, prazo vencido).
+    const galleryUlids = await tx
+      .select({ ulid: galleries.ulid })
+      .from(galleries)
+      .where(eq(galleries.clientId, client.id));
     // As contas do Instagram dele (também as desconectadas): os eventos do webhook na fila e o @
     // delas no texto do alerta de tokens vencendo.
     const accounts = await tx
@@ -385,6 +401,7 @@ export async function eraseClient(
       client.ulid,
       ...postUlids.map((row) => row.ulid),
       ...reportUlids.map((row) => row.ulid),
+      ...galleryUlids.map((row) => row.ulid),
     ]);
     const markers: ClientQueueMarkers = {
       mail: {

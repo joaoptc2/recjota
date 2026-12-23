@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  ConflictError,
   DomainError,
   FORM_ERROR_KEY,
   ForbiddenError,
+  GoneError,
   InvalidStateTransition,
   isDomainError,
   NotFoundError,
@@ -46,6 +48,29 @@ describe('erros de domínio', () => {
     expect(error.from).toBe('published');
     expect(error.to).toBe('draft');
     expect(error.message).toMatch(/Atualize a página/);
+  });
+
+  it('ConflictError (409) e GoneError (410) seguem o padrão das classes por status (ESPEC-FASES-2-4, B5)', () => {
+    const conflict = new ConflictError();
+    expect(conflict.status).toBe(409);
+    expect(conflict.code).toBe('conflict');
+    expect(conflict.name).toBe('ConflictError');
+    expect(conflict).toBeInstanceOf(DomainError);
+    expect(conflict.message).toMatch(/Recarregue a página e tente de novo/);
+    const gone = new GoneError();
+    expect(gone.status).toBe(410);
+    expect(gone.code).toBe('gone');
+    expect(gone.name).toBe('GoneError');
+    expect(gone.message).toMatch(/não está mais disponível/);
+    // Mensagem própria e detalhes técnicos só em `details`; o status não se troca por opção.
+    const custom = new ConflictError('A escolha já foi enviada.', {
+      code: 'gallery_submitted',
+      details: { galleryId: 7 },
+    });
+    expect(custom.message).toBe('A escolha já foi enviada.');
+    expect(custom.code).toBe('gallery_submitted');
+    expect(custom.details).toEqual({ galleryId: 7 });
+    expect(custom.status).toBe(409);
   });
 
   it('RateLimitedError diz quanto esperar', () => {

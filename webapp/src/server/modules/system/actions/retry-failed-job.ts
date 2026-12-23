@@ -23,11 +23,13 @@ import {
   ServiceUnavailableError,
 } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
+import { reopenFailedGalleryZip } from '@/server/modules/galleries/downloads';
 import { reopenFailedReportRequest } from '@/server/modules/reports/records';
 import {
   parseFailedJobRef,
   retryQueuedMessage,
   retryReportResolvedMessage,
+  retryZipResolvedMessage,
   SYSTEM_HEALTH_TEXT,
 } from '@/shared/rules/system-health';
 import { cleanSingleLineText } from '@/shared/rules/text';
@@ -46,7 +48,8 @@ import { cleanSingleLineText } from '@/shared/rules/text';
  *   (publicação pelo estado e versão do post, PDF pelo pedido, e-mail pela marca de entregue).
  * - PDF mensal (`generate-monthly-report`): o pedido falho do job é reaberto antes, para o job
  *   gerar de verdade (e mandar o e-mail do dia 1); sem pedido a reabrir, a mensagem diz que ele
- *   só sai da lista.
+ *   só sai da lista. O .zip da galeria (`build-gallery-zip`) segue o mesmo caminho: o pedido
+ *   `failed` volta a `pending` se a liberação ainda é a dele e não há outro .zip ativo.
  * - Nada de payload na resposta nem no log: só fila, id e nome do job.
  */
 
@@ -68,7 +71,7 @@ export interface RetryFailedJobResult {
   jobId: string;
   name: string;
   message: string;
-  /** PDF mensal cujo pedido já foi resolvido: o job só sai da lista (não gera de novo). */
+  /** PDF mensal (ou .zip da galeria) cujo pedido já foi resolvido: o job só sai da lista. */
   reportResolved: boolean;
 }
 
@@ -115,6 +118,12 @@ export async function retryFailedJob(
           (await reopenFailedReportRequest(data.requestId, new Date())) === 'resolved';
       }
     }
+    if (job.name === JobName.BuildGalleryZip) {
+      // O .zip falho já marcou o pedido como `failed`: reabre (`pending`) antes de reenfileirar;
+      // liberação nova ou outro .zip ativo → o job só sai da lista (mesma mensagem do PDF).
+      const data = parseJobPayload(JobName.BuildGalleryZip, job.data);
+      reportResolved = (await reopenFailedGalleryZip(data.downloadId, new Date())) === 'resolved';
+    }
     await withTimeout(job.retry('failed'), Math.max(1, deadline - Date.now()));
   } catch (error) {
     if (error instanceof FailedJobGoneError || error instanceof ServiceUnavailableError) {
@@ -138,8 +147,10 @@ export async function retryFailedJob(
     jobId: target.jobId,
     name,
     reportResolved,
-    message: reportResolved
-      ? retryReportResolvedMessage(name, queueName, target.jobId)
-      : retryQueuedMessage(name, queueName, target.jobId),
+    message: !reportResolved
+      ? retryQueuedMessage(name, queueName, target.jobId)
+      : name === JobName.BuildGalleryZip
+        ? retryZipResolvedMessage(name, queueName, target.jobId)
+        : retryReportResolvedMessage(name, queueName, target.jobId),
   };
 }

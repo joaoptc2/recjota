@@ -64,6 +64,9 @@ que ainda dependem da RecJota, cada uma com o padrão adotado enquanto não houv
 
 ### Fase 2: Galerias de prova e entrega
 
+**Feita** (ARQUITETURA §35 e §36; uso no MANUAL, seção 17). O que ficou para depois, de
+propósito, está em `docs/PENDENCIAS.md` ("Fase 2 — Galerias de prova e entrega").
+
 - **Galeria por cliente.** Fotos enviadas para a biblioteca e derivados com marca
   d'água:
   - em mosaico, com texto ou logo;

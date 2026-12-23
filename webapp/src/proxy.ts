@@ -11,15 +11,25 @@ import {
   generateNonce,
   HSTS_HEADER,
   isHttpsRequest,
+  isPublicTokenPath,
+  publicTokenHeaders,
   STATIC_SECURITY_HEADERS,
 } from '@/server/lib/security-headers';
-import { isSiteHost } from '@/server/lib/site-host';
+import { isSiteHost, siteRedirectUrl } from '@/server/lib/site-host';
 import { shouldRedirectToFirstAccess } from '@/server/modules/users/first-access-gate';
 import { ROUTES } from '@/shared/routes';
+import { siteRequestAction } from '@/shared/rules/site-host';
 
 /**
  * Proxy do Next 16 (antigo middleware.ts; roda no runtime Node.js):
  *
+ * 0. Domínio do site (`SITE_HOSTS`, ARQUITETURA §33), decidido antes de tudo (inclusive do
+ *    primeiro acesso: num banco vazio a raiz do site ia para `/primeiro-acesso` no domínio
+ *    errado). Ali só a raiz (reescrita para `/site`) e os arquivos de
+ *    `SITE_ASSET_PATHS` respondem; `/site` vai (308) para `/`, e todo o resto vai (308, com
+ *    `Cache-Control: no-store`) para o mesmo caminho no `APP_URL`. Nenhuma resposta ali
+ *    renova a sessão nem grava cookie: o cookie de sessão não tem `domain` e ficaria preso ao
+ *    domínio do site.
  * 1. Enquanto não existe nenhum usuário, toda página vai para
  *    `/primeiro-acesso` (AUTH-105). API, arquivos estáticos e o próprio
  *    fluxo passam.
@@ -27,7 +37,13 @@ import { ROUTES } from '@/shared/routes';
  *    o nonce vai no cabeçalho da requisição (o Next o aplica nos próprios
  *    scripts e o layout raiz o põe no script de tema) e na resposta.
  * 3. Cabeçalhos de segurança do Laravel em toda resposta do matcher, inclusive o
- *    redirecionamento do item 1 e o 404 de URL inexistente; HSTS só em HTTPS.
+ *    redirecionamento do item 1 e o 404 de URL inexistente; HSTS só em HTTPS. Nas páginas de
+ *    token (`PUBLIC_TOKEN_PREFIXES`: `/galeria/…`; ESPEC-FASES-2-4, A.4), por cima deles,
+ *    `publicTokenHeaders()` (`Referrer-Policy: no-referrer`, `X-Robots-Tag` e
+ *    `X-Frame-Options: DENY`) e `frame-ancestors 'none'` na CSP — também no 308 do domínio do
+ *    site e no redirecionamento do primeiro acesso, que levam o token no caminho. Sem
+ *    `Cache-Control` ali (a mídia da galeria sai `private, max-age=600`), e a sessão da agência
+ *    não é renovada nessas respostas (item 4).
  * 4. Renovação da sessão (seção 4.1): num GET/HEAD de página (não arquivo
  *    de public/ nem API) com o cookie de sessão,
  *    `renewSessionForProxy` renova o banco (no máximo a cada 15 min) e a
@@ -38,7 +54,9 @@ import { ROUTES } from '@/shared/routes';
  *    (Server Action, Route Handler que muda estado) fica de fora: ali o
  *    próprio `getSessionState` regrava o cookie, e o login troca o cookie
  *    por outro — dois `Set-Cookie` com o mesmo nome na mesma resposta
- *    dependeriam da ordem. Falha do banco aqui não derruba a requisição.
+ *    dependeriam da ordem. Falha do banco aqui não derruba a requisição. As
+ *    páginas e arquivos de token (`/galeria/…`) também ficam de fora: quem abre é
+ *    um visitante sem conta, e a resposta não deve levar o cookie da agência.
  *
  * Autorização NÃO fica aqui: cada página, Server Action e Route Handler
  * confere sessão e policy por conta própria.
@@ -57,11 +75,24 @@ export async function proxy(request: NextRequest) {
 
   const nonce = generateNonce();
   const https = isHttpsRequest(request.nextUrl.protocol, request.headers.get('x-forwarded-proto'));
+  const publicToken = isPublicTokenPath(pathname);
   const csp = buildContentSecurityPolicy({
     nonce,
     https,
     development: process.env.NODE_ENV === 'development',
+    ...(publicToken ? { frameAncestors: "'none'" as const } : {}),
   });
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-nonce', nonce);
+  requestHeaders.set('Content-Security-Policy', csp);
+  // Caminho pedido, para o login voltar a ele (URL pretendida, AUTH-011).
+  requestHeaders.set(REQUEST_PATH_HEADER, `${pathname}${request.nextUrl.search}`);
+
+  // Domínio do site (SITE_HOSTS) antes do primeiro acesso e sem tocar na sessão (item 0).
+  if (isSiteHost(request.headers.get('host'))) {
+    return siteHostResponse(request, requestHeaders, csp, https, publicToken);
+  }
 
   if (
     isPagePath(pathname) &&
@@ -73,32 +104,73 @@ export async function proxy(request: NextRequest) {
     target.search = '';
     // Também o redirecionamento leva os cabeçalhos (no Laravel o do instalador saía sem
     // eles, CLIENTES-285).
-    return withSecurityHeaders(NextResponse.redirect(target, 302), csp, https);
-  }
-
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.set('x-nonce', nonce);
-  requestHeaders.set('Content-Security-Policy', csp);
-  // Caminho pedido, para o login voltar a ele (URL pretendida, AUTH-011).
-  requestHeaders.set(REQUEST_PATH_HEADER, `${pathname}${request.nextUrl.search}`);
-
-  // Domínio do site (SITE_HOSTS): a raiz mostra a página inicial pública, sem sessão.
-  if (pathname === ROUTES.home && isSiteHost(request.headers.get('host'))) {
-    const target = request.nextUrl.clone();
-    target.pathname = ROUTES.site;
-    return withSecurityHeaders(
-      NextResponse.rewrite(target, { request: { headers: requestHeaders } }),
-      csp,
-      https,
-    );
+    return withSecurityHeaders(NextResponse.redirect(target, 302), csp, https, publicToken);
   }
 
   const response = withSecurityHeaders(
     NextResponse.next({ request: { headers: requestHeaders } }),
     csp,
     https,
+    publicToken,
   );
   await renewSessionCookie(request, response);
+  return response;
+}
+
+/**
+ * Resposta no domínio do site (item 0), pela tabela de `siteRequestAction`. O 308 preserva o
+ * método e o corpo (o envio de um formulário segue para o `APP_URL`) e sai com
+ * `Cache-Control: no-store`, para uma mudança de `SITE_HOSTS` valer na hora. O destino de
+ * `/site` é montado a partir do `nextUrl` (a origem do próprio servidor), que o Next devolve
+ * como `Location: /` relativo: o navegador fica no domínio em que estava.
+ */
+function siteHostResponse(
+  request: NextRequest,
+  requestHeaders: Headers,
+  csp: string,
+  https: boolean,
+  publicToken: boolean,
+): NextResponse {
+  const { pathname, search } = request.nextUrl;
+  switch (siteRequestAction(pathname)) {
+    case 'home': {
+      const target = request.nextUrl.clone();
+      target.pathname = ROUTES.site;
+      return withSecurityHeaders(
+        NextResponse.rewrite(target, { request: { headers: requestHeaders } }),
+        csp,
+        https,
+        publicToken,
+      );
+    }
+    case 'asset':
+      return withSecurityHeaders(
+        NextResponse.next({ request: { headers: requestHeaders } }),
+        csp,
+        https,
+        publicToken,
+      );
+    case 'canonical-home': {
+      const target = request.nextUrl.clone();
+      target.pathname = ROUTES.home;
+      return withNoStore(
+        withSecurityHeaders(NextResponse.redirect(target, 308), csp, https, publicToken),
+      );
+    }
+    case 'redirect':
+      return withNoStore(
+        withSecurityHeaders(
+          NextResponse.redirect(siteRedirectUrl(pathname, search), 308),
+          csp,
+          https,
+          publicToken,
+        ),
+      );
+  }
+}
+
+function withNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'no-store');
   return response;
 }
 
@@ -107,10 +179,21 @@ export async function proxy(request: NextRequest) {
  * o Next só acrescenta um cabeçalho do route handler que o proxy ainda não gravou, então uma
  * CSP própria da rota não substitui esta (ARQUITETURA §10, CLIENTES-081).
  */
-function withSecurityHeaders(response: NextResponse, csp: string, https: boolean): NextResponse {
+function withSecurityHeaders(
+  response: NextResponse,
+  csp: string,
+  https: boolean,
+  publicToken: boolean,
+): NextResponse {
   response.headers.set('Content-Security-Policy', csp);
   for (const [name, value] of Object.entries(STATIC_SECURITY_HEADERS)) {
     response.headers.set(name, value);
+  }
+  // Página de token (a `csp` já veio com `frame-ancestors 'none'`): por cima dos fixos.
+  if (publicToken) {
+    for (const [name, value] of Object.entries(publicTokenHeaders())) {
+      response.headers.set(name, value);
+    }
   }
   if (https) {
     response.headers.set('Strict-Transport-Security', HSTS_HEADER);
@@ -126,7 +209,7 @@ async function renewSessionCookie(request: NextRequest, response: NextResponse):
   // `Cache-Control: public`, e um `Set-Cookie` com o token nessa resposta
   // poderia ser guardado por um cache compartilhado posto na frente e
   // entregue a outra pessoa. Também poupa o UPDATE a cada ícone.
-  if (!isPagePath(request.nextUrl.pathname)) {
+  if (!isPagePath(request.nextUrl.pathname) || isPublicTokenPath(request.nextUrl.pathname)) {
     return;
   }
   const name = sessionCookieName();

@@ -3,6 +3,7 @@ import {
   ChartLine,
   File,
   Image,
+  Images,
   LayoutDashboard,
   Link,
   ListChecks,
@@ -38,6 +39,8 @@ export const ICONS = {
   briefs: PenLine,
   /** Novo no webapp (campanhas não tinham tela nem ícone no Laravel). */
   campaigns: Megaphone,
+  /** Galerias de prova e entrega (Fase 2, ESPEC-FASES-2-4 A.18): várias fotos. */
+  galleries: Images,
   menu: Menu,
   theme: Sun,
   logout: LogOut,

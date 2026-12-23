@@ -156,7 +156,7 @@ describe('telas da fila e do portal', () => {
       'Seu painel',
       'Calendário',
       'Aprovações',
-      'Arquivos',
+      'Fotos',
       'Relatórios',
       'Solicitações',
     ]) {

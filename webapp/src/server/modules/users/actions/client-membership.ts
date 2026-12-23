@@ -11,10 +11,13 @@ import { clientUser, MorphType, users } from '@/server/db/schema';
 import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
-import { revokeValidLinksOfEmail } from '@/server/modules/approvals/links';
 import { findClientByUlid } from '@/server/modules/clients/queries';
+import {
+  revokedPublicLinksTotal,
+  revokePublicLinksOfEmail,
+} from '@/server/modules/public-links/revoke';
 import { clientMemberSchema } from '@/shared/schemas/users';
-import { MESSAGES } from '../rules';
+import { MESSAGES, revokedLinksNoun } from '../rules';
 
 /**
  * Dar e tirar acesso de alguém a um cliente (`client_user`). No Laravel o
@@ -136,11 +139,12 @@ export async function unlinkUserFromClient(
       throw new DomainError(MESSAGES.cannotUnlinkSelf, { code: 'cannot_unlink_self', status: 422 });
     }
     await tx.delete(clientUser).where(eq(clientUser.id, link.id));
-    const revokedLinks = await revokeValidLinksOfEmail(tx, {
+    const revoked = await revokePublicLinksOfEmail(tx, {
       email: target.email,
       clientIds: [client.id],
       now,
     });
+    const revokedLinks = revokedPublicLinksTotal(revoked);
     await recordActivity(
       {
         logName: 'Client',
@@ -155,7 +159,7 @@ export async function unlinkUserFromClient(
     return {
       message:
         target.type === 'client' || revokedLinks > 0
-          ? MESSAGES.memberUnlinkedWithLinks(target.name, client.name)
+          ? MESSAGES.memberUnlinkedWithLinks(target.name, client.name, revokedLinksNoun(revoked))
           : MESSAGES.memberUnlinked(target.name, client.name),
       revokedLinks,
     };

@@ -77,6 +77,46 @@ describe('isSensitiveKey', () => {
     }
   });
 
+  it('PIN, colunas cifradas e hash do link das galerias (ESPEC-FASES-2-4, C-1)', () => {
+    for (const key of [
+      'pin',
+      'PIN',
+      'galleryPin',
+      'gallery_pin',
+      'pins',
+      'pin_encrypted',
+      'pinEncrypted',
+      'token_encrypted',
+      'tokenEncrypted',
+      'encrypted',
+      'token_hash',
+      'tokenHash',
+    ]) {
+      expect(isSensitiveKey(key), key).toBe(true);
+    }
+    // O que só parece: contadores e versões do PIN, a marca d'água e o hash do comprovante saem.
+    for (const key of [
+      'pin_version',
+      'pinVersion',
+      'pin_failures',
+      'pin_changed_at',
+      'watermark_hash',
+      'snapshot_sha256',
+      'shipping',
+      'encrypted_at',
+    ]) {
+      expect(isSensitiveKey(key), key).toBe(false);
+    }
+    const output = redactDeep({
+      gallery: { pin: '482913', pin_encrypted: 'v1:abc', pin_version: 2 },
+      reviewer: { token_hash: 'f'.repeat(64), token_encrypted: 'v1:def', link_version: 1 },
+    });
+    expect(output).toEqual({
+      gallery: { pin: REDACTED, pin_encrypted: REDACTED, pin_version: 2 },
+      reviewer: { token_hash: REDACTED, token_encrypted: REDACTED, link_version: 1 },
+    });
+  });
+
   it('auth e code dependem do valor: texto secreto sai, objeto e código de erro ficam', () => {
     expect(isSensitiveEntry('auth', 'chave-de-push')).toBe(true);
     expect(isSensitiveEntry('auth', { user: 'smtp-user', pass: 'x' })).toBe(false);
@@ -152,6 +192,11 @@ describe('redactDeep', () => {
     );
     expect(sanitizeString('/aprovar/MAGIC1')).toBe(`/aprovar/${REDACTED}`);
     expect(sanitizeString('/aprovar/lote/MAGIC2')).toBe(`/aprovar/lote/${REDACTED}`);
+    // Link público da galeria (ESPEC-FASES-2-4, A.4): o token some do log.
+    expect(sanitizeString('GET https://app.x/galeria/AbCd_efGH-123?x=1')).toBe(
+      `GET https://app.x/galeria/${REDACTED}?x=1`,
+    );
+    expect(sanitizeString('/painel/galerias/01JABC')).toBe('/painel/galerias/01JABC');
     expect(sanitizeString('"url":"https://app.x/m/SIGNED.abc"')).toBe(
       `"url":"https://app.x/m/${REDACTED}"`,
     );

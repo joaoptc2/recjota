@@ -39,7 +39,8 @@ Sumário:
 14. [Configurações da agência](#14-configurações-da-agência)
 15. [Dados do cliente (LGPD)](#15-dados-do-cliente-lgpd)
 16. [Portal do cliente](#16-portal-do-cliente)
-17. [Quando algo dá errado](#17-quando-algo-dá-errado)
+17. [Galerias de fotos](#17-galerias-de-fotos)
+18. [Quando algo dá errado](#18-quando-algo-dá-errado)
 
 ---
 
@@ -125,6 +126,12 @@ cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 | "Exportar CSV" e "Gerar PDF" | sim | sim | sim | sim | — | — |
 | Conectar Instagram, Google Drive e OneDrive; página "Integrações" | sim | sim | sim | — | — | — |
 | "Configurações" (agência, usuários, "Saúde do sistema") | sim | sim | — | — | — | — |
+| Galerias: ver, criar, enviar fotos e editadas, mudar os dados e a marca d'água | sim | sim | sim | sim | — | — |
+| Galerias: publicar, pessoas e links, PIN, reabrir a seleção, registrar escolha, encerrar, reativar e excluir | sim | sim | sim | — | — | — |
+| Galerias: "Liberar download" e "Marcar extras como pagas" | sim | sim | sim | — | — | — |
+| Galerias no portal ("Fotos"): escolher e enviar a escolha | — | — | — | — | sim | — |
+| Galerias no portal ("Fotos"): sugerir fotos para quem decide | — | — | — | — | — | sim |
+| Galerias no portal ("Fotos"): pedir ajuste numa foto | — | — | — | — | sim | sim |
 | "Exportar dados (.zip)" do cliente (LGPD) | sim | sim | sim | — | — | — |
 | "Excluir definitivamente" um cliente | sim | — | — | — | — | — |
 
@@ -162,7 +169,11 @@ ninguém marcou como publicado), as suas tarefas e as próximas publicações. C
 bloco vazio diz o que acontece quando houver algo. Com a publicação automática
 ligada no servidor (veja a [seção 10](#10-publicação-no-instagram)), no lugar de
 "Para publicar hoje" e "Atrasados" aparecem as publicações com falha e as contas
-cujo acesso vai vencer. No fim da tela fica o botão "Avisos neste
+cujo acesso vai vencer. O bloco "Galerias pedindo ação" junta as galerias de
+fotos ([seção 17](#17-galerias-de-fotos)) em "Escolha recebida: falta entregar",
+"Paradas há 7 dias ou mais" e "Prazo de escolha nos próximos 3 dias"; sem
+nenhuma, ele diz "Nenhuma galeria pedindo ação hoje." e oferece "Ver galerias".
+No fim da tela fica o botão "Avisos neste
 aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app))
 para quem recebe avisos da agência: o Gestor e o Criador ligados a algum
 cliente, e o Proprietário e o Administrador só enquanto algum cliente estiver
@@ -255,6 +266,12 @@ OneDrive" (o mesmo seletor aparece na mídia do composer).
 
 O andamento de cada arquivo aparece logo abaixo dos botões. Quando termina, o
 arquivo está na Biblioteca como se tivesse sido enviado daqui.
+
+**Galerias.** As fotos de uma sessão para o cliente escolher e baixar ficam em
+"Galerias", com passo a passo próprio na [seção 17](#17-galerias-de-fotos). As
+fotos enviadas por uma galeria entram também na Biblioteca do cliente; uma foto
+que está numa galeria não pode ser excluída da Biblioteca enquanto não sair da
+galeria.
 
 ---
 
@@ -574,11 +591,18 @@ aviso vale por aparelho: ative em cada celular ou computador que quiser.
 
 ## 14. Configurações da agência
 
-"Configurações" (Proprietário e Administrador) tem quatro partes.
+"Configurações" (Proprietário e Administrador) tem cinco partes.
 
 **"Dados e branding da agência".** "Nome da agência", "E-mail de suporte" e
 "Cor primária". Aparecem no painel, nos e-mails e nos relatórios. Clique em
 "Salvar dados da agência".
+
+**"Galerias".** A marca d'água das galerias novas ([seção 17](#17-galerias-de-fotos)).
+Em "Logo da marca d'água", "Enviar logo" guarda o logo usado quando a marca é
+"Logo da agência" (PNG ou WebP, de preferência com fundo transparente; depois
+aparece "Trocar logo"). Em "Marca d'água padrão" ficam os mesmos campos da
+marca de cada galeria; clique em "Salvar marca d'água padrão". Ela vale para as
+galerias criadas daqui em diante; cada galeria pode mudar a sua.
 
 **"Usuários da agência".** Lista a equipe. "Mudar papel" troca o papel de uma
 pessoa; "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
@@ -608,10 +632,21 @@ pendente tem "Reenviar" e "Cancelar".
   atalho "Abrir saúde das integrações".
 - "Backups do banco": as cópias diárias do banco dos últimos 14 dias, com
   "Baixar". Baixe uma cópia por semana e guarde fora do servidor.
+- "Galerias": as prévias com marca d'água que esperam há mais de 15 minutos
+  (por exemplo, "Prévias aguardando há mais de 15 min: 2") e os arquivos .zip
+  guardados. Se o número de prévias não baixar, abra "Jobs falhados": a prévia
+  que deu erro aparece lá e volta com "Tentar de novo"; sem nada lá, avise
+  quem cuida do servidor.
+- "Espaço em disco": quanto do disco do servidor está usado. Fica amarelo a
+  partir de 80% e vermelho a partir de 90%, com o aviso "O disco do servidor
+  está 92% cheio." (o número muda). Com o disco cheio, envios de fotos, prévias,
+  arquivos .zip e backups falham: avise quem cuida do servidor (o DEPLOY.md diz
+  o que apagar).
 
 O Proprietário também recebe por e-mail, no máximo uma vez a cada 12 horas
 por assunto, os alertas de tarefas internas que falharam e de contas do
-Instagram com o acesso vencendo em até 3 dias. Se um cliente citado no alerta
+Instagram com o acesso vencendo em até 3 dias, e o de disco do servidor a
+partir de 90% cheio. Se um cliente citado no alerta
 de contas vencendo for excluído definitivamente, esse alerta pode chegar de
 novo antes das 12 horas, só com as contas que ficaram. O alerta de worker parado sai
 quando o worker volta (é ele quem envia os e-mails): enquanto ele está parado,
@@ -643,6 +678,9 @@ nome e as cores da agência.
 **"Seu painel".** A primeira tela tem "O que precisa de você agora" (os posts
 esperando a sua decisão), as "Próximas publicações" e os "Publicados no mês".
 O "Aprovador do cliente" também encontra ali o botão "Avisos neste aparelho".
+Quando há galeria de fotos esperando escolha, aparece o cartão "Fotos esperando
+sua escolha" (para o "Visualizador do cliente", "Fotos esperando a escolha"),
+com até três galerias e o caminho "Ver todas em Fotos".
 
 **"Aprovações".** "O que precisa da sua decisão": cada post aparece com as
 mídias e a legenda. O "Aprovador do cliente" decide com "Aprovar",
@@ -673,18 +711,215 @@ os relatórios mensais em PDF, guardados aqui a partir do dia 1 de cada mês
 e-mail; o "Visualizador do cliente" não recebe e-mail e o encontra só aqui.
 Número que o Instagram não entregou aparece como "indisponível".
 
+**"Fotos".** "Suas galerias de fotos e vídeos": as galerias que a agência
+publicou para o cliente, cada uma com a situação ("Aguardando escolha",
+"Escolha enviada", "Fotos liberadas" ou "Encerrada") e, quando houver, o prazo
+para escolher. Abrir uma galeria mostra as mesmas telas de quem recebe o link
+([seção 17](#17-galerias-de-fotos)), sem precisar de link nem de PIN. O
+"Aprovador do cliente" escolhe as fotos e envia a escolha; o "Visualizador do
+cliente" sugere fotos e pede ajustes, e quem decide vê as sugestões dele. Galeria
+com fotos de paciente só aparece para o "Aprovador do cliente". Sem galeria
+publicada, a tela diz "Nenhuma galeria ainda". Uma galeria que saiu do ar ou
+que não é deste perfil mostra "Galeria não disponível", com o botão "Ver suas
+galerias".
+
 **Link do e-mail.** O aprovador também pode decidir sem entrar no portal,
 direto pelo link do e-mail (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
 
-**Ainda não disponível.** "Arquivos" e "Solicitações" aparecem no menu com a
-marca "em breve" e ainda não abrem.
+**Ainda não disponível.** "Solicitações" aparece no menu com a marca "em
+breve" e ainda não abre.
 
 **Esqueceu a senha?** Na tela de entrada, use "Esqueci a senha" (veja a
 [seção 1](#1-entrar-senha-e-convite)).
 
 ---
 
-## 17. Quando algo dá errado
+## 17. Galerias de fotos
+
+Em "Galerias" a agência entrega as fotos de uma sessão. O cliente vê as prévias
+com marca d'água, escolhe as fotos pelo link que recebeu (sem criar conta) e,
+depois da edição, baixa as fotos em alta. Também dá para só entregar, sem
+escolha. Quem pode fazer o quê está na tabela da [seção 2](#2-papéis-quem-vê-e-faz-o-quê):
+o "Criador de conteúdo" monta a galeria (fotos, editadas, marca d'água), mas
+não publica nem manda o link ("Peça a um gestor para publicar e enviar o link.")
+e não libera o download ("Peça a um gestor para liberar o download.").
+
+**Onde fica.** "Galerias" no menu da agência lista as galerias, com os filtros
+"Cliente" e "Situação" ("Rascunho", "Aguardando escolha", "Escolha enviada",
+"Entregue", "Encerrada" ou "Prazo vencido") e o botão "Filtrar". A página do
+cliente tem a seção "Galerias", com "Nova galeria" e "Ver todas". No "Painel",
+o bloco "Galerias pedindo ação" mostra o que espera a agência
+([seção 3](#3-painel-da-agência)). A página de cada galeria tem as abas
+"Fotos", "Pessoas", "Escolha", "Entrega", "Atividade" e "Configurações".
+
+**Criar uma galeria.**
+
+1. Clique em "Nova galeria" (na lista ou na página do cliente).
+2. Escolha o modo: "Seleção e entrega" (o cliente escolhe; depois a agência
+   entrega as editadas) ou "Só entrega" (as fotos já vão liberadas para baixar,
+   sem escolha). O modo só muda enquanto a galeria é rascunho.
+3. Preencha o "Título" e, se quiser, a "Data da sessão (opcional)".
+4. Em "Mais opções": "Fotos incluídas no pacote" (vazio = sem limite),
+   "Permitir fotos extras" com o "Preço da foto extra (R$)", o "Prazo para
+   escolher", "Quando o prazo vencer" ("Continuar aberta e avisar a agência" ou
+   "Travar a escolha"), "Disponível até" (depois desse dia a galeria sai do ar
+   sozinha), "Tem fotos de paciente" e o "Recado para o cliente (opcional)",
+   que aparece no topo da galeria. O prazo e a validade já vêm preenchidos;
+   as datas seguem o fuso do cliente.
+5. Clique em "Criar galeria".
+
+Galeria com fotos de paciente exige PIN e validade de no máximo 90 dias, e não
+aparece para o "Visualizador do cliente" no portal: foto de paciente é dado de
+saúde (LGPD).
+
+**Fotos.** Na aba "Fotos", use "Enviar fotos" ou "Adicionar da biblioteca"
+(marque as fotos e clique em "Adicionar à galeria"). As fotos enviadas também
+ficam na Biblioteca do cliente. As prévias com a marca d'água ficam prontas em
+poucos minutos: enquanto isso a foto mostra "Preparando a prévia…" e a página
+se atualiza sozinha. Em cada foto: "★ Destaque" marca a foto como destaque (os
+destaques ajudam o cliente a começar; tocar de novo desfaz) e "Tirar da
+galeria" tira a foto (ela continua na Biblioteca). Uma foto com "Falhou ao preparar" tem o arquivo com
+problema: tire-a da galeria e envie de novo. As fotos são numeradas na ordem da
+galeria, e o cliente vê os mesmos números.
+
+**Pessoas.** Cada pessoa que vai ver as fotos ganha o próprio link: assim fica
+registrado quem escolheu o quê. Na aba "Pessoas", dê o nome, escolha "Decide e
+envia a escolha" ou "Só sugere e comenta", preencha, se tiver, "E-mail
+(opcional)" e "WhatsApp (opcional)" e clique em "Adicionar pessoa". A galeria
+precisa de pelo menos uma pessoa que decide. Os aprovadores do cliente com
+acesso ao portal entram sozinhos, sem link (veja "Fotos" na
+[seção 16](#16-portal-do-cliente)).
+
+**PIN.** O PIN fica na aba "Configurações", em "Acesso" (a aba "Pessoas" leva
+até lá por "Mudar em Configurações › Acesso"). "Proteger com PIN" gera um PIN
+de 6 números; "Ver PIN" e "Copiar PIN" mostram e copiam. Mande o PIN numa
+mensagem separada do link. "Gerar outro PIN" troca o PIN (quem já tinha entrado
+vai precisar do novo) e "Desligar PIN" deixa entrar só com o link. Depois de
+10 PINs errados o link da pessoa fica com "Link bloqueado": use "Desbloquear"
+na aba "Pessoas".
+
+**Publicar e mandar o link.**
+
+1. Com fotos, prévias prontas e alguém que decide, clique em "Publicar galeria".
+   Marque "Enviar convite por e-mail a quem tem e-mail" para mandar os links
+   por e-mail na hora.
+2. Para cada pessoa, na aba "Pessoas": "Copiar link" (mande só para aquela
+   pessoa), "Enviar por e-mail" ou "Enviar pelo WhatsApp" (abre o WhatsApp com a
+   mensagem pronta).
+
+"Gerar link novo" troca o link da pessoa: o anterior deixa de valer na hora.
+"Desativar link" corta o acesso daquela pessoa, e "Remover" tira a pessoa da
+galeria (as escolhas e os pedidos dela continuam com o nome).
+
+**Acompanhar e receber a escolha.** A aba "Atividade" lista cada pessoa com o
+papel, quando abriu o link (ou que ainda não abriu), as sugestões e os pedidos
+de ajuste; "Lembrar pelo WhatsApp" manda de novo o link de quem precisa de um
+empurrão. Logo abaixo, o "Histórico" mostra quem abriu, escolheu, pediu ajuste
+ou baixou fotos. Quando a escolha chega,
+a aba "Escolha" mostra quem enviou, quando, quantas fotos (incluídas e extras,
+com o valor das extras) e oferece:
+
+- "Copiar nomes para o Lightroom": copia os nomes dos arquivos escolhidos. No
+  Lightroom, use *Biblioteca › Filtro › Texto › Nome do arquivo › Contém* e
+  cole.
+- "Baixar CSV": a lista das fotos escolhidas em planilha.
+- "Ver comprovante": quem enviou, quando, por onde e quais fotos, com um código
+  que não muda depois de enviado; "Imprimir ou salvar em PDF" guarda uma cópia.
+- "Marcar extras como pagas": quando o cliente pagou as fotos extras ("Marcar
+  como pagas" confirma).
+- "Reabrir seleção": o cliente volta a poder mudar a escolha. Escreva o "Motivo
+  (o cliente vai ver)" e, se quiser, um "Novo prazo para escolher (opcional)",
+  e clique em "Reabrir seleção". O comprovante anterior fica em "Rodadas
+  anteriores".
+- "Registrar escolha pela agência": quando o cliente mandou a lista por
+  mensagem. Cole os números ou os nomes em "Fotos escolhidas (números ou
+  nomes)", escreva o "Motivo do registro" e clique em "Registrar escolha".
+
+Os pedidos de ajuste do cliente aparecem em "Ajustes pedidos": "Responder" e
+"Enviar resposta" (o cliente vê a resposta junto da foto); "Ajuste feito" marca
+o pedido como resolvido e "Marcar como pendente" volta atrás.
+
+**Entregar.** Na aba "Entrega":
+
+1. "Enviar fotos editadas": mande as editadas com o mesmo nome da foto
+   original, e elas se juntam sozinhas. A que não achar par aparece logo abaixo
+   para você escolher a foto. Em cada foto há "Trocar arquivo" e "Tirar
+   editada"; foto sem editada é baixada na versão original.
+2. Vídeo maior que 100 MB vai por link (Google Drive, WeTransfer…): preencha
+   o "Link do arquivo final" (começando com https://) e clique em "Salvar
+   link".
+3. "Liberar download": escolha "As escolhidas", "Todas as fotos da galeria" ou
+   "Escolher quais". Se há extras ainda não pagas, use "Marcar extras como
+   pagas e liberar", ou "Liberar sem pagamento" com o "Motivo para liberar sem
+   pagamento (fica registrado)". Cada pessoa da galeria que tem e-mail recebe o
+   aviso.
+4. "Preparar .zip" junta as fotos liberadas num arquivo para baixar no
+   computador (fica disponível por 7 dias); quando estiver pronto, aparece
+   "Baixar .zip". "Preparar de novo" monta outra vez.
+
+**Configurações da galeria.** Na aba "Configurações":
+
+- "Dados da galeria": os mesmos campos da criação; clique em "Salvar
+  configurações".
+- "Acesso": o PIN (veja acima).
+- "Marca d'água": "Tipo" ("Texto" ou "Logo da agência"), "Texto",
+  "Opacidade", "Tamanho" ("Pequeno", "Médio" ou "Grande") e "Marcar também as
+  miniaturas da grade". A prévia mostra a marca numa foto desta galeria antes
+  de salvar. "Salvar marca d'água" refaz as prévias em poucos minutos; enquanto
+  isso, o cliente vê as anteriores. A marca d'água dificulta, mas não impede
+  prints: a proteção de verdade é que o arquivo em alta só sai depois da
+  liberação. O logo e a marca padrão das galerias novas ficam em Configurações
+  da agência ([seção 14](#14-configurações-da-agência)).
+- "Encerrar galeria": o link e o portal passam a mostrar que ela não está mais
+  disponível. "Reativar galeria" devolve (se a data de "Disponível até" já
+  passou, escolha uma nova).
+- "Excluir galeria": só para galeria em rascunho ou encerrada. Digite o título
+  da galeria para confirmar. Excluir apaga as prévias, os links, as escolhas e
+  o comprovante; as fotos continuam na Biblioteca do cliente.
+
+**O que o cliente vê pelo link.**
+
+1. A tela "Suas fotos" mostra o nome da agência e o botão "Ver as fotos". Com
+   PIN, a tela pede "Digite o PIN" e "Entrar"; o PIN errado diz quantas
+   tentativas restam antes de uma pausa.
+2. A grade tem os filtros "Todas", "Destaques", "Escolhidas" e "Não
+   escolhidas" (quem decide também vê "Sugeridas"). O topo mostra quantas fotos
+   o pacote inclui, quantas já foram escolhidas e o prazo.
+3. Quem decide toca no coração da foto para incluí-la na escolha; quem só
+   sugere toca para sugerir, e quem decide vê as sugestões. Tocar na foto abre
+   a foto grande, com as setas para a anterior e a próxima, o X para fechar e
+   o botão "Incluir" (ou "Na escolha") para quem decide, "Sugerir" (ou
+   "Sugerida") para quem sugere.
+4. Quando a escolha passa do pacote e a galeria aceita extras, aparece "Foto
+   extra" com o preço, e os botões "Incluir como extra" e "Agora não".
+5. "Pedir ajuste" numa foto: os atalhos "Clarear", "Retocar pele", "Cortar",
+   "Endireitar" e "Trocar por outra parecida", ou "Outro pedido…" com texto
+   livre; depois, "Enviar pedido". A resposta da agência aparece junto da foto.
+6. "Enviar minha escolha" abre "Revise sua escolha", com as fotos, as extras e
+   o total (com extras, é preciso marcar que está de acordo). O segundo "Enviar
+   minha escolha" confirma; "Voltar e ajustar" volta à grade. Depois de
+   enviada, a escolha fica travada: para mudar, o cliente fala com a agência,
+   que pode reabrir a seleção.
+7. Quando a agência libera o download, a tela diz "Suas fotos estão
+   liberadas." (no modo "Só entrega", desde o começo) e o filtro "Liberadas"
+   aparece. Cada foto tem "Baixar"; "Baixar todas" pede o arquivo .zip, que
+   aparece ali com "Baixar o arquivo .zip" quando fica pronto (e chega por
+   e-mail a quem tem e-mail). Se falhar, "Tentar de novo". No celular, baixe
+   foto por foto: no iPhone a foto vai para *Arquivos*; abra e toque em
+   *Compartilhar › Salvar imagem*. O .zip funciona melhor no computador.
+   Vídeo que a agência entrega pelo link do arquivo original baixa pelo
+   "Baixar" do próprio vídeo e não entra no .zip (a tela avisa).
+
+**Quando o link não abre.** O cliente vê uma destas telas, cada uma dizendo o
+que fazer: "Galeria não encontrada" (o link chegou cortado: confira se ele veio
+inteiro na mensagem ou mande de novo), "Este link não vale mais" (o link foi
+trocado ou desativado: mande o link novo), "Link bloqueado" (10 PINs errados:
+use "Desbloquear" na aba "Pessoas") ou "Galeria encerrada" (encerrada ou
+passou de "Disponível até": use "Reativar galeria" se for o caso).
+
+---
+
+## 18. Quando algo dá errado
 
 Toda mensagem de erro do sistema diz o que aconteceu e o que fazer. As mais
 comuns:
@@ -702,6 +937,13 @@ comuns:
 | "O post foi reagendado automaticamente para" e uma data | a conta chegou ao limite de 50 publicações em 24 horas | nada: ele sai na nova data ([seção 10](#10-publicação-no-instagram)) |
 | "indisponível" no lugar de um número | o Instagram não entregou esse dado | nada a fazer; o número aparece quando o Instagram o entregar |
 | "Resolva antes de enviar para aprovação" | falta algo no post (mídia, conta, data no passado) | corrija os pontos listados logo abaixo e envie de novo |
+| Foto da galeria parada em "Preparando a prévia…" | a prévia com a marca d'água não ficou pronta | espere alguns minutos (a página se atualiza sozinha). Se não mudar, o Proprietário ou o Administrador abre "Saúde do sistema": a prévia que deu erro aparece em "Jobs falhados" e volta com "Tentar de novo"; sem nada lá, avise quem cuida do servidor ([seção 14](#14-configurações-da-agência)) |
+| "Falhou ao preparar" numa foto da galeria | o arquivo da foto parece corrompido | tire a foto da galeria e envie de novo ([seção 17](#17-galerias-de-fotos)) |
+| "Peça a um gestor para publicar e enviar o link." | o "Criador de conteúdo" monta a galeria, mas não publica nem manda o link | avise um gestor |
+| O cliente vê "Este link não vale mais" | o link dele foi trocado ("Gerar link novo") ou desativado | mande o link atual pela aba "Pessoas" da galeria |
+| O cliente vê "Link bloqueado" | houve 10 PINs errados nesse link | use "Desbloquear" na aba "Pessoas" e mande o PIN de novo, numa mensagem separada do link |
+| O cliente vê "Galeria encerrada" | a galeria foi encerrada ou passou da data de "Disponível até" | se ainda for preciso, use "Reativar galeria" na aba "Configurações" da galeria, com uma nova data |
+| "O servidor está sem espaço para montar o arquivo agora" ao baixar o .zip | o disco do servidor está cheio | o cliente baixa as fotos uma a uma; avise quem cuida do servidor (veja "Espaço em disco" na [seção 14](#14-configurações-da-agência)) |
 
 Se o problema continuar, avise quem cuida do servidor: o DEPLOY.md tem a
 lista de conferências e a solução dos problemas mais comuns.

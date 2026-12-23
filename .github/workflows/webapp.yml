@@ -233,6 +233,12 @@ jobs:
               if (env.APP_URL !== "https://app.suaagencia.com.br") problems.push(`${name}: APP_URL=${env.APP_URL}`);
               if (env.MAIL_DRIVER !== "smtp") problems.push(`${name}: MAIL_DRIVER=${env.MAIL_DRIVER}`);
             }
+            // O caddy sobe pelo script dos domínios do site e recebe SITE_HOSTS (ARQUITETURA §33).
+            const caddy = config.services.caddy;
+            if (JSON.stringify(caddy.entrypoint) !== JSON.stringify(["/bin/sh", "/usr/local/bin/caddy-start.sh"])) problems.push(`caddy: entrypoint=${JSON.stringify(caddy.entrypoint)}`);
+            if (JSON.stringify(caddy.command) !== JSON.stringify(["run"])) problems.push(`caddy: command=${JSON.stringify(caddy.command)}`);
+            if (caddy.environment.SITE_HOSTS !== "") problems.push(`caddy: SITE_HOSTS=${caddy.environment.SITE_HOSTS}`);
+            if (!caddy.volumes.some((volume) => volume.target === "/usr/local/bin/caddy-start.sh" && volume.read_only)) problems.push("caddy: sem o volume só leitura do caddy-start.sh");
             if (problems.length > 0) {
               console.error(problems.join("\n"));
               process.exit(1);
@@ -241,9 +247,53 @@ jobs:
 
       - name: Caddyfile válido e logs do Caddy sem segredos
         run: |
+          # Sem o script (CADDY_SITE_HOSTS ausente) o bloco atende só o APP_DOMAIN e continua válido.
           docker run --rm -e APP_DOMAIN=app.exemplo.com.br -e ACME_EMAIL=ti@exemplo.com.br \
             -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          # Domínios do site (ARQUITETURA §33): o Caddy sobe pelo docker/caddy-start.sh, o entrypoint
+          # do serviço no compose, que monta a lista de SITE_HOSTS com espaço (o Caddy recusa
+          # "a.com,b.com"), em minúsculas, sem repetir e sem o APP_DOMAIN. Aqui ele roda na imagem de
+          # verdade, em validate e em adapt, e a lista "host" da rota do bloco (e a do handle_errors)
+          # tem de ser exatamente a esperada (sem ordem: o Caddy monta a lista a partir de um mapa).
+          caddy_start() {
+            docker run --rm -e APP_DOMAIN=app.exemplo.com.br -e ACME_EMAIL=ti@exemplo.com.br \
+              -e SITE_HOSTS="$1" \
+              -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              -v "$PWD/docker/caddy-start.sh:/usr/local/bin/caddy-start.sh:ro" \
+              --entrypoint /bin/sh caddy:2.11.9 /usr/local/bin/caddy-start.sh "$2"
+          }
+          check_hosts() {
+            node -e '
+              const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              const expected = JSON.stringify([...JSON.parse(process.argv[1])].sort());
+              const found = [];
+              (function walk(node) {
+                if (Array.isArray(node)) {
+                  node.forEach(walk);
+                } else if (node !== null && typeof node === "object") {
+                  for (const [key, value] of Object.entries(node)) {
+                    if (key === "host" && Array.isArray(value)) found.push(JSON.stringify([...value].sort()));
+                    else walk(value);
+                  }
+                }
+              })(config);
+              const wrong = found.filter((hosts) => hosts !== expected);
+              if (found.length === 0 || wrong.length > 0) {
+                console.error(`lista "host" esperada: ${expected}; no adapt: ${found.join(" | ") || "nenhuma"}`);
+                process.exit(1);
+              }
+              console.log(`host: ${expected} (${found.length} rota(s))`);' "$1"
+          }
+          for hosts in 'exemplo.com.br, WWW.exemplo.com.br,app.exemplo.com.br,,' ''; do
+            caddy_start "$hosts" validate
+          done
+          caddy_start 'exemplo.com.br, WWW.exemplo.com.br,app.exemplo.com.br,,' adapt \
+            | check_hosts '["app.exemplo.com.br","exemplo.com.br","www.exemplo.com.br"]'
+          caddy_start '' adapt | check_hosts '["app.exemplo.com.br"]'
+          # Hífen, ponto e vírgula e aspas de um .env mal copiado (o tr e o grep do BusyBox da imagem).
+          caddy_start 'clinica-exemplo.com.br;"outra-clinica.com.br" Clinica-Exemplo.com.br' adapt \
+            | check_hosts '["app.exemplo.com.br","clinica-exemplo.com.br","outra-clinica.com.br"]'
           # Tokens na URL, query de /api/* e do /primeiro-acesso e cabeçalhos
           # (Referer, Next-Router-State-Tree, Next-Url, Location...) não podem
           # aparecer no log de acesso nem no de erro.

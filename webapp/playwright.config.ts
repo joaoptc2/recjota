@@ -181,6 +181,10 @@ export default defineConfig({
         MS_CLIENT_ID: '00000000-0000-0000-0000-0000000e2e00',
         MS_CLIENT_SECRET: 'e2e-segredo-da-microsoft',
         INTEGRATIONS_FAKE_BASE_URL: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}`,
+        // Domínio do site (ARQUITETURA §33, tests/e2e/site-dominio.spec.ts): o mesmo servidor
+        // aberto por http://127.0.0.1:<porta> é o "domínio do site" (só a página inicial; o resto vai
+        // para o APP_URL, http://localhost:<porta>). Os demais specs usam o localhost e não mudam.
+        SITE_HOSTS: process.env.E2E_SITE_HOSTS ?? '127.0.0.1',
       },
     },
   ],

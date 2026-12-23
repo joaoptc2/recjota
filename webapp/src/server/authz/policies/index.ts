@@ -9,6 +9,12 @@ import { clientPolicy } from './client';
 import { clientSettingPolicy } from './client-setting';
 import { cloudConnectionPolicy } from './cloud-connection';
 import { commentPolicy } from './comment';
+import { galleryPolicy } from './gallery';
+import { galleryCommentPolicy } from './gallery-comment';
+import { galleryDownloadPolicy } from './gallery-download';
+import { galleryItemPolicy } from './gallery-item';
+import { galleryReviewerPolicy } from './gallery-reviewer';
+import { gallerySubmissionPolicy } from './gallery-submission';
 import { hashtagSetPolicy } from './hashtag-set';
 import { invitationPolicy } from './invitation';
 import { mediaAssetPolicy } from './media-asset';
@@ -30,7 +36,8 @@ import { userPolicy } from './user';
 export type * from './records';
 /**
  * Uma policy por model do Laravel (as 26 de ../app/Policies), todas com
- * viewAny/view/create/update/delete e as ações extras de lá. Uso:
+ * viewAny/view/create/update/delete e as ações extras de lá, mais as policies das entidades que
+ * só o webapp tem (galerias na Fase 2; ESPEC-FASES-2-4, A.2). Uso:
  *
  *   assertCan(ctx, postPolicy, 'update', post);          // lança ForbiddenError
  *   if (can(ctx, commentPolicy, 'createInternal')) ...
@@ -45,6 +52,12 @@ export {
   clientSettingPolicy,
   cloudConnectionPolicy,
   commentPolicy,
+  galleryCommentPolicy,
+  galleryDownloadPolicy,
+  galleryItemPolicy,
+  galleryPolicy,
+  galleryReviewerPolicy,
+  gallerySubmissionPolicy,
   hashtagSetPolicy,
   invitationPolicy,
   mediaAssetPolicy,
@@ -103,6 +116,36 @@ export const POLICIES_BY_TABLE = Object.freeze({
   users: { model: 'User', policy: userPolicy },
 } satisfies Record<string, PolicyEntry>);
 
+/** Policy de uma entidade que só o webapp tem (sem `model`: conceito do Laravel). */
+export interface WebappPolicyEntry {
+  policy: BasicPolicy;
+}
+
+/**
+ * Tabela do banco → policy, para as entidades que só o webapp tem (ESPEC-FASES-2-4, A.2).
+ * `POLICIES_BY_TABLE` continua sendo só o espelho dos 26 models do Laravel; as Fases 3 e 4
+ * acrescentam aqui as suas.
+ */
+export const WEBAPP_POLICIES_BY_TABLE = Object.freeze({
+  galleries: { policy: galleryPolicy },
+  gallery_comments: { policy: galleryCommentPolicy },
+  gallery_downloads: { policy: galleryDownloadPolicy },
+  gallery_items: { policy: galleryItemPolicy },
+  gallery_reviewers: { policy: galleryReviewerPolicy },
+  gallery_submissions: { policy: gallerySubmissionPolicy },
+} satisfies Record<string, WebappPolicyEntry>);
+
+/**
+ * As tabelas do webapp das Fases 2 a 4 que ficam sem policy, e por quê (entram também em
+ * `TABLES_WITHOUT_POLICY`). O teste de cobertura soma estas à contagem: uma tabela nova sem
+ * registro continua quebrando o teste.
+ */
+export const WEBAPP_TABLES_WITHOUT_POLICY = Object.freeze({
+  gallery_selection_items: 'a escolha; quem decide é a GalleryPolicy (decide/share)',
+  gallery_suggestions: 'sugestão; GalleryPolicy (suggest)',
+  gallery_events: 'atividade; GalleryPolicy (viewActivity)',
+} as const);
+
 /**
  * Tabelas sem policy, e por quê: são infraestrutura, nunca abertas por ULID
  * nem listadas como recurso (o Laravel nem tinha model para elas).
@@ -116,4 +159,5 @@ export const TABLES_WITHOUT_POLICY = Object.freeze({
   activity_log: 'auditoria imutável; a tela de auditoria autoriza pela SettingPolicy',
   report_requests:
     'pedido de geração do PDF (estado do "Gerando…"); quem decide é a ReportPolicy (create no pedido, view na lista)',
+  ...WEBAPP_TABLES_WITHOUT_POLICY,
 } as const);

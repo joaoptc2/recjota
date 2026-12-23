@@ -10,6 +10,7 @@ import { getEnv } from '@/server/lib/env';
 import { createLogger } from '@/server/lib/logger';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
+import { type DiskUsage, gigabytesLabel } from '@/shared/rules/system-health';
 import type { MailOutbox } from './outbox';
 import { activeOwners } from './recipients';
 import { insertNotification } from './records';
@@ -35,6 +36,8 @@ export const SYSTEM_ALERT_KINDS = Object.freeze({
   WorkerStopped: 'cron_parado',
   FailedJobs: 'jobs_falhados',
   ExpiringTokens: 'tokens_vencendo',
+  /** Volume do `STORAGE_PATH` com 90% ou mais usado (Fase 2, ESPEC A.17). */
+  DiskSpace: 'espaco_em_disco',
 } as const);
 export type SystemAlertKind = (typeof SYSTEM_ALERT_KINDS)[keyof typeof SYSTEM_ALERT_KINDS];
 
@@ -132,6 +135,20 @@ export function expiringTokensAlert(
     action:
       'Abra Integrações e clique em "Reconectar" ao lado de cada conta, autorizando com um perfil que administre a conta no Instagram.',
     ...(clientUlids.length > 0 ? { clientUlids } : {}),
+  };
+}
+
+/**
+ * O volume dos arquivos (`STORAGE_PATH`: originais, prévias das galerias, .zip) com 90% ou mais
+ * usado (Fase 2, ESPEC A.17). Sem cliente no texto: só números do disco.
+ */
+export function diskSpaceAlert(usage: DiskUsage, percent: number): SystemAlertText {
+  return {
+    kind: SYSTEM_ALERT_KINDS.DiskSpace,
+    title: `O disco do servidor está ${percent}% cheio`,
+    message: `O volume dos arquivos (STORAGE_PATH) tem ${gigabytesLabel(usage.usedBytes)} usados de ${gigabytesLabel(usage.totalBytes)}; restam ${gigabytesLabel(usage.freeBytes)}. Com o disco cheio, envios de fotos, prévias das galerias, arquivos .zip e backups falham.`,
+    action:
+      'Abra Configurações → Saúde do sistema para acompanhar o espaço. No servidor, apague backups antigos que já foram baixados para fora, encerre as galerias já entregues (as prévias saem 90 dias depois do encerramento) ou aumente o disco da VPS.',
   };
 }
 

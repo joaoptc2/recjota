@@ -1079,7 +1079,7 @@ test('"Remover acesso" de um aprovador: o diálogo e o retorno dizem que os link
   await remove.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText(
-    `Remover o acesso de ${approver.name} a ${client.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação enviados a ela para este cliente deixam de valer.`,
+    `Remover o acesso de ${approver.name} a ${client.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação e de galeria enviados a ela para este cliente deixam de valer.`,
   );
   await dialog.getByRole('button', { name: 'Remover acesso' }).click();
   await expect(page.getByTestId('page-success')).toHaveText(

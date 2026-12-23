@@ -3,13 +3,16 @@
  * `activity_log.subject_*`/`causer_*`, `notifications.notifiable_*`.
  *
  * O Laravel grava o nome da classe PHP (`App\Models\Post`); o webapp grava um
- * apelido estável em snake_case. O importador converte com `LARAVEL_MORPH_CLASSES`.
+ * apelido estável em snake_case. O importador converte com `LARAVEL_MORPH_CLASSES`. Os
+ * apelidos das entidades que só o webapp tem (galerias) ficam fora desse mapa.
  */
 export const MorphType = Object.freeze({
   Brief: 'brief',
   Client: 'client',
   ClientSetting: 'client_setting',
   CloudConnection: 'cloud_connection',
+  /** Só do webapp (ESPEC-FASES-2-4, F.3.3): fora de `LARAVEL_MORPH_CLASSES`. */
+  Gallery: 'gallery',
   Post: 'post',
   SocialAccount: 'social_account',
   User: 'user',

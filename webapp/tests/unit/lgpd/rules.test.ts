@@ -40,9 +40,12 @@ const SECRET_LIKE =
 /**
  * As que batem no padrão e podem sair, uma a uma, com o motivo: datas do token (não o token),
  * o caminho da pasta da biblioteca (o nome que a pessoa vê, não o disco), a lista de hashtags e a
- * chave de um ajuste.
+ * chave de um ajuste; das galerias, a data em que o link pessoal saiu (não o link) e o nome de quem
+ * comentou (`author_name` bate em "auth").
  */
 const ALLOWED_SECRET_LIKE = new Set([
+  'gallery_reviewers.token_issued_at',
+  'gallery_comments.author_name',
   'cloud_connections.token_expires_at',
   'cloud_connections.token_refreshed_at',
   'social_accounts.token_expires_at',
@@ -90,6 +93,34 @@ describe('colunas exportadas', () => {
     expect(exportedColumns(schema.mediaAssets)).not.toContain('local_path');
     expect(exportedColumns(schema.clients)).not.toContain('logo_path');
     expect(exportedColumns(schema.reports)).not.toContain('path');
+  });
+
+  it('galerias: PIN cifrado, cópia cifrada e hash do link, hash da marca, versões e caminhos internos ficam fora (ESPEC-FASES-2-4 A.14)', () => {
+    const galleries = exportedColumns(schema.galleries);
+    for (const column of [
+      'pin_encrypted',
+      'watermark_hash',
+      'lock_version',
+      'selection_version',
+      'release_version',
+    ]) {
+      expect(galleries).not.toContain(column);
+    }
+    expect(galleries).toEqual(expect.arrayContaining(['title', 'status', 'contains_patients']));
+    const items = exportedColumns(schema.galleryItems);
+    for (const column of ['proof_path', 'grid_path', 'proof_watermark_hash']) {
+      expect(items).not.toContain(column);
+    }
+    expect(items).toEqual(expect.arrayContaining(['original_filename', 'position']));
+    const reviewers = exportedColumns(schema.galleryReviewers);
+    expect(reviewers).not.toContain('token_encrypted');
+    expect(reviewers).not.toContain('token_hash');
+    expect(reviewers).toEqual(expect.arrayContaining(['name', 'email', 'token_issued_at']));
+    expect(exportedColumns(schema.galleryDownloads)).not.toContain('path');
+    // O comprovante sai inteiro, com IP, navegador e o SHA-256 do retrato.
+    expect(exportedColumns(schema.gallerySubmissions)).toEqual(
+      expect.arrayContaining(['ip', 'user_agent', 'items', 'snapshot_sha256']),
+    );
   });
 
   it('linha: chaves snake_case, datas ISO 8601 UTC com +00:00, JSON das respostas da API mascarado, colunas proibidas fora', () => {

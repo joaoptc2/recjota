@@ -42,7 +42,8 @@ describe('rotinas do worker conforme INSTAGRAM_ENABLED', () => {
     for (const id of INSTAGRAM_IDS) {
       expect(active).not.toContain(id);
     }
-    // As que não dependem do Instagram continuam: aprovação, mídia, nuvem, logs, batimento, sessões.
+    // As que não dependem do Instagram continuam: aprovação, mídia, nuvem, logs, batimento,
+    // sessões e as duas das galerias (Fase 2, fora de INSTAGRAM_ROUTINES).
     expect(active).toEqual([
       'lembrar-aprovacoes',
       'limpar-temporarios',
@@ -50,6 +51,8 @@ describe('rotinas do worker conforme INSTAGRAM_ENABLED', () => {
       'limpar-logs',
       'batimento',
       'limpar-sessoes',
+      'galerias-rotina',
+      'galerias-limpeza',
     ]);
   });
 

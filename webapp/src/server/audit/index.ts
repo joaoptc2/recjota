@@ -75,7 +75,8 @@ export const AUDITABLE_MORPH: Readonly<Record<AuditableModel, MorphType>> = Obje
 
 export type AuditEvent = 'created' | 'restored' | 'updated' | 'deleted';
 
-type Row = Record<string, unknown>;
+export type AuditRow = Record<string, unknown>;
+type Row = AuditRow;
 
 function snakeToCamel(column: string): string {
   return column.replace(/_([a-z0-9])/g, (_, char: string) => char.toUpperCase());
@@ -108,19 +109,23 @@ function has(row: Row, column: string): boolean {
   return Object.hasOwn(row, snakeToCamel(column)) || Object.hasOwn(row, column);
 }
 
-function auditableColumns(model: AuditableModel): readonly string[] {
-  return AUDITABLE_ATTRIBUTES[model].filter((column) => !isSensitiveKey(column));
+function safeColumns(columns: readonly string[]): readonly string[] {
+  return columns.filter((column) => !isSensitiveKey(column));
 }
 
-/** Valores auditáveis de uma linha (só as colunas presentes). */
-export function auditableValues(model: AuditableModel, row: Row): Record<string, unknown> {
+function valuesOf(columns: readonly string[], row: Row): Record<string, unknown> {
   const values: Record<string, unknown> = {};
-  for (const column of auditableColumns(model)) {
+  for (const column of safeColumns(columns)) {
     if (has(row, column)) {
       values[column] = serialize(read(row, column));
     }
   }
   return values;
+}
+
+/** Valores auditáveis de uma linha (só as colunas presentes). */
+export function auditableValues(model: AuditableModel, row: Row): Record<string, unknown> {
+  return valuesOf(AUDITABLE_ATTRIBUTES[model], row);
 }
 
 /**
@@ -133,17 +138,31 @@ export function auditProperties(
   before: Row | null,
   after: Row | null,
 ): Record<string, unknown> | null {
+  return auditPropertiesForColumns(AUDITABLE_ATTRIBUTES[model], event, before, after);
+}
+
+/**
+ * O mesmo cálculo de `auditProperties` para uma lista de colunas qualquer: a auditoria das
+ * entidades que só o webapp tem (`src/server/audit/webapp.ts`) usa a lista dela, sem mexer em
+ * `AUDITABLE_ATTRIBUTES` (que é o `$auditable` do Laravel).
+ */
+export function auditPropertiesForColumns(
+  columns: readonly string[],
+  event: AuditEvent,
+  before: Row | null,
+  after: Row | null,
+): Record<string, unknown> | null {
   if (event === 'created' || event === 'restored') {
-    const attributes = auditableValues(model, after ?? {});
+    const attributes = valuesOf(columns, after ?? {});
     return Object.keys(attributes).length === 0 ? null : { attributes };
   }
   if (event === 'deleted') {
-    const old = auditableValues(model, before ?? {});
+    const old = valuesOf(columns, before ?? {});
     return Object.keys(old).length === 0 ? null : { old };
   }
   const attributes: Record<string, unknown> = {};
   const old: Record<string, unknown> = {};
-  for (const column of auditableColumns(model)) {
+  for (const column of safeColumns(columns)) {
     if (!after || !has(after, column)) {
       continue;
     }
@@ -207,7 +226,8 @@ export interface ModelChange {
   causer?: RequestContext | number | null;
 }
 
-function causerIdOf(causer: ModelChange['causer']): number | null {
+/** Id de quem causou: contexto (usa o usuário dele), id, ou nulo (sistema, visitante). */
+export function causerIdOf(causer: ModelChange['causer']): number | null {
   if (causer === null || causer === undefined) {
     return null;
   }

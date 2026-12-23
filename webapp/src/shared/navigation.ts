@@ -13,6 +13,9 @@ export const AGENCY_NAV = [
   { key: 'calendar', label: 'Calendário', href: '/painel/calendario', icon: 'calendar' },
   { key: 'approvals', label: 'Aprovações', href: '/painel/aprovacoes', icon: 'approvals' },
   { key: 'media', label: 'Biblioteca', href: '/painel/biblioteca', icon: 'media' },
+  // Galerias de prova e entrega (Fase 2, ESPEC-FASES-2-4 A.18): depois da Biblioteca, de onde
+  // vêm as fotos; fora da barra inferior do celular (os 4 primeiros não mudam).
+  { key: 'galleries', label: 'Galerias', href: '/painel/galerias', icon: 'galleries' },
   { key: 'tasks', label: 'Tarefas', href: '/painel/tarefas', icon: 'tasks' },
   // Telas do webapp (no Laravel campanhas e briefings não tinham tela, POSTS-113, POSTS-117):
   // depois de Tarefas, para a barra inferior (os 4 primeiros) não mudar.
@@ -30,14 +33,15 @@ export type AgencyNavKey = (typeof AGENCY_NAV)[number]['key'];
  * Laravel nada levava de volta ao painel do portal (TELAS-210), e no celular
  * a barra inferior gastava duas das quatro vagas com itens "em breve"
  * (TELAS-037, TELAS-421). O Calendário existe desde a Fase 1 (o mês dos posts
- * do cliente, só leitura; ARQUITETURA §34); Arquivos e Solicitações continuam
- * "em breve", como no Laravel (telas sem paridade, ARQUITETURA seção 22).
+ * do cliente, só leitura; ARQUITETURA §34); "Fotos" (as galerias de prova e
+ * entrega, Fase 2, ESPEC-FASES-2-4 A.18) ocupa o lugar do "Arquivos" em breve;
+ * Solicitações continua "em breve", como no Laravel (ARQUITETURA seção 22).
  */
 export const PORTAL_NAV = [
   { key: 'home', label: 'Seu painel', href: '/portal', icon: 'dashboard', exact: true },
   { key: 'calendar', label: 'Calendário', href: '/portal/calendario', icon: 'calendar' },
   { key: 'approvals', label: 'Aprovações', href: '/portal/aprovacoes', icon: 'approvals' },
-  { key: 'files', label: 'Arquivos', href: null, icon: 'files', soon: true },
+  { key: 'galleries', label: 'Fotos', href: '/portal/galerias', icon: 'galleries' },
   { key: 'reports', label: 'Relatórios', href: '/portal/relatorios', icon: 'reports' },
   { key: 'briefs', label: 'Solicitações', href: null, icon: 'briefs', soon: true },
 ] as const satisfies readonly NavItem[];
@@ -82,9 +86,10 @@ export function agencyBottomNav<T extends { key: string; soon?: boolean }>(
 
 /**
  * Barra inferior do portal: os disponíveis primeiro, mantida a ordem
- * original, 4 itens → Seu painel, Calendário, Aprovações, Relatórios (desde a
- * Fase 1, com o calendário do portal; no Laravel, sem "Seu painel":
- * Aprovações, Relatórios, Calendário, Arquivos, TELAS-037).
+ * original, 4 itens → Seu painel, Calendário, Aprovações, Fotos (desde a
+ * Fase 2; Relatórios fica no menu do topo e no "Seu painel", decisão I2 da
+ * ESPEC-FASES-2-4; no Laravel, sem "Seu painel": Aprovações, Relatórios,
+ * Calendário, Arquivos, TELAS-037).
  */
 export function portalBottomNav<T extends { key: string; soon?: boolean }>(
   items: readonly T[],

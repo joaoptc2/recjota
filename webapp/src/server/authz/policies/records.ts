@@ -1,5 +1,5 @@
 import 'server-only';
-import type { PostStatus, RoleName, UserType } from '@/shared/enums';
+import type { GalleryStatus, PostStatus, RoleName, UserType } from '@/shared/enums';
 
 /**
  * Formas mínimas dos registros que as policies recebem. Quem chama carrega o
@@ -59,6 +59,20 @@ export interface UserTarget {
   id: number;
   type: UserType;
   clientIds: readonly number[];
+}
+
+/**
+ * Galeria (ESPEC-FASES-2-4, F.4): a policy decide pelo cliente, pela situação (o cliente nunca vê
+ * rascunho) e pela marca de paciente (só quem decide no portal vê).
+ */
+export interface GalleryRecord extends ClientOwned {
+  status: GalleryStatus;
+  containsPatients: boolean;
+}
+
+/** Registro filho de galeria (item, pessoa, comentário, comprovante, .zip): `gallery` nulo = pai inexistente (nega). */
+export interface GalleryChild {
+  gallery: GalleryRecord | null;
 }
 
 /** Pai carregado e não excluído? (A relação do Laravel escondia excluídos, AUTH-317.) */

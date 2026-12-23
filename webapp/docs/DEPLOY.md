@@ -63,6 +63,19 @@ couber, para e registra o motivo em vez de encher o disco; a cópia para fora
 todo mês (8.6) que o espaço livre é maior que uma cópia semanal; quando não
 for, aumente o disco.
 
+**Galerias de fotos.** As galerias (MANUAL, seção 17) são o que mais cresce o
+disco: as fotos originais de uma sessão de 300 fotos ocupam uns 3,6 GB na
+biblioteca, as editadas outro tanto, as prévias com marca d'água uns 100 MB e o
+.zip que o cliente baixa (só as liberadas, guardado 7 dias) uns 400 MB a cada 30
+fotos. As prévias saem sozinhas 90 dias depois de a galeria ser encerrada e o
+.zip, depois de 7 dias; as fotos originais e as editadas ficam na biblioteca
+até alguém excluir. O sistema só monta um .zip se sobrarem livres, além do
+tamanho dele, mais 5 GB (o teto de um .zip é 8 GB); sem esse espaço o cliente
+vê que deve baixar foto por foto e a agência é avisada. A linha "Espaço em
+disco" da Saúde do sistema fica amarela a partir de 80% e vermelha a partir de
+90% (com um e-mail aos proprietários): siga o 10.5. Some à conta do disco o que
+a agência espera entregar por mês.
+
 ### Domínio e DNS
 
 - Um domínio (ou subdomínio) só para o sistema, ex.: `<seu-domínio>`. Na troca
@@ -73,6 +86,13 @@ for, aumente o disco.
   baixe o TTL desse registro para 300 segundos um dia antes (seção 6.2).
 - Para conferir: `dig +short <seu-domínio>` no seu computador mostra o
   `<ip-da-vps>`. Se mostrar outro, espere a propagação (até o TTL antigo).
+- Site público (opcional, variável `SITE_HOSTS` da seção 4): cada domínio do
+  site, ex.: `<domínio-do-site>` e `www.<domínio-do-site>`, também precisa de um
+  registro **A** (e **AAAA**) para o `<ip-da-vps>`, **antes** de entrar em
+  `SITE_HOSTS`: o Caddy pede um certificado para cada um, e um domínio sem DNS
+  fica falhando. O `www` mostra a mesma página inicial (não redireciona para o
+  domínio sem `www`; o canonical da página já aponta para o domínio principal).
+  Como ligar: seção 7, "Domínios do site".
 
 ---
 
@@ -393,11 +413,15 @@ Agência (valores de reserva até alguém salvar em Configurações):
   elas o `#` vira comentário.
 - `AGENCY_DEFAULT_TIMEZONE` — Fuso padrão dos clientes novos
   (`America/Sao_Paulo`).
-- `SITE_HOSTS` — Domínios do site público, separados por vírgula
-  (ex.: `recjota.com.br,www.recjota.com.br`). Neles a raiz mostra a página inicial
-  da RecJota em vez do login; o painel continua no `APP_URL`. Vazio: nenhum (a
-  página segue acessível em `/site`). Para usar, aponte o DNS desses domínios para a
-  VPS e inclua-os no Caddy (ARQUITETURA §33).
+- `SITE_HOSTS` — Domínios do site público, separados por vírgula ou espaço
+  (ex.: `recjota.com.br,www.recjota.com.br`). Neles só a raiz responde, com a
+  página inicial da RecJota (e os arquivos dela: ícones, manifesto, `robots.txt`);
+  qualquer outro endereço (`/entrar`, `/portal`, links de aprovação) vai para o
+  mesmo caminho no `APP_URL`, para ninguém entrar pelo domínio do site. O
+  `APP_DOMAIN` nunca entra na lista (se estiver, é ignorado). Vazio: nenhum (a
+  página segue acessível em `/site` no `APP_URL`). O DNS de cada domínio vem
+  antes (seção 1), e depois de mudar a variável recrie os dois serviços que a
+  leem: `docker compose up -d caddy web` (seção 7, "Domínios do site").
 
 Instagram (painel da Meta for Developers › seu app › Instagram › API setup with
 Instagram login). O app pede quatro permissões, e as quatro precisam de
@@ -1108,6 +1132,10 @@ Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
    por ela). Guarde a saída inteira. O resto do que foi feito desde a troca não
    existe no banco do Laravel e se perde (posts criados, comentários, mídias
    enviadas, pessoas convidadas, contas conectadas ou reconectadas): anote.
+   As galerias de fotos só existem no sistema novo: o comando avisa quantas
+   há, e com a volta elas saem do ar (os links e o portal deixam de abrir as
+   fotos). Avise os clientes antes e combine outro jeito de entregar o que
+   falta.
    Um papel promovido no sistema novo continua o antigo no Laravel (que não muda
    papel pela tela; o comando mostra quem), e o SQL nunca rebaixa o último
    proprietário ativo. Senhas trocadas no sistema novo voltam como estavam no
@@ -1182,6 +1210,53 @@ Ao trocar a versão do Caddy (a tag no `docker-compose.yml`, sempre com os três
 números), confira de novo essas opções na documentação da versão nova e rode o
 CI (ele valida o Caddyfile com `caddy validate`). Para conferir a versão que
 está rodando: `docker compose exec caddy caddy version`.
+
+**Domínios do site (`SITE_HOSTS`).** O Caddy atende os domínios de `SITE_HOSTS`
+no mesmo bloco do `APP_DOMAIN` (mesmos logs sem segredo, prazos e página de
+manutenção), com um certificado para cada domínio. Quem monta a lista é o
+`docker/caddy-start.sh`, o ponto de entrada do serviço `caddy` (o Caddyfile não
+aceita vírgula entre os endereços); quem decide o que cada domínio mostra é o
+`web` (ARQUITETURA §33). O login só acontece no `APP_DOMAIN`: o cookie da sessão
+fica preso ao domínio em que foi gravado, e no domínio do site nenhum cookie é
+gravado.
+
+1. Aponte o DNS de cada domínio para a VPS (seção 1) e confira com
+   `dig +short <domínio-do-site>`.
+2. Ponha os domínios em `SITE_HOSTS` no `.env` (vírgula ou espaço).
+3. Recrie os dois serviços que leem a variável, nesta forma:
+   `docker compose up -d caddy web`. Reiniciar o container (restart) não relê o
+   `.env`, e recarregar só o Caddy por dentro do container também não serve: a
+   lista é montada quando o container sobe.
+4. Confira a lista que o Caddy carregou:
+   `docker compose run --rm --no-deps caddy adapt | grep -o '"host":\[[^]]*\]'`
+   mostra o `APP_DOMAIN` e cada domínio do site. Depois do primeiro acesso,
+   `docker compose logs caddy | grep -i "certificate obtained"` mostra um
+   certificado por domínio.
+5. No navegador, `https://<domínio-do-site>/` e `https://www.<domínio-do-site>/`
+   mostram a página inicial; "Área do cliente" leva a `https://<seu-domínio>/entrar`;
+   e `curl -sI https://<domínio-do-site>/entrar` responde `308` com
+   `location: https://<seu-domínio>/entrar`.
+
+Ensaio antes de apontar os domínios de verdade: crie dois registros de teste
+(ex.: `site-teste.<seu-domínio>` e `www.site-teste.<seu-domínio>`, tipo **A**
+para o `<ip-da-vps>`), ponha os dois em `SITE_HOSTS`, recrie com
+`docker compose up -d caddy web` e faça os passos 4 e 5 com eles. Deu certo:
+troque pelos domínios de verdade (passos 1 a 5). Para tirar um domínio, apague-o
+de `SITE_HOSTS` e recrie do mesmo jeito (o certificado antigo fica no volume
+`caddy_data` até vencer, sem efeito).
+
+**Logs sem os links secretos.** O log de acesso do Caddy (`docker compose logs
+caddy`) troca por `[REDACTED]` tudo o que vem depois de `/redefinir-senha/`,
+`/convite/`, `/aprovar/lote/`, `/aprovar/`, `/m/` e `/galeria/` (o regex de
+`log_sem_segredos` no `docker/Caddyfile`): o token de um link de galeria (e o
+caminho das fotos, `/galeria/s/…`) nunca vai para o log. O CI confere isso com o
+`scripts/check-caddy-logs.sh`. Para conferir na VPS, abra um link de galeria e
+rode `docker compose logs caddy | grep galeria`: as linhas mostram
+`/galeria/[REDACTED]`, nunca o código do link. As páginas e os arquivos desses
+links saem com `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow,
+noarchive` e sem poder abrir dentro de outro site (`curl -sI
+https://<seu-domínio>/galeria/<link>` mostra os cabeçalhos); não os remova num
+`header` do Caddy.
 
 **Contingência do `/m/<token>`.** A Meta baixa a mídia de cada publicação por
 `https://<seu-domínio>/m/<token>`. Essa resposta sai sem `Content-Length`, em
@@ -1358,6 +1433,18 @@ sem entrar na lista: peça a quem trocou a senha por segurança que troque de
 novo. Para restaurar um backup trazido
 de fora, copie antes para o volume:
 `docker compose cp recjota-<data>.sql.gz backup:/backups/`.
+
+**Galerias na restauração.** A mesma lista guarda o que foi retirado nas
+galerias depois do backup: o link de uma pessoa desativado ou trocado por
+"Gerar link novo" (o link antigo voltaria a abrir as fotos), todos os links de
+uma galeria cujo PIN foi trocado ou desligado (o PIN antigo voltaria a valer) e
+as galerias encerradas (voltariam ao ar). O `posts:after-restore` desativa de
+novo esses links e encerra de novo essas galerias; a agência gera um link novo
+pela tela para quem ainda precisa ("Gerar link novo", MANUAL, seção 17). O
+resto das galerias volta como estava no backup: escolhas, envios, liberações e
+fotos enviadas depois dele se perdem (as pastas de galeria sem registro e os
+.zip sem pedido saem na limpeza das galerias). As rotinas das galerias (lembretes,
+encerramento, limpeza) não rodam enquanto a lista não for aplicada.
 
 1. Pare o `web` e o `worker` e guarde a lista do que foi publicado, cancelado ou
    alterado, dos clientes excluídos e dos acessos retirados desde a hora do
@@ -1699,6 +1786,33 @@ a mídia cresceu além do disco: aumente o disco da VPS no painel do provedor
 (a conta da seção 1, com o tamanho atual do volume) — o backup só volta a rodar
 com espaço para mais uma cópia.
 
+**Aviso "O disco do servidor está N% cheio."** Aparece na Saúde do sistema
+(linha "Espaço em disco", vermelha a partir de 90%; amarela a partir de 80%) e
+chega por e-mail aos proprietários, no máximo uma vez a cada 12 horas. O que
+ocupa o volume é a mídia dos clientes, as galerias e os backups. Nesta ordem:
+apague em `/srv/recjota-backups` as cópias que já foram levadas para fora
+(8.3); peça à agência que encerre as galerias já entregues (as prévias delas
+saem sozinhas 90 dias depois do encerramento, e os .zip, 7 dias depois de
+prontos) e que exclua da biblioteca o que não vai mais usar; se não bastar,
+aumente o disco. Não apague nada à mão dentro do volume `storage`: a limpeza
+das galerias (`galerias-limpeza`, todo dia às 03:40 UTC) e a dos temporários
+cuidam do que pode sair.
+
+**Retenção do que as galerias geram.** Prova e grade (as prévias com marca
+d'água): 90 dias depois de a galeria ser encerrada (reativar a galeria as
+refaz). Arquivo .zip: 7 dias, ou até a próxima liberação de fotos. Trilha de
+acesso da galeria: 365 dias (PIN errado e link bloqueado, 90). Comprovante da
+escolha: enquanto a galeria existir. As fotos originais e as editadas seguem a
+biblioteca (só saem quando alguém as exclui ou com a exclusão do cliente).
+
+**Prévia que não fica pronta.** A linha "Galerias" da Saúde mostra "Prévias
+aguardando há mais de 15 min: N" acima de zero. A rotina das galerias devolve
+essas prévias à fila de hora em hora; se o número não baixar, veja `docker
+compose logs --tail=100 worker` e, em "Jobs falhados", toque em "Tentar de
+novo" nos `generate-gallery-proof`: uma prova cujo job ficou em "Jobs falhados"
+não volta sozinha (a rotina reenfileira com o mesmo id, e a fila recusa id
+repetido enquanto o falhado estiver guardado).
+
 ### 10.6 Certificados
 
 O Caddy renova sozinho, 30 dias antes de vencer. Para ver a validade:
@@ -1851,9 +1965,13 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 | `docker compose` avisa `The "…" variable is not set. Defaulting to a blank string.` | um valor do `.env` tem `$` sem aspas simples (uma senha, por exemplo): o compose cortou o valor ali | ponha o valor entre aspas simples no `.env` (seção 4) e rode `docker compose up -d` |
 | O `web` fica reiniciando (`Restarting`) ou `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web`: a última linha (`fatal`) com "Configuração de ambiente inválida (.env)" diz qual variável corrigir (depois, `docker compose up -d`); sem ela, `docker compose ps postgres redis` |
 | O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |
+| O domínio do site (`SITE_HOSTS`) não abre ou mostra o login | DNS do domínio fora da VPS, domínio fora da lista do Caddy ou o `web` sem a lista nova | seção 7, "Domínios do site": `dig +short <domínio-do-site>`, o `adapt` do passo 4 e `docker compose up -d caddy web` |
 | Página "O sistema está em manutenção" (erro 503) no navegador | o `web` está sendo recriado (deploy), reiniciando ou caiu: é o Caddy que responde no lugar dele | se passar de alguns minutos: `docker compose ps web`; `docker compose logs --tail=100 web`; o motivo do Caddy está no campo `upstream_error` de `docker compose logs --tail=20 caddy` |
 | Aviso vermelho "O worker não bate há mais de 20 minutos" | worker parado ou em erro | `docker compose ps worker`; `docker compose logs --tail=100 worker`; `docker compose up -d worker` |
 | Aviso âmbar "O worker ainda não registrou nenhum batimento" | instalação nova, worker subindo | espere alguns minutos; se continuar, como acima |
+| "Prévias aguardando há mais de 15 min" acima de zero na linha "Galerias" (a agência não consegue publicar a galeria) | worker parado ou a prova falhou por erro do servidor (disco cheio, logo da marca d'água ausente) | `docker compose ps worker`; `docker compose logs --tail=100 worker`; em "Jobs falhados", "Tentar de novo" nos `generate-gallery-proof` (seção 10.5, "Prévia que não fica pronta") |
+| O cliente vê "O servidor está sem espaço para montar o arquivo agora" ao pedir o .zip | o disco não tem o tamanho do .zip mais 5 GB livres | seção 10.5, aviso do disco; o cliente pode baixar foto por foto enquanto isso |
+| A Saúde mostra "O disco do servidor está N% cheio." | volume do `storage` acima de 90% | seção 10.5 |
 | Posts agendados não saem | worker parado, conta desconectada, cota de 50 por dia ou publicação suspensa (lista do `posts:before-restore` pendente ou ilegível: o aviso vermelho "A publicação está suspensa") | Saúde do sistema; Integrações; a mensagem na página do post; `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due` (com a lista, diz o que rodar) |
 | E-mails não chegam | SMTP errado, `MAIL_DRIVER=log` ou sem SPF/DKIM | `docker compose logs worker | grep -i smtp`; seção 4 (E-mail); passo 11.8 |
 | "Avisos neste aparelho" indisponível | sem chaves VAPID | seção 4 (VAPID) e `docker compose up -d` |

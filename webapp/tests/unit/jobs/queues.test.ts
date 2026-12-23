@@ -23,6 +23,8 @@ describe('definições de job', () => {
       'push',
       'reports',
       'system',
+      'galleries',
+      'deliveries',
     ]);
     for (const name of Object.values(JobName)) {
       expect(QUEUE_NAMES).toContain(jobDefinitions[name].queue);

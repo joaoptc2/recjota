@@ -2,6 +2,7 @@ import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { CLOUD_MESSAGES } from './rules/cloud';
+import { GALLERY_MESSAGES } from './rules/galleries';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LGPD_MESSAGES } from './rules/lgpd';
 import { LOGO_MESSAGES } from './schemas/clients';
@@ -43,6 +44,9 @@ export const PANEL_NOTICES = Object.freeze({
   // Exclusão LGPD (§30): sem o aviso com texto (Redis fora), e o clique repetido.
   'cliente-excluido': 'Cliente excluído definitivamente. Isto não pode ser desfeito.',
   'cliente-ja-excluido': LGPD_MESSAGES.alreadyDeleted,
+  // Galerias (Fase 2, ESPEC-FASES-2-4 F.2.1-A e I).
+  'galeria-criada': GALLERY_MESSAGES.created,
+  'galeria-excluida': 'Galeria excluída. As fotos continuam na biblioteca do cliente.',
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 

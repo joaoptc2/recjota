@@ -31,6 +31,7 @@ import {
   applyRestoreList,
   CLI_RUN,
   type ClientGuardResult,
+  countGalleries,
   currentDatabaseIsEmpty,
   databaseFailure,
   describeRoleChanges,
@@ -67,6 +68,7 @@ import { utcDay } from '@/shared/rules/metrics';
 import {
   GUARD_TEXT,
   isRoleDemotion,
+  laravelRevokedCounts,
   laravelRollbackSql,
   parseRestorePoint,
   RESTORE_LIST_MAX_AGE_HOURS,
@@ -1079,7 +1081,9 @@ export const COMMANDS: readonly CliCommand[] = [
         revocations.cloudConnections +
         revocations.people +
         revocations.memberships +
-        revocations.roleChanges;
+        revocations.roleChanges +
+        revocations.galleryLinks +
+        revocations.closedGalleries;
       io.out(
         `${CLI_TEXT.restoreDone}. ${count('canceled')} cancelado(s), ${count('drafted')} de volta a rascunho, ${count('unchanged') + count('missing')} sem mudança, ${reErased} cliente(s) excluído(s) de novo, ${reRevoked} acesso(s) retirado(s) de novo e ${revocations.sessions} sessão(ões) encerrada(s). Agora confira o posts:due antes de ligar o worker.`,
       );
@@ -1109,6 +1113,14 @@ export const COMMANDS: readonly CliCommand[] = [
         erased.map((client) => client.ulid),
         revoked,
       );
+      // As galerias só existem no sistema novo (ESPEC A.15): o SQL não as cita, e a volta tira
+      // todas do ar — os links e o portal param de abrir; as fotos continuam na biblioteca dele.
+      const galleryCount = await countGalleries(systemContext());
+      if (galleryCount > 0) {
+        io.out(
+          `${galleryCount} galeria(s) só existem no sistema novo: com a volta ao Laravel, as galerias saem do ar (os links e o portal deixam de abrir as fotos e ninguém mais escolhe nem baixa por elas). Avise os clientes antes e combine outro jeito de entregar o que falta.`,
+        );
+      }
       if (sqlText === null) {
         io.out(
           `${CLI_TEXT.rollbackNothing}: o sistema novo não publicou nem mudou nenhum post, não excluiu nenhum cliente e não retirou nenhum acesso, desde a importação.`,
@@ -1137,9 +1149,10 @@ export const COMMANDS: readonly CliCommand[] = [
           `${client.ulid}  ${client.name ?? 'cliente'}  ${CLI_TEXT.rollbackErased} no sistema novo em ${utcMinute(client.erasedAt)} → no Laravel os posts dele ficam "Cancelado"; refaça a exclusão lá (página do cliente › Excluir definitivamente) antes de recriar o cron`,
         );
       }
-      if (revokedAccessCount(revoked) > 0) {
+      const laravelCounts = laravelRevokedCounts(revoked);
+      if (Object.values(laravelCounts).some((total) => total > 0)) {
         io.out(
-          `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${revokedAccessSummary(revokedAccessCounts(revoked))} → o SQL os retira no Laravel também.`,
+          `Acessos que o sistema novo retirou desde a importação e que no Laravel ainda valem: ${revokedAccessSummary(laravelCounts)} → o SQL os retira no Laravel também.`,
         );
       }
       for (const change of await describeRoleChanges(revoked.roleChanges)) {

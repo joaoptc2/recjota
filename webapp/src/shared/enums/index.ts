@@ -14,6 +14,19 @@ export { ConnectionStatus, type TrafficLight } from './connection-status';
 export { ContainerStatusCode } from './container-status-code';
 export { DecisionChannel } from './decision-channel';
 export { type DefinedEnum, defineEnum, type EnumHelpers, type EnumValues } from './define';
+// Só do webapp (fora dos 22 do Laravel; ESPEC-FASES-2-4, A.1 e F.3.1): o catálogo de permissões
+// das áreas novas e os enums das galerias. O `parity.test.ts` só percorre os 22 do Laravel.
+export { GalleryClosedReason } from './gallery-closed-reason';
+export { GalleryCommentShortcut } from './gallery-comment-shortcut';
+export { GalleryDeadlineRule } from './gallery-deadline-rule';
+export { GalleryDownloadStatus } from './gallery-download-status';
+export { GalleryEventKind } from './gallery-event-kind';
+export { GalleryItemKind } from './gallery-item-kind';
+export { GalleryMode } from './gallery-mode';
+export { GalleryProofStatus } from './gallery-proof-status';
+export { GalleryReviewerRole } from './gallery-reviewer-role';
+export { GalleryStatus } from './gallery-status';
+export { GallerySubmissionChannel } from './gallery-submission-channel';
 export { MediaContainerType } from './media-container-type';
 // Só do webapp (não é um dos 22 do Laravel): situação dos derivados da mídia.
 export { MediaProcessingStatus } from './media-processing-status';
@@ -28,3 +41,4 @@ export { TaskPriority } from './task-priority';
 export { TaskStatus } from './task-status';
 export { TokenRefreshOutcome } from './token-refresh-outcome';
 export { UserType } from './user-type';
+export { WebappPermission } from './webapp-permission';

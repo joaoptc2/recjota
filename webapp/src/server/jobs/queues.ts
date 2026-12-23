@@ -29,6 +29,13 @@ export const QueueName = {
    * atrás de ffmpeg, importação ou limpeza na `default` e dar um "worker parado" falso.
    */
   System: 'system',
+  /**
+   * Provas das galerias (marca d'água com sharp, CPU): fila própria com concorrência 1, para 300
+   * fotos de uma sessão não ocuparem as vagas da `default` (ESPEC-FASES-2-4, F.7).
+   */
+  Galleries: 'galleries',
+  /** .zip das entregas das galerias (E/S de disco): concorrência 1 (F.7, `build-gallery-zip`). */
+  Deliveries: 'deliveries',
 } as const;
 export type QueueName = (typeof QueueName)[keyof typeof QueueName];
 export const QUEUE_NAMES: readonly QueueName[] = Object.values(QueueName);
@@ -65,6 +72,16 @@ export const JobName = {
   ProcessInstagramWebhook: 'process-instagram-webhook',
   // nuvem: baixa o arquivo do Drive/OneDrive, valida e grava a mídia com miniatura (seção 26)
   ImportCloudFile: 'import-cloud-file',
+  // galerias: prova (1600 px com marca d'água) e grade (480 px) de uma foto (ESPEC-FASES-2-4, F.7)
+  GenerateGalleryProof: 'generate-gallery-proof',
+  // galerias: .zip das fotos liberadas, sem marca d'água, guardado 7 dias (ESPEC-FASES-2-4, F.7)
+  BuildGalleryZip: 'build-gallery-zip',
+  // galerias: lembretes do prazo, prazo vencido, avisos de validade, encerrar as vencidas, .zip
+  // vencidos e provas presas (agendador `galerias-rotina`, de hora em hora; F.7)
+  GalleryRoutines: 'gallery-routines',
+  // galerias: provas de encerradas há 90 dias, trilha antiga, pastas e .zip sem registro
+  // (agendador `galerias-limpeza`, diário; F.7)
+  GalleryCleanup: 'gallery-cleanup',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -216,6 +233,18 @@ export const jobDefinitions = {
       userId: id,
     }),
   },
+  [JobName.GenerateGalleryProof]: {
+    queue: QueueName.Galleries,
+    // Só o id do item e o hash da marca pedida: o job relê tudo e descarta se a marca mudou.
+    schema: z.object({ itemId: id, watermarkHash: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  },
+  [JobName.BuildGalleryZip]: {
+    queue: QueueName.Deliveries,
+    // Só o id do pedido: o job relê o pedido, a galeria e as fotos liberadas.
+    schema: z.object({ downloadId: id }).strict(),
+  },
+  [JobName.GalleryRoutines]: { queue: QueueName.Default, schema: tickPayload },
+  [JobName.GalleryCleanup]: { queue: QueueName.Default, schema: tickPayload },
 } as const satisfies Record<JobName, JobDefinition>;
 
 type Definitions = typeof jobDefinitions;

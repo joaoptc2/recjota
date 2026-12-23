@@ -151,7 +151,7 @@ describe('exportação LGPD x exclusão definitiva (corridas do começo da expor
     } else {
       // A fotografia abriu antes: o zip sai completo, com o cliente como estava.
       expect(outcome.has('LEIA-ME.txt')).toBe(true);
-      expect(outcome.names.filter((name) => name.endsWith('.json'))).toHaveLength(20);
+      expect(outcome.names.filter((name) => name.endsWith('.json'))).toHaveLength(29);
       expect(outcome.json<{ name: string }>('cliente.json').name).toBe('Padaria Espera');
     }
     // Em qualquer ordem, a exclusão levou o cliente e a auditoria "export" junto.

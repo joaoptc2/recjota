@@ -12,6 +12,16 @@ import {
   type MailTemplateName,
   mailTemplates,
 } from './templates/definitions';
+import {
+  GalleryExpiringMail,
+  GalleryInviteMail,
+  GalleryReceiptMail,
+  GalleryReleasedMail,
+  GalleryReminderMail,
+  GalleryReopenedMail,
+  GallerySubmittedMail,
+  GalleryZipReadyMail,
+} from './templates/gallery-mails';
 import { MailFrameContext } from './templates/layout';
 import {
   CloudConnectionExpiredMail,
@@ -52,6 +62,14 @@ const components: Components = {
   'cloud-connection-expired': CloudConnectionExpiredMail,
   'monthly-report-ready': MonthlyReportReadyMail,
   'system-alert': SystemAlertMail,
+  'gallery-invite': GalleryInviteMail,
+  'gallery-submitted': GallerySubmittedMail,
+  'gallery-receipt': GalleryReceiptMail,
+  'gallery-reopened': GalleryReopenedMail,
+  'gallery-released': GalleryReleasedMail,
+  'gallery-zip-ready': GalleryZipReadyMail,
+  'gallery-reminder': GalleryReminderMail,
+  'gallery-expiring': GalleryExpiringMail,
 };
 
 export interface RenderedMail {

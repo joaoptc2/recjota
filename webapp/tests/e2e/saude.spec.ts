@@ -40,6 +40,8 @@ import {
  *   (vermelho);
  * - a publicação suspensa pela lista do `posts:before-restore` (pendente e ilegível): o aviso
  *   vermelho com o comando, nos dois temas;
+ * - as linhas "Galerias" (prévias presas e .zip guardados) e "Espaço em disco" (porcentagem do
+ *   volume do STORAGE_PATH, Fase 2) aparecem no mesmo teste do batimento;
  * - gestor e criador recebem 403 na página e no download.
  *
  * Os dois projetos (e as repetições de `--repeat-each`) rodam ao mesmo tempo no mesmo banco e
@@ -226,6 +228,17 @@ test.describe('Saúde do sistema', () => {
     await expectContrast(stale, 'backup velho (claro)');
     const file = section.getByTestId('backup-file').filter({ hasText: BACKUP_NAME });
     await expect(file).toContainText('KB');
+
+    // Galerias e espaço em disco (Fase 2, ESPEC A.17): as prévias presas e os .zip guardados, e o
+    // uso do volume dos arquivos (STORAGE_PATH) em porcentagem, com "{usado} usados de {total}".
+    const galleriesCard = section.getByTestId('galleries-health');
+    await expect(galleriesCard).toContainText('Galerias');
+    await expect(galleriesCard).toContainText(/Prévias aguardando há mais de 15 min: \d+/);
+    await expect(galleriesCard).toContainText(/Arquivos \.zip guardados: \d+ \([\d.,]+ MB\)/);
+    const disk = section.getByTestId('disk-stat');
+    await expect(disk).toContainText('Espaço em disco');
+    await expect(disk).toContainText(/\d{1,3}%/);
+    await expect(disk).toContainText(/[\d.,]+ GB usados de [\d.,]+ GB/);
 
     // Tokens que vencem em 7 dias: o @ e o cliente (longos, sem espaço) quebram sem alargar a
     // tela; "vence em 2 dia(s)" em âmbar e o link para a saúde das integrações.

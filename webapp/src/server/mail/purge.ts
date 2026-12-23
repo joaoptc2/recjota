@@ -20,7 +20,7 @@ import type { Logger } from '@/server/lib/logger';
  */
 
 export interface ClientMailMarkers {
-  /** ULIDs do cliente, dos posts e dos relatórios dele (estão nas URLs dos e-mails). */
+  /** ULIDs do cliente, dos posts, dos relatórios e das galerias dele (estão nas URLs dos e-mails). */
   ulids: ReadonlySet<string>;
   /** Começo dos caminhos de arquivo do cliente (`clients/{id}/`: o anexo do PDF mensal). */
   storagePrefix: string;

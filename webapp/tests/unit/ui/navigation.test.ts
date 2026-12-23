@@ -9,6 +9,8 @@ import {
 } from '@/shared/navigation';
 
 describe('navegação do painel e do portal', () => {
+  // Título citado nas listas de paridade (TELAS-032 e outras): a lista também traz Galerias, logo
+  // depois da Biblioteca (Fase 2, ESPEC-FASES-2-4 F.4).
   it('menu do painel na ordem do Laravel, sem itens "em breve", mais Campanhas e Briefings depois de Tarefas (TELAS-032)', () => {
     expect(AGENCY_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
       ['Painel', '/painel', 'dashboard'],
@@ -16,6 +18,8 @@ describe('navegação do painel e do portal', () => {
       ['Calendário', '/painel/calendario', 'calendar'],
       ['Aprovações', '/painel/aprovacoes', 'approvals'],
       ['Biblioteca', '/painel/biblioteca', 'media'],
+      // Fase 2 (galerias): logo depois da Biblioteca, com o ícone Images.
+      ['Galerias', '/painel/galerias', 'galleries'],
       ['Tarefas', '/painel/tarefas', 'tasks'],
       // Telas do webapp (no Laravel não havia tela de campanhas nem de briefings).
       ['Campanhas', '/painel/campanhas', 'campaigns'],
@@ -26,7 +30,7 @@ describe('navegação do painel e do portal', () => {
     ]);
   });
 
-  it('menu do portal: "Seu painel" na frente, Calendário de verdade (Fase 1) e Arquivos e Solicitações "em breve" (TELAS-035, TELAS-210)', () => {
+  it('menu do portal: "Seu painel" na frente, Calendário (Fase 1) e Fotos (Fase 2) de verdade, Solicitações "em breve" (TELAS-035, TELAS-210)', () => {
     expect(PORTAL_NAV.map((item) => [item.label, item.href, item.icon])).toEqual([
       // Divergência: no Laravel nada levava de volta a "Seu painel" (TELAS-210, TELAS-421).
       ['Seu painel', '/portal', 'dashboard'],
@@ -34,7 +38,9 @@ describe('navegação do painel e do portal', () => {
       // do cliente (ARQUITETURA §34).
       ['Calendário', '/portal/calendario', 'calendar'],
       ['Aprovações', '/portal/aprovacoes', 'approvals'],
-      ['Arquivos', null, 'files'],
+      // Divergência: no Laravel Arquivos era "em breve"; na Fase 2 virou Fotos, as galerias do
+      // cliente (ESPEC-FASES-2-4 A.18 e F.2.4).
+      ['Fotos', '/portal/galerias', 'galleries'],
       ['Relatórios', '/portal/relatorios', 'reports'],
       ['Solicitações', null, 'briefs'],
     ]);
@@ -71,12 +77,17 @@ describe('navegação do painel e do portal', () => {
   });
 
   it('barra inferior do portal: disponíveis primeiro, na ordem original (TELAS-037)', () => {
+    // Decisão I2 (ESPEC-FASES-2-4 A.18): Fotos na barra; Relatórios fica no menu do desktop.
     expect(portalBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
       'Seu painel',
       'Calendário',
       'Aprovações',
-      'Relatórios',
+      'Fotos',
     ]);
+    const galleries = PORTAL_NAV.find((item) => item.key === 'galleries');
+    expect(galleries !== undefined && isNavItemActive(galleries, '/portal/galerias/01JABC')).toBe(
+      true,
+    );
     const calendar = PORTAL_NAV.find((item) => item.key === 'calendar');
     expect(calendar !== undefined && isNavItemActive(calendar, '/portal/calendario')).toBe(true);
     // Sem Calendário e Aprovações (usuário sem posts.view): os "em breve" completam as vagas.
@@ -85,14 +96,17 @@ describe('navegação do painel e do portal', () => {
     );
     expect(portalBottomNav(withoutPosts).map((item) => item.label)).toEqual([
       'Seu painel',
+      'Fotos',
       'Relatórios',
-      'Arquivos',
       'Solicitações',
     ]);
   });
 
   it('título do cabeçalho do celular = item ativo ou o texto padrão', () => {
     expect(activeNavLabel(AGENCY_NAV, '/painel/tarefas', 'Painel da agência')).toBe('Tarefas');
+    expect(activeNavLabel(AGENCY_NAV, '/painel/galerias/01JABC', 'Painel da agência')).toBe(
+      'Galerias',
+    );
     expect(activeNavLabel(AGENCY_NAV, '/painel/posts/novo', 'Painel da agência')).toBe(
       'Painel da agência',
     );

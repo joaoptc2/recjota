@@ -136,6 +136,24 @@ export const schedulers: SchedulerDefinition[] = [
     description:
       'Diário 02:40 UTC: apaga as sessões vencidas (e, em cascata, as inscrições de avisos presas a elas).',
   }),
+  // Galerias (ESPEC-FASES-2-4, A.11 e F.7): fora de `INSTAGRAM_ROUTINES` (rodam com a publicação
+  // automática desligada) e paradas enquanto a lista do `posts:before-restore` estiver pendente.
+  defineScheduler({
+    id: 'galerias-rotina',
+    job: JobName.GalleryRoutines,
+    payload: {},
+    pattern: '25 * * * *',
+    description:
+      'De hora em hora (minuto 25): lembretes do prazo de escolha (3 dias antes, no dia e 2 dias depois, às 09:00 do cliente), aviso à equipe do prazo vencido, avisos de validade (7 dias e 1 dia antes), encerra as galerias vencidas, expira os .zip vencidos e reenfileira as prévias presas há mais de 15 min. Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  defineScheduler({
+    id: 'galerias-limpeza',
+    job: JobName.GalleryCleanup,
+    payload: {},
+    pattern: '40 3 * * *',
+    description:
+      'Diário 03:40 UTC: apaga as prévias (prova e grade) das galerias encerradas há mais de 90 dias, a trilha das galerias com mais de 365 dias (PIN errado e link bloqueado, 90), as pastas de galeria sem registro e os .zip sem pedido ativo. Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
 ];
 
 /**

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   approvalRequestedPush,
   decisionPush,
+  galleryDeadlinePassedPush,
   isAllowedPushEndpoint,
   isP256PublicKey,
   PUSH_LIMITS,
@@ -100,6 +101,30 @@ describe('mensagens do Web Push', () => {
       url: `/painel/posts/${ULID}`,
       tag: `falha-${ULID}-v1`,
     });
+  });
+});
+
+describe('aviso do prazo de escolha vencido (galerias, Fase 2)', () => {
+  it('título com o cliente, a galeria e o que acontece; abre a atividade da galeria; tag por rodada', () => {
+    const open = galleryDeadlinePassedPush({
+      clientName: 'Clínica Vida',
+      galleryTitle: 'Sessão dezembro',
+      galleryUlid: '01JD0000000000000000000GA1',
+      round: 2,
+      locked: false,
+    });
+    expect(open.title).toBe('Prazo de escolha vencido — Clínica Vida');
+    expect(open.body).toContain('Sessão dezembro');
+    expect(open.url).toContain('/painel/galerias/01JD0000000000000000000GA1');
+    expect(open.tag).toBe('galeria-prazo-01JD0000000000000000000GA1-r2');
+    const locked = galleryDeadlinePassedPush({
+      clientName: 'Clínica Vida',
+      galleryTitle: 'Sessão dezembro',
+      galleryUlid: '01JD0000000000000000000GA1',
+      round: 2,
+      locked: true,
+    });
+    expect(locked.body).not.toBe(open.body);
   });
 });
 

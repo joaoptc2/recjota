@@ -46,6 +46,12 @@ services:
     image: caddy:2.11.9
     restart: unless-stopped
     logging: *logging
+    # Sobe pelo script, que monta a lista dos domínios do site (SITE_HOSTS) com espaço, como o
+    # Caddyfile precisa (ARQUITETURA §33). O CMD oficial da imagem é o mesmo "caddy run --config
+    # /etc/caddy/Caddyfile --adapter caddyfile" que o script executa. Depois de mudar SITE_HOSTS:
+    # docker compose up -d caddy web (o web também lê a variável).
+    entrypoint: ["/bin/sh", "/usr/local/bin/caddy-start.sh"]
+    command: ["run"]
     ports:
       - "80:80"
       - "443:443"
@@ -53,8 +59,11 @@ services:
     environment:
       APP_DOMAIN: "${APP_DOMAIN:?defina APP_DOMAIN no .env, por exemplo app.suaagencia.com.br}"
       ACME_EMAIL: "${ACME_EMAIL:?defina ACME_EMAIL no .env, o e-mail do certificado HTTPS}"
+      # Domínios do site público (vírgula ou espaço), atendidos no mesmo bloco do APP_DOMAIN.
+      SITE_HOSTS: "${SITE_HOSTS:-}"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./docker/caddy-start.sh:/usr/local/bin/caddy-start.sh:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

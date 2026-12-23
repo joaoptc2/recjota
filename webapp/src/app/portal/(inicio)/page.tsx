@@ -1,12 +1,18 @@
 import type { Metadata } from 'next';
 import NextLink from 'next/link';
+import { PortalGalleryCard } from '@/components/galleries/viewer/portal-gallery-card';
 import { PageHeader } from '@/components/layout/page-header';
 import { PushToggle } from '@/components/notifications/push-toggle';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
+import { portalPendingGalleries } from '@/server/modules/galleries/viewer';
 import { getPortalHome } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
+import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+
+/** Quantos cartões de galeria o painel mostra; o resto fica em "Fotos". */
+const PENDING_GALLERIES_SHOWN = 3;
 
 export const metadata: Metadata = { title: 'Seu painel' };
 
@@ -24,10 +30,16 @@ export const metadata: Metadata = { title: 'Seu painel' };
  * o aviso "Nenhum perfil vinculado à sua conta" e o que fazer: sem
  * indicadores com zero (não há dado nenhum). Como no Laravel, `/portal` não
  * chama policy (TELAS-419): só o escopo do usuário.
+ *
+ * Fase 2 (ESPEC-FASES-2-4 A.18, F.2.4): com galeria de seleção aberta, o cartão "Fotos esperando
+ * sua escolha" (para quem só sugere, "a escolha") com até três galerias e o caminho para "Fotos".
  */
 export default async function PortalHomePage() {
   const ctx = await requireClientContext();
-  const home = await getPortalHome(ctx);
+  const [home, pendingGalleries] = await Promise.all([
+    getPortalHome(ctx),
+    portalPendingGalleries(ctx),
+  ]);
 
   return (
     <>
@@ -99,6 +111,39 @@ export default async function PortalHomePage() {
                 {QUEUE_MESSAGES.portalNothingAwaitingHint}
               </EmptyState>
             </Card>
+          )}
+
+          {pendingGalleries !== null && (
+            <section aria-labelledby="fotos-esperando" data-testid="portal-galleries-pending">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/60">
+                <h2
+                  id="fotos-esperando"
+                  className="text-sm font-semibold text-amber-900 dark:text-amber-200"
+                >
+                  {pendingGalleries.title}
+                </h2>
+                <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                  {pendingGalleries.hint}
+                </p>
+              </div>
+              <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+                {pendingGalleries.cards.slice(0, PENDING_GALLERIES_SHOWN).map((card) => (
+                  <li key={card.ulid} className="min-w-0">
+                    <PortalGalleryCard gallery={card} testId="portal-pending-gallery" />
+                  </li>
+                ))}
+              </ul>
+              {pendingGalleries.cards.length > PENDING_GALLERIES_SHOWN && (
+                <LinkButton
+                  href={GALLERY_ROUTES.portalList}
+                  prefetch={false}
+                  variant="secondary"
+                  className="mt-3 px-3 py-1.5 text-xs"
+                >
+                  Ver todas em Fotos
+                </LinkButton>
+              )}
+            </section>
           )}
 
           <div className="grid grid-cols-2 gap-3">

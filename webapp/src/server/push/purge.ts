@@ -19,7 +19,7 @@ import type { Logger } from '@/server/lib/logger';
  */
 
 export interface ClientPushMarkers {
-  /** ULIDs do cliente, dos posts e dos relatórios dele. */
+  /** ULIDs do cliente, dos posts, dos relatórios e das galerias dele. */
   ulids: ReadonlySet<string>;
   /** Ids das pessoas removidas junto com o cliente. */
   userIds: ReadonlySet<number>;

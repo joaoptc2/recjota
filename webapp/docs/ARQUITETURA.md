@@ -34,7 +34,7 @@ webapp/
   docs/                     ARQUITETURA.md, paridade/*.md, DEPLOY.md, MANUAL.md
   drizzle/                  migrations SQL geradas pelo drizzle-kit
   scripts/                  services.sh (pg+redis locais), import-laravel.ts, create-owner.ts
-  docker/                   Caddyfile, entrypoint.sh, backup.sh
+  docker/                   Caddyfile, caddy-start.sh, entrypoint.sh, backup.sh
   Dockerfile, docker-compose.yml, .env.example
   src/
     app/                    Next.js (apresentação)
@@ -515,7 +515,12 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   `mail`; seção 8.1), `default`, `reports` (o PDF do relatório mensal,
   concorrência **1**: um Chromium por vez; seção 28) e `system` (só o
   batimento, concorrência **1**: nunca espera atrás de ffmpeg, importação ou
-  limpeza na `default`; seção 29).
+  limpeza na `default`; seção 29). A Fase 2 acrescentou `galleries` (as provas
+  com marca d'água das galerias, sharp, concorrência **1**: não disputa o
+  processador com o web) e `deliveries` (o .zip das fotos liberadas, E/S de
+  disco, concorrência **1**); seção 36. `QUEUE_CONCURRENCY` em
+  `src/worker/main.ts` é `Record<QueueName, number>`: fila nova sem entrada não
+  compila.
   Payload validado com zod. Uma tentativa na fila (`attempts: 1`): retry de
   negócio fica no banco.
 - Agendadores registrados no start do worker (idempotentes), em UTC:
@@ -533,7 +538,12 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
 | coletar-metricas-posts | diário 04:40 | `dispatch-post-metrics` (fila `metrics`): um `sync-post-metrics` por post publicado nos últimos 30 dias, até 200 (seção 27) |
 | relatorios-mensais | dia 1, 09:00 | `send-monthly-reports` (fila `default`): para cada cliente ativo com conta social, abre o pedido do mês anterior com envio e enfileira um `generate-monthly-report` (fila `reports`); o job gera o PDF e manda o e-mail com o anexo (seção 28) |
 | limpar-logs | diário 02:50 | `cleanup-logs`: apaga, em lotes de 1.000 (`FOR UPDATE SKIP LOCKED`), o log de publicação com mais de 90 dias, a auditoria com mais de 365 dias e os pedidos de PDF falhos com mais de 7 dias; contagens no log (seção 29) |
-| batimento | a cada 5 min (e uma vez quando o worker sobe) | `heartbeat` (fila `system`): grava a linha `scheduler` de `system_heartbeats` e confere o worker parado (mais de 20 min), os jobs falhados desde a última contagem e os tokens do Instagram que vencem em menos de 3 dias; alerta só os owners, no máximo um por tipo a cada 12 h (seção 29) |
+| batimento | a cada 5 min (e uma vez quando o worker sobe) | `heartbeat` (fila `system`): grava a linha `scheduler` de `system_heartbeats` e confere o worker parado (mais de 20 min), os jobs falhados desde a última contagem, os tokens do Instagram que vencem em menos de 3 dias e o disco do `STORAGE_PATH` (a partir de 90% usado, alerta `espaco_em_disco`, Fase 2); alerta só os owners, no máximo um por tipo a cada 12 h (seção 29) |
+| galerias-rotina | de hora em hora (minuto 25) | `gallery-routines` (fila `default`): lembretes do prazo de escolha (3 dias antes, no dia a partir das 09:00 do cliente e 2 dias depois), aviso à equipe do prazo vencido, avisos de validade (7 dias e 1 dia antes), encerra as galerias vencidas, expira os .zip vencidos e reenfileira as prévias presas há mais de 15 min; pula com a lista da guarda de restauração pendente ou ilegível (seção 36) |
+| galerias-limpeza | diário 03:40 | `gallery-cleanup` (fila `default`): prévias (prova e grade) das galerias encerradas há mais de 90 dias, trilha das galerias com mais de 365 dias (PIN errado e link bloqueado, 90), pastas de galeria sem registro e .zip sem pedido ativo; mesma regra da guarda (seção 36) |
+
+  Os dois agendadores das galerias ficam fora de `INSTAGRAM_ROUTINES`: rodam
+  com a publicação automática desligada (seção 34).
 
   O backup do banco **não** é agendador do worker: é o serviço `backup` do
   compose (`docker/backup.sh`, `pg_dump` diário às 02:30 UTC, 14 dias;
@@ -718,6 +728,22 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   (Drive/OneDrive, seção 26): baixa para `STORAGE_PATH/tmp/nuvem-<ulid>.bin`
   na hora de publicar (reaproveitado por 2 h) e a `/m/` serve dali; o
   temporário sai quando a publicação termina ou no `limpar-temporarios`.
+- **Galerias (Fase 2, seção 36).** A foto da galeria é uma mídia da
+  biblioteca; o envio direto é o mesmo `POST /api/midia/enviar` com
+  `&galeria=<ulid>` (e `&papel=final` para as editadas), autorizado na galeria
+  antes de ler o corpo e ligado à galeria depois de `storeUploadedMedia`
+  (duplicata entra do mesmo jeito). Derivados próprios em
+  `clients/<id>/galerias/<ulid da galeria>/{prova,grade}/<item>-<hash8>.webp` e o
+  .zip em `…/zip/<pedido>.zip`; o logo da marca d'água em
+  `agencia/marca-dagua/<sha256>.webp`. Entrega com sessão por
+  `/api/galerias/itens/[ulid]/{grade,prova,arquivo}` (`private, no-cache` +
+  ETag, `Range`) e, sem conta, por `/galeria/s/[pessoa]/midia|baixar|pacote/…`
+  com o cookie da pessoa (prova e grade `private, max-age=600`; download
+  `attachment`, `private, no-store`). **Mídia presa a item de galeria ainda não
+  liberado** (como foto ou como editada) e fora de post não excluído responde
+  404 em `/api/midia/[ulid]/*` para quem não é da agência
+  (`isUnreleasedGalleryMedia`); excluir da biblioteca uma mídia que está numa
+  galeria é recusado com o nome da galeria.
 - Detalhes, decisões e diferenças do Laravel: seção 17.
 
 ## 8. E-mail, notificações e push
@@ -881,7 +907,22 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   `layout.spec.ts` ("cabeçalhos de segurança em toda resposta: 404
   inexistente, redirecionamento para o login e página avulsa de route handler
   (CLIENTES-081, CLIENTES-285)").
-- Rate limit em login, link mágico, webhooks.
+- **Páginas e arquivos por token** (Fase 2; seções 35 e 36): todo caminho de
+  `PUBLIC_TOKEN_PREFIXES` (hoje `/galeria/`, inclusive `/galeria/s/…`) recebe do
+  proxy, além dos cabeçalhos de sempre, `Referrer-Policy: no-referrer`,
+  `X-Robots-Tag: noindex, nofollow, noarchive`, `X-Frame-Options: DENY` e
+  `frame-ancestors 'none'` na CSP (`publicTokenHeaders`); o proxy não grava
+  `Cache-Control` ali (a página sai `no-store` e a prova da galeria precisa de
+  `private, max-age=600`). O regex do log do Caddy apaga todo o caminho depois
+  de `/galeria/`. O token do link é de 64 caracteres, guardado como SHA-256
+  (e, só nas galerias, também cifrado para reenviar); o PIN da galeria é
+  cifrado, conferido em tempo constante, limitado por pessoa e por IP e trava o
+  link depois de 10 erros seguidos; o cookie do visitante é assinado, `HttpOnly`,
+  `SameSite=Lax` e `Path=/galeria`, e cai quando o link é reemitido ou o PIN
+  trocado. `pin`, `encrypted` e `token_hash` estão no `redact` do logger.
+- Rate limit em login, link mágico, webhooks e nos links públicos das galerias
+  (`galleryPage`, `galleryEnter`, `galleryPin`, `galleryPinIp`,
+  `galleryAction`, `gallerySubmit`, `galleryDownload`, `galleryZip`; seção 36).
 - Webhook do Instagram valida assinatura HMAC (`X-Hub-Signature-256`).
 - LGPD: exportação em zip (em stream, sem segredo nenhum: nem a coluna cifrada
   sai) e exclusão definitiva por cliente (transação primeiro, arquivos depois do
@@ -938,8 +979,10 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   README. Job `docker`, em paralelo: sintaxe de `docker/*.sh`, `docker compose
   config` com o `.env.example` (a recusa sem `POSTGRES_PASSWORD`, rotação de
   log em todos os serviços, `APP_URL` https de `APP_DOMAIN` e `MAIL_DRIVER`
-  smtp em web e worker), Caddyfile válido e logs do Caddy sem segredos
-  (`scripts/check-caddy-logs.sh`), build da imagem, Chromium (lançado pelo
+  smtp em web e worker; o `caddy` pelo `docker/caddy-start.sh` com `SITE_HOSTS`), Caddyfile
+  válido (sem o script e pelo script, em `validate` e `adapt`, com a lista `host` conferida nos
+  cenários de domínios do site, seção 33) e logs do Caddy sem segredos
+  (`scripts/check-caddy-logs.sh`, que sobe o Caddy pelo script), build da imagem, Chromium (lançado pelo
   playwright-core como o usuário node), ffmpeg/ffprobe e fontes Noto na
   imagem, código só leitura para o usuário node (graváveis só o cache do
   Next e `/data/*`), todo `import("pacote")` literal dos chunks do servidor
@@ -1010,7 +1053,8 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   `log default`, por onde saem os logs de erro das requisições, ex.: 502
   com o `web` reiniciando, que também levam a requisição inteira): o
   caminho das rotas com token de uso único (`/redefinir-senha/`,
-  `/convite/`, `/aprovar/`, `/aprovar/lote/`, `/m/`) vira
+  `/convite/`, `/aprovar/`, `/aprovar/lote/`, `/m/`) e dos links públicos
+  por token (`/galeria/`, inclusive `/galeria/s/…`; ESPEC-FASES-2-4, A.4) vira
   `/<rota>/[REDACTED]` sem a query; a query de `/api/*` (`code`/`state` do
   OAuth, `hub.verify_token` do webhook) e do `/primeiro-acesso` (chave de
   instalação) vira `?[REDACTED]`; e **nenhum cabeçalho** vai para o log,
@@ -1094,11 +1138,17 @@ o dia da troca (roteiro da seção 11 do DEPLOY.md); a Fase E (revisão) fechou 
 
 Pendências já conhecidas, com a fase de destino: `docs/PENDENCIAS.md`.
 
+**Produto (depois da troca do Laravel).** A Fase 1 (modo organizador, seção 34) e a **Fase 2
+(galerias de prova e entrega, seções 35 e 36) estão concluídas**; as Fases 3 (comercial) e 4
+(financeiro) seguem `docs/ESPEC-FASES-2-4.md` e acrescentam as seções 37 e 38.
+
 ## 14. Dependências
 
 Registrar aqui toda dependência adicionada e o porquê. Todas foram instaladas
 de uma vez na Fase A (versões atuais do registro em 2026-12), para que passos
 paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
+A Fase 2 (galerias, seção 36) não acrescentou nenhuma: usa o sharp e o
+archiver que já estavam.
 
 ### Execução (dependencies)
 
@@ -1114,7 +1164,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | bullmq | 6.7 | Filas e agendadores (`upsertJobScheduler`) do worker |
 | ioredis | 6.1 | Cliente Redis (conexão do BullMQ, rate limit) — o mesmo que o BullMQ usa (deduplicado) |
 | pino | 10.4 | Log estruturado em JSON com `redact` de segredos |
-| sharp | 0.35 | Miniaturas e previews WebP de imagem |
+| sharp | 0.35 | Miniaturas e previews WebP de imagem; na Fase 2, também a prova com marca d'água e a grade das galerias (seção 36) |
 | file-type | 22.3 | Detecção do MIME real do upload pela assinatura do arquivo |
 | nodemailer | 10.6 | Envio de e-mail por SMTP (fila `mail`) |
 | web-push | 4.0 | Notificações Web Push (VAPID) do PWA: o worker monta a requisição cifrada (`generateRequestDetails`) e a manda pelo `fetch`; só o worker o carrega, empacotado em `dist/worker.js` (seção 23) |
@@ -1127,7 +1177,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | @dnd-kit/core, @dnd-kit/sortable | 6.3 / 10.0 | Arrastar e soltar (calendário, ordem do carrossel, kanban de tarefas) |
 | playwright-core | 1.65 | PDF dos relatórios com o Chromium do sistema (sem baixar navegador) |
 | mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`src/server/modules/import/mysql-source.ts`, `dist/import-laravel.js`; seção 31) |
-| archiver | 8.0 | Zip da exportação LGPD |
+| archiver | 8.0 | Zip da exportação LGPD e, na Fase 2, o .zip das fotos liberadas das galerias (as duas pelas funções de `src/server/lib/zip-stream.ts`) |
 | @fontsource-variable/inter, /inter-tight, /jetbrains-mono | 5.3 | Fontes da identidade RecJota (seção 33) servidas pelo próprio app: o CSS e os `.woff2` entram no build do Next, sem Google Fonts em runtime (a CSP `font-src 'self'` bloquearia) |
 
 ### Desenvolvimento (devDependencies)
@@ -4602,7 +4652,9 @@ Push são do D3. Onde mora cada coisa:
   `posts.view` e Relatórios com `reports.view` (no Laravel o usuário sem papel
   via os itens e recebia 403, TELAS-419); Arquivos e Solicitações continuam
   "em breve", como no Laravel. O Calendário do portal (`/portal/calendario`)
-  deixou de ser "em breve" na Fase 1 (§34). Cor do cliente: pinta só o quadrado da
+  deixou de ser "em breve" na Fase 1 (§34), e na Fase 2 Arquivos virou **Fotos**
+  (`/portal/galerias`, as galerias do cliente; a barra inferior passou a Seu painel,
+  Calendário, Aprovações, Fotos — ESPEC-FASES-2-4 A.18, decisão I2). Cor do cliente: pinta só o quadrado da
   inicial (seção 21), e a letra é branca ou preta por `readableTextColor` —
   pelo menos 4,5:1 com qualquer cor (o pior caso dá 4,58 com preto puro),
   também nas telas do link. Logo pela rota autenticada (seção 16). Título
@@ -7611,6 +7663,34 @@ pendência 2 da D3b).
   "nunca" na conferência do batimento).
 - Dependências: nenhuma nova.
 
+### Fase 2: galerias e espaço em disco
+
+- **Linha "Galerias"** (`src/server/modules/galleries/health.ts`, textos em
+  `GALLERY_HEALTH_TEXT` de `src/shared/rules/system-health.ts`): "Prévias
+  aguardando há mais de 15 min: N" (amarela acima de 0, com a orientação de
+  conferir o worker) e "Arquivos .zip guardados: N (X MB)"; banco que não
+  responde a tempo mostra o aviso próprio, não zero.
+- **Linha "Espaço em disco"**: usado e total do volume de `STORAGE_PATH` por
+  `statfs` (`diskUsageFromStatfs`, como o `df`: usado = blocos − livres, total =
+  usado + o que ainda cabe sem a reserva do root), amarela a partir de 80%
+  (`DISK_WARN_PERCENT`) e vermelha a partir de 90% (`DISK_ALERT_PERCENT`), com o
+  aviso "O disco do servidor está N% cheio." e o que fazer; "indisponível" se o
+  `statfs` falhar.
+- **Alerta `espaco_em_disco`** (`SYSTEM_ALERT_KINDS`): o `runHeartbeat` manda aos
+  owners a partir de 90%, com a mesma trava de 12 h dos outros alertas.
+- **Jobs falhados:** as filas `galleries` e `deliveries` aparecem sozinhas (vêm
+  de `QUEUE_NAMES`). "Tentar de novo" de um `build-gallery-zip` reabre o pedido
+  (`failed → pending`) ou, se a liberação mudou ou já há outro .zip ativo, só
+  tira o job da lista com o aviso de `retryZipResolvedMessage`. Uma prova
+  (`generate-gallery-proof`) que falhou por erro do servidor também fica ali, e
+  "Tentar de novo" é o caminho para ela: a rotina horária não a reenfileira
+  enquanto o job com o mesmo id estiver em "Jobs falhados" (seção 36).
+- **Rotinas novas** `galerias-rotina` e `galerias-limpeza` (seção 6): contagens
+  só, em `withoutClientText`, e paradas com a lista da guarda pendente.
+- Testes: `tests/integration/galleries/health.test.ts` (as duas linhas e o
+  alerta do disco pelo batimento) e `tests/unit/system/system-health-rules.test.ts`
+  (limiares e `diskUsageFromStatfs`).
+
 ## 30. Fase D — LGPD: exportação e exclusão definitiva, como ficou e decisões
 
 Passo D3b. No Laravel: `ExportClientData` (zip num arquivo temporário, `deleteFileAfterSend`),
@@ -8306,6 +8386,32 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
   a 390 px com um nome comprido; gestor vê só "Exportar" (e a rota aberta por GET volta à página),
   criador não vê a seção.
 - Dependências: nenhuma nova (o archiver já estava, seção 14).
+
+### Fase 2: galerias na exportação e na exclusão
+
+- **Exportação:** nove arquivos novos, um por tabela das galerias
+  (`galerias.json`, `galerias_itens.json`, `galerias_pessoas.json`,
+  `galerias_escolhas.json`, `galerias_sugestoes.json`,
+  `galerias_comentarios.json`, `galerias_envios.json` com IP e navegador do
+  envio, `galerias_eventos.json`, `galerias_downloads.json`), lidos na mesma
+  transação de leitura do resto. `EXPORT_OMITTED_BY_TABLE` tira o que é segredo
+  ou interno: `pin_encrypted`, `watermark_hash` e os contadores de versão
+  (`galleries`), `proof_path`, `grid_path` e `proof_watermark_hash`
+  (`gallery_items`), `token_encrypted` (`gallery_reviewers`; o `token_hash` já
+  sai por `EXPORT_SECRET_COLUMNS`) e `path` (`gallery_downloads`). As prévias e
+  os .zip não entram (refazem-se); as fotos originais e as editadas são mídias
+  da biblioteca e já saem por `midias.json` e pela pasta de arquivos. O
+  `LEIA-ME.txt` diz isso.
+- **Exclusão:** tudo em cascata pelo `client_id`; `CLIENT_ROWS_LOCK_ORDER` trava
+  `galleries → gallery_items → gallery_reviewers → gallery_downloads` entre as
+  conexões de nuvem e as pastas de mídia, a mesma ordem dos casos de uso das
+  galerias (sem `40P01` na corrida exclusão × coração, envio ou liberação:
+  `tests/integration/lgpd/erase-lock-order.test.ts`). As pastas
+  `clients/<id>/galerias/…` saem com a pasta do cliente depois do commit. A
+  limpeza da fila de e-mail acha os das galerias pelo `clientUlid` e pelos ULIDs
+  das galerias do cliente (as URLs dos convites, lembretes e avisos levam o ULID
+  da galeria). As rotinas das galerias estão em `withoutClientText`.
+- Testes: `tests/integration/galleries/lgpd.test.ts` e os de `tests/integration/lgpd/`.
 
 ## 31. Fase D — importador do Laravel e CLI de manutenção: como ficou e decisões
 
@@ -9498,6 +9604,27 @@ deixava algo "a decidir", "a definir" ou para "decidir" diz, na mesma adaptaçã
 decidido ("Decidido (§N): …"); a checagem 13 recusa a que não diz (as que diziam "a decidir"
 ganharam a decisão no passo E3, entre elas a 17 de telas.md, TELAS-389).
 
+### Fase 2 (galerias) no DEPLOY e no MANUAL
+
+- **DEPLOY.md:** seção 1 (disco: o tamanho de uma sessão com as editadas, as
+  prévias e o .zip, e a reserva de 5 GiB que o .zip exige), seção 7 (o regex do
+  log do Caddy com `galeria` e como conferir que o caminho do link não chega ao
+  log), seção 8.4 (o que a guarda de restauração refaz nas galerias: links
+  desativados, reemitidos ou com PIN trocado depois do backup voltam a ficar
+  desativados, e as galerias encerradas depois do backup voltam a encerrar; o
+  `posts:laravel-rollback` avisa que as galerias saem do ar), seção 8.3/10.5
+  (retenção: prévias 90 dias depois de encerrada, .zip 7 dias, trilha 365/90
+  dias; a linha "Espaço em disco" da Saúde e o alerta de 90%) e a tabela de
+  problemas (prévia presa → "Tentar de novo" em "Jobs falhados"; .zip sem
+  espaço).
+- **MANUAL.md:** a seção 17 "Galerias de fotos" (agência e cliente, com os
+  rótulos exatos), a "Fotos" do portal na seção 16 e o que fazer quando a prévia
+  não fica pronta ou o cliente não consegue entrar, na seção 18 ("Quando algo dá
+  errado", que era a 17). O teste de rótulos (`labelProblems` e
+  `submitLabelProblems` de `tests/unit/docs/implantacao-manual.test.ts`) já
+  cobria as telas novas: todo `submitLabel` das galerias aparece entre aspas no
+  manual, e todo texto entre aspas existe no código.
+
 ## 33. Identidade visual RecJota e página inicial pública
 
 O sistema deixa o visual herdado do Laravel (índigo + slate, fonte do sistema, TELAS-044 e
@@ -9548,12 +9675,80 @@ e-mails).
 - É a única tela indexável (`robots: index, follow`; canonical `https://recjota.com.br`); as
   demais seguem `noindex` (TELAS-390).
 
-**Domínio do site.** `SITE_HOSTS` (lista separada por vírgula, ex.:
-`recjota.com.br,www.recjota.com.br`) diz quais domínios mostram a página inicial na raiz:
-- o proxy reescreve `/` para `/site` quando o `Host` está na lista (`src/server/lib/site-host.ts`);
-- nos demais domínios (o do painel), `/` segue levando ao login ou à tela do usuário, e a
-  página fica acessível em `/site` como prévia;
-- o botão "Área do cliente" leva ao `APP_URL` (`/entrar`).
+**Domínio do site** (passo S0 de `docs/ESPEC-FASES-2-4.md`). `SITE_HOSTS` (separada por vírgula
+ou espaço, ex.: `recjota.com.br,www.recjota.com.br`) diz quais domínios são do site. Neles o app
+serve só a página inicial e os arquivos que ela pede, e manda todo o resto para o `APP_URL`.
+Assim ninguém faz login em `recjota.com.br/entrar` e fica com o cookie de sessão (que não tem
+`domain`) preso ao domínio errado.
+
+- **O Caddy atende os dois.** A linha do site no `docker/Caddyfile` é
+  `{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {`: os domínios do site herdam do bloco os logs sem segredo,
+  os prazos, a página 503, o `encode` e o certificado automático (um por domínio; o DNS de cada
+  um aponta para a VPS antes). O Caddy expande `{$VAR}` no texto **antes** de separar os tokens
+  (conferido em `caddyconfig/caddyfile/parse.go` da v2.11.9: `Tokenize(replaceEnvVars(input))`)
+  e recusa endereço com vírgula ("Site addresses cannot contain a comma"). Por isso o serviço
+  `caddy` sobe pelo `docker/caddy-start.sh` (entrypoint do compose, montado só leitura, no molde
+  do `backup.sh`), que monta `CADDY_SITE_HOSTS` com a mesma regra do app: só `[a-z0-9.-]` fica,
+  qualquer outro caractere separa, em minúsculas (só ASCII), sem repetir e sem o `APP_DOMAIN`
+  (endereço repetido é erro). Com `SITE_HOSTS` vazio (ou o Caddy subindo sem o script) a
+  variável expande para nada e o bloco atende só o `APP_DOMAIN`. Depois de mudar `SITE_HOSTS`:
+  `docker compose up -d caddy web` (o `web` também lê a variável); nunca recarregar o Caddy por
+  dentro do container (o processo do `exec` não tem a lista do script). O CI roda o script na
+  imagem `caddy:2.11.9` em `validate` e `adapt` e confere a lista `host` de cada rota em três
+  cenários (a lista do desenho com maiúsculas, repetidos, vazios e o `APP_DOMAIN`; vazia; e hífen,
+  ponto e vírgula e aspas, que testam o `tr` e o `grep` do BusyBox da imagem); a lista é
+  comparada sem ordem, porque o Caddy a monta a partir de um mapa (`hostsFromKeys`).
+- **O proxy decide antes de tudo.** `src/proxy.ts` calcula nonce e CSP e, se o `Host` (sem
+  porta) é do site (`isSiteHost` em `src/server/lib/site-host.ts`), responde ali mesmo, antes do
+  redirecionamento para `/primeiro-acesso` (que antes vinha primeiro: num banco vazio, a raiz do
+  site ia para `/primeiro-acesso` no domínio errado) e sem nunca renovar a sessão. A tabela é a
+  função pura `siteRequestAction` (`src/shared/rules/site-host.ts`):
+  - `/` → reescrita para `/site` (a página inicial), com os cabeçalhos de segurança;
+  - `SITE_ASSET_PATHS` (`/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`, `/sw.js`,
+    `/favicon.ico`) e a pasta `/icons/` → servidos ali (o layout raiz liga o manifesto, os
+    ícones e o service worker em toda página, inclusive na inicial); `/_next/static` e
+    `/_next/image` nem passam pelo proxy;
+  - `/site` → 308 para `/` no mesmo domínio (um endereço só para a página; o Next devolve o
+    `Location: /` relativo, porque o destino tem a origem do próprio servidor);
+  - todo o resto (`/entrar`, `/painel`, `/portal`, `/aprovar/…`, `/galeria/…`, `/api/…`, `/m/…`)
+    → **308** para o mesmo caminho e a mesma query no `APP_URL` (`siteRedirectUrl`, que troca o
+    caminho de uma cópia do `APP_URL`: um caminho com `//` não vira outro host), com
+    `Cache-Control: no-store` (mudar `SITE_HOSTS` vale na hora) e os cabeçalhos de segurança. O
+    308 preserva método e corpo: um envio de formulário ou Server Action no domínio do site é
+    repetido no `APP_URL`.
+  - Fora do matcher (o envio de mídia vai em stream para o disco e não passa pelo proxy): o
+    `POST /api/midia/enviar` chama `siteHostRedirect` (`src/server/lib/site-host.ts`) antes de ler
+    o corpo e responde o mesmo 308 `no-store` para o `APP_URL` (revisão G13-08). Ficam de fora, de
+    propósito: o `GET` dessa rota (405 do próprio Next, sem corpo nem dado) e o `/_next/image`,
+    que só otimiza arquivos públicos do build (`/icons/…`) e não lê sessão.
+  - Nenhuma resposta no domínio do site leva `Set-Cookie`. O matcher pula o prefetch (cabeçalhos
+    `next-router-prefetch`/`purpose: prefetch`): um prefetch ali não passa pelo 308, mas também
+    não grava cookie; a página inicial não tem `<Link>` interno (o "Área do cliente" é um `<a>`
+    absoluto para o `APP_URL`).
+- **`parseSiteHosts` = script do Caddy.** Antes o app só separava por vírgula: "a.com b.com"
+  viraria um host no app e dois no Caddy. Agora os dois separam em qualquer caractere fora de
+  `[a-z0-9.-]`. O host do `APP_URL` nunca é tratado como site (`isSiteHost` recebe o `appHost`),
+  mesmo que alguém o ponha na lista: ali o 308 para o `APP_URL` seria um laço.
+- **`www` não redireciona** para o domínio sem `www` (decisão I3): os dois mostram a página
+  inicial, e o canonical já aponta para `https://recjota.com.br`. Menos regra no Caddy; o
+  buscador segue o canonical.
+- **No domínio do painel** nada muda: `/` leva ao login ou à tela do usuário, e a página fica
+  acessível em `/site` como prévia.
+- **Limitação conhecida (só em desenvolvimento).** O Next relativiza o `Location` de um
+  redirecionamento do proxy cuja origem é a do próprio servidor (`initURL` = hostname e porta em
+  que ele escuta). Com `next start`/`next dev` sem `-H` (hostname `localhost`) e
+  `APP_URL=http://localhost:3000`, o 308 de `http://127.0.0.1:3000/entrar` sairia como
+  `Location: /entrar` e daria laço no 127.0.0.1. Em produção o servidor escuta em `0.0.0.0` e o
+  `APP_URL` é o domínio https; no e2e o servidor também escuta em `0.0.0.0`.
+- **Testes.** Unitários em `tests/unit/site/site.test.ts` (separadores, maiúsculas, repetidos,
+  K de Kelvin, a tabela de `siteRequestAction`, `isSiteHost` com porta e com o host do `APP_URL`,
+  `siteRedirectUrl` com `//`); integração do proxy em `tests/integration/shell/proxy.test.ts`
+  (bloco "domínio do site": banco vazio, 308 com no-store e CSP e sem `Set-Cookie`, POST, `/site`,
+  arquivos, cookie de sessão sem renovação, host do `APP_URL` na lista, lista vazia); e2e em
+  `tests/e2e/site-dominio.spec.ts` (o servidor do e2e sobe com `SITE_HOSTS=127.0.0.1` e o
+  `APP_URL` em `http://localhost:<porta>`: página inicial, "Área do cliente", 308 até o login,
+  nenhum cookie no 127.0.0.1 depois do login, ícone, manifesto e service worker); o compose, o
+  Caddyfile e o DEPLOY em `tests/unit/docs/implantacao-manual.test.ts` (checagem 12).
 
 
 ## 34. Virada para organizador (Fase 1): como ficou e decisões
@@ -9670,7 +9865,8 @@ Com a flag ligada o comportamento é o de antes, mais o "Marcar como publicado".
   - **Quem vê:** `viewAny` de Post (`posts.view`: aprovador e visualizador do cliente), como
     `/portal/aprovacoes`; sem ele, 403 e o item some do menu (`PORTAL_CAN_OPEN.calendar`). O item
     deixou de ser "em breve": menu e barra inferior = Seu painel, Calendário, Aprovações,
-    Relatórios (Arquivos e Solicitações continuam "em breve"). Usuário sem cliente vinculado vê o
+    Relatórios (Arquivos e Solicitações continuam "em breve"; na Fase 2 Arquivos virou Fotos e
+    entrou na barra no lugar de Relatórios, ESPEC-FASES-2-4 A.18). Usuário sem cliente vinculado vê o
     mesmo aviso do resto do portal (`QUEUE_MESSAGES.portalNoClient*`).
   - **O que entra:** `tenantScope` (clientes vinculados, sem arquivados), sem excluídos e sem
     rascunho/revisão interna (`CLIENT_HIDDEN_STATUSES`, a regra de todo o portal). Cancelado,
@@ -9802,3 +9998,561 @@ até reconectar — o texto é o do Laravel (APROVACAO-175) e o template não sa
 "Publicar de novo" pela Server Action direta (sem botão na tela no modo organizador) ainda diz que
 o despachante publica em até um minuto.
 
+
+
+## 35. Peças compartilhadas das Fases 2 a 4
+
+As três áreas novas do produto (galerias na Fase 2, comercial na 3, financeiro na 4) usam as
+mesmas peças. O desenho completo está em `docs/ESPEC-FASES-2-4.md` (Parte A); esta seção diz o
+que **já existe no código** depois da Fase 2 e as regras que valem para quem acrescentar mais. As
+Fases 3 e 4 ampliam esta seção (OTP, documento e PDF, numeração, anexos, `INTEGRITY_CHECKS`,
+triggers genéricos).
+
+### Permissões, policies e auditoria (A.1 a A.3, A.6 em parte)
+
+- **Catálogo próprio do webapp.** `src/shared/enums/permission.ts` continua igual ao Laravel (32
+  permissões, admin com 30; `tests/unit/enums/permission.test.ts` compara item a item). As
+  permissões novas moram em `src/shared/enums/webapp-permission.ts` (`WebappPermission`, `forRole`,
+  `roleHas`, matriz por papel). Na Fase 2: `galleries.view` (todos), `galleries.manage` (owner,
+  admin, gestor, criador), `galleries.share` e `galleries.deliver` (owner, admin, gestor). O tipo
+  `AnyPermission = Permission | WebappPermission` (`src/server/authz/permissions.ts`) decide pela
+  origem em `rolesHavePermission`; `hasPermission`, `allows` e `allowsGlobally` aceitam os dois.
+  `tests/unit/enums/webapp-permission.test.ts` fixa a matriz e confere que nenhum valor coincide
+  com um do Laravel.
+- **Registro das policies.** `POLICIES_BY_TABLE` continua sendo só o espelho dos 26 models do
+  Laravel. As entidades do webapp ficam em `WEBAPP_POLICIES_BY_TABLE` (sem `model`), e as tabelas
+  do webapp sem policy em `WEBAPP_TABLES_WITHOUT_POLICY` (somadas a `TABLES_WITHOUT_POLICY`, com o
+  motivo). `tests/unit/authz/policy-coverage.test.ts` deixou de ter contagem fixa: toda tabela está
+  num dos três registros, nenhuma chave aponta para tabela que não existe, e o total é 33 + as do
+  webapp (42 depois da Fase 2: 6 com policy e 3 sem). As 5 ações valem nos dois registros.
+- **Auditoria de entidade do webapp.** `AUDITABLE_ATTRIBUTES` continua igual ao `$auditable` do
+  Laravel. `src/server/audit/webapp.ts` tem `WEBAPP_AUDITABLE_ATTRIBUTES` (Fase 2: `Gallery` com
+  título, status, modo, pacote, preço da extra, prazo, validade e paciente) e
+  `auditWebappChange(tx, change)`, no mesmo formato de `auditModelChange` e **sempre** com
+  `properties.client_id` (é por ele que a exclusão LGPD apaga a auditoria do cliente).
+  `MorphType.Gallery` fica fora de `LARAVEL_MORPH_CLASSES`.
+- **Erros 409 e 410.** `ConflictError` e `GoneError` em `src/server/lib/errors.ts`, como os outros
+  `DomainError` (as telas e os route handlers já sabem traduzir).
+- **Schema (A.3).** Helpers de `src/server/db/schema/_helpers.ts`; enum como `text` + `enumCheck` e
+  entrada em `ENUM_COLUMNS`; toda FK com índice simples que começa por ela; dinheiro em
+  `bigint({ mode: 'number' })` (centavos) somado com `coalesce(sum(…), 0)` + `assertCents`; data de
+  calendário em `date` (string); `lock_version` com soma explícita onde uma escrita do cliente não
+  pode dar 409 a quem edita (galerias). A Fase 2 não tem CHECK além dos de enum: "paciente exige
+  validade", "preço exigido com extras" e "atalho ou texto" ficam no Zod e no caso de uso, com
+  teste de integração. O inventário das tabelas novas está em `EXPECTED_TABLES` (42),
+  `ENUM_COLUMNS` (+10), `WEBAPP_ONLY_TABLES` de `tests/unit/import/tables.test.ts` (+9) e no
+  `policy-coverage` (A.16).
+- **Evidência (A.6, a parte da Fase 2).** `src/shared/rules/evidence.ts` tem `canonicalJson`
+  (chaves ordenadas, sem espaço, NFC), `sha256Hex` e `canonicalSha256` (o `snapshot_sha256` do
+  comprovante da galeria). `src/server/lib/evidence.ts` tem `requestEvidence()` (IP e navegador
+  cortado em 500 caracteres, de `getRequestMeta()`) e `dbClock(tx)` (`clock_timestamp()`: a hora do
+  evento vem do Postgres). Cadeia de hash e máscaras de documento chegam na Fase 3. Três níveis,
+  cada um no seu lugar: `activity_log` (quem mudou o quê, podada aos 365 dias), a trilha da área
+  (`gallery_events`) e o comprovante imutável protegido por trigger (`gallery_submissions`).
+- **Logger.** `SENSITIVE_KEYS` ganhou `pin`, `encrypted` (pega `token_encrypted` e `pin_encrypted`)
+  e `token_hash` (que `token` não pegava: a comparação é pelo fim da chave).
+
+### Link público por token (A.4)
+
+Páginas abertas sem conta seguem o desenho do link mágico de aprovação (§21) e usam as mesmas
+funções:
+
+- `src/shared/public-links.ts` (puro): `PUBLIC_TOKEN_PREFIXES` (hoje `['/galeria/']`; as Fases 3 e 4
+  acrescentam `/orcamento/`, `/contrato/`, `/verificar/` e `/pagar/`), `isPublicTokenPath`,
+  `firstUnavailableReason` (sempre na mesma ordem: inexistente → cliente arquivado ou excluído →
+  substituído → revogado → vencido → encerrado → travado) e `isLinkPreviewBot` (prévia do WhatsApp,
+  do Facebook, do Telegram etc. não conta como abertura).
+- `src/server/modules/public-links/`: `issuePublicToken()` (64 caracteres alfanuméricos +
+  SHA-256 em hex, de `src/server/auth/tokens.ts`), `parsePublicToken()` (lixo na URL nem consulta o
+  banco), `publicLinkUrl(prefix, token)` (sempre a partir do `APP_URL`, nunca do `Host`),
+  `recordPublicOpen()` (`SET NX EX` no Redis: robô ou dentro da janela não conta; galerias, 30 min)
+  e `revokePublicLinksOfEmail()` (abaixo).
+- **Contrato de dados.** Cada área guarda o token na sua tabela (não há tabela única de links):
+  `token_hash` unique (o nome é de propósito: está em `EXPORT_SECRET_COLUMNS` e sai sozinho da
+  exportação LGPD), validade, revogação com motivo e abertura só informativa (abrir nunca muda
+  estado de negócio). Padrão: só o hash, e cada envio gera um link novo. Exceção justificada:
+  `gallery_reviewers.token_encrypted` (§36), que nunca sai em tela de cliente, log, CSV ou
+  exportação.
+- **Estados.** A página responde 200 com o estado na tela (como `/aprovar`); só o token inexistente
+  ou de cliente excluído usa `notFound()`. 409, 410 e 429 valem nas Server Actions e nos route
+  handlers. Limite estourado no GET da página mostra a tela própria "Muitas tentativas em pouco
+  tempo" com o tempo de espera.
+- **Página com a marca.** `src/components/public/public-shell.tsx` (`PublicShell`: papel, símbolo
+  da marca, rótulo em mono, título em Inter Tight, rodapé com a razão social e o botão "Falar com a
+  {agência}" pelo WhatsApp) e `public-unavailable.tsx` (`PublicUnavailable`: cada estado
+  indisponível com o que aconteceu e o próximo passo). `publicPageMetadata({ title })`
+  (`src/server/lib/public-page.ts`) devolve título absoluto, `robots: noindex, nofollow` e
+  `referrer: no-referrer`, sem `openGraph` com imagem (a prévia do WhatsApp mostra só o título
+  genérico).
+- **Cabeçalhos.** `publicTokenHeaders()` (`src/server/lib/security-headers.ts`):
+  `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow, noarchive` e
+  `X-Frame-Options: DENY`; `buildContentSecurityPolicy` ganhou `frameAncestors: "'none'"`. O
+  `src/proxy.ts` aplica os dois em todo caminho de `PUBLIC_TOKEN_PREFIXES` (o do proxy vence o do
+  route handler). O proxy **não** grava `Cache-Control` nesses prefixos: as páginas dinâmicas já
+  saem `no-store` e a mídia da galeria precisa de `private, max-age=600`.
+- **Log do Caddy.** O regex de `log_sem_segredos` (`docker/Caddyfile`) passou a
+  `(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria)/`: todo o caminho depois de
+  `/galeria/` vira `[REDACTED]` (inclusive `/galeria/s/<pessoa>/…`), e aceita barras repetidas no
+  começo (`^/*`; `//galeria/<token>`, que o Next atende com 308, também é redigido — revisão
+  G13-09). `scripts/check-caddy-logs.sh` tem os casos (com `//galeria/` e `//convite/`) e
+  `tests/unit/infra/caddy-log-redact.test.ts` aplica a regra do Caddyfile com o motor do
+  JavaScript; cada fase acrescenta o seu prefixo e o seu caso.
+- **Limites.** Cada área declara as suas entradas em `RATE_LIMITS` (`src/server/auth/rate-limit.ts`)
+  com a convenção `<area>Page` (GET por IP), `<area>Action` (ações por link) e os específicos; Redis
+  fora → 503 (falha fechada).
+- **Revogação ao perder acesso.** `revokePublicLinksOfEmail(tx, { email, clientIds, now })`
+  (`src/server/modules/public-links/revoke.ts`) chama, na mesma transação e nesta ordem,
+  `revokeValidLinksOfEmail` (aprovações) e `revokeGalleryLinksOfEmail` (galerias); a Fase 3
+  acrescenta o comercial. Os três casos de uso de usuários (`toggle-user-active.ts`,
+  `change-user-role.ts`, `client-membership.ts`) chamam só o agregador.
+
+### Dinheiro, WhatsApp, lembretes e fuso (A.8 em parte, A.9 a A.11)
+
+- **Dinheiro** (`src/shared/rules/money.ts`): `formatBrl(cents)` ("R$ 1.234,56" com inteiros, sem
+  ponto flutuante), `parseBrlToCents(text)` (aceita "1.234,56", "1234,56", "R$ 1.234,56" e "1234";
+  recusa "12.5", "1,234", mais de duas casas e negativo, com a mensagem de `MONEY_MESSAGES`),
+  `assertCents` e `centsToInput`. O CSV continua com `buildCsv`, `csvField`, `csvText` e `CSV_BOM`
+  de `src/shared/rules/metrics.ts`.
+- **WhatsApp** (`src/shared/rules/whatsapp.ts`): `rawUrlEncode` saiu de `approvals.ts` para cá
+  (approvals reexporta, sem mudar o comportamento), `normalizeWhatsAppPhone` (só dígitos, 55 na
+  frente com 10 ou 11 dígitos) e `whatsAppUrl(phone | null, text)` (sem telefone, o `wa.me/` abre a
+  escolha do contato). Cada área tem o seu texto (`whatsAppGalleryText`); a regra comum é que o
+  texto leva o link e nunca um segredo (o PIN vai em mensagem separada).
+- **Lembretes** (`src/shared/rules/reminders.ts`): `dueReminderStage({ now, dueAt, stages,
+  currentStage, timeZone, catchUpDays })` devolve o próximo estágio devido ou `null`; cada estágio
+  é `{ offsetDays, notBeforeLocal? }`, e `catchUpDays` limita o atraso aceito (uma fila parada não
+  dispara três lembretes de uma vez).
+- **Padrão de rotina** (vale para toda rotina nova): candidatos sem trava; por item, uma transação
+  com `FOR UPDATE SKIP LOCKED` que confere de novo e **reivindica o estágio** com `UPDATE … WHERE
+  stage = n - 1 RETURNING`; e-mail e push pelo `MailOutbox` com `flush()` depois do commit e sempre
+  com `clientUlid`; resultado do job só com contagens e ULIDs (a rotina entra em
+  `withoutClientText` de `tests/integration/lgpd/erase.test.ts`); **pula enquanto a lista da guarda
+  de restauração estiver pendente ou ilegível** (`restoreListState()`), com o motivo no log;
+  agendador em UTC fora de `INSTAGRAM_ROUTINES` (roda com a publicação automática desligada).
+- **Fuso da agência** (`src/shared/rules/agency-time.ts`): `AGENCY_TIMEZONE = 'America/Recife'`,
+  `agencyToday`, `agencyYear`, `endOfAgencyDay` e os auxiliares de dia local. Datas mostradas ao
+  cliente ou digitadas para ele seguem o fuso do cliente (`displayTimezone(client.timezone)` e
+  `localInputToUtc`), como o prazo e a validade da galeria.
+
+### Arquivos, e-mail, notificações e telas (A.12, A.13, A.19)
+
+- **Caminhos no storage.** Do cliente, em `clients/<id>/<área>/…` (as galerias em
+  `clients/<id>/galerias/<ulid da galeria>/{prova,grade,zip}/…`), que sai inteiro na exclusão do
+  cliente (`removeTree(clientFolder(id))`); da agência, em `agencia/<área>/…` (o logo da marca
+  d'água em `agencia/marca-dagua/<sha256>.webp`, nunca sobrescrito), que não sai com cliente
+  nenhum. `sweepOrphanClientFolders` só olha `clients/`; `agencia/` entra no `tar` do backup do
+  volume como o resto de `STORAGE_PATH`. A Fase 2 usa só a porta da mídia (`/api/midia/enviar`); a
+  porta de anexos (`/api/anexos/enviar`) chega na Fase 3.
+- **Zip em stream.** `appendAndWait`, `appendStoredFile`, `finalizeArchive` e `zipResponseStream`
+  saíram de `lgpd/export.ts` para `src/server/lib/zip-stream.ts`; a exportação LGPD e o .zip das
+  galerias usam as mesmas funções (archiver, §14).
+- **E-mail.** Template com `define({ schema, subject, text, sensitive, aboutClient })`; todo
+  e-mail que fala de cliente leva `clientUlid` (marcador da limpeza LGPD da fila) e o ULID da
+  entidade (`galleryUlid`); todo e-mail com link de token é `sensitive: true` (o job sai do Redis ao
+  terminar). Os das galerias estão em `src/server/mail/templates/gallery-definitions.ts`.
+- **Notificação in-app.** `insertNotification(tx, type, userId, data)` de
+  `src/server/modules/notifications/records.ts`, com `data.client_ulid` sempre (a exclusão LGPD
+  apaga por ele). `NotificationType` ganhou `GallerySelectionSubmitted` e `GalleryDeadlinePassed`;
+  o mapa do importador passou a ser derivado de `LARAVEL_NOTIFICATION_TYPES` (só os tipos que
+  existem no PHP).
+- **Componentes.** `CopyButton`, `WhatsAppButton` e `MoneyInput` (`src/components/ui/`), além de
+  `PublicShell` e `PublicUnavailable`. Identidade da §33: REC RED só no acento (coração marcado,
+  foco, ponto de gravação), sempre com texto junto; ação principal em tinta; 390 px sem rolagem
+  lateral entre 320 e 390; alvos de 44 px.
+
+### LGPD, guarda de restauração e Saúde (A.14, A.15, A.17)
+
+- **Ordem das travas** (`CLIENT_ROWS_LOCK_ORDER`, `src/server/modules/lgpd/erase.ts`): `posts,
+  approvalLinks, approvals, socialAccounts, cloudConnections, galleries, galleryItems,
+  galleryReviewers, galleryDownloads, mediaFolders, mediaAssets, …` — a mesma ordem dos casos de
+  uso das galerias (`galleries → gallery_items → gallery_reviewers → gallery_downloads →
+  media_folders → media_assets FOR SHARE`). Cada fase acrescenta um caso a
+  `tests/integration/lgpd/erase-lock-order.test.ts`. Detalhes da Fase 2 na §30 e na §36.
+- **Guarda de restauração** (`src/shared/rules/restore-guard.ts`): cada tipo de link novo entra em
+  `RevokedAccess` com `.default([])` na lista guardada (lista antiga continua legível);
+  `WEBAPP_ONLY_REVOKED_KINDS` diz quais o SQL do `posts:laravel-rollback` não cita (as tabelas não
+  existem no Laravel) e `laravelRevokedCounts` zera esses tipos na contagem impressa;
+  `currentDatabaseIsEmpty` passou a olhar `galleries`. Detalhes na §32 e na §36.
+- **Saúde.** As filas novas aparecem sozinhas em "Jobs falhados" (`QUEUE_NAMES`). Linhas e alertas
+  novos de cada fase ficam na §29.
+
+### Testes das peças
+
+`tests/unit/shared/{money,whatsapp,reminders,agency-time,evidence,public-links}.test.ts`,
+`tests/unit/enums/webapp-permission.test.ts`, `tests/unit/authz/policy-coverage.test.ts`,
+`tests/unit/lib/security-headers.test.ts` (cabeçalhos dos prefixos de token),
+`tests/integration/shell/proxy.test.ts` (o proxy aplica `publicTokenHeaders` e não grava
+`Cache-Control` em `/galeria/`), `scripts/check-caddy-logs.sh` (o caminho de `/galeria/` não chega
+ao log) e o e2e `tests/e2e/cache-cabecalhos.spec.ts` ("galeria por link: …").
+
+## 36. Fase 2: galerias de prova e entrega, como ficou e decisões
+
+A agência sobe as fotos de uma sessão, o cliente escolhe numa prévia com marca d'água (pelo link
+pessoal ou pelo portal), a agência entrega as editadas e libera o download. O desenho é a Parte F de
+`docs/ESPEC-FASES-2-4.md` (com os ajustes da Parte A, que prevalecem) e o plano foi o D.2 (G1 a
+G12). Esta seção diz como ficou e registra as decisões tomadas no caminho.
+
+### Onde fica
+
+- **Schema:** `src/server/db/schema/galleries.ts` (9 tabelas; relações em `relations.ts`),
+  migration `drizzle/0008_galerias.sql` com o trigger `gallery_submissions_immutable` acrescentado
+  no fim. Enums em `src/shared/enums/gallery-*.ts` (status, modo, tipo do item, situação da prova,
+  papel, regra do prazo, atalho do comentário, canal do envio, motivo do encerramento, situação do
+  .zip e tipo de evento).
+- **Regras puras:** `src/shared/rules/galleries.ts` (`GALLERY_LIMITS`, `extrasOf`,
+  `selectionCounterText`, `releaseCheck`, `galleryTimeState`, `isSelectionLocked`,
+  `nextReminderStage`, `nextExpiryNotice`, `visitorAccessState`, `watermarkHash`,
+  `galleryProofHash`, `watermarkTileOffset`, `filenameStem`, `matchFinal`, `naturalCompare`,
+  `lightroomList`, `parsePastedSelection`, `zipEntryName`, `submissionSnapshotSha256`,
+  `whatsAppGalleryText`, `GALLERY_MESSAGES`). Zod em `src/shared/schemas/galleries.ts`; tipos e
+  textos de tela em `src/shared/galleries-view.ts`.
+- **Servidor:** `src/server/modules/galleries/` — `actions/*` (casos de uso da agência: `create`,
+  `settings`, `items`, `reviewers`, `pin`, `publish`, `lifecycle`, `review`, `release`,
+  `selection`), `access.ts` (link, cookie, ator do portal), `link-actions.ts` (ações do link e do
+  portal), `transition.ts`, `records.ts`, `queries.ts`, `viewer.ts` e `pages.ts` (dados das telas),
+  `proofs.ts` e `watermark.ts` (provas), `downloads.ts` e `delivery.ts` (download e .zip),
+  `export.ts` (CSV e Lightroom), `routines.ts`, `notify.ts`, `media-guard.ts`, `revoke.ts`,
+  `health.ts`, `watermark-settings.ts` e `watermark-requests.ts`, `form-actions.ts`.
+- **Telas:** `src/app/painel/galerias/` (lista, `nova`, detalhe com as abas em `[ulid]/_abas/` e o
+  comprovante em `[ulid]/comprovante/[rodada]`), `src/app/galeria/[token]/page.tsx` (público) e
+  `src/app/portal/galerias/` (portal); componentes em `src/components/galleries/admin/` e
+  `src/components/galleries/viewer/` (o mesmo `GalleryViewer` no link e no portal).
+- **Rotas de arquivo:** `/api/galerias/itens/[ulid]/[variante]` (sessão), `/api/galerias/entregas/[ulid]`
+  (.zip com sessão), `/api/galerias/[ulid]/escolha.csv`, `/api/galerias/[ulid]/previa-marca` e
+  `/api/galerias/marca-dagua/logo`; no público, `/galeria/s/[pessoa]/midia/[item]/[variante]`,
+  `/galeria/s/[pessoa]/baixar/[item]` e `/galeria/s/[pessoa]/pacote/[download]` (cookie da pessoa).
+
+### Modelo de dados
+
+| Tabela | Para quê |
+|---|---|
+| `galleries` | a galeria do cliente: modo (Seleção e entrega / Só entrega), status, pacote e preço da extra (centavos, `bigint`), prazo e validade (UTC), paciente, PIN cifrado com `pin_version`, marca d'água (`watermark` jsonb + `watermark_hash`), rodada, `selection_version`, `release_version`, estágios de lembrete e aviso, `lock_version` |
+| `gallery_items` | uma mídia da biblioteca na galeria: posição, nome original, `filename_stem` (minúsculas, sem extensão), destaque, prova e grade (`proof_status`, caminhos, `proof_watermark_hash`), editada (`final_media_asset_id`) ou link `https://` do vídeo final, `released_at` |
+| `gallery_reviewers` | quem escolhe: pela pessoa do link (`token_hash` unique + `token_encrypted`, `link_version`, revogação, falhas de PIN, trava) ou pelo usuário do portal (`user_id`, sem link) |
+| `gallery_selection_items`, `gallery_suggestions` | a escolha compartilhada (unique por galeria e item: o coração é idempotente) e as sugestões por pessoa |
+| `gallery_comments` | pedido de ajuste (atalho ou texto) e resposta da agência, com "Ajuste feito" |
+| `gallery_submissions` | comprovante imutável de cada rodada (snapshot ordenado, `snapshot_sha256`, IP e navegador, extras e total); o trigger só deixa mudar `reopened_*`, `extras_paid_*`, `updated_at` e as FKs que viram nulas |
+| `gallery_events` | atividade e acesso (abriu, PIN errado, link bloqueado, enviou, baixou…), com IP e navegador só nos eventos de acesso; nunca token, PIN ou URL |
+| `gallery_downloads` | o .zip de uma liberação (`release_version`), com unique parcial dos ativos |
+
+Todas com `client_id` → `clients` em cascata e índice próprio. Nenhuma coluna nova em tabela do
+Laravel: a marca padrão e o logo ficam em `settings` (`galleries.watermark_default` e
+`galleries.watermark_logo`, `client_id` nulo, upsert próprio fora de `AGENCY_SETTING_KEYS`). A foto
+da galeria **é** uma mídia da biblioteca (`media_assets`): envio em stream, deduplicação, nuvem,
+exclusão e LGPD continuam como estão; `gallery_items.media_asset_id` é `no action` e a exclusão da
+mídia avulsa recusa foto que está numa galeria ("Esta foto está na galeria "…". Tire-a da galeria
+antes de excluir.").
+
+Transições só por `transitionGallery` (`transition.ts`, no molde de `transitionPost`): `draft →
+open` (publicar) ou `→ delivered` (modo "Só entrega"), `open → submitted` (envio ou registro pela
+agência), `open/submitted → delivered` (liberar), `submitted/delivered → open` (reabrir, rodada +
+1), qualquer publicada `→ closed` e `closed → status_before_close` (reativar). "Prazo vencido",
+"Travada pelo prazo" e "Expirada" são calculados (`galleryTimeState`), não status.
+
+### Casos de uso e travas
+
+- **Padrão da agência:** Zod → carregar por ULID sem escopo (inexistente ou de cliente arquivado
+  404) → policy (403) → transação → `auditWebappChange`/`recordActivity` com `properties.client_id`
+  → `MailOutbox` depois do commit. Ordem das travas igual à da exclusão LGPD; a galeria é travada
+  com `FOR NO KEY UPDATE` (não bloqueia o `FOR KEY SHARE` das FKs de eventos e escolhas).
+- **`lock_version` só nos formulários da agência** ("Salvar configurações", "Salvar marca d'água"):
+  o coração do cliente soma `selection_version`, nunca `lock_version`, para não dar 409 a quem edita.
+- **Escolha concorrente:** `setSelected` faz `UPDATE galleries SET selection_version = … WHERE status
+  = 'open' RETURNING` antes do `INSERT … ON CONFLICT DO NOTHING`/`DELETE`; o envio confere a versão
+  vista na revisão ("A escolha mudou enquanto você revisava…") e é idempotente para a mesma pessoa
+  e o mesmo snapshot.
+- **Liberação por contagem:** `releaseCheck` exige o motivo quando a liberação passa do pacote sem
+  as extras pagas ("Liberar sem pagamento"); o escopo é "As escolhidas", "Todas as fotos da galeria"
+  ou "Escolher quais". Liberar mais fotos numa galeria entregue só soma `release_version`, e o .zip
+  da liberação anterior passa a `expired`.
+- **Editadas pareadas pelo nome:** o envio com `papel=final` liga a editada à foto de mesmo
+  `filename_stem` (`matchFinal`: caixa, extensão e sufixos `-editada`, `-edit`, `_edit`, `-final`,
+  ` (1)`); sem par ou com dois candidatos, a agência escolhe na aba Entrega.
+- **Registro pela agência:** "Colar lista" (`parsePastedSelection`: "12, 15 e 33", "#12", "IMG_1203
+  IMG_1207") cria a submissão com canal `agency`, o motivo e o IP de quem está na agência.
+
+### Provas e marca d'água
+
+- Job `generate-gallery-proof` (fila `galleries`, concorrência 1, sharp): prova de 1600 px (WebP
+  q75) e grade de 480 px (q70), sem metadados (EXIF e GPS ficam de fora), em
+  `clients/<id>/galerias/<galeria>/{prova,grade}/<item>-<hash8>.webp`. A prova anterior continua no
+  ar até a nova ficar pronta (o nome tem o hash; o arquivo velho só sai depois do commit). O
+  `UPDATE` confere o hash da galeria na mesma instrução: marca trocada no meio → descarta.
+- **`watermark_hash = galleryProofHash(config, watermarkOnGrid)`** (decisão do G3): o hash da marca
+  (`sha256(canonicalJson(config) + WATERMARK_RENDERER_VERSION)`) e, com "Marcar também as miniaturas
+  da grade" ligado, um derivado dele — a grade muda, então a prova é refeita. Mudar o desenho da
+  marca sobe `WATERMARK_RENDERER_VERSION`.
+- **O mosaico gira inteiro** (decisão do G3): o bloco de texto (SVG com escape, fontes do
+  `Dockerfile`) ou o logo (WebP com alfa) é repetido num padrão que é girado como um todo, com o
+  deslocamento `watermarkTileOffset(itemUlid)` por foto (a mesma marca não cai no mesmo lugar em
+  todas as fotos, o que dificulta remover por diferença).
+- **Logo só PNG ou WebP** (decisão do G3), guardado por sha256 em `agencia/marca-dagua/`. A galeria
+  nasce com uma **cópia** da marca padrão (mudar o padrão não mexe nas galerias existentes, e a tela
+  diz isso).
+- **`jobId` da prova:** item + 12 caracteres do hash (enfileirar de novo com a mesma marca não
+  duplica); a reenfileirada da rotina acrescenta a tentativa (`s<updated_at em ms>`), e o caso de
+  uso que reenvia acrescenta `v<lockVersion>` ou `r<ms>` (decisão do G3). Defeito do arquivo →
+  `failed` ("Falhou ao preparar"); erro do servidor (disco, banco, logo ausente) → o job falha e a
+  prova fica `pending`.
+- **Prova presa cujo job foi para "Jobs falhados":** a rotina horária reenfileira o que está
+  `pending` há mais de 15 min, mas com o mesmo `jobId` de tentativa enquanto o item não muda; se o
+  job daquele id ficou em "Jobs falhados", o BullMQ não aceita outro com o mesmo id e a prova não
+  volta sozinha. O caminho é "Tentar de novo" em Configurações › Saúde do sistema (DEPLOY 10.5 e
+  MANUAL "Quando algo dá errado"). Registrado em PENDENCIAS ("Depois").
+- Publicar exige todas as provas prontas ("Ainda estamos preparando N prévias…"). Vídeo não passa
+  pelo worker: a prova é o export leve (até 100 MB) e a grade usa a miniatura da biblioteca.
+- **Prévia ao vivo** (`/api/galerias/[ulid]/previa-marca`): WebP de 800 px gerado na hora numa foto
+  da galeria, sem gravar. Em Configurações › Galerias (marca padrão), sem galeria para usar, a tela
+  mostra só um esboço em CSS ("Esboço da marca. A prévia de verdade aparece na aba Configurações de
+  cada galeria."; decisão do G9).
+
+### Link, PIN e sessão do visitante
+
+- Um link por pessoa (`/galeria/<token>`): `token_hash` para a busca e `token_encrypted`
+  (`encryptSecret`) para "Copiar link", "Lembrar pelo WhatsApp" e os lembretes — a exceção da A.4:
+  reemitir a cada lembrete derrubaria quem está escolhendo. "Gerar link novo" troca hash e cifrado
+  e soma `link_version` (as sessões abertas caem na hora); "Desativar link" grava a revogação.
+- PIN de 6 dígitos por galeria (gerado pelo sistema, cifrado, conferido com `safeEqual`), em
+  Configurações › Acesso (decisão do G9: a aba Pessoas só mostra a situação, com o atalho "Mudar em
+  Configurações › Acesso"). "Ver PIN" é auditado sem o valor. Força bruta: `galleryPin` (5 por 15 min
+  por pessoa, reservado antes de conferir), `galleryPinIp` (20 por hora por IP) e a trava
+  persistente depois de 10 erros seguidos ("Link bloqueado"). Trocar o PIN soma `pin_version`.
+  Galeria com paciente exige PIN e validade de no máximo 90 dias e não aparece para o
+  `client_viewer`.
+- **Sessão:** cookie `rjg_<ulid da pessoa>` = `signPayload({ r, lv, pv })` (propósito
+  `gallery-session`), 12 h com PIN e 30 dias sem, nunca além da validade, `HttpOnly`, `SameSite=Lax`,
+  `Path=/galeria`. Só a Server Action de entrada grava o cookie: o GET da página não muda nada (a
+  prévia do WhatsApp não conta como "abriu"), e "abriu" conta no máximo uma vez a cada 30 min por
+  pessoa. Toda mídia e todo download conferem assinatura, `lv`, `pv`, pessoa, galeria, cliente e
+  que o item é da galeria da pessoa — cookie de uma galeria com item de outra dá 404.
+- **Mídia pública:** a prova e a grade saem com `private, max-age=600` e `nosniff`; a foto liberada
+  sai por `/baixar/` como `attachment` com o nome do arquivo entregue, `Range` e `private,
+  no-store`; antes da liberação, 404. As imagens não passam pelo Redis (só a sessão é conferida).
+- **Limites** (`RATE_LIMITS`): `galleryPage` 120/10 min por IP, `galleryEnter` 30/10 min por IP,
+  `galleryPin`, `galleryPinIp`, `galleryAction` 600/10 min por pessoa, `gallerySubmit` 10/h,
+  `galleryDownload` 600/h por pessoa e `galleryZip` 5/h por galeria.
+
+### Entrega, .zip, CSV e Lightroom
+
+- Download por foto: a editada, se houver, senão o original, byte a byte, com `Range`.
+- **.zip** (job `build-gallery-zip`, fila `deliveries`, concorrência 1): só as liberadas, sem
+  compressão (`store`), ZIP64 acima de 4 GiB, teto de 8 GiB (`GALLERY_LIMITS.zipMaxBytes`); antes
+  de montar, `statfs(STORAGE_PATH)` exige livre ≥ estimado × 1,1 + 5 GiB de reserva (senão 503 com
+  "O servidor está sem espaço para montar o arquivo agora…" e a agência avisada). Guardado 7 dias em
+  `clients/<id>/galerias/<galeria>/zip/<pedido>.zip`; o unique parcial devolve o pedido ativo da
+  mesma liberação; o e-mail `gallery-zip-ready` leva o link da galeria, nunca o do arquivo.
+  "Tentar de novo" de um `build-gallery-zip` falho reabre o pedido (`failed → pending`) ou, se a
+  liberação mudou, só tira o job da lista com o aviso próprio (`retryZipResolvedMessage`).
+- **CSV** (`/api/galerias/[ulid]/escolha.csv`, `viewActivity`): uma linha por foto da galeria, na
+  ordem do número, com `Número;Arquivo;Escolhida;"Sugerida por";Liberada;"Pedidos de ajuste"`, BOM,
+  `csvText` contra fórmula, `attachment` com o nome "Escolha - {cliente} - {título}.csv" (ASCII em
+  `filename`, UTF-8 em `filename*`) e `no-store`.
+- **Lightroom:** "Copiar nomes para o Lightroom" copia os nomes sem extensão separados por ", " e
+  diz onde colar ("No Lightroom: Biblioteca › Filtro › Texto › Nome do arquivo › Contém, e cole.").
+- **Comprovante:** página imprimível por rodada (`/painel/galerias/[ulid]/comprovante/[rodada]`)
+  com o código do comprovante (`snapshot_sha256`); "Imprimir ou salvar em PDF" usa o CSS de
+  impressão (sem PDF gerado no servidor).
+
+### Rotinas, avisos e e-mails
+
+- `galerias-rotina` (`25 * * * *`, job `gallery-routines` na `default`): lembretes do prazo (3 dias
+  antes, no dia a partir das 09:00 do cliente e 2 dias depois, reivindicando o estágio), aviso à
+  equipe do prazo vencido (`GalleryDeadlinePassed`), avisos de validade (7 dias e 1 dia antes),
+  encerra as vencidas (`closed_reason = 'expired'`), expira os .zip vencidos e reenfileira as
+  provas presas há mais de 15 min.
+- `galerias-limpeza` (`40 3 * * *`, `gallery-cleanup`): apaga prova e grade das galerias encerradas
+  há mais de 90 dias (voltam a `pending`; reativar reenfileira), a trilha com mais de 365 dias (PIN
+  errado e link bloqueado, 90), em lotes de 1.000 com `SKIP LOCKED`, as pastas de galeria sem
+  registro e os .zip sem pedido ativo.
+- As duas só guardam contagens, estão em `withoutClientText`, ficam fora de `INSTAGRAM_ROUTINES` e
+  pulam com a lista da guarda pendente ou ilegível.
+- E-mails (todos sobre o cliente, com `clientUlid` e `galleryUlid`; os com link são `sensitive`):
+  `gallery-invite`, `gallery-reminder`, `gallery-expiring`, `gallery-submitted` (equipe),
+  `gallery-receipt`, `gallery-reopened`, `gallery-released` e `gallery-zip-ready`. Notificação
+  in-app `GallerySelectionSubmitted` na transação do envio; push "Escolha recebida — {cliente}" à
+  equipe (`publishingManagers` + quem criou, filtrado por `receivesAgencyPush`).
+
+### Brecha fechada na mídia do cliente
+
+Antes, o `client_admin` e o `client_viewer` abriam `/api/midia/<ulid>/original|preview` de qualquer
+mídia do próprio cliente. Agora `resolveMediaFile` (`src/server/modules/media/delivery.ts`) responde
+404, em todas as variantes e para quem não é da agência, à mídia presa a item de galeria (como
+foto ou como editada) ainda não liberado e fora de post não excluído (`isUnreleasedGalleryMedia`,
+`media-guard.ts`). A mídia que também está num post continua servida (o portal de aprovação não
+muda).
+
+### Telas da agência
+
+- **Lista** (`/painel/galerias`) com filtros Cliente e Situação (inclui "Prazo vencido"), cartão
+  por galeria e estado vazio com o próximo passo; **Nova galeria** com prazo (7 dias) e validade (90
+  dias) já preenchidos e "Mais opções" recolhido; página do cliente com a seção Galerias (as 5
+  últimas) e o bloco "Galerias pedindo ação" no painel inicial (escolhas para entregar, seleções
+  paradas há mais de 7 dias, prazos nos próximos 3 dias; "Nenhuma galeria pedindo ação hoje.").
+- **Detalhe com abas** (`?aba=fotos|pessoas|escolha|entrega|atividade|configuracoes`, chips roláveis
+  no celular): Fotos (envio direto com `?galeria=`, "Adicionar da biblioteca", destaque, tirar),
+  Pessoas (quem decide e quem sugere, links, WhatsApp, PIN em resumo), Escolha (quem enviou,
+  Lightroom, CSV, comprovante, extras pagas, reabrir, registrar pela agência, ajustes), Entrega
+  (editadas, liberar, .zip), Atividade ("Ainda não abriu", nunca "0 visitas") e Configurações
+  (dados, marca d'água com a prévia, Acesso, encerrar, reativar, excluir).
+- **Número da foto = ordem de entrada na galeria** (decisão do G9/G10): é o mesmo número no CSV, no
+  comprovante, no "Registrar escolha pela agência" e na grade do cliente ("Foto 37" é a 37ª); a grade
+  da agência mostra em ordem natural do nome, com o número ao lado.
+- O criador monta o rascunho e sobe as editadas, mas não publica, não mexe em links nem libera: as
+  abas dizem "Peça a um gestor para publicar e enviar o link." e "Peça a um gestor para liberar o
+  download.".
+
+### Telas do cliente (link e portal)
+
+- **Um componente para os dois caminhos** (decisão do G10): as ações recebem um `ViewerTarget`
+  (`{ kind: 'link', token }` ou `{ kind: 'portal', galleryUlid }`, `link-actions.ts`); o link usa a
+  sessão do cookie e o portal, o `RequestContext` e a policy. O token só aparece nos links de filtro
+  da própria página.
+- **Portal:** "Fotos" substitui "Arquivos" e entra na barra inferior (Seu painel, Calendário,
+  Aprovações, Fotos); o cartão "Fotos esperando sua escolha" fica no "Seu painel". O `client_admin`
+  decide e o `client_viewer` sugere (sem galeria de paciente). A pessoa do portal entra em
+  `gallery_reviewers` na primeira visita à página (no GET, `portalGalleryActor`, com `ON CONFLICT DO
+  NOTHING`: decisão do G10, porque o portal já tem sessão e a pessoa precisa existir para sugerir).
+  Rascunho no portal responde 404 (`/portal/galerias/[ulid]/not-found.tsx`), de outro cliente ou com
+  paciente para quem não decide, 403.
+- **Página pública:** boas-vindas com "Ver as fotos" (ou "Digite o PIN"), aviso de uso dos dados,
+  grade com filtros (Todas, Destaques, Escolhidas, Não escolhidas, Sugeridas; Liberadas depois da
+  liberação), coração de 44 px com `aria-pressed`, contador com `aria-live="polite"`, preço da extra
+  antes de escolher ("Agora não" / "Incluir como extra"), foto ampliada com setas e Esc, pedidos de
+  ajuste com atalhos, revisão com o aceite das extras, escolha travada depois do envio e, liberada,
+  "Baixar" por foto e "Baixar todas (.zip…)" com a dica de celular. Limite estourado no GET mostra a
+  tela "Muitas tentativas em pouco tempo" (decisão do G10).
+- **Dissuasão honesta:** só na prova (`draggable={false}`, menu de contexto bloqueado,
+  `-webkit-touch-callout: none`), nunca nos botões de baixar; o texto diz que a marca dificulta, mas
+  não impede prints.
+- **Foco devolvido nos diálogos sem gatilho** (decisão do G11): o Radix Dialog só devolve o foco ao
+  `DialogTrigger`; a foto ampliada, a revisão e o aviso da foto extra abrem por estado, e o foco
+  caía no `<body>` ao fechar. `useReturnFocus` (`src/components/galleries/viewer/return-focus.ts`)
+  guarda o elemento focado ao abrir (`onOpenAutoFocus`) e o devolve em `onCloseAutoFocus` quando ele
+  ainda está na página. O e2e confere o foco de volta no coração (aviso da extra), no botão de envio
+  ("Voltar e ajustar") e no botão da foto (Esc na foto ampliada).
+
+### LGPD, guarda de restauração e Saúde
+
+- **Exportação:** `galerias.json`, `galerias_itens.json`, `galerias_pessoas.json`,
+  `galerias_escolhas.json`, `galerias_sugestoes.json`, `galerias_comentarios.json`,
+  `galerias_envios.json` (com IP e navegador), `galerias_eventos.json` e `galerias_downloads.json`;
+  `EXPORT_OMITTED_BY_TABLE` tira `pin_encrypted`, `watermark_hash` e os contadores de versão das
+  galerias, os caminhos e o hash das provas, `token_encrypted` (o `token_hash` já sai por
+  `EXPORT_SECRET_COLUMNS`) e o caminho do .zip. Provas e .zip não entram (refazem-se; os originais e
+  as editadas são os da biblioteca, em `midias.json`).
+- **Exclusão:** em cascata pelo cliente, com a ordem das travas da §35; as pastas saem com
+  `clients/<id>/` depois do commit; a limpeza da fila acha os e-mails das galerias pelo
+  `clientUlid` e pelos ULIDs das galerias do cliente. Teste de corrida exclusão × ação da galeria em
+  `tests/integration/lgpd/erase-lock-order.test.ts`.
+- **Guarda de restauração:** `RevokedAccess.galleryLinks` (ULIDs das pessoas com link desativado ou
+  reemitido depois do ponto e todos os links das galerias com PIN trocado depois do ponto) e
+  `RevokedAccess.closedGalleries` (encerradas depois do ponto). O `posts:after-restore` desativa de
+  novo e volta a encerrar; o `posts:laravel-rollback` não cita esses tipos no SQL e avisa que as
+  galerias saem do ar (as tabelas não existem no Laravel).
+- **Saúde (§29):** linha "Galerias" ("Prévias aguardando há mais de 15 min: N", amarela acima de 0,
+  e "Arquivos .zip guardados: N (X MB)") e linha "Espaço em disco" (amarela a partir de 80%,
+  vermelha a partir de 90%, "indisponível" se o `statfs` falhar), com o alerta `espaco_em_disco`.
+
+### Decisões registradas
+
+- Constantes em `GALLERY_LIMITS` (7 dias do .zip, 8 GiB, reserva de 5 GiB, 90 dias da prova, 1.000
+  fotos por galeria), sem variável de ambiente nova (D19 da ESPEC; variáveis ficam para "Depois").
+- `src/server/modules/public-links/tokens.ts` mínimo (G3): só emitir, ler e montar a URL; o resto
+  do link (estados, cookie) é de cada área.
+- O ULID do item nunca é o da mídia (o cliente não recebe o ULID de uma mídia da biblioteca); das
+  outras pessoas, só o primeiro nome ("Júlia sugeriu"; "Quem envia a escolha é Dra. Ana.").
+- Página pública 200 com o estado (410 só em ação e arquivo); `notFound()` só para token
+  inexistente ou de cliente excluído.
+- Nada de dependência nova: sharp e archiver já estavam (§14).
+
+### Revisão adversarial da Fase 2: achados e correções
+
+A revisão (passo G13) procurou furos de tenancy, de entrega e de tela com sondas e mutações numa
+cópia da árvore; o passo G14 corrigiu tudo o que tinha severidade alta e média e os de baixa que
+eram pequenos. Cada correção tem teste que falhou antes dela (ou com a mutação que a revisão usou)
+e passa depois.
+
+- **G13-01 (alta, só teste).** Nada quebrava se `itemOfSession` deixasse de filtrar `gallery_id`
+  (o cookie da pessoa da galeria A abriria a prova e o download da galeria B do mesmo cliente). O
+  código estava certo; faltava a prova. `tests/integration/galleries/media-routes.test.ts` chama
+  `/galeria/s/[pessoa]/midia/[item]/prova|grade`, `/baixar/[item]` e `/pacote/[download]` com o
+  cookie válido de A e o item (liberado, com arquivo) e o .zip pronto de B: 404, com o controle
+  positivo na própria galeria. Falha com a mutação em `itemOfSession` e com a mesma em
+  `resolveZipDownload` (visitante).
+- **G13-02 (alta, só teste).** Nada quebrava se a rota pública ou a da sessão servissem o preview
+  ou o original no lugar da prova ausente. O mesmo arquivo de teste tem a foto sem prova (coluna
+  nula) e com a prova expurgada (arquivo apagado), com original, preview e miniatura no disco:
+  404 para o visitante e para o `client_admin` (`/api/galerias/itens/<ulid>/prova|grade`); 200 com
+  o derivado da biblioteca (nunca o original) para a agência. Falha com `agencyFallback: true` em
+  `resolveVisitorMedia` ou em `resolveSessionItemFile`.
+- **G13-03 (média).** O .zip levava o export leve do vídeo entregue pelo link do master. Agora uma
+  regra pura decide o que sai (`galleryDeliverySource`: editada válida, senão o link, senão o
+  original) e vale para o download por foto (`deliveredFile`: editada excluída + link → 303 para o
+  link), para o .zip (`releasedFiles` pula o item `link` e conta `linkOnly`) e para a tela (o
+  tamanho "cerca de …" não soma esses vídeos; `delivery.linkOnlyCount` mostra "1 vídeo vem pelo
+  link do arquivo original e não entra no .zip: toque em Baixar no próprio vídeo."; só vídeos por
+  link liberados → sem "Baixar todas", e o pedido responde 409 `zipOnlyLinks`). O link do master
+  nunca aparece na página. Testes: `zip.test.ts` (G13-03), `viewer-pages.test.ts` (G13-03) e
+  `tests/unit/galleries/delivery.test.ts`.
+- **G13-04 (média).** A editada enviada pelo upload (`?galeria=&papel=final`) somava
+  `release_version` sem expirar os .zip ativos nem apagar o arquivo: o pronto sumia da tela mas
+  ficava no disco 7 dias, e um pendente daquela versão podia terminar `ready` e mandar o e-mail
+  "Seu arquivo .zip está pronto". `attachUploadedItem` usa agora o mesmo
+  `bumpReleaseIfReleased` do "Trocar editada" (exportado de `actions/release.ts`: soma a versão e
+  expira pronto e pendente na transação) e apaga os arquivos depois do commit
+  (`removeDownloadFiles`). A mesma editada enviada de novo não muda nada (nem a versão). Teste:
+  `zip.test.ts` (G13-04).
+- **G13-05 (média).** Depois de "Ver as fotos" ou do PIN certo, o cartão de entrada some na
+  releitura e o foco caía no `body`. `EnterGallery` pede o foco (`requestViewerHeadingFocus`, em
+  `return-focus.ts`, válido por 15 s e consumido uma vez) e a `GalleryViewer`, ao montar, põe o
+  foco no próprio `h1` (`tabIndex={-1}`) se ninguém o levou para outro lugar. Na abertura direta
+  da página (cookie já válido) o foco não é movido. Teste: e2e `galeria-cliente.spec.ts` (G13-05),
+  celular e desktop.
+- **G13-06 (baixa).** Com nome de pessoa ou título longos sem espaço, a entrada do link e a aba
+  Fotos do painel rolavam de lado (até 647 px a 320). `[overflow-wrap:anywhere]` no texto de
+  boas-vindas e na dica da biblioteca. Testes: e2e com nomes de 90+ caracteres e `expectFitsPhone`
+  na entrada, na grade e nas seis abas do painel.
+- **G13-07 (baixa).** Liberar entre a leitura da galeria e o INSERT do pedido de .zip fazia o
+  pedido nascer na versão velha e expirar em silêncio (a pessoa ouvia que receberia e-mail). A
+  transação do pedido relê `release_version` com `FOR SHARE` (espera um `releaseDownloads` em curso
+  e o impede até o commit; `FOR KEY SHARE` não serviria, porque não conflita com o
+  `FOR NO KEY UPDATE` do `lockGallery`) e, se mudou, devolve o pedido ativo da versão nova ou refaz
+  a lista e grava o pedido nela. Ordem de travas: galeria → pedido → cliente. Teste: `zip.test.ts`
+  (G13-07), com a liberação feita dentro do `freeBytes`.
+- **G13-08 (baixa).** No domínio do site, `/api/midia/enviar` (fora do matcher) respondia ali
+  mesmo. Ver §33: `siteHostRedirect` na rota. Teste:
+  `tests/integration/media/upload-site-host.test.ts`. O `GET` (405) e o `/_next/image` ficam como
+  exceção registrada.
+- **G13-09 (baixa).** O regex de log do Caddy não redigia `//galeria/<token>`. Ver §35 ("Log do
+  Caddy"). Teste: `tests/unit/infra/caddy-log-redact.test.ts`; a prova com o Caddy de verdade é o
+  `scripts/check-caddy-logs.sh` no CI (não há Docker nesta máquina).
+- **G13-10 (baixa).** Textos do .zip para o cliente: `zipNothingReleased(agência)` diz que a agência
+  avisa quando liberar; a agência recebe `zipNothingReleasedAgency` ("Libere as fotos na aba
+  Entrega…"); o conflito do "Baixar todas" deixou de usar o texto da agência ("enquanto você
+  decidia") e usa `zipChanged` (cliente: toque em "Baixar todas" de novo) ou
+  `zipChangedAgency` ("Preparar .zip"). Testes: `zip.test.ts` (G13-10) e
+  `tests/unit/galleries/delivery.test.ts`.
+
+### Testes
+
+- Unitários: `tests/unit/galleries/{rules,schemas,status,view,viewer,delivery,mail,agency-helpers}.test.ts`
+  e os das peças da §35.
+- Integração (`tests/integration/galleries/`): `schema`, `agency`, `tenancy`, `proofs`,
+  `media-guard`, `access-pin`, `access-removal`, `selection-race`, `submission`, `release`, `zip`,
+  `routines`, `health`, `lgpd`, `restore-guard`, `pages`, `viewer-pages` e `media-routes`; mais
+  `tests/integration/lgpd/erase-lock-order.test.ts`, `tests/integration/shell/proxy.test.ts` e
+  `tests/unit/authz/policy-coverage.test.ts`.
+- E2E (celular e desktop, cada um rodado duas vezes no G11): `tests/e2e/galerias-agencia.spec.ts`
+  (criar, enviar, trocar a marca e ver as provas refeitas, pessoas, publicar, copiar link, gerar
+  link novo, registrar escolha, Lightroom, CSV, reabrir com motivo, rodada 2, editadas pareadas
+  pelo nome, liberar e o .zip; criador sem compartilhar nem liberar; 403 e 404),
+  `tests/e2e/galeria-cliente.spec.ts` (PIN errado e certo, filtros, coração, extra, foto ampliada
+  pelo teclado, ajuste, revisão, envio, escolha travada, download da foto byte a byte e o .zip; sem
+  PIN e quem sugere, inclusive sem conexão; encerrada e link desativado; 404),
+  `tests/e2e/galeria-portal.spec.ts` (decisor com a mesma grade; visualizador só sugere, paciente e
+  outro cliente 403, rascunho 404, encerrada) e `tests/e2e/cache-cabecalhos.spec.ts` (cabeçalhos da
+  página e dos arquivos, cookie, GET sem JS não conta abertura). Os dados de cada teste são semeados
+  direto no banco por `tests/e2e/gallery-helpers.ts` (`seedGallery`, com JPEG real como original e
+  WebP como prova e grade). O nome do CSV e do .zip é conferido pelo `Content-Disposition` da
+  resposta (`page.request`), e não por `download.suggestedFilename()`: o Chromium headless shell
+  devolve "download" quando o `filename*` tem caractere fora do ASCII.

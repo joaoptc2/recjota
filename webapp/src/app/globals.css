@@ -79,6 +79,12 @@
    * acompanha o tamanho de letra escolhido no navegador.
    */
   --spacing-topbar: 3.5rem;
+  /*
+   * Altura da barra fixa da escolha da galeria (contador e "Enviar minha escolha"; G10): no
+   * celular o botão ocupa a linha de baixo, a partir de 640 px fica ao lado do contador.
+   */
+  --spacing-gallerybar: 6.25rem;
+  --spacing-gallerybar-sm: 4.5rem;
 }
 
 @layer base {
@@ -128,6 +134,37 @@
   @media (width < 40rem) {
     html:has([data-shell="portal"]) {
       scroll-padding-bottom: calc(var(--spacing-bottomnav) + env(safe-area-inset-bottom) + 0.25rem);
+    }
+  }
+
+  /*
+   * A barra da escolha da galeria (`data-gallery-bar`, no link e no portal) também é fixa
+   * embaixo: o foco que desce pela grade para acima dela. No portal com menos de 640 px ela
+   * fica em cima da barra de navegação, e as duas somam. Vem depois das regras das cascas e
+   * tem especificidade maior, então vale onde a barra existe.
+   */
+  html:has([data-gallery-bar]) {
+    scroll-padding-bottom: calc(var(--spacing-gallerybar) + env(safe-area-inset-bottom) + 0.25rem);
+  }
+
+  @media (width >= 40rem) {
+    html:has([data-gallery-bar]) {
+      scroll-padding-bottom: calc(
+        var(--spacing-gallerybar-sm) +
+        env(safe-area-inset-bottom) +
+        0.25rem
+      );
+    }
+  }
+
+  @media (width < 40rem) {
+    html:has([data-shell="portal"]):has([data-gallery-bar]) {
+      scroll-padding-bottom: calc(
+        var(--spacing-gallerybar) +
+        var(--spacing-bottomnav) +
+        env(safe-area-inset-bottom) +
+        0.25rem
+      );
     }
   }
 }

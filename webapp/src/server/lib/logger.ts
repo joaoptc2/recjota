@@ -37,6 +37,12 @@ export const SENSITIVE_KEYS = [
   'auth_code',
   'authorization_code',
   'oauth_code',
+  // Galerias (ESPEC-FASES-2-4, C-1): o PIN de 6 dígitos (`pin`, `galleryPin`), toda coluna
+  // cifrada (`token_encrypted`, `pin_encrypted`) e o hash do link (`token_hash`, que `token` não
+  // pega: a comparação é pelo fim da chave).
+  'pin',
+  'encrypted',
+  'token_hash',
 ] as const;
 
 /**
@@ -101,8 +107,9 @@ const STRING_PATTERNS: Array<[RegExp, string]> = [
     `$1${REDACTED}"`,
   ],
   // Tokens no caminho dos links do próprio sistema: redefinição de senha,
-  // convite, link mágico de aprovação (e lote) e mídia assinada para a Meta.
-  [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
+  // convite, link mágico de aprovação (e lote), mídia assinada para a Meta e o
+  // link público da galeria (ESPEC-FASES-2-4, A.4).
+  [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m|galeria)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
   // Authorization: Bearer xxx / Basic xxx
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`],
 ];

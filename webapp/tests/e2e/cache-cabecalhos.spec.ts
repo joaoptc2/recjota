@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import { GALLERY_PIN, reviewerLastOpenedAt, seedGallery } from './gallery-helpers';
 import { planningClient, suffix } from './planning-helpers';
 
 /**
@@ -14,6 +16,11 @@ import { planningClient, suffix } from './planning-helpers';
  *   `next-router-prefetch`, e qualquer cliente pode mandá-las. A página avulsa de route handler
  *   (o 403 do callback OAuth, o 404 do backup) voltou a levar a CSP `default-src 'none'`, o
  *   `nosniff` e o `no-referrer` dela; com o proxy, valem os do proxy.
+ * - Galerias (ESPEC-FASES-2-4, A.4, F.8 e F.10): `/galeria/<token>` e os arquivos da pessoa saem com
+ *   `Referrer-Policy: no-referrer`, `X-Robots-Tag`, `X-Frame-Options: DENY` e `frame-ancestors
+ *   'none'`; a página tem `<meta name="referrer">`; a prova sai `nosniff` e `private, max-age=600`;
+ *   sem o cookie da sessão (ou antes da liberação) o arquivo dá 404; e abrir a página sem JS (a
+ *   prévia do WhatsApp, um robô) não conta como "abriu".
  */
 
 async function uniquePng(): Promise<Buffer> {
@@ -124,4 +131,89 @@ test('página avulsa de route handler com o proxy pulado (purpose: prefetch, nex
     expect(plain.headers()['referrer-policy'], url).toBe('strict-origin-when-cross-origin');
     expect(plain.headers()['x-frame-options'], url).toBe('SAMEORIGIN');
   }
+});
+
+test('galeria por link: página e arquivos com no-referrer, X-Robots-Tag, X-Frame-Options DENY e frame-ancestors none; prova nosniff e privada; sem cookie ou antes da liberação 404; GET sem JS não conta abertura', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Cabeçalhos galeria ${tag}`, []);
+  const person = `Dra. Ana ${tag}`;
+  const gallery = await seedGallery({
+    clientId: client.id,
+    tag,
+    pin: GALLERY_PIN,
+    reviewers: [{ name: person }],
+  });
+  const token = gallery.token as string;
+
+  const expectTokenHeaders = (headers: Record<string, string>, what: string) => {
+    expect(headers['referrer-policy'], what).toBe('no-referrer');
+    expect(headers['x-robots-tag'], what).toBe('noindex, nofollow, noarchive');
+    expect(headers['x-frame-options'], what).toBe('DENY');
+    expect(headers['x-content-type-options'], what).toBe('nosniff');
+  };
+
+  // A página (sem JS, como a prévia do WhatsApp) e o 404 de um link que não existe.
+  for (const [url, status] of [
+    [`/galeria/${token}`, 200],
+    [`/galeria/${randomBytes(32).toString('hex')}`, 404],
+  ] as const) {
+    const response = await page.request.get(url, { maxRedirects: 0 });
+    expect(response.status(), url).toBe(status);
+    const headers = response.headers();
+    expectTokenHeaders(headers, url);
+    expect(headers['content-security-policy'], url).toContain("frame-ancestors 'none'");
+    expect(headers['cache-control'], url).toContain('no-store');
+    expect(headers['set-cookie'], url).toBeUndefined();
+  }
+  // Abrir sem JS não conta como "abriu" (nem a entrada sem PIN nem nada grava a visita).
+  expect(await reviewerLastOpenedAt(gallery.id, person)).toBeNull();
+
+  // No navegador: a meta de referrer, o PIN e a grade; com a sessão, a visita conta.
+  await page.goto(`/galeria/${token}`);
+  await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
+  const pin = page.getByTestId('gallery-pin');
+  await waitForHydration(pin);
+  await pin.fill(GALLERY_PIN);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  const grid = page.getByTestId('viewer-grid');
+  await expect(grid).toBeVisible();
+  await expect.poll(() => reviewerLastOpenedAt(gallery.id, person)).not.toBeNull();
+
+  // A grade da pessoa: com o cookie, privada por 10 min, nosniff e os cabeçalhos do token.
+  const src = await grid.locator('img').first().getAttribute('src');
+  expect(src).toMatch(
+    /^\/galeria\/s\/[0-9A-HJKMNP-TV-Z]{26}\/midia\/[0-9A-HJKMNP-TV-Z]{26}\/grade$/,
+  );
+  const fetchFile = (url: string, credentials: RequestCredentials) =>
+    page.evaluate(
+      async ({ url, credentials }) => {
+        // Sem o cache do navegador: a prova sai `max-age=600`, e a resposta guardada voltaria
+        // sem ir ao servidor.
+        const response = await fetch(url, { credentials, cache: 'no-store' });
+        const headers: Record<string, string> = {};
+        response.headers.forEach((value, key) => {
+          headers[key] = value;
+        });
+        return { status: response.status, headers };
+      },
+      { url, credentials },
+    );
+  const withCookie = await fetchFile(src as string, 'same-origin');
+  expect(withCookie.status).toBe(200);
+  expect(withCookie.headers['content-type']).toBe('image/webp');
+  expect(withCookie.headers['cache-control']).toBe('private, max-age=600');
+  expectTokenHeaders(withCookie.headers, src as string);
+
+  // Sem o cookie da sessão: 404 (não confirma que a foto existe).
+  const withoutCookie = await fetchFile(src as string, 'omit');
+  expect(withoutCookie.status).toBe(404);
+  expectTokenHeaders(withoutCookie.headers, `${src} sem cookie`);
+
+  // Download antes da liberação: 404 mesmo com a sessão (o original nunca sai antes).
+  const download = (src as string).replace(/\/midia\/([^/]+)\/grade$/, '/baixar/$1');
+  const early = await fetchFile(download, 'same-origin');
+  expect(early.status).toBe(404);
+  expectTokenHeaders(early.headers, download);
 });

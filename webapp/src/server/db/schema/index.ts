@@ -19,6 +19,7 @@ export * from './calendar';
 export * from './campaigns';
 export * from './clients';
 export * from './comments';
+export * from './galleries';
 export * from './media';
 export * from './metrics';
 export * from './morph';

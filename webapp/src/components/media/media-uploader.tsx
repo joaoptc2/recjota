@@ -118,6 +118,8 @@ export function MediaUploader({
   onFirstPage,
   onStored,
   resultsOutlet = null,
+  uploadUrl,
+  buttonLabel = 'Enviar arquivos',
 }: {
   clientUlid: string;
   folderUlid: string | null;
@@ -131,6 +133,14 @@ export function MediaUploader({
   firstPageHref?: string;
   onFirstPage?: boolean;
   onStored?: (ulids: string[]) => void;
+  /**
+   * Endereço do envio (padrão: o da biblioteca). A galeria manda o mesmo route handler com
+   * `?galeria=` (e `papel=final` nas editadas): o servidor põe cada arquivo na galeria assim que
+   * ele é guardado (ESPEC-FASES-2-4, F.9).
+   */
+  uploadUrl?: string;
+  /** Texto do botão ("Enviar fotos", "Enviar fotos editadas"). */
+  buttonLabel?: string;
 }) {
   const router = useRouter();
   const inputId = useId();
@@ -165,7 +175,7 @@ export function MediaUploader({
       return;
     }
     setBusy(true);
-    const url = MEDIA_ROUTES.upload(clientUlid, folderUlid);
+    const url = uploadUrl ?? MEDIA_ROUTES.upload(clientUlid, folderUlid);
     let stored = 0;
     const storedUlids: string[] = [];
     const worker = async () => {
@@ -289,7 +299,7 @@ export function MediaUploader({
           )}
         >
           <Upload aria-hidden="true" size={16} strokeWidth={1.7} />
-          Enviar arquivos
+          {buttonLabel}
         </label>
         <p className="min-w-0 text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
           JPEG, PNG, WebP, GIF, MP4 ou MOV, até {MEDIA_MAX_UPLOAD_BYTES / (1024 * 1024)} MB cada

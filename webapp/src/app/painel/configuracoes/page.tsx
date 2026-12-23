@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { forbidden } from 'next/navigation';
+import { salvarMarcaDaguaPadrao } from '@/app/_actions/galleries';
 import { salvarBranding } from '@/app/_actions/settings';
 import {
   alternarUsuario,
@@ -9,6 +10,8 @@ import {
   reenviarConvite,
 } from '@/app/_actions/users';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { WatermarkForm } from '@/components/galleries/admin/watermark-form';
+import { WatermarkLogoForm } from '@/components/galleries/admin/watermark-logo-form';
 import { PageHeader } from '@/components/layout/page-header';
 import { BrandingForm } from '@/components/settings/branding-form';
 import { SystemHealthSection } from '@/components/settings/system-health-section';
@@ -16,6 +19,7 @@ import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
 import { InviteForm } from '@/components/users/invite-form';
 import { RoleForm } from '@/components/users/role-form';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { loadGalleryWatermarkSettings } from '@/server/modules/galleries/pages';
 import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
@@ -25,6 +29,7 @@ import {
   listAgencyUsers,
   listPendingInvitations,
 } from '@/server/modules/users/queries';
+import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 
 /** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
 export async function generateMetadata(): Promise<Metadata> {
@@ -50,12 +55,13 @@ export default async function SettingsPage() {
   if (!canOpenAgencyArea(ctx, 'settings')) {
     forbidden();
   }
-  const [health, branding, agencyUsers, invitations] = await withPageErrors(() =>
+  const [health, branding, agencyUsers, invitations, galleries] = await withPageErrors(() =>
     Promise.all([
       getSystemHealthPanel(ctx),
       getAgencyBrandingForm(ctx),
       listAgencyUsers(ctx),
       listPendingInvitations(ctx),
+      loadGalleryWatermarkSettings(ctx),
     ]),
   );
   const invite = inviteFormOptions(ctx, 'agency');
@@ -81,6 +87,38 @@ export default async function SettingsPage() {
                 <BrandingForm action={salvarBranding} initial={branding} />
               </div>
             </section>
+
+            {galleries !== null && (
+              <section className="card" aria-labelledby="galerias" data-testid="settings-galleries">
+                <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                  <h2 id="galerias" className="text-sm font-semibold">
+                    Galerias
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Marca d'água padrão das galerias novas e o logo usado nela.
+                  </p>
+                </header>
+                <div className="flex min-w-0 flex-col gap-6 p-4">
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <h3 className="text-sm font-semibold">Logo da marca d'água</h3>
+                    <WatermarkLogoForm hasLogo={galleries.logo !== null} />
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <h3 className="text-sm font-semibold">Marca d'água padrão</h3>
+                    <WatermarkForm
+                      action={salvarMarcaDaguaPadrao}
+                      initial={galleries.watermark}
+                      onGrid={null}
+                      logo={galleries.logo}
+                      logoUrl={galleries.logoUrl}
+                      preview={null}
+                      submitLabel="Salvar marca d'água padrão"
+                      note={GALLERY_MESSAGES.watermarkDefaultNote}
+                    />
+                  </div>
+                </div>
+              </section>
+            )}
 
             <section className="card" aria-labelledby="usuarios">
               <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
