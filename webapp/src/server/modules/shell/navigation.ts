@@ -4,6 +4,8 @@ import {
   briefPolicy,
   campaignPolicy,
   clientPolicy,
+  financeAccountPolicy,
+  financeEntryPolicy,
   galleryPolicy,
   mediaAssetPolicy,
   postPolicy,
@@ -37,6 +39,12 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
   // Comercial (ESPEC-FASES-2-4 A.18 e G.4): `commercial.view` da agência (owner, admin e gestor;
   // o criador não vê). O hub confere de novo.
   commercial: (ctx) => isAgency(ctx) && can(ctx, quotePolicy, 'viewAny'),
+  // Financeiro (ESPEC-FASES-2-4 A.18 e H.4): `finance.view` (owner e admin) ou
+  // `finance.receivables` (o gestor, que abre só em A receber). As páginas conferem de novo.
+  finance: (ctx) =>
+    isAgency(ctx) &&
+    (can(ctx, financeAccountPolicy, 'viewAny') ||
+      can(ctx, financeEntryPolicy, 'viewAnyReceivables')),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
   integrations: (ctx) => can(ctx, socialAccountPolicy, 'viewAny'),
   settings: (ctx) => can(ctx, settingPolicy, 'viewAny'),

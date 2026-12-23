@@ -63,6 +63,10 @@ export const PANEL_NOTICES = Object.freeze({
   'contrato-enviado-assine': AGENCY_DOCUMENT_NOTICES.contractSentSignNow,
   'contrato-enviado': AGENCY_DOCUMENT_NOTICES.contractSentWaiting,
   'contrato-corrigido': AGENCY_DOCUMENT_NOTICES.contractCorrected,
+  // Financeiro (Fase 4, ESPEC-FASES-2-4 H.2.2; passos F4-10 e F4-11): o texto exato ("2 parcelas
+  // criadas.") vai como retorno de leitura única; estes são os de quando o Redis está fora.
+  'lancamento-criado': 'Lançamento criado. Ele já aparece na lista, pelo vencimento.',
+  'fee-criado': 'Fee criado. As parcelas da janela já estão em A receber.',
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 

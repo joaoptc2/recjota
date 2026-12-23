@@ -12,11 +12,16 @@ import {
 } from '@/server/modules/commercial/queries/dashboard';
 import { getAgencyDashboard } from '@/server/modules/dashboard/queries';
 import {
+  type FinanceDashboardBlock,
+  loadFinanceDashboardBlock,
+} from '@/server/modules/finance/dashboard';
+import {
   type GalleryDashboardItem,
   loadGalleryDashboardBlock,
 } from '@/server/modules/galleries/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import type { DashboardPostRow } from '@/shared/dashboard-view';
+import { FINANCE_SCREEN_TEXT } from '@/shared/finance-screens';
 import {
   COMMERCIAL_DASHBOARD_TEXT,
   dashboardGroupHeading,
@@ -46,10 +51,11 @@ export const metadata: Metadata = { title: 'Painel' };
  */
 export default async function DashboardPage() {
   const ctx = await requireAgencyContext();
-  const [dashboard, galleries, commercial] = await Promise.all([
+  const [dashboard, galleries, commercial, finance] = await Promise.all([
     getAgencyDashboard(ctx),
     loadGalleryDashboardBlock(ctx),
     loadCommercialDashboardBlock(ctx),
+    loadFinanceDashboardBlock(ctx),
   ]);
 
   return (
@@ -272,6 +278,8 @@ export default async function DashboardPage() {
             )}
 
             {commercial !== null && <CommercialSection block={commercial} />}
+
+            {finance !== null && <FinanceSection block={finance} />}
 
             <DashboardSection
               id="minhas-tarefas"
@@ -518,6 +526,73 @@ function CommercialSection({ block }: { block: CommercialDashboardBlock }) {
               className="block px-4 pb-3 text-xs font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand-600"
             >
               {COMMERCIAL_DASHBOARD_TEXT.seeAll(group.total)}
+            </NextLink>
+          )}
+        </li>
+      ))}
+    </DashboardSection>
+  );
+}
+
+const FINANCE_GROUP_TITLES: Readonly<
+  Record<FinanceDashboardBlock['groups'][number]['key'], string>
+> = Object.freeze({
+  'due-today': FINANCE_SCREEN_TEXT.dashboardDueToday,
+  overdue: FINANCE_SCREEN_TEXT.dashboardOverdue,
+});
+
+/**
+ * Bloco "Financeiro hoje" (ESPEC A.18, passo F4-11): só `finance.view` e só com algo vencendo hoje
+ * ou vencido (sem estado vazio). "Vencidos"/"Cobranças vencidas", nunca "Atrasados" (é dos posts).
+ */
+function FinanceSection({ block }: { block: FinanceDashboardBlock }) {
+  return (
+    <DashboardSection
+      id="financeiro-hoje"
+      title={FINANCE_SCREEN_TEXT.dashboardTitle}
+      subtitle={FINANCE_SCREEN_TEXT.dashboardSubtitle}
+      testId="dashboard-finance"
+    >
+      {block.groups.map((group) => (
+        <li key={group.key} className={ROW_BORDER} data-testid={`dashboard-finance-${group.key}`}>
+          <p className="px-4 pt-3 text-xs font-semibold tracking-wide text-slate-600 uppercase dark:text-slate-400">
+            {FINANCE_GROUP_TITLES[group.key]} ({group.total})
+          </p>
+          <ul>
+            {group.items.map((item) => (
+              <li key={item.ulid}>
+                <NextLink
+                  href={item.href}
+                  prefetch={false}
+                  className={cn(ROW_LINK, 'flex items-start justify-between gap-3')}
+                >
+                  <span className="block min-w-0 [overflow-wrap:anywhere]">
+                    <span className="block text-sm font-medium">{item.title}</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-400">
+                      {item.meta}
+                    </span>
+                  </span>
+                  <span
+                    className={cn(
+                      'shrink-0 text-right text-xs tabular-nums',
+                      group.key === 'overdue'
+                        ? 'font-medium text-brand-700 dark:text-brand-300'
+                        : 'text-slate-600 dark:text-slate-400',
+                    )}
+                  >
+                    {item.detail}
+                  </span>
+                </NextLink>
+              </li>
+            ))}
+          </ul>
+          {group.moreHref !== null && (
+            <NextLink
+              href={group.moreHref}
+              prefetch={false}
+              className="block px-4 pb-3 text-xs font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand-600"
+            >
+              {FINANCE_SCREEN_TEXT.dashboardSeeAll(group.total)}
             </NextLink>
           )}
         </li>

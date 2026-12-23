@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { salvarContatoDeCobranca } from '@/app/_actions/finance';
 import {
   cancelarConvite,
   convidar,
@@ -11,6 +12,7 @@ import {
 import { ClientDataSection } from '@/components/clients/client-data-section';
 import { ClientCommercialSection } from '@/components/commercial/client-section';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { ClientFinanceSection } from '@/components/finance/client-finance-section';
 import { GalleryCard } from '@/components/galleries/admin/gallery-card';
 import { CloudConnectionsSection } from '@/components/integrations/cloud-connections-section';
 import { InstagramAccountsSection } from '@/components/integrations/instagram-accounts-section';
@@ -28,6 +30,7 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
 import { getClientCloudSection } from '@/server/modules/cloud/queries';
 import { clientCommercialSection } from '@/server/modules/commercial/queries/client-section';
+import { loadClientFinanceSection } from '@/server/modules/finance/pages';
 import { loadClientGalleriesSection } from '@/server/modules/galleries/pages';
 import { getClientInstagramSection } from '@/server/modules/instagram/queries';
 import { retainedFinanceForErase, signedContractsForErase } from '@/server/modules/lgpd/queries';
@@ -88,6 +91,8 @@ export default async function ClientPage({
   const cloud = await withPageErrors(() => getClientCloudSection(ctx, ulid));
   const galleries = await withPageErrors(() => loadClientGalleriesSection(ctx, ulid));
   const commercial = await withPageErrors(() => clientCommercialSection(ctx, ulid));
+  // Financeiro (Fase 4, ESPEC-FASES-2-4 H.7; passo F4-11): a seção some para quem não vê o a receber.
+  const finance = await withPageErrors(() => loadClientFinanceSection(ctx, ulid));
   // Tela LGPD (Fase 3, C-D6): contratos assinados pedem aviso e caixa antes de excluir.
   const signedContracts = detail.permissions.delete
     ? await withPageErrors(() => signedContractsForErase(ctx, ulid))
@@ -370,6 +375,14 @@ export default async function ClientPage({
 
             {/* Comercial (ESPEC-FASES-2-4, G.6; passo C10a): orçamentos e contratos do cliente. */}
             {commercial !== null && <ClientCommercialSection data={commercial} />}
+
+            {/* Financeiro (ESPEC-FASES-2-4, H.7; passo F4-11): a receber, fees e contato de cobrança. */}
+            {finance !== null && (
+              <ClientFinanceSection
+                data={finance}
+                saveContact={salvarContatoDeCobranca.bind(null, detail.ulid)}
+              />
+            )}
 
             {detail.permissions.update && (
               <ClientDataSection
