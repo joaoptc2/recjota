@@ -29,6 +29,23 @@ export { ContractVersionStatus } from './contract-version-status';
 export { DecisionChannel } from './decision-channel';
 export { type DefinedEnum, defineEnum, type EnumHelpers, type EnumValues } from './define';
 export { DocumentSequenceScope } from './document-sequence-scope';
+// Só do webapp (ESPEC-FASES-2-4, H.3.1 e H.3.2): os enums do financeiro (Fase 4), em bloco
+// próprio. O `parity.test.ts` só percorre os 22 do Laravel.
+export { FinanceAccountKind } from './finance-account-kind';
+export { FinanceAdjustmentIndex } from './finance-adjustment-index';
+export { FinanceCategoryKind } from './finance-category-kind';
+export { FinanceChargeChannel } from './finance-charge-channel';
+export { FinanceCollectionKind } from './finance-collection-kind';
+export { FinanceCollectionOutcome } from './finance-collection-outcome';
+export { FinanceDirection } from './finance-direction';
+export { FinanceEntryStatus } from './finance-entry-status';
+export { FinanceEventSource } from './finance-event-source';
+export { FinanceEventType } from './finance-event-type';
+export { FinanceFileKind } from './finance-file-kind';
+export { FinanceInvoiceStatus } from './finance-invoice-status';
+export { FinancePaymentMethod } from './finance-payment-method';
+export { FinancePixKeyType } from './finance-pix-key-type';
+export { FinanceRecurrenceStatus } from './finance-recurrence-status';
 // Só do webapp (fora dos 22 do Laravel; ESPEC-FASES-2-4, A.1 e F.3.1): o catálogo de permissões
 // das áreas novas e os enums das galerias. O `parity.test.ts` só percorre os 22 do Laravel.
 export { GalleryClosedReason } from './gallery-closed-reason';

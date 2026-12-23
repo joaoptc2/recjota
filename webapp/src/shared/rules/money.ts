@@ -266,3 +266,69 @@ export function bpsToInput(bps: number): string {
     .replace(/0+$/, '');
   return fraction === '' ? String(integer) : `${integer},${fraction}`;
 }
+
+// ---------------------------------------------------------------------------
+// Fase 4 (F4-1; A.9): divisão em parcelas e o valor no CSV do contador. A soma das partes é
+// sempre igual ao total, sem ponto flutuante.
+
+function assertPartCount(parts: number): void {
+  if (!Number.isSafeInteger(parts) || parts < 1) {
+    throw new RangeError(`"${String(parts)}" não é uma quantidade de parcelas (inteiro ≥ 1).`);
+  }
+}
+
+/**
+ * Divide `totalCents` em `parts` partes pelo maior resto: cada parte leva o quociente inteiro e
+ * os centavos que sobram vão, um a um, para as **primeiras** (R$ 100,00 em 3 = 33,34 + 33,33 +
+ * 33,33). A soma é sempre o total. Parte zerada é possível (R$ 0,02 em 3 = 0,01 + 0,01 + 0,00):
+ * quem cria parcelas recusa antes, com `installmentPlanProblem` (`finance.ts`).
+ */
+export function splitCents(totalCents: number, parts: number): number[] {
+  assertCents(totalCents);
+  assertPartCount(parts);
+  const base = Math.trunc(totalCents / parts);
+  const extra = totalCents - base * parts;
+  return Array.from({ length: parts }, (_, index) => (index < extra ? base + 1 : base));
+}
+
+/**
+ * Parcelas com sinal (H.2.2-C): a primeira é o sinal (`downPaymentBps` do total, meio para cima)
+ * e o resto do total se divide igualmente nas outras `parts - 1` por `splitCents` (os centavos
+ * que sobram nas primeiras). Sem sinal (0), é o próprio `splitCents`. Com uma parcela só, o sinal
+ * não se aplica: a parcela é o total. A soma é sempre o total; sinal de 100% com mais de uma
+ * parcela deixa as outras zeradas — `installmentPlanProblem` recusa antes.
+ */
+export function splitWithDownPayment(
+  totalCents: number,
+  parts: number,
+  downPaymentBps: number,
+): number[] {
+  assertCents(totalCents);
+  assertPartCount(parts);
+  if (!Number.isSafeInteger(downPaymentBps) || downPaymentBps < 0 || downPaymentBps > 10_000) {
+    throw new RangeError(`"${String(downPaymentBps)}" não é um sinal em pontos-base (0 a 10.000).`);
+  }
+  if (parts === 1) {
+    return [totalCents];
+  }
+  if (downPaymentBps === 0) {
+    return splitCents(totalCents, parts);
+  }
+  const down = applyBpsHalfUp(totalCents, downPaymentBps);
+  return [down, ...splitCents(totalCents - down, parts - 1)];
+}
+
+/**
+ * Centavos → valor do CSV do contador (H.9): vírgula decimal, sem "R$" e sem ponto de milhar,
+ * sempre com duas casas ("1500,00", "0,05", "-120,00"). Aceita negativo (saída de caixa, saldo
+ * inicial no vermelho); recusa o que não é inteiro seguro.
+ */
+export function formatCentsCsv(cents: number): string {
+  if (!Number.isSafeInteger(cents)) {
+    throw new InvalidCentsError(cents);
+  }
+  const absolute = Math.abs(cents);
+  const reais = Math.trunc(absolute / 100);
+  const text = `${reais},${String(absolute - reais * 100).padStart(2, '0')}`;
+  return cents < 0 ? `-${text}` : text;
+}
