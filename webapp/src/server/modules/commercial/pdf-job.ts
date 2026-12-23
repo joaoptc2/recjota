@@ -26,6 +26,7 @@ import {
   quoteVersionPdfName,
 } from '@/shared/rules/commercial/quote-flow';
 import { sha256Hex } from '@/shared/rules/evidence';
+import { isContractPdfKind, renderContractPdf, reopenFailedContractPdf } from './contract-pdf';
 import { buildAcceptanceReceipt } from './documents/evidence-html';
 import { documentNumberOf } from './numbering';
 import {
@@ -291,6 +292,10 @@ export async function renderCommercialPdf(
   data: RenderData,
   logger: Logger,
 ): Promise<RenderCommercialPdfResult> {
+  if (isContractPdfKind(data.kind)) {
+    // Contrato (passo C7b): versão enviada e PDF final com evidências; falha marcada lá.
+    return renderContractPdf(data, logger);
+  }
   try {
     return data.kind === 'quote_version'
       ? await renderVersion(data.id, logger)
@@ -311,6 +316,9 @@ export async function renderCommercialPdf(
 export async function reopenFailedCommercialPdf(
   data: RenderData,
 ): Promise<'reopened' | 'resolved'> {
+  if (isContractPdfKind(data.kind)) {
+    return reopenFailedContractPdf(data);
+  }
   const reopened =
     data.kind === 'quote_version'
       ? await getDb()

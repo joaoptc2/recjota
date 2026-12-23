@@ -16,6 +16,14 @@ import {
   QuoteSentMail,
 } from './templates/commercial-mails';
 import {
+  ContractAgencyTurnMail,
+  ContractSignatureReminderMail,
+  ContractSignatureRequestMail,
+  ContractSignedMail,
+  ContractSignerDeclinedMail,
+  ContractVoidedMail,
+} from './templates/contract-mails';
+import {
   type MailAttachmentRef,
   type MailTemplateData,
   type MailTemplateName,
@@ -94,6 +102,13 @@ const components: Components = {
   // Financeiro (ESPEC-FASES-2-4, H.5; passo F4-3)
   'finance-pix-key-changed': FinancePixKeyChangedMail,
   'finance-receipt': FinanceReceiptMail,
+  // Contrato (ESPEC-FASES-2-4, G.7; passos C7a e C7b)
+  'contract-signature-request': ContractSignatureRequestMail,
+  'contract-signature-reminder': ContractSignatureReminderMail,
+  'contract-agency-turn': ContractAgencyTurnMail,
+  'contract-signer-declined': ContractSignerDeclinedMail,
+  'contract-signed': ContractSignedMail,
+  'contract-voided': ContractVoidedMail,
 };
 
 export interface RenderedMail {

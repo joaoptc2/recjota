@@ -855,3 +855,26 @@ export const verificationCodeSchema = z.string().transform((value, context) => {
 });
 
 export { day as commercialDaySchema };
+
+// ---------------------------------------------------------------------------
+// Contrato: criar, assinar pela agência e no portal (passos C7a e C7b)
+
+/** "Gerar contrato" a partir do orçamento aceito. */
+export const createContractSchema = z.object({ quoteUlid: ref() });
+
+/** Confirmar a assinatura pela RecJota (o código da agência). */
+export const agencySignatureConfirmSchema = otpConfirmSchema.extend({ contractUlid: ref() });
+
+/** Pedir o código da assinatura no portal (e-mail da conta = o do signatário). */
+export const portalSignatureCodeSchema = signatureCodeRequestSchema.extend({
+  contractUlid: ref(),
+});
+
+/** Confirmar a assinatura no portal. */
+export const portalSignatureConfirmSchema = otpConfirmSchema.extend({ contractUlid: ref() });
+
+/** "Gerar PDF de novo" do contrato (o enviado ou o final assinado). */
+export const regenerateContractPdfSchema = z.object({
+  contractUlid: ref(),
+  kind: choice(['enviado', 'assinado'] as const),
+});
