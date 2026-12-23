@@ -14,6 +14,7 @@ import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-f
 import { ActionFormDialog } from '@/components/galleries/admin/action-form-dialog';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
+import { LinkButton } from '@/components/ui/button';
 import { Alert, Badge, Card } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadLeadPage } from '@/server/modules/commercial/pages';
@@ -174,6 +175,16 @@ export default async function LeadPage({
           </Section>
 
           <Section title="Orçamentos" testId="lead-quotes">
+            {lead.status === LeadStatus.Open && (
+              <LinkButton
+                href={COMMERCIAL_ROUTES.quoteNew({ leadUlid: lead.ulid })}
+                prefetch={false}
+                variant="secondary"
+                className="mb-3 min-h-11"
+              >
+                Novo orçamento
+              </LinkButton>
+            )}
             {lead.quotes.length === 0 ? (
               <Card className="p-4 text-sm text-slate-600 sm:p-6 dark:text-slate-300">
                 {M.quotesEmpty}

@@ -17,6 +17,7 @@ import { Input, Select } from '@/components/ui/form';
 import { Pagination } from '@/components/ui/pagination';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { type CommercialHubPage, loadCommercialHubPage } from '@/server/modules/commercial/pages';
+import { canCreateQuote } from '@/server/modules/commercial/quote-screens';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import {
   COMMERCIAL_MESSAGES,
@@ -166,6 +167,10 @@ export default async function CommercialHubRoute({ searchParams }: { searchParam
     ) : data.tab === 'catalogo' && data.list.canManage ? (
       <LinkButton href={COMMERCIAL_ROUTES.catalogNew} prefetch={false}>
         Cadastrar serviço
+      </LinkButton>
+    ) : data.tab === 'orcamentos' && canCreateQuote(ctx) ? (
+      <LinkButton href={COMMERCIAL_ROUTES.quoteNew()} prefetch={false} data-testid="quote-new">
+        Novo orçamento
       </LinkButton>
     ) : undefined;
 

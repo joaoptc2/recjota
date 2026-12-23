@@ -3,6 +3,7 @@ import NextLink from 'next/link';
 import { PageHeader } from '@/components/layout/page-header';
 import { Badge, Card, EmptyState } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { listPortalContracts } from '@/server/modules/commercial/contract-public-screens';
 import { listPortalQuotes } from '@/server/modules/commercial/queries/portal';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import {
@@ -55,6 +56,7 @@ export default async function PortalContractsPage({
   const query = await searchParams;
   const tab = parsePortalCommercialTab(Array.isArray(query.aba) ? query.aba[0] : query.aba);
   const rows = await withPageErrors(() => listPortalQuotes(ctx));
+  const contracts = tab === 'contratos' ? await withPageErrors(() => listPortalContracts(ctx)) : [];
 
   return (
     <>
@@ -83,9 +85,48 @@ export default async function PortalContractsPage({
         })}
       </nav>
       {tab === 'contratos' ? (
-        <Card className="mt-5" data-testid="portal-contracts-empty">
-          <EmptyState title={M.portalContractsEmptyTitle}>{M.portalContractsEmpty}</EmptyState>
-        </Card>
+        contracts.length === 0 ? (
+          <Card className="mt-5" data-testid="portal-contracts-empty">
+            <EmptyState title={M.portalContractsEmptyTitle}>{M.portalContractsEmpty}</EmptyState>
+          </Card>
+        ) : (
+          <ul className="mt-5 space-y-3" data-testid="portal-contracts">
+            {contracts.map((row) => (
+              <li key={row.ulid}>
+                <NextLink
+                  href={row.href}
+                  prefetch={false}
+                  className="card flex min-w-0 flex-col gap-2 p-4 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-brand-600 sm:flex-row sm:items-start sm:justify-between dark:hover:bg-slate-900"
+                  data-testid="portal-contract-row"
+                >
+                  <span className="min-w-0">
+                    <span className="eyebrow block">CONTRATO {row.number}</span>
+                    <span className="mt-1 block font-medium [overflow-wrap:anywhere]">
+                      {row.title}
+                    </span>
+                    <span className="mt-0.5 block text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400">
+                      {[row.clientName, row.dateLine].filter((part) => part !== null).join(' · ')}
+                    </span>
+                  </span>
+                  <Badge
+                    classes={
+                      QUOTE_STATUS_BADGES[
+                        row.status === 'signed'
+                          ? 'accepted'
+                          : row.status === 'canceled'
+                            ? 'canceled'
+                            : 'sent'
+                      ]
+                    }
+                    className="shrink-0 self-start"
+                  >
+                    {row.statusLabel}
+                  </Badge>
+                </NextLink>
+              </li>
+            ))}
+          </ul>
+        )
       ) : rows.length === 0 ? (
         <Card className="mt-5" data-testid="portal-quotes-empty">
           <EmptyState title={M.portalEmptyTitle}>{M.portalEmpty}</EmptyState>

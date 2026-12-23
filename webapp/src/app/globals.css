@@ -157,6 +157,21 @@
     }
   }
 
+  /*
+   * O rodapé do editor do orçamento (`data-quote-footer`, passo C10b) fica preso embaixo com o
+   * total e os botões: o foco que desce pelo formulário para acima dele (e, abaixo de 1024 px,
+   * acima da barra inferior do painel também).
+   */
+  html:has([data-quote-footer]) {
+    scroll-padding-bottom: calc(10rem + var(--spacing-bottomnav) + env(safe-area-inset-bottom));
+  }
+
+  @media (width >= 64rem) {
+    html:has([data-quote-footer]) {
+      scroll-padding-bottom: 7rem;
+    }
+  }
+
   @media (width < 40rem) {
     html:has([data-shell="portal"]):has([data-gallery-bar]) {
       scroll-padding-bottom: calc(

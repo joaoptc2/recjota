@@ -10,7 +10,7 @@ export const COMMERCIAL_SCREEN_MESSAGES = Object.freeze({
   hub: Object.freeze({
     subtitle: 'Orçamentos, contratos, contatos e o catálogo de serviços',
     quotesEmpty:
-      'Nenhum orçamento ainda. Enquanto o editor de orçamentos não chega, deixe pronto o catálogo de serviços e os contatos: o orçamento é montado com eles.',
+      'Nenhum orçamento ainda. Comece pelo catálogo ou crie um orçamento em branco em "Novo orçamento".',
     contractsEmpty:
       'Nenhum contrato ainda. O contrato nasce de um orçamento aceito: abra o orçamento aceito e gere o contrato a partir dele.',
     contractsEmptyFiltered: 'Nenhum contrato com estes filtros. Limpe os filtros para ver todos.',

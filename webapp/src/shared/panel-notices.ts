@@ -2,6 +2,7 @@ import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { CLOUD_MESSAGES } from './rules/cloud';
+import { AGENCY_DOCUMENT_NOTICES } from './rules/commercial/agency-screens';
 import { COMMERCIAL_MESSAGES } from './rules/commercial/messages';
 import { COMMERCIAL_SCREEN_MESSAGES } from './rules/commercial/screens';
 import { GALLERY_MESSAGES } from './rules/galleries';
@@ -54,6 +55,14 @@ export const PANEL_NOTICES = Object.freeze({
   'servico-arquivado': COMMERCIAL_MESSAGES.catalog.archived,
   'contato-criado': COMMERCIAL_SCREEN_MESSAGES.leads.created,
   'contato-excluido': COMMERCIAL_SCREEN_MESSAGES.leads.erasedNotice,
+  // Orçamento e contrato (Fase 3, ESPEC-FASES-2-4 G.2.2 e G.2.4; passo C10b).
+  'orcamento-criado': AGENCY_DOCUMENT_NOTICES.quoteCreated,
+  'orcamento-nova-versao': AGENCY_DOCUMENT_NOTICES.quoteRevised,
+  'orcamento-descartado': AGENCY_DOCUMENT_NOTICES.quoteDiscarded,
+  'contrato-criado': AGENCY_DOCUMENT_NOTICES.contractCreated,
+  'contrato-enviado-assine': AGENCY_DOCUMENT_NOTICES.contractSentSignNow,
+  'contrato-enviado': AGENCY_DOCUMENT_NOTICES.contractSentWaiting,
+  'contrato-corrigido': AGENCY_DOCUMENT_NOTICES.contractCorrected,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
