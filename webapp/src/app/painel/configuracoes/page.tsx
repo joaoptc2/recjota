@@ -21,6 +21,7 @@ import { InviteForm } from '@/components/users/invite-form';
 import { RoleForm } from '@/components/users/role-form';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { canSeeCommercialSettings } from '@/server/modules/commercial/pages';
+import { financeAccess } from '@/server/modules/finance/pages';
 import { loadGalleryWatermarkSettings } from '@/server/modules/galleries/pages';
 import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -32,6 +33,7 @@ import {
   listPendingInvitations,
 } from '@/server/modules/users/queries';
 import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
+import { FINANCE_ROUTES } from '@/shared/finance-view';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 
@@ -146,6 +148,26 @@ export default async function SettingsPage() {
                     prefetch={false}
                   >
                     {COMMERCIAL_SCREEN_MESSAGES.settings.settingsLink}
+                  </LinkButton>
+                </div>
+              </section>
+            )}
+
+            {/* Financeiro (ESPEC-FASES-2-4, H.7 e A.18; passo F4-10): contas, categorias, Pix,
+                imposto e lembretes ficam em /painel/financeiro/configuracoes. */}
+            {financeAccess(ctx).canViewAll && (
+              <section className="card" aria-labelledby="financeiro" data-testid="settings-finance">
+                <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                  <h2 id="financeiro" className="text-sm font-semibold">
+                    Financeiro
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Contas, categorias, chave Pix, imposto e lembretes de cobrança.
+                  </p>
+                </header>
+                <div className="p-4">
+                  <LinkButton href={FINANCE_ROUTES.settings} variant="secondary" prefetch={false}>
+                    Abrir configurações do financeiro
                   </LinkButton>
                 </div>
               </section>

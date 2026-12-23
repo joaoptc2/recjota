@@ -44,6 +44,7 @@ const EVERYTHING = [
   'campaigns',
   'briefs',
   'commercial',
+  'finance',
   'reports',
   'integrations',
   'settings',
@@ -82,6 +83,19 @@ describe('menu do painel por papel (o que a página abre, o menu mostra)', () =>
     expect(canOpenAgencyArea(contextFor(RoleName.ClientAdmin, UserType.Client), 'commercial')).toBe(
       false,
     );
+  });
+
+  it('Financeiro: owner e admin (finance.view) e gestor (finance.receivables, só A receber); criador, sem papel e cliente, não (ESPEC-FASES-2-4 A.18, H.4)', () => {
+    for (const role of [RoleName.Owner, RoleName.Admin, RoleName.Gestor]) {
+      expect(canOpenAgencyArea(contextFor(role), 'finance')).toBe(true);
+    }
+    expect(agencyNavigationFor(contextFor(RoleName.Criador))).not.toContain('finance');
+    expect(canOpenAgencyArea(contextFor(null), 'finance')).toBe(false);
+    expect(canOpenAgencyArea(contextFor(RoleName.ClientAdmin, UserType.Client), 'finance')).toBe(
+      false,
+    );
+    // A barra inferior do celular continua com os 4 primeiros (o Financeiro fica no menu ≡).
+    expect(agencyNavigationFor(contextFor(RoleName.Owner)).indexOf('finance')).toBeGreaterThan(3);
   });
 
   it('criador vê Galerias (galleries.view; ESPEC-FASES-2-4 F.4); sem papel, não', () => {

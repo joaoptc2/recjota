@@ -19,6 +19,7 @@ import {
   SquareCheckBig,
   Sun,
   Users,
+  Wallet,
 } from 'lucide-react';
 
 /**
@@ -47,6 +48,8 @@ export const ICONS = {
   commercial: Handshake,
   /** Contratos no portal: orçamentos e contratos do cliente (Fase 3, ESPEC-FASES-2-4 A.18, B25). */
   contracts: Signature,
+  /** Financeiro: a receber, a pagar, fee e fluxo (Fase 4, ESPEC-FASES-2-4 A.18, B25). */
+  finance: Wallet,
   menu: Menu,
   theme: Sun,
   logout: LogOut,

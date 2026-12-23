@@ -26,6 +26,8 @@ describe('navegação do painel e do portal', () => {
       ['Briefings', '/painel/briefings', 'briefs'],
       // Fase 3 (comercial): depois de Briefings, com o ícone Handshake (ESPEC-FASES-2-4 A.18).
       ['Comercial', '/painel/comercial', 'commercial'],
+      // Fase 4 (financeiro): depois de Comercial, com o ícone Wallet (ESPEC-FASES-2-4 A.18).
+      ['Financeiro', '/painel/financeiro', 'finance'],
       ['Relatórios', '/painel/relatorios', 'reports'],
       ['Integrações', '/painel/integracoes', 'integrations'],
       ['Configurações', '/painel/configuracoes', 'settings'],

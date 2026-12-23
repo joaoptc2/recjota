@@ -24,6 +24,9 @@ export const AGENCY_NAV = [
   // Comercial (Fase 3, ESPEC-FASES-2-4 A.18 e G.6): orçamentos, contratos, contatos e catálogo
   // num item só, depois de Briefings; fora da barra inferior do celular.
   { key: 'commercial', label: 'Comercial', href: '/painel/comercial', icon: 'commercial' },
+  // Financeiro (Fase 4, ESPEC-FASES-2-4 A.18 e H.7): depois de Comercial, antes de Relatórios; o
+  // gestor cai em A receber. Fora da barra inferior do celular (fica no menu ≡).
+  { key: 'finance', label: 'Financeiro', href: '/painel/financeiro', icon: 'finance' },
   { key: 'reports', label: 'Relatórios', href: '/painel/relatorios', icon: 'reports' },
   { key: 'integrations', label: 'Integrações', href: '/painel/integracoes', icon: 'integrations' },
   { key: 'settings', label: 'Configurações', href: '/painel/configuracoes', icon: 'settings' },
