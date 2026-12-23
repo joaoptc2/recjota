@@ -238,12 +238,12 @@ test('client_admin demo entra no portal com a marca do cliente e nada técnico',
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
   // Barra inferior do celular: Seu painel, Calendário, Aprovações e Fotos
-  // (ESPEC-FASES-2-4 E.1 I2); Relatórios fica no menu. No desktop a lateral
-  // mostra todos os itens com link.
+  // (ESPEC-FASES-2-4 E.1 I2); Contratos (só client_admin, Fase 3) e Relatórios
+  // ficam no menu. No desktop a lateral mostra todos os itens com link.
   await expect(nav.getByRole('link')).toHaveText(
     isMobile(page)
       ? ['Seu painel', 'Calendário', 'Aprovações', 'Fotos']
-      : ['Seu painel', 'Calendário', 'Aprovações', 'Fotos', 'Relatórios'],
+      : ['Seu painel', 'Calendário', 'Aprovações', 'Fotos', 'Contratos', 'Relatórios'],
   );
   for (const technical of ['Integrações', 'Configurações', 'Clientes']) {
     await expect(page.getByText(technical, { exact: true })).toHaveCount(0);
