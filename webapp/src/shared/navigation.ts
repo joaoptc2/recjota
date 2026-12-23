@@ -21,6 +21,9 @@ export const AGENCY_NAV = [
   // depois de Tarefas, para a barra inferior (os 4 primeiros) não mudar.
   { key: 'campaigns', label: 'Campanhas', href: '/painel/campanhas', icon: 'campaigns' },
   { key: 'briefs', label: 'Briefings', href: '/painel/briefings', icon: 'briefs' },
+  // Comercial (Fase 3, ESPEC-FASES-2-4 A.18 e G.6): orçamentos, contratos, contatos e catálogo
+  // num item só, depois de Briefings; fora da barra inferior do celular.
+  { key: 'commercial', label: 'Comercial', href: '/painel/comercial', icon: 'commercial' },
   { key: 'reports', label: 'Relatórios', href: '/painel/relatorios', icon: 'reports' },
   { key: 'integrations', label: 'Integrações', href: '/painel/integracoes', icon: 'integrations' },
   { key: 'settings', label: 'Configurações', href: '/painel/configuracoes', icon: 'settings' },

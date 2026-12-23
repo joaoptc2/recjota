@@ -9,7 +9,7 @@ import { QuoteDiscountKind } from '../enums/quote-discount-kind';
 import { QuoteStatus } from '../enums/quote-status';
 import { ReportedAcceptanceChannel } from '../enums/reported-acceptance-channel';
 import { ServiceUnit } from '../enums/service-unit';
-import { parseBrDocument } from '../rules/br-document';
+import { BR_DOCUMENT_MESSAGES, parseBrDocument } from '../rules/br-document';
 import { parseDayKey } from '../rules/calendar';
 import { QUOTE_CONDITION_KEYS, QUOTE_CONDITION_LIMITS } from '../rules/commercial/conditions';
 import {
@@ -495,9 +495,10 @@ export const convertLeadSchema = z
     leadUlid: ref(),
     mode: choice(['create', 'link'] as const),
     clientUlid: optionalLine(26),
-    name: requiredLine(2, 120, 'Informe o nome do cliente.'),
+    // Nome e CPF/CNPJ só valem em "Criar cliente": em "Vincular", o cliente já existe (C4).
+    name: optionalLine(120),
     legalName: optionalLine(160),
-    document: requiredDocument(),
+    document: optionalDocument,
     timezone: requiredLine(3, 64, M.invalidChoice),
     grantAccessToOwner: checkbox,
     lockVersion: lockVersion(),
@@ -505,6 +506,12 @@ export const convertLeadSchema = z
   .superRefine((data, context) => {
     if (data.mode === 'link' && data.clientUlid === null) {
       context.addIssue({ code: 'custom', path: ['clientUlid'], message: M.invalidChoice });
+    }
+    if (data.mode === 'create' && (data.name === null || [...data.name].length < 2)) {
+      context.addIssue({ code: 'custom', path: ['name'], message: 'Informe o nome do cliente.' });
+    }
+    if (data.mode === 'create' && data.document === null) {
+      context.addIssue({ code: 'custom', path: ['document'], message: BR_DOCUMENT_MESSAGES.empty });
     }
   });
 export type ConvertLeadData = z.output<typeof convertLeadSchema>;

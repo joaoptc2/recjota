@@ -2,6 +2,8 @@ import { APPROVAL_MESSAGES } from './rules/approvals';
 import { BRIEF_MESSAGES } from './rules/briefs';
 import { CAMPAIGN_MESSAGES } from './rules/campaigns';
 import { CLOUD_MESSAGES } from './rules/cloud';
+import { COMMERCIAL_MESSAGES } from './rules/commercial/messages';
+import { COMMERCIAL_SCREEN_MESSAGES } from './rules/commercial/screens';
 import { GALLERY_MESSAGES } from './rules/galleries';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LGPD_MESSAGES } from './rules/lgpd';
@@ -47,6 +49,11 @@ export const PANEL_NOTICES = Object.freeze({
   // Galerias (Fase 2, ESPEC-FASES-2-4 F.2.1-A e I).
   'galeria-criada': GALLERY_MESSAGES.created,
   'galeria-excluida': 'Galeria excluída. As fotos continuam na biblioteca do cliente.',
+  // Comercial (Fase 3, ESPEC-FASES-2-4 G.2.1 e G.2.2; passo C10a): catálogo e contatos.
+  'servico-criado': COMMERCIAL_MESSAGES.catalog.saved,
+  'servico-arquivado': COMMERCIAL_MESSAGES.catalog.archived,
+  'contato-criado': COMMERCIAL_SCREEN_MESSAGES.leads.created,
+  'contato-excluido': COMMERCIAL_SCREEN_MESSAGES.leads.erasedNotice,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 

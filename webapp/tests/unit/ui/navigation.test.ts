@@ -24,6 +24,8 @@ describe('navegação do painel e do portal', () => {
       // Telas do webapp (no Laravel não havia tela de campanhas nem de briefings).
       ['Campanhas', '/painel/campanhas', 'campaigns'],
       ['Briefings', '/painel/briefings', 'briefs'],
+      // Fase 3 (comercial): depois de Briefings, com o ícone Handshake (ESPEC-FASES-2-4 A.18).
+      ['Comercial', '/painel/comercial', 'commercial'],
       ['Relatórios', '/painel/relatorios', 'reports'],
       ['Integrações', '/painel/integracoes', 'integrations'],
       ['Configurações', '/painel/configuracoes', 'settings'],

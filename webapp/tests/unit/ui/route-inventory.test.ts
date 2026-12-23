@@ -44,8 +44,17 @@ const FORBIDDEN_FRAGMENT =
 /** Segmentos curtos que só valem inteiros ("eu", "me"): por substring pegariam qualquer palavra. */
 const FORBIDDEN_SEGMENT = /^(?:eu|me|meu|minha|meus|minhas)$/i;
 
-/** As únicas rotas com um desses pedaços que são do Laravel: a recuperação de senha. */
-const ALLOWED_ROUTES = new Set(['/esqueci-a-senha', '/redefinir-senha/[token]']);
+/**
+ * As únicas rotas com um desses pedaços: a recuperação de senha (do Laravel) e os contatos em
+ * negociação do Comercial (Fase 3, ESPEC-FASES-2-4 G.6: "contatos" contém "conta", mas é a lista
+ * de quem pediu orçamento, não tela de conta do usuário).
+ */
+const ALLOWED_ROUTES = new Set([
+  '/esqueci-a-senha',
+  '/redefinir-senha/[token]',
+  '/painel/comercial/contatos/novo',
+  '/painel/comercial/contatos/[ulid]',
+]);
 
 function suspiciousRoutes(all: string[]): string[] {
   return all.filter(

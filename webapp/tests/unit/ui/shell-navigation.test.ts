@@ -43,13 +43,14 @@ const EVERYTHING = [
   'tasks',
   'campaigns',
   'briefs',
+  'commercial',
   'reports',
   'integrations',
   'settings',
 ];
 
 describe('menu do painel por papel (o que a página abre, o menu mostra)', () => {
-  it('owner e admin veem as doze áreas', () => {
+  it('owner e admin veem todas as áreas do menu', () => {
     expect(agencyNavigationFor(contextFor(RoleName.Owner))).toEqual(EVERYTHING);
     expect(agencyNavigationFor(contextFor(RoleName.Admin))).toEqual(EVERYTHING);
   });
@@ -70,6 +71,17 @@ describe('menu do painel por papel (o que a página abre, o menu mostra)', () =>
   it('criador vê Tarefas, Campanhas e Briefings (tasks.view, posts.view, briefs.view; POSTS-159)', () => {
     const keys = agencyNavigationFor(contextFor(RoleName.Criador));
     expect(keys).toEqual(expect.arrayContaining(['tasks', 'campaigns', 'briefs']));
+  });
+
+  it('Comercial: owner, admin e gestor (commercial.view); criador, sem papel e cliente, não (ESPEC-FASES-2-4 A.18)', () => {
+    for (const role of [RoleName.Owner, RoleName.Admin, RoleName.Gestor]) {
+      expect(canOpenAgencyArea(contextFor(role), 'commercial')).toBe(true);
+    }
+    expect(agencyNavigationFor(contextFor(RoleName.Criador))).not.toContain('commercial');
+    expect(canOpenAgencyArea(contextFor(null), 'commercial')).toBe(false);
+    expect(canOpenAgencyArea(contextFor(RoleName.ClientAdmin, UserType.Client), 'commercial')).toBe(
+      false,
+    );
   });
 
   it('criador vê Galerias (galleries.view; ESPEC-FASES-2-4 F.4); sem papel, não', () => {
