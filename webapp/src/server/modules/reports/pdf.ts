@@ -1,7 +1,7 @@
 import 'server-only';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { type Browser, chromium } from 'playwright-core';
+import type { Browser, BrowserType } from 'playwright-core';
 import { getEnv } from '@/server/lib/env';
 
 /**
@@ -81,19 +81,33 @@ export const PDF_MARGINS = Object.freeze({
 });
 
 /**
+ * O `playwright-core` só é carregado quando um PDF é gerado (no worker), nunca ao importar este
+ * módulo. O servidor web importa este arquivo por tabela (Saúde do sistema → `retryFailedJob` →
+ * `commercial/pdf-job` → `documents/render`, por `PdfRenderError` e pelos tipos), e o
+ * `playwright-core`, ao ser avaliado, lê o próprio `browsers.json`, que o rastreamento do
+ * standalone não copia: com o import estático, toda página que chegava aqui (Configurações) caía
+ * em erro na imagem Docker e no e2e, que roda o standalone fora da árvore do projeto. O web não
+ * gera PDF (não tem Chromium); quem gera é o worker, que tem o pacote inteiro.
+ */
+async function loadChromium(): Promise<BrowserType> {
+  const { chromium } = await import('playwright-core');
+  return chromium;
+}
+
+/**
  * O executável do Chromium: `PLAYWRIGHT_CHROMIUM_PATH` (a imagem Docker define
  * `/usr/bin/chromium`); fora dela, o do Playwright instalado (o CI) ou o pré-instalado em
  * `PLAYWRIGHT_BROWSERS_PATH`. Sem nenhum, `null`.
  */
-export function resolveChromiumExecutable(
+export async function resolveChromiumExecutable(
   env: Readonly<Record<string, string | undefined>> = process.env,
-): string | null {
+): Promise<string | null> {
   const configured = getEnv().PLAYWRIGHT_CHROMIUM_PATH?.trim();
   if (configured) {
     return configured;
   }
   try {
-    const bundled = chromium.executablePath();
+    const bundled = (await loadChromium()).executablePath();
     if (bundled !== '' && existsSync(bundled)) {
       return bundled;
     }
@@ -141,13 +155,21 @@ export class ChromiumPdfRenderer implements PdfRenderer {
     const timeouts = { ...PDF_TIMEOUTS, ...this.options.timeouts };
     const executablePath =
       this.options.executablePath === undefined
-        ? resolveChromiumExecutable()
+        ? await resolveChromiumExecutable()
         : this.options.executablePath;
     if (executablePath === null) {
       throw new PdfRenderError(
         'browser_missing',
         'Chromium não encontrado: defina PLAYWRIGHT_CHROMIUM_PATH (na imagem Docker, /usr/bin/chromium).',
       );
+    }
+    // Antes do prazo: carregado dentro dele, um prazo estourado no meio do carregamento abriria o
+    // navegador depois do `close()` e ninguém o fecharia.
+    let chromium: BrowserType;
+    try {
+      chromium = await loadChromium();
+    } catch (error) {
+      throw new PdfRenderError('launch', 'Não foi possível abrir o Chromium.', { cause: error });
     }
     let launching: Promise<Browser> | null = null;
     let closing: Promise<void> | null = null;

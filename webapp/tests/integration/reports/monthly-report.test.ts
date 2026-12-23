@@ -183,7 +183,7 @@ function pdftotext(pdf: Buffer): string | null {
   }
 }
 
-const chromium = resolveChromiumExecutable();
+const chromium = await resolveChromiumExecutable();
 
 /** Processos do Chromium filhos diretos deste processo de teste (deve ficar vazio). */
 function chromiumChildren(): string[] {

@@ -33,7 +33,7 @@ function popplerTool(tool: 'pdftotext' | 'pdffonts', pdf: Buffer, args: string[]
   }
 }
 
-const chromium = resolveChromiumExecutable();
+const chromium = await resolveChromiumExecutable();
 
 describe('orçamento em PDF pelo Chromium', () => {
   it.skipIf(chromium === null && !isCi())(

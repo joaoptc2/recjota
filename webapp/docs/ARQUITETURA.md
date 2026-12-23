@@ -7049,6 +7049,14 @@ intacto.
   nada na rede; se tentasse, o job registra quantas foram bloqueadas.
   `setContent` → `page.pdf` A4, margens 22 mm × 18 mm (as do Blade),
   `printBackground`, rodapé por `footerTemplate` em toda página.
+- O pacote só é carregado ao gerar o PDF (`import('playwright-core')` dentro do
+  renderizador, antes do prazo total); em `src` ele só aparece como
+  `import type`. O servidor web chega a este módulo por tabela (Saúde do
+  sistema → `retryFailedJob` → `commercial/pdf-job` → `documents/render`), e o
+  `playwright-core` avaliado lê o próprio `browsers.json`, que o rastreamento
+  do standalone não copia: com o import estático a página de Configurações caía
+  em erro na imagem e no e2e. O web não gera PDF; o worker gera. Guardado por
+  `tests/unit/repo/playwright-core-lazy.test.ts`.
 - Prazos explícitos (`PDF_TIMEOUTS`): abrir 15 s, conteúdo 10 s, PDF 20 s e
   **35 s no total** (abaixo dos 48 s do encerramento do worker, seção 6); o
   prazo total fecha o navegador. O navegador é fechado sempre (`finally`),
