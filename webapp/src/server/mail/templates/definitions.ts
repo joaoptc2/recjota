@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
+import { commercialTemplates } from './commercial-definitions';
 import { define } from './define';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
@@ -269,6 +270,8 @@ export const mailTemplates = {
   ...galleryTemplates,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   ...otpTemplates,
+  // Orçamento (ESPEC-FASES-2-4, G.7; passos C5 e C6)
+  ...commercialTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

@@ -23,6 +23,7 @@ import {
   ServiceUnavailableError,
 } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
+import { reopenFailedCommercialPdf } from '@/server/modules/commercial/pdf-job';
 import { reopenFailedGalleryZip } from '@/server/modules/galleries/downloads';
 import { reopenFailedReportRequest } from '@/server/modules/reports/records';
 import {
@@ -123,6 +124,12 @@ export async function retryFailedJob(
       // liberação nova ou outro .zip ativo → o job só sai da lista (mesma mensagem do PDF).
       const data = parseJobPayload(JobName.BuildGalleryZip, job.data);
       reportResolved = (await reopenFailedGalleryZip(data.downloadId, new Date())) === 'resolved';
+    }
+    if (job.name === JobName.RenderCommercialPdf) {
+      // PDF do comercial (ESPEC-FASES-2-4, A.7; passo C5): o PDF falho volta a `pending` antes de
+      // reenfileirar; já pronto (outro job gerou) ou linha apagada → o job só sai da lista.
+      const data = parseJobPayload(JobName.RenderCommercialPdf, job.data);
+      reportResolved = (await reopenFailedCommercialPdf(data)) === 'resolved';
     }
     await withTimeout(job.retry('failed'), Math.max(1, deadline - Date.now()));
   } catch (error) {

@@ -7,6 +7,15 @@ import { ApprovalDeadlineMail } from './templates/approval-deadline';
 import { ApprovalDecidedMail } from './templates/approval-decided';
 import { ApprovalRequestedMail } from './templates/approval-requested';
 import {
+  QuoteAcceptedAgencyMail,
+  QuoteAcceptedReceiptMail,
+  QuoteCanceledMail,
+  QuoteChangeRequestedMail,
+  QuoteDeclinedAgencyMail,
+  QuoteRenewalRequestedMail,
+  QuoteSentMail,
+} from './templates/commercial-mails';
+import {
   type MailAttachmentRef,
   type MailTemplateData,
   type MailTemplateName,
@@ -73,6 +82,14 @@ const components: Components = {
   'gallery-expiring': GalleryExpiringMail,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   'email-otp': EmailOtpMail,
+  // Orçamento (ESPEC-FASES-2-4, G.7; passos C5 e C6)
+  'quote-sent': QuoteSentMail,
+  'quote-accepted-receipt': QuoteAcceptedReceiptMail,
+  'quote-accepted-agency': QuoteAcceptedAgencyMail,
+  'quote-declined-agency': QuoteDeclinedAgencyMail,
+  'quote-change-requested': QuoteChangeRequestedMail,
+  'quote-renewal-requested': QuoteRenewalRequestedMail,
+  'quote-canceled': QuoteCanceledMail,
 };
 
 export interface RenderedMail {

@@ -8,6 +8,7 @@ import { processSendMail } from '@/server/mail/processor';
 import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { runCloudImport } from '@/server/modules/cloud/import';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
+import { renderCommercialPdf } from '@/server/modules/commercial/pdf-job';
 import { buildGalleryZip } from '@/server/modules/galleries/downloads';
 import { generateGalleryProof } from '@/server/modules/galleries/proofs';
 import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/galleries/routines';
@@ -193,4 +194,7 @@ export const processors: ProcessorRegistry = {
   // Saúde do sistema e retenção (Fase D, passo D3a; ARQUITETURA, seção 29).
   [JobName.CleanupLogs]: (_data, { logger }) => runLogRetention({ now: new Date(), logger }),
   [JobName.Heartbeat]: (_data, { logger }) => runHeartbeat({ logger }),
+  // Comercial: PDF da versão enviada e do comprovante do aceite (fila `reports`, um Chromium por
+  // vez; ESPEC-FASES-2-4, G.7; passo C5). Falha do Chromium marca `failed` e vai para "Jobs falhados".
+  [JobName.RenderCommercialPdf]: (data, { logger }) => renderCommercialPdf(data, logger),
 };
