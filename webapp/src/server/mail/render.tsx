@@ -32,6 +32,7 @@ import {
   SocialAccountExpiredMail,
   SystemAlertMail,
 } from './templates/operational-mails';
+import { EmailOtpMail } from './templates/otp-mail';
 import { PasswordResetMail } from './templates/password-reset';
 import { UserInvitedMail } from './templates/user-invited';
 
@@ -70,6 +71,8 @@ const components: Components = {
   'gallery-zip-ready': GalleryZipReadyMail,
   'gallery-reminder': GalleryReminderMail,
   'gallery-expiring': GalleryExpiringMail,
+  // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
+  'email-otp': EmailOtpMail,
 };
 
 export interface RenderedMail {

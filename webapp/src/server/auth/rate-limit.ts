@@ -111,6 +111,39 @@ export const RATE_LIMITS = Object.freeze({
   galleryDownload: { name: 'gallery-download', max: 600, windowMs: HOUR },
   /** Pedido do .zip por galeria: 5 por hora. */
   galleryZip: { name: 'gallery-zip', max: 5, windowMs: HOUR },
+  /*
+   * Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2), compartilhado pelas áreas: envio por alvo
+   * (link, signatário ou desafio do portal), por e-mail e por IP, e conferência por IP. Reservados
+   * antes do trabalho (`reserveOtpSendLimits`); a validação que falha devolve as vagas.
+   */
+  /** Envio de código por alvo: 3 a cada 15 minutos. */
+  otpSendLink: { name: 'otp-send-link', max: 3, windowMs: 15 * MINUTE },
+  /** Envio de código por e-mail: 6 por hora. */
+  otpSendEmail: { name: 'otp-send-email', max: 6, windowMs: HOUR },
+  /** Envio de código por IP: 10 por hora. */
+  otpSendIp: { name: 'otp-send-ip', max: 10, windowMs: HOUR },
+  /** Conferência de código por IP: 20 a cada 15 minutos. */
+  otpVerifyIp: { name: 'otp-verify-ip', max: 20, windowMs: 15 * MINUTE },
+  /*
+   * Comercial (ESPEC-FASES-2-4, G.8, item 3; passo C2): páginas e ações dos links de orçamento e
+   * contrato, verificação pública, envio do orçamento, código da agência e anexos.
+   */
+  /** Abrir `/orcamento/<token>` e `/contrato/<token>` por IP: 60 por hora. */
+  commercialLinkIp: { name: 'commercial-link-ip', max: 60, windowMs: HOUR },
+  /** Requisições por link (página e ações): 120 por hora. */
+  commercialLinkPerLink: { name: 'commercial-link', max: 120, windowMs: HOUR },
+  /** CPF digitado para conferir o do signatário, por link: 5 por hora. */
+  documentConfirmLink: { name: 'document-confirm-link', max: 5, windowMs: HOUR },
+  /** "Pedir ajuste", "Não vou seguir" e "Pedir versão atualizada" por link: 5 por dia. */
+  commercialPublicAction: { name: 'commercial-public-action', max: 5, windowMs: 24 * HOUR },
+  /** "Enviar orçamento" por usuário: 30 a cada 10 minutos. */
+  quoteSend: { name: 'quote-send', max: 30, windowMs: 10 * MINUTE },
+  /** Código da assinatura pela agência, por usuário: 5 por hora. */
+  agencyOtp: { name: 'agency-otp', max: 5, windowMs: HOUR },
+  /** Anexos do comercial (`/api/anexos/enviar`) por usuário: 20 por hora. */
+  commercialUpload: { name: 'commercial-upload', max: 20, windowMs: HOUR },
+  /** `/verificar/<código>` por IP: 30 por hora. */
+  verifyDocumentIp: { name: 'verify-document-ip', max: 30, windowMs: HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

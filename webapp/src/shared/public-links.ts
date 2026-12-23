@@ -5,8 +5,17 @@
  * emite e confere os tokens; o proxy aplica `publicTokenHeaders()` nestes prefixos.
  */
 
-/** Prefixos das páginas de token (cabeçalhos `no-referrer`/`noindex`/`DENY` no proxy). */
-export const PUBLIC_TOKEN_PREFIXES = Object.freeze(['/galeria/'] as const);
+/**
+ * Prefixos das páginas de token (cabeçalhos `no-referrer`/`noindex`/`DENY` no proxy): galeria
+ * (Fase 2); orçamento, contrato e verificação do documento assinado (Fase 3, passo C2).
+ */
+export const PUBLIC_TOKEN_PREFIXES = Object.freeze([
+  '/galeria/',
+  // Fase 3 (comercial, C2)
+  '/orcamento/',
+  '/contrato/',
+  '/verificar/',
+] as const);
 
 /** O caminho é de uma página de token? */
 export function isPublicTokenPath(pathname: string): boolean {

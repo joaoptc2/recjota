@@ -16,6 +16,7 @@ import {
   serviceCatalogItems,
 } from '@/server/db/schema';
 import { sha256Hex } from '@/server/lib/crypto';
+import { commercialEventHash } from '@/server/modules/commercial/events';
 import {
   AcceptanceChannel,
   BillingKind,
@@ -40,7 +41,6 @@ import {
   emptyParty,
   type PartySnapshot,
 } from '@/shared/rules/commercial/party';
-import { CHAIN_GENESIS, canonicalJson, chainHash } from '@/shared/rules/evidence';
 import { SITE } from '@/shared/site';
 import {
   createClient,
@@ -594,8 +594,9 @@ export async function createOtpChallenge(
 }
 
 /**
- * Evento encadeado da trilha de um orçamento: lê o último da mesma chave e grava `seq + 1` com
- * `hash = chainHash(prev ?? GENESIS, canonicalJson(payload))` (o mesmo cálculo do C2).
+ * Evento encadeado da trilha de um orçamento: lê o último da mesma chave e grava `seq + 1` com o
+ * mesmo hash de `appendCommercialEvent` (`commercialEventHash`, C2): fora do hash ficam o autor e as
+ * FKs, que podem virar nulo.
  */
 export async function createCommercialEvent(
   attrs: {
@@ -617,16 +618,18 @@ export async function createCommercialEvent(
   const seq = (last?.seq ?? 0) + 1;
   const type = attrs.type ?? 'quote.created';
   const occurredAt = new Date();
-  const payload = {
+  const prev = last?.hash ?? null;
+  const hash = commercialEventHash(prev, {
     documentKey,
     seq,
     type,
     actorKind: CommercialActorKind.User,
     actorLabel: 'Equipe',
+    ip: null,
+    userAgent: null,
     data: attrs.data ?? {},
-    occurredAt: occurredAt.toISOString(),
-  };
-  const prev = last?.hash ?? null;
+    occurredAt,
+  });
   return first(
     await db
       .insert(commercialEvents)
@@ -641,7 +644,7 @@ export async function createCommercialEvent(
         data: attrs.data ?? {},
         occurredAt,
         prevHash: prev,
-        hash: chainHash(prev ?? CHAIN_GENESIS, canonicalJson(payload)),
+        hash,
       })
       .returning(),
     'evento comercial',

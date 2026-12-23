@@ -43,6 +43,12 @@ export const SENSITIVE_KEYS = [
   'pin',
   'encrypted',
   'token_hash',
+  // Código por e-mail (ESPEC-FASES-2-4, A.5 e C-1; passo C2): o código em si (`otp`, `otpCode`,
+  // `otp_code`) e o HMAC dele (`code_hmac`, `hmac`). O código nunca vai para o log com a chave
+  // `code`, que só é redigida com 32 caracteres ou mais.
+  'otp',
+  'otp_code',
+  'hmac',
 ] as const;
 
 /**

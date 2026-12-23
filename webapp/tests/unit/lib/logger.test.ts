@@ -117,6 +117,21 @@ describe('isSensitiveKey', () => {
     });
   });
 
+  it('código por e-mail e o HMAC dele (ESPEC-FASES-2-4, A.5 e C-1; passo C2)', () => {
+    for (const key of ['otp', 'otpCode', 'otp_code', 'code_hmac', 'codeHmac', 'hmac', 'otps']) {
+      expect(isSensitiveKey(key), key).toBe(true);
+    }
+    // O que só parece: contadores e datas do desafio, o ULID e o hash do documento saem.
+    for (const key of ['attempts', 'max_attempts', 'expires_at', 'challengeUlid', 'stop']) {
+      expect(isSensitiveKey(key), key).toBe(false);
+    }
+    expect(
+      redactDeep({ challenge: { otpCode: '123456', code_hmac: 'a'.repeat(64), attempts: 2 } }),
+    ).toEqual({ challenge: { otpCode: REDACTED, code_hmac: REDACTED, attempts: 2 } });
+    // Um código de 6 dígitos na chave `code` não é redigido: por isso ele nunca vai nela.
+    expect(isSensitiveEntry('code', '123456')).toBe(false);
+  });
+
   it('auth e code dependem do valor: texto secreto sai, objeto e código de erro ficam', () => {
     expect(isSensitiveEntry('auth', 'chave-de-push')).toBe(true);
     expect(isSensitiveEntry('auth', { user: 'smtp-user', pass: 'x' })).toBe(false);

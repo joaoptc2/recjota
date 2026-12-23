@@ -52,6 +52,25 @@ describe('Caddyfile: log de acesso sem os tokens do caminho (log_sem_segredos)',
     expect(redact('//primeiro-acesso?chave=SEGREDO')).toBe('/primeiro-acesso?[REDACTED]');
   });
 
+  it('redige os links do comercial: orçamento, contrato e verificação (passo C2)', () => {
+    expect(redact('/orcamento/AAAA1111')).toBe('/orcamento/[REDACTED]');
+    expect(redact('/orcamento/AAAA1111/pdf')).toBe('/orcamento/[REDACTED]');
+    expect(redact('/contrato/BBBB2222?x=1')).toBe('/contrato/[REDACTED]');
+    expect(redact('/verificar/ABCD-EFGH-JKMN-PQRS')).toBe('/verificar/[REDACTED]');
+    expect(redact('//orcamento/AAAA1111')).toBe('/orcamento/[REDACTED]');
+    expect(redact('/api/anexos/enviar?alvo=quote_acceptance&id=01J0')).toBe(
+      '/api/anexos/enviar?[REDACTED]',
+    );
+    // A página de digitar o código (sem nada depois) e as telas do painel ficam como estão.
+    for (const uri of ['/verificar', '/painel/comercial/orcamentos/01J0000000000000000000ABCD']) {
+      expect(redact(uri)).toBe(uri);
+    }
+    const script = readFileSync(`${root}scripts/check-caddy-logs.sh`, 'utf8');
+    for (const prefix of ['/orcamento/', '/contrato/', '/verificar/']) {
+      expect(script).toContain(`"uri":"${prefix}[REDACTED]"`);
+    }
+  });
+
   it('não mexe no que não tem segredo', () => {
     for (const uri of ['/painel', '/painel/galerias/01J0000000000000000000ABCD', '/', '//painel']) {
       expect(redact(uri)).toBe(uri);

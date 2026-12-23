@@ -235,10 +235,12 @@ export const config = {
       // e o envio de mídia: o proxy guarda em memória o corpo de toda
       // requisição que passa por ele (até `proxyClientMaxBodySize`, 3 MB) e
       // corta o resto em silêncio; o envio (até 100 MB) vai em stream direto
-      // para o disco (src/app/api/midia/enviar/route.ts). Sem o proxy, essa
-      // resposta (JSON) fica sem os cabeçalhos de segurança das páginas.
+      // para o disco (src/app/api/midia/enviar/route.ts). O mesmo vale para o
+      // envio de anexos (Fase 3, C3: até 10 MB, src/app/api/anexos/enviar/route.ts).
+      // Sem o proxy, essas respostas (JSON) ficam sem os cabeçalhos de
+      // segurança das páginas.
       // Valor literal: o Next lê o matcher por análise estática no build.
-      source: '/((?!_next/static|_next/image|api/midia/enviar).*)',
+      source: '/((?!_next/static|_next/image|api/midia/enviar|api/anexos/enviar).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },
