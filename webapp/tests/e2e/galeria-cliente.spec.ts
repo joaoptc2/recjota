@@ -297,9 +297,12 @@ test('sem PIN: boas-vindas com "Ver as fotos"; quem sugere vê "Sugerir", nunca 
   await expect(suggest('IMG_0002.jpg')).toHaveAttribute('aria-pressed', 'false');
   await context.setOffline(false);
 
-  // Com a internet de volta, a mesma ação passa; a sugestão fica depois de recarregar.
+  // Com a internet de volta, a mesma ação passa; a sugestão fica depois de recarregar. O botão
+  // marca na hora (otimista): recarregar antes do "Sugestão salva." cancelaria o pedido ainda em
+  // voo e a sugestão não chegaria ao banco (foi o que deixou este teste instável no CI).
   await suggest('IMG_0002.jpg').click();
   await expect(suggest('IMG_0002.jpg')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('viewer-feedback')).toContainText('Sugestão salva.');
   await page.reload();
   await expect(suggest('IMG_0001.jpg')).toHaveAttribute('aria-pressed', 'true');
   await expect(suggest('IMG_0002.jpg')).toHaveAttribute('aria-pressed', 'true');
