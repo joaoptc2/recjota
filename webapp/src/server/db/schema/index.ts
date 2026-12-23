@@ -19,6 +19,8 @@ export * from './calendar';
 export * from './campaigns';
 export * from './clients';
 export * from './comments';
+export * from './commercial';
+export * from './document-sequences';
 export * from './galleries';
 export * from './media';
 export * from './metrics';

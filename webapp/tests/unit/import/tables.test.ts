@@ -56,6 +56,23 @@ const WEBAPP_ONLY_TABLES = [
   'gallery_submissions',
   'gallery_events',
   'gallery_downloads',
+  // Comercial (ESPEC-FASES-2-4, G.9 e A.16): as 15 tabelas da Fase 3, inclusive a numeração
+  // compartilhada; o importador não as olha (o `assertEmpty` só vê `TABLE_SPECS`).
+  'commercial_settings',
+  'document_sequences',
+  'service_catalog_items',
+  'commercial_leads',
+  'quotes',
+  'quote_versions',
+  'quote_items',
+  'quote_installments',
+  'commercial_links',
+  'commercial_otp_challenges',
+  'quote_acceptances',
+  'contracts',
+  'contract_versions',
+  'contract_signers',
+  'commercial_events',
 ];
 
 const webappTables = (Object.values(schema) as unknown[]).filter((value): value is PgTable =>

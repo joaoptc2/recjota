@@ -1,5 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, type ExtraConfigColumn, text, timestamp } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  check,
+  type ExtraConfigColumn,
+  integer,
+  smallint,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
 import { monotonicFactory } from 'ulid';
 
 /**
@@ -65,3 +73,28 @@ export function enumCheck(table: string, column: ExtraConfigColumn, values: read
     sql`${column} in (${sql.raw(values.map(quoteLiteral).join(', '))})`,
   );
 }
+
+/**
+ * Colunas padrão de um desafio de código por e-mail (ESPEC-FASES-2-4, A.5): cada área tem a sua
+ * tabela (`commercial_otp_challenges` na Fase 3) com estas colunas e as FKs do seu alvo. O código
+ * em si nunca é gravado: só o HMAC (`code_hmac`, zerado ao consumir ou invalidar). O e-mail é
+ * guardado em minúsculas.
+ */
+export const otpChallengeColumns = () => ({
+  email: text('email').notNull(),
+  /** `otpHmac(ulid, código)`; nulo depois de consumido ou invalidado. */
+  codeHmac: text('code_hmac'),
+  expiresAt: timestamptz('expires_at').notNull(),
+  attempts: smallint('attempts').notNull().default(0),
+  maxAttempts: smallint('max_attempts').notNull().default(5),
+  lockedAt: timestamptz('locked_at'),
+  invalidatedAt: timestamptz('invalidated_at'),
+  verifiedAt: timestamptz('verified_at'),
+  consumedAt: timestamptz('consumed_at'),
+  requestedIp: text('requested_ip'),
+  requestedUserAgent: text('requested_user_agent'),
+  ...createdAtOnly(),
+});
+
+/** `lock_version` somado pelo trigger da tabela (A.3, item 8). */
+export const lockVersionColumn = () => integer('lock_version').notNull().default(0);

@@ -9,6 +9,12 @@ import { clientPolicy } from './client';
 import { clientSettingPolicy } from './client-setting';
 import { cloudConnectionPolicy } from './cloud-connection';
 import { commentPolicy } from './comment';
+import { commercialLeadPolicy } from './commercial-lead';
+import { commercialLinkPolicy } from './commercial-link';
+import { commercialSettingsPolicy } from './commercial-settings';
+import { contractPolicy } from './contract';
+import { contractSignerPolicy } from './contract-signer';
+import { contractVersionPolicy } from './contract-version';
 import { galleryPolicy } from './gallery';
 import { galleryCommentPolicy } from './gallery-comment';
 import { galleryDownloadPolicy } from './gallery-download';
@@ -26,7 +32,10 @@ import { postMediaPolicy } from './post-media';
 import { postVersionPolicy } from './post-version';
 import { publishLogPolicy } from './publish-log';
 import { publishingQuotaPolicy } from './publishing-quota';
+import { quotePolicy } from './quote';
+import { quoteVersionPolicy } from './quote-version';
 import { reportPolicy } from './report';
+import { serviceCatalogItemPolicy } from './service-catalog-item';
 import { settingPolicy } from './setting';
 import { socialAccountPolicy } from './social-account';
 import { systemHeartbeatPolicy } from './system-heartbeat';
@@ -37,7 +46,7 @@ export type * from './records';
 /**
  * Uma policy por model do Laravel (as 26 de ../app/Policies), todas com
  * viewAny/view/create/update/delete e as ações extras de lá, mais as policies das entidades que
- * só o webapp tem (galerias na Fase 2; ESPEC-FASES-2-4, A.2). Uso:
+ * só o webapp tem (galerias na Fase 2, comercial na Fase 3; ESPEC-FASES-2-4, A.2). Uso:
  *
  *   assertCan(ctx, postPolicy, 'update', post);          // lança ForbiddenError
  *   if (can(ctx, commentPolicy, 'createInternal')) ...
@@ -52,6 +61,12 @@ export {
   clientSettingPolicy,
   cloudConnectionPolicy,
   commentPolicy,
+  commercialLeadPolicy,
+  commercialLinkPolicy,
+  commercialSettingsPolicy,
+  contractPolicy,
+  contractSignerPolicy,
+  contractVersionPolicy,
   galleryCommentPolicy,
   galleryDownloadPolicy,
   galleryItemPolicy,
@@ -69,7 +84,10 @@ export {
   postVersionPolicy,
   publishingQuotaPolicy,
   publishLogPolicy,
+  quotePolicy,
+  quoteVersionPolicy,
   reportPolicy,
+  serviceCatalogItemPolicy,
   settingPolicy,
   socialAccountPolicy,
   systemHeartbeatPolicy,
@@ -133,6 +151,16 @@ export const WEBAPP_POLICIES_BY_TABLE = Object.freeze({
   gallery_items: { policy: galleryItemPolicy },
   gallery_reviewers: { policy: galleryReviewerPolicy },
   gallery_submissions: { policy: gallerySubmissionPolicy },
+  // Comercial (Fase 3, G.4).
+  commercial_settings: { policy: commercialSettingsPolicy },
+  service_catalog_items: { policy: serviceCatalogItemPolicy },
+  commercial_leads: { policy: commercialLeadPolicy },
+  quotes: { policy: quotePolicy },
+  quote_versions: { policy: quoteVersionPolicy },
+  contracts: { policy: contractPolicy },
+  contract_versions: { policy: contractVersionPolicy },
+  contract_signers: { policy: contractSignerPolicy },
+  commercial_links: { policy: commercialLinkPolicy },
 } satisfies Record<string, WebappPolicyEntry>);
 
 /**
@@ -144,6 +172,15 @@ export const WEBAPP_TABLES_WITHOUT_POLICY = Object.freeze({
   gallery_selection_items: 'a escolha; quem decide é a GalleryPolicy (decide/share)',
   gallery_suggestions: 'sugestão; GalleryPolicy (suggest)',
   gallery_events: 'atividade; GalleryPolicy (viewActivity)',
+  // Comercial (Fase 3, G.4).
+  document_sequences:
+    'contador da numeração; só os casos de uso que numeram leem e gravam (compartilhada com a Fase 4)',
+  quote_items: 'item da versão; lido e gravado pela QuoteVersionPolicy (view/update)',
+  quote_installments: 'parcela da versão; lida e gravada pela QuoteVersionPolicy (view/update)',
+  commercial_otp_challenges:
+    'desafio do código por e-mail; só os casos de uso de aceite e assinatura leem e gravam',
+  quote_acceptances: 'evidência, lida pela view do pai (QuotePolicy)',
+  commercial_events: 'trilha imutável, lida pelo viewTrail do pai (QuotePolicy, ContractPolicy)',
 } as const);
 
 /**

@@ -120,6 +120,38 @@ describe('cobertura das policies', () => {
     );
   });
 
+  it('Fase 3: as 9 policies do comercial e as 6 tabelas do comercial sem policy (57 tabelas)', () => {
+    const commercialWithPolicy = [
+      'commercial_settings',
+      'service_catalog_items',
+      'commercial_leads',
+      'quotes',
+      'quote_versions',
+      'contracts',
+      'contract_versions',
+      'contract_signers',
+      'commercial_links',
+    ];
+    const commercialWithout = [
+      'document_sequences',
+      'quote_items',
+      'quote_installments',
+      'commercial_otp_challenges',
+      'quote_acceptances',
+      'commercial_events',
+    ];
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toEqual(
+      expect.arrayContaining(commercialWithPolicy),
+    );
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toEqual(
+      expect.arrayContaining(commercialWithout),
+    );
+    // Fase 2 (6 + 3) e Fase 3 (9 + 6) sobre as 33 de antes: 57 (A.2, A.16).
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toHaveLength(6 + 9);
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toHaveLength(3 + 6);
+    expect(tables).toHaveLength(57);
+  });
+
   it('toda policy cobre viewAny, view, create, update e delete', () => {
     // Os dois registros: o espelho do Laravel e o das entidades só do webapp.
     for (const [table, { policy }] of [

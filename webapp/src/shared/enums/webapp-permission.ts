@@ -9,7 +9,7 @@ import { RoleName } from './role-name';
  * `Permission` (o teste confere), e o tipo `AnyPermission` de `src/server/authz/permissions.ts`
  * junta os dois para as policies.
  *
- * As Fases 3 e 4 só acrescentam entradas (e as linhas da matriz).
+ * As Fases 3 e 4 só acrescentam entradas (e as linhas da matriz): a Fase 3 trouxe as do comercial.
  */
 const base = defineEnum(
   'WebappPermission',
@@ -18,41 +18,72 @@ const base = defineEnum(
     GalleriesManage: 'galleries.manage',
     GalleriesShare: 'galleries.share',
     GalleriesDeliver: 'galleries.deliver',
+    // Fase 3 (comercial; G.4): orçamentos, contratos, contatos e catálogo.
+    CommercialView: 'commercial.view',
+    CommercialManage: 'commercial.manage',
+    CommercialConfigure: 'commercial.configure',
+    ContractsSignForAgency: 'contracts.sign_for_agency',
+    CommercialPortal: 'commercial.portal',
   },
   {
     'galleries.view': 'Ver galerias',
     'galleries.manage': "Montar galerias (fotos, marca d'água, editadas)",
     'galleries.share': 'Publicar galerias e cuidar de links, pessoas e PIN',
     'galleries.deliver': 'Liberar downloads e marcar extras como pagas',
+    'commercial.view': 'Ver orçamentos, contratos, contatos e catálogo',
+    'commercial.manage': 'Fazer e enviar orçamentos e contratos; cuidar de contatos e links',
+    'commercial.configure': 'Configurar dados da contratada, condições padrão e catálogo',
+    'contracts.sign_for_agency': 'Assinar contratos pela agência',
+    'commercial.portal': 'Ver, aceitar e assinar orçamentos e contratos no portal',
   },
 );
 export type WebappPermission = (typeof base.values)[number];
 
 const W = base;
 
-/** Matriz final da Fase 2 (A.1): quem sugere/decide no portal usa as permissões do Laravel. */
+/**
+ * Matriz por papel (A.1), na ordem do catálogo. Quem sugere/decide na galeria do portal usa as
+ * permissões do Laravel (`approvals.decide`, `comments.create`); converter contato em cliente
+ * usa `clients.create`, também do Laravel.
+ *
+ * Comercial (Fase 3, G.4 e E.1 I8): owner e admin fazem tudo; o gestor vê e faz orçamentos e
+ * contratos dos clientes vinculados, mas não configura, não assina pela agência e não converte
+ * contato em cliente (não tem `clients.create`); o criador não vê o comercial; só o
+ * `client_admin` vê, aceita e assina no portal (o `client_viewer` não vê valores).
+ */
 const MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.freeze({
   [RoleName.Owner]: frozenList<WebappPermission>(
     W.GalleriesView,
     W.GalleriesManage,
     W.GalleriesShare,
     W.GalleriesDeliver,
+    W.CommercialView,
+    W.CommercialManage,
+    W.CommercialConfigure,
+    W.ContractsSignForAgency,
   ),
   [RoleName.Admin]: frozenList<WebappPermission>(
     W.GalleriesView,
     W.GalleriesManage,
     W.GalleriesShare,
     W.GalleriesDeliver,
+    W.CommercialView,
+    W.CommercialManage,
+    W.CommercialConfigure,
+    W.ContractsSignForAgency,
   ),
   [RoleName.Gestor]: frozenList<WebappPermission>(
     W.GalleriesView,
     W.GalleriesManage,
     W.GalleriesShare,
     W.GalleriesDeliver,
+    W.CommercialView,
+    W.CommercialManage,
   ),
-  // Criador monta o rascunho e sobe as editadas; não publica, não libera (F.2.2).
+  // Criador monta o rascunho e sobe as editadas; não publica, não libera (F.2.2). Não vê o
+  // comercial (G.2.2: menu oculto, URL → 403 pela policy).
   [RoleName.Criador]: frozenList<WebappPermission>(W.GalleriesView, W.GalleriesManage),
-  [RoleName.ClientAdmin]: frozenList<WebappPermission>(W.GalleriesView),
+  [RoleName.ClientAdmin]: frozenList<WebappPermission>(W.GalleriesView, W.CommercialPortal),
   [RoleName.ClientViewer]: frozenList<WebappPermission>(W.GalleriesView),
 });
 

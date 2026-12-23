@@ -26,6 +26,7 @@ import {
   metricsPost,
   notifications,
   posts,
+  quotes,
   settings,
   socialAccounts,
   systemHeartbeats,
@@ -54,7 +55,9 @@ import { generateMediaDerivatives } from '@/server/modules/media/jobs';
 import { agencySettingsCacheKey, getAgencyBranding } from '@/server/modules/settings/agency';
 import { createFirstOwner } from '@/server/modules/users/actions/create-first-owner';
 import { login } from '@/server/modules/users/actions/login';
+import { RoleName } from '@/shared/enums';
 import { TEST_META } from '../../helpers/auth';
+import { createLead, createQuote } from '../../helpers/commercial';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createGallery, createUser } from '../../helpers/factories';
 import {
@@ -417,6 +420,35 @@ describe.skipIf(skip)('importador do Laravel', () => {
       .from(galleries)
       .where(eq(galleries.id, gallery.id));
     expect(kept?.id).toBe(gallery.id);
+    expect(readdirSync(storage.root())).toEqual([]);
+  });
+
+  it('importar num banco com orçamento recusa: o de cliente pelo cliente, o de contato pela pessoa que o criou; nada sai (ESPEC-FASES-2-4 A.16, G.9)', async () => {
+    const author = await createUser({ role: RoleName.Owner });
+    const lead = await createLead({ createdBy: author.id, ownerUserId: author.id });
+    const ofLead = await createQuote({
+      leadId: lead.id,
+      createdBy: author.id,
+      ownerUserId: author.id,
+    });
+    const onlyLead = await runImport(options());
+    expect(onlyLead.outcome).toBe('failed');
+    expect(onlyLead.failure).toContain('O banco do webapp já tem dados (users');
+    expect(onlyLead.failure).not.toContain('clients');
+    expect(onlyLead.failure).toContain(START_OVER);
+
+    const ofClient = await createQuote({ createdBy: author.id });
+    const both = await runImport(options());
+    expect(both.outcome).toBe('failed');
+    expect(both.failure).toContain('clients');
+    expect(
+      (await getDb().select({ id: quotes.id }).from(quotes).orderBy(asc(quotes.id))).map(
+        (row) => row.id,
+      ),
+    ).toEqual([ofLead.id, ofClient.id]);
+    expect(await count('commercial_leads')).toBe(1);
+    expect(await count('clients')).toBe(1);
+    expect(await count('users')).toBe(1);
     expect(readdirSync(storage.root())).toEqual([]);
   });
 

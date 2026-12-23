@@ -1,8 +1,11 @@
+import { brDocumentKindOf, formatCnpj, formatCpf, normalizeBrDocument } from './br-document';
+
 /**
  * Evidência (ESPEC-FASES-2-4, A.6): o texto canônico de um registro e o SHA-256 dele. Código puro
  * (servidor e navegador, sem `node:crypto`): o comprovante da escolha da galeria guarda
  * `snapshot_sha256 = sha256Hex(canonicalJson(retrato))`, e a marca d'água usa o mesmo par para o
- * `watermark_hash`. A Fase 3 acrescenta aqui a cadeia de hash e as máscaras.
+ * `watermark_hash`. A Fase 3 (C0) acrescentou a cadeia de hash da trilha comercial
+ * (`chainHash`, `verifyChain`) e as máscaras de e-mail e documento das telas.
  */
 
 /** Erro de valor que não tem forma canônica (NaN, função, Map...): é bug de quem chamou. */
@@ -174,4 +177,123 @@ export function sha256Hex(text: string): string {
 /** SHA-256 do JSON canônico do valor (o `snapshot_sha256` do comprovante). */
 export function canonicalSha256(value: unknown): string {
   return sha256Hex(canonicalJson(value));
+}
+
+// ---------------------------------------------------------------------------
+// Cadeia de hash (Fase 3, C0): a trilha `commercial_events` é só de inclusão e cada evento leva o
+// hash do anterior. Mudar um byte de um evento, reordenar ou apagar um do meio quebra a cadeia;
+// apagar o último só aparece com uma âncora (o `event_hash` gravado no aceite e no signatário).
+
+/** O "anterior" do primeiro evento de cada documento (a coluna `prev_hash` fica nula). */
+export const CHAIN_GENESIS = 'GENESIS';
+
+/**
+ * `sha256Hex(anterior + "\n" + payload)`: `prev` é o hash hex do evento anterior (ou
+ * `CHAIN_GENESIS`) e `payloadJson` o `canonicalJson` do evento. Nenhum dos dois tem quebra de
+ * linha, então a junção não é ambígua.
+ */
+export function chainHash(prev: string, payloadJson: string): string {
+  return sha256Hex(`${prev}\n${payloadJson}`);
+}
+
+/** Um elo da cadeia como a trilha guarda: o `payload` é remontado das colunas do evento. */
+export interface ChainEvent {
+  seq: number;
+  prevHash: string | null;
+  hash: string;
+  payload: unknown;
+}
+
+export type ChainBreak = 'sequence' | 'previous' | 'hash' | 'anchor';
+
+export type ChainVerification =
+  | { ok: true; length: number; lastHash: string | null }
+  | {
+      ok: false;
+      reason: ChainBreak;
+      /** Posição na lista do primeiro elo que não confere (ou -1 para a âncora ausente). */
+      index: number;
+      /** `seq` do elo que não confere (nulo quando é a âncora que falta). */
+      seq: number | null;
+    };
+
+/**
+ * Confere a cadeia na ordem dada (a da coluna `seq`): o primeiro elo tem `seq` 1 e `prevHash`
+ * nulo; cada um tem o `seq` seguinte, o `prevHash` igual ao `hash` do anterior e o `hash`
+ * recalculado do `payload`. `anchors` são hashes que precisam estar na cadeia (com o `seq`
+ * esperado, quando informado): é como se descobre o último evento apagado.
+ */
+export function verifyChain(
+  events: readonly ChainEvent[],
+  options: { anchors?: ReadonlyArray<{ hash: string; seq?: number }> } = {},
+): ChainVerification {
+  let previous: ChainEvent | null = null;
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index] as ChainEvent;
+    const expectedSeq = previous === null ? 1 : previous.seq + 1;
+    if (event.seq !== expectedSeq) {
+      return { ok: false, reason: 'sequence', index, seq: event.seq };
+    }
+    const expectedPrev = previous === null ? null : previous.hash;
+    if (event.prevHash !== expectedPrev) {
+      return { ok: false, reason: 'previous', index, seq: event.seq };
+    }
+    let recomputed: string;
+    try {
+      recomputed = chainHash(event.prevHash ?? CHAIN_GENESIS, canonicalJson(event.payload));
+    } catch {
+      return { ok: false, reason: 'hash', index, seq: event.seq };
+    }
+    if (recomputed !== event.hash) {
+      return { ok: false, reason: 'hash', index, seq: event.seq };
+    }
+    previous = event;
+  }
+  for (const anchor of options.anchors ?? []) {
+    const found = events.find(
+      (event) =>
+        event.hash === anchor.hash && (anchor.seq === undefined || event.seq === anchor.seq),
+    );
+    if (found === undefined) {
+      return { ok: false, reason: 'anchor', index: -1, seq: null };
+    }
+  }
+  return { ok: true, length: events.length, lastHash: previous?.hash ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// Máscaras (Fase 3, C0): o que aparece em lista, tela pública e trilha, no lugar do dado inteiro.
+
+const MASK = '\u2022\u2022\u2022';
+
+/**
+ * "ana@clinica.com.br" → "a•••@clinica.com.br" (a primeira letra e o domínio). Texto sem "@" ou
+ * sem nome antes dele vira só "•••".
+ */
+export function maskEmail(email: string | null | undefined): string {
+  const value = (email ?? '').trim().toLowerCase();
+  const at = value.lastIndexOf('@');
+  if (at <= 0 || at === value.length - 1) {
+    return MASK;
+  }
+  const first = [...value.slice(0, at)][0] as string;
+  return `${first}${MASK}@${value.slice(at + 1)}`;
+}
+
+/**
+ * CPF "123.456.789-09" → "***.456.789-**"; CNPJ "41.882.106/0001-47" → "**.***.106/0001-**" (o
+ * alfanumérico também: "**.***.345/01DE-**"). Outro tamanho vira "***".
+ */
+export function maskDocument(document: string | null | undefined): string {
+  const value = normalizeBrDocument(document);
+  const kind = brDocumentKindOf(value);
+  if (kind === 'cpf') {
+    const formatted = formatCpf(value);
+    return `***${formatted.slice(3, 11)}-**`;
+  }
+  if (kind === 'cnpj') {
+    const formatted = formatCnpj(value);
+    return `**.***${formatted.slice(6, 15)}-**`;
+  }
+  return '***';
 }

@@ -63,8 +63,9 @@ export const pushSubscriptions = pgTable(
  * Tipos de notificação gravados em `notifications.type`: o nome da classe do
  * Laravel sem o namespace (`App\Notifications\PostAwaitingApproval` →
  * `PostAwaitingApproval`). O importador converte com
- * `LARAVEL_NOTIFICATION_CLASSES`. Os tipos das áreas que só o webapp tem (galerias na Fase 2)
- * vêm depois e ficam fora do mapa do importador (`LARAVEL_NOTIFICATION_TYPES`).
+ * `LARAVEL_NOTIFICATION_CLASSES`. Os tipos das áreas que só o webapp tem (galerias na Fase 2,
+ * comercial na Fase 3) vêm depois e ficam fora do mapa do importador
+ * (`LARAVEL_NOTIFICATION_TYPES`).
  */
 export const NotificationType = Object.freeze({
   PostAwaitingApproval: 'PostAwaitingApproval',
@@ -81,6 +82,17 @@ export const NotificationType = Object.freeze({
   // Só do webapp (ESPEC-FASES-2-4, F.3.3): `data` sempre com `client_ulid` e `gallery_ulid`.
   GallerySelectionSubmitted: 'GallerySelectionSubmitted',
   GalleryDeadlinePassed: 'GalleryDeadlinePassed',
+  // Só do webapp (ESPEC-FASES-2-4, G.3.4): `data` com `client_ulid` (orçamento ou contrato de
+  // cliente) e/ou `lead_ulid` (orçamento de contato), que a exclusão LGPD usa para apagar.
+  QuoteAccepted: 'QuoteAccepted',
+  QuoteDeclined: 'QuoteDeclined',
+  QuoteChangeRequested: 'QuoteChangeRequested',
+  QuoteRenewalRequested: 'QuoteRenewalRequested',
+  QuoteExpired: 'QuoteExpired',
+  LeadConversionNeeded: 'LeadConversionNeeded',
+  ContractSignatureNeeded: 'ContractSignatureNeeded',
+  ContractSigned: 'ContractSigned',
+  ContractSignerDeclined: 'ContractSignerDeclined',
 } as const);
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
 

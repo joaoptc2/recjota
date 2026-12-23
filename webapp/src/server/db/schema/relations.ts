@@ -6,6 +6,22 @@ import { campaigns } from './campaigns';
 import { clientSettings, clients, clientUser } from './clients';
 import { comments } from './comments';
 import {
+  commercialEvents,
+  commercialLeads,
+  commercialLinks,
+  commercialOtpChallenges,
+  commercialSettings,
+  contractSigners,
+  contracts,
+  contractVersions,
+  quoteAcceptances,
+  quoteInstallments,
+  quoteItems,
+  quotes,
+  quoteVersions,
+  serviceCatalogItems,
+} from './commercial';
+import {
   galleries,
   galleryComments,
   galleryDownloads,
@@ -65,6 +81,9 @@ export const clientsRelations = relations(clients, ({ one, many }) => ({
   briefs: many(briefs),
   calendarEvents: many(calendarEvents),
   galleries: many(galleries),
+  quotes: many(quotes),
+  contracts: many(contracts),
+  convertedLeads: many(commercialLeads),
   creator: one(users, { fields: [clients.createdBy], references: [users.id] }),
 }));
 
@@ -343,4 +362,131 @@ export const galleryEventsRelations = relations(galleryEvents, ({ one }) => ({
 
 export const galleryDownloadsRelations = relations(galleryDownloads, ({ one }) => ({
   gallery: one(galleries, { fields: [galleryDownloads.galleryId], references: [galleries.id] }),
+}));
+
+// ---------------------------------------------------------------------------
+// Comercial (ESPEC-FASES-2-4, G.3). Só as relações sem ambiguidade: as referências que apontam
+// para o desafio de código (`otp_challenge_id`) e para o link do aceite ficam sem relação (consulte
+// pela coluna), porque o par signatário ↔ desafio tem chave nos dois sentidos.
+
+export const commercialSettingsRelations = relations(commercialSettings, ({ one }) => ({
+  signer: one(users, { fields: [commercialSettings.signerUserId], references: [users.id] }),
+}));
+
+export const serviceCatalogItemsRelations = relations(serviceCatalogItems, ({ one, many }) => ({
+  creator: one(users, { fields: [serviceCatalogItems.createdBy], references: [users.id] }),
+  quoteItems: many(quoteItems),
+}));
+
+export const commercialLeadsRelations = relations(commercialLeads, ({ one, many }) => ({
+  owner: one(users, { fields: [commercialLeads.ownerUserId], references: [users.id] }),
+  convertedClient: one(clients, {
+    fields: [commercialLeads.convertedClientId],
+    references: [clients.id],
+  }),
+  quotes: many(quotes),
+  events: many(commercialEvents),
+}));
+
+export const quotesRelations = relations(quotes, ({ one, many }) => ({
+  client: one(clients, { fields: [quotes.clientId], references: [clients.id] }),
+  lead: one(commercialLeads, { fields: [quotes.leadId], references: [commercialLeads.id] }),
+  owner: one(users, { fields: [quotes.ownerUserId], references: [users.id] }),
+  versions: many(quoteVersions),
+  links: many(commercialLinks),
+  acceptance: one(quoteAcceptances),
+  contracts: many(contracts),
+  events: many(commercialEvents),
+}));
+
+export const quoteVersionsRelations = relations(quoteVersions, ({ one, many }) => ({
+  quote: one(quotes, { fields: [quoteVersions.quoteId], references: [quotes.id] }),
+  items: many(quoteItems),
+  installments: many(quoteInstallments),
+  links: many(commercialLinks),
+  otpChallenges: many(commercialOtpChallenges),
+}));
+
+export const quoteItemsRelations = relations(quoteItems, ({ one }) => ({
+  version: one(quoteVersions, {
+    fields: [quoteItems.quoteVersionId],
+    references: [quoteVersions.id],
+  }),
+  catalogItem: one(serviceCatalogItems, {
+    fields: [quoteItems.catalogItemId],
+    references: [serviceCatalogItems.id],
+  }),
+}));
+
+export const quoteInstallmentsRelations = relations(quoteInstallments, ({ one }) => ({
+  version: one(quoteVersions, {
+    fields: [quoteInstallments.quoteVersionId],
+    references: [quoteVersions.id],
+  }),
+}));
+
+export const commercialLinksRelations = relations(commercialLinks, ({ one, many }) => ({
+  quote: one(quotes, { fields: [commercialLinks.quoteId], references: [quotes.id] }),
+  quoteVersion: one(quoteVersions, {
+    fields: [commercialLinks.quoteVersionId],
+    references: [quoteVersions.id],
+  }),
+  contractSigner: one(contractSigners, {
+    fields: [commercialLinks.contractSignerId],
+    references: [contractSigners.id],
+  }),
+  otpChallenges: many(commercialOtpChallenges),
+}));
+
+export const commercialOtpChallengesRelations = relations(commercialOtpChallenges, ({ one }) => ({
+  link: one(commercialLinks, {
+    fields: [commercialOtpChallenges.linkId],
+    references: [commercialLinks.id],
+  }),
+  quoteVersion: one(quoteVersions, {
+    fields: [commercialOtpChallenges.quoteVersionId],
+    references: [quoteVersions.id],
+  }),
+}));
+
+export const quoteAcceptancesRelations = relations(quoteAcceptances, ({ one }) => ({
+  quote: one(quotes, { fields: [quoteAcceptances.quoteId], references: [quotes.id] }),
+  version: one(quoteVersions, {
+    fields: [quoteAcceptances.quoteVersionId],
+    references: [quoteVersions.id],
+  }),
+}));
+
+export const contractsRelations = relations(contracts, ({ one, many }) => ({
+  client: one(clients, { fields: [contracts.clientId], references: [clients.id] }),
+  quote: one(quotes, { fields: [contracts.quoteId], references: [quotes.id] }),
+  acceptance: one(quoteAcceptances, {
+    fields: [contracts.quoteAcceptanceId],
+    references: [quoteAcceptances.id],
+  }),
+  versions: many(contractVersions),
+  events: many(commercialEvents),
+}));
+
+export const contractVersionsRelations = relations(contractVersions, ({ one, many }) => ({
+  contract: one(contracts, { fields: [contractVersions.contractId], references: [contracts.id] }),
+  signers: many(contractSigners),
+}));
+
+export const contractSignersRelations = relations(contractSigners, ({ one, many }) => ({
+  version: one(contractVersions, {
+    fields: [contractSigners.contractVersionId],
+    references: [contractVersions.id],
+  }),
+  user: one(users, { fields: [contractSigners.userId], references: [users.id] }),
+  links: many(commercialLinks),
+}));
+
+export const commercialEventsRelations = relations(commercialEvents, ({ one }) => ({
+  quote: one(quotes, { fields: [commercialEvents.quoteId], references: [quotes.id] }),
+  contract: one(contracts, { fields: [commercialEvents.contractId], references: [contracts.id] }),
+  lead: one(commercialLeads, {
+    fields: [commercialEvents.leadId],
+    references: [commercialLeads.id],
+  }),
 }));

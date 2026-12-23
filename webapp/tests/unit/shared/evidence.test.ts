@@ -2,9 +2,15 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   CanonicalJsonError,
+  CHAIN_GENESIS,
+  type ChainEvent,
   canonicalJson,
   canonicalSha256,
+  chainHash,
+  maskDocument,
+  maskEmail,
   sha256Hex,
+  verifyChain,
 } from '@/shared/rules/evidence';
 
 /** Evidência (ESPEC-FASES-2-4, A.6): JSON canônico e SHA-256 em código puro. */
@@ -92,5 +98,133 @@ describe('canonicalJson', () => {
     ]) {
       expect(() => canonicalJson(value)).toThrow(CanonicalJsonError);
     }
+  });
+});
+
+describe('cadeia de hash (Fase 3)', () => {
+  /** Monta a cadeia como `appendCommercialEvent` faz: seq, prevHash e hash do payload canônico. */
+  function buildChain(payloads: unknown[]): ChainEvent[] {
+    const chain: ChainEvent[] = [];
+    for (const [index, payload] of payloads.entries()) {
+      const prevHash = index === 0 ? null : (chain[index - 1] as ChainEvent).hash;
+      chain.push({
+        seq: index + 1,
+        prevHash,
+        hash: chainHash(prevHash ?? CHAIN_GENESIS, canonicalJson(payload)),
+        payload,
+      });
+    }
+    return chain;
+  }
+
+  const payloads = [
+    { type: 'quote.created', actor: 'Marina', at: '2026-12-24T13:00:00.000Z' },
+    { type: 'quote.sent', data: { version: 1, email: 'a•••@clinica.com.br' } },
+    { type: 'otp.verified', data: { challenge: '01JXYZ' } },
+    { type: 'quote.accepted', data: { version: 1, sha: 'ab'.repeat(32) } },
+  ];
+
+  it('chainHash = sha256(anterior + "\\n" + payload); o primeiro usa GENESIS', () => {
+    expect(chainHash(CHAIN_GENESIS, '{"a":1}')).toBe(node('GENESIS\n{"a":1}'));
+    expect(chainHash('ff'.repeat(32), '{}')).toBe(node(`${'ff'.repeat(32)}\n{}`));
+  });
+
+  it('cadeia íntegra confere, com o último hash', () => {
+    const chain = buildChain(payloads);
+    expect(verifyChain(chain)).toEqual({
+      ok: true,
+      length: 4,
+      lastHash: chain[3]?.hash,
+    });
+    expect(verifyChain([])).toEqual({ ok: true, length: 0, lastHash: null });
+  });
+
+  it('a ordem das chaves do payload não muda o hash (JSON canônico)', () => {
+    const chain = buildChain([{ b: 2, a: 1 }]);
+    expect(verifyChain([{ ...(chain[0] as ChainEvent), payload: { a: 1, b: 2 } }]).ok).toBe(true);
+  });
+
+  it('mudar 1 byte de um evento quebra a cadeia', () => {
+    const chain = buildChain(payloads);
+    const tampered = chain.map((event) =>
+      event.seq === 2
+        ? {
+            ...event,
+            payload: { type: 'quote.sent', data: { version: 2, email: 'a•••@clinica.com.br' } },
+          }
+        : event,
+    );
+    expect(verifyChain(tampered)).toEqual({ ok: false, reason: 'hash', index: 1, seq: 2 });
+  });
+
+  it('trocar o hash de um elo quebra o seguinte (anterior não confere)', () => {
+    const chain = buildChain(payloads);
+    const forged = chain.map((event) =>
+      event.seq === 2 ? { ...event, hash: '0'.repeat(64) } : event,
+    );
+    const result = verifyChain(forged);
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ reason: 'hash', seq: 2 });
+  });
+
+  it('reordenar ou apagar um evento do meio quebra a cadeia', () => {
+    const chain = buildChain(payloads);
+    const reordered = [chain[0], chain[2], chain[1], chain[3]] as ChainEvent[];
+    expect(verifyChain(reordered)).toMatchObject({ ok: false, reason: 'sequence', index: 1 });
+    const missing = [chain[0], chain[2], chain[3]] as ChainEvent[];
+    expect(verifyChain(missing)).toMatchObject({ ok: false, reason: 'sequence', seq: 3 });
+    // Renumerar depois de apagar não engana: o anterior não confere.
+    const renumbered = missing.map((event, index) => ({ ...event, seq: index + 1 }));
+    expect(verifyChain(renumbered)).toMatchObject({ ok: false, reason: 'previous', seq: 2 });
+  });
+
+  it('o primeiro evento precisa ter seq 1 e anterior nulo', () => {
+    const chain = buildChain(payloads);
+    expect(verifyChain(chain.slice(1))).toMatchObject({ ok: false, reason: 'sequence', seq: 2 });
+    expect(verifyChain([{ ...(chain[0] as ChainEvent), prevHash: 'ab'.repeat(32) }])).toMatchObject(
+      { ok: false, reason: 'previous', seq: 1 },
+    );
+  });
+
+  it('apagar o último evento só aparece com a âncora (o event_hash do aceite)', () => {
+    const chain = buildChain(payloads);
+    const anchor = { hash: (chain[3] as ChainEvent).hash, seq: 4 };
+    expect(verifyChain(chain, { anchors: [anchor] }).ok).toBe(true);
+    const truncated = chain.slice(0, 3);
+    expect(verifyChain(truncated).ok).toBe(true);
+    expect(verifyChain(truncated, { anchors: [anchor] })).toEqual({
+      ok: false,
+      reason: 'anchor',
+      index: -1,
+      seq: null,
+    });
+  });
+
+  it('payload sem forma canônica conta como hash que não confere', () => {
+    const chain = buildChain([{ a: 1 }]);
+    expect(
+      verifyChain([{ ...(chain[0] as ChainEvent), payload: { a: Number.NaN } }]),
+    ).toMatchObject({ ok: false, reason: 'hash' });
+  });
+});
+
+describe('máscaras (Fase 3)', () => {
+  it('maskEmail: primeira letra e domínio', () => {
+    expect(maskEmail('ana@clinica.com.br')).toBe('a•••@clinica.com.br');
+    expect(maskEmail(' Rafael@RecJota.com.br ')).toBe('r•••@recjota.com.br');
+    expect(maskEmail('é@exemplo.com')).toBe('é•••@exemplo.com');
+    expect(maskEmail('sem-arroba')).toBe('•••');
+    expect(maskEmail('@dominio.com')).toBe('•••');
+    expect(maskEmail('nome@')).toBe('•••');
+    expect(maskEmail(null)).toBe('•••');
+  });
+
+  it('maskDocument: CPF, CNPJ numérico e alfanumérico', () => {
+    expect(maskDocument('123.456.789-09')).toBe('***.456.789-**');
+    expect(maskDocument('12345678909')).toBe('***.456.789-**');
+    expect(maskDocument('41.882.106/0001-43')).toBe('**.***.106/0001-**');
+    expect(maskDocument('12ABC34501DE35')).toBe('**.***.345/01DE-**');
+    expect(maskDocument('123')).toBe('***');
+    expect(maskDocument(null)).toBe('***');
   });
 });

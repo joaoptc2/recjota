@@ -44,7 +44,7 @@ export const EXPORT_SECRET_COLUMNS: readonly string[] = Object.freeze([
  *   `public_temp_*`, `path`, `cover_path`): não servem a quem recebe e mudam de servidor para
  *   servidor (decisão, CLIENTES-304); os arquivos que vão no zip são citados pelo nome da entrada;
  * - colunas internas que o Laravel não tem (`posts.lock_version`, `media_assets.processing_status`);
- * - das galerias (só do webapp), o que a tabela A.14 da ESPEC-FASES-2-4 manda omitir.
+ * - das galerias e do comercial (só do webapp), o que a tabela A.14 da ESPEC-FASES-2-4 manda omitir.
  */
 export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>> = Object.freeze({
   approval_links: ['token'],
@@ -76,6 +76,15 @@ export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>
   gallery_items: ['proof_path', 'grid_path', 'proof_watermark_hash'],
   gallery_reviewers: ['token_encrypted'],
   gallery_downloads: ['path'],
+  // Comercial (ESPEC-FASES-2-4, A.14): caminhos dos PDFs e da evidência do aceite informado, o
+  // HTML congelado (vai como arquivo `orcamentos/<numero>-v<n>.html` e `contratos/...`) e os
+  // contadores de versão. Os hashes da trilha e do aceite são a prova e saem.
+  quotes: ['lock_version'],
+  quote_versions: ['pdf_path', 'document_html', 'lock_version'],
+  quote_acceptances: ['reported_evidence_path', 'receipt_pdf_path'],
+  contracts: ['lock_version'],
+  contract_versions: ['pdf_path', 'final_pdf_path', 'document_html', 'lock_version'],
+  commercial_leads: ['lock_version'],
 });
 
 /** Colunas JSON com respostas da API: passam de novo pela máscara de segredos. */

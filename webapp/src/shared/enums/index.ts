@@ -3,17 +3,32 @@
  * lógica do PHP. Código puro: pode ser importado por servidor, cliente e
  * schema do banco.
  */
+export { AcceptanceChannel } from './acceptance-channel';
 export { AccountType } from './account-type';
 export { ApprovalLinkScope } from './approval-link-scope';
 export { ApprovalStatus } from './approval-status';
+export { BillingKind } from './billing-kind';
+export { BillingReleasedReason } from './billing-released-reason';
+export { BrDocumentKind } from './br-document-kind';
 export { BriefStatus } from './brief-status';
 export { CalendarEventType } from './calendar-event-type';
 export { ClientStatus } from './client-status';
 export { CloudProvider } from './cloud-provider';
+// Só do webapp (ESPEC-FASES-2-4, G.3.1): os enums do comercial (Fase 3) e o escopo da numeração
+// anual compartilhado (A.8). O `parity.test.ts` só percorre os 22 do Laravel.
+export { CommercialActorKind } from './commercial-actor-kind';
+export { CommercialEventType } from './commercial-event-type';
+export { CommercialLinkPurpose } from './commercial-link-purpose';
+export { CommercialLinkRevokedReason } from './commercial-link-revoked-reason';
+export { CommercialOtpPurpose } from './commercial-otp-purpose';
+export { CommercialPdfStatus } from './commercial-pdf-status';
 export { ConnectionStatus, type TrafficLight } from './connection-status';
 export { ContainerStatusCode } from './container-status-code';
+export { ContractStatus } from './contract-status';
+export { ContractVersionStatus } from './contract-version-status';
 export { DecisionChannel } from './decision-channel';
 export { type DefinedEnum, defineEnum, type EnumHelpers, type EnumValues } from './define';
+export { DocumentSequenceScope } from './document-sequence-scope';
 // Só do webapp (fora dos 22 do Laravel; ESPEC-FASES-2-4, A.1 e F.3.1): o catálogo de permissões
 // das áreas novas e os enums das galerias. O `parity.test.ts` só percorre os 22 do Laravel.
 export { GalleryClosedReason } from './gallery-closed-reason';
@@ -27,15 +42,26 @@ export { GalleryProofStatus } from './gallery-proof-status';
 export { GalleryReviewerRole } from './gallery-reviewer-role';
 export { GalleryStatus } from './gallery-status';
 export { GallerySubmissionChannel } from './gallery-submission-channel';
+export { InstallmentDueKind } from './installment-due-kind';
+export { InstallmentKind } from './installment-kind';
+export { LeadStatus } from './lead-status';
 export { MediaContainerType } from './media-container-type';
 // Só do webapp (não é um dos 22 do Laravel): situação dos derivados da mídia.
 export { MediaProcessingStatus } from './media-processing-status';
 export { MediaSource } from './media-source';
+export { PaymentMethodHint } from './payment-method-hint';
 export { Permission } from './permission';
 export { PostStatus } from './post-status';
 export { PostType } from './post-type';
 export { PublishStage } from './publish-stage';
+export { QuoteDiscountKind } from './quote-discount-kind';
+export { QuoteStatus } from './quote-status';
+export { QuoteVersionStatus } from './quote-version-status';
+export { ReportedAcceptanceChannel } from './reported-acceptance-channel';
 export { RoleName } from './role-name';
+export { ServiceUnit } from './service-unit';
+export { SignerParty } from './signer-party';
+export { SignerStatus } from './signer-status';
 export { SocialPlatform } from './social-platform';
 export { TaskPriority } from './task-priority';
 export { TaskStatus } from './task-status';

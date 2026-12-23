@@ -1,5 +1,16 @@
 import 'server-only';
-import type { GalleryStatus, PostStatus, RoleName, UserType } from '@/shared/enums';
+import type {
+  ContractStatus,
+  ContractVersionStatus,
+  GalleryStatus,
+  LeadStatus,
+  PostStatus,
+  QuoteStatus,
+  QuoteVersionStatus,
+  RoleName,
+  SignerParty,
+  UserType,
+} from '@/shared/enums';
 
 /**
  * Formas mínimas dos registros que as policies recebem. Quem chama carrega o
@@ -73,6 +84,58 @@ export interface GalleryRecord extends ClientOwned {
 /** Registro filho de galeria (item, pessoa, comentário, comprovante, .zip): `gallery` nulo = pai inexistente (nega). */
 export interface GalleryChild {
   gallery: GalleryRecord | null;
+}
+
+/**
+ * Orçamento (ESPEC-FASES-2-4, G.4): do cliente **ou** do contato que ainda não é cliente. Com
+ * cliente, a policy decide pelo alcance do cliente; com contato, pelo responsável pelo orçamento
+ * (`ownerUserId`) ou pelo contato (`leadOwnerUserId`), ou por quem vê todos os clientes.
+ */
+export interface QuoteRecord {
+  clientId: number | null;
+  leadId: number | null;
+  ownerUserId: number | null;
+  leadOwnerUserId: number | null;
+  status: QuoteStatus;
+  /** Sequencial do número (nulo até o 1º envio): só o rascunho sem número se apaga. */
+  numberSeq?: number | null;
+}
+
+/** Contrato (G.4): sempre de um cliente. */
+export interface ContractRecord extends ClientOwned {
+  status: ContractStatus;
+}
+
+/** Contato em negociação (G.4): responsável, quem cadastrou e se já virou cliente. */
+export interface CommercialLeadRecord {
+  ownerUserId: number | null;
+  createdBy: number | null;
+  status: LeadStatus;
+}
+
+/** Versão do orçamento: `quote` nulo = pai inexistente (nega). */
+export interface QuoteVersionRecord {
+  quote: QuoteRecord | null;
+  status: QuoteVersionStatus;
+}
+
+/** Versão do contrato: `contract` nulo = pai inexistente (nega). */
+export interface ContractVersionRecord {
+  contract: ContractRecord | null;
+  status: ContractVersionStatus;
+}
+
+/** Signatário: o contrato pai e o e-mail definido pela agência (quem assina no portal). */
+export interface ContractSignerRecord {
+  contract: ContractRecord | null;
+  party: SignerParty;
+  email: string;
+}
+
+/** Link público do comercial: o documento pai (orçamento ou contrato). */
+export interface CommercialLinkRecord {
+  quote: QuoteRecord | null;
+  contract: ContractRecord | null;
 }
 
 /** Pai carregado e não excluído? (A relação do Laravel escondia excluídos, AUTH-317.) */

@@ -18,8 +18,10 @@ import {
  *
  * Toda linha leva `properties.client_id` quando a entidade é de um cliente: é por ele que a
  * exclusão LGPD apaga a auditoria do cliente e a exportação a inclui (`clientAuditCondition`).
- * A Fase 3 acrescenta `Quote`, `Contract`, `CommercialLead`, `ServiceCatalogItem` e
- * `CommercialSettings`; a Fase 4 não usa `activity_log`.
+ * A Fase 3 acrescentou `Quote`, `Contract`, `CommercialLead`, `ServiceCatalogItem` e
+ * `CommercialSettings` (G.3.4); a Fase 4 não usa `activity_log`. O catálogo e as configurações
+ * são da agência (sem `client_id`); o orçamento e o contato de quem ainda não é cliente também
+ * gravam sem `client_id` (o `eraseLead` apaga pelo ULID do contato).
  */
 export const WEBAPP_AUDITABLE_ATTRIBUTES = Object.freeze({
   Gallery: [
@@ -32,6 +34,16 @@ export const WEBAPP_AUDITABLE_ATTRIBUTES = Object.freeze({
     'expires_at',
     'contains_patients',
   ],
+  Quote: ['title', 'status', 'owner_user_id', 'number_seq'],
+  Contract: ['title', 'status', 'number_seq'],
+  CommercialLead: ['contact_name', 'organization_name', 'status', 'email'],
+  ServiceCatalogItem: ['name', 'unit', 'default_price_cents', 'archived_at'],
+  CommercialSettings: [
+    'contractor_legal_name',
+    'contractor_document',
+    'signer_user_id',
+    'quote_validity_days',
+  ],
 } as const);
 
 export type WebappAuditableModel = keyof typeof WEBAPP_AUDITABLE_ATTRIBUTES;
@@ -40,6 +52,11 @@ export type WebappAuditableModel = keyof typeof WEBAPP_AUDITABLE_ATTRIBUTES;
 export const WEBAPP_AUDITABLE_MORPH: Readonly<Record<WebappAuditableModel, MorphType>> =
   Object.freeze({
     Gallery: MorphType.Gallery,
+    Quote: MorphType.Quote,
+    Contract: MorphType.Contract,
+    CommercialLead: MorphType.CommercialLead,
+    ServiceCatalogItem: MorphType.ServiceCatalogItem,
+    CommercialSettings: MorphType.CommercialSettings,
   });
 
 export interface WebappModelChange {
@@ -47,8 +64,9 @@ export interface WebappModelChange {
   event: AuditEvent;
   subjectId: number;
   /**
-   * Cliente dono do registro (`properties.client_id`). Nulo só para entidade sem cliente (o
-   * contato do comercial antes de virar cliente, na Fase 3).
+   * Cliente dono do registro (`properties.client_id`). Nulo só para entidade sem cliente: o
+   * contato e o orçamento de contato antes da conversão, o catálogo e as configurações da agência
+   * (Fase 3).
    */
   clientId: number | null;
   before?: AuditRow | null;

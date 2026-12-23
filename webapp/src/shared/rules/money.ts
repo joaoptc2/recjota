@@ -102,3 +102,167 @@ export function centsToInput(cents: number): string {
   const reais = Math.trunc(cents / 100);
   return `${reais},${String(cents - reais * 100).padStart(2, '0')}`;
 }
+
+// ---------------------------------------------------------------------------
+// Fase 3 (C0): quantidade fracionária em milésimos e percentual em pontos-base (A.3, itens 5 e 6).
+// A conta é feita com `BigInt` e arredonda **meio para cima** (0,5 centavo vira 1): nenhum
+// produto passa por ponto flutuante.
+
+/** Quantidade máxima de um item: 100.000 unidades (60 itens nunca passam do inteiro seguro). */
+export const QUANTITY_MAX_MILLI = 100_000_000;
+
+export type QuantityParseResult = { ok: true; milli: number } | { ok: false; message: string };
+
+export const QUANTITY_MESSAGES = Object.freeze({
+  empty: 'Informe a quantidade, como em 1 ou 1,5.',
+  notPositive: 'A quantidade precisa ser maior que zero. Informe, por exemplo, 1 ou 0,5.',
+  tooLarge: 'A quantidade é grande demais (até 100.000). Confira os números e tente de novo.',
+  invalid: (text: string) =>
+    `Não entendemos a quantidade "${text}". Use vírgula para as casas decimais, como em 1,5.`,
+});
+
+const QUANTITY_WITH_THOUSANDS = /^(\d{1,3}(?:\.\d{3})+)(?:,(\d{1,3}))?$/;
+const QUANTITY_PLAIN = /^(\d+)(?:,(\d{1,3}))?$/;
+
+/**
+ * Quantidade digitada → milésimos: "1" → 1000, "1,5" → 1500, "0,25" → 250, "1.200" → 1200000.
+ * Até 3 casas depois da vírgula; recusa "1.5" (ponto como vírgula), zero, negativo e acima de
+ * `QUANTITY_MAX_MILLI`, com a mensagem que diz como digitar.
+ */
+export function parseQuantityMilli(text: string): QuantityParseResult {
+  const original = text.trim();
+  if (original === '') {
+    return { ok: false, message: QUANTITY_MESSAGES.empty };
+  }
+  if (original.startsWith('-')) {
+    return { ok: false, message: QUANTITY_MESSAGES.notPositive };
+  }
+  const match = QUANTITY_WITH_THOUSANDS.exec(original) ?? QUANTITY_PLAIN.exec(original);
+  if (match === null) {
+    return { ok: false, message: QUANTITY_MESSAGES.invalid(original) };
+  }
+  const integerDigits = (match[1] ?? '').replaceAll('.', '').replace(/^0+(?=\d)/, '');
+  if (integerDigits.length > 9) {
+    return { ok: false, message: QUANTITY_MESSAGES.tooLarge };
+  }
+  const milli = Number(`${integerDigits}${(match[2] ?? '').padEnd(3, '0')}`);
+  if (milli <= 0) {
+    return { ok: false, message: QUANTITY_MESSAGES.notPositive };
+  }
+  if (milli > QUANTITY_MAX_MILLI) {
+    return { ok: false, message: QUANTITY_MESSAGES.tooLarge };
+  }
+  return { ok: true, milli };
+}
+
+function assertMilli(milli: number): void {
+  if (!Number.isSafeInteger(milli) || milli < 0) {
+    throw new RangeError(`"${String(milli)}" não é uma quantidade em milésimos.`);
+  }
+}
+
+/** Milésimos → texto de leitura: 1500 → "1,5"; 1000 → "1"; 1200000 → "1.200"; 250 → "0,25". */
+export function formatQuantityMilli(milli: number): string {
+  assertMilli(milli);
+  const units = Math.trunc(milli / 1000);
+  const fraction = String(milli - units * 1000)
+    .padStart(3, '0')
+    .replace(/0+$/, '');
+  const integer = String(units).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return fraction === '' ? integer : `${integer},${fraction}`;
+}
+
+/** Milésimos → texto para o campo de edição (sem milhar), o inverso de `parseQuantityMilli`. */
+export function milliToInput(milli: number): string {
+  return formatQuantityMilli(milli).replaceAll('.', '');
+}
+
+/** `numerador / divisor` com BigInt, arredondando meio para cima (valores não negativos). */
+function divideHalfUp(numerator: bigint, divisor: bigint): bigint {
+  return (numerator * 2n + divisor) / (divisor * 2n);
+}
+
+function toSafeNumber(value: bigint, what: string): number {
+  const result = Number(value);
+  if (!Number.isSafeInteger(result)) {
+    throw new RangeError(`${what} passou do maior inteiro seguro.`);
+  }
+  return result;
+}
+
+/**
+ * Centavos × quantidade em milésimos, meio para cima: o total da linha do orçamento
+ * (R$ 33,33 × 1,5 = R$ 49,995 → R$ 50,00).
+ */
+export function multiplyMilliHalfUp(cents: number, milli: number): number {
+  assertCents(cents);
+  assertMilli(milli);
+  return toSafeNumber(divideHalfUp(BigInt(cents) * BigInt(milli), 1000n), 'O total da linha');
+}
+
+/**
+ * Centavos × pontos-base, meio para cima: 10% (1000) de R$ 8.400,00 = R$ 840,00; 4,62% (462) de
+ * R$ 1,00 = R$ 0,05 (4,62 centavos). Pontos-base inteiros e não negativos.
+ */
+export function applyBpsHalfUp(cents: number, bps: number): number {
+  assertCents(cents);
+  if (!Number.isSafeInteger(bps) || bps < 0) {
+    throw new RangeError(`"${String(bps)}" não é um percentual em pontos-base.`);
+  }
+  return toSafeNumber(divideHalfUp(BigInt(cents) * BigInt(bps), 10_000n), 'O valor do percentual');
+}
+
+/** 100% em pontos-base. */
+export const BPS_HUNDRED_PERCENT = 10_000;
+
+export type PercentParseResult = { ok: true; bps: number } | { ok: false; message: string };
+
+export const PERCENT_MESSAGES = Object.freeze({
+  empty: 'Informe o percentual, como em 4,62.',
+  negative: 'O percentual não pode ser negativo. Informe, por exemplo, 4,62.',
+  tooLarge: (max: string) => `O percentual vai até ${max}. Confira o número e tente de novo.`,
+  invalid: (text: string) =>
+    `Não entendemos o percentual "${text}". Use vírgula para as casas decimais, como em 4,62.`,
+});
+
+/**
+ * Percentual digitado → pontos-base: "4,62" → 462, "10" → 1000, "2,5%" → 250, "0" → 0. Até 2
+ * casas; recusa "4.62" (ponto como vírgula), negativo e acima de `maxBps` (padrão 100%).
+ */
+export function percentToBps(text: string, options: { maxBps?: number } = {}): PercentParseResult {
+  const maxBps = options.maxBps ?? BPS_HUNDRED_PERCENT;
+  const original = text.trim();
+  const value = original.replace(/\s*%$/, '');
+  if (value === '') {
+    return { ok: false, message: PERCENT_MESSAGES.empty };
+  }
+  if (value.startsWith('-')) {
+    return { ok: false, message: PERCENT_MESSAGES.negative };
+  }
+  const match = /^(\d{1,7})(?:,(\d{1,2}))?$/.exec(value);
+  if (match === null) {
+    return { ok: false, message: PERCENT_MESSAGES.invalid(original) };
+  }
+  const bps = Number(`${match[1]}${(match[2] ?? '').padEnd(2, '0')}`);
+  if (bps > maxBps) {
+    return { ok: false, message: PERCENT_MESSAGES.tooLarge(formatBps(maxBps)) };
+  }
+  return { ok: true, bps };
+}
+
+/** Pontos-base → "4,62%"; 1000 → "10%"; 250 → "2,5%". */
+export function formatBps(bps: number): string {
+  return `${bpsToInput(bps)}%`;
+}
+
+/** Pontos-base → texto do campo de edição ("4,62", "10", "2,5"), o inverso de `percentToBps`. */
+export function bpsToInput(bps: number): string {
+  if (!Number.isSafeInteger(bps) || bps < 0) {
+    throw new RangeError(`"${String(bps)}" não é um percentual em pontos-base.`);
+  }
+  const integer = Math.trunc(bps / 100);
+  const fraction = String(bps - integer * 100)
+    .padStart(2, '0')
+    .replace(/0+$/, '');
+  return fraction === '' ? String(integer) : `${integer},${fraction}`;
+}

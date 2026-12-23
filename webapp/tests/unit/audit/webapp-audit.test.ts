@@ -89,6 +89,59 @@ describe('auditoria do webapp', () => {
     ).toBeNull();
   });
 
+  it('comercial (Fase 3): as 5 entradas, nunca token, OTP, hash, snapshot ou lock_version', () => {
+    expect(Object.keys(WEBAPP_AUDITABLE_ATTRIBUTES).sort()).toEqual([
+      'CommercialLead',
+      'CommercialSettings',
+      'Contract',
+      'Gallery',
+      'Quote',
+      'ServiceCatalogItem',
+    ]);
+    expect(WEBAPP_AUDITABLE_MORPH).toMatchObject({
+      Quote: 'quote',
+      Contract: 'contract',
+      CommercialLead: 'commercial_lead',
+      ServiceCatalogItem: 'service_catalog_item',
+      CommercialSettings: 'commercial_settings',
+    });
+    for (const model of [
+      'Quote',
+      'Contract',
+      'CommercialLead',
+      'ServiceCatalogItem',
+      'CommercialSettings',
+    ] as const) {
+      expect(Object.keys(AUDITABLE_ATTRIBUTES)).not.toContain(model);
+      expect(Object.keys(LARAVEL_MORPH_CLASSES)).not.toContain(WEBAPP_AUDITABLE_MORPH[model]);
+      for (const column of [
+        'lock_version',
+        'token_hash',
+        'code_hash',
+        'snapshot',
+        'content_sha256',
+        'document_html',
+      ]) {
+        expect(WEBAPP_AUDITABLE_ATTRIBUTES[model] as readonly string[]).not.toContain(column);
+      }
+    }
+  });
+
+  it('orçamento de contato (sem cliente) audita sem client_id; o de cliente leva client_id', () => {
+    expect(
+      webappAuditProperties('Quote', 'created', null, { title: 'Pacote', status: 'draft' }, null),
+    ).toEqual({ attributes: { title: 'Pacote', status: 'draft' } });
+    expect(
+      webappAuditProperties(
+        'Quote',
+        'updated',
+        { title: 'Pacote', status: 'draft', lock_version: 1 },
+        { title: 'Pacote', status: 'sent', lock_version: 2 },
+        7,
+      ),
+    ).toEqual({ attributes: { status: 'sent' }, old: { status: 'draft' }, client_id: 7 });
+  });
+
   it('sem cliente (contato da Fase 3) não grava client_id', () => {
     expect(webappAuditProperties('Gallery', 'deleted', { title: 'A' }, null, null)).toEqual({
       old: { title: 'A' },

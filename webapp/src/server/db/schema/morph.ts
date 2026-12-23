@@ -11,9 +11,19 @@ export const MorphType = Object.freeze({
   Client: 'client',
   ClientSetting: 'client_setting',
   CloudConnection: 'cloud_connection',
+  /** Só do webapp (ESPEC-FASES-2-4, G.3.4): fora de `LARAVEL_MORPH_CLASSES`. */
+  CommercialLead: 'commercial_lead',
+  /** Só do webapp (ESPEC-FASES-2-4, G.3.4): a linha única das Configurações → Comercial. */
+  CommercialSettings: 'commercial_settings',
+  /** Só do webapp (ESPEC-FASES-2-4, G.3.4). */
+  Contract: 'contract',
   /** Só do webapp (ESPEC-FASES-2-4, F.3.3): fora de `LARAVEL_MORPH_CLASSES`. */
   Gallery: 'gallery',
   Post: 'post',
+  /** Só do webapp (ESPEC-FASES-2-4, G.3.4). */
+  Quote: 'quote',
+  /** Só do webapp (ESPEC-FASES-2-4, G.3.4). */
+  ServiceCatalogItem: 'service_catalog_item',
   SocialAccount: 'social_account',
   User: 'user',
 } as const);

@@ -41,11 +41,20 @@ const SECRET_LIKE =
  * As que batem no padrão e podem sair, uma a uma, com o motivo: datas do token (não o token),
  * o caminho da pasta da biblioteca (o nome que a pessoa vê, não o disco), a lista de hashtags e a
  * chave de um ajuste; das galerias, a data em que o link pessoal saiu (não o link) e o nome de quem
- * comentou (`author_name` bate em "auth").
+ * comentou (`author_name` bate em "auth"); do comercial, a prova que vai na exportação (A.14): o
+ * hash do evento no aceite e na assinatura, a cadeia da trilha (`document_key`, `prev_hash`,
+ * `hash`) e quem atestou os direitos de autor (`author_rights_*` bate em "auth").
  */
 const ALLOWED_SECRET_LIKE = new Set([
   'gallery_reviewers.token_issued_at',
   'gallery_comments.author_name',
+  'quote_acceptances.event_hash',
+  'contract_signers.event_hash',
+  'contract_versions.author_rights_attested_by',
+  'contract_versions.author_rights_attested_at',
+  'commercial_events.document_key',
+  'commercial_events.prev_hash',
+  'commercial_events.hash',
   'cloud_connections.token_expires_at',
   'cloud_connections.token_refreshed_at',
   'social_accounts.token_expires_at',

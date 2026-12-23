@@ -15,6 +15,8 @@ import * as schema from '@/server/db/schema';
 import {
   briefs,
   calendarEvents,
+  commercialSettings,
+  documentSequences,
   galleryComments,
   galleryDownloads,
   galleryEvents,
@@ -28,15 +30,28 @@ import {
 } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import {
+  AcceptanceChannel,
   AccountType,
   ApprovalLinkScope,
   ApprovalStatus,
+  BillingKind,
+  BillingReleasedReason,
+  BrDocumentKind,
   BriefStatus,
   CalendarEventType,
   ClientStatus,
   CloudProvider,
+  CommercialActorKind,
+  CommercialEventType,
+  CommercialLinkPurpose,
+  CommercialLinkRevokedReason,
+  CommercialOtpPurpose,
+  CommercialPdfStatus,
   ConnectionStatus,
+  ContractStatus,
+  ContractVersionStatus,
   DecisionChannel,
+  DocumentSequenceScope,
   GalleryClosedReason,
   GalleryCommentShortcut,
   GalleryDeadlineRule,
@@ -48,17 +63,39 @@ import {
   GalleryReviewerRole,
   GalleryStatus,
   GallerySubmissionChannel,
+  InstallmentDueKind,
+  InstallmentKind,
+  LeadStatus,
   MediaProcessingStatus,
   MediaSource,
+  PaymentMethodHint,
   PostStatus,
   PostType,
   PublishStage,
+  QuoteDiscountKind,
+  QuoteStatus,
+  QuoteVersionStatus,
+  ReportedAcceptanceChannel,
   RoleName,
+  ServiceUnit,
+  SignerParty,
+  SignerStatus,
   SocialPlatform,
   TaskPriority,
   TaskStatus,
   UserType,
 } from '@/shared/enums';
+import { suggestedConditions } from '@/shared/rules/commercial/conditions';
+import {
+  createCatalogItem,
+  createCommercialEvent,
+  createCommercialLink,
+  createContract,
+  createLead,
+  createOtpChallenge,
+  createQuoteAcceptance,
+  createSentQuote,
+} from '../../helpers/commercial';
 import { listTables, quoteIdent, resetDb, testDatabaseName, withDatabase } from '../../helpers/db';
 import {
   createApproval,
@@ -90,6 +127,15 @@ const EXPECTED_TABLES = [
   'clients',
   'cloud_connections',
   'comments',
+  'commercial_events',
+  'commercial_leads',
+  'commercial_links',
+  'commercial_otp_challenges',
+  'commercial_settings',
+  'contract_signers',
+  'contract_versions',
+  'contracts',
+  'document_sequences',
   'galleries',
   'gallery_comments',
   'gallery_downloads',
@@ -113,8 +159,14 @@ const EXPECTED_TABLES = [
   'publish_logs',
   'publishing_quotas',
   'push_subscriptions',
+  'quote_acceptances',
+  'quote_installments',
+  'quote_items',
+  'quote_versions',
+  'quotes',
   'report_requests',
   'reports',
+  'service_catalog_items',
   'sessions',
   'settings',
   'social_accounts',
@@ -128,12 +180,26 @@ const EXPECTED_TABLES = [
  * As demais tabelas novas (escolhas, sugestões, eventos) nunca saem do servidor por chave.
  */
 const WEBAPP_ULID_TABLES: readonly string[] = [
+  // Comercial (G.3.2): `commercial_settings` (linha única) e `document_sequences` não têm ulid.
+  'commercial_events',
+  'commercial_leads',
+  'commercial_links',
+  'commercial_otp_challenges',
+  'contract_signers',
+  'contract_versions',
+  'contracts',
   'galleries',
   'gallery_comments',
   'gallery_downloads',
   'gallery_items',
   'gallery_reviewers',
   'gallery_submissions',
+  'quote_acceptances',
+  'quote_installments',
+  'quote_items',
+  'quote_versions',
+  'quotes',
+  'service_catalog_items',
 ];
 
 /** Tabelas do Laravel que não existem no webapp (fila/cache no Redis, papéis no código). */
@@ -192,14 +258,80 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['gallery_submissions', 'channel', GallerySubmissionChannel.values],
   ['gallery_events', 'kind', GalleryEventKind.values],
   ['gallery_downloads', 'status', GalleryDownloadStatus.values],
+  // Comercial (só do webapp; ESPEC-FASES-2-4, G.3.1 e G.3.2) e a numeração compartilhada (A.8).
+  ['document_sequences', 'scope', DocumentSequenceScope.values],
+  ['service_catalog_items', 'unit', ServiceUnit.values],
+  ['service_catalog_items', 'billing', BillingKind.values],
+  ['commercial_leads', 'document_kind', BrDocumentKind.values],
+  ['commercial_leads', 'status', LeadStatus.values],
+  ['quotes', 'status', QuoteStatus.values],
+  ['quotes', 'billing_released_reason', BillingReleasedReason.values],
+  ['quote_versions', 'status', QuoteVersionStatus.values],
+  ['quote_versions', 'discount_kind', QuoteDiscountKind.values],
+  ['quote_versions', 'pdf_status', CommercialPdfStatus.values],
+  ['quote_items', 'unit', ServiceUnit.values],
+  ['quote_items', 'billing', BillingKind.values],
+  ['quote_installments', 'kind', InstallmentKind.values],
+  ['quote_installments', 'due_kind', InstallmentDueKind.values],
+  ['quote_installments', 'method_hint', PaymentMethodHint.values],
+  ['commercial_links', 'purpose', CommercialLinkPurpose.values],
+  ['commercial_links', 'revoked_reason', CommercialLinkRevokedReason.values],
+  ['commercial_otp_challenges', 'purpose', CommercialOtpPurpose.values],
+  ['quote_acceptances', 'channel', AcceptanceChannel.values],
+  ['quote_acceptances', 'signer_document_kind', BrDocumentKind.values],
+  ['quote_acceptances', 'reported_channel', ReportedAcceptanceChannel.values],
+  ['quote_acceptances', 'receipt_pdf_status', CommercialPdfStatus.values],
+  ['contracts', 'status', ContractStatus.values],
+  ['contract_versions', 'status', ContractVersionStatus.values],
+  ['contract_versions', 'pdf_status', CommercialPdfStatus.values],
+  ['contract_versions', 'final_pdf_status', CommercialPdfStatus.values],
+  ['contract_signers', 'party', SignerParty.values],
+  ['contract_signers', 'document_kind', BrDocumentKind.values],
+  ['contract_signers', 'status', SignerStatus.values],
+  ['commercial_events', 'type', CommercialEventType.values],
+  ['commercial_events', 'actor_kind', CommercialActorKind.values],
+];
+
+/**
+ * CHECKs que não são de enum (ESPEC-FASES-2-4, A.3, item 3): imutabilidade lógica e coerência de
+ * valores. Nome `<tabela>_<regra>_check` (nunca `<tabela>_<coluna>_check`, reservado ao enum) e um
+ * teste de violação por SQL direto para cada um (`tests/integration/commercial/immutability.test.ts`;
+ * na Fase 4, o do financeiro). Criada no C1; a Fase 4 acrescenta os seus.
+ */
+const INTEGRITY_CHECKS: Array<[name: string, reason: string]> = [
+  [
+    'commercial_settings_singleton_check',
+    'as configurações do comercial são uma linha só (id = 1)',
+  ],
+  ['commercial_settings_validity_days_check', 'validade padrão do orçamento entre 1 e 90 dias'],
+  ['service_catalog_items_price_check', 'preço padrão do catálogo nunca negativo'],
+  ['quotes_party_check', 'todo orçamento é de um cliente ou de um contato'],
+  ['quotes_number_pair_check', 'ano e sequencial do número existem juntos (nulos até o 1º envio)'],
+  ['quote_versions_totals_check', 'totais e desconto da versão nunca negativos'],
+  ['quote_versions_monthly_due_day_range_check', 'dia do fee entre 1 e 28'],
+  ['quote_versions_frozen_check', 'versão congelada tem documento, hash, retrato e validade'],
+  ['quote_items_quantity_check', 'quantidade do item maior que zero'],
+  ['quote_items_price_check', 'preço unitário do item nunca negativo'],
+  ['quote_installments_amount_check', 'parcela sempre maior que zero'],
+  ['quote_installments_due_check', 'o vencimento da parcela tem o dado que o tipo pede'],
+  ['commercial_links_target_check', 'o link aponta para o alvo do seu propósito'],
+  ['quote_acceptances_document_check', 'aceite pelo link ou pelo portal tem CPF/CNPJ'],
 ];
 
 /**
  * Triggers que recusam UPDATE de propósito (comprovante imutável). No teste dos checks eles
  * ficam desligados dentro da transação desfeita, para o erro que chega ser o do check.
  */
-const IMMUTABLE_TRIGGERS: Record<string, string> = {
-  gallery_submissions: 'gallery_submissions_immutable',
+const IMMUTABLE_TRIGGERS: Record<string, readonly string[]> = {
+  gallery_submissions: ['gallery_submissions_immutable'],
+  // Comercial (G.3.3): versões congeladas, itens e parcelas delas, aceite, signatário e trilha.
+  quote_versions: ['quote_versions_guard'],
+  contract_versions: ['contract_versions_guard'],
+  quote_items: ['quote_items_guard'],
+  quote_installments: ['quote_installments_guard'],
+  quote_acceptances: ['quote_acceptances_guard'],
+  contract_signers: ['contract_signers_guard'],
+  commercial_events: ['commercial_events_forbid_update'],
 };
 
 /** Roda `fn` numa transação sempre desfeita, com o trigger de imutabilidade da tabela desligado. */
@@ -210,8 +342,7 @@ async function inRolledBackTransaction(
   const conn = await getPool().connect();
   try {
     await conn.query('begin');
-    const trigger = IMMUTABLE_TRIGGERS[table];
-    if (trigger) {
+    for (const trigger of IMMUTABLE_TRIGGERS[table] ?? []) {
       await conn.query(`alter table ${quoteIdent(table)} disable trigger ${quoteIdent(trigger)}`);
     }
     await fn(conn);
@@ -327,14 +458,30 @@ describe('check constraints dos enums', () => {
     },
   );
 
-  it('nenhuma coluna de enum ficou sem check (todos os *_check foram conferidos)', async () => {
+  it('todo CHECK do banco é de enum (ENUM_COLUMNS) ou de integridade registrado (INTEGRITY_CHECKS)', async () => {
     const { rows } = await getPool().query<{ conname: string }>(
       `select conname from pg_constraint c join pg_namespace n on n.oid = c.connamespace
         where n.nspname = 'public' and contype = 'c' order by conname`,
     );
     expect(rows.map((row) => row.conname).sort()).toEqual(
-      ENUM_COLUMNS.map(([table, column]) => `${table}_${column}_check`).sort(),
+      [
+        ...ENUM_COLUMNS.map(([table, column]) => `${table}_${column}_check`),
+        ...INTEGRITY_CHECKS.map(([name]) => name),
+      ].sort(),
     );
+  });
+
+  it('CHECK de integridade nunca usa o nome reservado ao enum e sempre diz por que existe', async () => {
+    const { rows } = await getPool().query<{ table_name: string; column_name: string }>(
+      `select table_name, column_name from information_schema.columns where table_schema = 'public'`,
+    );
+    const enumShaped = new Set(rows.map((row) => `${row.table_name}_${row.column_name}_check`));
+    for (const [name, reason] of INTEGRITY_CHECKS) {
+      expect(name).toMatch(/^[a-z_]+_check$/);
+      expect(enumShaped.has(name), name).toBe(false);
+      expect(reason.length, name).toBeGreaterThan(10);
+    }
+    expect(new Set(INTEGRITY_CHECKS.map(([name]) => name)).size).toBe(INTEGRITY_CHECKS.length);
   });
 
   it('recusam valor fora do enum em toda coluna de enum', async () => {
@@ -378,6 +525,35 @@ describe('check constraints dos enums', () => {
       itemCount: 1,
       estimatedBytes: 1000,
     });
+
+    // Comercial: uma linha por tabela, com os dados que deixam todo valor do enum passar nos
+    // outros CHECKs (a parcela tem dias, data e marco; o link tem os três alvos; o aceite tem CPF).
+    await db.insert(documentSequences).values({ scope: 'quote', year: 2026, lastValue: 112 });
+    await db.insert(commercialSettings).values({
+      contractorLegalName: 'RecJota Comunicação Ltda.',
+      contractorDocument: '41882106000147',
+      defaultConditions: suggestedConditions(),
+    });
+    await createCatalogItem();
+    await createLead({ document: '52998224725', documentKind: 'cpf' });
+    const sent = await createSentQuote({
+      clientId: client.id,
+      installments: [{ dueDays: 10, dueDate: '2027-01-10', milestoneLabel: 'entrega final' }],
+    });
+    const acceptance = await createQuoteAcceptance({
+      quote: sent.quote,
+      version: sent.version,
+      columns: { reportedChannel: 'whatsapp' },
+    });
+    const { signers } = await createContract({ quote: sent.quote, acceptance });
+    const { link } = await createCommercialLink({
+      quote: sent.quote,
+      version: sent.version,
+      signer: signers[1],
+      columns: { revokedReason: 'manual' },
+    });
+    await createOtpChallenge({ link });
+    await createCommercialEvent({ quote: sent.quote });
 
     for (const [table, column, values] of ENUM_COLUMNS) {
       const target = `${quoteIdent(table)} set ${quoteIdent(column)}`;
