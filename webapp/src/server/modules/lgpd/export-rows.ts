@@ -4,6 +4,7 @@ import type { PgTable } from 'drizzle-orm/pg-core';
 import { maskPayloadSecrets } from '@/server/lib/secret-mask';
 import { slugify } from '@/server/modules/media/rules';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
+import { FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
 
 /**
  * Regras puras da exportação LGPD (ARQUITETURA §30): que colunas saem de cada tabela, como os
@@ -190,8 +191,17 @@ export function exportFilename(clientName: string, now: Date): string {
   return `dados-${slugify(clientName)}-${compactTimestamp(now)}.zip`;
 }
 
-/** `LEIA-ME.txt` (CLIENTES-098): o texto do Laravel, mais a linha dos PDFs (divergência, §30). */
-export function exportReadme(clientName: string, agencyName: string, now: Date): string {
+/**
+ * `LEIA-ME.txt` (CLIENTES-098): o texto do Laravel, mais a linha dos PDFs (divergência, §30), a das
+ * galerias (Fase 2) e a do financeiro (Fase 4), com o aviso de que as notas ficaram de fora quando
+ * quem exportou não as vê (`financeWithoutInvoices`, o gestor).
+ */
+export function exportReadme(
+  clientName: string,
+  agencyName: string,
+  now: Date,
+  options: { financeWithoutInvoices?: boolean } = {},
+): string {
   const when = `${now.toISOString().slice(0, 10)} ${now.toISOString().slice(11, 19)}`;
   return [
     `Exportação de dados do cliente "${clientName}" — ${when} (UTC)`,
@@ -203,6 +213,8 @@ export function exportReadme(clientName: string, agencyName: string, now: Date):
     'A pasta relatorios/ traz os PDFs dos relatórios mensais (o nome leva o mês e o ulid de relatorios.json).',
     'As galerias saem nos arquivos galerias*.json (escolhas, comentários, envios e atividade); as',
     "prévias com marca d'água e os arquivos .zip não entram: as fotos são as da biblioteca (midias.json).",
+    ...FINANCE_LGPD_TEXT.readme,
+    ...(options.financeWithoutInvoices === true ? [FINANCE_LGPD_TEXT.readmeWithoutInvoices] : []),
     '',
     `Gerado por ${agencyName}.`,
   ].join('\n');

@@ -38,6 +38,8 @@ const revokedSchema = z
     /** As galerias (Fase 2): a lista guardada antes delas não tem os campos — nenhuma. */
     galleryLinks: ulidList.default([]),
     closedGalleries: ulidList.default([]),
+    /** Os links de cobrança (Fase 4): opcional, a lista antiga não tem o campo — nenhum. */
+    financeChargeLinks: ulidList.optional(),
   })
   .default({
     approvalLinks: [],
@@ -76,6 +78,20 @@ const commercialSchema = z
   })
   .optional();
 
+/**
+ * O financeiro depois do ponto (Fase 4, ESPEC A.15 e H.9), só ULIDs: títulos recebidos (`settled`:
+ * o after-restore adia os lembretes deles e lista para registrar de novo), títulos criados
+ * (`created`: listados para lançar de novo) e recebimentos estornados (`voided`: listados para
+ * estornar de novo). A lista guardada antes dela não tem o campo: nada.
+ */
+const financeSchema = z
+  .object({
+    settled: ulidList.default([]),
+    created: ulidList.default([]),
+    voided: ulidList.default([]),
+  })
+  .optional();
+
 const storedListSchema = z.object({
   format: z.literal(1),
   point: z.string().max(64),
@@ -91,6 +107,7 @@ const storedListSchema = z.object({
   revoked: revokedSchema,
   sequences: sequencesSchema,
   commercial: commercialSchema,
+  finance: financeSchema,
   appliedAt: z.iso.datetime().nullable(),
 });
 export type StoredRestoreList = z.infer<typeof storedListSchema>;
@@ -177,6 +194,12 @@ export interface RestoreListContent {
   sequences?: SequenceList;
   /** O comercial depois do ponto (Fase 3). */
   commercial?: { acceptedQuotes: readonly string[]; signedContracts: readonly string[] };
+  /** O financeiro depois do ponto (Fase 4). */
+  finance?: {
+    settled: readonly string[];
+    created: readonly string[];
+    voided: readonly string[];
+  };
 }
 
 /** A maior numeração de cada (escopo, ano) entre as duas listas (somar nunca desce). */
@@ -249,6 +272,11 @@ export async function saveRestoreList(
         mergedWith?.commercial?.signedContracts ?? [],
         content.commercial?.signedContracts ?? [],
       ),
+    },
+    finance: {
+      settled: union(mergedWith?.finance?.settled ?? [], content.finance?.settled ?? []),
+      created: union(mergedWith?.finance?.created ?? [], content.finance?.created ?? []),
+      voided: union(mergedWith?.finance?.voided ?? [], content.finance?.voided ?? []),
     },
     appliedAt: null,
   };

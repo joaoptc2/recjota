@@ -19,6 +19,7 @@ import {
   approvalLinkPolicy,
   clientPolicy,
   cloudConnectionPolicy,
+  financeChargeLinkPolicy,
   galleryPolicy,
   galleryReviewerPolicy,
   invitationPolicy,
@@ -37,6 +38,8 @@ import {
   clientUser,
   cloudConnections,
   commercialLeads,
+  financeChargeLinks,
+  financeEntries,
   galleries,
   galleryReviewers,
   invitations,
@@ -55,6 +58,8 @@ import {
   type AppliedCommercialRestore,
   applyCommercialRestore,
 } from '@/server/modules/commercial/restore';
+import { financeActor } from '@/server/modules/finance/events';
+import { type AppliedFinanceRestore, applyFinanceRestore } from '@/server/modules/finance/restore';
 import { recordGalleryActivity, recordGalleryEvent } from '@/server/modules/galleries/activity';
 import { transitionGallery } from '@/server/modules/galleries/transition';
 import { eraseClient } from '@/server/modules/lgpd/erase';
@@ -66,6 +71,8 @@ import { OWNER_GUARD_LOCK } from '@/server/modules/users/rules';
 import {
   ApprovalStatus,
   ConnectionStatus,
+  FinanceChargeLinkRevokedReason,
+  FinanceEventSource,
   GalleryClosedReason,
   GalleryEventKind,
   GalleryStatus,
@@ -85,6 +92,7 @@ import {
   parseRoleChangeKey,
   type RestorePoint,
   type RevokedAccess,
+  revokedOf,
   roleChangeKey,
 } from '@/shared/rules/restore-guard';
 import { WORKER_STALE_MINUTES } from '@/shared/rules/system-health';
@@ -449,6 +457,23 @@ export async function listRevokedAccess(
       ),
     ]),
   ];
+  // Links de cobrança (Fase 4, ESPEC A.15 e H.9): emitidos ou revogados depois do ponto. O revogado
+  // voltaria a abrir com o banco; o emitido some com ele (revogar o que não existe não muda nada).
+  const chargeLinkRows = await db
+    .select({ ulid: financeChargeLinks.ulid })
+    .from(financeChargeLinks)
+    .where(
+      and(
+        tenantScope(ctx, financeChargeLinks.clientId),
+        at === null
+          ? isNotNull(financeChargeLinks.revokedAt)
+          : or(
+              gte(financeChargeLinks.createdAt, at),
+              and(isNotNull(financeChargeLinks.revokedAt), gte(financeChargeLinks.revokedAt, at)),
+            ),
+      ),
+    )
+    .orderBy(asc(financeChargeLinks.id));
   return {
     approvalLinks: ulids(approvalLinkRows),
     invitations: ulids(invitationRows),
@@ -462,6 +487,7 @@ export async function listRevokedAccess(
     roleChanges,
     galleryLinks,
     closedGalleries,
+    financeChargeLinks: ulids(chargeLinkRows),
   };
 }
 
@@ -508,7 +534,7 @@ export async function ownersAmong(ulids: readonly string[]): Promise<number> {
 }
 
 /**
- * O banco atual não tem nenhum cliente, post nem galeria: não é o banco que esteve no ar depois do ponto
+ * O banco atual não tem nenhum cliente, post, galeria, orçamento, contato nem lançamento: não é o banco que esteve no ar depois do ponto
  * (servidor novo, volume recriado). Uma lista tirada dele sairia vazia e mentiria.
  */
 export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boolean> {
@@ -530,12 +556,18 @@ export async function currentDatabaseIsEmpty(ctx: RequestContext): Promise<boole
     .select({ total: count() })
     .from(galleries)
     .where(tenantScope(ctx, galleries.clientId));
+  // Fase 4 (ESPEC A.15): os lançamentos também contam (o a pagar da agência não tem cliente).
+  const [entryCount] = await getDb()
+    .select({ total: count() })
+    .from(financeEntries)
+    .where(or(isNull(financeEntries.clientId), tenantScope(ctx, financeEntries.clientId)));
   return (
     (clientCount?.total ?? 0) === 0 &&
     (postCount?.total ?? 0) === 0 &&
     (galleryCount?.total ?? 0) === 0 &&
     (quoteCount?.total ?? 0) === 0 &&
-    (leadCount?.total ?? 0) === 0
+    (leadCount?.total ?? 0) === 0 &&
+    (entryCount?.total ?? 0) === 0
   );
 }
 
@@ -769,6 +801,7 @@ export async function reEraseClient(
     const result = await eraseClient(client.id, {
       causerId: null,
       ...(logger ? { logger } : {}),
+      financeActor: financeActor(ctx, FinanceEventSource.Restauracao),
     });
     return { kind: 'erased', ulid, name: result.name, files: result.files, people: result.people };
   } catch (error) {
@@ -792,6 +825,8 @@ export interface RevocationResult {
   galleryLinks: number;
   /** Galerias encerradas de novo (Fase 2). */
   closedGalleries: number;
+  /** Links de cobrança desativados de novo (Fase 4). */
+  financeChargeLinks: number;
   /** Proprietários que a lista desativaria e ficaram ativos: seriam os últimos ativos. */
   keptOwners: number;
   /**
@@ -861,6 +896,7 @@ export async function reapplyRevocations(
       memberships: 0,
       galleryLinks: 0,
       closedGalleries: 0,
+      financeChargeLinks: 0,
       keptOwners: 0,
       missing: 0,
       missingPeople: 0,
@@ -1195,6 +1231,63 @@ export async function reapplyRevocations(
       }
     }
 
+    // Links de cobrança (Fase 4, ESPEC A.15 e H.9), na ordem do "Revogar links" da folha Cobrar
+    // (título → link): os emitidos ou revogados depois do ponto que voltaram válidos são desativados
+    // de novo (`restore`; a agência reenvia pela folha). O vencido não abre: fica como está.
+    const chargeTargets: Array<typeof financeChargeLinks.$inferSelect> = [];
+    for (const part of chunks(valid(revokedOf(revoked, 'financeChargeLinks')))) {
+      const rows = await tx
+        .select()
+        .from(financeChargeLinks)
+        .where(
+          and(
+            inArray(financeChargeLinks.ulid, part),
+            tenantScope(ctx, financeChargeLinks.clientId),
+          ),
+        );
+      result.missing += part.length - rows.length;
+      chargeTargets.push(...rows);
+    }
+    const chargeEntryIds = [...new Set(chargeTargets.map((row) => row.entryId))].sort(
+      (a, b) => a - b,
+    );
+    for (const part of chunks(chargeEntryIds)) {
+      await tx
+        .select({ id: financeEntries.id })
+        .from(financeEntries)
+        .where(inArray(financeEntries.id, part))
+        .orderBy(asc(financeEntries.id))
+        .for('update');
+    }
+    for (const part of chunks(
+      [...chargeTargets].sort((a, b) => a.id - b.id).map((row) => row.id),
+    )) {
+      const rows = await tx
+        .select()
+        .from(financeChargeLinks)
+        .where(inArray(financeChargeLinks.id, part))
+        .orderBy(asc(financeChargeLinks.id))
+        .for('update');
+      for (const row of rows) {
+        assertCan(ctx, financeChargeLinkPolicy, 'revoke', row);
+      }
+      const ids = rows
+        .filter((row) => row.revokedAt === null && row.expiresAt.getTime() > now.getTime())
+        .map((row) => row.id);
+      if (ids.length > 0) {
+        await tx
+          .update(financeChargeLinks)
+          .set({
+            revokedAt: now,
+            revokedReason: FinanceChargeLinkRevokedReason.Restore,
+            revokedBy: null,
+            updatedAt: now,
+          })
+          .where(inArray(financeChargeLinks.id, ids));
+      }
+      result.financeChargeLinks += ids.length;
+    }
+
     // O revogado e o aceito depois do ponto: no banco restaurado, os dois estão pendentes (o aceito
     // perdeu a conta que criou) — revogados. O que já está aceito ali (antes do ponto) fica.
     for (const kind of ['invitations', 'acceptedInvitations'] as const) {
@@ -1315,6 +1408,8 @@ export interface AppliedRestoreList {
   revocations: RevocationResult | null;
   /** O comercial (Fase 3): numeração, links revogados e documentos marcados; `null` com post travado. */
   commercial: AppliedCommercialRestore | null;
+  /** O financeiro (Fase 4): títulos recebidos, criados e estornados depois do ponto; `null` com post travado. */
+  finance: AppliedFinanceRestore | null;
 }
 
 /**
@@ -1339,7 +1434,7 @@ export async function applyRestoreList(
     }
   }
   if (results.some((result) => result.kind === 'locked')) {
-    return { posts: results, clients: [], revocations: null, commercial: null };
+    return { posts: results, clients: [], revocations: null, commercial: null, finance: null };
   }
   const erased: ClientGuardResult[] = [];
   for (const ulid of list.erasedClients) {
@@ -1348,6 +1443,9 @@ export async function applyRestoreList(
   const revocations = await reapplyRevocations(ctx, list.revoked, now);
   // Comercial (Fase 3, ESPEC A.15): depois dos clientes (os excluídos de novo levam os documentos).
   const commercial = await applyCommercialRestore(list, list.pointLabel, now);
+  // Financeiro (Fase 4, ESPEC A.15 e H.9): os links da lista já foram desativados; aqui a régua dos
+  // títulos recebidos depois do ponto (a numeração `receivable` subiu com a seção `sequences`).
+  const finance = await applyFinanceRestore(list, now);
   await writeRestoreList({ ...list, appliedAt: now.toISOString() });
-  return { posts: results, clients: erased, revocations, commercial };
+  return { posts: results, clients: erased, revocations, commercial, finance };
 }

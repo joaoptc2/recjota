@@ -19,6 +19,7 @@ import {
   SIGNED_CONTRACTS_FIELD,
   signedContractsWarning,
 } from '@/shared/rules/commercial/lgpd';
+import { FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
 import {
   CONFIRMATION_MAX,
   deleteConfirmQuestion,
@@ -34,7 +35,8 @@ import {
  * ARQUITETURA §30): quem pode editar o cliente (`update`) exporta o .zip; só quem pode excluí-lo
  * (`delete`, o proprietário) vê o aviso em vermelho, o campo da confirmação e "Excluir
  * definitivamente". Com contrato assinado (Fase 3, C-D6), o aviso dos contratos e a caixa "Já
- * baixei os PDFs assinados" vêm antes do botão (o servidor também exige a caixa).
+ * baixei os PDFs assinados" vêm antes do botão (o servidor também exige a caixa). Com recebimento ou
+ * nota fiscal (Fase 4, H.9), o aviso da retenção fiscal: ficam guardados sem o nome.
  */
 export function ClientDataSection({
   clientUlid,
@@ -42,6 +44,7 @@ export function ClientDataSection({
   exportUrl,
   canDelete,
   signedContracts = 0,
+  retainedFinance = false,
 }: {
   clientUlid: string;
   clientName: string;
@@ -50,6 +53,8 @@ export function ClientDataSection({
   canDelete: boolean;
   /** Contratos assinados do cliente (Fase 3): com algum, aviso e caixa obrigatória. */
   signedContracts?: number;
+  /** Recebimentos ou notas fiscais que ficam guardados sem o nome (Fase 4): só o aviso. */
+  retainedFinance?: boolean;
 }) {
   return (
     <section className="card min-w-0 lg:col-span-3" aria-labelledby="dados-lgpd">
@@ -66,6 +71,7 @@ export function ClientDataSection({
             clientUlid={clientUlid}
             clientName={clientName}
             signedContracts={signedContracts}
+            retainedFinance={retainedFinance}
           />
         )}
       </div>
@@ -251,8 +257,14 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
   clientUlid,
   clientName,
   signedContracts,
+  retainedFinance,
   connection,
-}: { clientUlid: string; clientName: string; signedContracts: number } & ConnectionProp) {
+}: {
+  clientUlid: string;
+  clientName: string;
+  signedContracts: number;
+  retainedFinance: boolean;
+} & ConnectionProp) {
   const { state, formAction, onSubmit, draft, lostAlert } = useConnectedActionState<FormState>(
     connection,
     excluirCliente.bind(null, clientUlid),
@@ -336,6 +348,14 @@ const ClientDeleteForm = withActionConnection(function ClientDeleteForm({
           data-testid="client-delete-signed-contracts"
         >
           {signedContractsWarning(signedContracts)}
+        </p>
+      )}
+      {retainedFinance && (
+        <p
+          className="rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-800 [overflow-wrap:anywhere] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          data-testid="client-delete-retained-finance"
+        >
+          {FINANCE_LGPD_TEXT.eraseNotice}
         </p>
       )}
       <FormAlerts state={state} fields={[FIELD, SIGNED_CONTRACTS_FIELD]} className="" />

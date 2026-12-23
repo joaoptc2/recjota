@@ -6,6 +6,7 @@ import { formatDateTime, formatTime, resolveTimeZone } from '@/server/lib/dates'
 import { instagramEnabled } from '@/server/lib/features';
 import { createLogger } from '@/server/lib/logger';
 import { readCommercialHealth } from '@/server/modules/commercial/health';
+import { readFinanceHealth } from '@/server/modules/finance/health';
 import { readGalleryHealth } from '@/server/modules/galleries/health';
 import {
   CLI_RUN,
@@ -14,6 +15,11 @@ import {
   shellArg,
 } from '@/server/modules/publishing/restore-list';
 import { COMMERCIAL_HEALTH_TEXT } from '@/shared/rules/commercial/routines';
+import {
+  FINANCE_HEALTH_TEXT,
+  financeDivergenceCount,
+  financeRoutineState,
+} from '@/shared/rules/finance-health';
 import { INSTAGRAM_MODE_TEXT, INSTAGRAM_ROUTINES } from '@/shared/rules/instagram-mode';
 import { daysUntilTokenExpires } from '@/shared/rules/integrations';
 import {
@@ -128,6 +134,26 @@ export type HealthCommercialView =
   | { available: false; message: string };
 
 /**
+ * A linha "Rotina do financeiro" (Fase 4, ESPEC A.17 e H.8; passo F4-9): o batimento `financeiro`
+ * (atenção com mais de 26 h; "ainda não rodou neste servidor" antes da primeira execução, sem
+ * alarme) e, quando a última conferência achou divergência, "Inconsistência no financeiro: …".
+ * `available: false` se a consulta falhou (a página não cai).
+ */
+export type HealthFinanceView =
+  | {
+      available: true;
+      state: 'ok' | 'stale' | 'never';
+      value: string;
+      /** O resumo da última execução (só contagens), ou quando ela roda (nunca rodou). */
+      hint: string;
+      /** O aviso de atenção (`stale`); `null` nos outros estados. */
+      warning: string | null;
+      /** "Inconsistência no financeiro: …" (a última conferência achou divergência); senão `null`. */
+      divergence: string | null;
+    }
+  | { available: false; message: string };
+
+/**
  * "Espaço em disco" do volume do `STORAGE_PATH` (Fase 2, ESPEC A.17): porcentagem usada com a cor
  * (amarelo ≥ 80%, vermelho ≥ 90%) e "{usado} usados de {total}"; `null` no valor ("indisponível")
  * se o `statfs` falhar.
@@ -151,6 +177,8 @@ export interface SystemHealthPanel {
   galleries: HealthGalleriesView;
   /** Fase 3 (passo C8). */
   commercial: HealthCommercialView;
+  /** Fase 4 (passo F4-9). */
+  finance: HealthFinanceView;
   disk: HealthDiskView;
   /** Só para quem tem `viewAny` em Setting (no Laravel, a mesma tela; aqui conferido à parte). */
   backups: HealthBackupsView | null;
@@ -176,23 +204,36 @@ export async function getSystemHealthPanel(
   const timeZone = resolveTimeZone(ctx.user?.timezone);
   const canSeeBackups = can(ctx, settingPolicy, 'viewAny');
   const automatic = instagramEnabled();
-  const [beat, queue, accounts, backups, restoreList, galleryHealth, diskUsage, commercialHealth] =
-    await Promise.all([
-      readHeartbeat(),
-      readQueueHealth(),
-      automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
-      canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
-      restoreListState(),
-      readGalleryHealth(ctx, now).catch((error: unknown) => {
-        log.warn({ err: error }, 'Saúde do sistema: não foi possível ler as galerias');
-        return null;
-      }),
-      readStorageDisk(),
-      readCommercialHealth(now).catch((error: unknown) => {
-        log.warn({ err: error }, 'Saúde do sistema: não foi possível ler os documentos comerciais');
-        return null;
-      }),
-    ]);
+  const [
+    beat,
+    queue,
+    accounts,
+    backups,
+    restoreList,
+    galleryHealth,
+    diskUsage,
+    commercialHealth,
+    financeHealth,
+  ] = await Promise.all([
+    readHeartbeat(),
+    readQueueHealth(),
+    automatic ? connectedAccountsExpiringWithin(ctx, TOKEN_PANEL_DAYS, now) : Promise.resolve([]),
+    canSeeBackups ? listBackups(ctx) : Promise.resolve(null),
+    restoreListState(),
+    readGalleryHealth(ctx, now).catch((error: unknown) => {
+      log.warn({ err: error }, 'Saúde do sistema: não foi possível ler as galerias');
+      return null;
+    }),
+    readStorageDisk(),
+    readCommercialHealth(now).catch((error: unknown) => {
+      log.warn({ err: error }, 'Saúde do sistema: não foi possível ler os documentos comerciais');
+      return null;
+    }),
+    readFinanceHealth().catch((error: unknown) => {
+      log.warn({ err: error }, 'Saúde do sistema: não foi possível ler a rotina do financeiro');
+      return 'unavailable' as const;
+    }),
+  ]);
 
   const publishing: HealthPublishingView =
     restoreList.kind === 'pending'
@@ -287,6 +328,40 @@ export async function getSystemHealthPanel(
           ],
         };
 
+  const financeLastRunAt =
+    financeHealth === 'unavailable' ? null : (financeHealth?.lastRunAt ?? null);
+  const financeState = financeRoutineState(financeLastRunAt, now);
+  const financeDivergences =
+    financeHealth === 'unavailable' || financeHealth === null
+      ? null
+      : financeDivergenceCount(financeHealth.lastStatus, financeHealth.lastMessage);
+  const financeView: HealthFinanceView =
+    financeHealth === 'unavailable'
+      ? { available: false, message: FINANCE_HEALTH_TEXT.unavailable }
+      : financeLastRunAt === null
+        ? {
+            available: true,
+            state: 'never',
+            value: FINANCE_HEALTH_TEXT.neverRun,
+            hint: FINANCE_HEALTH_TEXT.neverRunHint,
+            warning: null,
+            divergence: null,
+          }
+        : {
+            available: true,
+            state: financeState,
+            value: FINANCE_HEALTH_TEXT.lastRun(formatDateTime(financeLastRunAt, timeZone)),
+            hint: financeHealth?.lastMessage ?? '',
+            warning:
+              financeState === 'stale'
+                ? FINANCE_HEALTH_TEXT.stale(formatDateTime(financeLastRunAt, timeZone), CLI_RUN)
+                : null,
+            divergence:
+              financeDivergences === null
+                ? null
+                : FINANCE_HEALTH_TEXT.divergence(financeDivergences, CLI_RUN),
+          };
+
   const diskPercent = diskUsage === null ? null : diskUsedPercent(diskUsage);
   const disk: HealthDiskView =
     diskUsage === null || diskPercent === null
@@ -350,6 +425,7 @@ export async function getSystemHealthPanel(
     tokens,
     galleries: galleriesView,
     commercial: commercialView,
+    finance: financeView,
     disk,
     backups: backupsView,
     canRetry: can(ctx, settingPolicy, 'create'),

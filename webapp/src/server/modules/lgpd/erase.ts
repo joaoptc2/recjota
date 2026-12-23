@@ -20,8 +20,12 @@ import {
   commercialLeads,
   contracts,
   contractVersions,
+  financeChargeLinks,
+  financeClientProfiles,
+  financeCollectionEvents,
   financeEntries,
-  financePayments,
+  financeFiles,
+  financeInvoices,
   financeRecurrences,
   galleries,
   galleryDownloads,
@@ -58,6 +62,8 @@ import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { type ClientMailMarkers, purgeClientMailJobs } from '@/server/mail/purge';
 import { forgetClientCloudImports } from '@/server/modules/cloud/import';
 import { leadStorageFolder } from '@/server/modules/commercial/actions/erase-lead';
+import type { FinanceActor } from '@/server/modules/finance/events';
+import { detachClientFinance } from '@/server/modules/finance/lgpd';
 import { purgeAccountWebhookJobs } from '@/server/modules/instagram/webhook';
 import { cloudPublishTempRelative } from '@/server/modules/media/public-url';
 import { forgetClientMetricsSummaries } from '@/server/modules/metrics/summary';
@@ -69,7 +75,7 @@ import {
 import { reportPathsOfClients } from '@/server/modules/reports/queries';
 import { type ClientPushMarkers, purgeClientPushJobs } from '@/server/push/purge';
 import { getStorage, resolveStoragePath } from '@/server/storage';
-import { MediaSource, UserType } from '@/shared/enums';
+import { FinanceEventSource, MediaSource, UserType } from '@/shared/enums';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { accountHandle } from '@/shared/rules/posts';
@@ -291,16 +297,33 @@ const CLIENT_ROWS_LOCK_ORDER = [
   quotes,
   contracts,
   clientSettings,
-  // Financeiro (Fase 4, ESPEC A.14; passo F4-8): o fee e os títulos que o aceite e a assinatura
-  // criam, depois do comercial, como o gancho (quotes → … → finance_recurrences/finance_entries). A
-  // lista completa (notas, links, eventos de cobrança, perfil e arquivos) é do F4-9.
+  // Financeiro (Fase 4, ESPEC A.14; passo F4-9): fee → título → nota → link → histórico de cobrança
+  // → perfil → arquivo. Os recebimentos não têm `client_id`: `detachClientFinance` os trava pelo
+  // título (depois deste laço, com os títulos já travados).
   financeRecurrences,
   financeEntries,
+  financeInvoices,
+  financeChargeLinks,
+  financeCollectionEvents,
+  financeClientProfiles,
+  financeFiles,
 ] as const;
+
+/** Quem excluiu, no histórico do financeiro (`client_erased`), quando o chamador não diz. */
+const DEFAULT_FINANCE_ACTOR: FinanceActor = Object.freeze({
+  userUlid: null,
+  label: 'Sistema',
+  source: FinanceEventSource.Painel,
+});
 
 export async function eraseClient(
   clientId: number,
-  options: { causerId: number | null; logger?: Logger },
+  options: {
+    causerId: number | null;
+    logger?: Logger;
+    /** Quem excluiu, para o histórico do financeiro (painel, CLI ou restauração; Fase 4). */
+    financeActor?: FinanceActor;
+  },
 ): Promise<EraseResult> {
   const log = options.logger ?? rootLogger;
   const outcome = await withTransaction(async (tx) => {
@@ -473,26 +496,14 @@ export async function eraseClient(
       await tx.delete(users).where(inArray(users.id, exclusiveIds));
     }
 
-    // Financeiro (F4-8): o aceite e a assinatura passaram a criar a cobrança do cliente. O título a
-    // receber sem recebimento nem nota sai com ele (os links e o histórico de cobrança vão em
-    // cascata); sem isto a chave estrangeira `set null` esbarrava no CHECK
-    // `finance_entries_client_check` e a exclusão inteira falhava. A retenção fiscal (anonimizar o
-    // que teve recebimento ou nota, H.9) é do F4-9 (`detachClientFinance`), que absorve este passo.
-    await tx
-      .delete(financeEntries)
-      .where(
-        and(
-          eq(financeEntries.clientId, client.id),
-          eq(financeEntries.direction, 'receivable'),
-          sql`${financeEntries.invoiceId} is null`,
-          notExists(
-            tx
-              .select({ one: sql`1` })
-              .from(financePayments)
-              .where(eq(financePayments.entryId, financeEntries.id)),
-          ),
-        ),
-      );
+    // O financeiro (Fase 4, ESPEC H.9; passo F4-9): retenção fiscal antes do `DELETE` (o CHECK
+    // `finance_entries_client_check` recusa o título a receber sem cliente e sem `anonymized_at`).
+    const finance = await detachClientFinance(tx, {
+      clientId: client.id,
+      clientUlid: client.ulid,
+      actor: options.financeActor ?? DEFAULT_FINANCE_ACTOR,
+      logger: log,
+    });
 
     // O cliente: as chaves estrangeiras em cascata levam o resto (CLIENTES-037).
     await tx.delete(clients).where(eq(clients.id, client.id));
@@ -522,6 +533,8 @@ export async function eraseClient(
       ...quoteUlids.map((row) => row.ulid),
       ...contractUlids.map((row) => row.ulid),
       ...leadUlids.map((row) => row.ulid),
+      // O financeiro dele (Fase 4): as URLs dos e-mails de cobrança levam o ULID do título e do fee.
+      ...finance.ulids,
     ]);
     const markers: ClientQueueMarkers = {
       mail: {
@@ -534,7 +547,14 @@ export async function eraseClient(
       expiringTokensAlertAt: new Set(alertTimes.map((row) => toLaravelIso8601(row.createdAt))),
     };
     const trees = convertedLeadFolders(leadUlids.map((row) => row.ulid));
-    return { name: client.name, paths, trees, people: activePeople, markers };
+    return {
+      name: client.name,
+      paths: [...paths, ...finance.paths],
+      trees,
+      people: activePeople,
+      markers,
+      finance,
+    };
   });
 
   const files = await eraseClientFiles(clientId, outcome.paths, log, outcome.trees);
@@ -550,6 +570,10 @@ export async function eraseClient(
       historico_das_rotinas: queued.routines,
       historico_da_coleta: queued.metricsRoutines,
       caches: queued.caches,
+      financeiro_anonimizados: outcome.finance.anonymizedEntries,
+      financeiro_apagados: outcome.finance.deletedEntries,
+      financeiro_notas_guardadas: outcome.finance.keptInvoices,
+      financeiro_arquivos_de_nota_copiados: outcome.finance.copiedInvoiceFiles,
     },
     'Exclusão LGPD: cliente excluído definitivamente',
   );

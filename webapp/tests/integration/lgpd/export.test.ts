@@ -872,8 +872,9 @@ describe('exportação LGPD do cliente', () => {
     // A fotografia: os JSON saem completos, como estavam quando a exportação começou — inclusive
     // os gerados depois da exclusão.
     expect(zip.has('LEIA-ME.txt')).toBe(true);
-    // 29 do Laravel e da Fase 2 + 11 do comercial (passo C9).
-    expect(zip.names.filter((name) => name.endsWith('.json'))).toHaveLength(40);
+    // 29 do Laravel e da Fase 2 + 11 do comercial (passo C9) + 7 do financeiro (passo F4-9: o
+    // gestor não vê as notas fiscais, sem financeiro_notas.json).
+    expect(zip.names.filter((name) => name.endsWith('.json'))).toHaveLength(47);
     expect(zip.json<Array<{ caption: string }>>('posts.json').map((p) => p.caption)).toEqual([
       'Post exportado',
       'Post na lixeira',

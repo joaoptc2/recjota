@@ -253,6 +253,14 @@ export interface RevokedAccess {
   galleryLinks: readonly string[];
   /** Galerias encerradas depois do ponto, pelo ULID: voltariam ao ar com o banco. */
   closedGalleries: readonly string[];
+  /**
+   * Links de cobrança `/pagar/<token>` (Fase 4, ESPEC A.15 e H.9), pelo ULID: emitidos ou revogados
+   * depois do ponto. O revogado voltaria a abrir com o banco (e o Pix de um título que pode já estar
+   * pago); o emitido não existe no banco restaurado. O `posts:after-restore` revoga de novo
+   * (`restore`). Opcional: a lista guardada antes da Fase 4, e as que os testes das outras fases
+   * escrevem, não têm o campo — nenhum.
+   */
+  financeChargeLinks?: readonly string[];
 }
 
 export const REVOKED_KINDS = [
@@ -266,7 +274,14 @@ export const REVOKED_KINDS = [
   'roleChanges',
   'galleryLinks',
   'closedGalleries',
+  // Fase 4 (financeiro).
+  'financeChargeLinks',
 ] as const satisfies ReadonlyArray<keyof RevokedAccess>;
+
+/** Os ULIDs de um tipo da lista (o campo opcional ausente é lista vazia). */
+export function revokedOf(revoked: RevokedAccess, kind: keyof RevokedAccess): readonly string[] {
+  return revoked[kind] ?? [];
+}
 
 /**
  * Os tipos que só existem no webapp (as tabelas não existem no Laravel): o SQL do
@@ -275,6 +290,8 @@ export const REVOKED_KINDS = [
 export const WEBAPP_ONLY_REVOKED_KINDS = [
   'galleryLinks',
   'closedGalleries',
+  // Fase 4: o link de cobrança não existe no Laravel (a volta tira o financeiro do ar).
+  'financeChargeLinks',
 ] as const satisfies ReadonlyArray<keyof RevokedAccess>;
 
 export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
@@ -288,6 +305,7 @@ export const NO_REVOKED_ACCESS: RevokedAccess = Object.freeze({
   roleChanges: [],
   galleryLinks: [],
   closedGalleries: [],
+  financeChargeLinks: [],
 });
 
 const MEMBERSHIP = /^([0-9A-HJKMNP-TV-Z]{26}):([0-9A-HJKMNP-TV-Z]{26})$/;
@@ -371,7 +389,7 @@ export function mergeRevokedAccess(a: RevokedAccess, b: RevokedAccess): RevokedA
     merged[kind] =
       kind === 'roleChanges'
         ? mergeRoleChanges(a[kind], b[kind])
-        : [...new Set([...a[kind], ...b[kind]])];
+        : [...new Set([...revokedOf(a, kind), ...revokedOf(b, kind)])];
   }
   return merged;
 }
@@ -419,6 +437,7 @@ const REVOKED_LABEL: Record<keyof RevokedAccess, string> = {
   roleChanges: 'papel(is) rebaixado(s)',
   galleryLinks: 'link(s) de galeria desativado(s)',
   closedGalleries: 'galeria(s) encerrada(s)',
+  financeChargeLinks: 'link(s) de cobrança desativado(s)',
 };
 
 /** "2 link(s) de aprovação revogado(s) e 1 pessoa(s) desativada(s)": só os tipos que há. */
@@ -439,7 +458,9 @@ export function revokedAccessCounts(revoked: RevokedAccess): Record<keyof Revoke
   const counts = {} as Record<keyof RevokedAccess, number>;
   for (const kind of REVOKED_KINDS) {
     counts[kind] =
-      kind === 'roleChanges' ? roleChangeCounts(revoked).demotions : revoked[kind].length;
+      kind === 'roleChanges'
+        ? roleChangeCounts(revoked).demotions
+        : revokedOf(revoked, kind).length;
   }
   return counts;
 }

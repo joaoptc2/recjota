@@ -333,3 +333,27 @@ describe('papéis mudados depois do ponto (E1, §32)', () => {
     expect(mergeRevokedAccess(merged, merged).roleChanges).toEqual(merged.roleChanges);
   });
 });
+
+describe('links de cobrança na guarda (Fase 4, ESPEC A.15)', () => {
+  const L = '01K0000000000000000000FC01';
+
+  it('somam, contam e aparecem no resumo; a lista antiga sem o campo vale como nenhum', () => {
+    const { financeChargeLinks: _omitted, ...legacy } = NO_REVOKED_ACCESS;
+    const merged = mergeRevokedAccess(legacy, {
+      ...NO_REVOKED_ACCESS,
+      financeChargeLinks: [L],
+    });
+    expect(merged.financeChargeLinks).toEqual([L]);
+    expect(mergeRevokedAccess(legacy, legacy).financeChargeLinks).toEqual([]);
+    expect(revokedAccessCount(legacy)).toBe(0);
+    expect(revokedAccessSummary(revokedAccessCounts(merged))).toBe(
+      '1 link(s) de cobrança desativado(s)',
+    );
+  });
+
+  it('o SQL do Laravel ignora os links de cobrança (a tabela não existe lá) e a contagem do rollback os zera', () => {
+    const only = { ...NO_REVOKED_ACCESS, financeChargeLinks: [L] };
+    expect(laravelRollbackSql([], [], [], only)).toBeNull();
+    expect(laravelRevokedCounts(only).financeChargeLinks).toBe(0);
+  });
+});
