@@ -9682,7 +9682,11 @@ e-mails).
   - ética (Resolução CFM nº 2.336/2023 e LGPD);
   - a área do cliente;
   - o contato (WhatsApp e e-mail).
-- Os dados públicos (razão social, CNPJ, contatos) ficam em `src/shared/site.ts`.
+- Os dados públicos (razão social, contatos) ficam em `src/shared/site.ts`. `SITE.cnpj` é `null`:
+  o número do material da marca não fecha o dígito verificador e o dono informa o real (decisão
+  C-D16 da ESPEC, 2026-12-23). A página só mostra a linha "CNPJ …" quando `SITE.cnpj` existir
+  (`siteCnpjLine`). Orçamento, contrato e a futura página Pix usam o CNPJ de Configurações →
+  Comercial (`commercial_settings.contractor_document`), nunca o de `SITE`.
 - É a única tela indexável (`robots: index, follow`; canonical `https://recjota.com.br`); as
   demais seguem `noindex` (TELAS-390).
 

@@ -1,5 +1,5 @@
 import { BrandLogo, BrandMark } from '@/components/brand/brand-mark';
-import { SITE, whatsappLink } from '@/shared/site';
+import { SITE, siteCnpjLine, whatsappLink } from '@/shared/site';
 import { RecTimecode } from './rec-timecode';
 
 /**
@@ -70,6 +70,8 @@ const CTA_BASE =
   'inline-flex min-h-12 items-center justify-center rounded-md px-6 text-[0.95rem] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-rec';
 
 export function Landing({ clientAreaUrl, year }: { clientAreaUrl: string; year: number }) {
+  // Sem CNPJ cadastrado em SITE (o do material da marca não fecha o dígito), a linha não aparece.
+  const cnpjLine = siteCnpjLine();
   const talk = whatsappLink(
     'Olá! Vim pelo site e quero conversar sobre o marketing do meu consultório.',
   );
@@ -268,7 +270,7 @@ export function Landing({ clientAreaUrl, year }: { clientAreaUrl: string; year: 
             <BrandLogo className="text-paper" />
             <address className="not-italic sm:text-right">
               <span className="block">{SITE.legalName}</span>
-              <span className="block">CNPJ {SITE.cnpj}</span>
+              {cnpjLine !== null && <span className="block">{cnpjLine}</span>}
               <span className="block">
                 {SITE.city}, {SITE.phoneDisplay}
               </span>

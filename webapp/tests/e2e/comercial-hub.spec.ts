@@ -10,6 +10,8 @@ import { expectNoHorizontalOverflow, ownerOfTest, suffix, withDatabase } from '.
  *   página do cliente mostra a seção "Comercial";
  * - Configurações › Comercial abre com os dados e a numeração; "Restaurar texto sugerido" avisa
  *   que nada foi gravado;
+ * - o CNPJ da contratada (decisão C-D16: o dono cadastra depois): inválido dá erro no campo e não
+ *   grava; em branco salva e a tela avisa que nada é enviado sem ele; válido tira o aviso;
  * - nenhuma dessas telas ganha rolagem lateral a 390 px nem a 320 px; o criador não abre o hub.
  */
 
@@ -191,4 +193,110 @@ test('Configurações › Comercial abre com a numeração; "Restaurar texto sug
   const response = await page.goto('/painel/comercial');
   expect(response?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'Você não tem acesso a isto' })).toBeVisible();
+});
+
+const CNPJ_MISSING =
+  "Falta o CNPJ da agência. Sem ele, nenhum orçamento ou contrato pode ser enviado. Preencha o campo CNPJ abaixo e toque em 'Salvar dados da contratada'.";
+const SETTINGS_SAVED =
+  'Dados salvos. Os próximos orçamentos e contratos já saem com eles; os já enviados guardam os dados da época.';
+
+/** O CNPJ gravado na linha única de `commercial_settings` (`null` sem a linha). */
+async function storedContractorCnpj(): Promise<string | null> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ contractor_document: string }>(
+      'select contractor_document from commercial_settings where id = 1',
+    );
+    return rows[0]?.contractor_document ?? null;
+  });
+}
+
+/**
+ * Salva "Dados da contratada" com o CNPJ dado e espera o "Dados salvos.". A linha das
+ * configurações é uma só no banco do e2e: os campos de numeração vão em branco (em branco não
+ * mexem nela, e o tests/e2e/seed-quote.ts pode numerar um orçamento ao mesmo tempo) e, se outra
+ * gravação passar no meio (409, "outra pessoa salvou"), recarrega a tela e tenta de novo.
+ */
+async function saveContractorCnpj(page: Page, cnpj: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    await page.goto('/painel/configuracoes/comercial');
+    const form = page.getByTestId('commercial-settings-form');
+    await waitForHydration(form);
+    await form.getByLabel('CNPJ', { exact: true }).fill(cnpj);
+    await form.getByLabel(/Próximo número de orçamento em \d{4}/).fill('');
+    await form.getByLabel(/Próximo número de contrato em \d{4}/).fill('');
+    await form.getByRole('button', { name: 'Salvar dados da contratada' }).click();
+    const saved = page.getByText(SETTINGS_SAVED);
+    const failed = page.getByTestId('form-error');
+    await expect(saved.or(failed)).toBeVisible();
+    if (await saved.isVisible()) {
+      return;
+    }
+    if (attempt >= 3) {
+      throw new Error(`Não salvou: ${await failed.textContent()}`);
+    }
+  }
+}
+
+test('Configurações › Comercial: CNPJ inválido dá erro no campo e nada é gravado', async ({
+  page,
+}) => {
+  await login(page, await ownerOfTest('comercial-cnpj-invalido'));
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/configuracoes/comercial');
+  const form = page.getByTestId('commercial-settings-form');
+  await waitForHydration(form);
+  const cnpj = form.getByLabel('CNPJ', { exact: true });
+  // A dica diz que pode ficar em branco por enquanto e o que acontece sem ele.
+  await expect(form).toContainText(
+    'Pode ficar em branco por enquanto, mas sem ele orçamentos e contratos não são enviados.',
+  );
+
+  // O número do material da marca não fecha o dígito verificador: o servidor recusa sem gravar.
+  // Confere só que o número recusado não foi gravado: o teste do CNPJ em branco (desktop) regrava a
+  // mesma linha única e pode rodar ao mesmo tempo no outro projeto.
+  await cnpj.fill('41.882.106/0001-47');
+  await form.getByRole('button', { name: 'Salvar dados da contratada' }).click();
+  await expect(cnpj).toHaveAttribute('aria-invalid', 'true');
+  await expect(cnpj).toHaveAccessibleDescription(
+    'Este CNPJ não é válido. Confira os números e as letras e tente de novo.',
+  );
+  await expect(cnpj).toHaveValue('41.882.106/0001-47');
+  await expect(page.getByText(SETTINGS_SAVED)).toHaveCount(0);
+  expect(await storedContractorCnpj()).not.toBe('41882106000147');
+  await expectNoOverflowAt(page, [390, 320]);
+});
+
+test('Configurações › Comercial: CNPJ em branco salva e avisa; o CNPJ válido tira o aviso', async ({
+  page,
+}, testInfo) => {
+  // A linha das configurações é uma só no banco do e2e: só um projeto grava, para o celular e o
+  // desktop não se atropelarem na mesma linha (o inválido, que não grava, roda nos dois).
+  test.skip(testInfo.project.name !== 'desktop', 'grava a linha única das configurações');
+  await login(page, await ownerOfTest('comercial-cnpj-depois'));
+  await expect(page).toHaveURL(/\/painel$/);
+
+  try {
+    // Em branco: salva (o dono cadastra depois) e a tela avisa o que acontece e o que fazer.
+    await saveContractorCnpj(page, '');
+    const missing = page.getByTestId('settings-cnpj-missing');
+    await expect(missing).toHaveText(CNPJ_MISSING);
+    await expect(
+      page.getByTestId('commercial-settings-form').getByLabel('CNPJ', { exact: true }),
+    ).toHaveValue('');
+    expect(await storedContractorCnpj()).toBe('');
+
+    // Válido (fictício, com pontuação): grava só os dígitos e o aviso some.
+    await saveContractorCnpj(page, '12.345.678/0001-95');
+    await expect(page.getByTestId('settings-cnpj-missing')).toHaveCount(0);
+    expect(await storedContractorCnpj()).toBe('12345678000195');
+  } finally {
+    // Os outros specs (aceite, contrato) enviam orçamentos: a linha fica com um CNPJ válido.
+    if ((await storedContractorCnpj()) !== '12345678000195') {
+      await withDatabase((db) =>
+        db.query(
+          "update commercial_settings set contractor_document = '12345678000195' where id = 1",
+        ),
+      );
+    }
+  }
 });

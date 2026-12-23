@@ -54,6 +54,7 @@ import {
   validateContractTerms,
 } from '@/shared/rules/commercial/contract-terms';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
+import { contratadaBlocker } from '@/shared/rules/commercial/quote-blockers';
 import { QUOTE_FLOW_MESSAGES } from '@/shared/rules/commercial/quote-flow';
 import { maskEmail, sha256Hex } from '@/shared/rules/evidence';
 import {
@@ -104,7 +105,7 @@ import {
   type QuoteWithParty,
   quoteRecordOf,
 } from '../records';
-import { readCommercialSettings } from '../settings';
+import { type CommercialSettingsRow, readCommercialSettings } from '../settings';
 
 /**
  * Contrato: rascunho, envio, correção, cancelamento e signatários (ESPEC-FASES-2-4, G.2.4 e G.5.5;
@@ -120,7 +121,8 @@ import { readCommercialSettings } from '../settings';
  *   arrependimento de 7 dias; portfólio desligado, C-D8/D9/D15).
  * - **Salvar** só o rascunho, com `lock_version`; desmarcar "consumidor" em PF só owner/admin, com
  *   justificativa (evento `consumer.unchecked`).
- * - **Enviar para assinatura**: termos e signatário conferidos (422 com a lista), cláusulas
+ * - **Enviar para assinatura**: termos, signatário e contratada (razão social e CNPJ válido das
+ *   configurações, como no orçamento) conferidos antes de gravar (422 com a lista), cláusulas
  *   `contrato-v1` (minuta a revisar com advogado), HTML congelado com hash, código de verificação
  *   de 80 bits, prazo para assinar (Recife), representante da RecJota como primeiro signatário e,
  *   no 1º envio, o número por último.
@@ -169,6 +171,21 @@ function blockersError(blockers: readonly ContractTermsIssue[]): ValidationError
   return new ValidationError(fieldErrors, CONTRACT_FLOW_MESSAGES.blocked, {
     details: { blockers },
   });
+}
+
+/**
+ * A pendência da contratada para o contrato sair (razão social e CNPJ válido das Configurações →
+ * Comercial; o CNPJ nasce em branco e o dono cadastra depois): a mesma regra e o mesmo texto do
+ * envio do orçamento (`contratadaBlocker`). O rascunho nasce sem ela; o envio recusa.
+ */
+function contratadaIssues(
+  settings: Pick<CommercialSettingsRow, 'contractorLegalName' | 'contractorDocument'>,
+): ContractTermsIssue[] {
+  const blocker = contratadaBlocker({
+    legalName: settings.contractorLegalName,
+    document: settings.contractorDocument,
+  });
+  return blocker === null ? [] : [blocker];
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -443,6 +460,7 @@ export async function saveContractDraft(
       throw new ConflictError(COMMERCIAL_MESSAGES.contract.conflict);
     }
     const accepted = await loadAcceptedQuote(tx, quote);
+    const settings = await readCommercialSettings(tx);
     const kind = version.contratante.kind;
     const terms = data.terms as ContractTerms;
     const previous = version.terms.consumer;
@@ -522,6 +540,7 @@ export async function saveContractDraft(
           documentKind: 'cpf',
           email: signer.email,
         }),
+        ...contratadaIssues(settings),
       ],
       message: CONTRACT_FLOW_MESSAGES.saved,
     };
@@ -587,6 +606,8 @@ export async function sendContractForSignature(
     const validation = validateContractTerms(version.terms, version.contratante.kind, {
       items: acceptedItemsOf(accepted.items),
     });
+    // Tudo conferido antes da primeira gravação (signatário, número, versão, eventos e links):
+    // com pendência — inclusive a contratada sem razão social ou sem CNPJ válido —, nada sai.
     const blockers = [
       ...validation.blockers,
       ...contratanteSignerBlockers(
@@ -599,6 +620,7 @@ export async function sendContractForSignature(
               email: contratanteSigner.email,
             },
       ),
+      ...contratadaIssues(settings),
     ];
     if (blockers.length > 0) {
       throw blockersError(blockers);

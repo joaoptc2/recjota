@@ -9,7 +9,7 @@ import { QuoteDiscountKind } from '../enums/quote-discount-kind';
 import { QuoteStatus } from '../enums/quote-status';
 import { ReportedAcceptanceChannel } from '../enums/reported-acceptance-channel';
 import { ServiceUnit } from '../enums/service-unit';
-import { BR_DOCUMENT_MESSAGES, parseBrDocument } from '../rules/br-document';
+import { BR_DOCUMENT_MESSAGES, normalizeBrDocument, parseBrDocument } from '../rules/br-document';
 import { parseDayKey } from '../rules/calendar';
 import { QUOTE_CONDITION_KEYS, QUOTE_CONDITION_LIMITS } from '../rules/commercial/conditions';
 import {
@@ -217,6 +217,27 @@ function requiredDocument(kind?: BrDocumentKind) {
   });
 }
 
+/**
+ * CNPJ da contratada (Configurações → Comercial): em branco (ou só pontuação) grava `''`, porque o
+ * dono cadastra o número real depois e, até lá, orçamento e contrato não saem
+ * (`contratadaBlocker`); preenchido, tem de ser CNPJ válido (mesma mensagem do campo obrigatório).
+ */
+const contractorCnpj = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((value, context) => {
+    if (normalizeBrDocument(value) === '') {
+      return '';
+    }
+    const parsed = parseBrDocument(value, 'cnpj');
+    if (!parsed.ok) {
+      context.addIssue({ code: 'custom', message: parsed.message });
+      return z.NEVER;
+    }
+    return parsed.value;
+  });
+
 /** CPF ou CNPJ opcional ('' = `null`). */
 const optionalDocument = z
   .string()
@@ -353,7 +374,7 @@ function choice<const V extends readonly [string, ...string[]]>(values: V) {
 export const commercialSettingsSchema = z.object({
   legalName: requiredLine(2, 160, 'Informe a razão social da contratada.'),
   tradeName: optionalLine(120),
-  document: requiredDocument('cnpj'),
+  document: contractorCnpj,
   address: optionalLine(240),
   cityUf: optionalLine(80),
   email: optionalEmail,

@@ -27,6 +27,7 @@ import {
   QuoteVersionStatus,
 } from '@/shared/enums';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
+import { QUOTE_BLOCKER_MESSAGES } from '@/shared/rules/commercial/quote-blockers';
 import { QUOTE_FLOW_MESSAGES } from '@/shared/rules/commercial/quote-flow';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { obliterateQueues } from '../../helpers/failed-jobs';
@@ -116,6 +117,42 @@ describe('rascunho e envio', () => {
     expect((error as ValidationError).message).toBe(QUOTE_FLOW_MESSAGES.blocked);
     const [still] = await getDb().select().from(quotes).where(eq(quotes.id, draft.quote.id));
     expect(still?.numberSeq).toBeNull();
+  });
+
+  it('com o CNPJ da contratada em branco (as configurações nascem assim) o envio é bloqueado no campo contratada, sem número, link nem evento', async () => {
+    const world = await quoteWorld();
+    // 1) Linha salva com o CNPJ em branco; 2) linha ainda não criada (os padrões, sem CNPJ).
+    for (const setup of [
+      () => getDb().update(commercialSettings).set({ contractorDocument: '' }),
+      () => getDb().delete(commercialSettings),
+    ]) {
+      await setup();
+      const draft = await draftQuote(world.client.id);
+      const error = await sendDraft(world.ownerCtx, draft).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).message).toBe(QUOTE_FLOW_MESSAGES.blocked);
+      expect((error as ValidationError).fieldErrors.contratada).toEqual([
+        QUOTE_BLOCKER_MESSAGES.contratada('CNPJ'),
+      ]);
+      const [still] = await getDb().select().from(quotes).where(eq(quotes.id, draft.quote.id));
+      expect(still?.numberSeq).toBeNull();
+      const [version] = await getDb()
+        .select()
+        .from(quoteVersions)
+        .where(eq(quoteVersions.id, draft.version.id));
+      expect(version?.status).toBe(QuoteVersionStatus.Draft);
+      expect(
+        await getDb()
+          .select()
+          .from(commercialLinks)
+          .where(eq(commercialLinks.quoteId, draft.quote.id)),
+      ).toHaveLength(0);
+      const events = await getDb()
+        .select()
+        .from(commercialEvents)
+        .where(eq(commercialEvents.quoteId, draft.quote.id));
+      expect(events.map((event) => event.type)).not.toContain(CommercialEventType.QuoteSent);
+    }
   });
 
   it('dois envios ao mesmo tempo ganham N e N+1; o envio que falha depois (versão velha) não deixa buraco', async () => {

@@ -6,6 +6,7 @@ import {
   commercialLinks,
   commercialSettings,
   contractSigners,
+  documentSequences,
   NotificationType,
   notifications,
   quotes,
@@ -49,9 +50,11 @@ import {
 } from '@/shared/enums';
 import { CONTRACT_FLOW_MESSAGES } from '@/shared/rules/commercial/contract-flow';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
+import { QUOTE_BLOCKER_MESSAGES } from '@/shared/rules/commercial/quote-blockers';
 import { contextFor } from '../../helpers/auth';
-import { TEST_CPF } from '../../helpers/commercial';
+import { TEST_CONTRACTOR_CNPJ, TEST_CPF } from '../../helpers/commercial';
 import {
+  acceptedQuote,
   contractRow,
   contractWorld,
   draftContract,
@@ -288,6 +291,139 @@ describe('contrato: envio', () => {
     const error = await sendDraftContract(world, pf).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ValidationError);
     expect((error as ValidationError).fieldErrors).toHaveProperty('license.portfolioUse');
+  });
+});
+
+describe('contrato: contratada sem CNPJ (o dono cadastra depois)', () => {
+  useContractTestSetup();
+
+  /** O que o envio gravaria: links, eventos da trilha do contrato, numeração, avisos e e-mails. */
+  async function sideEffects(contractUlid: string, ownerEmail: string) {
+    return {
+      links: (await getDb().select().from(commercialLinks)).length,
+      events: (
+        await getDb()
+          .select()
+          .from(commercialEvents)
+          .where(eq(commercialEvents.documentKey, contractDocumentKey(contractUlid)))
+      ).map((event) => event.type),
+      sequences: await getDb().select().from(documentSequences),
+      notifications: (await getDb().select().from(notifications)).length,
+      mails: mailsTo(ownerEmail).length,
+    };
+  }
+
+  it('o rascunho nasce; o envio sem CNPJ válido (em branco ou o do material da marca) ou sem razão social recusa com a pendência e não grava nada; com CNPJ válido sai', async () => {
+    const world = await contractWorld();
+    const quote = await acceptedQuote(world);
+    // O dono ainda não cadastrou o CNPJ: gerar o contrato (rascunho) continua permitido.
+    await getDb().update(commercialSettings).set({ contractorDocument: '' });
+    const created = await createContractFromQuote(world.ownerCtx, { quoteUlid: quote.ulid });
+    const draft = { contractUlid: created.contractUlid, versionUlid: created.versionUlid };
+
+    // Salvar o rascunho já devolve a pendência (a tela leva ao campo), sem travar.
+    const draftVersion = await versionRow(draft.versionUlid);
+    const [, contratante] = await signersOf(draftVersion.id);
+    const saved = await saveContractDraft(world.ownerCtx, {
+      ...draft,
+      lockVersion: draftVersion.lockVersion,
+      terms: termsForm(draftVersion.terms),
+      specialConditions: null,
+      signers: {
+        contratante: {
+          name: contratante?.name ?? '',
+          document: contratante?.document ?? '',
+          roleTitle: contratante?.roleTitle ?? null,
+          email: contratante?.email ?? '',
+        },
+      },
+    });
+    expect(saved.blockers).toContainEqual({
+      field: 'contratada',
+      message: QUOTE_BLOCKER_MESSAGES.contratada('CNPJ'),
+    });
+
+    const versionBefore = await versionRow(draft.versionUlid);
+    const contractBefore = await contractRow(draft.contractUlid);
+    const signersBefore = await signersOf(versionBefore.id);
+    const before = await sideEffects(draft.contractUlid, world.owner.email);
+    const cases = [
+      { document: '', legalName: 'RECJOTA COMUNICAÇÃO LTDA.', missing: 'CNPJ' },
+      { document: '41882106000147', legalName: 'RECJOTA COMUNICAÇÃO LTDA.', missing: 'CNPJ' },
+      { document: TEST_CONTRACTOR_CNPJ, legalName: '  ', missing: 'razão social' },
+    ];
+    for (const { document, legalName, missing } of cases) {
+      await getDb()
+        .update(commercialSettings)
+        .set({ contractorDocument: document, contractorLegalName: legalName });
+      const error = await sendDraftContract(world, draft).catch((caught: unknown) => caught);
+      expect(error, document).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).message).toBe(CONTRACT_FLOW_MESSAGES.blocked);
+      expect((error as ValidationError).fieldErrors.contratada).toEqual([
+        QUOTE_BLOCKER_MESSAGES.contratada(missing),
+      ]);
+      expect(await versionRow(draft.versionUlid)).toMatchObject({
+        status: ContractVersionStatus.Draft,
+        frozenAt: null,
+        sentAt: null,
+        documentHtml: null,
+        verificationCode: null,
+        contratada: null,
+        lockVersion: versionBefore.lockVersion,
+      });
+      expect(await contractRow(draft.contractUlid)).toMatchObject({
+        status: ContractStatus.Draft,
+        numberYear: null,
+        numberSeq: null,
+        lockVersion: contractBefore.lockVersion,
+      });
+      expect(await signersOf(versionBefore.id)).toEqual(signersBefore);
+      expect(await sideEffects(draft.contractUlid, world.owner.email)).toEqual(before);
+    }
+
+    await getDb().update(commercialSettings).set({
+      contractorDocument: TEST_CONTRACTOR_CNPJ,
+      contractorLegalName: 'RECJOTA COMUNICAÇÃO LTDA.',
+    });
+    const sent = await sendDraftContract(world, draft);
+    expect(sent.number).toMatch(/^\d{4}\/\d+$/);
+    const frozen = await versionRow(draft.versionUlid);
+    expect(frozen.status).toBe(ContractVersionStatus.Sent);
+    expect(frozen.contratada?.document).toBe(TEST_CONTRACTOR_CNPJ);
+    expect(frozen.documentHtml).toContain('CNPJ 12.345.678/0001-95');
+    const [agency] = await signersOf(frozen.id);
+    expect(agency).toMatchObject({ party: SignerParty.Contratada, document: TEST_CONTRACTOR_CNPJ });
+  });
+
+  it('a versão corrigida (v2) também não sai sem CNPJ: continua rascunho com o mesmo número; com o CNPJ de volta, sai como v2', async () => {
+    const world = await contractWorld();
+    const { contractUlid, sent } = await sentContract(world);
+    const before = await contractRow(contractUlid);
+    const corrected = await correctContract(world.ownerCtx, {
+      contractUlid,
+      lockVersion: before.lockVersion,
+      reason: 'Valor da parcela errado.',
+    });
+    await getDb().update(commercialSettings).set({ contractorDocument: '' });
+    const draft = { contractUlid, versionUlid: corrected.versionUlid };
+    const effects = await sideEffects(contractUlid, world.owner.email);
+    const error = await sendDraftContract(world, draft).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).fieldErrors.contratada).toEqual([
+      QUOTE_BLOCKER_MESSAGES.contratada('CNPJ'),
+    ]);
+    expect(await versionRow(corrected.versionUlid)).toMatchObject({
+      status: ContractVersionStatus.Draft,
+      frozenAt: null,
+    });
+    const contract = await contractRow(contractUlid);
+    expect(contract.status).toBe(ContractStatus.Draft);
+    expect(documentNumber(contract)).toBe(sent.number);
+    expect(await sideEffects(contractUlid, world.owner.email)).toEqual(effects);
+
+    await getDb().update(commercialSettings).set({ contractorDocument: TEST_CONTRACTOR_CNPJ });
+    const resent = await sendDraftContract(world, draft);
+    expect(resent).toMatchObject({ number: sent.number, version: 2 });
   });
 });
 

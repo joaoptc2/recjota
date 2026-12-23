@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { suggestedConditions } from '@/shared/rules/commercial/conditions';
 import {
+  contratadaBlocker,
+  contratadaMissing,
   QUOTE_BLOCKER_MESSAGES,
   type QuoteBlockerInput,
   quoteSendBlockers,
@@ -38,7 +40,7 @@ function ready(overrides: Partial<QuoteBlockerInput> = {}): QuoteBlockerInput {
     totalOnceCents: 840_000,
     monthlyDueDay: null,
     validDays: 15,
-    contratada: { legalName: 'RecJota Comunicação Ltda.', document: '41882106000143' },
+    contratada: { legalName: 'RecJota Comunicação Ltda.', document: '12345678000195' },
     recipients: [{ email: 'ana@clinica.com.br' }],
     ...overrides,
   };
@@ -163,5 +165,52 @@ describe('quoteSendBlockers', () => {
     expect(codes(ready({ recipients: [{ email: '' }] }))).toEqual(['recipient_email']);
     expect(codes(ready({ recipients: [] }))).toEqual(['recipient_email']);
     expect(codes(ready({ recipients: undefined }))).toEqual([]);
+  });
+});
+
+describe('contratadaBlocker (orçamento e contrato)', () => {
+  const ok = { legalName: 'RecJota Comunicação Ltda.', document: '12345678000195' };
+
+  it('completa (razão social e CNPJ válido, com ou sem pontuação): sem pendência', () => {
+    expect(contratadaBlocker(ok)).toBeNull();
+    expect(contratadaBlocker({ ...ok, document: '12.345.678/0001-95' })).toBeNull();
+    expect(contratadaMissing(ok)).toEqual([]);
+  });
+
+  it('CNPJ em branco (as configurações nascem assim) ou que não fecha o dígito: pendência no campo contratada com o texto do orçamento', () => {
+    for (const document of [
+      '',
+      '   ',
+      null,
+      '41882106000147',
+      '41.882.106/0001-47',
+      '52998224725',
+    ]) {
+      expect(contratadaBlocker({ ...ok, document }), String(document)).toEqual({
+        field: 'contratada',
+        message: QUOTE_BLOCKER_MESSAGES.contratada('CNPJ'),
+      });
+    }
+  });
+
+  it('razão social em branco, os dois, ou sem configurações: diz o que falta, na ordem', () => {
+    expect(contratadaBlocker({ ...ok, legalName: '  ' })?.message).toBe(
+      QUOTE_BLOCKER_MESSAGES.contratada('razão social'),
+    );
+    expect(contratadaBlocker({ legalName: null, document: '' })?.message).toBe(
+      QUOTE_BLOCKER_MESSAGES.contratada('razão social e CNPJ'),
+    );
+    expect(contratadaMissing(null)).toEqual(['razão social', 'CNPJ']);
+  });
+
+  it('o envio do orçamento usa a mesma regra (CNPJ vazio bloqueia com o mesmo texto)', () => {
+    const blockers = quoteSendBlockers(ready({ contratada: { ...ok, document: '' } }));
+    expect(blockers).toEqual([
+      {
+        code: 'contratada',
+        field: 'contratada',
+        message: QUOTE_BLOCKER_MESSAGES.contratada('CNPJ'),
+      },
+    ]);
   });
 });

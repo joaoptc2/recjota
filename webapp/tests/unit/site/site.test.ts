@@ -1,9 +1,12 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { metadata } from '@/app/site/page';
+import { Landing } from '@/components/site/landing';
 import { formatTimecode } from '@/components/site/rec-timecode';
 import { appHost, isSiteHost, siteHosts, siteRedirectUrl } from '@/server/lib/site-host';
 import { parseSiteHosts, SITE_ASSET_PATHS, siteRequestAction } from '@/shared/rules/site-host';
-import { SITE, whatsappLink } from '@/shared/site';
+import { SITE, siteCnpjLine, whatsappLink } from '@/shared/site';
 
 /** Página inicial pública da RecJota (ARQUITETURA §33): domínio do site (passo S0). */
 describe('página inicial: domínio do site', () => {
@@ -130,6 +133,20 @@ describe('página inicial: conteúdo e metadados', () => {
     expect(whatsappLink('Olá, tudo bem?')).toBe(
       'https://wa.me/5581994123340?text=Ol%C3%A1%2C%20tudo%20bem%3F',
     );
+  });
+
+  it('sem CNPJ em SITE (o do material da marca não fecha o dígito), o rodapé não mostra a linha "CNPJ"', () => {
+    expect(SITE.cnpj).toBeNull();
+    expect(siteCnpjLine()).toBeNull();
+    expect(siteCnpjLine('  ')).toBeNull();
+    // Quando o dono informar o número real, a linha volta a aparecer, como estiver em SITE.
+    expect(siteCnpjLine('12.345.678/0001-95')).toBe('CNPJ 12.345.678/0001-95');
+    const html = renderToStaticMarkup(
+      createElement(Landing, { clientAreaUrl: 'https://app.recjota.com.br/entrar', year: 2026 }),
+    );
+    expect(html).toContain(SITE.legalName);
+    expect(html).not.toContain('CNPJ');
+    expect(html).not.toMatch(/41\.882\.106/);
   });
 
   it('timecode do visor em hh:mm:ss:ff a 30 quadros por segundo', () => {

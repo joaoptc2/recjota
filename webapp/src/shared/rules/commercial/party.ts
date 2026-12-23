@@ -58,7 +58,7 @@ export function emptyParty(kind: BrDocumentKind = 'cnpj'): PartySnapshot {
   };
 }
 
-/** "CPF 123.456.789-09" / "CNPJ 41.882.106/0001-47"; sem documento, `null`. */
+/** "CPF 123.456.789-09" / "CNPJ 12.345.678/0001-95"; sem documento (`null` ou `''`), `null`. */
 export function partyDocumentLabel(party: Pick<PartySnapshot, 'kind' | 'document'>): string | null {
   if (party.document === null || party.document === '') {
     return null;

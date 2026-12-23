@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BR_DOCUMENT_MESSAGES } from '@/shared/rules/br-document';
 import {
   acceptanceCodeRequestSchema,
   COMMERCIAL_SCHEMA_MESSAGES,
@@ -282,32 +283,52 @@ describe('contrato', () => {
 });
 
 describe('commercialSettingsSchema', () => {
-  it('CNPJ da contratada obrigatório e válido; percentuais em pontos-base', () => {
-    const settings = {
-      legalName: 'RecJota Produções Ltda',
-      document: '41.882.106/0001-43',
-      forumCityUf: 'Recife/PE',
-      quoteValidityDays: '15',
-      signatureDeadlineDays: '30',
-      lateFeeBpsPj: '2',
-      interestMonthlyBpsPj: '1',
-      correctionIndex: 'IPCA',
-      incidentNoticeBusinessDays: '2',
-      signerUserUlid: '',
-      lockVersion: '0',
-    };
+  const settings = {
+    legalName: 'RecJota Produções Ltda',
+    document: '12.345.678/0001-95',
+    forumCityUf: 'Recife/PE',
+    quoteValidityDays: '15',
+    signatureDeadlineDays: '30',
+    lateFeeBpsPj: '2',
+    interestMonthlyBpsPj: '1',
+    correctionIndex: 'IPCA',
+    incidentNoticeBusinessDays: '2',
+    signerUserUlid: '',
+    lockVersion: '0',
+  };
+
+  it('CNPJ da contratada válido sai normalizado; percentuais em pontos-base', () => {
     const result = commercialSettingsSchema.safeParse(settings);
     expect(result.success).toBe(true);
     if (result.success) {
+      expect(result.data.document).toBe('12345678000195');
       expect(result.data.lateFeeBpsPj).toBe(200);
       expect(result.data.interestMonthlyBpsPj).toBe(100);
       expect(result.data.signerUserUlid).toBeNull();
     }
-    expect(
-      commercialSettingsSchema.safeParse({ ...settings, document: '41.882.106/0001-47' }).success,
-    ).toBe(false);
-    expect(
-      commercialSettingsSchema.safeParse({ ...settings, document: '529.982.247-25' }).success,
-    ).toBe(false);
+  });
+
+  it('CNPJ em branco é aceito e grava vazio (o dono cadastra depois; sem ele nada é enviado)', () => {
+    for (const blank of ['', '   ', ' ./- ', null, undefined]) {
+      const result = commercialSettingsSchema.safeParse({ ...settings, document: blank });
+      expect(result.success, String(blank)).toBe(true);
+      if (result.success) {
+        expect(result.data.document).toBe('');
+      }
+    }
+    const { document: _omitted, ...withoutDocument } = settings;
+    const omitted = commercialSettingsSchema.safeParse(withoutDocument);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.document).toBe('');
+    }
+  });
+
+  it('preenchido, tem de ser CNPJ válido: o do material da marca (dígito errado) e CPF são recusados com a mensagem do campo', () => {
+    for (const document of ['41.882.106/0001-47', '41882106000147', '529.982.247-25', '1234']) {
+      const result = commercialSettingsSchema.safeParse({ ...settings, document });
+      expect(result.success, document).toBe(false);
+      expect(messages(result), document).toEqual([BR_DOCUMENT_MESSAGES.invalidCnpj]);
+    }
   });
 });

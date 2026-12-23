@@ -5,6 +5,7 @@ import { CommercialSettingsForm } from '@/components/commercial/settings-form';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
+import { Alert } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadCommercialSettingsPage } from '@/server/modules/commercial/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -27,7 +28,9 @@ export async function generateMetadata(): Promise<Metadata> {
  * `/painel/configuracoes/comercial` (ESPEC-FASES-2-4, G.2.1 e G.6): "Dados da contratada" (com a
  * numeração, que só aumenta) e "Condições padrão" dos orçamentos. Owner e admin editam
  * (`commercial.configure`); o gestor lê (`commercial.view`), sem os botões; criador e cliente →
- * 403. Enquanto ninguém salvou, os campos mostram os dados públicos da RecJota (`SITE`).
+ * 403. Enquanto ninguém salvou, os campos mostram os dados públicos da RecJota (`SITE`), com o
+ * CNPJ em branco: o dono cadastra o número real. Sem CNPJ válido, um aviso diz que orçamento e
+ * contrato não saem e o que fazer.
  */
 export default async function CommercialSettingsPage() {
   const ctx = await requireAgencyContext();
@@ -51,11 +54,18 @@ export default async function CommercialSettingsPage() {
                 {S.readOnly}
               </p>
             )}
+            {view.cnpjMissing && (
+              <Alert type="error" live={false} data-testid="settings-cnpj-missing">
+                {view.canEdit ? S.cnpjMissing : S.cnpjMissingReadOnly}
+              </Alert>
+            )}
+            {view.cnpjInvalid && (
+              <Alert type="error" live={false} data-testid="settings-cnpj-invalid">
+                {view.canEdit ? S.cnpjInvalid : S.cnpjInvalidReadOnly}
+              </Alert>
+            )}
             {view.usingDefaults && view.canEdit && (
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Os campos vêm com os dados públicos da RecJota. Confira e salve: os orçamentos e
-                contratos saem com o que estiver aqui.
-              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">{S.usingDefaults}</p>
             )}
             <section
               className="card"

@@ -68,7 +68,7 @@ function context(overrides: Partial<ContractClauseContext> = {}): ContractClause
     contratada: {
       legalName: 'RecJota Produções Ltda',
       tradeName: 'RecJota',
-      document: '41882106000143',
+      document: '12345678000195',
       address: 'Av. Boa Viagem, 1000',
       cityUf: 'Recife/PE',
       email: 'contato@recjota.com.br',
@@ -245,9 +245,19 @@ describe('buildContractClauses', () => {
     expect(a).toBe(b);
   });
 
+  it('partes: contratada sem CNPJ (não chega a sair, o envio bloqueia) não imprime "CNPJ " vazio', () => {
+    const base = context();
+    const [parties] = buildContractClauses(pjTerms(), {
+      ...base,
+      contratada: { ...base.contratada, document: '' },
+    });
+    expect(parties?.text).toContain('CONTRATADA: RecJota Produções Ltda, com sede em');
+    expect(parties?.text?.split('\n')[0]).not.toContain('CNPJ');
+  });
+
   it('partes: contratada com CNPJ e representante; contratante PJ com representante', () => {
     const [parties] = buildContractClauses(pjTerms(), context());
-    expect(parties?.text).toContain('CONTRATADA: RecJota Produções Ltda, CNPJ 41.882.106/0001-43');
+    expect(parties?.text).toContain('CONTRATADA: RecJota Produções Ltda, CNPJ 12.345.678/0001-95');
     expect(parties?.text).toContain('neste ato representada por João Silva, sócio-administrador');
     expect(parties?.text).toContain('CONTRATANTE: Clínica Sorriso Ltda, CNPJ 11.222.333/0001-81');
     expect(parties?.text).toContain('representada por Ana Souza, sócia');

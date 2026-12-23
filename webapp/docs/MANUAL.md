@@ -1004,7 +1004,8 @@ nos orçamentos e contratos (razão social, CNPJ, contato, quem assina, foro,
 validade, prazo para assinar, multa e juros, índice e o aviso de incidente
 LGPD), a numeração ("Próximo número de orçamento em" e "Próximo número de
 contrato em" com o ano: o número só aumenta) e as "Condições padrão" dos
-orçamentos. Confira tudo e clique em "Salvar dados da contratada"; nas
-condições, mude os blocos e clique em "Salvar condições" ("Restaurar texto
-sugerido" põe o texto sugerido de volta nos campos, sem salvar). O Gestor só
-lê esta tela.
+orçamentos. O CNPJ vem em branco: preencha com o CNPJ da agência. Enquanto ele
+faltar, a tela avisa e nenhum orçamento ou contrato é enviado. Confira tudo e
+clique em "Salvar dados da contratada"; nas condições, mude os blocos e clique
+em "Salvar condições" ("Restaurar texto sugerido" põe o texto sugerido de volta
+nos campos, sem salvar). O Gestor só lê esta tela.

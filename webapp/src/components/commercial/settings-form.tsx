@@ -27,7 +27,8 @@ const S = COMMERCIAL_SCREEN_MESSAGES.settings;
 
 /**
  * "Dados da contratada" de Configurações › Comercial (ESPEC-FASES-2-4, G.2.1, item 1): razão
- * social, CNPJ, endereço, contato, representante que assina (owner ou admin ativo) e cargo,
+ * social, CNPJ (pode ficar em branco até o dono cadastrar; preenchido, tem de ser válido),
+ * endereço, contato, representante que assina (owner ou admin ativo) e cargo,
  * foro, validade, prazo para assinar, multa e juros PJ, índice, aviso de incidente LGPD,
  * suboperadores e os "Próximo número de … em <ano>" (só aumentam: o servidor recusa o menor com
  * "O próximo número não pode voltar…"). Quem não edita (gestor) vê os campos desabilitados, sem
@@ -107,10 +108,9 @@ export const CommercialSettingsForm = withActionConnection(function CommercialSe
               })}
               {field('tradeName', 'Nome fantasia (opcional)', { maxLength: 120 })}
               {field('document', 'CNPJ', {
-                required: true,
                 inputMode: 'text',
                 maxLength: 18,
-                hint: 'Com ou sem pontuação, como 12.345.678/0001-95.',
+                hint: S.cnpjHint,
               })}
               {field('address', 'Endereço (opcional)', {
                 maxLength: 240,

@@ -1094,8 +1094,14 @@ export const FINANCE_MESSAGES = Object.freeze({
   linkUnavailable:
     'Este link de cobrança não vale mais. Peça um link novo à RecJota pelo WhatsApp.',
   rateLimited: 'Muitas tentativas em pouco tempo. Espere até uma hora e abra o link de novo.',
-  receiverCheck: (name: string, cnpj: string) =>
-    `Recebedor: ${name} · CNPJ ${cnpj}. Confira o nome no app do banco antes de confirmar.`,
+  /**
+   * O CNPJ é o de Configurações → Comercial (`contractor_document`, formatado), só quando
+   * cadastrado: em branco, a linha mostra só o nome (nunca o CNPJ de `SITE`).
+   */
+  receiverCheck: (name: string, cnpj: string | null) =>
+    (cnpj ?? '').trim() === ''
+      ? `Recebedor: ${name}. Confira o nome no app do banco antes de confirmar.`
+      : `Recebedor: ${name} · CNPJ ${cnpj}. Confira o nome no app do banco antes de confirmar.`,
   lgpdRetention:
     'Os recebimentos e as notas fiscais deste cliente ficam guardados sem o nome por 5 anos, por obrigação fiscal. O resto do financeiro dele será apagado.',
 

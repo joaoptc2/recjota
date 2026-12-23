@@ -75,6 +75,21 @@ describe('documento do orçamento (orcamento-v1)', () => {
     expect(html.match(/Nome, cargo e data/g)).toHaveLength(2);
   });
 
+  it('ficha da contratada: CNPJ formatado; sem CNPJ, nenhuma linha "CNPJ " vazia (o retrato não quebra)', () => {
+    const withCnpj = buildQuoteDocument(quoteDocumentSnapshot());
+    expect(withCnpj).toContain('CNPJ 12.345.678/0001-95');
+    const base = quoteDocumentSnapshot();
+    const blank = buildQuoteDocument(
+      quoteDocumentSnapshot({
+        contratante: { ...base.contratante, document: null },
+        contratada: { ...base.contratada, document: '' },
+      }),
+    );
+    expect(blank).toContain('RecJota Comunicação Ltda.');
+    expect(blank).not.toContain('CNPJ');
+    expectSelfContained(blank);
+  });
+
   it('a partir da segunda versão o cabeçalho diz a versão; um dia no singular', () => {
     expect(
       quoteDocumentEyebrow({

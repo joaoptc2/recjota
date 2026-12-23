@@ -68,11 +68,12 @@ describe('CNPJ numérico', () => {
     expect(isValidCnpj('11222333000181')).toBe(true);
     expect(isValidCnpj('04.252.011/0001-10')).toBe(true);
     expect(cnpjCheckDigits('112223330001')).toBe('81');
-    // A raiz do CNPJ impresso no material da RecJota (SITE.cnpj, 41.882.106/0001-47) tem dígito
-    // verificador 43: o -47 não confere (registrado nas pendências da fase).
-    expect(cnpjCheckDigits('418821060001')).toBe('43');
-    expect(isValidCnpj('41.882.106/0001-43')).toBe(true);
+    // O CNPJ impresso no material da RecJota (41.882.106/0001-47) não fecha o dígito verificador:
+    // por isso ele não entra em SITE nem nas Configurações → Comercial; o dono informa o número
+    // real (decisão de 2026-12-23). Os dígitos calculados aqui não são "o CNPJ certo" da agência.
+    expect(cnpjCheckDigits('418821060001')).not.toBe('47');
     expect(isValidCnpj('41.882.106/0001-47')).toBe(false);
+    expect(isValidCnpj('12.345.678/0001-95')).toBe(true);
   });
 
   it('inválidos: dígito errado, tamanho e sequência repetida', () => {

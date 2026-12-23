@@ -6,7 +6,8 @@ import { commercialSettingsDefaults } from '@/shared/rules/commercial/settings';
 
 /**
  * A linha única de Configurações → Comercial (ESPEC-FASES-2-4, G.3.2, item 1): criada sob demanda,
- * com os padrões de `SITE` (`commercialSettingsDefaults`), por `INSERT … ON CONFLICT DO NOTHING`.
+ * com os padrões de `SITE` (`commercialSettingsDefaults`; o CNPJ nasce em branco, `''`, até o dono
+ * cadastrar), por `INSERT … ON CONFLICT DO NOTHING`.
  * A migration não cria a linha. Ler a tela não grava: `readCommercialSettings` devolve os padrões
  * enquanto a linha não existe; quem salva (`lockCommercialSettings`) cria e trava.
  */

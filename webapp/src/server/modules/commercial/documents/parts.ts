@@ -1,7 +1,6 @@
 import 'server-only';
 import { escapeHtml } from '@/server/modules/reports/html';
 import type { InstallmentDueKind } from '@/shared/enums/installment-due-kind';
-import { formatBrDocument } from '@/shared/rules/br-document';
 import type { ContratadaSnapshot, PartySnapshot } from '@/shared/rules/commercial/party';
 import { partyDisplayName, partyDocumentLabel } from '@/shared/rules/commercial/party';
 import { cleanMultilineText, cleanSingleLineText } from '@/shared/rules/text';
@@ -99,7 +98,8 @@ export function contratadaHtml(party: ContratadaSnapshot): string {
     '<section class="rj-doc-party" aria-label="Contratada">',
     '<h2 class="rj-doc-label">Contratada</h2>',
     `<p class="rj-doc-party-name">${docText(name)}</p>`,
-    partyLine('', `CNPJ ${formatBrDocument(party.document)}`),
+    // Sem CNPJ (o envio bloqueia antes, mas o retrato nunca imprime "CNPJ " vazio).
+    partyLine('', partyDocumentLabel({ kind: 'cnpj', document: party.document })),
     partyLine('', [party.address, party.cityUf].filter(Boolean).join(', ')),
     partyLine('', party.email),
     partyLine('', party.phone),

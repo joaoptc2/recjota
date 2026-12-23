@@ -28,6 +28,18 @@ export const COMMERCIAL_SCREEN_MESSAGES = Object.freeze({
     subtitle: 'Dados da contratada, numeração e condições padrão dos orçamentos',
     readOnly:
       'Só um proprietário ou administrador muda estes dados. Fale com eles se algo estiver errado.',
+    usingDefaults:
+      'Os campos vêm com os dados públicos da RecJota, menos o CNPJ, que fica em branco até você preencher. Confira e salve: os orçamentos e contratos saem com o que estiver aqui.',
+    cnpjMissing:
+      "Falta o CNPJ da agência. Sem ele, nenhum orçamento ou contrato pode ser enviado. Preencha o campo CNPJ abaixo e toque em 'Salvar dados da contratada'.",
+    cnpjMissingReadOnly:
+      'Falta o CNPJ da agência. Sem ele, nenhum orçamento ou contrato pode ser enviado. Peça a um proprietário ou administrador para preencher nesta tela.',
+    cnpjInvalid:
+      "O CNPJ salvo não é válido (o dígito verificador não confere). Até ele ser corrigido, nenhum orçamento ou contrato pode ser enviado. Corrija o campo CNPJ abaixo e toque em 'Salvar dados da contratada'.",
+    cnpjInvalidReadOnly:
+      'O CNPJ salvo não é válido (o dígito verificador não confere). Até ele ser corrigido, nenhum orçamento ou contrato pode ser enviado. Peça a um proprietário ou administrador para corrigir nesta tela.',
+    cnpjHint:
+      'Com ou sem pontuação, como 12.345.678/0001-95. Pode ficar em branco por enquanto, mas sem ele orçamentos e contratos não são enviados.',
     noSignerCandidates:
       'Nenhum proprietário ou administrador ativo para assinar pela RecJota. Ative ou convide um em Configurações › Usuários da agência.',
     conditionsRestored:
