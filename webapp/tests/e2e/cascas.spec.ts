@@ -248,7 +248,7 @@ test('área principal do painel: até 1280 px, margens de 16, 24 e 32 px; o tít
   await expect.poll(async () => (await main.boundingBox())?.width).toBe(1280);
 });
 
-test('item ativo do menu: aria-current, fundo brand-50 e texto brand-700 no claro, texto brand-300 no escuro; os outros sem destaque (TELAS-034)', async ({
+test('item ativo do menu: aria-current e destaque em tinta (fundo slate-950 e texto slate-50 no claro, invertido no escuro; identidade RecJota, ARQUITETURA §33); os outros sem destaque (TELAS-034)', async ({
   page,
 }) => {
   await page.emulateMedia({ colorScheme: 'light' });
@@ -265,29 +265,31 @@ test('item ativo do menu: aria-current, fundo brand-50 e texto brand-700 no clar
   const active = nav.getByRole('link', { name: 'Painel', exact: true });
   const idle = nav.getByRole('link', { name: 'Clientes', exact: true });
   await expect(active).toHaveAttribute('aria-current', 'page');
-  await expect(active).toHaveClass(/(?:^|\s)bg-brand-50(?:\s|$)/);
-  await expect(active).toHaveClass(/(?:^|\s)text-brand-700(?:\s|$)/);
-  await expect(active).toHaveClass(/dark:bg-brand-500\/10/);
-  await expect(active).toHaveClass(/dark:text-brand-300/);
+  await expect(active).toHaveClass(/(?:^|\s)bg-slate-950(?:\s|$)/);
+  await expect(active).toHaveClass(/(?:^|\s)text-slate-50(?:\s|$)/);
+  await expect(active).toHaveClass(/dark:bg-slate-50(?:\s|$)/);
+  await expect(active).toHaveClass(/dark:text-slate-950(?:\s|$)/);
   await expect(idle).not.toHaveAttribute('aria-current', 'page');
-  await expect(idle).not.toHaveClass(/(?:^|\s)bg-brand-50(?:\s|$)/);
+  await expect(idle).not.toHaveClass(/(?:^|\s)bg-slate-950(?:\s|$)/);
   const colors = (link: typeof active) =>
     link.evaluate((element) => {
       const style = getComputedStyle(element);
       return { background: style.backgroundColor, color: style.color };
     });
-  // brand-50 #eef2ff e brand-700 #4338ca, os do Laravel.
+  // Identidade RecJota (ARQUITETURA §33): INK #0a0a0a (slate-950) de fundo e PAPER #f4efe6
+  // (slate-50) no texto. No Laravel era brand-50/brand-700 (TELAS-034).
   expect(await colors(active)).toEqual({
-    background: 'rgb(238, 242, 255)',
-    color: 'rgb(67, 56, 202)',
+    background: 'rgb(10, 10, 10)',
+    color: 'rgb(244, 239, 230)',
   });
   expect((await colors(idle)).background).toBe('rgba(0, 0, 0, 0)');
 
-  // Sem preferência gravada, o tema segue o sistema: no escuro, brand-300 #a5b4fc.
+  // Sem preferência gravada, o tema segue o sistema: no escuro, o destaque se inverte
+  // (PAPER de fundo, INK no texto).
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-  await expect.poll(async () => (await colors(active)).color).toBe('rgb(165, 180, 252)');
-  expect((await colors(active)).background).not.toBe('rgba(0, 0, 0, 0)');
+  await expect.poll(async () => (await colors(active)).color).toBe('rgb(10, 10, 10)');
+  expect((await colors(active)).background).toBe('rgb(244, 239, 230)');
 });
 
 test('"Pular para o conteúdo" no painel e no portal: primeira parada do Tab, aparece ao receber o foco e leva o Tab ao conteúdo (TELAS-018, TELAS-380)', async ({
@@ -337,8 +339,8 @@ test('tema pela classe, não pela mídia: a preferência gravada vence o sistema
   await page.evaluate(() => localStorage.setItem('recjota:theme', 'light'));
   await page.reload();
   await expect(html).not.toHaveClass(/\bdark\b/);
-  // bg-slate-50 (L ≈ 98).
-  expect(lightness(await computed(page, body, 'background-color'))).toBeGreaterThan(95);
+  // bg-slate-50, o PAPER #f4efe6 da identidade RecJota (L ≈ 94; ARQUITETURA §33).
+  expect(lightness(await computed(page, body, 'background-color'))).toBeGreaterThan(90);
   await expect(page.getByRole('button', { name: THEME_BUTTON })).toHaveCount(0);
 
   // Sistema claro, preferência "dark": tudo escuro (bg-slate-950).
@@ -346,7 +348,7 @@ test('tema pela classe, não pela mídia: a preferência gravada vence o sistema
   await page.evaluate(() => localStorage.setItem('recjota:theme', 'dark'));
   await page.reload();
   await expect(html).toHaveClass(/\bdark\b/);
-  // bg-slate-950 (L ≈ 3).
+  // bg-slate-950, o INK #0a0a0a (L ≈ 4).
   expect(lightness(await computed(page, body, 'background-color'))).toBeLessThan(10);
   await expect(page.getByRole('button', { name: THEME_BUTTON })).toHaveCount(0);
 
