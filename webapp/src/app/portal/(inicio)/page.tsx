@@ -5,14 +5,24 @@ import { PageHeader } from '@/components/layout/page-header';
 import { PushToggle } from '@/components/notifications/push-toggle';
 import { LinkButton } from '@/components/ui/button';
 import { Badge, Card, EmptyState, Stat } from '@/components/ui/display';
+import {
+  canOpenPortalContracts,
+  portalCommercialPending,
+} from '@/server/modules/commercial/queries/portal';
 import { portalPendingGalleries } from '@/server/modules/galleries/viewer';
 import { getPortalHome } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
+import { COMMERCIAL_ROUTES, QUOTE_STATUS_BADGES } from '@/shared/commercial-view';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { QUOTE_SCREEN_MESSAGES } from '@/shared/rules/commercial/quote-screens';
+import { formatBrl } from '@/shared/rules/money';
 
 /** Quantos cartões de galeria o painel mostra; o resto fica em "Fotos". */
 const PENDING_GALLERIES_SHOWN = 3;
+
+/** Quantos orçamentos aguardando o painel mostra; o resto fica em "Contratos". */
+const PENDING_QUOTES_SHOWN = 3;
 
 export const metadata: Metadata = { title: 'Seu painel' };
 
@@ -33,13 +43,19 @@ export const metadata: Metadata = { title: 'Seu painel' };
  *
  * Fase 2 (ESPEC-FASES-2-4 A.18, F.2.4): com galeria de seleção aberta, o cartão "Fotos esperando
  * sua escolha" (para quem só sugere, "a escolha") com até três galerias e o caminho para "Fotos".
+ *
+ * Fase 3 (ESPEC-FASES-2-4 A.18, G.2.7; passo C11a): para o client_admin, o cartão "Orçamento ou
+ * contrato aguardando você" com até três orçamentos e o caminho para "Contratos". Sem pendência,
+ * um link discreto para "Contratos" (no celular, a área não está na barra de baixo).
  */
 export default async function PortalHomePage() {
   const ctx = await requireClientContext();
-  const [home, pendingGalleries] = await Promise.all([
+  const [home, pendingGalleries, pendingCommercial] = await Promise.all([
     getPortalHome(ctx),
     portalPendingGalleries(ctx),
+    portalCommercialPending(ctx),
   ]);
+  const showContractsLink = pendingCommercial === null && canOpenPortalContracts(ctx);
 
   return (
     <>
@@ -146,6 +162,56 @@ export default async function PortalHomePage() {
             </section>
           )}
 
+          {pendingCommercial !== null && (
+            <section aria-labelledby="comercial-aguardando" data-testid="portal-commercial-pending">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/60">
+                <h2
+                  id="comercial-aguardando"
+                  className="text-sm font-semibold text-amber-900 dark:text-amber-200"
+                >
+                  {pendingCommercial.title}
+                </h2>
+                <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                  {pendingCommercial.hint}
+                </p>
+              </div>
+              <ul className="mt-4 space-y-3">
+                {pendingCommercial.rows.slice(0, PENDING_QUOTES_SHOWN).map((row) => (
+                  <li key={row.ulid}>
+                    <NextLink
+                      href={row.href}
+                      prefetch={false}
+                      className="card flex min-w-0 items-start justify-between gap-3 p-4 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-brand-600 dark:hover:bg-slate-900"
+                      data-testid="portal-pending-quote"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium [overflow-wrap:anywhere]">
+                          {row.title}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400">
+                          {row.clientName !== null && `${row.clientName} · `}
+                          {`Orçamento ${row.number} · ${formatBrl(row.totalOnceCents)}`}
+                          {row.dateLine !== null && ` · ${row.dateLine}`}
+                        </span>
+                      </span>
+                      <Badge classes={QUOTE_STATUS_BADGES.sent} className="shrink-0">
+                        {row.statusLabel}
+                      </Badge>
+                    </NextLink>
+                  </li>
+                ))}
+              </ul>
+              <LinkButton
+                href={COMMERCIAL_ROUTES.portal()}
+                prefetch={false}
+                variant="secondary"
+                className="mt-3 px-3 py-1.5 text-xs"
+              >
+                {QUOTE_SCREEN_MESSAGES.pendingSeeAll}
+              </LinkButton>
+            </section>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             {/* A dica pode trazer nomes de cliente (perto da virada, com fusos diferentes): quebra
                 em qualquer ponto, sem alargar a grade a 390 px. */}
@@ -197,6 +263,19 @@ export default async function PortalHomePage() {
               </ul>
             )}
           </section>
+
+          {showContractsLink && (
+            <p className="text-sm">
+              <NextLink
+                href={COMMERCIAL_ROUTES.portal()}
+                prefetch={false}
+                className="inline-flex min-h-11 items-center font-medium text-slate-700 underline underline-offset-4 hover:text-slate-950 dark:text-slate-300 dark:hover:text-slate-50"
+                data-testid="portal-contracts-link"
+              >
+                {QUOTE_SCREEN_MESSAGES.portalListLink}
+              </NextLink>
+            </p>
+          )}
 
           {home.push !== null && <PushToggle publicKey={home.push.publicKey} area="portal" />}
         </div>

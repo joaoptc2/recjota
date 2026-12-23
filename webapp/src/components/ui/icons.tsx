@@ -15,6 +15,7 @@ import {
   Menu,
   PenLine,
   Settings,
+  Signature,
   SquareCheckBig,
   Sun,
   Users,
@@ -44,6 +45,8 @@ export const ICONS = {
   galleries: Images,
   /** Comercial: orçamentos e contratos (Fase 3, ESPEC-FASES-2-4 A.18). */
   commercial: Handshake,
+  /** Contratos no portal: orçamentos e contratos do cliente (Fase 3, ESPEC-FASES-2-4 A.18, B25). */
+  contracts: Signature,
   menu: Menu,
   theme: Sun,
   logout: LogOut,

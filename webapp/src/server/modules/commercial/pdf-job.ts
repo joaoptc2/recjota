@@ -6,12 +6,10 @@ import { quotePolicy } from '@/server/authz/policies/quote';
 import { assertCan, isAgency } from '@/server/authz/policy';
 import { getDb, withTransaction } from '@/server/db/client';
 import { commercialLeads, quoteAcceptances, quoteVersions, users } from '@/server/db/schema';
-import { renderBrandPdf } from '@/server/documents/render';
 import { enqueue, type JobData, JobName, jobIdFor } from '@/server/jobs/queues';
 import { ConflictError, ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import type { Logger } from '@/server/lib/logger';
 import { parseInput } from '@/server/lib/validation';
-import { PdfRenderError } from '@/server/modules/reports/pdf';
 import { REPORT_JOB_PRIORITY } from '@/server/modules/reports/records';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import { CommercialPdfStatus, QuoteStatus, QuoteVersionStatus } from '@/shared/enums';
@@ -130,6 +128,7 @@ async function renderVersion(id: number, logger: Logger): Promise<RenderCommerci
   if (quote === null || number === null) {
     return { outcome: 'gone' };
   }
+  const { renderBrandPdf } = await loadRenderer();
   const rendered = await renderBrandPdf({
     fragment: html,
     reference: `${number} v${version.version}`,
@@ -235,6 +234,7 @@ async function renderReceipt(id: number, logger: Logger): Promise<RenderCommerci
             evidenceSha256: acceptance.reportedEvidenceSha256,
           },
   });
+  const { renderBrandPdf } = await loadRenderer();
   const rendered = await renderBrandPdf({
     fragment: `${html}\n${receipt}`,
     reference: `${number} v${version.version} · comprovante`,
@@ -286,6 +286,21 @@ async function renderReceipt(id: number, logger: Logger): Promise<RenderCommerci
   return { outcome: 'ready' };
 }
 
+/**
+ * O renderizador (Chromium pelo `playwright-core`) só carrega quando o job roda, no worker. O
+ * servidor web importa este módulo para entregar os PDFs prontos (link do orçamento, portal,
+ * "Tentar de novo" da Saúde) e não pode puxar o `playwright-core` ao carregar a página: o
+ * standalone do Next não leva os arquivos que ele lê na importação, e a página quebrava inteira
+ * (passo C11a, `docs/_notas/c11a.md`).
+ */
+async function loadRenderer() {
+  const [{ renderBrandPdf }, { PdfRenderError }] = await Promise.all([
+    import('@/server/documents/render'),
+    import('@/server/modules/reports/pdf'),
+  ]);
+  return { renderBrandPdf, PdfRenderError };
+}
+
 /** Processador do job `render-commercial-pdf`. */
 export async function renderCommercialPdf(
   data: RenderData,
@@ -296,6 +311,7 @@ export async function renderCommercialPdf(
       ? await renderVersion(data.id, logger)
       : await renderReceipt(data.id, logger);
   } catch (error) {
+    const { PdfRenderError } = await loadRenderer();
     if (error instanceof PdfRenderError) {
       logger.error({ kind: error.kind, pdf: data.kind }, 'PDF do comercial não foi gerado');
       await markFailed(data, error.kind);

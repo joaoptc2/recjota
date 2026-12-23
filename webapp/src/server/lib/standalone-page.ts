@@ -27,7 +27,7 @@ export const STANDALONE_PAGE_HEADERS = Object.freeze({
 });
 
 export interface StandalonePage {
-  status: 403 | 404 | 413 | 429 | 503;
+  status: 403 | 404 | 409 | 410 | 413 | 429 | 503;
   heading: string;
   message: string;
   /** "O que fazer". */

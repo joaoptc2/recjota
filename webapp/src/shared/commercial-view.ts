@@ -111,6 +111,11 @@ export const COMMERCIAL_ROUTES = Object.freeze({
   /** Páginas públicas (o token em claro só existe no envio e no "Copiar link"). */
   publicQuote: (token: string) => `/orcamento/${enc(token)}`,
   publicQuotePdf: (token: string) => `/orcamento/${enc(token)}/pdf`,
+  /** Comprovante do aceite pelo link da versão aceita (C11a). */
+  publicQuoteReceipt: (token: string) => `/orcamento/${enc(token)}/comprovante`,
+  /** Comprovante do aceite no portal (C11a). */
+  portalQuoteReceipt: (quoteUlid: string) =>
+    `/api/portal/contratos/orcamentos/${enc(quoteUlid)}/comprovante`,
   publicContract: (token: string) => `/contrato/${enc(token)}`,
   publicContractPdf: (token: string) => `/contrato/${enc(token)}/pdf`,
   verify: '/verificar',
