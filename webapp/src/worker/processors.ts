@@ -9,6 +9,7 @@ import { remindPendingApprovals } from '@/server/modules/approvals/reminders';
 import { runCloudImport } from '@/server/modules/cloud/import';
 import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { renderCommercialPdf } from '@/server/modules/commercial/pdf-job';
+import { runFinanceDaily } from '@/server/modules/finance/daily';
 import { buildGalleryZip } from '@/server/modules/galleries/downloads';
 import { generateGalleryProof } from '@/server/modules/galleries/proofs';
 import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/galleries/routines';
@@ -197,4 +198,7 @@ export const processors: ProcessorRegistry = {
   // Comercial: PDF da versão enviada e do comprovante do aceite (fila `reports`, um Chromium por
   // vez; ESPEC-FASES-2-4, G.7; passo C5). Falha do Chromium marca `failed` e vai para "Jobs falhados".
   [JobName.RenderCommercialPdf]: (data, { logger }) => renderCommercialPdf(data, logger),
+  // Financeiro: fees do mês, avisos do fee, conferência e batimento (ESPEC-FASES-2-4, H.8; passo
+  // F4-5). Só contagens no resultado (`withoutClientText`); para com a lista do before-restore.
+  [JobName.RunFinanceDaily]: (_data, { logger }) => runFinanceDaily({ logger }),
 };

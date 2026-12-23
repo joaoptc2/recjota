@@ -6,6 +6,7 @@ import { commercialTemplates } from './commercial-definitions';
 import { contractTemplates } from './contract-definitions';
 import { define } from './define';
 import { financeTemplates } from './finance-definitions';
+import { financeRecurrenceTemplates } from './finance-recurrence-definitions';
 import { galleryTemplates } from './gallery-definitions';
 import { operationalTemplates } from './operational';
 import { otpTemplates } from './otp-definitions';
@@ -278,6 +279,8 @@ export const mailTemplates = {
   ...financeTemplates,
   // Contrato (ESPEC-FASES-2-4, G.7; passos C7a e C7b)
   ...contractTemplates,
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5): aviso de reajuste e de fim do fee
+  ...financeRecurrenceTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

@@ -14,6 +14,8 @@ import { EnvValidationError, getEnv } from '@/server/lib/env';
 import { DomainError, ServiceUnavailableError, ValidationError } from '@/server/lib/errors';
 import { INSTAGRAM_ROUTINE_DISABLED_LOG, instagramEnabled } from '@/server/lib/features';
 import type { Logger } from '@/server/lib/logger';
+import { checkFinanceIntegrity, FINANCE_CHECK_DETAIL_LIMIT } from '@/server/modules/finance/check';
+import { runFinanceDaily } from '@/server/modules/finance/daily';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { clientWasErased } from '@/server/modules/lgpd/records';
 import { cleanupTemporaryMedia } from '@/server/modules/media/jobs';
@@ -62,7 +64,15 @@ import {
 } from '@/server/modules/system/actions/retry-failed-job';
 import { readQueueHealth } from '@/server/modules/system/failed-jobs';
 import { runLogRetention } from '@/server/modules/system/retention';
-import { MediaProcessingStatus, PostStatus, PostType, RoleName, UserType } from '@/shared/enums';
+import {
+  FinanceEventSource,
+  MediaProcessingStatus,
+  PostStatus,
+  PostType,
+  RoleName,
+  UserType,
+} from '@/shared/enums';
+import { FINANCE_DAILY_TEXT, financeCheckLine } from '@/shared/rules/finance-daily';
 import { CONFIRMATION_MAX, clientErasedMessage, LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { utcDay } from '@/shared/rules/metrics';
 import {
@@ -1262,6 +1272,56 @@ export const COMMANDS: readonly CliCommand[] = [
         }
         throw error;
       }
+    },
+  },
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5): a rotina diária e a conferência.
+  {
+    name: 'finance:daily',
+    usage: 'finance:daily',
+    summary:
+      'Roda agora a rotina diária do financeiro (parcelas dos fees do mês, avisos de reajuste e de fim, conferência e batimento), com a mesma trava do worker: se ela já estiver rodando, sai sem fazer nada.',
+    async run(_values, _positionals, io, deps) {
+      const result = await runFinanceDaily({
+        now: deps.now(),
+        logger: deps.logger,
+        source: FinanceEventSource.Cli,
+      });
+      if (!result.ran) {
+        if ('busy' in result) {
+          io.err(FINANCE_DAILY_TEXT.busy);
+          return EXIT.failed;
+        }
+        const state = await restoreListState();
+        io.err(
+          state.kind === 'pending' ? restorePendingMessage(state.list) : restoreInvalidMessage(),
+        );
+        return EXIT.failed;
+      }
+      io.out(result.summary);
+      return EXIT.ok;
+    },
+  },
+  {
+    name: 'finance:check',
+    usage: 'finance:check',
+    summary:
+      'Confere o financeiro (recebimentos × valor recebido dos títulos, situações e numeração das cobranças) e lista as divergências; sai com o código 1 se houver alguma. Não corrige nada.',
+    async run(_values, _positionals, io) {
+      const result = await checkFinanceIntegrity(getDb());
+      if (result.ok) {
+        io.out(FINANCE_DAILY_TEXT.checkOk);
+        return EXIT.ok;
+      }
+      for (const issue of result.issues) {
+        io.out(financeCheckLine(issue));
+      }
+      if (result.total > result.issues.length) {
+        io.out(
+          `… e mais ${result.total - result.issues.length} (a lista mostra até ${FINANCE_CHECK_DETAIL_LIMIT} de cada tipo).`,
+        );
+      }
+      io.out(FINANCE_DAILY_TEXT.checkFooter(result.total));
+      return EXIT.failed;
     },
   },
   equivalent(

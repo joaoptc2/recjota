@@ -30,6 +30,7 @@ import {
   mailTemplates,
 } from './templates/definitions';
 import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
+import { FinanceRecurrenceAlertMail } from './templates/finance-recurrence-mail';
 import {
   GalleryExpiringMail,
   GalleryInviteMail,
@@ -109,6 +110,8 @@ const components: Components = {
   'contract-signer-declined': ContractSignerDeclinedMail,
   'contract-signed': ContractSignedMail,
   'contract-voided': ContractVoidedMail,
+  // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5)
+  'finance-recurrence-alert': FinanceRecurrenceAlertMail,
 };
 
 export interface RenderedMail {
