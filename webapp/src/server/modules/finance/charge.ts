@@ -274,7 +274,8 @@ export async function copyChargePix(
   const entry = await loadCollectible(ctx, data.entryUlid);
   assertOpen(entry);
   const settings = await getFinanceSettings();
-  const block = chargePixBlock(entry, settings.pix);
+  // Só o código copia e cola sai daqui: a conferência do recebedor fica na página do link.
+  const block = chargePixBlock(entry, settings.pix, null);
   if (block === null) {
     throw new ValidationError({ _form: [CHARGE_MESSAGES.noPixKey] }, CHARGE_MESSAGES.noPixKey);
   }

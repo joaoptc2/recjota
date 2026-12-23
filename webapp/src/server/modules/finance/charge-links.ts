@@ -1,7 +1,12 @@
 import 'server-only';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { type DbOrTx, getDb } from '@/server/db/client';
-import { clients, financeChargeLinks, financeEntries } from '@/server/db/schema';
+import {
+  clients,
+  commercialSettings,
+  financeChargeLinks,
+  financeEntries,
+} from '@/server/db/schema';
 import { createLogger } from '@/server/lib/logger';
 import {
   issuePublicToken,
@@ -11,9 +16,9 @@ import {
 } from '@/server/modules/public-links';
 import type { FinanceChargeChannel, FinanceChargeLinkRevokedReason } from '@/shared/enums';
 import type { FinancePixBlockData } from '@/shared/finance-view';
+import { formatCnpj, isValidCnpj } from '@/shared/rules/br-document';
 import { chargeLinkExpiresAt, collectibleBalance } from '@/shared/rules/finance';
 import { buildPixBrCode, pixTxid } from '@/shared/rules/pix-brcode';
-import { SITE } from '@/shared/site';
 import { pixQrSvg } from './pix-qr';
 import type { FinanceEntryRow } from './records';
 import type { FinancePixSettings } from './settings';
@@ -216,11 +221,13 @@ export async function countChargeLinkOpen(
  * O bloco do Pix do título (página do link e portal): código copia e cola com o **saldo**, o QR em
  * SVG e o recebedor para conferir. `null` quando não há o que cobrar (pago, cancelado, saldo zero)
  * ou quando a chave Pix ainda não foi configurada (a página mostra só o boleto, se houver). O código
- * nunca vai para log, evento ou e-mail.
+ * nunca vai para log, evento ou e-mail. `receiverDocument` é o CNPJ para conferir o recebedor
+ * (`agencyReceiverDocument`), ou `null` enquanto não houver um válido cadastrado.
  */
 export function chargePixBlock(
   entry: Pick<FinanceEntryRow, 'ulid' | 'status' | 'amountCents' | 'paidCents' | 'code'>,
   pix: FinancePixSettings | null,
+  receiverDocument: string | null,
 ): FinancePixBlockData | null {
   const balance = collectibleBalance({
     status: entry.status,
@@ -243,7 +250,7 @@ export function chargePixBlock(
       qrSvg: pixQrSvg(brcode, balance),
       amountCents: balance,
       merchantName: pix.merchantName,
-      receiverDocument: SITE.cnpj,
+      receiverDocument,
     };
   } catch (error) {
     // Configuração gravada que não monta BR Code (não deveria acontecer: o Zod confere na gravação).
@@ -253,4 +260,19 @@ export function chargePixBlock(
     );
     return null;
   }
+}
+
+/**
+ * O CNPJ para conferir o recebedor do Pix: o de Configurações › Comercial
+ * (`commercial_settings.contractor_document`), formatado, só quando cadastrado e válido. Em branco
+ * (instalação nova, decisão C-D16) ou inválido (linha antiga) → `null`, e a página mostra só o nome.
+ * Nunca o CNPJ de `SITE`.
+ */
+export async function agencyReceiverDocument(db: DbOrTx = getDb()): Promise<string | null> {
+  const [row] = await db
+    .select({ document: commercialSettings.contractorDocument })
+    .from(commercialSettings)
+    .limit(1);
+  const document = row?.document ?? '';
+  return isValidCnpj(document) ? formatCnpj(document) : null;
 }

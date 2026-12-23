@@ -1228,8 +1228,8 @@ batimento `financeiro`, agendador `financeiro-diario` (pula com a lista pendente
 registrado na ARQUITETURA §14), WhatsApp, e-mail manual, régua `lembrar-cobrancas`, descarte no
 `processSendMail`, templates, limites, chaves `brcode`, `pixKey` e `boletoLine` no `SENSITIVE_KEYS` do logger; `PUBLIC_TOKEN_PREFIXES` += `/pagar/`, regex do Caddy e caso no
 script. A conferência do recebedor na página `/pagar/<token>` usa o CNPJ de Configurações → Comercial
-(`commercial_settings.contractor_document`) e só aparece quando cadastrado (H.2.5; nunca `SITE.cnpj`,
-decisão C-D16). Testes `charge-link`, `reminders`, `payer`. **Depende de:** F4-3, F4-5.
+(`commercial_settings.contractor_document`) e só aparece quando cadastrado e válido
+(`agencyReceiverDocument`; H.2.5; nunca `SITE.cnpj`, decisão C-D16). Testes `charge-link`, `reminders`, `payer`. **Depende de:** F4-3, F4-5.
 
 **F4-7 · Consultas e exportação** — servidor. Resumo, listas, saldos, fluxo, margem, sem nota, portal,
 CSV (`/api/financeiro/exportar`), CLI `finance:export`. Testes `queries`, `cashflow`, `margin`, `export`.
@@ -1342,7 +1342,7 @@ das fases; elas ajustam valores, textos e quem pode o quê.
 | C-D12 | Aceite informado | só owner ou admin, com anexo obrigatório e selo de prova mais fraca |
 | C-D14 | Fundo do PDF | papel `#F4EFE6` (troca para branco numa linha) |
 | C-D15 | Uso em portfólio | não, por padrão (LGPD, art. 11, §4º) |
-| C-D16 | CNPJ da contratada (decidido em 2026-12-23) | nenhum CNPJ pré-preenchido: Configurações → Comercial nasce com o CNPJ em branco e o dono cadastra o número real ("Eu cadastro o CNPJ depois"). Motivo: o CNPJ impresso no material da marca (41.882.106/0001-47) não fecha o dígito verificador, e o sistema não inventa nem "corrige" o número. Até o cadastro, orçamento e contrato não são enviados (`contratadaBlocker`, mesmo texto nos dois), a tela avisa, a página inicial não mostra CNPJ (`SITE.cnpj = null`) e a futura página Pix (F4-6) mostra o CNPJ das Configurações → Comercial só quando cadastrado |
+| C-D16 | CNPJ da contratada (decidido em 2026-12-23) | nenhum CNPJ pré-preenchido: Configurações → Comercial nasce com o CNPJ em branco e o dono cadastra o número real ("Eu cadastro o CNPJ depois"). Motivo: o CNPJ impresso no material da marca (41.882.106/0001-47) não fecha o dígito verificador, e o sistema não inventa nem "corrige" o número. Até o cadastro, orçamento e contrato não são enviados (`contratadaBlocker`, mesmo texto nos dois), a tela avisa, a página inicial não mostra CNPJ (`SITE.cnpj = null`) e a página Pix (F4-6) mostra o CNPJ das Configurações → Comercial só quando cadastrado e válido (`agencyReceiverDocument`) |
 
 ### E.4 Financeiro (Fase 4)
 

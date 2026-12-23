@@ -70,6 +70,7 @@ import { limitText } from '@/shared/rules/text';
 import { financePayerNoticeSchema } from '@/shared/schemas/finance';
 import { SITE } from '@/shared/site';
 import {
+  agencyReceiverDocument,
   chargeLinkInvalid,
   chargePixBlock,
   countChargeLinkOpen,
@@ -275,7 +276,10 @@ export async function openChargeLink(token: unknown): Promise<OpenChargeLinkResu
     dueText: publicDueText(entry.dueOn, today),
     paidOnLabel:
       state === 'paid' && entry.paidOn !== null ? formatCalendarDate(entry.paidOn) : null,
-    pix: settings === null ? null : chargePixBlock(entry, settings.pix),
+    pix:
+      settings === null
+        ? null
+        : chargePixBlock(entry, settings.pix, await agencyReceiverDocument()),
     boleto: state === 'open' ? boletoOf(entry, token, files) : null,
     files: files
       .filter((item) => !item.invoice && item.kind !== FinanceFileKind.Boleto)

@@ -4,6 +4,7 @@ import { consumeRateLimit, RATE_LIMITS, rateLimitIp } from '@/server/auth/rate-l
 import { getDb } from '@/server/db/client';
 import {
   clients,
+  commercialSettings,
   financeChargeLinks,
   financeCollectionEvents,
   financeEntries,
@@ -17,6 +18,7 @@ import {
   ServiceUnavailableError,
   ValidationError,
 } from '@/server/lib/errors';
+import { ensureCommercialSettings } from '@/server/modules/commercial/settings';
 import {
   chargeWhatsApp,
   copyChargePix,
@@ -48,6 +50,7 @@ import { expectRejects, recifeToday } from '../../helpers/finance-core';
 import { linkIn, mailsTo, useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
+import { TEST_CONTRACTOR_CNPJ } from '../../helpers/quote-document';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
@@ -135,6 +138,30 @@ describe('página do link: título em aberto', () => {
     if (opened.state !== 'open') throw new Error(`estado ${opened.state}`);
     expect(opened.page.balanceCents).toBe(100_000);
     expect(opened.page.pix?.amountCents).toBe(100_000);
+  });
+
+  it('recebedor do Pix: CNPJ de Configurações › Comercial só quando válido; em branco ou inválido, só o nome', async () => {
+    await configurePix();
+    const world = await chargeWorld();
+    const { token } = await createFinanceChargeLink({ entry: world.entry });
+    const receiverOf = async (): Promise<string | null | undefined> => {
+      const opened = await openChargeLink(token);
+      if (opened.state !== 'open') throw new Error(`estado ${opened.state}`);
+      return opened.page.pix?.receiverDocument;
+    };
+    const saveDocument = (value: string) =>
+      getDb().update(commercialSettings).set({ contractorDocument: value });
+
+    // Instalação nova: nenhuma configuração comercial salva (decisão C-D16).
+    expect(await receiverOf()).toBeNull();
+    await ensureCommercialSettings(getDb());
+    expect(await receiverOf()).toBeNull();
+    // Linha antiga com o CNPJ inválido da marca: não vai para quem paga.
+    await saveDocument('41882106000147');
+    expect(await receiverOf()).toBeNull();
+    await saveDocument(TEST_CONTRACTOR_CNPJ);
+    expect(await receiverOf()).toBe('12.345.678/0001-95');
+    expect(FINANCE_MESSAGES.receiverCheck(PIX.merchantName, null)).not.toContain('CNPJ');
   });
 
   it('sem chave Pix configurada: a página abre sem o bloco do Pix', async () => {

@@ -581,8 +581,11 @@ export interface FinancePixBlockData {
   qrSvg: string;
   amountCents: number;
   merchantName: string;
-  /** CNPJ da agência para conferir no app do banco. */
-  receiverDocument: string;
+  /**
+   * CNPJ da agência para conferir no app do banco (Configurações › Comercial, formatado); `null`
+   * enquanto não houver um válido cadastrado: a linha do recebedor mostra só o nome.
+   */
+  receiverDocument: string | null;
 }
 
 /** Boleto do banco (só `https:`). */
