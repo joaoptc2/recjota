@@ -62,6 +62,10 @@ const ALLOWED_SECRET_LIKE = new Set([
   'media_folders.path',
   'hashtag_sets.hashtags',
   'settings.key',
+  // Financeiro (Fase 4): o `system_key` da categoria-modelo (da agência, nunca exportada) e a chave
+  // de acesso da NFS-e (dado fiscal público da nota, que vai na exportação do cliente).
+  'finance_categories.system_key',
+  'finance_invoices.access_key',
 ]);
 
 describe('colunas exportadas', () => {

@@ -2,6 +2,10 @@ import 'server-only';
 import type {
   ContractStatus,
   ContractVersionStatus,
+  FinanceDirection,
+  FinanceEntryStatus,
+  FinanceInvoiceStatus,
+  FinanceRecurrenceStatus,
   GalleryStatus,
   LeadStatus,
   PostStatus,
@@ -144,4 +148,51 @@ export function existing<T extends { deletedAt?: Date | null }>(record: T | null
     return null;
   }
   return record;
+}
+
+// ---------------------------------------------------------------------------
+// Financeiro (ESPEC-FASES-2-4, H.4; passo F4-2)
+
+/**
+ * Título a receber ou a pagar. O a receber é do cliente (`client_id`, nulo só depois da
+ * anonimização da LGPD); o a pagar é da agência (o `client_id` dele só liga o custo à margem).
+ */
+export interface FinanceEntryRecord {
+  direction: FinanceDirection;
+  clientId: number | null;
+  status: FinanceEntryStatus;
+  /** "Mostrar ao cliente no portal" (o portal só vê o a receber com isto ligado). */
+  clientVisible: boolean;
+  /** Anonimizado pela exclusão LGPD: fica para a retenção fiscal e não muda mais. */
+  anonymizedAt?: Date | null;
+}
+
+/** Categoria: a de sistema (`system_key`) só renomeia, nunca arquiva. */
+export interface FinanceCategoryRecord {
+  systemKey: string | null;
+}
+
+/** Fee mensal: sempre de um cliente. */
+export interface FinanceRecurrenceRecord extends ClientOwned {
+  status: FinanceRecurrenceStatus;
+}
+
+/** Recebimento ou pagamento: o título pai (`entry` nulo = pai inexistente, nega). */
+export interface FinancePaymentRecord {
+  entry: FinanceEntryRecord | null;
+  voidedAt: Date | null;
+}
+
+/** Nota fiscal registrada: `client_id` nulo depois da exclusão LGPD. */
+export interface FinanceInvoiceRecord {
+  clientId: number | null;
+  status: FinanceInvoiceStatus;
+  visibleToClient: boolean;
+}
+
+/** Arquivo: exatamente um dono (título ou nota) e se o cliente vê. */
+export interface FinanceFileRecord {
+  entry: FinanceEntryRecord | null;
+  invoice: FinanceInvoiceRecord | null;
+  visibleToClient: boolean;
 }

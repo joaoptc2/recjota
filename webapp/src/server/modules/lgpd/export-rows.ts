@@ -44,7 +44,8 @@ export const EXPORT_SECRET_COLUMNS: readonly string[] = Object.freeze([
  *   `public_temp_*`, `path`, `cover_path`): não servem a quem recebe e mudam de servidor para
  *   servidor (decisão, CLIENTES-304); os arquivos que vão no zip são citados pelo nome da entrada;
  * - colunas internas que o Laravel não tem (`posts.lock_version`, `media_assets.processing_status`);
- * - das galerias e do comercial (só do webapp), o que a tabela A.14 da ESPEC-FASES-2-4 manda omitir.
+ * - das galerias, do comercial e do financeiro (só do webapp), o que a tabela A.14 da ESPEC-FASES-2-4
+ *   manda omitir.
  */
 export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>> = Object.freeze({
   approval_links: ['token'],
@@ -85,6 +86,13 @@ export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>
   contracts: ['lock_version'],
   contract_versions: ['pdf_path', 'final_pdf_path', 'document_html', 'lock_version'],
   commercial_leads: ['lock_version'],
+  // Financeiro (ESPEC-FASES-2-4, A.14 e H.9): contadores de versão, a chave de idempotência do
+  // recebimento e o caminho do arquivo no disco (o arquivo vai no zip pelo nome da entrada). O
+  // `token_hash` do link de cobrança já sai por `EXPORT_SECRET_COLUMNS`.
+  finance_recurrences: ['lock_version'],
+  finance_entries: ['lock_version'],
+  finance_payments: ['idempotency_key'],
+  finance_files: ['path'],
 });
 
 /** Colunas JSON com respostas da API: passam de novo pela máscara de segredos. */

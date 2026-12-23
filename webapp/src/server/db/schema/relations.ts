@@ -22,6 +22,19 @@ import {
   serviceCatalogItems,
 } from './commercial';
 import {
+  financeAccounts,
+  financeCategories,
+  financeChargeLinks,
+  financeClientProfiles,
+  financeCollectionEvents,
+  financeEntries,
+  financeFiles,
+  financeInvoices,
+  financePayments,
+  financeRecurrenceAmounts,
+  financeRecurrences,
+} from './finance';
+import {
   galleries,
   galleryComments,
   galleryDownloads,
@@ -488,5 +501,125 @@ export const commercialEventsRelations = relations(commercialEvents, ({ one }) =
   lead: one(commercialLeads, {
     fields: [commercialEvents.leadId],
     references: [commercialLeads.id],
+  }),
+}));
+
+// ---------------------------------------------------------------------------
+// Financeiro (ESPEC-FASES-2-4, H.3). As relações com cliente, usuário e orçamento são só do lado
+// do financeiro (sem `many` em `clients`/`quotes`: consulte pela coluna). `finance_events` não tem
+// relação: não tem FK (guarda só ULIDs, para sobreviver à exclusão do cliente).
+
+export const financeAccountsRelations = relations(financeAccounts, ({ one, many }) => ({
+  creator: one(users, { fields: [financeAccounts.createdBy], references: [users.id] }),
+  payments: many(financePayments),
+}));
+
+export const financeCategoriesRelations = relations(financeCategories, ({ many }) => ({
+  entries: many(financeEntries),
+  recurrences: many(financeRecurrences),
+}));
+
+export const financeClientProfilesRelations = relations(financeClientProfiles, ({ one }) => ({
+  client: one(clients, { fields: [financeClientProfiles.clientId], references: [clients.id] }),
+}));
+
+export const financeRecurrencesRelations = relations(financeRecurrences, ({ one, many }) => ({
+  client: one(clients, { fields: [financeRecurrences.clientId], references: [clients.id] }),
+  category: one(financeCategories, {
+    fields: [financeRecurrences.categoryId],
+    references: [financeCategories.id],
+  }),
+  account: one(financeAccounts, {
+    fields: [financeRecurrences.accountId],
+    references: [financeAccounts.id],
+  }),
+  quote: one(quotes, { fields: [financeRecurrences.quoteId], references: [quotes.id] }),
+  amounts: many(financeRecurrenceAmounts),
+  entries: many(financeEntries),
+}));
+
+export const financeRecurrenceAmountsRelations = relations(financeRecurrenceAmounts, ({ one }) => ({
+  recurrence: one(financeRecurrences, {
+    fields: [financeRecurrenceAmounts.recurrenceId],
+    references: [financeRecurrences.id],
+  }),
+}));
+
+export const financeInvoicesRelations = relations(financeInvoices, ({ one, many }) => ({
+  client: one(clients, { fields: [financeInvoices.clientId], references: [clients.id] }),
+  entries: many(financeEntries),
+  files: many(financeFiles),
+}));
+
+export const financeEntriesRelations = relations(financeEntries, ({ one, many }) => ({
+  client: one(clients, { fields: [financeEntries.clientId], references: [clients.id] }),
+  category: one(financeCategories, {
+    fields: [financeEntries.categoryId],
+    references: [financeCategories.id],
+  }),
+  account: one(financeAccounts, {
+    fields: [financeEntries.accountId],
+    references: [financeAccounts.id],
+  }),
+  recurrence: one(financeRecurrences, {
+    fields: [financeEntries.recurrenceId],
+    references: [financeRecurrences.id],
+  }),
+  quote: one(quotes, { fields: [financeEntries.quoteId], references: [quotes.id] }),
+  quoteInstallment: one(quoteInstallments, {
+    fields: [financeEntries.quoteInstallmentId],
+    references: [quoteInstallments.id],
+  }),
+  invoice: one(financeInvoices, {
+    fields: [financeEntries.invoiceId],
+    references: [financeInvoices.id],
+  }),
+  payments: many(financePayments),
+  files: many(financeFiles),
+  chargeLinks: many(financeChargeLinks),
+  collectionEvents: many(financeCollectionEvents),
+}));
+
+export const financePaymentsRelations = relations(financePayments, ({ one, many }) => ({
+  entry: one(financeEntries, {
+    fields: [financePayments.entryId],
+    references: [financeEntries.id],
+  }),
+  account: one(financeAccounts, {
+    fields: [financePayments.accountId],
+    references: [financeAccounts.id],
+  }),
+  files: many(financeFiles),
+}));
+
+export const financeFilesRelations = relations(financeFiles, ({ one }) => ({
+  entry: one(financeEntries, { fields: [financeFiles.entryId], references: [financeEntries.id] }),
+  invoice: one(financeInvoices, {
+    fields: [financeFiles.invoiceId],
+    references: [financeInvoices.id],
+  }),
+  payment: one(financePayments, {
+    fields: [financeFiles.paymentId],
+    references: [financePayments.id],
+  }),
+}));
+
+export const financeChargeLinksRelations = relations(financeChargeLinks, ({ one, many }) => ({
+  client: one(clients, { fields: [financeChargeLinks.clientId], references: [clients.id] }),
+  entry: one(financeEntries, {
+    fields: [financeChargeLinks.entryId],
+    references: [financeEntries.id],
+  }),
+  collectionEvents: many(financeCollectionEvents),
+}));
+
+export const financeCollectionEventsRelations = relations(financeCollectionEvents, ({ one }) => ({
+  entry: one(financeEntries, {
+    fields: [financeCollectionEvents.entryId],
+    references: [financeEntries.id],
+  }),
+  chargeLink: one(financeChargeLinks, {
+    fields: [financeCollectionEvents.chargeLinkId],
+    references: [financeChargeLinks.id],
   }),
 }));

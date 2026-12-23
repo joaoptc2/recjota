@@ -4,10 +4,12 @@ import {
   FinanceAdjustmentIndex,
   FinanceCategoryKind,
   FinanceChargeChannel,
+  FinanceChargeLinkRevokedReason,
   FinanceCollectionKind,
   FinanceCollectionOutcome,
   FinanceDirection,
   FinanceEntryStatus,
+  FinanceEventEntity,
   FinanceEventSource,
   FinanceEventType,
   FinanceFileKind,
@@ -64,6 +66,28 @@ describe('valores e rótulos', () => {
         ['painel', 'portal', 'link', 'rotina', 'cli', 'restauracao'],
       ],
       ['FinancePixKeyType', FinancePixKeyType, ['cnpj', 'cpf', 'email', 'phone', 'evp']],
+      // Passo F4-2: `finance_events.entity` e `finance_charge_links.revoked_reason` (A.4).
+      [
+        'FinanceEventEntity',
+        FinanceEventEntity,
+        [
+          'entry',
+          'payment',
+          'recurrence',
+          'invoice',
+          'account',
+          'category',
+          'file',
+          'charge_link',
+          'settings',
+          'client',
+        ],
+      ],
+      [
+        'FinanceChargeLinkRevokedReason',
+        FinanceChargeLinkRevokedReason,
+        ['manual', 'reissued', 'restore'],
+      ],
     ];
 
   it.each(cases)('%s tem os valores da ESPEC, cada um com rótulo em pt-BR', (_, target, values) => {

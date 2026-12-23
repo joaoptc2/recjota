@@ -73,6 +73,19 @@ const WEBAPP_ONLY_TABLES = [
   'contract_versions',
   'contract_signers',
   'commercial_events',
+  // Financeiro (ESPEC-FASES-2-4, H.10 e A.16): as 12 tabelas da Fase 4; o importador não as olha.
+  'finance_accounts',
+  'finance_categories',
+  'finance_client_profiles',
+  'finance_recurrences',
+  'finance_recurrence_amounts',
+  'finance_entries',
+  'finance_payments',
+  'finance_invoices',
+  'finance_files',
+  'finance_charge_links',
+  'finance_collection_events',
+  'finance_events',
 ];
 
 const webappTables = (Object.values(schema) as unknown[]).filter((value): value is PgTable =>

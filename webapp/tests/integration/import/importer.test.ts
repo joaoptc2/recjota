@@ -18,6 +18,7 @@ import {
   approvals,
   clients,
   cloudConnections,
+  financeEntries,
   galleries,
   invitations,
   mediaAssets,
@@ -56,10 +57,12 @@ import { agencySettingsCacheKey, getAgencyBranding } from '@/server/modules/sett
 import { createFirstOwner } from '@/server/modules/users/actions/create-first-owner';
 import { login } from '@/server/modules/users/actions/login';
 import { RoleName } from '@/shared/enums';
+import { FINANCE_DEFAULT_CATEGORIES } from '@/shared/rules/finance';
 import { TEST_META } from '../../helpers/auth';
 import { createLead, createQuote } from '../../helpers/commercial';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createGallery, createUser } from '../../helpers/factories';
+import { createFinanceEntry } from '../../helpers/finance';
 import {
   createLaravelFixtureDb,
   type LaravelFixtureDb,
@@ -447,6 +450,33 @@ describe.skipIf(skip)('importador do Laravel', () => {
       ),
     ).toEqual([ofLead.id, ofClient.id]);
     expect(await count('commercial_leads')).toBe(1);
+    expect(await count('clients')).toBe(1);
+    expect(await count('users')).toBe(1);
+    expect(readdirSync(storage.root())).toEqual([]);
+  });
+
+  it('importar num banco com lançamento recusa: o a receber pelo cliente, o a pagar pela pessoa que o criou; nada sai (ESPEC-FASES-2-4 A.16, H)', async () => {
+    const author = await createUser({ role: RoleName.Owner });
+    const payable = await createFinanceEntry({ direction: 'payable', createdBy: author.id });
+    const onlyPayable = await runImport(options());
+    expect(onlyPayable.outcome).toBe('failed');
+    expect(onlyPayable.failure).toContain('O banco do webapp já tem dados (users');
+    expect(onlyPayable.failure).not.toContain('clients');
+    expect(onlyPayable.failure).toContain(START_OVER);
+
+    const receivable = await createFinanceEntry({ createdBy: author.id });
+    const both = await runImport(options());
+    expect(both.outcome).toBe('failed');
+    expect(both.failure).toContain('clients');
+    expect(
+      (
+        await getDb()
+          .select({ id: financeEntries.id })
+          .from(financeEntries)
+          .orderBy(asc(financeEntries.id))
+      ).map((row) => row.id),
+    ).toEqual([payable.id, receivable.id]);
+    expect(await count('finance_categories')).toBe(FINANCE_DEFAULT_CATEGORIES.length);
     expect(await count('clients')).toBe(1);
     expect(await count('users')).toBe(1);
     expect(readdirSync(storage.root())).toEqual([]);

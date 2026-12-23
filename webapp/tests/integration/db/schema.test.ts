@@ -52,6 +52,22 @@ import {
   ContractVersionStatus,
   DecisionChannel,
   DocumentSequenceScope,
+  FinanceAccountKind,
+  FinanceAdjustmentIndex,
+  FinanceCategoryKind,
+  FinanceChargeChannel,
+  FinanceChargeLinkRevokedReason,
+  FinanceCollectionKind,
+  FinanceCollectionOutcome,
+  FinanceDirection,
+  FinanceEntryStatus,
+  FinanceEventEntity,
+  FinanceEventSource,
+  FinanceEventType,
+  FinanceFileKind,
+  FinanceInvoiceStatus,
+  FinancePaymentMethod,
+  FinanceRecurrenceStatus,
   GalleryClosedReason,
   GalleryCommentShortcut,
   GalleryDeadlineRule,
@@ -114,6 +130,17 @@ import {
   createTask,
   createUser,
 } from '../../helpers/factories';
+import {
+  createFinanceAccount,
+  createFinanceChargeLink,
+  createFinanceCollectionEvent,
+  createFinanceEntry,
+  createFinanceEvent,
+  createFinanceFile,
+  createFinanceInvoice,
+  createFinancePayment,
+  createFinanceRecurrence,
+} from '../../helpers/finance';
 
 const EXPECTED_TABLES = [
   'activity_log',
@@ -136,6 +163,18 @@ const EXPECTED_TABLES = [
   'contract_versions',
   'contracts',
   'document_sequences',
+  'finance_accounts',
+  'finance_categories',
+  'finance_charge_links',
+  'finance_client_profiles',
+  'finance_collection_events',
+  'finance_entries',
+  'finance_events',
+  'finance_files',
+  'finance_invoices',
+  'finance_payments',
+  'finance_recurrence_amounts',
+  'finance_recurrences',
   'galleries',
   'gallery_comments',
   'gallery_downloads',
@@ -188,6 +227,16 @@ const WEBAPP_ULID_TABLES: readonly string[] = [
   'contract_signers',
   'contract_versions',
   'contracts',
+  // Financeiro (H.3.2): perfil, valores do fee, histórico de cobrança e `finance_events` não têm
+  // ulid (nunca aparecem em URL).
+  'finance_accounts',
+  'finance_categories',
+  'finance_charge_links',
+  'finance_entries',
+  'finance_files',
+  'finance_invoices',
+  'finance_payments',
+  'finance_recurrences',
   'galleries',
   'gallery_comments',
   'gallery_downloads',
@@ -290,6 +339,25 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['contract_signers', 'status', SignerStatus.values],
   ['commercial_events', 'type', CommercialEventType.values],
   ['commercial_events', 'actor_kind', CommercialActorKind.values],
+  // Financeiro (só do webapp; ESPEC-FASES-2-4, H.3.1 e H.3.2).
+  ['finance_accounts', 'kind', FinanceAccountKind.values],
+  ['finance_categories', 'kind', FinanceCategoryKind.values],
+  ['finance_recurrences', 'adjustment_index', FinanceAdjustmentIndex.values],
+  ['finance_recurrences', 'payment_method', FinancePaymentMethod.values],
+  ['finance_recurrences', 'status', FinanceRecurrenceStatus.values],
+  ['finance_entries', 'direction', FinanceDirection.values],
+  ['finance_entries', 'status', FinanceEntryStatus.values],
+  ['finance_entries', 'payment_method', FinancePaymentMethod.values],
+  ['finance_payments', 'method', FinancePaymentMethod.values],
+  ['finance_invoices', 'status', FinanceInvoiceStatus.values],
+  ['finance_files', 'kind', FinanceFileKind.values],
+  ['finance_charge_links', 'channel', FinanceChargeChannel.values],
+  ['finance_charge_links', 'revoked_reason', FinanceChargeLinkRevokedReason.values],
+  ['finance_collection_events', 'kind', FinanceCollectionKind.values],
+  ['finance_collection_events', 'outcome', FinanceCollectionOutcome.values],
+  ['finance_events', 'entity', FinanceEventEntity.values],
+  ['finance_events', 'event', FinanceEventType.values],
+  ['finance_events', 'source', FinanceEventSource.values],
 ];
 
 /**
@@ -316,6 +384,40 @@ const INTEGRITY_CHECKS: Array<[name: string, reason: string]> = [
   ['quote_installments_due_check', 'o vencimento da parcela tem o dado que o tipo pede'],
   ['commercial_links_target_check', 'o link aponta para o alvo do seu propósito'],
   ['quote_acceptances_document_check', 'aceite pelo link ou pelo portal tem CPF/CNPJ'],
+  // Financeiro (H.3.5); violados um a um em tests/integration/finance/schema.test.ts.
+  ['finance_accounts_opening_balance_pair_check', 'saldo inicial e a data dele andam juntos'],
+  [
+    'finance_accounts_card_days_check',
+    'cartão tem dia de fechamento e de vencimento (1 a 31); as outras contas não',
+  ],
+  ['finance_recurrences_due_day_range_check', 'dia de vencimento do fee entre 1 e 31'],
+  ['finance_recurrences_month_offset_range_check', 'o fee vence no mês do serviço ou no seguinte'],
+  [
+    'finance_recurrences_dates_check',
+    'início, fim e cursor do fee no dia 1, sem fim antes do início',
+  ],
+  ['finance_recurrences_months_ahead_range_check', 'o fee gera de 0 a 6 meses à frente'],
+  ['finance_recurrence_amounts_positive_check', 'valor do fee maior que zero'],
+  ['finance_entries_code_direction_check', 'todo a receber tem código; o a pagar nunca tem'],
+  [
+    'finance_entries_client_check',
+    'a receber tem cliente até a anonimização da LGPD; a pagar pode não ter',
+  ],
+  ['finance_entries_competence_first_day_check', 'competência é sempre o dia 1 do mês'],
+  ['finance_entries_amount_range_check', 'valor do título entre R$ 0,01 e R$ 9.999.999,99'],
+  ['finance_entries_paid_range_check', 'o recebido fica entre zero e o valor do título'],
+  [
+    'finance_entries_status_coherence_check',
+    'pago quita o valor; aberto e cancelado ficam abaixo dele (cancelado com data e motivo)',
+  ],
+  ['finance_entries_installment_check', 'parcela tem grupo, número e total (1 a 36) coerentes'],
+  ['finance_entries_boleto_check', 'boleto só com link https e linha de 47 ou 48 dígitos'],
+  ['finance_payments_cash_positive_check', 'o que entrou ou saiu da conta é maior que zero'],
+  ['finance_payments_parts_check', 'principal, juros/multa e desconto nunca negativos'],
+  ['finance_payments_balance_check', 'valor da conta = principal + juros/multa − desconto'],
+  ['finance_payments_void_check', 'estorno tem data e motivo juntos (o autor pode sumir)'],
+  ['finance_invoices_amount_positive_check', 'valor da nota maior que zero'],
+  ['finance_files_owner_check', 'arquivo tem exatamente um dono: o título ou a nota'],
 ];
 
 /**
@@ -332,9 +434,18 @@ const IMMUTABLE_TRIGGERS: Record<string, readonly string[]> = {
   quote_acceptances: ['quote_acceptances_guard'],
   contract_signers: ['contract_signers_guard'],
   commercial_events: ['commercial_events_forbid_update'],
+  // Financeiro (H.3.2): recebimento só muda pelo estorno; histórico só de inclusão.
+  finance_payments: ['finance_payments_guard'],
+  finance_events: ['finance_events_forbid_update'],
 };
 
-/** Roda `fn` numa transação sempre desfeita, com o trigger de imutabilidade da tabela desligado. */
+/**
+ * Roda `fn` numa transação sempre desfeita, com o trigger de imutabilidade da tabela desligado e os
+ * CHECKs de integridade dela retirados (`INTEGRITY_CHECKS`): assim o erro que chega no teste do
+ * enum é o do enum, e um valor válido não esbarra na coerência de outra coluna (o título pago
+ * exige `paid_cents = amount_cents`, o a pagar exige não ter código). Cada CHECK de integridade é
+ * violado no seu próprio teste.
+ */
 async function inRolledBackTransaction(
   table: string,
   fn: (conn: pg.PoolClient) => Promise<void>,
@@ -344,6 +455,14 @@ async function inRolledBackTransaction(
     await conn.query('begin');
     for (const trigger of IMMUTABLE_TRIGGERS[table] ?? []) {
       await conn.query(`alter table ${quoteIdent(table)} disable trigger ${quoteIdent(trigger)}`);
+    }
+    const { rows } = await conn.query<{ conname: string }>(
+      `select conname from pg_constraint
+        where conrelid = $1::regclass and contype = 'c' and conname = any($2::text[])`,
+      [`public.${table}`, INTEGRITY_CHECKS.map(([name]) => name)],
+    );
+    for (const { conname } of rows) {
+      await conn.query(`alter table ${quoteIdent(table)} drop constraint ${quoteIdent(conname)}`);
     }
     await fn(conn);
   } finally {
@@ -554,6 +673,25 @@ describe('check constraints dos enums', () => {
     });
     await createOtpChallenge({ link });
     await createCommercialEvent({ quote: sent.quote });
+
+    // Financeiro: uma linha por tabela com enum (o título a receber com link, cobrança, arquivo e
+    // recebimento; a nota; o fee; o histórico).
+    const financeAccount = await createFinanceAccount();
+    const { recurrence } = await createFinanceRecurrence({ clientId: client.id });
+    const financeEntry = await createFinanceEntry({
+      clientId: client.id,
+      paymentMethod: 'pix',
+      recurrenceId: recurrence.id,
+    });
+    await createFinancePayment({ entry: financeEntry, account: financeAccount, settle: false });
+    const financeInvoice = await createFinanceInvoice({ clientId: client.id });
+    await createFinanceFile({ invoice: financeInvoice });
+    await createFinanceChargeLink({
+      entry: financeEntry,
+      columns: { revokedAt: new Date(), revokedReason: 'manual' },
+    });
+    await createFinanceCollectionEvent({ entry: financeEntry });
+    await createFinanceEvent();
 
     for (const [table, column, values] of ENUM_COLUMNS) {
       const target = `${quoteIdent(table)} set ${quoteIdent(column)}`;
