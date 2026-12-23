@@ -26,7 +26,7 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
     display: 'standalone',
     // Sem `orientation`: o app instalado gira com o aparelho (no tablet e na paisagem, o
     // calendário e o quadro de tarefas rendem mais); ARQUITETURA §15, PWA.
-    background_color: '#f8fafc',
+    background_color: '#f4efe6',
     theme_color: branding.primaryColor,
     categories: ['business', 'productivity'],
     icons: [

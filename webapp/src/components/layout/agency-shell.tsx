@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { BrandMark } from '@/components/brand/brand-mark';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { FocusAfterNavigation } from '@/components/ui/focus-after-navigation';
 import type { AgencyNavKey } from '@/shared/navigation';
@@ -45,9 +46,14 @@ export function AgencyShell({
           <div className="flex h-full flex-col p-4">
             {/* Nome da agência e do usuário (até 255 caracteres sem espaço) quebram em
                 qualquer ponto em vez de passar da barra de 256 px e alargar a página. */}
-            <div className="px-2 py-3 [overflow-wrap:anywhere]">
-              <p className="text-lg font-semibold tracking-tight">{agencyName}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Painel da agência</p>
+            <div className="flex items-start gap-3 px-2 py-3 [overflow-wrap:anywhere]">
+              <BrandMark className="mt-0.5 size-7 text-slate-950 dark:text-slate-50" />
+              <div className="min-w-0">
+                <p className="font-display text-lg leading-tight font-semibold tracking-tight">
+                  {agencyName}
+                </p>
+                <p className="eyebrow mt-1">Painel da agência</p>
+              </div>
             </div>
 
             <AgencySidebarNav keys={navKeys} />
@@ -79,8 +85,9 @@ export function AgencyShell({
                 userName={userName}
                 roleLabel={roleLabel}
               />
+              <BrandMark className="size-5 text-slate-950 dark:text-slate-50" />
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold">{agencyName}</p>
+                <p className="truncate font-display text-sm font-semibold">{agencyName}</p>
                 <AgencyMobileTitle keys={navKeys} />
               </div>
             </div>

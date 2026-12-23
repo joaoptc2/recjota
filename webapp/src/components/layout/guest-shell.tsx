@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { BrandMark } from '@/components/brand/brand-mark';
 import { Card } from '@/components/ui/display';
 import { getShellBranding } from '@/server/modules/shell/queries';
 
@@ -19,7 +20,8 @@ export async function GuestShell({
     <div className="flex min-h-dvh items-center justify-center px-4 py-10">
       <main id="conteudo" className="w-full max-w-sm">
         <div className="mb-8 text-center [overflow-wrap:anywhere]">
-          <p className="text-2xl font-semibold tracking-tight">{branding.name}</p>
+          <BrandMark className="mx-auto mb-4 size-10 text-slate-950 dark:text-slate-50" />
+          <p className="font-display text-2xl font-semibold tracking-tight">{branding.name}</p>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{subtitle}</p>
         </div>
 

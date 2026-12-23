@@ -1128,6 +1128,7 @@ paralelos não disputem o `package.json`. Versão = a instalada (faixa `^`).
 | playwright-core | 1.65 | PDF dos relatórios com o Chromium do sistema (sem baixar navegador) |
 | mysql2 | 3.26 | Leitura do MySQL do Laravel no importador (`src/server/modules/import/mysql-source.ts`, `dist/import-laravel.js`; seção 31) |
 | archiver | 8.0 | Zip da exportação LGPD |
+| @fontsource-variable/inter, /inter-tight, /jetbrains-mono | 5.3 | Fontes da identidade RecJota (seção 33) servidas pelo próprio app: o CSS e os `.woff2` entram no build do Next, sem Google Fonts em runtime (a CSP `font-src 'self'` bloquearia) |
 
 ### Desenvolvimento (devDependencies)
 
@@ -9493,3 +9494,61 @@ seja corrigida.
 deixava algo "a decidir", "a definir" ou para "decidir" diz, na mesma adaptação, o que foi
 decidido ("Decidido (§N): …"); a checagem 13 recusa a que não diz (as que diziam "a decidir"
 ganharam a decisão no passo E3, entre elas a 17 de telas.md, TELAS-389).
+
+## 33. Identidade visual RecJota e página inicial pública
+
+O sistema deixa o visual herdado do Laravel (índigo + slate, fonte do sistema, TELAS-044 e
+TELAS-213) e passa a seguir o brand book da RecJota (v1.0, 2026): "estúdio de produção
+encontra editorial silencioso; premium sem ser frio".
+
+**Tokens (`src/app/globals.css`, `@theme`).**
+- Três cores da marca: `--color-ink` `#0a0a0a` (preto profundo), `--color-paper` `#f4efe6`
+  (off-white quente) e `--color-rec` `#e63946` (REC RED, o único acento).
+- `brand-*` vira a escala do REC RED (500 = `#e63946`). Texto e fundo de botão no acento usam
+  600 (`#c9202f`: 5,6:1 sobre branco, 4,9:1 sobre o papel); no escuro, 400 (`#ea6b75`, 5,9:1
+  sobre o cartão).
+- `slate-*` é redefinido como a escala quente do papel (50) à tinta (950). Toda tela que usava
+  `slate-*` herda a identidade sem reescrever classe. O texto secundário (`slate-500` sobre o
+  papel) fica em 4,7:1; `slate-400` sobre o cartão escuro, em 6,3:1.
+- Fontes: Inter (texto, `--font-sans`), Inter Tight (títulos `h1`–`h3`, `--font-display`) e
+  JetBrains Mono (rótulos, `--font-mono`; classe `.eyebrow`). Todas servidas pelo próprio app
+  com `@fontsource-variable` (seção 14), importado no layout raiz.
+- Cantos menores (`--radius-lg` 6 px) e sem sombra nas superfícies (`--shadow-xs`/`sm`
+  zerados), como pede o brand book; diálogos mantêm a sombra maior para se destacar.
+- A ação principal (`.btn-primary`) é em tinta: INK sobre o papel e, no escuro, o inverso. O
+  vermelho fica para o acento: foco de link e botão, link, item ativo da barra inferior e o
+  ponto de gravação. O campo focado (`.input`) tem anel em tinta, porque o anel vermelho se
+  confundia com erro. O item ativo do menu lateral é uma pílula em tinta.
+
+**Símbolo.** `src/components/brand/brand-mark.tsx` desenha o ponto de gravação dentro dos
+colchetes de timecode:
+- `BrandMark`: só o símbolo. Os colchetes seguem `currentColor` e o ponto é sempre REC RED.
+- `BrandLogo`: o símbolo mais "REC JOTA" em mono com tracking aberto, com o descritor
+  opcional "MARKETING MÉDICO".
+
+O símbolo aparece no menu lateral, no cabeçalho do celular, nas telas públicas (login,
+convite) e nos ícones do PWA (`public/icons/*`: fundo tinta, colchetes papel, ponto vermelho;
+`badge-72.png` monocromático). O nome da agência continua vindo do banco (títulos das abas e
+e-mails).
+
+**Página inicial pública (`/site`).**
+- `src/app/site/page.tsx` com `src/components/site/landing.tsx`. O topo é um visor de câmera:
+  os colchetes viram a moldura da tela, com "REC" e um timecode correndo. É o único movimento
+  da página e para com `prefers-reduced-motion`.
+- Abaixo do topo, as seções em papel:
+  - serviços (Gravação, Edição, Amplificação);
+  - o mês de trabalho em 5 passos;
+  - ética (Resolução CFM nº 2.336/2023 e LGPD);
+  - a área do cliente;
+  - o contato (WhatsApp e e-mail).
+- Os dados públicos (razão social, CNPJ, contatos) ficam em `src/shared/site.ts`.
+- É a única tela indexável (`robots: index, follow`; canonical `https://recjota.com.br`); as
+  demais seguem `noindex` (TELAS-390).
+
+**Domínio do site.** `SITE_HOSTS` (lista separada por vírgula, ex.:
+`recjota.com.br,www.recjota.com.br`) diz quais domínios mostram a página inicial na raiz:
+- o proxy reescreve `/` para `/site` quando o `Host` está na lista (`src/server/lib/site-host.ts`);
+- nos demais domínios (o do painel), `/` segue levando ao login ou à tela do usuário, e a
+  página fica acessível em `/site` como prévia;
+- o botão "Área do cliente" leva ao `APP_URL` (`/entrar`).
+

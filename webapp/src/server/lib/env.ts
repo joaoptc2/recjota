@@ -139,6 +139,8 @@ const envShape = {
   MAIL_FROM: fromEnv(z.string().default('Recjota <nao-responda@localhost>')),
 
   AGENCY_NAME: fromEnv(z.string().default('Recjota')),
+  /** Domínios que mostram a página inicial pública na raiz (ARQUITETURA §33), separados por vírgula. */
+  SITE_HOSTS: fromEnv(z.string().default('')),
   // E-mail de suporte de reserva (rodapé das telas públicas e dos e-mails);
   // vale até alguém salvar outro em Configurações. Vazio = sem rodapé.
   // Mesma regra do campo de Configurações (`z.email()`, CLIENTES-309).

@@ -8,6 +8,10 @@ import { FocusAfterLogin } from '@/components/ui/focus-after-login';
 import { ToastProvider } from '@/components/ui/toast';
 import { getShellBranding } from '@/server/modules/shell/queries';
 import { THEME_INIT_SCRIPT } from '@/shared/theme';
+// Fontes da identidade servidas pelo próprio app (CSP `font-src 'self'`), antes do CSS global.
+import '@fontsource-variable/inter';
+import '@fontsource-variable/inter-tight';
+import '@fontsource-variable/jetbrains-mono';
 import './globals.css';
 
 /**
@@ -44,8 +48,8 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: 'cover',
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#4f46e5' },
-    { media: '(prefers-color-scheme: dark)', color: '#020617' },
+    { media: '(prefers-color-scheme: light)', color: '#f4efe6' },
+    { media: '(prefers-color-scheme: dark)', color: '#0a0a0a' },
   ],
 };
 

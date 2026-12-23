@@ -13,6 +13,7 @@ import {
   isHttpsRequest,
   STATIC_SECURITY_HEADERS,
 } from '@/server/lib/security-headers';
+import { isSiteHost } from '@/server/lib/site-host';
 import { shouldRedirectToFirstAccess } from '@/server/modules/users/first-access-gate';
 import { ROUTES } from '@/shared/routes';
 
@@ -80,6 +81,17 @@ export async function proxy(request: NextRequest) {
   requestHeaders.set('Content-Security-Policy', csp);
   // Caminho pedido, para o login voltar a ele (URL pretendida, AUTH-011).
   requestHeaders.set(REQUEST_PATH_HEADER, `${pathname}${request.nextUrl.search}`);
+
+  // Domínio do site (SITE_HOSTS): a raiz mostra a página inicial pública, sem sessão.
+  if (pathname === ROUTES.home && isSiteHost(request.headers.get('host'))) {
+    const target = request.nextUrl.clone();
+    target.pathname = ROUTES.site;
+    return withSecurityHeaders(
+      NextResponse.rewrite(target, { request: { headers: requestHeaders } }),
+      csp,
+      https,
+    );
+  }
 
   const response = withSecurityHeaders(
     NextResponse.next({ request: { headers: requestHeaders } }),

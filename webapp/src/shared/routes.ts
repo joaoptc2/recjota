@@ -7,6 +7,8 @@ import type { UserType } from './enums/user-type';
  */
 export const ROUTES = Object.freeze({
   home: '/',
+  /** Página inicial pública da RecJota (raiz dos domínios de `SITE_HOSTS`). */
+  site: '/site',
   login: '/entrar',
   logout: '/sair',
   forgotPassword: '/esqueci-a-senha',

@@ -393,6 +393,11 @@ Agência (valores de reserva até alguém salvar em Configurações):
   elas o `#` vira comentário.
 - `AGENCY_DEFAULT_TIMEZONE` — Fuso padrão dos clientes novos
   (`America/Sao_Paulo`).
+- `SITE_HOSTS` — Domínios do site público, separados por vírgula
+  (ex.: `recjota.com.br,www.recjota.com.br`). Neles a raiz mostra a página inicial
+  da RecJota em vez do login; o painel continua no `APP_URL`. Vazio: nenhum (a
+  página segue acessível em `/site`). Para usar, aponte o DNS desses domínios para a
+  VPS e inclua-os no Caddy (ARQUITETURA §33).
 
 Instagram (painel da Meta for Developers › seu app › Instagram › API setup with
 Instagram login). O app pede quatro permissões, e as quatro precisam de

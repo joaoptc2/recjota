@@ -6,9 +6,10 @@ import robots from '@/app/robots';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 
 /**
- * O sistema visual do `resources/css/app.css` do Laravel no `src/app/globals.css`
- * (TELAS-043, TELAS-044, TELAS-213), o botão de tema (TELAS-401) e o `/robots.txt`
- * (TELAS-390).
+ * O sistema visual do `src/app/globals.css`: a base do `resources/css/app.css` do Laravel
+ * (TELAS-043, TELAS-045, TELAS-046) com a identidade RecJota por cima (paleta, fontes,
+ * botão principal; ARQUITETURA §33, que substitui TELAS-044 e TELAS-213), o botão de tema
+ * (TELAS-401) e o `/robots.txt` (TELAS-390).
  */
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -42,16 +43,30 @@ describe('tema e CSS', () => {
     expect(css).toMatch(/html\s*\{[^}]*-webkit-tap-highlight-color:\s*transparent;/);
   });
 
-  it('.card, .badge, .btn-primary, .btn-secondary, .input e .label com as classes do app.css do Laravel; só o placeholder do .input é outro (B-27) e o aria-disabled repete o disabled (TELAS-046)', () => {
-    for (const selector of ['.card', '.badge', '.btn-primary', '.btn-secondary', '.label']) {
+  it('.card, .badge, .btn-secondary e .label com as classes do app.css do Laravel; .btn-primary em tinta e .input com foco em tinta, da identidade RecJota (ARQUITETURA §33); o aria-disabled repete o disabled (TELAS-046)', () => {
+    for (const selector of ['.card', '.badge', '.btn-secondary', '.label']) {
       expect(applied(laravel, selector).length).toBeGreaterThan(3);
       expect(applied(css, selector)).toEqual(expect.arrayContaining(applied(laravel, selector)));
     }
-    const input = applied(laravel, '.input');
-    expect(input).toContain('placeholder:text-slate-400');
-    expect(applied(css, '.input')).toEqual(
-      expect.arrayContaining(input.filter((token) => token !== 'placeholder:text-slate-400')),
+    // Ação principal em tinta (INK sobre o papel; no escuro, o inverso): o vermelho é acento.
+    const primary = applied(css, '.btn-primary');
+    expect(primary).toEqual(
+      expect.arrayContaining([
+        'bg-slate-950',
+        'text-slate-50',
+        'dark:bg-slate-50',
+        'dark:text-slate-950',
+        'disabled:opacity-60',
+        'aria-disabled:opacity-60',
+      ]),
     );
+    expect(primary.some((token) => token.startsWith('bg-brand'))).toBe(false);
+    // Campo focado com anel em tinta: anel vermelho se confundia com erro.
+    const input = applied(css, '.input');
+    expect(input).toEqual(
+      expect.arrayContaining(['focus:ring-2', 'focus:ring-slate-950', 'dark:focus:ring-slate-50']),
+    );
+    expect(input.some((token) => token.includes('ring-brand'))).toBe(false);
   });
 
   it('variante dark: ligada à classe .dark no <html>, não à mídia do sistema (TELAS-043)', () => {
@@ -60,37 +75,36 @@ describe('tema e CSS', () => {
     expect(css.match(/@custom-variant dark\b/g)).toHaveLength(1);
   });
 
-  it('paleta brand (índigo, 50 a 900) e a pilha de fontes Inter + sistema do Laravel (TELAS-044)', () => {
-    const palette = {
-      50: '#eef2ff',
-      100: '#e0e7ff',
-      200: '#c7d2fe',
-      300: '#a5b4fc',
-      400: '#818cf8',
-      500: '#6366f1',
-      600: '#4f46e5',
-      700: '#4338ca',
-      800: '#3730a3',
-      900: '#312e81',
-    };
-    for (const [step, hex] of Object.entries(palette)) {
-      expect(css, step).toContain(`--color-brand-${step}: ${hex};`);
+  it('identidade RecJota (brand book v1.0): REC RED como acento (brand-500), neutros quentes do PAPER ao INK no lugar do slate, e as três famílias de fonte (ARQUITETURA §33)', () => {
+    expect(css).toContain('--color-rec: #e63946;');
+    expect(css).toContain('--color-paper: #f4efe6;');
+    expect(css).toContain('--color-ink: #0a0a0a;');
+    expect(css).toContain('--color-brand-500: #e63946;');
+    // Texto e botão no acento usam 600 (4,9:1 sobre o papel, 5,6:1 sobre o branco).
+    expect(css).toContain('--color-brand-600: #c9202f;');
+    expect(css).toContain('--color-slate-50: #f4efe6;');
+    expect(css).toContain('--color-slate-950: #0a0a0a;');
+    for (const [variable, family] of [
+      ['--font-sans', '"Inter Variable"'],
+      ['--font-display', '"Inter Tight Variable"'],
+      ['--font-mono', '"JetBrains Mono Variable"'],
+    ] as const) {
+      const stack = new RegExp(`${variable}:\\s*([^;]*);`).exec(css)?.[1]?.trim() ?? '';
+      expect(stack.startsWith(family), variable).toBe(true);
     }
-    const font = /--font-sans:\s*([^;]*);/.exec(css)?.[1]?.replace(/\s+/g, ' ').trim();
-    expect(font).toBe(
-      '"Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
-    );
   });
 
-  it('Inter é só a primeira da pilha: nenhum @font-face, next/font nem folha de fonte externa — a tela usa a fonte do sistema, sem requisição de fonte (TELAS-213)', () => {
+  it('fontes servidas pelo próprio app (@fontsource-variable no layout raiz): nenhuma folha ou arquivo de fonte de terceiros (Google Fonts), que a CSP `font-src self` bloquearia (ARQUITETURA §33)', () => {
     const files = sourceFiles(join(ROOT, 'src'));
     expect(files.length).toBeGreaterThan(100);
     const offenders = files.filter((file) =>
-      /@font-face|next\/font|fonts\.googleapis|fonts\.gstatic|\.woff2?\b/.test(
-        readFileSync(file, 'utf8'),
-      ),
+      /next\/font|fonts\.googleapis|fonts\.gstatic/.test(readFileSync(file, 'utf8')),
     );
     expect(offenders).toEqual([]);
+    const layout = readFileSync(join(ROOT, 'src/app/layout.tsx'), 'utf8');
+    for (const pkg of ['inter', 'inter-tight', 'jetbrains-mono']) {
+      expect(layout).toContain(`import '@fontsource-variable/${pkg}';`);
+    }
   });
 
   it('botão de tema: rótulo fixo "Alternar tema claro e escuro", sem aria-pressed; o sol aparece no claro e a lua no escuro, pelo CSS (TELAS-401)', () => {
