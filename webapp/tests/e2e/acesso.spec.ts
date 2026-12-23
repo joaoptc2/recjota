@@ -13,6 +13,7 @@ const AGENCY_AREAS = [
   'Tarefas',
   'Campanhas',
   'Briefings',
+  'Comercial',
   'Relatórios',
   'Integrações',
   'Configurações',

@@ -7,12 +7,13 @@ import {
   galleryPolicy,
   mediaAssetPolicy,
   postPolicy,
+  quotePolicy,
   reportPolicy,
   settingPolicy,
   socialAccountPolicy,
   taskPolicy,
 } from '@/server/authz/policies';
-import { can } from '@/server/authz/policy';
+import { can, isAgency } from '@/server/authz/policy';
 import { ForbiddenError } from '@/server/lib/errors';
 import { AGENCY_NAV, type AgencyNavKey, PORTAL_NAV, type PortalNavKey } from '@/shared/navigation';
 
@@ -33,6 +34,9 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
   tasks: (ctx) => can(ctx, taskPolicy, 'viewAny'),
   campaigns: (ctx) => can(ctx, campaignPolicy, 'viewAny'),
   briefs: (ctx) => can(ctx, briefPolicy, 'viewAny'),
+  // Comercial (ESPEC-FASES-2-4 A.18 e G.4): `commercial.view` da agência (owner, admin e gestor;
+  // o criador não vê). O hub confere de novo.
+  commercial: (ctx) => isAgency(ctx) && can(ctx, quotePolicy, 'viewAny'),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
   integrations: (ctx) => can(ctx, socialAccountPolicy, 'viewAny'),
   settings: (ctx) => can(ctx, settingPolicy, 'viewAny'),

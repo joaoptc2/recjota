@@ -15,10 +15,12 @@ import { WatermarkLogoForm } from '@/components/galleries/admin/watermark-logo-f
 import { PageHeader } from '@/components/layout/page-header';
 import { BrandingForm } from '@/components/settings/branding-form';
 import { SystemHealthSection } from '@/components/settings/system-health-section';
+import { LinkButton } from '@/components/ui/button';
 import { Badge, EmptyState, NEUTRAL_BADGE } from '@/components/ui/display';
 import { InviteForm } from '@/components/users/invite-form';
 import { RoleForm } from '@/components/users/role-form';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { canSeeCommercialSettings } from '@/server/modules/commercial/pages';
 import { loadGalleryWatermarkSettings } from '@/server/modules/galleries/pages';
 import { getAgencyBrandingForm } from '@/server/modules/settings/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -29,6 +31,8 @@ import {
   listAgencyUsers,
   listPendingInvitations,
 } from '@/server/modules/users/queries';
+import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
+import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 
 /** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
@@ -116,6 +120,33 @@ export default async function SettingsPage() {
                       note={GALLERY_MESSAGES.watermarkDefaultNote}
                     />
                   </div>
+                </div>
+              </section>
+            )}
+
+            {/* Comercial (ESPEC-FASES-2-4, G.6; passo C10a): a tela própria em /configuracoes/comercial. */}
+            {canSeeCommercialSettings(ctx) && (
+              <section
+                className="card"
+                aria-labelledby="comercial"
+                data-testid="settings-commercial"
+              >
+                <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                  <h2 id="comercial" className="text-sm font-semibold">
+                    Comercial
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {COMMERCIAL_SCREEN_MESSAGES.settings.settingsLinkHint}
+                  </p>
+                </header>
+                <div className="p-4">
+                  <LinkButton
+                    href={COMMERCIAL_ROUTES.settings}
+                    variant="secondary"
+                    prefetch={false}
+                  >
+                    {COMMERCIAL_SCREEN_MESSAGES.settings.settingsLink}
+                  </LinkButton>
                 </div>
               </section>
             )}

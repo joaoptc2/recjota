@@ -9,6 +9,7 @@ import {
   removerAcesso,
 } from '@/app/_actions/users';
 import { ClientDataSection } from '@/components/clients/client-data-section';
+import { ClientCommercialSection } from '@/components/commercial/client-section';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { GalleryCard } from '@/components/galleries/admin/gallery-card';
 import { CloudConnectionsSection } from '@/components/integrations/cloud-connections-section';
@@ -26,6 +27,7 @@ import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
 import { getClientCloudSection } from '@/server/modules/cloud/queries';
+import { clientCommercialSection } from '@/server/modules/commercial/queries/client-section';
 import { loadClientGalleriesSection } from '@/server/modules/galleries/pages';
 import { getClientInstagramSection } from '@/server/modules/instagram/queries';
 import { getClientRecentPosts } from '@/server/modules/posts/queries';
@@ -84,6 +86,7 @@ export default async function ClientPage({
     : null;
   const cloud = await withPageErrors(() => getClientCloudSection(ctx, ulid));
   const galleries = await withPageErrors(() => loadClientGalleriesSection(ctx, ulid));
+  const commercial = await withPageErrors(() => clientCommercialSection(ctx, ulid));
   const query = await searchParams;
   // Retorno do OAuth (Instagram e nuvem): aviso de leitura única do usuário (`?retorno=`, seção 24).
   const flash = ctx.user === null ? null : await takeFlash(ctx.user.id, query[FLASH_PARAM]);
@@ -355,6 +358,9 @@ export default async function ClientPage({
                 )}
               </section>
             )}
+
+            {/* Comercial (ESPEC-FASES-2-4, G.6; passo C10a): orçamentos e contratos do cliente. */}
+            {commercial !== null && <ClientCommercialSection data={commercial} />}
 
             {detail.permissions.update && (
               <ClientDataSection

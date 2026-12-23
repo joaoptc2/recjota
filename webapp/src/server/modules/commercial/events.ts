@@ -1,10 +1,11 @@
 import 'server-only';
 import { asc, desc, eq } from 'drizzle-orm';
+import type { RequestContext } from '@/server/authz/context';
 import type { DbOrTx, Transaction } from '@/server/db/client';
 import { commercialEvents } from '@/server/db/schema';
 import { ConflictError } from '@/server/lib/errors';
 import { dbClock } from '@/server/lib/evidence';
-import type { CommercialActorKind, CommercialEventType } from '@/shared/enums';
+import { CommercialActorKind, type CommercialEventType } from '@/shared/enums';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import {
   CHAIN_GENESIS,
@@ -52,6 +53,15 @@ export interface CommercialEventActor {
   userId?: number | null;
   /** Rótulo legível: "Marina (agência)", "Ana Souza (link)", "Sistema". */
   label: string;
+}
+
+/** Quem agiu pela equipe (o usuário do contexto; C4). */
+export function userActor(ctx: RequestContext): CommercialEventActor {
+  return {
+    kind: CommercialActorKind.User,
+    userId: ctx.user?.id ?? null,
+    label: ctx.user?.name ?? 'Equipe',
+  };
 }
 
 export interface AppendCommercialEventInput {

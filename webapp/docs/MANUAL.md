@@ -41,6 +41,7 @@ Sumário:
 16. [Portal do cliente](#16-portal-do-cliente)
 17. [Galerias de fotos](#17-galerias-de-fotos)
 18. [Quando algo dá errado](#18-quando-algo-dá-errado)
+19. [Comercial: catálogo, contatos e configurações](#19-comercial-catálogo-contatos-e-configurações)
 
 ---
 
@@ -948,3 +949,62 @@ comuns:
 
 Se o problema continuar, avise quem cuida do servidor: o DEPLOY.md tem a
 lista de conferências e a solução dos problemas mais comuns.
+
+---
+
+## 19. Comercial: catálogo, contatos e configurações
+
+O "Comercial" fica no menu da agência, depois de "Briefings". O Proprietário, o
+Administrador e o Gestor abrem; o "Criador de conteúdo" e os usuários do
+cliente não veem o item ("Você não tem acesso a isto" se abrirem o endereço).
+A página tem as abas "Orçamentos", "Contratos", "Contatos" e "Catálogo". Cada
+aba tem o filtro "Situação", a busca e o botão "Filtrar" ("Limpar filtros"
+volta para a lista inteira). Em "Orçamentos", os cartões "Aguardando aceite" e
+"Vencem em 3 dias" abrem a lista já filtrada; em "Contratos", "Aguardando
+assinatura" e "Falta a sua assinatura". A montagem e o envio do orçamento e do
+contrato chegam numa próxima etapa; por enquanto as abas mostram o que já
+existe. A página do cliente tem a seção "Comercial", com os últimos orçamentos
+e contratos dele e o atalho "Abrir o Comercial".
+
+**Catálogo de serviços.** Só o Proprietário e o Administrador cadastram; o
+Gestor só consulta.
+
+1. Em "Catálogo", use "Usar catálogo sugerido" para começar com sete serviços
+   prontos (os preços entram em R$ 0,00: confira e ponha os seus) ou
+   "Cadastrar serviço".
+2. Preencha o nome, a unidade, o "Preço padrão (R$)", a cobrança ("Uma vez" ou
+   "Todo mês"), as rodadas de revisão, o prazo em dias úteis e a descrição. Na
+   unidade "Licença de uso" aparece a "Licença padrão": finalidades, mídias,
+   prazo, território e se a agência pode usar no portfólio (deixe desmarcado
+   quando houver imagem de paciente).
+3. Clique em "Salvar serviço". Para tirar um serviço da lista, abra-o e use
+   "Arquivar": os orçamentos que já o usam não mudam.
+
+**Contatos em negociação.** Quem pediu orçamento e ainda não é cliente.
+
+1. Em "Contatos", clique em "Novo contato", preencha o nome, a clínica ou o
+   nome profissional, o e-mail, o WhatsApp e a origem, e clique em
+   "Cadastrar contato". O responsável é quem faz os orçamentos dele.
+2. Na página do contato, mude os dados e clique em "Salvar contato". Se a
+   negociação não seguir, use "Marcar como perdido" (o motivo é opcional) e,
+   se ele voltar, "Voltar para em negociação".
+3. Para virar cliente, o Proprietário ou o Administrador usa a parte "Virar
+   cliente": "Criar cliente" com os dados (o nome, o CPF ou CNPJ e o fuso vêm
+   preenchidos) ou "Vincular ao cliente" que já existe. Os orçamentos do
+   contato passam para o cliente. O Gestor vê "Pedir para cadastrar o cliente":
+   o pedido fica registrado para o Proprietário e o Administrador.
+4. "Excluir contato" (Proprietário e Administrador) apaga de vez o contato, os
+   orçamentos dele e os arquivos guardados: digite o nome do contato e clique
+   em "Excluir de vez". Contato que já virou cliente sai pela exclusão LGPD do
+   cliente ([seção 15](#15-dados-do-cliente-lgpd)).
+
+**Configurações › Comercial.** Em "Configurações", o cartão "Comercial" tem
+"Abrir Configurações › Comercial". Lá ficam os dados da contratada que saem
+nos orçamentos e contratos (razão social, CNPJ, contato, quem assina, foro,
+validade, prazo para assinar, multa e juros, índice e o aviso de incidente
+LGPD), a numeração ("Próximo número de orçamento em" e "Próximo número de
+contrato em" com o ano: o número só aumenta) e as "Condições padrão" dos
+orçamentos. Confira tudo e clique em "Salvar dados da contratada"; nas
+condições, mude os blocos e clique em "Salvar condições" ("Restaurar texto
+sugerido" põe o texto sugerido de volta nos campos, sem salvar). O Gestor só
+lê esta tela.

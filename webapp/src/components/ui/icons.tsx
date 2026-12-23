@@ -2,6 +2,7 @@ import {
   Calendar,
   ChartLine,
   File,
+  Handshake,
   Image,
   Images,
   LayoutDashboard,
@@ -41,6 +42,8 @@ export const ICONS = {
   campaigns: Megaphone,
   /** Galerias de prova e entrega (Fase 2, ESPEC-FASES-2-4 A.18): várias fotos. */
   galleries: Images,
+  /** Comercial: orçamentos e contratos (Fase 3, ESPEC-FASES-2-4 A.18). */
+  commercial: Handshake,
   menu: Menu,
   theme: Sun,
   logout: LogOut,
