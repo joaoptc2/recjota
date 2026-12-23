@@ -646,3 +646,23 @@ export const GALLERY_SUBMIT_CONNECTION_MESSAGES: ConnectionMessages = Object.fre
   badResponse:
     'O servidor não respondeu direito e não deu para confirmar se a escolha foi enviada. Aguarde alguns instantes e atualize a página; se a escolha aparecer como enviada, não precisa repetir.',
 });
+
+// ---------------------------------------------------------------------------
+// Polimento da Fase 2 (destaque da grade da agência)
+
+/**
+ * Texto do botão de destaque de cada foto na aba Fotos da agência: muda com o estado —
+ * **★ Destaque** com a foto destacada, **☆ Destacar** sem — e o `aria-pressed` continua dizendo o
+ * estado (antes o texto era o mesmo ligado e desligado, e só a cor mudava).
+ */
+export function highlightToggleText(highlighted: boolean): string {
+  return highlighted ? '★ Destaque' : '☆ Destacar';
+}
+
+/**
+ * Nome acessível do mesmo botão: o texto visível sem a estrela (o rótulo falado contém o que se
+ * vê, WCAG 2.5.3) e o nome do arquivo, para distinguir as fotos da grade.
+ */
+export function highlightToggleName(highlighted: boolean, filename: string): string {
+  return `${highlighted ? 'Destaque' : 'Destacar'}: ${filename}`;
+}

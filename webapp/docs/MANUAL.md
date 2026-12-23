@@ -776,11 +776,12 @@ saúde (LGPD).
 (marque as fotos e clique em "Adicionar à galeria"). As fotos enviadas também
 ficam na Biblioteca do cliente. As prévias com a marca d'água ficam prontas em
 poucos minutos: enquanto isso a foto mostra "Preparando a prévia…" e a página
-se atualiza sozinha. Em cada foto: "★ Destaque" marca a foto como destaque (os
-destaques ajudam o cliente a começar; tocar de novo desfaz) e "Tirar da
-galeria" tira a foto (ela continua na Biblioteca). Uma foto com "Falhou ao preparar" tem o arquivo com
-problema: tire-a da galeria e envie de novo. As fotos são numeradas na ordem da
-galeria, e o cliente vê os mesmos números.
+se atualiza sozinha. Em cada foto: "☆ Destacar" marca a foto como destaque (os
+destaques ajudam o cliente a começar); o botão passa a "★ Destaque", e tocar de
+novo desfaz. "Tirar da galeria" tira a foto (ela continua na Biblioteca). Uma
+foto com "Falhou ao preparar" tem o arquivo com problema: tire-a da galeria e
+envie de novo. As fotos são numeradas na ordem da galeria, e o cliente vê os
+mesmos números.
 
 **Pessoas.** Cada pessoa que vai ver as fotos ganha o próprio link: assim fica
 registrado quem escolheu o quê. Na aba "Pessoas", dê o nome, escolha "Decide e

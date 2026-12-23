@@ -14,7 +14,7 @@ import {
 } from '@/server/db/schema';
 import { getQueue, QueueName } from '@/server/jobs/queues';
 import { updateGallerySettings } from '@/server/modules/galleries/actions/settings';
-import { proofPaths } from '@/server/modules/galleries/proofs';
+import { enqueueGalleryProofs, proofJobId, proofPaths } from '@/server/modules/galleries/proofs';
 import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/galleries/routines';
 import { RESTORE_LIST_PATH, writeRestoreList } from '@/server/modules/publishing/restore-list';
 import { resolveStoragePath } from '@/server/storage';
@@ -37,7 +37,7 @@ import {
   createGalleryReviewer,
   createUser,
 } from '../../helpers/factories';
-import { obliterateQueues } from '../../helpers/failed-jobs';
+import { obliterateQueues, takeActiveJob } from '../../helpers/failed-jobs';
 import { captureLogger } from '../../helpers/log-capture';
 import { mailsTo, useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
@@ -408,6 +408,69 @@ describe('.zip e prévias', () => {
     expect(
       await getQueue(QueueName.Galleries).getJobs(['waiting', 'delayed', 'prioritized']),
     ).toHaveLength(1);
+    await obliterateQueues([QueueName.Galleries]);
+  });
+});
+
+describe('prévia parada com o job em "Jobs falhados" (polimento da Fase 2)', () => {
+  /** O job que está esperando na fila `galleries` vira falho (como o worker que lança). */
+  async function failNextProofJob(): Promise<string> {
+    const active = await takeActiveJob(QueueName.Galleries);
+    try {
+      await active.fail('Disco cheio');
+      return String(active.job.id);
+    } finally {
+      await active.close();
+    }
+  }
+
+  async function idsIn(states: Array<'waiting' | 'failed'>): Promise<string[]> {
+    const jobs = await getQueue(QueueName.Galleries).getJobs(states);
+    return jobs.map((job) => String(job.id)).sort();
+  }
+
+  it('a rotina horária tira o job falho do mesmo item e da mesma marca (o do caso de uso e o da tentativa) e põe a prévia de novo na fila; o falho de outro item fica', async () => {
+    await obliterateQueues([QueueName.Galleries]);
+    const now = new Date();
+    const client = await createClient();
+    const gallery = await createGallery({ clientId: client.id, state: 'published' });
+    const hash = gallery.watermarkHash;
+    const item = await createGalleryItem({ gallery, proofStatus: GalleryProofStatus.Pending });
+    const other = await createGalleryItem({ gallery, proofStatus: GalleryProofStatus.Ready });
+    const stuckSince = new Date(now.getTime() - 20 * 60_000);
+    await getPool().query('update gallery_items set updated_at = $1 where id = $2', [
+      stuckSince,
+      item.id,
+    ]);
+    const attempt = proofJobId(item.id, hash, `s${stuckSince.getTime()}`);
+
+    // O job do caso de uso (sem tentativa) falhou: a prova continua "pending".
+    expect(await enqueueGalleryProofs([item.id], hash)).toBe(true);
+    expect(await failNextProofJob()).toBe(proofJobId(item.id, hash));
+    // O falho de outro item (de outra prova) não é da conta desta rotina.
+    expect(await enqueueGalleryProofs([other.id], hash)).toBe(true);
+    expect(await failNextProofJob()).toBe(proofJobId(other.id, hash));
+
+    // Primeira passada: reenfileira com a tentativa e tira o falho antigo do mesmo item.
+    expect((await routines(now)).proofsRequeued).toBe(1);
+    expect(await idsIn(['waiting'])).toEqual([attempt]);
+    expect(await idsIn(['failed'])).toEqual([proofJobId(other.id, hash)]);
+
+    // O job da tentativa também falha; o item não mudou (o mesmo id na hora seguinte).
+    expect(await failNextProofJob()).toBe(attempt);
+    expect(await idsIn(['waiting'])).toEqual([]);
+
+    // Passada seguinte: sem a correção o BullMQ ignorava o `add` do mesmo id e a prévia ficava
+    // parada; agora o falho sai e o job volta a esperar.
+    expect((await routines(new Date(now.getTime() + 3_600_000))).proofsRequeued).toBe(1);
+    expect(await idsIn(['waiting'])).toEqual([attempt]);
+    expect(await idsIn(['failed'])).toEqual([proofJobId(other.id, hash)]);
+    const [job] = await getQueue(QueueName.Galleries).getJobs(['waiting']);
+    expect(job?.data).toEqual({ itemId: item.id, watermarkHash: hash });
+
+    // Job ainda esperando (não falho): a passada não o tira nem duplica.
+    await routines(new Date(now.getTime() + 7_200_000));
+    expect(await idsIn(['waiting'])).toEqual([attempt]);
     await obliterateQueues([QueueName.Galleries]);
   });
 });

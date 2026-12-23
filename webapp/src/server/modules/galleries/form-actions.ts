@@ -206,7 +206,7 @@ export async function removeGalleryItemsAction(
   }
 }
 
-/** "★ Destaque" / "Tirar destaque". */
+/** "☆ Destacar" / "★ Destaque" (o botão alterna). */
 export async function setItemHighlightAction(
   itemUlid: string,
   highlighted: boolean,

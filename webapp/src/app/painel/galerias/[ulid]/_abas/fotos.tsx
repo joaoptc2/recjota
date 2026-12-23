@@ -20,8 +20,8 @@ const ALLOWS_REMOVAL: readonly GalleryStatus[] = [GalleryStatus.Draft, GallerySt
  * arquivo na galeria assim que ele é guardado) e **Adicionar da biblioteca**; o andamento das
  * prévias com a marca d'água ("Prévias prontas: 120 de 300. Pode fechar a página: o servidor
  * continua.", relendo a página enquanto houver prévia por fazer) e as que falharam; os avisos de
- * 150 e de 1.000 fotos; e a grade em ordem natural do nome com **★ Destaque** e **Tirar da
- * galeria**.
+ * 150 e de 1.000 fotos; e a grade em ordem natural do nome com **☆ Destacar** / **★ Destaque**
+ * e **Tirar da galeria**.
  */
 export function PhotosTab({ admin }: { admin: GalleryAdmin }) {
   const { gallery, client, proofs } = admin;

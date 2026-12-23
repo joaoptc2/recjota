@@ -13,6 +13,8 @@ import {
   GALLERY_ALERT_BADGE,
   GALLERY_NEUTRAL_BADGE,
   GALLERY_ROUTES,
+  highlightToggleName,
+  highlightToggleText,
 } from '@/shared/galleries-view';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 
@@ -34,7 +36,8 @@ export interface AdminItemView {
 /**
  * Grade da aba Fotos (F.2.1-B): miniatura da grade (a da agência, sem marca na grade quando a
  * galeria não marca miniaturas), o número e o nome, "Destaque", "Na escolha" e "Liberada", e as
- * ações **★ Destaque** e **Tirar da galeria** ("A foto continua na biblioteca"). Ordem natural do
+ * ações **☆ Destacar** / **★ Destaque** (o texto segue o estado, com `aria-pressed`) e **Tirar da
+ * galeria** ("A foto continua na biblioteca"). Ordem natural do
  * nome do arquivo (vem do servidor). As ações chamam a Server Action direto (com a borda de
  * conexão) e o retorno vai para o aviso do topo; a página é relida pela própria ação.
  */
@@ -144,7 +147,7 @@ function ItemCard({
               variant="secondary"
               className="px-2.5 py-1.5 text-xs"
               aria-pressed={item.highlighted}
-              aria-label={`${item.highlighted ? 'Tirar destaque' : 'Marcar como destaque'}: ${item.filename}`}
+              aria-label={highlightToggleName(item.highlighted, item.filename)}
               pending={pending}
               pendingLabel="Aguarde…"
               onClick={() =>
@@ -153,7 +156,7 @@ function ItemCard({
                 })
               }
             >
-              ★ Destaque
+              {highlightToggleText(item.highlighted)}
             </Button>
             {canRemove && (
               <ConfirmButton

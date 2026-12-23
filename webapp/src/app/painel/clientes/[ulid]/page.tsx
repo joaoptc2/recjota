@@ -32,6 +32,7 @@ import { getClientRecentPosts } from '@/server/modules/posts/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { clientInitial } from '@/server/modules/shell/queries';
 import { getClientPeople } from '@/server/modules/users/queries';
+import { MESSAGES as USER_MESSAGES } from '@/server/modules/users/rules';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
@@ -414,11 +415,11 @@ export default async function ClientPage({
                         {member.canUnlink && (
                           <ActionButton
                             action={removerAcesso.bind(null, detail.ulid, member.ulid)}
-                            confirm={
-                              member.isAgency
-                                ? `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir.`
-                                : `Remover o acesso de ${member.name} a ${detail.name}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação e de galeria enviados a ela para este cliente deixam de valer.`
-                            }
+                            confirm={USER_MESSAGES.memberUnlinkConfirm(
+                              member.name,
+                              detail.name,
+                              member.isAgency,
+                            )}
                             confirmLabel="Remover acesso"
                           >
                             Remover acesso

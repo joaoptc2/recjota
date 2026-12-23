@@ -4,7 +4,18 @@ import { systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb, withTransaction } from '@/server/db/client';
 import { clients, galleries, galleryItems, mediaAssets } from '@/server/db/schema';
-import { type EnqueueItem, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
+import {
+  type EnqueueItem,
+  enqueueMany,
+  getQueue,
+  getRedis,
+  JobName,
+  jobIdFor,
+  QueueName,
+  REDIS_COMMAND_TIMEOUT_MS,
+  whenRedisReady,
+  withTimeout,
+} from '@/server/jobs/queues';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { getStorage } from '@/server/storage';
 import { GalleryItemKind, GalleryProofStatus } from '@/shared/enums';
@@ -94,6 +105,41 @@ export async function enqueueGalleryProofs(
     );
     return false;
   }
+}
+
+/**
+ * Tira de "Jobs falhados" os jobs falhos da prova de um item **nesta marca** — o do caso de uso
+ * (sem tentativa) e o da rotina com esta tentativa — antes de a rotina horária reenfileirar a
+ * prévia parada (pendência da Fase 2, polimento): com o mesmo `jobId` ainda no conjunto dos falhos,
+ * o BullMQ ignora o `add` em silêncio e a prévia ficava parada até alguém usar "Tentar de novo" na
+ * Saúde do sistema. Só o job **falho** sai: o que espera, está atrasado ou em andamento fica (o
+ * `add` seguinte não o duplica), e o de outra marca não é tocado. Devolve quantos saíram; Redis
+ * fora lança (a rotina para a passada e tenta na hora seguinte).
+ */
+export async function removeFailedProofJobs(
+  itemId: number,
+  hash: string,
+  attempt?: string,
+): Promise<number> {
+  await whenRedisReady(getRedis(), REDIS_COMMAND_TIMEOUT_MS);
+  const queue = getQueue(QueueName.Galleries);
+  const ids = new Set([proofJobId(itemId, hash)]);
+  if (attempt !== undefined) {
+    ids.add(proofJobId(itemId, hash, attempt));
+  }
+  let removed = 0;
+  for (const id of ids) {
+    const job = await withTimeout(queue.getJob(id), REDIS_COMMAND_TIMEOUT_MS);
+    if (job === undefined || job === null) {
+      continue;
+    }
+    if ((await withTimeout(job.getState(), REDIS_COMMAND_TIMEOUT_MS)) !== 'failed') {
+      continue;
+    }
+    await withTimeout(job.remove(), REDIS_COMMAND_TIMEOUT_MS);
+    removed += 1;
+  }
+  return removed;
 }
 
 /**

@@ -101,6 +101,16 @@ export const MESSAGES = Object.freeze({
   memberUnlinked: (name: string, client: string) => `${name} não tem mais acesso a ${client}.`,
   memberUnlinkedWithLinks: (name: string, client: string, links = 'links de aprovação') =>
     `${name} não tem mais acesso a ${client}. Os ${links} enviados a essa pessoa para este cliente deixaram de valer.`,
+  /**
+   * Confirmação de "Remover acesso" na página do cliente. Para quem é do cliente, diz que os links
+   * de aprovação **e de galeria** enviados à pessoa para este cliente deixam de valer (a remoção
+   * revoga os dois, G8; antes o diálogo citava só os de aprovação). Para a equipe da agência, só o
+   * acesso (se houver link revogado, o retorno depois diz).
+   */
+  memberUnlinkConfirm: (name: string, client: string, isAgency: boolean) =>
+    isAgency
+      ? `Remover o acesso de ${name} a ${client}? A pessoa deixa de ver este cliente na próxima página que abrir.`
+      : `Remover o acesso de ${name} a ${client}? A pessoa deixa de ver este cliente na próxima página que abrir, e os links de aprovação e de galeria enviados a ela para este cliente deixam de valer.`,
   firstOwnerUnavailable:
     'O primeiro acesso já foi feito: o proprietário da agência já existe. Entre pela tela de login.',
   firstAccessKeyInvalid:
