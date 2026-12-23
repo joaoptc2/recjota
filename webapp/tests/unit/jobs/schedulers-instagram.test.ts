@@ -55,6 +55,8 @@ describe('rotinas do worker conforme INSTAGRAM_ENABLED', () => {
       'galerias-limpeza',
       // Financeiro (Fase 4, passo F4-5): também fora de INSTAGRAM_ROUTINES.
       'financeiro-diario',
+      // Cobrança (Fase 4, passo F4-6): a régua de lembretes, também fora de INSTAGRAM_ROUTINES.
+      'lembrar-cobrancas',
     ]);
   });
 

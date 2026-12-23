@@ -17,6 +17,7 @@ import {
 } from '@/server/jobs/queues';
 import { getEnv } from '@/server/lib/env';
 import { createLogger, type Logger } from '@/server/lib/logger';
+import { isChargeMailTemplate, staleChargeMail } from '@/server/modules/finance/charge-mail';
 import { recordSensitiveMailFailure } from '@/server/modules/system/failed-jobs';
 import { getStorage } from '@/server/storage';
 import type { JobProcessor } from '@/worker/processors';
@@ -208,6 +209,19 @@ export const processSendMail: JobProcessor<typeof JobName.SendMail> = async (
     logger.info({ template: data.template, client_ulid: gone }, MAIL_DISCARDED_MESSAGE);
     await scrubJobData(job, { discarded: true, template: data.template, clientUlid: gone }, logger);
     return { sent: 0, skipped: 'gone' };
+  }
+  // Cobrança (ESPEC-FASES-2-4, H.8; passo F4-6): o e-mail com link de cobrança relê o título e o
+  // link na hora do envio e não sai se o título foi pago ou cancelado, o link foi revogado ou
+  // venceu, ou (só no lembrete) os lembretes foram pausados. Log só com ids.
+  if (isChargeMailTemplate(data.template)) {
+    const stale = await staleChargeMail(data.template, data.data as Record<string, unknown>);
+    if (stale !== null) {
+      logger.info(
+        { template: data.template, client_ulid: data.clientUlid ?? null, reason: stale },
+        'E-mail de cobrança descartado: o título ou o link mudou depois do enfileiramento',
+      );
+      return { sent: 0, skipped: stale };
+    }
   }
   const key = mailDeliveredKey(job);
   if (key !== null && (await wasDelivered(key, logger))) {

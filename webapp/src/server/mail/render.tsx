@@ -29,6 +29,11 @@ import {
   type MailTemplateName,
   mailTemplates,
 } from './templates/definitions';
+import {
+  FinanceChargeMail,
+  FinanceChargeReminderMail,
+  FinancePayerNotifiedMail,
+} from './templates/finance-charge-mails';
 import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
 import { FinanceRecurrenceAlertMail } from './templates/finance-recurrence-mail';
 import {
@@ -112,6 +117,10 @@ const components: Components = {
   'contract-voided': ContractVoidedMail,
   // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5)
   'finance-recurrence-alert': FinanceRecurrenceAlertMail,
+  // Cobrança (ESPEC-FASES-2-4, H.7 a H.9; passo F4-6)
+  'finance-charge': FinanceChargeMail,
+  'finance-charge-reminder': FinanceChargeReminderMail,
+  'finance-payer-notified': FinancePayerNotifiedMail,
 };
 
 export interface RenderedMail {

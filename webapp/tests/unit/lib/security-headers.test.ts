@@ -40,7 +40,9 @@ describe('cabeçalhos das páginas de token (publicTokenHeaders, frameAncestors)
       '/orcamento/',
       '/contrato/',
       '/verificar/',
+      '/pagar/',
     ]);
+    expect(isPublicTokenPath('/pagar/abc')).toBe(true);
     for (const path of ['/orcamento/abc', '/contrato/abc/pdf', '/verificar/ABCD-EFGH']) {
       expect(isPublicTokenPath(path), path).toBe(true);
     }

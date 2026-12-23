@@ -11,8 +11,9 @@
 #   query; convite; link mágico e lote; mídia assinada) e os links públicos
 #   por token (galeria: o link pessoal e as rotas da sessão do visitante em
 #   /galeria/s/…; comercial: /orcamento/<token>, /contrato/<token> e
-#   /verificar/<código>) viram /<rota>/[REDACTED], sem a query — também com
-#   barras repetidas no começo (//galeria/<token>, que o Next atende com 308);
+#   /verificar/<código>; cobrança: /pagar/<token>) viram /<rota>/[REDACTED],
+#   sem a query — também com barras repetidas no começo (//galeria/<token>,
+#   que o Next atende com 308);
 # - a query de /api/* (code e state do OAuth, hub.verify_token do webhook) e
 #   do /primeiro-acesso (chave de instalação) vira ?[REDACTED];
 # - nenhum cabeçalho vai para o log, nem da requisição nem da resposta (lista
@@ -25,7 +26,7 @@
 	format filter {
 		wrap json
 		fields {
-			request>uri regexp "^/*(?:(/(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria|orcamento|contrato|verificar)/)[^?]*|(/(?:api/[^?]*|primeiro-acesso)[?])).*$" "$1$2[REDACTED]"
+			request>uri regexp "^/*(?:(/(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria|orcamento|contrato|verificar|pagar)/)[^?]*|(/(?:api/[^?]*|primeiro-acesso)[?])).*$" "$1$2[REDACTED]"
 			request>headers delete
 			resp_headers delete
 		}

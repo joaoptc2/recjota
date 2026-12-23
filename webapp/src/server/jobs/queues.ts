@@ -88,6 +88,9 @@ export const JobName = {
   // financeiro: fees do mês, avisos de reajuste e de fim, conferência e batimento `financeiro`
   // (agendador `financeiro-diario`, 06:17 em Recife; ESPEC-FASES-2-4, H.8; passo F4-5)
   RunFinanceDaily: 'run-finance-daily',
+  // cobrança: régua de lembretes −3, 0, +3 e +10 dias do vencimento, com link novo a cada envio
+  // (agendador `lembrar-cobrancas`, 09:10 em Recife; ESPEC-FASES-2-4, A.11 e H.8; passo F4-6)
+  DispatchFinanceReminders: 'dispatch-finance-reminders',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -265,6 +268,8 @@ export const jobDefinitions = {
   },
   // Financeiro (passo F4-5): disparo sem dados; a rotina usa a trava `finance-daily` (uma por vez).
   [JobName.RunFinanceDaily]: { queue: QueueName.Default, schema: tickPayload },
+  // Cobrança (passo F4-6): disparo sem dados; cada título é reivindicado uma vez por estágio.
+  [JobName.DispatchFinanceReminders]: { queue: QueueName.Default, schema: tickPayload },
 } as const satisfies Record<JobName, JobDefinition>;
 
 type Definitions = typeof jobDefinitions;

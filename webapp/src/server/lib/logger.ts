@@ -49,6 +49,11 @@ export const SENSITIVE_KEYS = [
   'otp',
   'otp_code',
   'hmac',
+  // Cobrança (ESPEC-FASES-2-4, H.9 e C-1; passo F4-6): o código Pix copia e cola (`brcode`), a
+  // chave Pix (`pixKey`, `pix_key`) e a linha digitável do boleto (`boletoLine`, `boleto_line`).
+  'brcode',
+  'pix_key',
+  'boleto_line',
 ] as const;
 
 /**

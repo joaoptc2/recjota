@@ -5,6 +5,7 @@ import { firstName } from '@/shared/rules/approvals';
 import { commercialTemplates } from './commercial-definitions';
 import { contractTemplates } from './contract-definitions';
 import { define } from './define';
+import { financeChargeTemplates } from './finance-charge-definitions';
 import { financeTemplates } from './finance-definitions';
 import { financeRecurrenceTemplates } from './finance-recurrence-definitions';
 import { galleryTemplates } from './gallery-definitions';
@@ -281,6 +282,8 @@ export const mailTemplates = {
   ...contractTemplates,
   // Financeiro (ESPEC-FASES-2-4, H.8; passo F4-5): aviso de reajuste e de fim do fee
   ...financeRecurrenceTemplates,
+  // Cobrança (ESPEC-FASES-2-4, H.7 a H.9; passo F4-6): cobrança, lembrete e "Já paguei"
+  ...financeChargeTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

@@ -1,5 +1,9 @@
 import 'server-only';
 import {
+  FINANCE_REMINDERS_PATTERN,
+  FINANCE_REMINDERS_SCHEDULER_ID,
+} from '../../shared/rules/finance-charge';
+import {
   FINANCE_DAILY_PATTERN,
   FINANCE_DAILY_SCHEDULER_ID,
 } from '../../shared/rules/finance-daily';
@@ -167,6 +171,17 @@ export const schedulers: SchedulerDefinition[] = [
     pattern: FINANCE_DAILY_PATTERN,
     description:
       'Diário 09:17 UTC (06:17 em Recife): gera as parcelas dos fees mensais ativos (2 meses à frente, um fee por transação), avisa reajuste e fim dos fees 30 dias antes (uma vez só), confere o financeiro (recebimentos, situações e numeração) e grava o batimento "financeiro". Uma execução por vez (a mesma trava do cli finance:daily); pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  // Cobrança (ESPEC-FASES-2-4, A.11 e H.8; decisão F-D20; passo F4-6): fora de
+  // `INSTAGRAM_ROUTINES` e parada enquanto a lista do `posts:before-restore` estiver pendente ou
+  // ilegível (a rotina emite links).
+  defineScheduler({
+    id: FINANCE_REMINDERS_SCHEDULER_ID,
+    job: JobName.DispatchFinanceReminders,
+    payload: {},
+    pattern: FINANCE_REMINDERS_PATTERN,
+    description:
+      'Diário 12:10 UTC (09:10 em Recife): lembretes de cobrança por e-mail 3 dias antes, no dia, 3 e 10 dias depois do vencimento (os ligados em Configurações › Financeiro), com 2 dias de atraso aceito; cada lembrete leva um link novo e revoga só o link de lembrete anterior do título. Só a receber em aberto, de cliente ativo, com e-mail e lembretes ligados no perfil e sem pausa. Um envio por estágio e vencimento (reivindicado no histórico de cobrança); pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
   }),
 ];
 

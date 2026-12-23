@@ -75,6 +75,8 @@ for path in \
   "/contrato/SEGREDO25" \
   "/verificar/SEGREDO26" \
   "//orcamento/SEGREDO27" \
+  "/pagar/SEGREDO29" \
+  "/pagar/SEGREDO30/arquivo/01J0000000000000000000SEG1" \
   "/api/anexos/enviar?alvo=quote_acceptance&id=SEGREDO28" \
   "/api/oauth/instagram/callback?code=SEGREDO7&state=SEGREDO8" \
   "/api/webhooks/instagram?hub.verify_token=SEGREDO9&hub.challenge=1" \
@@ -130,6 +132,7 @@ for expected in \
   '"uri":"/orcamento/[REDACTED]"' \
   '"uri":"/contrato/[REDACTED]"' \
   '"uri":"/verificar/[REDACTED]"' \
+  '"uri":"/pagar/[REDACTED]"' \
   '"uri":"/api/anexos/enviar?[REDACTED]"' \
   '"uri":"/api/oauth/instagram/callback?[REDACTED]"' \
   '"uri":"/api/webhooks/instagram?[REDACTED]"' \

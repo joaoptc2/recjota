@@ -7,7 +7,8 @@
 
 /**
  * Prefixos das páginas de token (cabeçalhos `no-referrer`/`noindex`/`DENY` no proxy): galeria
- * (Fase 2); orçamento, contrato e verificação do documento assinado (Fase 3, passo C2).
+ * (Fase 2); orçamento, contrato e verificação do documento assinado (Fase 3, passo C2); cobrança
+ * (Fase 4, passo F4-6).
  */
 export const PUBLIC_TOKEN_PREFIXES = Object.freeze([
   '/galeria/',
@@ -15,6 +16,8 @@ export const PUBLIC_TOKEN_PREFIXES = Object.freeze([
   '/orcamento/',
   '/contrato/',
   '/verificar/',
+  // Fase 4 (cobrança, F4-6)
+  '/pagar/',
 ] as const);
 
 /** O caminho é de uma página de token? */

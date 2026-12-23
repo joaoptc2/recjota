@@ -157,6 +157,20 @@ export const RATE_LIMITS = Object.freeze({
   financeUpload: { name: 'finance-upload', max: 60, windowMs: HOUR },
   /** "Salvar chave Pix" (confere a senha) por usuário: 5 a cada 15 minutos. */
   financePixKey: { name: 'finance-pix-key', max: 5, windowMs: 15 * MINUTE },
+  /*
+   * Cobrança (ESPEC-FASES-2-4, H.9; passo F4-6): a página `/pagar/<token>` por IP e por link, o
+   * "Já paguei" por link e por IP, e o envio da cobrança por e-mail por título.
+   */
+  /** Abrir `/pagar/<token>` (página e arquivos) por IP: 60 por hora. */
+  chargePageIp: { name: 'charge-page-ip', max: 60, windowMs: HOUR },
+  /** Requisições por link de cobrança (página, arquivos e "Já paguei"): 120 por hora. */
+  chargePagePerLink: { name: 'charge-page-link', max: 120, windowMs: HOUR },
+  /** "Já paguei" por link (ou por título no portal): 3 por hora. */
+  chargePayerNotice: { name: 'charge-payer-notice', max: 3, windowMs: HOUR },
+  /** "Já paguei" por IP: 20 por hora. */
+  chargePayerNoticeIp: { name: 'charge-payer-notice-ip', max: 20, windowMs: HOUR },
+  /** "Enviar por e-mail" (folha Cobrar) por título: 10 por hora. */
+  chargeEmail: { name: 'charge-email', max: 10, windowMs: HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

@@ -8,13 +8,20 @@ import {
 
 /** Links públicos com token (ESPEC-FASES-2-4, Parte A): rotas, motivo de indisponível e prévias. */
 describe('public-links', () => {
-  it('as rotas com token: galeria (Fase 2) e orçamento, contrato e verificação (Fase 3)', () => {
+  it('as rotas com token: galeria (Fase 2), orçamento, contrato e verificação (Fase 3) e cobrança (Fase 4)', () => {
     expect(PUBLIC_TOKEN_PREFIXES).toEqual([
       '/galeria/',
       '/orcamento/',
       '/contrato/',
       '/verificar/',
+      '/pagar/',
     ]);
+    for (const path of ['/pagar/AbC123', '/pagar/AbC123/arquivo/01J']) {
+      expect(isPublicTokenPath(path), path).toBe(true);
+    }
+    for (const path of ['/pagar', '/pagamentos', '/portal/pagamentos/01J']) {
+      expect(isPublicTokenPath(path), path).toBe(false);
+    }
     for (const path of [
       '/orcamento/AbC123',
       '/orcamento/AbC123/pdf',
