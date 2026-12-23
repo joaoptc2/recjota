@@ -93,6 +93,11 @@ export const NotificationType = Object.freeze({
   ContractSignatureNeeded: 'ContractSignatureNeeded',
   ContractSigned: 'ContractSigned',
   ContractSignerDeclined: 'ContractSignerDeclined',
+  // Só do webapp (ESPEC-FASES-2-4, H.3.3): `data` com `client_ulid` quando falam de cliente (o
+  // "Já paguei" e os avisos do fee; a troca da chave Pix não fala de cliente).
+  FinancePayerNotified: 'FinancePayerNotified',
+  FinanceRecurrenceAlert: 'FinanceRecurrenceAlert',
+  FinancePixKeyChanged: 'FinancePixKeyChanged',
 } as const);
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
 

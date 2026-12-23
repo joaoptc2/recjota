@@ -15,6 +15,16 @@ import { commercialSettingsPolicy } from './commercial-settings';
 import { contractPolicy } from './contract';
 import { contractSignerPolicy } from './contract-signer';
 import { contractVersionPolicy } from './contract-version';
+import { financeAccountPolicy } from './finance-account';
+import { financeCategoryPolicy } from './finance-category';
+import { financeChargeLinkPolicy } from './finance-charge-link';
+import { financeClientProfilePolicy } from './finance-client-profile';
+import { financeCollectionEventPolicy } from './finance-collection-event';
+import { financeEntryPolicy } from './finance-entry';
+import { financeFilePolicy } from './finance-file';
+import { financeInvoicePolicy } from './finance-invoice';
+import { financePaymentPolicy } from './finance-payment';
+import { financeRecurrencePolicy } from './finance-recurrence';
 import { galleryPolicy } from './gallery';
 import { galleryCommentPolicy } from './gallery-comment';
 import { galleryDownloadPolicy } from './gallery-download';
@@ -46,7 +56,8 @@ export type * from './records';
 /**
  * Uma policy por model do Laravel (as 26 de ../app/Policies), todas com
  * viewAny/view/create/update/delete e as ações extras de lá, mais as policies das entidades que
- * só o webapp tem (galerias na Fase 2, comercial na Fase 3; ESPEC-FASES-2-4, A.2). Uso:
+ * só o webapp tem (galerias na Fase 2, comercial na Fase 3, financeiro na Fase 4; ESPEC-FASES-2-4,
+ * A.2). Uso:
  *
  *   assertCan(ctx, postPolicy, 'update', post);          // lança ForbiddenError
  *   if (can(ctx, commentPolicy, 'createInternal')) ...
@@ -67,6 +78,16 @@ export {
   contractPolicy,
   contractSignerPolicy,
   contractVersionPolicy,
+  financeAccountPolicy,
+  financeCategoryPolicy,
+  financeChargeLinkPolicy,
+  financeClientProfilePolicy,
+  financeCollectionEventPolicy,
+  financeEntryPolicy,
+  financeFilePolicy,
+  financeInvoicePolicy,
+  financePaymentPolicy,
+  financeRecurrencePolicy,
   galleryCommentPolicy,
   galleryDownloadPolicy,
   galleryItemPolicy,
@@ -161,6 +182,17 @@ export const WEBAPP_POLICIES_BY_TABLE = Object.freeze({
   contract_versions: { policy: contractVersionPolicy },
   contract_signers: { policy: contractSignerPolicy },
   commercial_links: { policy: commercialLinkPolicy },
+  // Financeiro (Fase 4, H.4).
+  finance_accounts: { policy: financeAccountPolicy },
+  finance_categories: { policy: financeCategoryPolicy },
+  finance_client_profiles: { policy: financeClientProfilePolicy },
+  finance_recurrences: { policy: financeRecurrencePolicy },
+  finance_entries: { policy: financeEntryPolicy },
+  finance_payments: { policy: financePaymentPolicy },
+  finance_invoices: { policy: financeInvoicePolicy },
+  finance_files: { policy: financeFilePolicy },
+  finance_charge_links: { policy: financeChargeLinkPolicy },
+  finance_collection_events: { policy: financeCollectionEventPolicy },
 } satisfies Record<string, WebappPolicyEntry>);
 
 /**
@@ -181,6 +213,11 @@ export const WEBAPP_TABLES_WITHOUT_POLICY = Object.freeze({
     'desafio do código por e-mail; só os casos de uso de aceite e assinatura leem e gravam',
   quote_acceptances: 'evidência, lida pela view do pai (QuotePolicy)',
   commercial_events: 'trilha imutável, lida pelo viewTrail do pai (QuotePolicy, ContractPolicy)',
+  // Financeiro (Fase 4, H.4).
+  finance_recurrence_amounts:
+    'linha filha do fee: lida e gravada só pelo caso de uso do fee, que já checa a FinanceRecurrencePolicy',
+  finance_events:
+    'trilha só de inclusão; lida pela tela do registro, que já checa a policy dele (FinanceEntryPolicy.viewHistory e as demais)',
 } as const);
 
 /**

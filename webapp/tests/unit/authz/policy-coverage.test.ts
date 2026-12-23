@@ -146,10 +146,33 @@ describe('cobertura das policies', () => {
     expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toEqual(
       expect.arrayContaining(commercialWithout),
     );
-    // Fase 2 (6 + 3) e Fase 3 (9 + 6) sobre as 33 de antes: 57 (A.2, A.16).
-    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toHaveLength(6 + 9);
-    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toHaveLength(3 + 6);
-    expect(tables).toHaveLength(57);
+    // A contagem total (57 depois da Fase 3) é conferida no caso da Fase 4, que soma a dela.
+  });
+
+  it('Fase 4: as 10 policies do financeiro e as 2 tabelas do financeiro sem policy (69 tabelas)', () => {
+    const financeWithPolicy = [
+      'finance_accounts',
+      'finance_categories',
+      'finance_client_profiles',
+      'finance_recurrences',
+      'finance_entries',
+      'finance_payments',
+      'finance_invoices',
+      'finance_files',
+      'finance_charge_links',
+      'finance_collection_events',
+    ];
+    const financeWithout = ['finance_recurrence_amounts', 'finance_events'];
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toEqual(
+      expect.arrayContaining(financeWithPolicy),
+    );
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toEqual(
+      expect.arrayContaining(financeWithout),
+    );
+    // Fase 2 (6 + 3), Fase 3 (9 + 6) e Fase 4 (10 + 2) sobre as 33 de antes: 69 (A.2, A.16).
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toHaveLength(6 + 9 + 10);
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toHaveLength(3 + 6 + 2);
+    expect(tables).toHaveLength(69);
   });
 
   it('toda policy cobre viewAny, view, create, update e delete', () => {
