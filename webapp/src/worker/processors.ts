@@ -11,6 +11,7 @@ import { refreshCloudTokens } from '@/server/modules/cloud/token-refresh';
 import { renderCommercialPdf } from '@/server/modules/commercial/pdf-job';
 import { runCommercialReminders, runExpireQuotes } from '@/server/modules/commercial/routines';
 import { runFinanceDaily } from '@/server/modules/finance/daily';
+import { dispatchFinanceReminders } from '@/server/modules/finance/reminders';
 import { buildGalleryZip } from '@/server/modules/galleries/downloads';
 import { generateGalleryProof } from '@/server/modules/galleries/proofs';
 import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/galleries/routines';
@@ -206,4 +207,7 @@ export const processors: ProcessorRegistry = {
   // C8). Só contagens no resultado (`withoutClientText`); param com a lista do before-restore.
   [JobName.ExpireQuotes]: (_data, { logger }) => runExpireQuotes({ logger }),
   [JobName.RemindCommercial]: (_data, { logger }) => runCommercialReminders({ logger }),
+  // Cobrança: régua de lembretes (ESPEC-FASES-2-4, H.8; passo F4-6). Só contagens no resultado
+  // (`withoutClientText`); para com a lista do before-restore.
+  [JobName.DispatchFinanceReminders]: (_data, { logger }) => dispatchFinanceReminders({ logger }),
 };

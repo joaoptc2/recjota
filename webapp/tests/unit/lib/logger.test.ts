@@ -132,6 +132,25 @@ describe('isSensitiveKey', () => {
     expect(isSensitiveEntry('code', '123456')).toBe(false);
   });
 
+  it('código Pix, chave Pix e linha digitável do boleto (ESPEC-FASES-2-4, H.9; passo F4-6)', () => {
+    for (const key of ['brcode', 'brCode', 'pixKey', 'pix_key', 'boletoLine', 'boleto_line']) {
+      expect(isSensitiveKey(key), key).toBe(true);
+    }
+    // O que só parece: o tipo da chave, a chave mascarada, o host do boleto e o código do título.
+    for (const key of ['pixKeyType', 'keyMasked', 'boletoHost', 'boleto_url', 'entry_ulid']) {
+      expect(isSensitiveKey(key), key).toBe(false);
+    }
+    expect(
+      redactDeep({
+        pix: { brcode: '000201abc', pixKey: '11222333000181', amountCents: 150_000 },
+        boleto: { boletoLine: '1'.repeat(47), boletoHost: 'bb.com.br' },
+      }),
+    ).toEqual({
+      pix: { brcode: REDACTED, pixKey: REDACTED, amountCents: 150_000 },
+      boleto: { boletoLine: REDACTED, boletoHost: 'bb.com.br' },
+    });
+  });
+
   it('auth e code dependem do valor: texto secreto sai, objeto e código de erro ficam', () => {
     expect(isSensitiveEntry('auth', 'chave-de-push')).toBe(true);
     expect(isSensitiveEntry('auth', { user: 'smtp-user', pass: 'x' })).toBe(false);

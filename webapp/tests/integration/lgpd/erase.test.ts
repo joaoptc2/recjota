@@ -1601,6 +1601,8 @@ describe('exclusão definitiva do cliente (LGPD)', () => {
       JobName.ExpireQuotes,
       // Comercial (C8): { ran, quoteReminders, contractReminders, linksIssued, skipped, failed, … }
       JobName.RemindCommercial,
+      // Cobrança (F4-6): { ran, today, enabled, candidates, queued, notQueued, notDue, skipped, … }
+      JobName.DispatchFinanceReminders,
     ];
     const withClientText: readonly string[] = Object.values(ROUTINES_WITH_CLIENT_TEXT).flat();
     const scheduled = [...new Set(schedulers.map((definition) => definition.job))].sort();

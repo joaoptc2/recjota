@@ -437,6 +437,27 @@ describe('proxy.ts: páginas de token (PUBLIC_TOKEN_PREFIXES, ESPEC-FASES-2-4 A.
     }
   });
 
+  it('o link de cobrança e o arquivo dele (/pagar/, passo F4-6) também; o portal e /pagar sem token não', async () => {
+    await createUser({ role: RoleName.Owner });
+    for (const path of [
+      '/pagar/AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+      '/pagar/AbCdEfGhIjKlMnOpQrStUvWxYz012345/arquivo/01J00000000000000000000001',
+    ]) {
+      const response = await proxy(request(path));
+      expect(response.status, path).toBe(200);
+      expectTokenHeaders(response, path);
+    }
+    for (const path of [
+      '/portal/pagamentos',
+      '/portal/pagamentos/01J00000000000000000000001',
+      '/pagar',
+    ]) {
+      const response = await proxy(request(path));
+      expect(response.headers.get('referrer-policy'), path).toBe('strict-origin-when-cross-origin');
+      expect(response.headers.get('x-robots-tag'), path).toBeNull();
+    }
+  });
+
   it('também no redirecionamento para o primeiro acesso (banco vazio): o token não vaza pelo Referer', async () => {
     const response = await proxy(request(GALLERY_PATHS[0] ?? '/galeria/x'));
     expect(response.status).toBe(302);

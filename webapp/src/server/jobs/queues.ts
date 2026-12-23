@@ -93,6 +93,9 @@ export const JobName = {
   // novo (agendador `lembrar-comercial`, 09:20 em Recife; ESPEC-FASES-2-4, G.7; passo C8)
   ExpireQuotes: 'expire-quotes',
   RemindCommercial: 'remind-commercial',
+  // cobrança: régua de lembretes −3, 0, +3 e +10 dias do vencimento, com link novo a cada envio
+  // (agendador `lembrar-cobrancas`, 09:10 em Recife; ESPEC-FASES-2-4, A.11 e H.8; passo F4-6)
+  DispatchFinanceReminders: 'dispatch-finance-reminders',
 } as const;
 export type JobName = (typeof JobName)[keyof typeof JobName];
 
@@ -273,6 +276,8 @@ export const jobDefinitions = {
   // Comercial (passo C8): disparos sem dados; cada documento é travado e reivindicado na rotina.
   [JobName.ExpireQuotes]: { queue: QueueName.Default, schema: tickPayload },
   [JobName.RemindCommercial]: { queue: QueueName.Default, schema: tickPayload },
+  // Cobrança (passo F4-6): disparo sem dados; cada título é reivindicado uma vez por estágio.
+  [JobName.DispatchFinanceReminders]: { queue: QueueName.Default, schema: tickPayload },
 } as const satisfies Record<JobName, JobDefinition>;
 
 type Definitions = typeof jobDefinitions;

@@ -71,6 +71,18 @@ describe('Caddyfile: log de acesso sem os tokens do caminho (log_sem_segredos)',
     }
   });
 
+  it('redige o link de cobrança e o arquivo dele (passo F4-6)', () => {
+    expect(redact('/pagar/AAAA1111')).toBe('/pagar/[REDACTED]');
+    expect(redact('/pagar/AAAA1111/arquivo/01J0000000000000000000ABCD')).toBe('/pagar/[REDACTED]');
+    expect(redact('//pagar/AAAA1111?x=1')).toBe('/pagar/[REDACTED]');
+    for (const uri of ['/pagar', '/portal/pagamentos/01J0000000000000000000ABCD']) {
+      expect(redact(uri)).toBe(uri);
+    }
+    const script = readFileSync(`${root}scripts/check-caddy-logs.sh`, 'utf8');
+    expect(script).toContain('"uri":"/pagar/[REDACTED]"');
+    expect(script).toContain('"/pagar/SEGREDO');
+  });
+
   it('não mexe no que não tem segredo', () => {
     for (const uri of ['/painel', '/painel/galerias/01J0000000000000000000ABCD', '/', '//painel']) {
       expect(redact(uri)).toBe(uri);

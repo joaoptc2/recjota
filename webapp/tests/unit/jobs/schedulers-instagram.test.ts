@@ -58,6 +58,8 @@ describe('rotinas do worker conforme INSTAGRAM_ENABLED', () => {
       // Comercial (Fase 3, passo C8): também fora de INSTAGRAM_ROUTINES.
       'expirar-orcamentos',
       'lembrar-comercial',
+      // Cobrança (Fase 4, passo F4-6): a régua de lembretes, também fora de INSTAGRAM_ROUTINES.
+      'lembrar-cobrancas',
     ]);
   });
 

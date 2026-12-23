@@ -6,6 +6,10 @@ import {
   REMIND_COMMERCIAL_SCHEDULER_ID,
 } from '../../shared/rules/commercial/routines';
 import {
+  FINANCE_REMINDERS_PATTERN,
+  FINANCE_REMINDERS_SCHEDULER_ID,
+} from '../../shared/rules/finance-charge';
+import {
   FINANCE_DAILY_PATTERN,
   FINANCE_DAILY_SCHEDULER_ID,
 } from '../../shared/rules/finance-daily';
@@ -191,6 +195,17 @@ export const schedulers: SchedulerDefinition[] = [
     pattern: REMIND_COMMERCIAL_PATTERN,
     description:
       'Diário 12:20 UTC (09:20 em Recife): lembra o orçamento 3 dias antes do vencimento e no último dia, e o contrato ao contratante 3 e 7 dias depois de chegar a vez dele; cada lembrete leva link novo (revoga o anterior do mesmo e-mail) e o estágio é gravado antes do e-mail. Pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
+  }),
+  // Cobrança (ESPEC-FASES-2-4, A.11 e H.8; decisão F-D20; passo F4-6): fora de
+  // `INSTAGRAM_ROUTINES` e parada enquanto a lista do `posts:before-restore` estiver pendente ou
+  // ilegível (a rotina emite links).
+  defineScheduler({
+    id: FINANCE_REMINDERS_SCHEDULER_ID,
+    job: JobName.DispatchFinanceReminders,
+    payload: {},
+    pattern: FINANCE_REMINDERS_PATTERN,
+    description:
+      'Diário 12:10 UTC (09:10 em Recife): lembretes de cobrança por e-mail 3 dias antes, no dia, 3 e 10 dias depois do vencimento (os ligados em Configurações › Financeiro), com 2 dias de atraso aceito; cada lembrete leva um link novo e revoga só o link de lembrete anterior do título. Só a receber em aberto, de cliente ativo, com e-mail e lembretes ligados no perfil e sem pausa. Um envio por estágio e vencimento (reivindicado no histórico de cobrança); pula enquanto a lista do posts:before-restore estiver pendente ou ilegível.',
   }),
 ];
 
