@@ -83,6 +83,7 @@ import {
 } from './otp';
 import { type QuotePdfFile, receiptPdfOrConflict, versionPdfOrConflict } from './pdf-job';
 import { loadQuoteParty, partyName, type QuoteParty } from './quote-data';
+import { type QuotePlanLine, quotePlanOf } from './quote-plan';
 import {
   type CommercialLinkRow,
   type CommercialOtpChallengeRow,
@@ -302,6 +303,10 @@ export interface PublicQuoteView {
   expiresAt: string | null;
   totalOnceCents: number;
   totalMonthlyCents: number;
+  /** Plano de pagamento da versão (C11a: o resumo do topo da página). */
+  plan: QuotePlanLine[];
+  /** Dia do vencimento do fee mensal (1–28), quando há fee. */
+  monthlyDueDay: number | null;
   contratante: { kind: PartySnapshot['kind']; name: string; document: string | null };
   /** Destinatário do link (nome e e-mail sugeridos no passo 1). */
   recipient: { name: string | null; email: string | null };
@@ -466,6 +471,8 @@ export async function openQuoteLink(token: unknown): Promise<OpenQuoteLinkResult
       expiresAt: version.expiresAt?.toISOString() ?? null,
       totalOnceCents: version.totalOnceCents,
       totalMonthlyCents: version.totalMonthlyCents,
+      plan: await quotePlanOf(getDb(), version.id),
+      monthlyDueDay: version.monthlyDueDay,
       contratante: {
         kind: contratante.kind,
         name: contratante.name,

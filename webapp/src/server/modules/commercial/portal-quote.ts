@@ -47,6 +47,7 @@ import {
   type PortalAcceptanceContext,
 } from './public-quote';
 import { loadQuoteParty } from './quote-data';
+import { type QuotePlanLine, quotePlanOf } from './quote-plan';
 import {
   findQuoteByUlid,
   lockOtpChallengeByUlid,
@@ -135,6 +136,10 @@ export interface PortalQuoteDetail {
   validUntil: string | null;
   totalOnceCents: number;
   totalMonthlyCents: number;
+  /** Plano de pagamento da versão (C11a: o resumo do topo da página). */
+  plan: QuotePlanLine[];
+  monthlyDueDay: number | null;
+  expiresAt: string | null;
   documentHtml: string | null;
   /** Código curto do documento ("3F2A-91C0-7B1E"). */
   documentCode: string | null;
@@ -185,6 +190,9 @@ export async function portalQuoteDetail(
     validUntil: version.validUntil,
     totalOnceCents: version.totalOnceCents,
     totalMonthlyCents: version.totalMonthlyCents,
+    plan: await quotePlanOf(getDb(), version.id),
+    monthlyDueDay: version.monthlyDueDay,
+    expiresAt: version.expiresAt?.toISOString() ?? null,
     documentHtml: version.documentHtml,
     documentCode: version.contentSha256 === null ? null : documentCodeOf(version.contentSha256),
     contentSha256: version.contentSha256,

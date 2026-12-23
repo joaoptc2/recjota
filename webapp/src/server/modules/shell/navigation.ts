@@ -13,7 +13,7 @@ import {
   socialAccountPolicy,
   taskPolicy,
 } from '@/server/authz/policies';
-import { can, isAgency } from '@/server/authz/policy';
+import { can, isAgency, isClient } from '@/server/authz/policy';
 import { ForbiddenError } from '@/server/lib/errors';
 import { AGENCY_NAV, type AgencyNavKey, PORTAL_NAV, type PortalNavKey } from '@/shared/navigation';
 
@@ -65,7 +65,8 @@ export function agencyNavigationFor(ctx: RequestContext): AgencyNavKey[] {
 /**
  * Itens do menu do portal que o usuário vê: "Seu painel" e os "em breve"
  * sempre; Calendário (Fase 1) e Aprovações com `posts.view`, Fotos (Fase 2)
- * com `galleries.view` (`galleryPolicy.viewAny`) e Relatórios com
+ * com `galleries.view` (`galleryPolicy.viewAny`), Contratos (Fase 3) com
+ * `commercial.portal` (`quotePolicy.viewAny`, só o client_admin) e Relatórios com
  * `reports.view` — a mesma checagem das páginas. No Laravel Aprovações e
  * Relatórios ficavam no menu para o usuário do cliente sem papel, que recebia
  * 403 ao abrir (TELAS-419); o painel da agência já filtrava assim
@@ -76,6 +77,9 @@ const PORTAL_CAN_OPEN: Partial<Record<PortalNavKey, (ctx: RequestContext) => boo
   approvals: (ctx) => can(ctx, postPolicy, 'viewAny'),
   // Galerias de prova e entrega (ESPEC-FASES-2-4 A.18 e F.4): client_admin e client_viewer.
   galleries: (ctx) => can(ctx, galleryPolicy, 'viewAny'),
+  // Contratos (ESPEC-FASES-2-4 A.18 e G.2.7): orçamentos e contratos, só o client_admin
+  // (`commercial.portal`); o client_viewer não vê valores (a URL dá 403 pela policy).
+  contracts: (ctx) => isClient(ctx) && can(ctx, quotePolicy, 'viewAny'),
   reports: (ctx) => can(ctx, reportPolicy, 'viewAny'),
 };
 

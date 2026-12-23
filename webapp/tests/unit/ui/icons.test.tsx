@@ -11,6 +11,7 @@ import {
   Menu,
   PenLine,
   Settings,
+  Signature,
   SquareCheckBig,
   Sun,
   Users,
@@ -33,6 +34,8 @@ describe('ícones', () => {
       approvals: SquareCheckBig,
       media: Image,
       galleries: Images,
+      // Contratos no portal (Fase 3, ESPEC-FASES-2-4 B25: `Signature`, não `FileSignature`).
+      contracts: Signature,
       tasks: ListChecks,
       reports: ChartLine,
       settings: Settings,
