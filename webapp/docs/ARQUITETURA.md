@@ -490,6 +490,15 @@ Diferenças em relação ao Laravel, e por quê:
   antes de gravar. Nas tabelas em que o cliente é obrigatório, um
   `client_id` esquecido vira erro de banco (`NOT NULL`), nunca o cliente
   "ativo" de outra aba.
+- **Fase 4 (financeiro, seção 38):** quatro permissões só do webapp em
+  `WebappPermission` (`finance.view`, `finance.manage`, `finance.receivables`,
+  `finance.portal`; a matriz é o bloco `FINANCE_MATRIX`, somado ao `MATRIX` em
+  `FULL_MATRIX`), dez policies novas (`finance-*.ts`: título, conta, categoria,
+  perfil de cobrança, fee, recebimento, nota, arquivo, link de cobrança e
+  histórico de cobrança) e `settingPolicy.manageFinance` (= `billing.manage` do
+  Laravel, só o owner: chave Pix, alíquota e régua). O gestor vê, cobra e
+  registra contato só no a receber dos clientes vinculados; o título anonimizado
+  pela LGPD (sem cliente) só quem vê todos os clientes vê, e nada muda nele.
 
 ### 5.2 Auditoria (Fase A, passo 3)
 
@@ -518,7 +527,8 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   limpeza na `default`; seção 29). A Fase 2 acrescentou `galleries` (as provas
   com marca d'água das galerias, sharp, concorrência **1**: não disputa o
   processador com o web) e `deliveries` (o .zip das fotos liberadas, E/S de
-  disco, concorrência **1**); seção 36. `QUEUE_CONCURRENCY` em
+  disco, concorrência **1**); seção 36. As rotinas do comercial (Fase 3, seção 37) e
+  do financeiro (Fase 4, seção 38) rodam na `default`. `QUEUE_CONCURRENCY` em
   `src/worker/main.ts` é `Record<QueueName, number>`: fila nova sem entrada não
   compila.
   Payload validado com zod. Uma tentativa na fila (`attempts: 1`): retry de
@@ -541,9 +551,16 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
 | batimento | a cada 5 min (e uma vez quando o worker sobe) | `heartbeat` (fila `system`): grava a linha `scheduler` de `system_heartbeats` e confere o worker parado (mais de 20 min), os jobs falhados desde a última contagem, os tokens do Instagram que vencem em menos de 3 dias e o disco do `STORAGE_PATH` (a partir de 90% usado, alerta `espaco_em_disco`, Fase 2); alerta só os owners, no máximo um por tipo a cada 12 h (seção 29) |
 | galerias-rotina | de hora em hora (minuto 25) | `gallery-routines` (fila `default`): lembretes do prazo de escolha (3 dias antes, no dia a partir das 09:00 do cliente e 2 dias depois), aviso à equipe do prazo vencido, avisos de validade (7 dias e 1 dia antes), encerra as galerias vencidas, expira os .zip vencidos e reenfileira as prévias presas há mais de 15 min; pula com a lista da guarda de restauração pendente ou ilegível (seção 36) |
 | galerias-limpeza | diário 03:40 | `gallery-cleanup` (fila `default`): prévias (prova e grade) das galerias encerradas há mais de 90 dias, trilha das galerias com mais de 365 dias (PIN errado e link bloqueado, 90), pastas de galeria sem registro e .zip sem pedido ativo; mesma regra da guarda (seção 36) |
+| expirar-orcamentos | de hora em hora (minuto 7) | `expire-quotes` (fila `default`): vence o orçamento enviado cuja validade passou; batimento próprio na Saúde (seção 37) |
+| lembrar-comercial | diário 12:20 (09:20 em Recife) | `remind-commercial` (fila `default`): lembretes do orçamento e do contrato e a limpeza dos desafios do código; batimento próprio (seção 37) |
+| financeiro-diario | diário 09:17 (06:17 em Recife) | `run-finance-daily` (fila `default`): gera as parcelas do fee mensal, manda os avisos de reajuste e de fim, roda a rede de segurança da materialização dos orçamentos liberados e a conferência; grava o batimento `financeiro` (seção 38) |
+| lembrar-cobrancas | diário 12:10 (09:10 em Recife) | `dispatch-finance-reminders` (fila `default`): a régua de lembretes por e-mail dos títulos a receber (3 dias antes, no dia, 3 e 10 dias depois), até 1.000 títulos por execução (seção 38) |
 
-  Os dois agendadores das galerias ficam fora de `INSTAGRAM_ROUTINES`: rodam
-  com a publicação automática desligada (seção 34).
+  Os agendadores das galerias, do comercial e do financeiro ficam fora de
+  `INSTAGRAM_ROUTINES`: rodam com a publicação automática desligada (seção 34).
+  Todos pulam (ou saem sem fazer nada) com a lista da guarda de restauração
+  pendente ou ilegível e estão em `withoutClientText` (o resultado do job só
+  leva contagens).
 
   O backup do banco **não** é agendador do worker: é o serviço `backup` do
   compose (`docker/backup.sh`, `pg_dump` diário às 02:30 UTC, 14 dias;
@@ -908,7 +925,8 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   inexistente, redirecionamento para o login e página avulsa de route handler
   (CLIENTES-081, CLIENTES-285)").
 - **Páginas e arquivos por token** (Fase 2; seções 35 e 36): todo caminho de
-  `PUBLIC_TOKEN_PREFIXES` (hoje `/galeria/`, inclusive `/galeria/s/…`) recebe do
+  `PUBLIC_TOKEN_PREFIXES` (`/galeria/`, inclusive `/galeria/s/…`; desde a Fase 3,
+  `/orcamento/`, `/contrato/` e `/verificar/`; desde a Fase 4, `/pagar/`) recebe do
   proxy, além dos cabeçalhos de sempre, `Referrer-Policy: no-referrer`,
   `X-Robots-Tag: noindex, nofollow, noarchive`, `X-Frame-Options: DENY` e
   `frame-ancestors 'none'` na CSP (`publicTokenHeaders`); o proxy não grava
@@ -922,7 +940,22 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   trocado. `pin`, `encrypted` e `token_hash` estão no `redact` do logger.
 - Rate limit em login, link mágico, webhooks e nos links públicos das galerias
   (`galleryPage`, `galleryEnter`, `galleryPin`, `galleryPinIp`,
-  `galleryAction`, `gallerySubmit`, `galleryDownload`, `galleryZip`; seção 36).
+  `galleryAction`, `gallerySubmit`, `galleryDownload`, `galleryZip`; seção 36)
+  e da cobrança (`chargePageIp`, `chargePagePerLink`, `chargePayerNotice`,
+  `chargePayerNoticeIp`, `chargeEmail`; seção 38).
+- **Financeiro (Fase 4, seção 38):** o link `/pagar/<token>` guarda só o
+  SHA-256 do token (64 caracteres), vale até 60 dias depois do vencimento e a
+  página nunca traz o token no HTML (só os links de download do próprio título,
+  que são o mesmo endereço); trocar a chave Pix exige a senha de quem troca
+  (limite `financePixKey`, 5 tentativas em 15 min) e avisa todos os owners por
+  e-mail, com a chave mascarada no histórico; `brcode`, `pix_key` e
+  `boleto_line` estão no `SENSITIVE_KEYS` do logger; o CSV para o contador passa
+  toda célula de texto por `csvText` (apóstrofo antes de `=`, `+`, `-`, `@`, das
+  formas de largura total, tabulação e quebra de linha) e sai `private,
+  no-store`, `nosniff` e como anexo; os arquivos do financeiro saem pela policy
+  (`/api/financeiro/arquivos/[ulid]`), pelo link (só os visíveis; o resto é 404)
+  ou pelo portal (só os visíveis do próprio título), sempre como anexo
+  `private, no-store`.
 - Webhook do Instagram valida assinatura HMAC (`X-Hub-Signature-256`).
 - LGPD: exportação em zip (em stream, sem segredo nenhum: nem a coluna cifrada
   sai) e exclusão definitiva por cliente (transação primeiro, arquivos depois do
@@ -1138,9 +1171,10 @@ o dia da troca (roteiro da seção 11 do DEPLOY.md); a Fase E (revisão) fechou 
 
 Pendências já conhecidas, com a fase de destino: `docs/PENDENCIAS.md`.
 
-**Produto (depois da troca do Laravel).** A Fase 1 (modo organizador, seção 34) e a **Fase 2
-(galerias de prova e entrega, seções 35 e 36) estão concluídas**; as Fases 3 (comercial) e 4
-(financeiro) seguem `docs/ESPEC-FASES-2-4.md` e acrescentam as seções 37 e 38.
+**Produto (depois da troca do Laravel).** A Fase 1 (modo organizador, seção 34), a **Fase 2
+(galerias de prova e entrega, seções 35 e 36), a Fase 3 (comercial, seção 37) e a Fase 4
+(financeiro, seção 38) estão concluídas**, conforme `docs/ESPEC-FASES-2-4.md`; o que ficou para
+depois está em `docs/PENDENCIAS.md`.
 
 ## 14. Dependências
 
@@ -1151,8 +1185,8 @@ A Fase 2 (galerias, seção 36) não acrescentou nenhuma: usa o sharp e o
 archiver que já estavam. A Fase 3 (comercial, seção 37) também não: o PDF usa o
 `playwright-core` e as fontes `@fontsource-variable` que já estavam, e o anexo
 do aceite usa o `file-type`. A Fase 4 acrescentou uma, o `uqr` (passo F4-6,
-decisão F-D8), com versão exata no `package.json` (detalhes em
-`docs/_notas/f46.md`).
+decisão F-D8), com versão exata no `package.json` (motivo na tabela abaixo; o
+uso, na seção 38, "Cobrança").
 
 ### Execução (dependencies)
 
@@ -7725,6 +7759,25 @@ pendência 2 da D3b).
 - Testes: `tests/integration/commercial/routines.test.ts` e os da Saúde em
   `tests/integration/system/`.
 
+### Fase 4: financeiro
+
+- **Linha "Rotina do financeiro"** (`src/server/modules/finance/health.ts`, textos em
+  `FINANCE_HEALTH_TEXT` de `src/shared/rules/finance-health.ts`), lida do batimento `financeiro`
+  de `system_heartbeats` que só a rotina `financeiro-diario` grava: "Última execução: …" com o
+  resumo (só contagens) como dica; "ainda não rodou neste servidor" sem alarme antes da primeira
+  execução (nunca "nunca executado": o teste do modo organizador proíbe); atenção com mais de
+  26 h (`isFinanceRoutineStale`), com o texto que aponta o batimento do worker, os jobs falhados,
+  o `docker compose logs worker` e o `finance:daily`. Banco que não responde a tempo mostra o
+  aviso próprio, não zero.
+- **Linha "Conferência do financeiro"**: só quando a última conferência da rotina achou algo
+  (`last_status = 'divergencia'`): "Inconsistência no financeiro: …" com a quantidade lida do
+  resumo e o `finance:check` como próximo passo. Nada é corrigido sozinho.
+- **Rotinas novas** `financeiro-diario` e `lembrar-cobrancas` (seção 6): contagens só, em
+  `withoutClientText`; a primeira sai sem tocar no batimento com a lista da guarda pendente ou
+  ilegível (a Saúde passa a dizer "não roda desde …", que é verdade); a régua não tem batimento
+  próprio (o job falho aparece em "Jobs falhados").
+- Testes: `tests/integration/finance/system.test.ts` e `tests/unit/finance/lgpd-restore-health.test.ts`.
+
 ## 30. Fase D — LGPD: exportação e exclusão definitiva, como ficou e decisões
 
 Passo D3b. No Laravel: `ExportClientData` (zip num arquivo temporário, `deleteFileAfterSend`),
@@ -8463,6 +8516,28 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 - Testes: `tests/integration/lgpd/commercial.test.ts`, `export.test.ts` (contagem de JSON),
   `erase-lock-order.test.ts` (aceite × exclusão) e `tests/integration/commercial/leads.test.ts`.
 
+### Fase 4: financeiro na exportação e na exclusão
+
+- **Exportação:** oito arquivos (`financeiro_perfil_de_cobranca.json`, `financeiro_fees.json`,
+  `financeiro_links_de_cobranca.json` sem o hash do token, `financeiro_historico_de_cobranca.json`
+  com IP e navegador do "Já paguei", que são dados do titular, `financeiro_lancamentos.json`,
+  `financeiro_pagamentos.json`, `financeiro_notas.json` e `financeiro_arquivos.json`, as linhas de
+  `finance_files` sem o caminho do disco, com `arquivo` = a entrada `financeiro/<ulid>.<ext>` no
+  .zip ou nulo se o arquivo sumiu) e a pasta `financeiro/` com comprovantes, boletos e notas. O
+  gestor (sem `finance.view`) não recebe as notas; o `LEIA-ME.txt` diz quem as exporta. O a pagar
+  da agência não entra.
+- **Exclusão (retenção fiscal):** o financeiro entra em `CLIENT_ROWS_LOCK_ORDER` depois de
+  `client_settings` (fee → título → nota → link → histórico de cobrança → perfil → arquivo) e
+  `detachClientFinance` roda logo antes do `DELETE` do cliente. Fica, **sem o nome**, todo a
+  receber com recebimento (mesmo estornado: o recebimento é imutável) ou com nota; o resto do a
+  receber sai com links, histórico de cobrança e arquivos. As cópias dos arquivos de nota vão,
+  dentro da transação, para `agencia/financeiro/<ano>/notas/<ulid>.<ext>`. Evento `client_erased`
+  só com contagens. A tela mostra o aviso da retenção (`client-delete-retained-finance`) só quando
+  algo fica guardado. Detalhes e decisões na seção 38 ("LGPD, guarda de restauração e Saúde").
+- Testes: `tests/integration/finance/lgpd.test.ts`, `tests/integration/lgpd/erase-lock-order.test.ts`
+  (exclusão × recebimento e × materialização) e as contagens de JSON em `export.test.ts` e
+  `export-races.test.ts`.
+
 ## 31. Fase D — importador do Laravel e CLI de manutenção: como ficou e decisões
 
 Passo D4a. O passo D4 foi dividido: aqui o importador dos dados do Laravel, a CLI de manutenção
@@ -8874,6 +8949,22 @@ monitoramento externo do `/api/health` (seção 29); as chaves VAPID.
 - E2E: `tests/e2e/importacao.spec.ts` (o usuário importado entra pela tela com a senha antiga,
   o hash vira argon2id).
 - Dependências: `@node-rs/bcrypt` (seção 14); `mysql2` já estava.
+
+### Fase 4: o financeiro na CLI
+
+- `finance:daily` roda a rotina `financeiro-diario` agora (mesma trava de sessão do worker:
+  código 1 se ela já está rodando, ou com a lista da guarda pendente ou ilegível); as parcelas
+  geradas por ela ficam com `source = cli` no histórico.
+- `finance:check` roda a conferência e lista cada divergência (código e ULID do título, o que
+  houve, esperado e gravado) no terminal do operador, nunca no log; sai com 1 quando acha algo e
+  não grava o batimento (só a rotina grava).
+- `finance:export --de --ate --tipo=movimentos|titulos` imprime o mesmo CSV da tela (resumo no
+  stderr; entrada inválida → uso e código 2).
+- `posts:before-restore` e `posts:after-restore` ganharam as linhas do financeiro (seção 38) e os
+  links de cobrança no total "retirado(s) de novo"; `posts:laravel-rollback` recusa (código 1)
+  quando há título, fee ou nota, a não ser com `--aceito-perder-financeiro`.
+- `clients:erase` grava o `client_erased` do financeiro com a origem CLI.
+- Testes: `tests/integration/finance/cli.test.ts`, `daily.test.ts` e `export.test.ts`.
 
 ## 32. Fase D — implantação e manual: como ficou e decisões
 
@@ -9688,6 +9779,25 @@ ganharam a decisão no passo E3, entre elas a 17 de telas.md, TELAS-389).
   comerciais" da Saúde (seção 14), o aviso da exclusão LGPD (seção 15) e o que fazer quando o
   código não chega ou o link não abre (seção 18). O teste de rótulos cobre as telas novas.
 
+### Fase 4 (financeiro) no DEPLOY e no MANUAL
+
+- **DEPLOY.md:** os três comandos novos na tabela da seção 10 (`finance:daily`, `finance:check`,
+  `finance:export`); o passo 6.14 (antes de voltar ao Laravel, exportar os títulos e os
+  movimentos com `finance:export` e só então rodar o `posts:laravel-rollback
+  --aceito-perder-financeiro`, porque o Laravel não tem financeiro); a seção 8.4 (o que a guarda
+  refaz no financeiro: recebimentos registrados, títulos criados e estornos depois do backup,
+  links de cobrança desativados e lembretes adiados por 7 dias); o backup dos arquivos inclui
+  `agencia/` (comprovantes do a pagar em `agencia/financeiro/<AAAA>/` e as cópias das notas de
+  cliente excluído em `agencia/financeiro/<AAAA>/notas/`); a seção 7 já tinha `pagar` no regex
+  do Caddy (passo C14).
+- **MANUAL.md:** a seção 20 "Financeiro" (resumo, a receber, a pagar, lançamento, título,
+  recebimento, cobrança, fee mensal, notas, fluxo, margem, exportar, configurações, seção do
+  cliente e o que o gestor vê, com os rótulos exatos), as linhas da tabela de papéis, o bloco
+  "Financeiro hoje" do painel (seção 3), o cartão e as linhas da Saúde (seção 14), o aviso da
+  retenção fiscal na exclusão (seção 15), "Pagamentos" no portal e a página de cobrança por link
+  (seção 16) e as linhas da tabela "Quando algo dá errado" (seção 18). O teste de rótulos cobre as
+  telas novas.
+
 ## 33. Identidade visual RecJota e página inicial pública
 
 O sistema deixa o visual herdado do Laravel (índigo + slate, fonte do sistema, TELAS-044 e
@@ -10081,7 +10191,8 @@ mesmas peças. O desenho completo está em `docs/ESPEC-FASES-2-4.md` (Parte A); 
 que **já existe no código** e as regras que valem para quem acrescentar mais. A Fase 2 criou a
 maior parte; a Fase 3 (comercial, §37) acrescentou o código por e-mail, o documento com a marca e o
 PDF, a numeração anual, a porta de anexos, os `INTEGRITY_CHECKS` e os triggers genéricos de
-imutabilidade (subseções próprias abaixo). O que a Fase 4 acrescenta entra no passo F4-14.
+imutabilidade (subseções próprias abaixo). A Fase 4 (financeiro, §38) não criou peça nova:
+acrescentou entradas às que existiam (subseção "O que a Fase 4 acrescentou", abaixo).
 
 ### Permissões, policies e auditoria (A.1 a A.3, A.6 em parte)
 
@@ -10385,6 +10496,65 @@ funções:
   continuar válida. Detalhes na §32, na §36 e na §37.
 - **Saúde.** As filas novas aparecem sozinhas em "Jobs falhados" (`QUEUE_NAMES`). Linhas e alertas
   novos de cada fase ficam na §29 (da Fase 3, "Documentos comerciais", §37).
+
+### O que a Fase 4 acrescentou (financeiro, §38)
+
+- **Permissões e policies:** `finance.view` (owner e admin), `finance.manage` (owner e admin),
+  `finance.receivables` (owner, admin e gestor; o gestor só nos clientes vinculados) e
+  `finance.portal` (só `client_admin`), num bloco próprio (`FINANCE_MATRIX`, somado em
+  `FULL_MATRIX`); dez policies em `WEBAPP_POLICIES_BY_TABLE` e duas tabelas em
+  `WEBAPP_TABLES_WITHOUT_POLICY` (`finance_recurrence_amounts`, `finance_events`); total de 69
+  tabelas no `policy-coverage` (o caso da fase mais nova é o único que confere o total).
+  `settingPolicy.manageFinance` = `billing.manage` do Laravel (só o owner).
+- **Schema:** 12 tabelas em `src/server/db/schema/finance.ts`, migration `0010_financeiro`, com
+  21 CHECKs novos em `INTEGRITY_CHECKS`, os dois triggers de só-inclusão de `finance_events` em
+  `IMMUTABLE_TRIGGERS` (reusam `recjota_forbid_update`/`recjota_forbid_delete` da 0009) e dois
+  triggers próprios: `finance_entries_bump_lock_version` (a régua e o "Já paguei" não somam a
+  versão) e `finance_payments_guard` (o recebimento só aceita o estorno). Valores em centavos
+  `bigint`, datas de calendário em `date`.
+- **Histórico:** o financeiro usa `finance_events` (sem FK, `created_at` por `clock_timestamp()`),
+  não o `activity_log` (A.6 vale sobre o `auditWebappChange` que H.5 citava); nenhum evento guarda
+  texto livre nem contato (o texto sumiria na exclusão LGPD mas ficaria no histórico).
+- **Link público por token:** `/pagar/` em `PUBLIC_TOKEN_PREFIXES` e no regex do Caddy (o C14 já
+  tinha posto); `FinanceChargeLinkRevokedReason` (`manual`, `reissued`, `restore`); estados da
+  página na ordem cliente arquivado → revogado → vencido → cancelado → pago → em aberto.
+- **Numeração anual:** o a receber usa o escopo `receivable` de `nextDocumentNumber` ("COBRANÇA
+  2026/0123"), com o mesmo piso da seção `sequences` da guarda; o a pagar não é numerado.
+- **Porta de anexos:** os alvos `finance_entry` e `finance_invoice` em `ATTACHMENT_TARGETS`. O
+  código compartilhado ganhou o que o financeiro pedia sem mudar o `quote_acceptance`: `authorize`
+  recebe os parâmetros da URL; o destino pode estreitar `kinds`, `maxBytes` e `messages` (XML só em
+  `invoice_xml`, até 1 MB); gancho opcional `register` (a linha de `finance_files` nasce na mesma
+  requisição, com o ULID do arquivo, e o arquivo guardado sai se o registro recusar); `rateLimit`
+  opcional por alvo (`financeUpload`, 60 por hora); `originalNameOf` limpa o `X-Filename`.
+- **Caminhos no storage:** a receber e nota em `clients/<id>/financeiro/<ulid>.<ext>` (saem com o
+  cliente); a pagar em `agencia/financeiro/<AAAA>/<ulid>.<ext>` (pelo ano da competência); as
+  cópias das notas de cliente excluído em `agencia/financeiro/<AAAA>/notas/<ulid>.<ext>`. Por isso o
+  backup dos arquivos precisa levar `agencia/` (DEPLOY).
+- **Dinheiro e CSV:** `splitCents`, `splitWithDownPayment` (o sinal usa o `applyBpsHalfUp` do C0) e
+  `formatCentsCsv` no fim de `money.ts`; o CSV do financeiro reusa `csvText`, `buildCsv` e
+  `CSV_BOM`.
+- **Lembretes:** `dueFinanceReminder` usa `dueReminderStage` com o prazo no fim do dia do
+  vencimento em Recife (`endOfAgencyDay`), para o lembrete "no dia" sair no próprio dia.
+- **Rotinas:** `financeiro-diario` e `lembrar-cobrancas` seguem o padrão de rotina (seção 6 e
+  "Dinheiro, WhatsApp, lembretes e fuso" acima); a primeira tem trava de sessão própria
+  (`finance-daily`) e batimento `financeiro`.
+- **E-mail, notificação e push:** templates `finance-pix-key-changed`, `finance-receipt`,
+  `finance-recurrence-alert`, `finance-charge` e `finance-charge-reminder` (os dois sensíveis, com
+  `entryUlid` e `linkUlid` para o descarte no envio) e `finance-payer-notified`; notificações
+  `finance_payer_notified`, `finance_recurrence_alert` e `finance_pix_key_changed` (fora de
+  `LARAVEL_NOTIFICATION_TYPES`, sempre com `client_ulid` quando falam de cliente).
+- **Logger e limites:** `brcode`, `pix_key` e `boleto_line` no `SENSITIVE_KEYS`; `financeUpload`,
+  `financePixKey`, `chargePageIp`, `chargePagePerLink`, `chargePayerNotice`, `chargePayerNoticeIp`
+  e `chargeEmail` num bloco próprio de `RATE_LIMITS`.
+- **Componentes:** `CopyButton` ganhou a prop opcional `manualMessage` (com o texto já à vista, a
+  cópia recusada só manda tocar e segurar); `FinanceForm` ganhou `successOnPage` (o sucesso vai ao
+  aviso do topo quando o formulário some da página ao dar certo; seção 38, "Telas").
+- **LGPD, guarda e Saúde:** `financeRecurrences … financeFiles` no fim de
+  `CLIENT_ROWS_LOCK_ORDER` e `detachClientFinance` antes do `DELETE` do cliente; `RevokedAccess.
+  financeChargeLinks` (opcional; em `WEBAPP_ONLY_REVOKED_KINDS`) e a seção `finance` da lista;
+  `currentDatabaseIsEmpty` passou a olhar `finance_entries`; a linha "Rotina do financeiro" da
+  Saúde (seção 29).
+- **Dependência:** `uqr@0.1.3`, versão exata (§14).
 
 ### Testes das peças
 
@@ -11037,7 +11207,7 @@ cascata da LGPD passa (testado em `immutability.test.ts`).
   (`billing-release.ts`) roda `materializeReleasedQuote` num SAVEPOINT dentro da transação de
   `applyAcceptance`, `applySignature` e `convertLeadToClient`: se o financeiro falhar, o aceite e a
   assinatura valem do mesmo jeito (só ids no log) e a rede de segurança da rotina diária tenta de
-  novo. O que o financeiro faz com isso fica na seção do financeiro (§38, passo F4-14).
+  novo. O que o financeiro faz com isso está na §38 ("Do orçamento liberado ao financeiro").
 - **Galerias** (passo C12): na "Nova galeria", com contrato assinado que traz `photosIncluded`
   (entre 1 e o teto da galeria), o formulário oferece "Usar o combinado do contrato: 25 fotos,
   R$ 40,00 a extra": com JavaScript, um botão que preenche "Fotos incluídas", "Permitir fotos
@@ -11163,3 +11333,475 @@ cascata da LGPD passa (testado em `immutability.test.ts`).
   `cache-cabecalhos.spec.ts`. O código do e-mail é semeado com `hmacOtpForApp`; o orçamento é
   enviado pelo `sendQuote` de verdade num processo à parte (`tests/e2e/seed-quote.ts`), cada seed
   com um dono próprio (o limite de 30 envios em 10 min é por pessoa).
+
+### Revisão adversarial da Fase 3: achados e correções
+
+A revisão adversarial do comercial (passo C15) não achou falha alta: o acesso entre clientes a
+orçamento, contrato, PDF e anexo já era recusado. Achou lacunas de teste e de defesa em
+profundidade, corrigidas no passo C16. Cada correção tem teste que reprova sem ela (ou com a
+mutação que a revisão usou) e passa com ela.
+
+| Achado | O que era | Correção (C16) | Teste que prova |
+|---|---|---|---|
+| C15-01 (média) | As guardas de tenancy do PDF do contrato (`resolveContractPdf`) e do portal (`portalContract`) não tinham teste: removê-las não quebrava nada. | Bloco "isolamento do contrato" em `tenancy.test.ts`: gestor de outro cliente recebe 403 no PDF do contrato (rascunho, enviado, assinado) e, vinculado ao cliente, baixa; `client_admin` e `client_viewer` de outro cliente (mesmo com o e-mail do signatário) recebem 403 na página, no PDF e na assinatura do portal; vinculada ao cliente, a signatária assina. | As mutações M01 e M03 agora reprovam. |
+| C15-02 (média) | O selo "Trilha íntegra" era calculado sem âncoras: apagar o fim da trilha passava. | Cabeça da trilha (`trail_seq`/`trail_hash`) gravada pelo banco a cada evento; `verifyCommercialTrail` sempre confere a cabeça e os `event_hash` do aceite e dos signatários. | `trail-seal.test.ts` (4 casos) reprova sem a correção; `evidence.test.ts` (cabeça); a mutação R02 reprova. |
+| C15-03 (média) | Só havia guardas de UPDATE (DELETE + INSERT trocava o aceite) e o app conectava como superusuário (desligava gatilhos). | BEFORE DELETE nas tabelas de prova (passa só a cascata LGPD e o rascunho nunca enviado) e papel de runtime só com DML (`ensureRuntimeRole`, `MIGRATION_DATABASE_URL`, `APP_DB_PASSWORD`). | `delete-guards.test.ts` reprova sem a migration; `runtime-role.test.ts` (o papel do app não troca `session_replication_role`, não desliga gatilho, não esvazia nem cria tabela, não apaga prova); a mutação R01 reprova. |
+| C15-04 (baixa) | Percent-encoding inválido (`%E0%A4%A`, `%C0%AF`) dava 500 sem página. | O proxy responde 307 para o caminho com o trecho trocado por `_invalido` (lá, a resposta do token inexistente); `/verificar` sem segunda decodificação. | `proxy.test.ts` reprova sem a correção; unitário `malformed-path.test.ts`; e2e em `cache-cabecalhos.spec.ts` (307 e depois 404/200 com página e cabeçalhos; antes, 500). |
+| C15-05 (baixa) | A conferência do HTML guardado contra o `content_sha256` não tinha teste; o portal do contrato nem conferia. | O portal do contrato confere e mostra o aviso; o pedido do código confere (aceite e assinatura, link e portal). | `document-integrity.test.ts` reprova sem a correção; M11 e M12 reprovam. |
+| C15-06 (baixa) | Tirar o `FOR NO KEY UPDATE` de `lockQuote` não quebrava nada. | Teste de ordem de travas com duas conexões: o aceite e a assinatura esperam a trava do orçamento (`pg_stat_activity`) e, parados ali, ainda não travaram versão nem contrato (`NOWAIT` de uma terceira conexão). | `lock-order.test.ts`; M04 reprova. |
+| C15-07 (baixa) | "Já assinou", `requestedByUserId` no portal e `linkId` na assinatura pública sem teste. | Testes: a RecJota que já assinou recebe 409 "já registrada" ao pedir código e ao confirmar desafio que sobrou; o código do portal não serve a outra conta (e-mail que mudou de dono) nem pelo link; o código do link antigo não serve no link reemitido. | `signature-guards.test.ts`; M07, M08 e M10 reprovam. |
+| C15-09 (baixa) | As linhas de assinatura ficavam sozinhas na última página do PDF. | `break-before: avoid` nas assinaturas, no invólucro do PDF. | `documents-pdf.test.ts` (Chromium + pdftotext, 4 tamanhos) reprova sem a correção. |
+
+O C15-08 (teto acumulado de desafios travados por signatário ou link) ficou de fora: não é pequeno
+nem claro (motivo de revogação, tipo de evento e de notificação novos, tela de link suspenso e a
+duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sugeriu.
+
+- **Migration `0011_c16_imutabilidade`** (fora do escopo de schema das frentes, mas necessária para
+  o C15-02 e o C15-03): colunas `trail_seq`/`trail_hash` em `quotes`, `contracts` e
+  `commercial_leads`, preenchidas com o último evento de cada documento; gatilho
+  `commercial_events_advance_head` (AFTER INSERT: avança a cabeça do próprio documento, só na
+  ordem `seq = cabeça + 1`); `commercial_document_bump_lock_version` no lugar do gatilho do
+  `lock_version` dos três documentos (o avanço da cabeça não soma a versão, senão a tela aberta
+  levaria 409 a cada evento, e a cabeça só muda de dentro do gatilho: UPDATE direto é recusado);
+  `commercial_forbid_direct_delete` (BEFORE DELETE) em `commercial_events`, `quote_acceptances`,
+  `quote_versions` congelada, `contract_versions` congelada, `contract_signers` que assinou e
+  `quotes`/`contracts` numerados — passa só o DELETE disparado de outro gatilho
+  (`pg_trigger_depth() > 1`): a exclusão LGPD do cliente e do contato e o rascunho nunca enviado.
+  Todo evento de orçamento ou contrato atualiza a linha do documento; os casos de uso já travam o
+  documento antes de `appendCommercialEvent` (contrato da função), então a ordem de travas não
+  mudou.
+- **Cabeça da trilha na linha do documento**, e não numa tabela à parte: `verifyChain` ganhou
+  `head` (cabeça vazia exige cadeia vazia; diferença responde `anchor`) e quem chamava sem âncoras
+  (as telas) passou a ter as âncoras sem mudar a chamada. A cadeia continua SHA-256 sem chave
+  (PENDENCIAS: HMAC ou âncora externa).
+- **Papel de runtime sem superusuário:** `MIGRATION_DATABASE_URL` (o dono, `POSTGRES_USER`) aplica
+  as migrations e o `migrate.js` cria ou acerta, a cada execução, o papel do `DATABASE_URL`
+  (`app_recjota` no compose, senha `APP_DB_PASSWORD`), membro do grupo `recjota_runtime` (só
+  SELECT/INSERT/UPDATE/DELETE nas tabelas, uso das sequências e leitura de
+  `drizzle.__drizzle_migrations`). Papel já existente com poder de administração não é rebaixado
+  em silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. Fora do Docker, sem
+  `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e testes seguem com o superusuário local);
+  em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
+  problemas) e `.env.example` documentam as variáveis.
+- **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
+  requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
+  Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500
+  continuava). O redirecionamento custa uma ida a mais só para URL estragada; `_invalido` é pasta
+  privada do App Router, nunca rota fixa. O `/pagar/` da Fase 4 segue a mesma regra (e2e
+  "cobrança por link: …" em `cache-cabecalhos.spec.ts`).
+- **Integridade do documento:** o portal do orçamento esconde "Aceitar orçamento" e registra o
+  alerta `commercial_integrity` quando o documento não confere; o do contrato mostra o aviso
+  `portal-contract-integrity`.
+- **Assinatura sozinha:** a regra fica no invólucro do PDF (`wrapBrandDocument`), fora do hash, e
+  vale também para documento já enviado; o rodapé continua "pág. X/Y" (Parte A.7, que prevalece
+  sobre o wireframe).
+- **Testes de outras frentes ajustados** (efeito das guardas, sem mudar o que provam):
+  `tests/integration/finance/schema.test.ts` apaga o orçamento numerado pelo caminho real (a
+  exclusão LGPD do contato) e confere que o DELETE direto é recusado (P0001);
+  `tests/unit/lgpd/rules.test.ts` aceita as três colunas `trail_hash` como prova que sai na
+  exportação, como `commercial_events.hash`.
+
+## 38. Fase 4: financeiro (a receber, a pagar, fee mensal, cobrança e notas), como ficou e decisões
+
+A agência lança o que tem a receber e a pagar, cria o fee mensal de cada cliente (as parcelas saem
+sozinhas), cobra pelo WhatsApp, por e-mail ou por um link com o Pix pronto, registra o recebimento
+(baixa manual), registra a nota fiscal emitida no Emissor Nacional, vê o fluxo de caixa com a
+projeção e a margem por cliente e exporta o CSV para o contador. O cliente paga pelo link ou pelo
+portal ("Pagamentos") e avisa "Já paguei". O desenho é a Parte H de `docs/ESPEC-FASES-2-4.md` (com
+os ajustes da Parte A, que prevalecem) e o plano foi o D.4 (F4-1 a F4-14). Esta seção diz como
+ficou e registra as decisões tomadas no caminho. O que a fase acrescentou às peças compartilhadas
+está na §35; as rotinas, na §6; a segurança, na §10; a Saúde, a LGPD e a CLI, nas §29 a §31.
+
+Não há integração com banco (a baixa é manual; Pix Automático configurado no banco é só
+informativo) nem emissão de nota pelo sistema (a nota é emitida no Emissor Nacional e registrada
+aqui).
+
+### Onde fica
+
+- **Schema:** `src/server/db/schema/finance.ts` (12 tabelas: contas, categorias, perfil de
+  cobrança do cliente, fee e valores do fee, notas, títulos, recebimentos, arquivos, links de
+  cobrança, histórico de cobrança e histórico do financeiro), relações no fim de `relations.ts`,
+  migration `drizzle/0010_financeiro.sql` com os triggers escritos à mão no fim. Enums em
+  `src/shared/enums/finance-*.ts`.
+- **Regras puras:** `src/shared/rules/finance.ts` (limites, datas e competência, categorias-modelo,
+  vencimentos de fee, parcela e cartão, fee, situação mostrada, parcelamento, recebimento e
+  estorno, link e pausa, régua, boleto, WhatsApp, `FINANCE_MESSAGES`), `finance-core.ts`
+  (mensagens dos casos de uso, tipos e tetos dos arquivos), `finance-recurrence.ts` (plano do
+  gerador e prévia, reajuste, encerramento, avisos), `finance-daily.ts` (agendador, trava,
+  batimento, resumo), `finance-charge.ts` (estado da página do link, janela da régua, "Falar no
+  WhatsApp" de quem paga, `CHARGE_MESSAGES`), `finance-cashflow.ts` (saldos, realizado, projeção,
+  imposto, simulação, margem), `finance-export.ts` (CSV), `finance-from-quote.ts`
+  (materialização), `finance-lgpd.ts`, `finance-restore.ts`, `finance-health.ts` e
+  `pix-brcode.ts` (chave Pix, BR Code, CRC16, máscara). Dinheiro: o fim de `money.ts`
+  (`splitCents`, `splitWithDownPayment`, `formatCentsCsv`). Zod em
+  `src/shared/schemas/finance.ts` e `finance-files.ts`; formas e textos das telas em
+  `src/shared/finance-view.ts`, `finance-screens.ts` (`FINANCE_SCREEN_TEXT`) e
+  `finance-payment-screens.ts` (`PAYMENT_SCREEN_TEXT`).
+- **Servidor:** `src/server/modules/finance/` — núcleo (`records`, `events`, `shared`,
+  `settings`, `accounts`, `categories`, `defaults`, `profiles`, `entries`, `payments`,
+  `invoices`, `files`), fee e rotina (`recurrences`, `generator`, `recurrence-alerts`, `check`,
+  `daily`), cobrança (`charge-links`, `charge`, `charge-public`, `charge-mail`, `reminders`,
+  `pix-qr`), leitura (`queries`, `cashflow`, `export`, `export-request`, `dashboard`), orçamento
+  (`from-quote`), LGPD, guarda e Saúde (`lgpd`, `restore`, `health`) e telas (`form-actions`,
+  `pages`, `payment-pages`, `payment-file-response`). Server Actions finas em
+  `src/app/_actions/finance.ts` e `finance-payments.ts`.
+- **E-mails:** `src/server/mail/templates/finance-definitions.ts` + `finance-mails.tsx`
+  (`finance-pix-key-changed`, `finance-receipt`), `finance-recurrence-{definitions.ts,mail.tsx}`
+  (`finance-recurrence-alert`) e `finance-charge-{definitions.ts,mails.tsx}` (`finance-charge`,
+  `finance-charge-reminder`, `finance-payer-notified`).
+- **Telas:** `src/app/painel/financeiro/**` (Resumo, `receber`, `pagar`, `novo`,
+  `titulos/[ulid]`, `fees`, `fees/novo`, `fees/[ulid]`, `fluxo`, `margem`, `notas`, `exportar`,
+  `configuracoes`), a seção do cliente (`id="financeiro"`), o bloco "Financeiro hoje" do painel, o
+  cartão de Configurações; `src/app/pagar/[token]` (+ `arquivo/[fileUlid]` e o `not-found`);
+  `src/app/portal/pagamentos/**` e o cartão do "Seu painel"; route handlers
+  `/api/financeiro/arquivos/[ulid]` e `/api/financeiro/exportar`. Componentes em
+  `src/components/finance/`.
+- **Worker:** jobs `run-finance-daily` (agendador `financeiro-diario`) e
+  `dispatch-finance-reminders` (agendador `lembrar-cobrancas`), os dois na fila `default`.
+
+### Modelo de dados
+
+- **Título** (`finance_entries`): a receber ou a pagar, com competência (mês), vencimento, valor,
+  `paid_cents` e situação (`open`, `paid`, `canceled`; "Vencido" é só da tela). O a receber tem
+  sempre `code`/`code_year`/`code_seq` (numeração `receivable` no mesmo INSERT) e cliente (salvo
+  anonimizado); o a pagar nunca tem código. Parcelas de um plano dividem `installment_group`.
+- **Recebimento** (`finance_payments`): imutável; só o estorno muda (`voided_at` e `void_reason`
+  uma vez, `voided_by` junto). `finance_payments_guard` compara a linha inteira (coluna nova num
+  ALTER futuro já nasce congelada); DELETE sempre recusado; `recorded_by`/`voided_by` podem virar
+  nulos (pessoa removida).
+- **`lock_version` do título** (`finance_entries_bump_lock_version`): mudar só
+  `reminders_paused`, `reminders_snoozed_until` ou `updated_at` não soma (A.3 item 8: o "Já paguei"
+  do cliente não pode dar 409 a quem edita); qualquer outra coluna soma 1, e o valor que o UPDATE
+  tenta gravar é ignorado. Contas e fee usam o `recjota_bump_lock_version()` genérico.
+- **Nota** (`finance_invoices`): número único entre as emitidas; chave de acesso única entre as
+  emitidas que a têm. A cancelada libera número e chave. Uma nota cobre 1..N títulos do mesmo
+  cliente.
+- **Idempotência** (índices únicos parciais): `(recurrence_id, competence)` do fee; um título por
+  `quote_installment_id`; um fee por `quote_id`; `(entry_id, idempotency_key)` do recebimento;
+  `(entry_id, offset_days, stage_due_on) where kind = 'reminder_email'` do lembrete;
+  `(entry_id, sha256)` do arquivo do título.
+- **Boleto:** `boleto_url` só `https://` com host limpo; linha digitável com 47 ou 48 dígitos.
+- **Cliente com a receber não sai sem a LGPD:** `client_id` é `SET NULL` e o CHECK
+  `finance_entries_client_check` (a receber exige cliente, salvo `anonymized_at`) recusa a cascata
+  com 23514 — de propósito (retenção fiscal; "LGPD, guarda de restauração e Saúde" abaixo).
+- **`finance_events`:** histórico só de inclusão, sem FK, `entity_ulid` anulável, `created_at` por
+  `clock_timestamp()`. `FinanceEventEntity`: `entry`, `payment`, `recurrence`, `invoice`,
+  `account`, `category`, `file`, `charge_link`, `settings`, `client`.
+- **Categorias-modelo** (19, `FINANCE_DEFAULT_CATEGORIES`) ficam em código, não na migration (o
+  `resetDb` faz TRUNCATE): `ensureFinanceDefaults` com `ON CONFLICT DO NOTHING` sem alvo (pula o
+  modelo cujo nome a agência já usou). O sistema só renomeia, nunca arquiva o modelo.
+
+### Permissões e policies
+
+- Owner e admin: o financeiro inteiro (`finance.view` e `finance.manage`); só o owner troca a
+  chave Pix, a alíquota e os lembretes (`settingPolicy.manageFinance`); o admin vê a chave
+  mascarada e os valores.
+- Gestor (`finance.receivables`): vê, cobra e registra contato só no a receber dos clientes
+  vinculados (e o contato de cobrança e os fees deles, só leitura). Não registra recebimento, não
+  estorna, não envia nem remove arquivo, não cria fee, não vê o a pagar, contas, categorias,
+  notas, fluxo, margem nem CSV (403 pela policy em tudo).
+- `client_admin` (`finance.portal`): "Pagamentos" no portal (só o a receber "Mostrar ao cliente no
+  portal", nunca o cancelado; arquivos e notas visíveis). `client_viewer` e criador: nada (403).
+- Título anonimizado: só quem vê todos os clientes vê; mexer nele responde 409 com texto próprio
+  antes do 403 de `finance.manage`. `delete` do título, do recebimento, da nota, do link e do
+  histórico de cobrança é sempre falso (nem o sistema).
+- Acesso direto por ULID carrega sem escopo e responde 403 pela policy; ULID inexistente ou
+  malformado, 404. Filtro de cliente com ULID fora do alcance → lista vazia (nunca outro cliente).
+
+### Núcleo: lançamento, recebimento, nota e arquivos
+
+- **Casos de uso** `(ctx, input)`: Zod → policy → transação com travas na ordem de id →
+  `finance_events`. Nenhum evento guarda e-mail, telefone, observação, descrição, favorecido ou
+  rótulo do job (`entrySnapshot` só leva valores, datas, situação e ULIDs).
+- **Lançamento:** título único ou plano de parcelas (a quantidade inclui o sinal; com uma parcela
+  o sinal não se aplica; parte zerada recusada); intervalos "Todo mês" (mesmo dia; 31 vira o último
+  dia), "A cada 15 dias" e "Toda semana"; código por parcela dentro da transação (rollback devolve
+  o número). Cartão: o vencimento vem da fatura (`cardDueDate`: compra até o fechamento entra na
+  fatura do mês). Editar exige o `lock_version`; cancelar e reabrir pedem motivo.
+- **Recebimento:** total ou parcial, com juros/multa e desconto; o principal precisa ser > 0;
+  título pago devolve `already_paid` com texto próprio; idempotência por `(entry_id,
+  idempotency_key)` (o replay devolve o mesmo recebimento, "Este recebimento já estava
+  registrado."); `expectedPaidCents` divergente → 409; conta arquivada ou de cartão recusada;
+  recibo por e-mail (`finance-receipt`) se o contato pediu. Estorno uma vez só, com aviso quando o
+  título tem nota emitida. Valor novo do título só em aberto e acima do que já entrou.
+- **Nota:** cobre títulos pagos do mesmo cliente; "Nota não exigida" com motivo e desfazer;
+  cancelar com motivo.
+- **Configurações** em `settings` (linha global): `finance.pix`, `finance.tax`,
+  `finance.reminders`; valor ilegível → padrão + `log.warn`. Trocar a chave Pix: só o owner, com a
+  senha (limite `financePixKey`), evento `pix_key_changed` só com a chave mascarada, notificação e
+  e-mail a **todos** os owners ativos. A chave aceita CNPJ alfanumérico (IN RFB 2.229/2024);
+  celular sem "+55" é lido como CPF e a mensagem lembra o "+55".
+- **Arquivos:** envio em um passo pela porta de anexos (`finance_entry`, `finance_invoice`; §35),
+  com `tipo` (boleto, comprovante, PDF e XML da nota, outro) e, no comprovante, `pagamento=<ulid>`
+  de um recebimento do mesmo título (outro → 422). Visíveis por padrão: boleto e PDF da nota (no a
+  receber); comprovante, outros e XML, não. O a pagar nunca fica visível (422). Mesmo SHA-256 no
+  mesmo título → 409. Entrega por `/api/financeiro/arquivos/[ulid]` (policy), sempre anexo
+  `private, no-store`.
+
+### Fee mensal e rotina diária
+
+- **Gerador** (`generateRecurrenceEntries`): trava o fee (`FOR UPDATE`; na rotina, `SKIP
+  LOCKED`), confere os meses que já têm título **antes** de pegar o número (nada de número
+  queimado) e só avança o cursor (`WHERE next_competence < novo`). Cada parcela: a receber, em
+  aberto, código do ano, categoria, conta e forma do fee, visível no portal, descrição
+  "{descrição do fee} — {mês}".
+- **Criar** gera na mesma transação as parcelas da janela ("hoje" pelo relógio do banco); primeiro
+  mês no passado gera desde ele (a prévia mostra quais). Categoria de receita; conta de cartão
+  recusada.
+- **Cliente arquivado:** o fee não gera nem avisa; ao desarquivar, os meses que ficaram para trás
+  saem na rotina seguinte (arquivar não é pausar; para não cobrar, pausar antes).
+- **Pausa sem retroativo** (F-D16): retomar pula o cursor para o mês atual e já gera a janela.
+- **Reajuste:** a linha de valor do mês; títulos em aberto e sem recebimento da competência em
+  diante passam ao valor vigente de cada mês (`amount_changed` em cada um); os com recebimento
+  parcial ficam e voltam listados (a tela pergunta antes). Mesmo valor, antes do primeiro mês ou
+  acima do teto → 422. Percentual > 0 (meio para cima); reajuste para baixo entra como valor novo.
+- **Encerrar:** status `ended` e `ends_on` = último mês; se esse mês ainda não foi gerado, as
+  parcelas que faltam saem já (a "última parcela" sempre existe; por isso o último mês vai no
+  máximo 24 meses à frente). Com a caixa marcada, os títulos em aberto depois dele saem cancelados
+  ("Fee encerrado em {mês}."). Encerrado não muda mais. Não há "editar fee": renovar é criar outro.
+- **Avisos de 30 dias** (reajuste e fim): reivindicados por competência com `UPDATE … IS DISTINCT
+  FROM … RETURNING`; vão a quem tem `finance.manage` (notificação com `client_ulid`, e-mail
+  `finance-recurrence-alert` com `clientUlid`, push a quem recebe push da agência). Fee pausado
+  ainda avisa.
+- **Rotina `financeiro-diario`** (06:17 de Recife): (1) lista da guarda pendente ou ilegível → sai
+  sem fazer nada e sem tocar no batimento; (2) gera os fees, um por transação (até 1.000);
+  (3) avisos; (4) rede de segurança da materialização dos orçamentos liberados; (5) conferência;
+  (6) batimento `financeiro` (`ok`, `parcial` quando um fee ou aviso falhou, `divergencia` quando a
+  conferência achou algo; resumo só com contagens; nunca anda para trás). Trava de sessão
+  `finance-daily` (a mesma do `finance:daily`): a segunda execução devolve `busy`.
+- **Conferência** (`checkFinanceIntegrity`): Σ principal não estornado = `paid_cents`; `paid_on` =
+  data do último recebimento não estornado; situação coerente; numeração do `receivable`. Desvio de
+  H.8: só é divergência o maior código **passar** do contador (`sequence_behind`) ou faltar o
+  contador do ano (`sequence_missing`); contador à frente acontece por desenho (a LGPD apaga o
+  título sem recebimento que tinha o último número; a guarda reaplica o piso). Log só com tipos,
+  contagens, ULIDs e anos.
+
+### Cobrança
+
+- **Folha "Cobrar"** (casos de uso em `charge.ts`): "Cobrar no WhatsApp" (texto com o link novo),
+  "Copiar código Pix para colar no WhatsApp", "Enviar por e-mail" (limite `chargeEmail`, 10 por
+  hora por título), "Copiar link", "Registrar contato", "Pausar lembretes"/"Retomar lembretes" e
+  "Revogar links". O link e o código Pix só existem no retorno das ações, nunca no HTML. Cliente
+  arquivado não recebe link novo (409 com o texto que manda reativar).
+- **Link `/pagar/<token>`:** validade `max(vencimento, hoje) + 60 dias` no fim do dia de Recife;
+  abertura contada no máximo uma a cada 10 min (robô de prévia não conta). Pago não revoga (a
+  página diz "Pago em …" e mostra a nota visível); vencido mostra "indisponível" mesmo pago (o
+  vencimento do link é limite de segurança). Ordem dos estados: cliente arquivado → revogado →
+  vencido → cancelado → pago → em aberto. Limites: 60 por hora por IP e 120 por hora por link
+  (página, arquivo e "Já paguei"); "Já paguei" 3 por hora por link (no portal, por título e
+  pessoa) e 20 por hora por IP; estourou → estado `rate_limited` com o texto, sem 500.
+- **Pix:** `chargePixBlock` monta o BR Code (chave das configurações, valor = **saldo** de agora)
+  e o QR no servidor (`pix-qr.ts`: `encode` do `uqr` com ECC M e borda 4 → um `<path>` SVG, fundo
+  branco fixo, `role="img"`, `aria-label` com o valor; ver §14); erro de montagem → sem bloco, log
+  com ULID. Nome e cidade do BR Code: fora de `[A-Z0-9 ]` vira espaço, cortado em 25/15. O
+  recebedor mostrado ("Confira o nome no app do banco") é o nome como o banco mostra e o CNPJ de
+  Configurações › Comercial só quando válido (`agencyReceiverDocument`, decisão C-D16); sem chave
+  Pix, o aviso "O Pix desta cobrança não está disponível agora…".
+- **Ordem das travas:** título (`FOR UPDATE`) → link → evento de cobrança → cliente (leitura). Na
+  régua, o título é travado com `SKIP LOCKED` e a reivindicação do estágio é o último passo
+  (`INSERT … ON CONFLICT DO NOTHING RETURNING` com o link já emitido; se outra execução ganhou, a
+  transação inteira é desfeita, link junto).
+- **E-mail que não entrou na fila** (Redis fora): na cobrança manual, o registro vira
+  `not_queued`, o link que ninguém recebeu é revogado e a tela diz que nada foi enviado (503); na
+  régua, `not_queued` ("Não enviado" no histórico) e o estágio não volta (a agência cobra pela
+  folha).
+- **Pausar lembretes** grava só as colunas da pausa (sem `updated_by`, que somaria a versão);
+  quem pausou vai no histórico. `reminders_snoozed_until` é inclusivo (o último dia sem lembrete).
+  A pausa é só da régua: "Enviar por e-mail" continua funcionando.
+- **"Já paguei"** (link e portal): grava `payer_notice` (recado e, só pelo link, o IP), adia a
+  régua até hoje + 3 (nunca encurta uma pausa maior), grava o evento com
+  `{ remindersSnoozedUntil, payerNotice: true }` e avisa `finance.manage` e os gestores vinculados
+  (notificação `FinancePayerNotified`, e-mail e push com `clientUlid`). Não registra recebimento.
+  No portal, pago → 409 e cancelado → 410, conferidos com o título travado.
+- **Descarte no envio:** `finance-charge` e `finance-charge-reminder` levam `entryUlid` e
+  `linkUlid`; o `processSendMail` relê e descarta (log só com ids) se o título sumiu, não está em
+  aberto, o cliente foi arquivado ou o link foi revogado, venceu ou é de outro título — e, **só no
+  lembrete**, se os lembretes estão pausados ou adiados (desvio da letra de H.8: quem clicou
+  "Enviar por e-mail" quis mandar agora).
+- **Régua `lembrar-cobrancas`** (09:10 de Recife): 3 dias antes, no dia, 3 e 10 dias depois
+  (configurável); candidatos com e-mail de cobrança e lembretes ligados, na janela de vencimentos
+  que ainda podem ter estágio devido (`reminderDueWindow`); estágios por **vencimento**
+  (`stage_due_on`: mudar o vencimento reabre a régua); nenhum estágio com mais de 2 dias de
+  atraso, e o "−3" e o "no dia" não saem depois do vencimento; até 1.000 títulos por execução. O
+  lembrete revoga o link de lembrete anterior do mesmo título (`reissued`).
+
+### Consultas, fluxo, margem e CSV
+
+- **Somas no SQL** (`coalesce(sum(…), 0)` + `assertCents`) entregues às regras puras, que decidem:
+  cartão sem saldo, conta sem saldo inicial "indisponível", resultado sem retirada nem aporte,
+  semanas, vencidos fora da soma, imposto, simulação e margem. "Hoje" é sempre `agencyToday`.
+- **Conta "não é da empresa"** fica fora do "Saldo hoje", da projeção e da simulação; o realizado,
+  a margem e a base do imposto contam tudo.
+- **Projeção 30/60/90:** semanas de segunda a domingo (a primeira começa hoje); vencidos numa
+  linha própria (com "Contar vencidos na projeção", entram na primeira semana e na base do
+  imposto). Fora: o a receber anonimizado, fee pausado ou encerrado, fee de cliente arquivado. O
+  fee virtual nasce do cursor (nunca conta em dobro um título já gerado). Provisão do imposto no
+  dia do DAS do mês seguinte (F-D17); título de imposto já lançado para o mês tira a provisão;
+  alíquota não informada → "indisponível", nunca imposto zero. Simulação de atraso por cliente,
+  sem gravar nada.
+- **Margem:** percentual sobre a receita líquida (recebido − devoluções), em pontos-base; só
+  despesas do tipo despesa ligadas ao cliente entram.
+- **Listas:** A receber e A pagar abrem em "Em aberto"; os filtros de vencimento forçam "em
+  aberto"; em aberto pelo vencimento, o resto do mais recente ao mais antigo.
+- **CSV** (`/api/financeiro/exportar?de=&ate=&tipo=movimentos|titulos` e `finance:export`):
+  movimentos pela data do crédito, sem estornados; títulos pela competência, cancelados inclusive,
+  com a observação interna. Valores positivos com a coluna "Entrada ou saída"; `csvText` em toda
+  célula de texto; campo com espaço sai entre aspas; BOM e `;` (abre no Excel com vírgula
+  decimal). Rota: sem sessão → login voltando para cá; usuário do cliente → `/portal`; gestor →
+  403; período inválido → página 422 própria ("Não deu para gerar o CSV", com "Voltar para
+  Exportar"). Data inexistente (30/02) não chega a `daysBetween` (o Zod sai cedo).
+
+### Do orçamento liberado ao financeiro
+
+- `onQuoteBillingReleased` (§37) roda `materializeReleasedQuote` num SAVEPOINT dentro do aceite,
+  da última assinatura e da conversão do contato: se o financeiro falhar, o aceite vale do mesmo
+  jeito (só `quote_id` no log) e a rede de segurança da rotina diária tenta de novo (passo 4, com
+  `SKIP LOCKED`; falha de um orçamento não para os outros; o resumo conta só quando N > 0).
+- **Idempotência:** com o orçamento travado, confere o título da parcela e o fee do orçamento
+  antes de pegar o número; chamar duas vezes não cria nada nem queima número.
+- **Parcelas** viram títulos na categoria de sistema `projeto` (mais de uma → `installment_group`
+  = ULID do orçamento e "n de N" pela ordem do plano). A parcela **"na entrega"** não vira título:
+  fica em "Parcelas aguardando data" até "Definir vencimento" (`setInstallmentDueDate`, só quem tem
+  `finance.manage`; o gestor vê o texto "Quem define o vencimento é o financeiro da agência.").
+- **Fee do orçamento** em `fee_mensal`, nunca retroativo: o primeiro mês é no mínimo o da
+  liberação (e o seguinte, se o vencimento daquele mês já passou); valores e fim contados do
+  início do contrato; itens mensais com prazo viram degraus em `finance_recurrence_amounts`; fee
+  já terminado antes da liberação não vira recorrência.
+- **Ator:** aceite pelo link e rotina sem pessoa (origem `link`/`rotina`); aceite no portal, a
+  pessoa do cliente (origem `portal`); conversão e "Definir vencimento", a pessoa da agência.
+- Orçamento cancelado **depois** de liberado mantém os títulos (baixa ou cancelamento manual;
+  PENDENCIAS).
+
+### LGPD, guarda de restauração e Saúde
+
+- **Retenção fiscal na exclusão:** fica, sem o nome, o a receber com **qualquer** recebimento
+  (mesmo estornado: o recebimento é imutável e a FK é `restrict`) ou com nota; o resto do a
+  receber do cliente sai com links, histórico de cobrança e arquivos. A anonimização limpa
+  `client_id`, põe "Cliente excluído" no favorecido e o rótulo da categoria na descrição, apaga
+  observação, rótulo do job e boleto, e grava `anonymized_at`. Ficam (para revisar) o motivo do
+  cancelamento e da nota não exigida, a observação e o motivo do estorno do recebimento
+  (imutáveis) e a observação dos impostos da nota — texto livre da agência que pode citar o
+  cliente. O título anonimizado em aberto continua em aberto (literal da H.9), fora da projeção e
+  da régua.
+- **Arquivos das notas** (inclusive de nota cancelada) são **copiados** para
+  `agencia/financeiro/<ano da emissão>/notas/` dentro da transação, antes de a pasta do cliente
+  sair (se a exclusão desfizer, sobra uma cópia órfã, sobrescrita na próxima tentativa); SHA-256
+  diferente ou original ausente só geram aviso no log (só ULID).
+- **Evento `client_erased`** só com contagens e só se havia financeiro; origem painel, CLI ou
+  restauração. Exclusão × recebimento: com os títulos na ordem de travas, o "Registrar
+  recebimento" que chega durante a exclusão espera e recebe 404; sem impasse.
+- **Exportação:** oito JSON e a pasta `financeiro/` (§30); o gestor não recebe as notas; o
+  histórico de cobrança sai com IP e navegador (dados do titular); o a pagar não entra.
+- **Guarda de restauração** (`finance-restore.ts`, `restore.ts`): o before-restore lista
+  `settled` (títulos com recebimento não estornado registrado depois do ponto), `created` (títulos
+  criados depois) e `voided` (recebimentos de antes estornados depois, que voltam a valer no banco
+  restaurado); o after-restore lista para refazer, desativa os links válidos dos títulos recebidos
+  (o cliente abriria o Pix de algo que já pagou), adia os lembretes por 7 dias (nunca encurta) e
+  grava `restored_after_backup` só quando algo mudou. `RevokedAccess.financeChargeLinks` = links
+  emitidos ou revogados depois do ponto (motivo `restore`), opcional para as listas antigas
+  continuarem válidas. `posts:laravel-rollback` recusa com qualquer título, fee ou nota, dizendo
+  quantos títulos e recebimentos ficam só no banco novo e como exportar (`finance:export`); com
+  `--aceito-perder-financeiro`, avisa e segue.
+- **Saúde:** "Rotina do financeiro" e "Conferência do financeiro" (§29).
+
+### Telas
+
+- **Navegação:** "Financeiro" depois de Comercial (ícone `Wallet`, fora da barra de baixo do
+  celular); `CAN_OPEN.finance` = agência com `finance.view` ou `finance.receivables`. No portal,
+  "Pagamentos" (`menuOnly`, entre Fotos e Contratos) para quem tem `finance.portal`.
+- **Abas como chips** (Resumo, A receber, A pagar, Fee mensal, Fluxo, Margem, Notas, Exportar e
+  Configurações), roláveis no celular, a atual com `aria-current`: desvio pequeno de H.7, que fala
+  num menu "Mais" — assim a aba ativa fica visível e tudo funciona sem JavaScript. O gestor não tem
+  abas: `/painel/financeiro` vai para A receber, que se chama "A receber".
+- **Primeira abertura:** "Seu financeiro começa aqui." com "Cadastrar conta" e "Configurar Pix".
+  As categorias-modelo nascem na primeira tela de quem lança (Resumo, "Novo a receber", "Novo a
+  pagar", "Novo fee mensal" e Configurações do financeiro: `ensureFinanceDefaultsIfMissing`, uma
+  leitura barata que só grava sem modelo nenhum). **Achado do e2e F4-13:** antes só o Resumo sem
+  conta e sem título criava os modelos; quem entrava por Configurações › Financeiro, cadastrava a
+  conta e ia ao fee encontrava "Categoria" sem opção, para sempre. Teste: "owner que começa por
+  Configurações › Financeiro …" em `tests/integration/finance/pages.test.ts`.
+- **Aviso depois de criar:** lançar e criar fee redirecionam com o texto exato ("3 parcelas
+  criadas.", "Fee criado. 2 parcelas já estão em A receber.") num retorno de leitura única; com o
+  Redis fora, a chave fixa de `PANEL_NOTICES`.
+- **Fee novo** em `/painel/financeiro/fees/novo` (H.7 não listava rota; `?cliente=` vindo da seção
+  do cliente), com a prévia das parcelas que "Vão ser criadas agora".
+- **Recebimento:** o formulário usa JavaScript (o comprovante vai depois, pela porta de anexos); a
+  chave de idempotência é um UUID gerado no render do servidor (cada abertura tem a sua; o duplo
+  clique repete a mesma); o resumo vivo usa a mesma conta do caso de uso; o valor já vem com o
+  saldo; sem conta cadastrada, o aviso e o botão desligado.
+- **Notas:** "Registrar nota emitida" é por cliente (`/painel/financeiro/notas?cliente=`): os
+  títulos pagos sem nota vêm marcados, o valor vem com a soma e "Dados para copiar" traz tomador,
+  CPF/CNPJ, valor, descrição e competência. "Abrir Emissor Nacional ↗" vai a
+  `https://www.nfse.gov.br/EmissorNacional` (confirmar com o contador). PDF e XML vão na própria
+  nota. **Achado do e2e F4-13:** registrar a nota do último título sem nota troca a seção pelo
+  estado vazio e o formulário sumia com a mensagem de sucesso; agora `FinanceForm` tem
+  `successOnPage` (o `InvoiceForm` usa), que leva o sucesso ao aviso do topo (`page-success`, foco
+  em `page-feedback`) pelo `onResult` do `useConnectedActionState`.
+- **Fluxo:** realizado em cartões por mês (cabe a 320 px), projeção por semana com "Saldo
+  negativo" em REC RED e texto, simulação num formulário GET.
+- **Painel inicial:** "Financeiro hoje" só para quem tem `finance.view` e só com algo vencendo hoje
+  ou vencido; usa "Cobranças vencidas", nunca "Atrasados". Selo "Vencido" em REC RED sempre com
+  texto.
+- **Configurações:** a tela fica em `/painel/financeiro/configuracoes`; Configurações do painel
+  tem só o cartão que leva para lá (A.18).
+- **Página `/pagar/<token>`:** `PublicShell` com "COBRANÇA 2026/0123", saldo e vencimento, "Pagar
+  com Pix" (código, "Copiar código Pix", "Ver QR Code" num `<details>` no celular e aberto a
+  partir de 640 px), boleto ("Abrir boleto", "Copiar linha digitável", "Baixar boleto (PDF)"), "Já
+  paguei, avisar a RecJota" e "Falar no WhatsApp" (o número de `SITE.whatsapp`); pago, cancelado,
+  link sem validade, limite e serviço fora com o próprio texto. Redis fora: a tela "Não
+  conseguimos abrir a cobrança agora" em HTTP 200 (página do App Router só troca o status por
+  `notFound()`/`forbidden()`); os downloads respondem 503 de verdade. A página não traz o token no
+  HTML; só os links de download do próprio título levam o token no caminho (é o endereço que a
+  pessoa já abriu). Pelo link, o que não é visível dá 404.
+- **Portal "Pagamentos":** abas "Em aberto", "Pagos" (12 meses) e "Notas fiscais", com contagem e
+  estado vazio; detalhe com o mesmo bloco do Pix e "Já paguei"; cartão no "Seu painel" ("Você tem N
+  pagamento(s) em aberto", "Ver pagamentos") ou o link discreto "Ver pagamentos e notas fiscais".
+  Arquivo de outro cliente, oculto ou cancelado → 403 pela policy; arquivo de outro título
+  pendurado no ULID ou sumido do disco → 404.
+- **`CopyButton.manualMessage`:** com o código à vista, a cópia recusada só manda tocar e segurar
+  (sem repetir o texto num campo).
+
+### Decisões registradas
+
+- **Régua no fim do dia do vencimento** (`endOfAgencyDay`): com o prazo no começo do dia, o
+  `dueReminderStage` descartaria o "no dia". Estágios às 09:10; 2 dias de atraso aceito.
+- **Histórico em `finance_events`**, não em `activity_log` (A.6 vale sobre H.5).
+- **Pastas por direção:** o a receber sai com o cliente; o a pagar fica em `agencia/` pelo ano
+  da competência.
+- **Arquivos separados** para a cobrança (`charge-links`, `charge`, `charge-public`,
+  `charge-mail`, `reminders`) e textos das telas de pagamento em `finance-payment-screens.ts`:
+  menos conflito entre as frentes paralelas.
+- **Gestor cobra mas não recebe** e não vê o a pagar (H.4).
+- **"Mais" como chips** (Telas) e **fee novo com rota própria**.
+- **CNPJ do recebedor** só de Configurações › Comercial e só quando válido (C-D16): o CNPJ do
+  material da marca não fecha o dígito verificador.
+- **Projeção sem fee pausado, encerrado ou de cliente arquivado**, e sem o anonimizado.
+- **`posts:laravel-rollback` recusa com financeiro** (A.15 vence a H.9).
+- **Categorias-modelo em código e na primeira tela de quem lança**; **sucesso no aviso do topo**
+  quando o formulário some (achados do e2e, Telas).
+
+### Testes
+
+- Unitários: `tests/unit/finance/*` (regras, dinheiro, BR Code com os vetores de CRC `29B1`,
+  `1D3D` e `E08F`, QR, régua −3/0/+3/+10 às 09:10 de Recife, recorrência, fluxo, CSV,
+  materialização, LGPD/guarda/Saúde, telas, Zod, enums), `tests/unit/enums/webapp-permission.test.ts`
+  (matriz H.4), `tests/unit/authz/finance-policies.test.ts`, `tests/unit/mail/finance-*.test.ts`,
+  `tests/unit/jobs/finance-daily.test.ts` e os de navegação.
+- Integração (`tests/integration/finance/`): `schema` (cada CHECK e trigger violado por SQL
+  direto), `defaults`, `accounts`, `entries`, `payments`, `invoices`, `races` (baixa dupla,
+  estorno × baixa, 50 títulos em paralelo sem buraco nem repetição, rollback que devolve o
+  número), `tenancy`, `settings`, `files`, `recurrences`, `daily`, `charge-link`, `payer`,
+  `reminders`, `queries`, `cashflow`, `margin`, `export`, `from-quote`, `lgpd`, `cli`, `system`,
+  `pages` e `payment-pages`; mais `tests/integration/lgpd/{erase-lock-order,export,export-races}.test.ts`.
+- E2E (celular e desktop, duas vezes seguidas no F4-13, `--workers=1`, porta própria):
+  `financeiro-operacao` (lançar, cobrar, receber, estornar; sem rolagem lateral), `financeiro`
+  (owner: conta e Pix com a senha errada e a certa, fee mensal, recebimento parcial, estorno, total,
+  nota com PDF, CSV de movimentos e de títulos; gestor: só A receber dos vinculados, contraste nos
+  dois temas, anel de foco, folha "Cobrar" com Escape devolvendo o foco, 403 no resto e no CSV),
+  `cobranca-publica` (copiar o Pix, QR, "Já paguei" com o adiamento gravado, cópia recusada,
+  estados, boleto pelo link com o PDF e o arquivo só da agência em 404, pago com a nota),
+  `portal-pagamentos` (cartão, detalhe, "Já paguei", `client_viewer` 403, e o fluxo completo: o
+  cliente avisa, a agência registra o recebimento e a nota com PDF, o portal mostra em Pagos e em
+  Notas fiscais) e o bloco "cobrança por link: …" de `cache-cabecalhos.spec.ts` (cabeçalhos do
+  token no 200 e no 404, anexos privados, título sem valor nem cliente, percent-encoding inválido
+  como token inexistente). O seed de pagamento fica em `tests/e2e/payment-helpers.ts`.

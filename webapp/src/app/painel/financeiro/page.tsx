@@ -7,7 +7,7 @@ import { LinkButton } from '@/components/ui/button';
 import { Card } from '@/components/ui/display';
 import { getDb } from '@/server/db/client';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
-import { ensureFinanceDefaults } from '@/server/modules/finance/defaults';
+import { ensureFinanceDefaultsIfMissing } from '@/server/modules/finance/defaults';
 import { assertFinanceArea, financeNotice } from '@/server/modules/finance/pages';
 import { getFinanceSummary } from '@/server/modules/finance/queries';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
@@ -34,8 +34,10 @@ export async function generateMetadata(): Promise<Metadata> {
  * `/painel/financeiro` (ESPEC-FASES-2-4, H.2.2-A e H.7): o Resumo de owner e admin — "A receber até
  * domingo", "Vencidos" (REC RED com texto), "Saldo hoje (empresa)" ("indisponível" + **Informar
  * saldos das contas** sem saldo inicial) e "Sem nota", com as listas do que vence até domingo e dos
- * vencidos. A primeira abertura cria as categorias-modelo (`ensureFinanceDefaults`) e mostra "Seu
- * financeiro começa aqui." O gestor (só `finance.receivables`) vai para A receber; o criador → 403.
+ * vencidos. Quem lança e ainda não tem as categorias-modelo as recebe aqui
+ * (`ensureFinanceDefaultsIfMissing`, como nos formulários e nas configurações); a primeira abertura
+ * mostra "Seu financeiro começa aqui." O gestor (só `finance.receivables`) vai para A receber; o
+ * criador → 403.
  */
 export default async function FinanceSummaryPage({ searchParams }: { searchParams: Query }) {
   const ctx = await requireAgencyContext();
@@ -45,8 +47,8 @@ export default async function FinanceSummaryPage({ searchParams }: { searchParam
     redirect(FINANCE_ROUTES.receivables());
   }
   const summary = await withPageErrors(() => getFinanceSummary(ctx));
-  if (summary.firstRun && access.canManage) {
-    await ensureFinanceDefaults(getDb());
+  if (access.canManage) {
+    await ensureFinanceDefaultsIfMissing(getDb());
   }
   const notice = await financeNotice(ctx, query);
   const actions = access.canManage ? (

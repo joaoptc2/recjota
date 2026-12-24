@@ -120,6 +120,12 @@ deixaram estão em `docs/PENDENCIAS.md` ("Fase 3 — Comercial").
 
 ### Fase 4: Financeiro
 
+**Feita** (ARQUITETURA §35 e §38; uso no MANUAL, seção 20). Antes da primeira cobrança real, o
+Proprietário cadastra a chave Pix e o nome do recebedor nas configurações do financeiro (e confere
+numa cobrança de teste), informa a alíquota e o dia do DAS que o contador usa, e o contador confirma
+o endereço do Emissor Nacional. O que ficou para depois, de propósito, e o que as frentes deixaram
+estão em `docs/PENDENCIAS.md` ("Fase 4 — Financeiro").
+
 - **Contas e categorias.** Banco PJ, caixa e cartão. "Retirada dos sócios" fica
   separada de despesa.
 - **Lançamentos a receber e a pagar.**

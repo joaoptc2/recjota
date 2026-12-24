@@ -54,6 +54,10 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
   cadastra o número real antes do primeiro envio; sem ele, nenhum orçamento ou contrato sai. Um
   banco que já tinha gravado o CNPJ do material da marca (que não fecha o dígito verificador)
   mostra o aviso até alguém salvar o número certo.
+- **Senha do papel do banco.** Antes da primeira subida com a migration 0011 (revisão C16),
+  preencher `APP_DB_PASSWORD` no `.env` (DEPLOY, seção 4): o `migrate.js` cria o papel
+  `app_recjota` (só leitura e escrita de linhas, sem DDL) e o `web` e o `worker` passam a usá-lo.
+  Sem ela, o `docker compose up -d` recusa subir.
 
 ### Deixado pelas frentes da Fase 3 (revisão C15/C16 ou depois)
 
@@ -90,6 +94,25 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
   passa sem a caixa (a caixa é aviso, não trava).
 - **Orçamento cancelado depois de liberado** mantém os títulos já gerados no financeiro (a baixa
   ou o cancelamento é manual). Automatizar só se a RecJota pedir.
+- **Teto de desafios travados (C15-08, baixa).** Falta um teto acumulado por signatário ou link
+  (por exemplo 3 desafios travados em 24 h) que suspenda o link, grave evento na trilha e avise a
+  equipe. Pede um motivo novo de revogação (`CommercialLinkRevokedReason`), tipos novos de evento e
+  de notificação, a tela de "link suspenso" e a decisão de quanto tempo a suspensão dura. Até lá
+  valem os limites atuais: 6 envios de código por hora por e-mail, 3 a cada 15 min por link, 20
+  verificações a cada 15 min por IP e 5 tentativas por desafio.
+- **Cadeia da trilha sem chave.** A cadeia é SHA-256 sem chave. Com o papel do banco só com DML e
+  as guardas de `DELETE`/`UPDATE` (revisão C16), recalcular a cadeia exige o dono do banco. Um HMAC
+  (`deriveKey('commercial-chain')`) ou a publicação periódica do último hash fora do banco fecharia
+  também esse caso.
+- **Condição gigante no PDF.** Cada bloco de condição tem `break-inside: avoid`; uma condição
+  sozinha maior que uma página ainda pode deixar as assinaturas sozinhas na última página. O
+  conteúdo realista (sugeridas + 5 a 8 itens a mais) está coberto pelo teste; dividir a condição
+  longa em blocos menores fica para quando aparecer um caso real.
+- **Corridas semânticas em par.** Aceite × nova versão, × cancelamento, × vencimento às 23:59:59 e
+  × exclusão LGPD seguem testados em sequência. Com a trava do orçamento e da versão eles se
+  serializam; o teste da ordem de travas prova a ordem, não cada par ao mesmo tempo.
+- **e2e da conversão por vínculo.** Contato → cliente que já existe está coberto pela integração
+  (`tests/integration/commercial/leads.test.ts` e `pages.test.ts`), não pelo e2e.
 
 ### Depois (fora do escopo da Fase 3; ESPEC-FASES-2-4 G.1 e G.12)
 
@@ -107,6 +130,66 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
 - Testemunhas e carimbo de tempo RFC 3161 (hoje: hora do Postgres + NTP + e-mail com o hash às
   partes, decisão D16).
 - Código por SMS para quem não usa e-mail (hoje: aceite informado pela agência).
+
+## Fase 4 — Financeiro
+
+### Antes de usar com clientes
+
+- **Link do Emissor Nacional.** "Abrir Emissor Nacional ↗" (Registrar nota emitida) vai a
+  `https://www.nfse.gov.br/EmissorNacional` (`FINANCE_SCREEN_ROUTES.emissorNacional`, em
+  `src/shared/finance-screens.ts`). Confirmar o endereço com o contador antes da primeira nota.
+- **Chave Pix e recebedor.** O Proprietário cadastra a chave, o nome do recebedor e a cidade na
+  parte "Chave Pix" das configurações do financeiro (pede a senha). O CNPJ que a página de
+  cobrança mostra para conferir o recebedor vem de Configurações › Comercial; sem ele, a página
+  mostra só o nome. Conferir nome e chave numa cobrança de teste, pagando pelo aplicativo do banco
+  antes de mandar o primeiro link a um cliente.
+- **Alíquota e dia do DAS.** A provisão de imposto do fluxo de caixa usa a alíquota efetiva e o
+  dia do DAS que o contador informar (parte "Imposto" das configurações do financeiro); sem a
+  alíquota, a provisão aparece como indisponível.
+
+### Deixado pelas frentes da Fase 4
+
+- **Título anonimizado em aberto.** Na exclusão LGPD, o a receber que fica (com recebimento,
+  mesmo estornado, ou com nota) continua em aberto se não foi quitado (literal da H.9). A projeção
+  já o tira e a régua não o alcança (sem cliente). Decidir se a tela oferece "Cancelar" para ele
+  ou se a exclusão o cancela.
+- **Texto livre que fica na anonimização.** A exclusão limpa nome, descrição, observações, rótulo
+  do job e boleto, mas ficam `cancel_reason`, `invoice_waived_reason`, a observação e o motivo do
+  estorno dos recebimentos (imutáveis) e `taxes_note` da nota: texto da agência que pode citar o
+  cliente. Revisar com o advogado se algum deles precisa sair.
+- **"Mais" do financeiro.** "Exportar" e "Configurações" ficam como os dois últimos chips da
+  barra de abas, não num menu "Mais" (H.7): assim a aba atual continua visível e tudo funciona sem
+  JavaScript. Se a RecJota preferir o menu, é só trocar a renderização em `FinanceTabs`.
+- **"Registrar recebimento" pede JavaScript.** O formulário do recebimento usa JavaScript (resumo
+  vivo e o comprovante, que sobe depois pela rota de anexos ligado ao recebimento); as outras
+  telas do financeiro funcionam com o formulário puro.
+- **`CopyButton` sem teste unitário.** O projeto não tem jsdom; os dois desfechos (copiado e
+  recusado) estão no `cobranca-publica.spec.ts`.
+- **"Falar no WhatsApp" da página de cobrança** usa o número de `SITE.whatsapp`, como as outras
+  páginas públicas, e não um número por agência.
+- **Importador e financeiro sozinho.** O `assertEmpty` do importador só olha as tabelas do
+  Laravel. Um banco com dados só do financeiro da agência (contas, categorias, a pagar sem cliente
+  e sem autor) não é recusado. Não há conflito de chave (o importador não escreve nessas tabelas),
+  então ficou como está.
+- **Plano de volta perde o financeiro.** O Laravel não tem financeiro: o `posts:laravel-rollback`
+  recusa com qualquer título, fee ou nota até receber `--aceito-perder-financeiro`, e o DEPLOY 6.14
+  manda exportar antes com `finance:export`. Os dados exportados não voltam sozinhos se a troca for
+  refeita.
+
+### Depois (fora do escopo da Fase 4; ESPEC-FASES-2-4 H.1 e H.12)
+
+- Multa e juros calculados no título (cláusula da Fase 3 + revisão jurídica); hoje juros, multa e
+  desconto entram à mão no recebimento.
+- Fator R.
+- Transferência entre contas, incluindo pagar a fatura do cartão de uma vez.
+- Comprovante enviado pelo pagador (hoje: "Já paguei, avisar a RecJota" sem anexo).
+- Renegociação de títulos.
+- `.zip` para o contador (hoje: os dois CSV).
+- Recibo e notificação de cobrança em PDF (com `src/server/documents/`).
+- Retirada planejada na projeção e rateio de overhead na margem.
+- Importação de OFX e conciliação (o txid do Pix e o código do título já estão prontos para o
+  casamento).
+- Expurgo do que fica pela retenção fiscal depois dos 5 anos (o primeiro prazo vence em 2031).
 
 ## Fase E — Revisão
 

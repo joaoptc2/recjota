@@ -192,6 +192,7 @@ export function InvoiceForm({
       submitLabel={T.invoiceSave}
       testId="invoice-form"
       resetOnSuccess
+      successOnPage
     >
       {(form) => (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

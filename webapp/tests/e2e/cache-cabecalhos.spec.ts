@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import { seedQuote } from './commercial-helpers';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
 import { GALLERY_PIN, reviewerLastOpenedAt, seedGallery } from './gallery-helpers';
+import { configureE2ePix, seedCharge } from './payment-helpers';
 import { planningClient, suffix } from './planning-helpers';
 
 /**
@@ -33,6 +34,12 @@ import { planningClient, suffix } from './planning-helpers';
  *   cabeçalhos do token) para o caminho com o trecho trocado por `_invalido`, e lá a resposta é a
  *   de um token inexistente — 404 com a página "não encontrado" (200 "Documento não encontrado" no
  *   `/verificar`) e os mesmos cabeçalhos.
+ * - Cobrança (ESPEC-FASES-2-4, A.4, H.2.5 e H.9; passo F4-13): `/pagar/<token>` e os arquivos
+ *   `/pagar/<token>/arquivo/<ulid>` são prefixo de token — `no-referrer`, `X-Robots-Tag`, `DENY`,
+ *   `frame-ancestors 'none'`, `no-store` e nenhum cookie, no 200 e no 404; o arquivo sai como
+ *   anexo, `private, no-store` e `nosniff`; a prévia sem JS não mostra valor nem cliente no título
+ *   (o token aparece no HTML só onde a própria URL já está: os dados de rota do Next e o link de
+ *   download do título); e o percent-encoding inválido responde como um token inexistente.
  */
 
 async function uniquePng(): Promise<Buffer> {
@@ -326,4 +333,53 @@ test('percent-encoding inválido no token (C16, C15-04): /orcamento, /contrato, 
   // No navegador, a verificação mostra o mesmo "Documento não encontrado" de um código inexistente.
   await page.goto('/verificar/%C0%AF');
   await expect(page.getByTestId('verify-not-found')).toBeVisible();
+});
+
+test('cobrança por link: /pagar/ e os arquivos com no-referrer, X-Robots-Tag, DENY, frame-ancestors none, no-store e sem cookie (200 e 404); anexo privado; encoding inválido como token inexistente', async ({
+  page,
+}) => {
+  await configureE2ePix();
+  const charge = await seedCharge({ boleto: true });
+  const expectTokenPage = (headers: Record<string, string>, what: string) => {
+    expect(headers['referrer-policy'], what).toBe('no-referrer');
+    expect(headers['x-robots-tag'], what).toBe('noindex, nofollow, noarchive');
+    expect(headers['x-frame-options'], what).toBe('DENY');
+    expect(headers['x-content-type-options'], what).toBe('nosniff');
+    expect(headers['content-security-policy'], what).toContain("frame-ancestors 'none'");
+    expect(headers['cache-control'], what).toContain('no-store');
+    expect(headers['set-cookie'], what).toBeUndefined();
+  };
+
+  for (const [url, status] of [
+    [`/pagar/${charge.token}`, 200],
+    [`/pagar/${randomBytes(32).toString('hex')}`, 404],
+    [`/pagar/${charge.token}/arquivo/${charge.boletoFileUlid}`, 200],
+    [`/pagar/${charge.token}/arquivo/${charge.hiddenFileUlid}`, 404],
+    [`/pagar/${randomBytes(32).toString('hex')}/arquivo/${charge.boletoFileUlid}`, 404],
+  ] as const) {
+    const response = await page.request.get(url, { maxRedirects: 0 });
+    expect(response.status(), url).toBe(status);
+    expectTokenPage(response.headers(), url);
+  }
+
+  // O arquivo: anexo, privado e sem cache.
+  const file = await page.request.get(`/pagar/${charge.token}/arquivo/${charge.boletoFileUlid}`);
+  expect(file.headers()['content-disposition']).toMatch(/^attachment;/);
+  expect(file.headers()['cache-control']).toBe('private, no-store');
+
+  // A prévia sem JS (o robô do WhatsApp): título genérico, sem valor nem nome do cliente.
+  const html = await (await page.request.get(`/pagar/${charge.token}`)).text();
+  expect(html).toContain('<title>Cobrança — RecJota</title>');
+  expect(html).toMatch(/<meta name="referrer" content="no-referrer"/);
+  expect(html).not.toMatch(/<meta property="og:[^>]*1\.500/);
+  expect(html).not.toMatch(/<title>[^<]*(1\.500|Padaria)/);
+
+  // Percent-encoding inválido: 307 para o trecho trocado e lá o 404 da cobrança, com os cabeçalhos.
+  const hop = await page.request.get('/pagar/%E0%A4%A', { maxRedirects: 0 });
+  expect(hop.status()).toBe(307);
+  expect(new URL(hop.headers().location ?? '', 'http://x').pathname).toBe('/pagar/_invalido');
+  const missing = await page.request.get('/pagar/%E0%A4%A');
+  expect(missing.status()).toBe(404);
+  expectTokenPage(missing.headers(), '/pagar/%E0%A4%A');
+  expect(await missing.text()).toContain('Cobrança não encontrada');
 });

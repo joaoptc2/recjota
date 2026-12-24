@@ -16,7 +16,7 @@ import { remindersSnoozed } from '@/shared/rules/finance';
  * quem pagou às 09:11.
  *
  * A cobrança enviada pela agência ("Enviar por e-mail") não respeita a pausa: a pausa é da régua
- * automática, e quem clicou quis mandar agora (desvio registrado em `docs/_notas/f46.md`).
+ * automática, e quem clicou quis mandar agora (desvio registrado na ARQUITETURA, §38).
  *
  * Devolve o motivo (só para o log, com ids) ou `null` para enviar. Dados tortos (sem ULID) também
  * descartam: e-mail com link de cobrança sem como conferir não sai.
