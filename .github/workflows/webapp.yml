@@ -200,7 +200,12 @@ jobs:
           --health-retries 20
 
     env:
-      CI_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota
+      # Como na VPS (C16, DEPLOY.md seção 4): o migrate.js do web aplica as migrations como o dono
+      # das tabelas (lá o POSTGRES_USER, superusuário da imagem oficial; aqui o superusuário do
+      # service) e cria o papel app_recjota, só leitura e escrita, com que o web, o worker e a CLI
+      # conectam. O DATABASE_URL de app_recjota (CI_DATABASE_URL), com senha aleatória, sai no
+      # passo do web.
+      CI_MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota
       CI_REDIS_URL: redis://localhost:6379
       CI_APP_URL: http://localhost:3000
 
@@ -213,38 +218,99 @@ jobs:
       - name: docker compose config (com o .env.example)
         run: |
           cp .env.example .env
-          # Sem POSTGRES_PASSWORD o compose precisa recusar subir.
-          if docker compose -f docker-compose.yml config -q 2>/dev/null; then
-            echo "::error::docker compose aceitou POSTGRES_PASSWORD vazia."
-            exit 1
-          fi
-          POSTGRES_PASSWORD=ci docker compose -f docker-compose.yml config -q
-          # Todo serviço com rotação de log; web e worker com APP_URL derivado
-          # de APP_DOMAIN e MAIL_DRIVER vazio no .env valendo smtp.
-          POSTGRES_PASSWORD=ci docker compose -f docker-compose.yml config --format json | node -e '
-            const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-            const problems = [];
-            for (const [name, service] of Object.entries(config.services)) {
-              const logging = service.logging ?? {};
-              if (logging.driver !== "local" || !logging.options?.["max-size"]) {
-                problems.push(`${name}: sem rotação de log (logging.driver local com max-size)`);
+          # As duas senhas do banco são obrigatórias e cada recusa é testada sozinha, com a outra
+          # preenchida: POSTGRES_PASSWORD (o dono das tabelas: migrations e backup) e APP_DB_PASSWORD
+          # (o papel app_recjota, só leitura e escrita, com que o web e o worker conectam; DEPLOY.md
+          # seção 4). A recusa tem de ser pela variável vazia, e não pela outra.
+          recusa_sem() {
+            if saida=$(env "$2=ci0outra0senha" docker compose -f docker-compose.yml config -q 2>&1); then
+              echo "::error::docker compose aceitou $1 vazia (com $2 preenchida)."
+              exit 1
+            fi
+            if ! printf '%s\n' "$saida" | grep -q "required variable $1 is missing a value"; then
+              echo "::error::docker compose recusou, mas não pela $1 vazia: $saida"
+              exit 1
+            fi
+            if printf '%s\n' "$saida" | grep -q "required variable $2 "; then
+              echo "::error::docker compose reclamou da $2, que estava preenchida: $saida"
+              exit 1
+            fi
+          }
+          recusa_sem POSTGRES_PASSWORD APP_DB_PASSWORD
+          recusa_sem APP_DB_PASSWORD POSTGRES_PASSWORD
+          # Com as duas preenchidas (diferentes, só letras e números, como pede o .env.example) sobe.
+          export POSTGRES_PASSWORD=ci0dono0senha APP_DB_PASSWORD=ci0app0senha
+          docker compose -f docker-compose.yml config -q
+          # Todo serviço com rotação de log; web e worker com APP_URL derivado de APP_DOMAIN e
+          # MAIL_DRIVER vazio no .env valendo smtp. Banco (C16): web e worker conectam como
+          # app_recjota com a APP_DB_PASSWORD e aplicam as migrations como o POSTGRES_USER com a
+          # POSTGRES_PASSWORD (MIGRATION_DATABASE_URL); o backup roda como o dono. $1: o
+          # POSTGRES_USER esperado. As mensagens não mostram senha.
+          conferir() {
+            docker compose -f docker-compose.yml config --format json | node -e '
+              const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              const owner = process.argv[1];
+              const { POSTGRES_PASSWORD, APP_DB_PASSWORD } = process.env;
+              const problems = [];
+              if (!owner || !POSTGRES_PASSWORD || !APP_DB_PASSWORD || POSTGRES_PASSWORD === APP_DB_PASSWORD) {
+                problems.push("o passo precisa do POSTGRES_USER esperado e de POSTGRES_PASSWORD e APP_DB_PASSWORD preenchidas e diferentes");
               }
-            }
-            for (const name of ["web", "worker"]) {
-              const env = config.services[name].environment;
-              if (env.APP_URL !== "https://app.suaagencia.com.br") problems.push(`${name}: APP_URL=${env.APP_URL}`);
-              if (env.MAIL_DRIVER !== "smtp") problems.push(`${name}: MAIL_DRIVER=${env.MAIL_DRIVER}`);
-            }
-            // O caddy sobe pelo script dos domínios do site e recebe SITE_HOSTS (ARQUITETURA §33).
-            const caddy = config.services.caddy;
-            if (JSON.stringify(caddy.entrypoint) !== JSON.stringify(["/bin/sh", "/usr/local/bin/caddy-start.sh"])) problems.push(`caddy: entrypoint=${JSON.stringify(caddy.entrypoint)}`);
-            if (JSON.stringify(caddy.command) !== JSON.stringify(["run"])) problems.push(`caddy: command=${JSON.stringify(caddy.command)}`);
-            if (caddy.environment.SITE_HOSTS !== "") problems.push(`caddy: SITE_HOSTS=${caddy.environment.SITE_HOSTS}`);
-            if (!caddy.volumes.some((volume) => volume.target === "/usr/local/bin/caddy-start.sh" && volume.read_only)) problems.push("caddy: sem o volume só leitura do caddy-start.sh");
-            if (problems.length > 0) {
-              console.error(problems.join("\n"));
-              process.exit(1);
-            }'
+              for (const [name, service] of Object.entries(config.services)) {
+                const logging = service.logging ?? {};
+                if (logging.driver !== "local" || !logging.options?.["max-size"]) {
+                  problems.push(`${name}: sem rotação de log (logging.driver local com max-size)`);
+                }
+              }
+              const parse = (where, value) => {
+                try {
+                  return new URL(value);
+                } catch {
+                  problems.push(`${where}: não é uma URL de conexão`);
+                  return null;
+                }
+              };
+              const shown = (url) => {
+                const copy = new URL(url.href);
+                if (copy.password !== "") copy.password = "***";
+                return copy.href;
+              };
+              for (const name of ["web", "worker"]) {
+                const env = config.services[name].environment;
+                if (env.APP_URL !== "https://app.suaagencia.com.br") problems.push(`${name}: APP_URL=${env.APP_URL}`);
+                if (env.MAIL_DRIVER !== "smtp") problems.push(`${name}: MAIL_DRIVER=${env.MAIL_DRIVER}`);
+                const runtime = parse(`${name}: DATABASE_URL`, env.DATABASE_URL);
+                const migration = parse(`${name}: MIGRATION_DATABASE_URL`, env.MIGRATION_DATABASE_URL);
+                if (runtime === null || migration === null) continue;
+                if (runtime.username !== "app_recjota") problems.push(`${name}: DATABASE_URL=${shown(runtime)} (o usuário tem de ser app_recjota, só leitura e escrita)`);
+                if (decodeURIComponent(runtime.password) !== APP_DB_PASSWORD) problems.push(`${name}: a senha do DATABASE_URL não é a APP_DB_PASSWORD`);
+                if (migration.username !== owner) problems.push(`${name}: MIGRATION_DATABASE_URL=${shown(migration)} (o usuário tem de ser o POSTGRES_USER, ${owner})`);
+                if (decodeURIComponent(migration.password) !== POSTGRES_PASSWORD) problems.push(`${name}: a senha do MIGRATION_DATABASE_URL não é a POSTGRES_PASSWORD`);
+                if (runtime.password === migration.password) problems.push(`${name}: DATABASE_URL e MIGRATION_DATABASE_URL com a mesma senha, e APP_DB_PASSWORD e POSTGRES_PASSWORD são diferentes`);
+                for (const url of [runtime, migration]) {
+                  if (url.host !== "postgres:5432" || url.pathname !== "/recjota") problems.push(`${name}: ${shown(url)} fora do banco recjota do serviço postgres`);
+                }
+              }
+              const postgres = config.services.postgres.environment;
+              if (postgres.POSTGRES_USER !== owner) problems.push(`postgres: POSTGRES_USER=${postgres.POSTGRES_USER} (esperado ${owner})`);
+              const backup = config.services.backup.environment;
+              if (backup.PGUSER !== owner) problems.push(`backup: PGUSER=${backup.PGUSER} (o backup roda como o dono, o POSTGRES_USER ${owner})`);
+              if (backup.PGPASSWORD !== POSTGRES_PASSWORD) problems.push("backup: o PGPASSWORD não é a POSTGRES_PASSWORD");
+              // O caddy sobe pelo script dos domínios do site e recebe SITE_HOSTS (ARQUITETURA §33).
+              const caddy = config.services.caddy;
+              if (JSON.stringify(caddy.entrypoint) !== JSON.stringify(["/bin/sh", "/usr/local/bin/caddy-start.sh"])) problems.push(`caddy: entrypoint=${JSON.stringify(caddy.entrypoint)}`);
+              if (JSON.stringify(caddy.command) !== JSON.stringify(["run"])) problems.push(`caddy: command=${JSON.stringify(caddy.command)}`);
+              if (caddy.environment.SITE_HOSTS !== "") problems.push(`caddy: SITE_HOSTS=${caddy.environment.SITE_HOSTS}`);
+              if (!caddy.volumes.some((volume) => volume.target === "/usr/local/bin/caddy-start.sh" && volume.read_only)) problems.push("caddy: sem o volume só leitura do caddy-start.sh");
+              if (problems.length > 0) {
+                console.error(problems.join("\n"));
+                process.exit(1);
+              }
+              console.log(`banco: app_recjota no DATABASE_URL, ${owner} no MIGRATION_DATABASE_URL e no backup`);' "$1"
+          }
+          # O POSTGRES_USER do .env.example (recjota) e outro dono: a MIGRATION_DATABASE_URL, o
+          # postgres e o backup acompanham o POSTGRES_USER; o DATABASE_URL continua app_recjota.
+          conferir recjota
+          POSTGRES_USER=ci_outro_dono conferir ci_outro_dono
           rm .env
 
       - name: Caddyfile válido e logs do Caddy sem segredos
@@ -343,14 +409,23 @@ jobs:
             -v "$PWD/scripts/check-runtime-imports.mjs:/tmp/check-runtime-imports.mjs:ro" \
             recjota-webapp:ci /tmp/check-runtime-imports.mjs /app/web
 
-      - name: Web (migrations no start, /api/health/live e /api/health)
+      - name: Web (migrations no start com o dono, app como app_recjota, /api/health/live e /api/health)
         run: |
           KEY=$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))")
           echo "::add-mask::$KEY"
           echo "CI_APP_KEY=$KEY" >> "$GITHUB_ENV"
+          # Senha do app_recjota só com letras e números, como a APP_DB_PASSWORD do .env.
+          APP_DB_PASSWORD=$(node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))")
+          echo "::add-mask::$APP_DB_PASSWORD"
+          echo "CI_APP_DB_PASSWORD=$APP_DB_PASSWORD" >> "$GITHUB_ENV"
+          CI_DATABASE_URL="postgres://app_recjota:$APP_DB_PASSWORD@localhost:5432/recjota"
+          echo "CI_DATABASE_URL=$CI_DATABASE_URL" >> "$GITHUB_ENV"
+          # Banco novo: o papel ainda não existe; quem cria é o migrate.js do web, com o dono.
+          test "$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc "select count(*) from pg_roles where rolname = 'app_recjota'")" = 0
           docker run -d --name web --init --network host \
             -e RUN_MIGRATIONS=1 -e APP_KEY="$KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e MIGRATION_DATABASE_URL="$CI_MIGRATION_DATABASE_URL" \
+            -e REDIS_URL="$CI_REDIS_URL" \
             recjota-webapp:ci
           for i in $(seq 1 45); do
             if curl -fsS http://localhost:3000/api/health/live; then
@@ -374,19 +449,71 @@ jobs:
           test "$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc 'select count(*) > 0 from drizzle.__drizzle_migrations')" = t
           # Banco vazio: o start imprime o link de primeiro acesso com a chave.
           docker logs web 2>&1 | grep -q "Primeiro acesso: $CI_APP_URL/primeiro-acesso?chave="
+          # O migrate.js conferiu o papel do app e não avisou que o app conecta como o dono.
+          docker logs web 2>&1 | grep -q 'Papel do app no banco conferido'
+          if docker logs web 2>&1 | grep -q 'mesmo papel das migrations'; then
+            echo "::error::O web conecta ao banco com o papel das migrations (dono das tabelas)."
+            exit 1
+          fi
+
+      - name: Papel do app no banco (app_recjota em uso e só com leitura e escrita)
+        run: |
+          dono() { PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -v ON_ERROR_STOP=1 -Atc "$1" 2>&1; }
+          app() { PGPASSWORD="$CI_APP_DB_PASSWORD" psql -h localhost -U app_recjota -d recjota -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -Atc "$1" 2>&1; }
+          # $1: dono ou app; $2: o SQL; $3: a saída esperada.
+          igual() {
+            obtido=$("$1" "$2") || true
+            if [ "$obtido" != "$3" ]; then
+              echo "::error::$1: \"$2\" respondeu \"$obtido\" (esperado \"$3\")."
+              exit 1
+            fi
+          }
+          # O migrate.js do web criou o app_recjota sem poder de administração e no grupo
+          # recjota_runtime; as tabelas continuam do dono.
+          igual dono "select rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, pg_has_role(oid, 'recjota_runtime', 'member') from pg_roles where rolname = 'app_recjota'" 'f|f|f|f|f|t'
+          igual dono "select count(*) from pg_tables where schemaname = 'public' and tableowner = 'app_recjota'" 0
+          # O web está conectado como app_recjota (o pool guarda a conexão ociosa por 30 s depois do
+          # /api/health) e não segura conexão de outro papel: o migrate.js, que usa o dono, já saiu.
+          curl -sS -o /dev/null http://localhost:3000/api/health
+          igual dono "select count(*) > 0 from pg_stat_activity where datname = 'recjota' and backend_type = 'client backend' and usename = 'app_recjota'" t
+          igual dono "select count(*) from pg_stat_activity where datname = 'recjota' and backend_type = 'client backend' and usename <> 'app_recjota' and pid <> pg_backend_pid()" 0
+          # Pelo papel do app, ler funciona (banco vazio: nenhum usuário ainda)...
+          igual app 'select current_user' app_recjota
+          igual app 'select count(*) from users' 0
+          # ... e o que desligaria as proteções dos comprovantes é recusado por falta de permissão
+          # (42501): gatilho desligado na sessão ou na tabela, tabela esvaziada ou criada.
+          recusado() {
+            if saida=$(app "$1"); then
+              echo "::error::O papel app_recjota conseguiu executar: $1"
+              exit 1
+            fi
+            case "$saida" in
+              *42501*) echo "recusado (42501): $1" ;;
+              *)
+                echo "::error::\"$1\" falhou, mas não por falta de permissão (42501): $saida"
+                exit 1
+                ;;
+            esac
+          }
+          recusado 'set session_replication_role = replica'
+          recusado 'alter table commercial_events disable trigger user'
+          recusado 'truncate commercial_events'
+          recusado 'create table sonda_ci (id int)'
 
       - name: CLI de manutenção e importador do Laravel na imagem (ajuda e recusa sem configuração)
         run: |
-          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+          # O ambiente do docker compose run: app_recjota no DATABASE_URL e o dono no
+          # MIGRATION_DATABASE_URL.
+          app_env=(-e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL"
+            -e DATABASE_URL="$CI_DATABASE_URL" -e MIGRATION_DATABASE_URL="$CI_MIGRATION_DATABASE_URL"
+            -e REDIS_URL="$CI_REDIS_URL")
+          docker run --rm --network host "${app_env[@]}" \
             recjota-webapp:ci node /app/worker/dist/cli.js ajuda | grep -q 'clients:erase'
           set +e
-          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+          docker run --rm --network host "${app_env[@]}" \
             recjota-webapp:ci node /app/worker/dist/cli.js queue-drain
           drain=$?
-          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+          docker run --rm --network host "${app_env[@]}" \
             recjota-webapp:ci node /app/worker/dist/import-laravel.js --simular --arquivos=/tmp
           missing=$?
           set -e
@@ -394,15 +521,15 @@ jobs:
           # em nada.
           test "$drain" = 3
           test "$missing" = 1
-          docker run --rm --network host -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+          docker run --rm --network host "${app_env[@]}" \
             recjota-webapp:ci node /app/worker/dist/import-laravel.js --ajuda | grep -q -- '--simular'
 
-      - name: Worker (sobe e encerra limpo com SIGTERM)
+      - name: Worker (sobe como app_recjota, grava o batimento e encerra limpo com SIGTERM)
         run: |
           docker run -d --name worker --init --network host \
             -e RUN_MIGRATIONS=0 -e APP_KEY="$CI_APP_KEY" -e APP_URL="$CI_APP_URL" \
-            -e DATABASE_URL="$CI_DATABASE_URL" -e REDIS_URL="$CI_REDIS_URL" \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e MIGRATION_DATABASE_URL="$CI_MIGRATION_DATABASE_URL" \
+            -e REDIS_URL="$CI_REDIS_URL" \
             recjota-webapp:ci node /app/worker/dist/worker.js
           for i in $(seq 1 30); do
             if docker logs worker 2>&1 | grep -q 'Worker no ar'; then break; fi
@@ -412,6 +539,24 @@ jobs:
             fi
             sleep 1
           done
+          # O batimento da subida, gravado pelo worker com o app_recjota, aparece no /api/health.
+          for i in $(seq 1 30); do
+            if curl -sS http://localhost:3000/api/health | grep -q '"cron_heartbeat":{"ok":true'; then break; fi
+            if [ "$i" = 30 ]; then
+              echo "::error::O batimento do worker não chegou ao banco em 30 s."
+              curl -sS http://localhost:3000/api/health; echo
+              docker logs worker
+              exit 1
+            fi
+            sleep 1
+          done
+          # Web e worker no ar, os dois com a MIGRATION_DATABASE_URL no ambiente (como no compose):
+          # nenhuma conexão com outro papel além do app_recjota.
+          outros=$(PGPASSWORD=postgres psql -h localhost -U postgres -d recjota -Atc "select count(*) from pg_stat_activity where datname = 'recjota' and backend_type = 'client backend' and usename <> 'app_recjota' and pid <> pg_backend_pid()")
+          if [ "$outros" != 0 ]; then
+            echo "::error::Com o web e o worker no ar, $outros conexão(ões) ao banco com outro papel além do app_recjota."
+            exit 1
+          fi
           sleep 3
           test "$(docker inspect -f '{{.State.Running}}' worker)" = true
           docker stop -t 30 worker
