@@ -2096,6 +2096,60 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   do `action` por uma função do cliente em todo formulário (perderia o envio
   sem JavaScript) e conferir `navigator.onLine` antes de enviar (não pega a
   conexão que cai no meio do envio).
+- **CSS do build** (componentes sem variante dentro de `@apply`): de vez em
+  quando o build saía com uma regra do tema escuro de um componente sem uma
+  declaração — `.btn-primary:where(.dark,.dark *){color:var(--color-slate-950)}`
+  sem o `background-color` (texto quase preto sobre o fundo escuro da tela),
+  e, nas mesmas condições, `.btn-secondary` escuro sem o `border-color` e
+  `.btn-ghost` escuro sem o `color`. **Causa:** um defeito do lightningcss
+  (o minificador que o Tailwind usa no `optimize` do build, 1.33.0; o mesmo
+  código está no 1.0.0-alpha.72 embutido no Next). Ao juntar regras irmãs com
+  o mesmo seletor (`CssRuleList::minify`), ele guarda num mapa a posição de
+  cada regra; quando junta a última regra na anterior e a remove da lista, a
+  chave dela fica no mapa com a posição velha. A regra seguinte entra nessa
+  mesma posição, e a busca no mapa (por hash com chave aleatória a cada
+  processo) pode achar a chave velha, que então aponta para a própria regra
+  nova: ela é tomada por duplicata e apagada. No `@apply` com variantes, cada
+  `disabled:`/`aria-disabled:`/`dark:` vira uma regra aninhada; as quatro do
+  estado desabilitado se juntam (o caso acima) e a primeira do `dark:` cai
+  na posição liberada. Acontece com chance da ordem de 1 em 100 por
+  componente afetado e por processo — não depende da pasta nem da máquina, e
+  o cache do build do Turbopack pode repetir uma saída quebrada no build
+  seguinte. Medido: 26 de 1000 processos do `optimize` sobre o CSS antigo
+  perderam uma declaração (13 no `.btn-ghost`, 5 no `.btn-primary` — 1 com
+  os dois — e 9 no `.btn-secondary`); 1 de 21 builds completos do Next saiu
+  quebrado; o lightningcss instrumentado mostra 4 remoções e 3 regras em
+  posição liberada no CSS antigo e nenhuma no novo. **Decisão:** no `globals.css`,
+  `@apply` só com utilidades sem variante, e cada estado é uma regra
+  explícita — `.btn-primary:hover` dentro de `@media (hover: hover)`,
+  `:focus-visible`, `:disabled` com `[aria-disabled="true"]`,
+  `:where(.dark, .dark *)` e o hover escuro —, o mesmo para `.btn-secondary`,
+  `.btn-danger`, `.btn-ghost`, `.card`, `.input`, `.label`, `.eyebrow` e o
+  `body`. Sem regras irmãs a juntar, o minificador não remove nada: o CSS
+  gerado é byte a byte o do build bom anterior (cores, hover, foco e
+  desabilitado iguais nos dois temas), e 1000 de 1000 processos (400 com o
+  arquivo inteiro comparado por hash) deram a mesma saída. A configuração do
+  minificador ficou como estava (desligar a minificação ou trocar de
+  minificador mexeria em todo o CSS para contornar um caso que a regra
+  explícita elimina). **Conferência depois do build:**
+  `scripts/check-built-css.mjs` (`npm run check:css`) lê os `.css` de
+  `.next/static` e exige as 33 declarações essenciais dos componentes nos
+  dois temas (`ESSENTIAL_RULES`; a última regra com o seletor vence, como no
+  navegador); faltando alguma, sai com código 1 e a mensagem "O CSS gerado
+  pelo build está incompleto", com o componente, o tema e a declaração, e
+  manda rodar o build de novo. Roda no Dockerfile logo depois do
+  `npm run build` (a imagem não é gerada com o CSS quebrado; DEPLOY.md, 3 e
+  10.3) e no CI depois do build. Testes: `tests/unit/infra/check-built-css.test.ts`
+  (CSS bom e dois quebrados de builds reais em `tests/fixtures/css/`, valor
+  trocado, hover ausente, o `globals.css` atual compilado pelo Tailwind e a
+  ligação no `package.json`, no Dockerfile e no CI) e
+  `tests/unit/ui/theme-css.test.tsx` ("nenhuma variante (dark:, hover:,
+  disabled:...) dentro de @apply…"). O e2e de contraste da galeria
+  (`galeria-polimento.spec.ts`) tira o mouse de cima antes de medir, para a
+  medida ser a da cor de repouso e não a do `:hover`. Vale reconferir ao
+  atualizar o Tailwind, o lightningcss ou o Next: a checagem pega a volta do
+  defeito nos componentes, e a regra sem variante no `@apply` evita a
+  condição que o dispara.
 
 ## 16. Fase B — clientes e usuários: como ficou e decisões
 

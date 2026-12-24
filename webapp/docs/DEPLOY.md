@@ -301,6 +301,13 @@ docker compose build
   (passo 2.7) e rode de novo.
 - Se acusar `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`, `APP_DOMAIN`,
   `ACME_EMAIL`): falta preencher o `.env` (seção 4).
+- Logo depois do build do Next, a construção confere o CSS gerado
+  (`npm run check:css`). Se parar com
+  `O CSS gerado pelo build está incompleto` (seguida das linhas com o
+  componente, o tema e a cor que faltaram), a imagem não foi gerada: rode
+  `docker compose build` de novo. Se a mensagem voltar, não tire a
+  conferência do Dockerfile: guarde a saída e avise quem mantém o código
+  (ARQUITETURA §15, "CSS do build").
 
 ---
 
@@ -1882,6 +1889,11 @@ que falha deixa o site fora do ar até ser corrigido.
   a linha diz o que trocar. Corrija e rode de novo a partir do
   `docker compose run --rm --no-deps migrate`. Se a correção é voltar o código,
   siga a volta de versão abaixo.
+- Se o `build` parar com `O CSS gerado pelo build está incompleto`, o
+  `migrate` e o `up -d` não rodam: o `web` e o `worker` antigos continuam no
+  ar, com a imagem antiga. Rode de novo os três comandos encadeados, a partir
+  do `docker compose build`; se a mensagem voltar, deixe o site como está,
+  guarde a saída e avise quem mantém o código (seção 3).
 - Se o `up -d` parar com `service "migrate" didn't complete successfully` (o
   migrate passou no `run` e falhou na segunda vez, por exemplo com o banco
   reiniciando no meio), o `web` e o `worker` já foram recriados e ficam parados

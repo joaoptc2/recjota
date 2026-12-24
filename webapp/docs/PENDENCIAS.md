@@ -272,6 +272,18 @@ Nenhum é bloqueante nem importante.
   código: o tique real sai sem fazer nada com o salvamento em curso ou sem mudança. Trocar o
   intervalo por um id falso não faz mal, se voltar a falhar.
 
+### CSS do build (o defeito fica na dependência)
+
+- O defeito do lightningcss que às vezes apagava uma declaração do tema escuro dos botões
+  (ARQUITETURA §15, "CSS do build") continua no lightningcss (1.33.0, usado pelo Tailwind; o
+  1.0.0-alpha.72 embutido no Next tem o mesmo código). O `globals.css` saiu da condição que o
+  dispara (nenhuma variante dentro de `@apply`) e o `npm run check:css` confere as 33 declarações
+  essenciais dos componentes depois de cada build, não o CSS inteiro. Motivo: a correção é no
+  lightningcss (a chave da regra removida fica no mapa de regras com a posição velha); falta
+  relatar ao projeto, com o caso mínimo (`disabled:`, `aria-disabled:` e `dark:` no mesmo
+  `@apply`). Ao atualizar o Tailwind, o lightningcss ou o Next: rodar o build três vezes com o
+  `.next` apagado e conferir que o `check:css` passa e que os `.css` saem iguais (mesmo hash).
+
 ### Revisão do papel de runtime (deixado de propósito)
 
 - **Exceção de cascata por profundidade (AUD-01, item 3).** As guardas de DELETE da 0009/0011
