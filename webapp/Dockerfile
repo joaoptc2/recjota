@@ -28,12 +28,18 @@ RUN --mount=type=cache,target=/root/.npm \
 
 # ---------------------------------------------------------------------------
 # 2. Build do Next (standalone) e do worker (esbuild)
+#
+# O check:css (scripts/check-built-css.mjs) confere no CSS gerado as declarações
+# essenciais dos componentes nos temas claro e escuro, logo depois do build do
+# Next: se faltar alguma (ARQUITETURA §15, "CSS do build"), o RUN falha, a
+# imagem não é gerada e o `docker compose build && ... migrate && up -d` para
+# antes de migrar, com o site antigo no ar (DEPLOY.md, seção 3).
 FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS build
 WORKDIR /src
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /src/node_modules ./node_modules
 COPY . .
-RUN npm run build && npm run worker:build \
+RUN npm run build && npm run check:css && npm run worker:build \
     && mkdir -p drizzle
 
 # ---------------------------------------------------------------------------

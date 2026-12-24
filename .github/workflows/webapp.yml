@@ -141,6 +141,11 @@ jobs:
       - name: Build do Next (standalone)
         run: npm run build
 
+      # O minificador do CSS já apagou regra de componente (o .btn-primary escuro sem fundo;
+      # ARQUITETURA §15, "CSS do build"): a mesma checagem do Dockerfile reprova aqui.
+      - name: CSS do build com os componentes nos dois temas (check:css)
+        run: npm run check:css
+
       # O app do e2e roda com o papel restrito, como em produção (achado AUD-05): o scripts/e2e-db.ts
       # recria o banco, aplica as migrations e cria o papel com o dono (E2E_OWNER_DATABASE_URL, como
       # o serviço migrate); o servidor e o worker recebem só E2E_APP_DATABASE_URL (só leitura e

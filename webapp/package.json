@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "check:css": "node scripts/check-built-css.mjs",
     "start": "next start",
     "worker": "tsx --import ./scripts/load-dotenv.mjs --import ./scripts/server-only-hook.mjs src/worker/main.ts",
     "worker:build": "node scripts/build-worker.mjs",
