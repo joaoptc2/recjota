@@ -123,10 +123,11 @@ async function main(): Promise<void> {
   const { DATABASE_URL } = env;
   const migrationUrl = env.MIGRATION_DATABASE_URL ?? DATABASE_URL;
   hasOwnerUrl = env.MIGRATION_DATABASE_URL !== undefined;
-  // As duas URLs conferidas antes de tocar no banco: a inválida para aqui, sem migration aplicada
-  // pela metade e sem a URL (com a senha) no log (achado SEC-01).
-  const runtimeUser = userOf(DATABASE_URL).user;
-  const ownerUser = hasOwnerUrl ? userOf(migrationUrl, 'MIGRATION_DATABASE_URL').user : runtimeUser;
+  // A URL que não se lê (senha com / # ? % solto) já parou no getEnv() acima, antes de tocar no
+  // banco, com EnvValidationError sem o valor (`connectionUrlProblem`, achado SEC-01; teste
+  // "migrate.js com a APP_DB_PASSWORD que quebra a URL" em tests/integration/cli/bundle.test.ts).
+  // A segunda conferência que ficava aqui (userOf das duas URLs) nunca disparava: foi tirada
+  // (IND-03).
   if (!waitOnly) {
     for (const warning of productionWarnings(env)) {
       log.warn(warning);
@@ -165,7 +166,9 @@ async function main(): Promise<void> {
       );
     }
   }
-  const runtimeIsOwner = !hasOwnerUrl || ownerUser === runtimeUser;
+  const runtimeIsOwner =
+    !hasOwnerUrl ||
+    userOf(migrationUrl, 'MIGRATION_DATABASE_URL').user === userOf(DATABASE_URL).user;
   if (env.NODE_ENV === 'production' && runtimeIsOwner) {
     log.warn(
       'O app conecta ao banco com o mesmo papel das migrations (dono das tabelas): quem tiver essa conexão consegue desligar as proteções dos comprovantes. Defina APP_DB_PASSWORD no .env e suba com o docker-compose.yml do projeto (DEPLOY.md, seção 4).',

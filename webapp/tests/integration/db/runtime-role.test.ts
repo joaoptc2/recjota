@@ -193,19 +193,76 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
     });
   });
 
-  it('papel do DATABASE_URL que já existe com poder de administração não é rebaixado em silêncio', async () => {
-    const user = `rjt_adm_${tag}`;
-    createdRoles.push(user);
-    await getPool().query(`create role ${quoteIdent(user)} login createdb`);
-    await expect(
-      ensureRuntimeRole(getEnv().DATABASE_URL, urlFor(user, 'senha3senha3')),
-    ).rejects.toBeInstanceOf(RuntimeRoleError);
-    const kept = await getPool().query<{ rolcreatedb: boolean }>(
-      'select rolcreatedb from pg_roles where rolname = $1',
-      [user],
-    );
-    expect(kept.rows[0]?.rolcreatedb).toBe(true);
-  });
+  // FINAL-04: cada poder de administração sozinho (o superusuário não leva os outros atributos)
+  // e o dono de tabela no esquema public. O papel tem senha para que um ALTER ROLE em silêncio
+  // apareça também na senha, além dos atributos, do grupo e das tabelas.
+  it.each([
+    { power: 'SUPERUSER', slug: 'super', attribute: 'rolsuper' },
+    { power: 'CREATEROLE', slug: 'crole', attribute: 'rolcreaterole' },
+    { power: 'CREATEDB', slug: 'cdb', attribute: 'rolcreatedb' },
+    { power: 'BYPASSRLS', slug: 'bypass', attribute: 'rolbypassrls' },
+    { power: 'REPLICATION', slug: 'repl', attribute: 'rolreplication' },
+    { power: 'dono de tabela no public', slug: 'dono', attribute: null },
+  ] as const)(
+    'papel do DATABASE_URL que já existe com poder de administração ($power) não é rebaixado em silêncio: RuntimeRoleError e o papel fica como estava',
+    async ({ power, slug, attribute }) => {
+      const user = `rjt_adm_${slug}_${tag}`;
+      createdRoles.push(user);
+      const table = `zz_dono_${tag}`;
+      const role = quoteIdent(user);
+      if (attribute === null) {
+        await getPool().query(`create role ${role} login password 'senha-antiga-1'`);
+        await getPool().query(`create table ${quoteIdent(table)} (id int)`);
+        await getPool().query(`alter table ${quoteIdent(table)} owner to ${role}`);
+      } else {
+        await getPool().query(`create role ${role} login password 'senha-antiga-1' ${power}`);
+      }
+      const snapshot = async () =>
+        (
+          await getPool().query<Record<string, unknown>>(
+            `select r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, r.rolreplication,
+                  r.rolcanlogin, r.rolinherit, a.rolpassword,
+                  coalesce((select array_agg(g.rolname::text order by g.rolname)
+                              from pg_auth_members m join pg_roles g on g.oid = m.roleid
+                             where m.member = r.oid), '{}') as groups,
+                  coalesce((select array_agg(c.relname::text order by c.relname) from pg_class c
+                             where c.relowner = r.oid
+                               and c.relnamespace = 'public'::regnamespace), '{}') as owned
+             from pg_roles r join pg_authid a on a.oid = r.oid
+            where r.rolname = $1`,
+            [user],
+          )
+        ).rows[0];
+      try {
+        const before = await snapshot();
+        if (attribute === null) {
+          expect(before?.owned).toEqual([table]);
+        } else {
+          // Só o poder testado: a guarda tem de pegar cada um sozinho.
+          const powers = [
+            'rolsuper',
+            'rolcreaterole',
+            'rolcreatedb',
+            'rolbypassrls',
+            'rolreplication',
+          ];
+          expect(powers.filter((name) => before?.[name] === true)).toEqual([attribute]);
+        }
+        const outcome = await ensureRuntimeRole(
+          getEnv().DATABASE_URL,
+          urlFor(user, 'senha-nova-22'),
+        ).then(
+          (value) => value,
+          (error: unknown) => error,
+        );
+        expect(outcome).toBeInstanceOf(RuntimeRoleError);
+        expect((outcome as Error).message).not.toContain('senha-nova-22');
+        expect(await snapshot()).toEqual(before);
+      } finally {
+        await getPool().query(`drop table if exists ${quoteIdent(table)}`);
+      }
+    },
+  );
 
   it('AUD-01: sem TEMP no banco e sem UPDATE/DELETE nas tabelas só de inclusão, o gatilho de tabela temporária não roda e a trilha fica; a cascata da exclusão LGPD continua', async () => {
     const world = await contractWorld();

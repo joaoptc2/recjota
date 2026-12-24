@@ -11384,8 +11384,12 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   as migrations e o `migrate.js` cria ou acerta, a cada execução, o papel do `DATABASE_URL`
   (`app_recjota` no compose, senha `APP_DB_PASSWORD`), membro do grupo `recjota_runtime` (só
   SELECT/INSERT/UPDATE/DELETE nas tabelas, uso das sequências e leitura de
-  `drizzle.__drizzle_migrations`). Papel já existente com poder de administração não é rebaixado
-  em silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. Fora do Docker, sem
+  `drizzle.__drizzle_migrations`). Papel já existente com poder de administração (superusuário,
+  CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION ou dono de tabela no esquema public) não é
+  rebaixado em silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. O teste tem um
+  caso por poder, cada um sozinho, e confere que o papel fica igual (atributos, senha, grupos e
+  tabelas); o REPLICATION entrou na guarda nessa conferência (FINAL-04: antes o papel perdia o
+  atributo em silêncio). Fora do Docker, sem
   `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e testes seguem com o superusuário local);
   em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
   problemas) e `.env.example` documentam as variáveis.
@@ -11404,7 +11408,10 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   duas linhas) e `tests/unit/infra/compose-senha-do-dono.test.ts` lê o compose. (AUD-08) O
   CREATE ROLE do grupo só roda quando ele não existe (sem ERROR no log do Postgres a cada subida).
   (SEC-01) URL de conexão que não se lê (senha com `/ # ? %`) é recusada no `env.ts` com a dica
-  e sem o valor; o logger mascara `esquema://usuario:senha@`. Falhas de acesso do papel (28000,
+  e sem o valor; o logger mascara `esquema://usuario:senha@`. O `scripts/migrate.ts` não confere
+  de novo (IND-03): a segunda conferência que ficava lá (`userOf` das duas URLs) nunca disparava,
+  porque o `getEnv()` recusa antes, e nenhum teste falhava sem ela; agora a do `env.ts` é a única,
+  e o teste do bundle ("migrate.js com a APP_DB_PASSWORD que quebra a URL") reprova sem ela. Falhas de acesso do papel (28000,
   28P01, 42501) têm mensagem própria no `migrate.js`, na CLI e no `posts:before-restore`
   (`src/server/db/access-errors.ts`).
 - **Integração com o F4-16 (achado VER-01, decisão):** a exclusão LGPD do F4-16 limpava o

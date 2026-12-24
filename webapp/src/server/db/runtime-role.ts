@@ -177,8 +177,8 @@ export async function runtimeGrantsInPlace(db: {
 /**
  * Garante o papel de runtime do `runtimeUrl` usando a conexão do dono (`ownerUrl`). Se as duas
  * URLs usam o mesmo papel, não há separação a fazer (`separated: false`): quem chama avisa. Um
- * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS ou dono de
- * tabelas não é rebaixado em silêncio: o erro diz o que trocar.
+ * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION
+ * ou dono de tabelas no esquema public não é rebaixado em silêncio: o erro diz o que trocar.
  */
 export async function ensureRuntimeRole(
   ownerUrl: string,
@@ -220,9 +220,10 @@ export async function ensureRuntimeRole(
       rolcreaterole: boolean;
       rolcreatedb: boolean;
       rolbypassrls: boolean;
+      rolreplication: boolean;
       owns: boolean;
     }>(
-      `select r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls,
+      `select r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, r.rolreplication,
               exists(select 1 from pg_class c where c.relowner = r.oid
                        and c.relnamespace = 'public'::regnamespace) as owns
          from pg_roles r where r.rolname = $1`,
@@ -240,10 +241,11 @@ export async function ensureRuntimeRole(
       found.rolcreaterole ||
       found.rolcreatedb ||
       found.rolbypassrls ||
+      found.rolreplication ||
       found.owns
     ) {
       throw new RuntimeRoleError(
-        `O papel "${runtime.user}" do DATABASE_URL tem poderes de administração no banco (superusuário, cria papéis ou bancos, ou é dono de tabelas). O app precisa de um papel só de leitura e escrita: use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
+        `O papel "${runtime.user}" do DATABASE_URL tem poderes de administração no banco (superusuário, cria papéis ou bancos, ignora RLS, faz replicação ou é dono de tabelas). O app precisa de um papel só de leitura e escrita: use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
       );
     }
     if (!created) {
