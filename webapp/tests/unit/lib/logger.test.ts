@@ -11,10 +11,12 @@ import {
   buildLogger,
   isSensitiveEntry,
   isSensitiveKey,
+  maskEmails,
   REDACTED,
   redactDeep,
   sanitizeString,
 } from '@/server/lib/logger';
+import { PUBLIC_TOKEN_PREFIXES } from '@/shared/public-links';
 
 function captureLogger() {
   const lines: Record<string, unknown>[] = [];
@@ -257,6 +259,97 @@ describe('redactDeep', () => {
     );
     expect(sanitizeString('client_secret=xyz&grant_type=ig')).toBe(
       `client_secret=${REDACTED}&grant_type=ig`,
+    );
+  });
+});
+
+describe('tokens nos caminhos públicos (revisão F4-15, F415-04)', () => {
+  it('a regex de caminho sai da mesma lista de prefixos públicos do proxy (galeria, orçamento, contrato, verificar, pagar)', () => {
+    for (const prefix of PUBLIC_TOKEN_PREFIXES) {
+      expect(sanitizeString(`GET https://app.x${prefix}TOKEN-abc_123?x=1`), prefix).toBe(
+        `GET https://app.x${prefix}${REDACTED}?x=1`,
+      );
+    }
+    expect(sanitizeString('/pagar/abc123')).toBe(`/pagar/${REDACTED}`);
+    expect(sanitizeString('/pagar/abc123/arquivo/01JARQUIVO')).toBe(
+      `/pagar/${REDACTED}/arquivo/01JARQUIVO`,
+    );
+    // As telas da agência com nomes parecidos não perdem o caminho.
+    expect(sanitizeString('/painel/financeiro/pagar?status=aberto')).toBe(
+      '/painel/financeiro/pagar?status=aberto',
+    );
+    expect(sanitizeString('/portal/contratos/01JABC')).toBe('/portal/contratos/01JABC');
+    expect(sanitizeString('/painel/comercial/orcamentos/01JABC')).toBe(
+      '/painel/comercial/orcamentos/01JABC',
+    );
+  });
+
+  it('logger.info({ url: "/pagar/<token>" }) grava /pagar/[REDACTED]', () => {
+    const { log, lines } = captureLogger();
+    log.info({ url: '/pagar/abc123' }, 'redirecionado');
+    expect(lines[0]?.url).toBe(`/pagar/${REDACTED}`);
+    expect(JSON.stringify(lines)).not.toContain('abc123');
+  });
+});
+
+/**
+ * Erro do SMTP recusando o destinatário (revisão F4-15, F415-02): o nodemailer põe o endereço em
+ * `message`, `response`, `stack`, `rejected[]` e em cada `rejectedErrors[]` (com o próprio
+ * `message`, `stack` e `recipient`). O formato aqui é o do erro real capturado na sonda.
+ */
+function smtpRecipientRejected(address: string): Error {
+  const reply = `550 5.1.1 <${address}>: Recipient address rejected: User unknown`;
+  const rejected = Object.assign(new Error(`Recipient command failed: ${reply}`), {
+    code: 'EENVELOPE',
+    response: reply,
+    responseCode: 550,
+    command: 'RCPT TO',
+    recipient: address,
+  });
+  return Object.assign(new Error(`Can't send mail - all recipients were rejected: ${reply}`), {
+    code: 'EENVELOPE',
+    response: reply,
+    responseCode: 550,
+    permanent: true,
+    command: 'RCPT TO',
+    rejected: [address],
+    rejectedErrors: [rejected],
+    envelope: { from: 'contato@recjota.test', to: [address] },
+    accepted: [],
+  });
+}
+
+describe('erro do SMTP no log (revisão F4-15, F415-02)', () => {
+  it('o erro do nodemailer sai reduzido a código, resposta numérica e comando, sem o endereço em nenhum campo', () => {
+    const { log, lines } = captureLogger();
+    const error = smtpRecipientRejected('ana.souza@clinica.test');
+    log.error({ queue: 'mail', job: 'send-mail', jobId: '42', err: error }, 'Job falhou');
+    log.error(error);
+    log.warn({ err: { cause: error } }, 'aninhado');
+    const output = JSON.stringify(lines);
+    expect(lines).toHaveLength(3);
+    expect(output).not.toContain('ana.souza@clinica.test');
+    expect(output).not.toContain('ana.souza');
+    expect(lines[0]?.err).toMatchObject({
+      type: 'Error',
+      code: 'EENVELOPE',
+      responseCode: 550,
+      command: 'RCPT TO',
+    });
+    const err = lines[0]?.err as Record<string, unknown>;
+    for (const key of ['rejected', 'rejectedErrors', 'envelope', 'accepted', 'response']) {
+      expect(err, key).not.toHaveProperty(key);
+    }
+    // A mensagem continua dizendo o que houve, com o endereço mascarado.
+    expect(String(err.message)).toContain('550 5.1.1 <a***@clinica.test>');
+  });
+
+  it('e-mail em mensagem e stack de qualquer erro sai mascarado (a***@dominio)', () => {
+    expect(redactDeep(new Error('Falhou para marcos.lima@acme.test agora'))).toMatchObject({
+      message: 'Falhou para m***@acme.test agora',
+    });
+    expect(maskEmails('a <x@y.test>, B.C@Z.test e sem-arroba')).toBe(
+      'a <x***@y.test>, B***@Z.test e sem-arroba',
     );
   });
 });

@@ -19,6 +19,7 @@ import {
   overdueText,
   parseFinanceDueFilter,
   parseFinancePortalTab,
+  paymentDetailsText,
   paymentSummaryText,
   pixReceiverPreview,
   portalDueText,
@@ -169,6 +170,29 @@ describe('rótulos', () => {
       'Abate R$ 500,00 · faltam R$ 1.000,00.',
     );
     expect(cardDueText('2027-01-10')).toBe('Vence com a fatura do cartão em 10/01/2027.');
+    const payment = {
+      accountName: 'Itaú PJ',
+      chargesCents: 1_200,
+      discountCents: 0,
+      recordedByName: 'Marina',
+      voidReason: 'Valor errado',
+    };
+    expect(plain(paymentDetailsText(payment))).toBe(
+      'Itaú PJ · juros R$ 12,00 · Marina · estorno: Valor errado',
+    );
+    // O gestor não vê a conta (F415-05): a linha começa no que sobra, sem "·" solto.
+    expect(plain(paymentDetailsText({ ...payment, accountName: null, discountCents: 500 }))).toBe(
+      'juros R$ 12,00 · desconto R$ 5,00 · Marina · estorno: Valor errado',
+    );
+    expect(
+      paymentDetailsText({
+        accountName: null,
+        chargesCents: 0,
+        discountCents: 0,
+        recordedByName: null,
+        voidReason: null,
+      }),
+    ).toBe('');
     expect(pixReceiverPreview('RECJOTA COMUNICACAO LTDA', 'RECIFE')).toBe(
       'No app do banco do cliente vai aparecer: RECJOTA COMUNICACAO LTDA · RECIFE.',
     );

@@ -10508,13 +10508,16 @@ funções:
   `settingPolicy.manageFinance` = `billing.manage` do Laravel (só o owner).
 - **Schema:** 12 tabelas em `src/server/db/schema/finance.ts`, migration `0010_financeiro`, com
   21 CHECKs novos em `INTEGRITY_CHECKS`, os dois triggers de só-inclusão de `finance_events` em
-  `IMMUTABLE_TRIGGERS` (reusam `recjota_forbid_update`/`recjota_forbid_delete` da 0009) e dois
+  `IMMUTABLE_TRIGGERS` (nasceram com `recjota_forbid_update`/`recjota_forbid_delete` da 0009; desde
+  a 0012 o de UPDATE chama `finance_events_guard()`, que só abre para a exclusão LGPD: "Revisão
+  adversarial da Fase 4" no §38) e dois
   triggers próprios: `finance_entries_bump_lock_version` (a régua e o "Já paguei" não somam a
   versão) e `finance_payments_guard` (o recebimento só aceita o estorno). Valores em centavos
   `bigint`, datas de calendário em `date`.
 - **Histórico:** o financeiro usa `finance_events` (sem FK, `created_at` por `clock_timestamp()`),
   não o `activity_log` (A.6 vale sobre o `auditWebappChange` que H.5 citava); nenhum evento guarda
-  texto livre nem contato (o texto sumiria na exclusão LGPD mas ficaria no histórico).
+  contato, e o único texto livre é o `reason` (motivo do cancelamento, do estorno, da nota não
+  exigida), que a exclusão LGPD troca por texto fixo junto com o `client_ulid` (F415-01, §38).
 - **Link público por token:** `/pagar/` em `PUBLIC_TOKEN_PREFIXES` e no regex do Caddy (o C14 já
   tinha posto); `FinanceChargeLinkRevokedReason` (`manual`, `reissued`, `restore`); estados da
   página na ordem cliente arquivado → revogado → vencido → cancelado → pago → em aberto.
@@ -11468,7 +11471,8 @@ aqui).
 - **Recebimento** (`finance_payments`): imutável; só o estorno muda (`voided_at` e `void_reason`
   uma vez, `voided_by` junto). `finance_payments_guard` compara a linha inteira (coluna nova num
   ALTER futuro já nasce congelada); DELETE sempre recusado; `recorded_by`/`voided_by` podem virar
-  nulos (pessoa removida).
+  nulos (pessoa removida). Única outra porta (0012): na transação da exclusão LGPD, do recebimento
+  de título já anonimizado só saem a observação e o texto do motivo do estorno.
 - **`lock_version` do título** (`finance_entries_bump_lock_version`): mudar só
   `reminders_paused`, `reminders_snoozed_until` ou `updated_at` não soma (A.3 item 8: o "Já paguei"
   do cliente não pode dar 409 a quem edita); qualquer outra coluna soma 1, e o valor que o UPDATE
@@ -11484,8 +11488,8 @@ aqui).
 - **Cliente com a receber não sai sem a LGPD:** `client_id` é `SET NULL` e o CHECK
   `finance_entries_client_check` (a receber exige cliente, salvo `anonymized_at`) recusa a cascata
   com 23514 — de propósito (retenção fiscal; "LGPD, guarda de restauração e Saúde" abaixo).
-- **`finance_events`:** histórico só de inclusão, sem FK, `entity_ulid` anulável, `created_at` por
-  `clock_timestamp()`. `FinanceEventEntity`: `entry`, `payment`, `recurrence`, `invoice`,
+- **`finance_events`:** histórico só de inclusão (UPDATE só na exclusão LGPD daquele cliente,
+  0012), sem FK, `entity_ulid` anulável, `created_at` por `clock_timestamp()`. `FinanceEventEntity`: `entry`, `payment`, `recurrence`, `invoice`,
   `account`, `category`, `file`, `charge_link`, `settings`, `client`.
 - **Categorias-modelo** (19, `FINANCE_DEFAULT_CATEGORIES`) ficam em código, não na migration (o
   `resetDb` faz TRUNCATE): `ensureFinanceDefaults` com `ON CONFLICT DO NOTHING` sem alvo (pula o
@@ -11678,11 +11682,12 @@ aqui).
   (mesmo estornado: o recebimento é imutável e a FK é `restrict`) ou com nota; o resto do a
   receber do cliente sai com links, histórico de cobrança e arquivos. A anonimização limpa
   `client_id`, põe "Cliente excluído" no favorecido e o rótulo da categoria na descrição, apaga
-  observação, rótulo do job e boleto, e grava `anonymized_at`. Ficam (para revisar) o motivo do
-  cancelamento e da nota não exigida, a observação e o motivo do estorno do recebimento
-  (imutáveis) e a observação dos impostos da nota — texto livre da agência que pode citar o
-  cliente. O título anonimizado em aberto continua em aberto (literal da H.9), fora da projeção e
-  da régua.
+  observação, rótulo do job e boleto, e grava `anonymized_at`. Desde o F4-16 (F415-01) sai também o
+  texto livre que podia citar o cliente: motivo do cancelamento e da nota não exigida do título,
+  observação e motivo do estorno do recebimento, observação dos impostos e motivo do cancelamento
+  da nota, nome original do PDF da nota, e no histórico do cliente o `client_ulid`, o `reason` e o
+  nome de quem avisou pelo portal ("Revisão adversarial da Fase 4" abaixo). O título anonimizado
+  em aberto continua em aberto (literal da H.9), fora da projeção e da régua.
 - **Arquivos das notas** (inclusive de nota cancelada) são **copiados** para
   `agencia/financeiro/<ano da emissão>/notas/` dentro da transação, antes de a pasta do cliente
   sair (se a exclusão desfizer, sobra uma cópia órfã, sobrescrita na próxima tentativa); SHA-256
@@ -11805,3 +11810,50 @@ aqui).
   Notas fiscais) e o bloco "cobrança por link: …" de `cache-cabecalhos.spec.ts` (cabeçalhos do
   token no 200 e no 404, anexos privados, título sem valor nem cliente, percent-encoding inválido
   como token inexistente). O seed de pagamento fica em `tests/e2e/payment-helpers.ts`.
+
+### Revisão adversarial da Fase 4: achados e correções
+
+A revisão adversarial do financeiro (passo F4-15: mutações, sondas e telas) não achou falha alta:
+valores, tenancy e o link de cobrança resistiram. Achou dois problemas médios de dado pessoal
+(texto livre que sobrava na exclusão LGPD e e-mail no log do erro do SMTP) e cinco baixos,
+corrigidos no passo F4-16, menos um. Cada correção tem teste que reprova sem ela (ou com a mutação
+que a revisão usou) e passa com ela.
+
+| Achado | O que era | Correção (F4-16) | Teste que prova |
+|---|---|---|---|
+| F415-01 (média) | A exclusão LGPD anonimizava o título, mas deixava texto livre que pode citar o cliente: motivo do cancelamento e da nota não exigida, observação e motivo do estorno do recebimento, observação dos impostos e motivo do cancelamento da nota, nome original do PDF da nota copiado para `agencia/`, e no histórico (`finance_events`) o `client_ulid`, o `reason` e o nome de quem avisou "Já paguei" pelo portal. | `detachClientFinance` troca cada motivo que existia pelo texto fixo `FINANCE_LGPD_TEXT.redactedReason` ("Motivo removido na exclusão definitiva do cliente (LGPD).") e deixa vazio o que era vazio; apaga a observação do recebimento e a dos impostos; renomeia o arquivo da nota para `nota-fiscal.<ext>` (`erasedInvoiceFileName`); no histórico do cliente tira o `client_ulid`, troca o `reason` e, no evento do portal, troca o nome por "Pessoa do cliente excluído" e apaga o `actor_user_ulid`. A migration `0012_f416_lgpd_texto_livre` abre a porta estreita nos gatilhos (abaixo). | `lgpd.test.ts` "… (F415-01)" varre todas as colunas de texto e JSON das tabelas `finance_*` atrás do nome, e-mail, CPF e motivos do cliente: 24 ocorrências antes da correção, nenhuma depois. `schema.test.ts` prova a porta: recusa sem a marca, com a marca de outro cliente, em título não anonimizado, fora das colunas listadas, no segundo UPDATE e no DELETE. |
+| F415-02 (média) | O erro do nodemailer (`EENVELOPE`: `message`, `response`, `rejected`, `envelope`) levava o e-mail do destinatário ao log "Job falhou" e ao `failedReason`/`stacktrace` do job no Redis. | O transporte SMTP troca o erro por `SmtpDeliveryError` (código, resposta numérica, comando, permanente e uma mensagem com o e-mail mascarado `a***@dominio` e o próximo passo), sem `cause`; o logger reduz qualquer erro com cara de SMTP a esses campos e mascara e-mail em mensagem e pilha de todo erro (`maskEmails`). | `smtp-timeouts.test.ts` com o servidor falso recusando o RCPT com 550 e o endereço: o erro, a linha "Job falhou" e o `failedReason`/`stacktrace` do Redis não têm o endereço; `logger.test.ts` "erro do SMTP no log (revisão F4-15, F415-02)". Antes: os unitários reprovavam e a integração reprovou com o mutante que devolvia o erro cru. |
+| F415-03 (baixa) | A mutação M29 (tirar `anonymized(entry)` de `agencyManagesFinanceEntry`) sobrevivia. | Só teste: para pessoas a mutação é equivalente nos dados reais (o título anonimizado não tem cliente e `reachesClient(null)` é falso); a checagem é a única barreira para o contexto de sistema (que alcança todo cliente) e para o título no meio da exclusão (já com `anonymized_at` e o cliente ainda gravado). | `finance-policies.test.ts` "anonimizado não muda por ninguém, … (F415-03, mutação M29)": M29 e a mesma mutação em `agencyCollectsFinanceEntry` reprovam. `queries.test.ts` "título anonimizado pela LGPD: o owner vê, mas nenhuma ação vem liberada (F415-03)" fixa os botões do detalhe. |
+| F415-04 (baixa) | O regex de caminho do logger só conhecia `/galeria/` entre os links públicos: um token em `/pagar/`, `/orcamento/`, `/contrato/` ou `/verificar/` iria inteiro ao log. | `TOKEN_PATH_PATTERN` é gerado de `PUBLIC_TOKEN_PREFIXES` (mais os caminhos privados com token): prefixo público novo já entra. | `logger.test.ts` "tokens nos caminhos públicos (revisão F4-15, F415-04)": reprovava em 4 casos. |
+| F415-05 (baixa) | `getEntryDetail` devolvia o nome da conta (do título e de cada recebimento) a quem via o título, gestor incluído, que não vê contas. | O nome só vai a quem passa em `financeAccountPolicy.viewAny` (`finance.view`); `FinancePaymentRow.accountName` aceita `null`; a tela monta a linha do recebimento com `paymentDetailsText` (sem "·" solto quando a conta falta). | `queries.test.ts` "o gestor não vê o nome da conta … (F415-05)" reprovava com "Itaú PJ"; `view.test.ts` cobre `paymentDetailsText`. |
+| F415-07 (baixa) | Com `MAIL_DRIVER=log`, o destinatário e o assunto (no recibo: valor e nome do cliente) iam ao log. | O driver de log grava `template`, os destinatários mascarados e a quantidade de anexos; sem assunto nem nome de arquivo. | `tests/unit/mail/log-driver.test.ts` reprovava contra o transporte antigo. |
+
+O F415-06 (o CNPJ do recebedor mostrado em `/pagar` muda em Configurações › Comercial sem senha e
+sem aviso aos proprietários, ao contrário da chave Pix) ficou de fora: não é pequeno (tipo de
+notificação, modelo de e-mail e texto novos) e pede uma escolha entre as duas saídas sugeridas. A
+troca já fica no `activity_log` (`contractor_document` é coluna auditável de `CommercialSettings`)
+e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
+
+- **Porta da exclusão nos gatilhos (0012):** a exclusão marca a própria transação com
+  `set_config('recjota.finance_erase_client', <ULID do cliente>, true)` logo depois das travas e
+  limpa a marca no fim (de qualquer jeito ela some no COMMIT ou ROLLBACK). `finance_payments_guard`
+  só aceita, com a marca e em título já anonimizado (`anonymized_at` e sem cliente), anular
+  `note`, `recorded_by`, `voided_by` e trocar o texto de `void_reason` (sem criar nem apagar o
+  estorno); valor, data e situação seguem congelados e o DELETE segue recusado.
+  `finance_events_guard()` substitui `recjota_forbid_update()` no gatilho
+  `finance_events_forbid_update` (o nome ficou, por causa do inventário `IMMUTABLE_TRIGGERS`) e só
+  aceita, com a marca igual ao `client_ulid` da linha, anular `client_ulid`/`actor_user_ulid` e
+  trocar `reason`/`actor_label`; o `client_ulid` tem de sair, então a mesma linha não muda duas
+  vezes. O papel do app (sem superusuário, §37) consegue pôr a marca: a porta só apaga texto de
+  linha que já é do cliente excluído, nunca muda dinheiro.
+- **Texto fixo, não nulo,** nos motivos: o título cancelado exige `cancel_reason`
+  (`finance_entries_status_coherence_check`) e o estorno exige `void_reason`
+  (`finance_payments_void_check`); o texto fixo explica na tela por que o motivo sumiu.
+- **Todos os motivos do histórico do cliente saem,** inclusive os de eventos que a agência ou o
+  sistema escreveram: não dá para saber se citam o cliente. O `client_erased` continua com o ULID
+  (lápide, como no `activity_log`), só com contagens.
+- **O a pagar ligado ao cliente** só perde o `client_id` (como antes): descrição, observação,
+  favorecido e motivo do cancelamento são da agência e ficam (PENDENCIAS).
+- **Job de e-mail falho no Redis:** o erro gravado no job não tem mais o endereço; os dados do job
+  (`data.to`) continuam lá até o job sair, porque o "Tentar de novo" da Saúde precisa deles; a
+  exclusão LGPD já tira da fila os e-mails marcados com o cliente (`clientUlid`, §30).

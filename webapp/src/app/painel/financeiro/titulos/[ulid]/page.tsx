@@ -32,7 +32,12 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { financeNotice, loadEntryPage } from '@/server/modules/finance/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { FINANCE_SCREEN_ROUTES, FINANCE_SCREEN_TEXT as T } from '@/shared/finance-screens';
-import { FINANCE_MESSAGES, FINANCE_ROUTES, formatCalendarDate } from '@/shared/finance-view';
+import {
+  FINANCE_MESSAGES,
+  FINANCE_ROUTES,
+  formatCalendarDate,
+  paymentDetailsText,
+} from '@/shared/finance-view';
 import { centsToInput, formatBrl } from '@/shared/rules/money';
 
 type Params = Promise<{ ulid: string }>;
@@ -220,17 +225,11 @@ export default async function EntryPage({
                           </span>
                         )}
                       </span>
-                      <span className="block text-xs text-slate-600 dark:text-slate-300">
-                        {payment.accountName}
-                        {payment.chargesCents > 0
-                          ? ` · juros ${formatBrl(payment.chargesCents)}`
-                          : ''}
-                        {payment.discountCents > 0
-                          ? ` · desconto ${formatBrl(payment.discountCents)}`
-                          : ''}
-                        {payment.recordedByName !== null ? ` · ${payment.recordedByName}` : ''}
-                        {payment.voidReason !== null ? ` · estorno: ${payment.voidReason}` : ''}
-                      </span>
+                      {paymentDetailsText(payment) !== '' && (
+                        <span className="block text-xs text-slate-600 dark:text-slate-300">
+                          {paymentDetailsText(payment)}
+                        </span>
+                      )}
                     </span>
                     {detail.can.voidPayment && !payment.voided && (
                       <ReasonDialog

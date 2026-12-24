@@ -1,6 +1,6 @@
 import 'server-only';
 import type { ZipArchive } from 'archiver';
-import { and, asc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { RequestContext } from '@/server/authz/context';
 import { financeInvoicePolicy } from '@/server/authz/policies';
@@ -12,6 +12,7 @@ import {
   financeClientProfiles,
   financeCollectionEvents,
   financeEntries,
+  financeEvents,
   financeFiles,
   financeInvoices,
   financePayments,
@@ -23,10 +24,16 @@ import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { appendStoredFile } from '@/server/lib/zip-stream';
 import { exportRow } from '@/server/modules/lgpd/export-rows';
 import { getStorage } from '@/server/storage';
-import { FinanceDirection, FinanceEventEntity, FinanceEventType } from '@/shared/enums';
+import {
+  FinanceDirection,
+  FinanceEventEntity,
+  FinanceEventSource,
+  FinanceEventType,
+} from '@/shared/enums';
 import { FINANCE_ERASED_CLIENT_LABEL } from '@/shared/finance-view';
 import {
   anonymizedEntryDescription,
+  erasedInvoiceFileName,
   erasedInvoiceFilePath,
   FINANCE_LGPD_TEXT,
   financeExportEntryName,
@@ -50,9 +57,14 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  *    cliente (a ordem dos casos de uso; as que têm `client_id` já vieram travadas pela exclusão);
  * 2. título a receber **com recebimento** (mesmo estornado: o recebimento é imutável e nunca sai,
  *    `restrict` + `finance_payments_guard`) **ou com nota**: anonimizado (`client_id` nulo, "Cliente
- *    excluído", descrição = rótulo da categoria, sem observação, rótulo do job e boleto,
- *    `anonymized_at`); recebimentos ficam (retenção fiscal de 5 anos);
- * 3. notas: ficam sem o cliente; os arquivos delas (PDF e XML) são **copiados** para
+ *    excluído", descrição = rótulo da categoria, sem observação, rótulo do job e boleto, motivo do
+ *    cancelamento e da "nota não exigida" trocados pelo texto padrão, `anonymized_at`);
+ *    recebimentos ficam (retenção fiscal de 5 anos), sem a observação e com o motivo do estorno
+ *    trocado pelo texto padrão (revisão F4-15, F415-01: o texto livre pode citar nome, CPF ou
+ *    e-mail; o `finance_payments_guard` só aceita essa troca dentro da exclusão, ver abaixo);
+ * 3. notas: ficam sem o cliente, sem a observação dos impostos e com o motivo do cancelamento
+ *    trocado pelo texto padrão; os arquivos delas (PDF e XML) ficam com o nome "nota-fiscal" e são
+ *    **copiados** para
  *    `agencia/financeiro/<AAAA>/notas/` antes de a pasta do cliente sair (depois do commit). A cópia
  *    é feita aqui, dentro da transação: se ela falha, nada é excluído (tente de novo); se a
  *    transação desfaz depois dela, a cópia fica na pasta da agência sem linha (uma nova tentativa a
@@ -60,8 +72,28 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  * 4. títulos sem recebimento nem nota, fees (e valores), perfil, links, histórico de cobrança e os
  *    demais arquivos do cliente: apagados;
  * 5. a pagar ligado ao cliente: `client_id` nulo (fica, é da agência);
- * 6. `finance_events` não muda (sem `client_id`) e recebe o `client_erased` com as contagens.
+ * 6. `finance_events` (sem `client_id`, só de inclusão): os eventos do cliente perdem o
+ *    `client_ulid`, o motivo escrito (qualquer `reason` vira o texto padrão) e, quando foi a pessoa
+ *    do cliente que agiu pelo portal, o nome e o ULID dela; o resto (valores, datas, situação,
+ *    ULIDs dos registros) fica. Depois, o `client_erased` com as contagens (o único que guarda o
+ *    ULID do cliente, como a linha de auditoria da exclusão).
+ *
+ * **O desvio controlado dos guardas (F415-01, migration 0012):** o recebimento e o histórico são
+ * imutáveis no banco. A exclusão marca a transação com `set_config('recjota.finance_erase_client',
+ * <ULID do cliente>, true)` (só dela: some no fim da transação, e é zerado aqui no fim) e os
+ * gatilhos aceitam, só com a marca: no recebimento de título já anonimizado, a observação virar
+ * nula e o motivo do estorno trocar de texto (nunca nascer nem sumir); no evento cujo
+ * `client_ulid` é o da marca, o `client_ulid` virar nulo junto com a troca do motivo e do autor.
+ * Qualquer outra coluna continua recusada (P0001).
  */
+
+/** A marca da transação de exclusão que abre o desvio dos guardas (migration 0012). */
+export const FINANCE_ERASE_SETTING = 'recjota.finance_erase_client';
+
+/** `case when <coluna> is null then null else <texto padrão> end` (o motivo some, a marca fica). */
+function redactedWhenPresent(column: PgColumn): SQL {
+  return sql`case when ${column} is null then null else ${FINANCE_LGPD_TEXT.redactedReason} end`;
+}
 
 const BATCH = 200;
 
@@ -415,6 +447,8 @@ export async function detachClientFinance(
     tx,
     sql`select ${financeClientProfiles.id} as id from ${financeClientProfiles} where ${financeClientProfiles.clientId} = ${clientId} for update`,
   );
+  // A marca da exclusão (só desta transação) que abre o desvio controlado dos guardas.
+  await tx.execute(sql`select set_config(${FINANCE_ERASE_SETTING}, ${input.clientUlid}, true)`);
   const recurrenceUlids = (
     recurrenceIds.length === 0
       ? []
@@ -451,7 +485,7 @@ export async function detachClientFinance(
     }
     await tx
       .update(financeFiles)
-      .set({ path: destination, clientId: null })
+      .set({ path: destination, clientId: null, originalName: erasedInvoiceFileName(destination) })
       .where(eq(financeFiles.id, file.id));
   }
 
@@ -496,9 +530,26 @@ export async function detachClientFinance(
         jobLabel: null,
         boletoUrl: null,
         boletoLine: null,
+        cancelReason: redactedWhenPresent(financeEntries.cancelReason),
+        invoiceWaivedReason: redactedWhenPresent(financeEntries.invoiceWaivedReason),
         anonymizedAt: sql`now()`,
       })
       .where(eq(financeEntries.id, row.id));
+  }
+  // Os recebimentos dos que ficaram: sem a observação; o estorno continua, com o texto padrão.
+  if (kept.length > 0) {
+    await tx
+      .update(financePayments)
+      .set({ note: null, voidReason: redactedWhenPresent(financePayments.voidReason) })
+      .where(
+        and(
+          inArray(
+            financePayments.entryId,
+            kept.map((row) => row.id),
+          ),
+          or(isNotNull(financePayments.note), isNotNull(financePayments.voidReason)),
+        ),
+      );
   }
 
   // 3. Notas: ficam, sem o cliente.
@@ -508,7 +559,11 @@ export async function detachClientFinance(
       : (
           await tx
             .update(financeInvoices)
-            .set({ clientId: null })
+            .set({
+              clientId: null,
+              taxesNote: null,
+              cancelReason: redactedWhenPresent(financeInvoices.cancelReason),
+            })
             .where(inArray(financeInvoices.id, invoiceIds))
             .returning({ id: financeInvoices.id })
         ).length;
@@ -553,8 +608,21 @@ export async function detachClientFinance(
     ],
   };
 
-  // 6. O histórico do financeiro: o evento do cliente que deixou de existir, só com contagens (e só
-  // se ele tinha algum financeiro: o cliente sem nada no financeiro não deixa rastro aqui).
+  // 6. O histórico mantido deixa de apontar para o cliente e perde o texto livre e a pessoa do
+  // cliente (F415-01); só os eventos dele, pelo desvio controlado do guarda.
+  await tx
+    .update(financeEvents)
+    .set({
+      clientUlid: null,
+      reason: redactedWhenPresent(financeEvents.reason),
+      actorLabel: sql`case when ${financeEvents.source} = ${FinanceEventSource.Portal} then ${FINANCE_LGPD_TEXT.erasedPersonLabel} else ${financeEvents.actorLabel} end`,
+      actorUserUlid: sql`case when ${financeEvents.source} = ${FinanceEventSource.Portal} then null else ${financeEvents.actorUserUlid} end`,
+    })
+    .where(eq(financeEvents.clientUlid, input.clientUlid));
+  await tx.execute(sql`select set_config(${FINANCE_ERASE_SETTING}, '', true)`);
+
+  // O evento do cliente que deixou de existir, só com contagens (e só se ele tinha algum
+  // financeiro: o cliente sem nada no financeiro não deixa rastro aqui).
   const hadFinance =
     entryRows.length +
       recurrenceIds.length +

@@ -85,6 +85,13 @@
       "when": 1798068405508,
       "tag": "0011_c16_imutabilidade",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798077503393,
+      "tag": "0012_f416_lgpd_texto_livre",
+      "breakpoints": true
     }
   ]
 }
