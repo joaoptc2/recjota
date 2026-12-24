@@ -217,6 +217,8 @@ jobs:
 
       - name: docker compose config (com o .env.example)
         run: |
+          # Como na VPS, o compose lê as variáveis só do .env: nada do banco vem do ambiente do CI.
+          unset POSTGRES_USER POSTGRES_PASSWORD APP_DB_PASSWORD MIGRATION_DATABASE_URL
           cp .env.example .env
           # As duas senhas do banco são obrigatórias e cada recusa é testada sozinha, com a outra
           # preenchida: POSTGRES_PASSWORD (o dono das tabelas: migrations e backup) e APP_DB_PASSWORD
@@ -238,19 +240,35 @@ jobs:
           }
           recusa_sem POSTGRES_PASSWORD APP_DB_PASSWORD
           recusa_sem APP_DB_PASSWORD POSTGRES_PASSWORD
-          # Com as duas preenchidas (diferentes, só letras e números, como pede o .env.example) sobe.
-          export POSTGRES_PASSWORD=ci0dono0senha APP_DB_PASSWORD=ci0app0senha
+          # Daqui em diante o .env fica como o de produção: as duas senhas gravadas no próprio arquivo
+          # (diferentes, só letras e números, como pede o .env.example) e até uma
+          # MIGRATION_DATABASE_URL do dono preenchida. O env_file entrega esse arquivo inteiro aos
+          # containers (o ambiente do shell não chega lá), então só assim a checagem de que o web e o
+          # worker não recebem a senha do dono (AUD-03) vê o que eles receberiam de verdade. A
+          # CI_ENV_FILE_MARCA prova que o conteúdo do .env aparece no config (a checagem não fica vazia).
+          dono_senha=ci0dono0senha
+          app_senha=ci0app0senha
+          sed -i -e '/^POSTGRES_PASSWORD=/d' -e '/^APP_DB_PASSWORD=/d' -e '/^MIGRATION_DATABASE_URL=/d' .env
+          {
+            echo
+            echo "POSTGRES_PASSWORD=$dono_senha"
+            echo "APP_DB_PASSWORD=$app_senha"
+            echo "MIGRATION_DATABASE_URL=postgres://recjota:$dono_senha@postgres:5432/recjota"
+            echo "CI_ENV_FILE_MARCA=presente"
+          } >> .env
           docker compose -f docker-compose.yml config -q
           # Todo serviço com rotação de log; web e worker com APP_URL derivado de APP_DOMAIN e
           # MAIL_DRIVER vazio no .env valendo smtp. Banco (C16 e AUD-03): web, worker e migrate
           # conectam como app_recjota com a APP_DB_PASSWORD; só o migrate tem a conexão do dono
           # (MIGRATION_DATABASE_URL com o POSTGRES_USER e a POSTGRES_PASSWORD), e o web só sobe
           # depois que ele termina bem; no web e no worker a senha do dono não aparece em variável
-          # nenhuma (o env_file traz o .env inteiro: MIGRATION_DATABASE_URL e POSTGRES_PASSWORD
-          # vazias). O backup roda como o dono. $1: o POSTGRES_USER esperado. As mensagens não
-          # mostram senha.
+          # nenhuma, embora o .env a traga (o compose esvazia MIGRATION_DATABASE_URL e
+          # POSTGRES_PASSWORD por cima do env_file). O backup roda como o dono. $1: o POSTGRES_USER
+          # esperado (o do .env ou o do ambiente da chamada). As senhas esperadas vão só para o node;
+          # as mensagens não as mostram.
           conferir() {
-            docker compose -f docker-compose.yml config --format json | node -e '
+            docker compose -f docker-compose.yml config --format json |
+              POSTGRES_PASSWORD="$dono_senha" APP_DB_PASSWORD="$app_senha" node -e '
               const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
               const owner = process.argv[1];
               const { POSTGRES_PASSWORD, APP_DB_PASSWORD } = process.env;
@@ -306,9 +324,11 @@ jobs:
                   if (service.restart !== "no") problems.push(`migrate: restart=${service.restart} (tem de ser "no": aplica e sai)`);
                   continue;
                 }
-                // Web e worker sem a senha do dono em variável nenhuma (AUD-03).
-                if (env.MIGRATION_DATABASE_URL !== "") problems.push(`${name}: MIGRATION_DATABASE_URL não está vazia (só o serviço migrate recebe o dono)`);
-                if (env.POSTGRES_PASSWORD !== "") problems.push(`${name}: POSTGRES_PASSWORD não está vazia (o env_file traz o .env inteiro)`);
+                // Web e worker sem a senha do dono em variável nenhuma (AUD-03), embora o .env a traga:
+                // sem o conteúdo do .env no config (a marca) a checagem não provaria nada.
+                if (env.CI_ENV_FILE_MARCA !== "presente") problems.push(`${name}: o conteúdo do .env (env_file) não aparece no config, e a checagem da senha do dono ficaria vazia`);
+                if (env.MIGRATION_DATABASE_URL !== "") problems.push(`${name}: MIGRATION_DATABASE_URL não está vazia (só o serviço migrate recebe o dono; o env_file traz a do .env)`);
+                if (env.POSTGRES_PASSWORD !== "") problems.push(`${name}: POSTGRES_PASSWORD não está vazia (o env_file traz a do .env)`);
                 const leaked = Object.entries(env).filter(([, value]) => typeof value === "string" && value.includes(POSTGRES_PASSWORD)).map(([key]) => key);
                 if (leaked.length > 0) problems.push(`${name}: a POSTGRES_PASSWORD aparece em ${leaked.join(", ")}`);
               }

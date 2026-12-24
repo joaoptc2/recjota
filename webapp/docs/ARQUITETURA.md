@@ -11395,11 +11395,14 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   LGPD continua (as ações das chaves estrangeiras rodam como o dono da tabela). (AUD-02) A 0012
   impede anular ou trocar `number_seq`/`number_year` de orçamento e contrato emitidos, que era o
   que tornava o documento apagável. (AUD-03) Serviço `migrate` no compose: o `web` e o `worker`
-  ficam sem `MIGRATION_DATABASE_URL` e com `POSTGRES_PASSWORD` vazia. (AUD-08) O CREATE ROLE do
-  grupo só roda quando ele não existe (sem ERROR no log do Postgres a cada subida). (SEC-01) URL
-  de conexão que não se lê (senha com `/ # ? %`) é recusada no `env.ts` com a dica e sem o
-  valor; o logger mascara `esquema://usuario:senha@`. Falhas de acesso do papel (28000, 28P01,
-  42501) têm mensagem própria no `migrate.js`, na CLI e no `posts:before-restore`
+  ficam sem `MIGRATION_DATABASE_URL` e com `POSTGRES_PASSWORD` vazia, por cima do `env_file` (o
+  `.env` de produção traz a senha do dono). O passo de compose do CI confere isso com as senhas
+  gravadas no próprio `.env` (com o `.env.example` em branco a checagem passava mesmo sem as
+  duas linhas) e `tests/unit/infra/compose-senha-do-dono.test.ts` lê o compose. (AUD-08) O
+  CREATE ROLE do grupo só roda quando ele não existe (sem ERROR no log do Postgres a cada subida).
+  (SEC-01) URL de conexão que não se lê (senha com `/ # ? %`) é recusada no `env.ts` com a dica
+  e sem o valor; o logger mascara `esquema://usuario:senha@`. Falhas de acesso do papel (28000,
+  28P01, 42501) têm mensagem própria no `migrate.js`, na CLI e no `posts:before-restore`
   (`src/server/db/access-errors.ts`).
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
