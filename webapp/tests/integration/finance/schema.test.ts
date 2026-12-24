@@ -74,7 +74,12 @@ async function count(table: string, id?: number): Promise<number> {
 
 /**
  * Roda `statement` numa transação marcada como a exclusão LGPD do cliente `clientUlid` (a marca
- * que `detachClientFinance` põe, `recjota.finance_erase_client`, só da transação).
+ * `recjota.finance_erase_client`, só da transação). Desde a 0015 o `detachClientFinance` não põe a
+ * marca: quem a põe são as funções do dono chamadas no DELETE do cliente
+ * (`finance_erase_client_entries`, 0015, e `finance_erase_client_events`, 0014). Aqui o teste a põe
+ * à mão, como o superusuário (dono das tabelas), para exercitar as portas estreitas dos guardas; a
+ * do recebimento só abre com o dono da tabela no comando (0015), e o papel do app não tem UPDATE em
+ * `finance_events`.
  */
 async function inErasingTransaction(
   clientUlid: string,

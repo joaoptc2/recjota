@@ -153,8 +153,8 @@ async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise
 
 /**
  * Poderes que o papel de runtime teria por fora dos próprios atributos (achado V11-03 da revisão do
- * papel), conferidos no fim, já com o grupo dado (a herança pelo grupo também conta). Os três vêm de
- * um GRANT (ou ALTER) manual do administrador e os três contornam os gatilhos de prova:
+ * papel), conferidos no fim, já com o grupo dado (a herança pelo grupo também conta). Os quatro vêm
+ * de um GRANT (ou ALTER) manual do administrador e os quatro contornam os gatilhos de prova:
  *
  * - **membro do papel dono de alguma tabela do public** (`pg_has_role(…, 'MEMBER')`: com herança,
  *   ou só com SET ROLE): o membro altera a tabela como o dono, desliga gatilho (`alter table … disable
@@ -163,19 +163,30 @@ async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise
  *   dentro de um gatilho passa pela exceção de cascata (`pg_trigger_depth() > 1`), o mesmo vetor do
  *   AUD-01 com TEMP;
  * - **dono do banco** (ou membro do dono): tem CREATE por padrão e, mesmo que o tenha tirado de si,
- *   pode dá-lo de volta a qualquer momento (`GRANT CREATE ON DATABASE`).
+ *   pode dá-lo de volta a qualquer momento (`GRANT CREATE ON DATABASE`);
+ * - **CREATE num esquema que já existe** (achado VV11-03 da revisão do papel), por GRANT ou por ser
+ *   dono do esquema ou membro do dono (com herança ou só com SET ROLE): o mesmo desvio do CREATE no
+ *   banco, sem precisar criar o esquema (a sonda usou o `drizzle`, do dono das migrations). Conta
+ *   todo esquema menos os temporários e os de TOAST (`pg_temp_*`, `pg_toast*`, cobertos pelo TEMP).
+ *   O CREATE no public sai antes, em `revokeRuntimeEscapes`; se continuar (um REVOKE que não tirou
+ *   nada, ou um grupo que o dá), a recusa pega aqui.
  *
  * Recusa com `RuntimeRoleError` e a transação desfaz tudo (o papel fica como estava), como os
  * atributos de administração. O CREATE no banco não é tirado em silêncio, ao contrário do TEMP: o
  * TEMP vem de PUBLIC por padrão em todo banco (ninguém o deu ao app de propósito), o CREATE não —
  * alguém o deu, e o REVOKE em PUBLIC tiraria também o CREATE de um dono das migrations que só o tem
- * por PUBLIC (o migrator do Drizzle cria o esquema `drizzle`). O erro diz o que trocar.
+ * por PUBLIC (o migrator do Drizzle cria o esquema `drizzle`). O CREATE em esquema segue a mesma
+ * regra, em vez de um REVOKE no `drizzle`: o PUBLIC não tem CREATE nele (o esquema é do dono das
+ * migrations, que o cria e continua com tudo por ser o dono), então só sobraria tirar um GRANT dado
+ * de propósito ao app, e só naquele esquema — a recusa vale para qualquer esquema e não mexe no
+ * que é do dono. O erro diz o que trocar.
  */
 async function refuseInheritedPowers(client: pg.Client, user: string): Promise<void> {
   const found = await client.query<{
     owners: string[] | null;
     createDb: boolean;
     ownsDb: boolean;
+    createSchemas: string[] | null;
   }>(
     `select (select array_agg(distinct pg_get_userbyid(c.relowner)::text order by pg_get_userbyid(c.relowner)::text)
                from pg_class c
@@ -184,11 +195,17 @@ async function refuseInheritedPowers(client: pg.Client, user: string): Promise<v
             has_database_privilege($1::name, current_database(), 'CREATE') as "createDb",
             exists(select 1 from pg_database d
                     where d.datname = current_database()
-                      and pg_has_role($1::name, d.datdba, 'MEMBER')) as "ownsDb"`,
+                      and pg_has_role($1::name, d.datdba, 'MEMBER')) as "ownsDb",
+            (select array_agg(n.nspname::text order by n.nspname::text)
+               from pg_namespace n
+              where n.nspname !~ '^pg_(temp|toast)'
+                and (has_schema_privilege($1::name, n.oid, 'CREATE')
+                     or pg_has_role($1::name, n.nspowner, 'MEMBER'))) as "createSchemas"`,
     [user],
   );
   const row = found.rows[0];
   const owners = row?.owners ?? [];
+  const createSchemas = row?.createSchemas ?? [];
   if (owners.length > 0) {
     throw new RuntimeRoleError(
       `O papel "${user}" do DATABASE_URL pertence ao papel dono das tabelas do banco (${owners.map((name) => `"${name}"`).join(', ')}) e, com isso, altera tabela e desliga os gatilhos de prova como o dono. O app precisa de um papel só de leitura e escrita: tire essa ligação (REVOKE do papel dono para "${user}", como o dono) ou use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
@@ -202,6 +219,12 @@ async function refuseInheritedPowers(client: pg.Client, user: string): Promise<v
   if (row?.createDb === true) {
     throw new RuntimeRoleError(
       `O papel "${user}" do DATABASE_URL pode criar esquemas no banco (CREATE no banco) e, com isso, função e gatilho que contornam as guardas de prova. Tire essa permissão (REVOKE CREATE ON DATABASE, do papel "${user}" e de PUBLIC, como o dono do banco) ou use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
+    );
+  }
+  if (createSchemas.length > 0) {
+    const names = createSchemas.map((name) => `"${name}"`).join(', ');
+    throw new RuntimeRoleError(
+      `O papel "${user}" do DATABASE_URL pode criar objetos no esquema ${names} (CREATE no esquema, ou é dono do esquema ou pertence ao papel dono) e, com isso, função e gatilho que contornam as guardas de prova. Tire essa permissão (REVOKE CREATE ON SCHEMA, do papel "${user}" e de PUBLIC, como o dono do esquema; se o papel for o dono ou pertencer a ele, tire essa ligação) ou use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
     );
   }
 }
@@ -233,8 +256,9 @@ export async function runtimeGrantsInPlace(db: {
  * Garante o papel de runtime do `runtimeUrl` usando a conexão do dono (`ownerUrl`). Se as duas
  * URLs usam o mesmo papel, não há separação a fazer (`separated: false`): quem chama avisa. Um
  * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION,
- * dono de tabelas no esquema public, membro do papel dono delas, dono do banco ou com CREATE no
- * banco (`refuseInheritedPowers`) não é rebaixado em silêncio: o erro diz o que trocar.
+ * dono de tabelas no esquema public, membro do papel dono delas, dono do banco, com CREATE no
+ * banco ou com CREATE num esquema (`refuseInheritedPowers`) não é rebaixado em silêncio: o erro diz
+ * o que trocar.
  */
 export async function ensureRuntimeRole(
   ownerUrl: string,

@@ -585,7 +585,9 @@ describe('comercial: imutabilidade e integridade no banco', () => {
         `insert into quote_acceptances (ulid, quote_id, quote_version_id, channel, signer_name,
            accepted_at, content_sha256, consent_version, consent_texts, event_hash)
          values ('01JTESTEACEITESEMDOCUMENT1', $1, $2, 'portal', 'Ana', now(), 'aa', 'aceite-v1', '{}', 'ee')`,
-        [f.draftQuoteId, f.draftVersionId],
+        // Da versão enviada do orçamento enviado: o aceite de outra versão nem chega ao CHECK
+        // (`quote_acceptances_version_guard`, migration 0016).
+        [f.sentQuoteId, f.sentVersionId],
       ],
     };
 
@@ -593,6 +595,7 @@ describe('comercial: imutabilidade e integridade no banco', () => {
       catalogItemId: number;
       draftQuoteId: number;
       sentQuoteId: number;
+      sentVersionId: number;
       draftVersionId: number;
       draftItemId: number;
       draftInstallmentId: number;
@@ -614,6 +617,7 @@ describe('comercial: imutabilidade e integridade no banco', () => {
         catalogItemId: catalog.id,
         draftQuoteId: draftQuote.id,
         sentQuoteId: sent.quote.id,
+        sentVersionId: sent.version.id,
         draftVersionId: draft.version.id,
         draftItemId: draft.items[0]?.id ?? 0,
         draftInstallmentId: draft.installments[0]?.id ?? 0,

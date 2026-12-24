@@ -277,13 +277,15 @@ Nenhum é bloqueante nem importante.
 - **Exceção de cascata por profundidade (AUD-01, item 3).** As guardas de DELETE da 0009/0011
   ainda reconhecem a cascata por `pg_trigger_depth() > 1`, e a cabeça da trilha só muda com
   `pg_trigger_depth() >= 2`. O contorno (gatilho em tabela temporária) foi fechado pelos
-  privilégios: o papel do app não tem TEMP nem CREATE em esquema nenhum e não tem DELETE na trilha
-  nem no aceite. Mas a profundidade 2 continua ao alcance do app por qualquer pai que ele pode
+  privilégios: o papel do app não tem TEMP nem CREATE em esquema nenhum (o `ensureRuntimeRole`
+  recusa o papel que tem CREATE no banco ou num esquema, VV11-03) e não tem DELETE na trilha nem
+  no aceite. Mas a profundidade 2 continua ao alcance do app por qualquer pai que ele pode
   apagar (cliente, contato, orçamento em rascunho): a cascata da chave estrangeira roda como o
   dono. O que segura a prova é o documento numerado não poder ir para um pai descartável (VER-03,
   0013: orçamento e contrato emitidos não trocam de cliente, contato, orçamento nem aceite, e o
-  contato convertido não sai fora da exclusão do cliente); uma ligação nova até um documento
-  numerado precisa de guarda igual. Trocar a regra por "o pai já não existe" e passar a função
+  contato convertido não sai fora da exclusão do cliente; desde a 0016, o aceite só aponta para a
+  versão congelada do próprio orçamento, VV11-01); uma ligação nova até um documento numerado
+  precisa de guarda igual. Trocar a regra por "o pai já não existe" e passar a função
   que avança a cabeça para SECURITY DEFINER conferindo o último seq é defesa a mais; exige uma
   migration que reescreve as funções e reprova a exclusão LGPD se a ordem das cascatas mudar,
   então fica para uma rodada com tempo de teste próprio.
@@ -305,10 +307,18 @@ Nenhum é bloqueante nem importante.
   no DELETE do cliente (`clients_finance_entries_erase`, como o histórico na 0014), tornou o
   `anonymized_at` definitivo (não muda, não volta a nulo, o título não volta a ter cliente) e só
   abre a porta do recebimento com o dono da tabela no comando (ARQUITETURA §38, "Anonimização do
-  título só no DELETE do cliente"). O que fica: o papel do app ainda tem UPDATE em
-  `finance_payments` por causa do estorno, e o estorno continua sendo dele (o
-  `finance_payments_guard` aceita só o estorno, uma vez, e as chaves que viram nulas quando a
-  pessoa sai).
+  título só no DELETE do cliente"). A 0015 sozinha não bastava (achado VV11-02): o papel do app
+  passava o título com recebimento do cliente vivo para um cliente descartável e apagava o
+  descartável, e o banco anonimizava para sempre o título e apagava a observação do recebimento. A
+  0016 impede o título com recebimento ou nota de trocar de um cliente para outro
+  (`finance_entries_client_guard`; ARQUITETURA §38, "Título com recebimento ou nota não troca de
+  cliente"). Com as duas, o papel do app não anonimiza título nem reescreve recebimento de cliente
+  vivo: só a exclusão de fato do cliente faz isso, e só com os títulos dele. O que fica: o papel
+  do app ainda tem UPDATE em `finance_payments` por causa do estorno, e o estorno continua sendo
+  dele (o `finance_payments_guard` aceita só o estorno, uma vez, e as chaves que viram nulas quando
+  a pessoa sai); e o título sem recebimento nem nota troca de cliente, porque o app já pode
+  apagá-lo.
+
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 
 O que só se confere com as contas e os serviços reais. O passo a passo, o que

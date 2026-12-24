@@ -11420,11 +11420,12 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   SELECT/INSERT/UPDATE/DELETE nas tabelas, uso das sequências e leitura de
   `drizzle.__drizzle_migrations`). Papel já existente com poder de administração (superusuário,
   CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION, dono de tabela no esquema public, membro do papel
-  dono delas, dono do banco ou com CREATE no banco) não é rebaixado em silêncio: a subida para com
-  `RuntimeRoleError` e diz o que fazer. O teste tem um caso por poder, cada um sozinho, e confere
-  que o papel fica igual (atributos, senha, grupos, tabelas, CREATE no banco e dono do banco); o
-  REPLICATION entrou na guarda nessa conferência (FINAL-04: antes o papel perdia o atributo em
-  silêncio), e o membro do dono, o dono do banco e o CREATE no banco na revisão V11 (abaixo). Fora do Docker, sem
+  dono delas, dono do banco, com CREATE no banco ou com CREATE num esquema) não é rebaixado em
+  silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. O teste tem um caso por poder,
+  cada um sozinho, e confere que o papel fica igual (atributos, senha, grupos, tabelas, CREATE no
+  banco e nos esquemas, dono do banco) e que a recusa foi a daquele poder; o REPLICATION entrou na
+  guarda nessa conferência (FINAL-04: antes o papel perdia o atributo em silêncio), o membro do
+  dono, o dono do banco e o CREATE no banco na revisão V11 e o CREATE em esquema na VV11 (abaixo). Fora do Docker, sem
   `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e a suíte do Vitest seguem com o
   superusuário local; o e2e roda o app com o papel restrito, AUD-05, seção 15 "E2E");
   em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
@@ -11550,6 +11551,51 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
     contato convertido, o só do contato e o contrato coerente). No "VER-03", o orçamento do
     contato convertido com outro cliente (que prova a recusa de trocar o cliente já gravado) virou
     dado anterior à 0015, numerado com os gatilhos desligados pelo superusuário do teste.
+- **Revisão VV11 do papel de runtime (achados VV11-01, VV11-03 e VV11-05; migration
+  `0016_aceite_congelado_e_cliente_do_titulo`):**
+  - (VV11-01) A 0015 conferia, na numeração do contrato, o orçamento e o cliente do aceite, mas não
+    a versão: `quote_acceptances.quote_version_id` também é pai do aceite em cascata (e o aceite,
+    do contrato). Com INSERT em `quote_acceptances` e em `quote_versions`, o papel do app gravava o
+    aceite do orçamento numerado com a versão de um rascunho apagável (ou com uma versão rascunho
+    que ele punha no próprio orçamento numerado), numerava o contrato com esse aceite, e apagar o
+    rascunho (ou só a versão, livre por não ser congelada) levava o contrato numerado e assinado.
+    A 0016 cria `quote_acceptances_version_guard` (BEFORE INSERT OR UPDATE OF `quote_id`,
+    `quote_version_id`): o aceite só entra com uma versão do próprio orçamento e congelada
+    (`frozen_at` preenchido). A versão congelada não sai por DELETE direto (0011) nem descongela
+    ou troca de orçamento (0009), e o orçamento numerado também não sai: o pai em cascata do
+    contrato numerado fica preso. A 0016 também refaz `commercial_document_number_guard` (só a
+    checagem do contrato muda) para exigir, na numeração, que o aceite aponte para a versão
+    congelada do mesmo orçamento — o que cobre o aceite gravado antes da 0016. O UPDATE dessas
+    colunas já era recusado pelo `quote_acceptances_guard` (0009); a cláusula fica para o caso de
+    alguém afrouxar aquela guarda. O fluxo legítimo (aceite pelo link, pelo portal e informado
+    pela agência) usa a versão enviada do próprio orçamento: `tests/integration/commercial` e
+    `tests/integration/finance` inteiros passam; o fixture do CHECK do aceite em
+    `immutability.test.ts` e os rascunhos com aceite do "VER-03" e do "V11-04" passaram a usar
+    versão congelada. Teste "VV11-01: …" em `runtime-role.test.ts` (papel do app: o aceite com a
+    versão em rascunho e com a congelada de um rascunho e com uma versão rascunho do próprio
+    orçamento dão P0001; aceites anteriores à 0016, gravados com os gatilhos desligados, não
+    numeram o contrato; o aceite da versão enviada e o contrato numerado com ele passam, e apagar
+    o rascunho e a versão rascunho não leva o contrato assinado; a cláusula do UPDATE, com só o
+    `quote_acceptances_guard` desligado numa transação desfeita, também dá P0001).
+  - (VV11-03) O `ensureRuntimeRole` recusava CREATE no banco, mas aceitava CREATE num esquema que
+    já existe: com `grant create on schema drizzle`, o login criava tabela, função e gatilho no
+    `drizzle` e apagava um orçamento numerado de dentro do gatilho (a exceção de cascata da 0011).
+    Agora `refuseInheritedPowers` também recusa quando o login tem CREATE em algum esquema
+    (`has_schema_privilege(login, esquema, 'CREATE')`) ou é dono de um esquema ou membro do dono
+    (`pg_has_role(login, dono, 'MEMBER')`, que pega o membro só com SET ROLE), fora os temporários
+    e os de TOAST; dentro da transação, sem mudar o papel. Decisão: recusar, e não revogar o
+    CREATE do `drizzle` junto com o do public. O PUBLIC não tem CREATE no `drizzle` (o esquema é do
+    dono das migrations, que o cria e continua com tudo por ser o dono): só sobraria tirar um GRANT
+    dado de propósito ao app, e só naquele esquema, enquanto a recusa vale para qualquer esquema e
+    não toca no que é do dono. É a mesma regra do CREATE no banco (V11-03).
+  - (VV11-05) A recusa do membro do dono do banco só com SET ROLE não tinha caso: trocar `MEMBER`
+    por `USAGE` na checagem do `datdba` passava, porque o caso "dono do banco" usa o próprio login
+    como dono. O `it.each` ganhou "membro do dono do banco só com SET ROLE" (`grant <dono> to login
+    with inherit false, set true`), "CREATE no esquema drizzle" e "membro do dono de um esquema só
+    com SET ROLE", e cada caso passou a conferir o trecho da mensagem da sua recusa (uma recusa
+    cobre a outra: o membro do dono do banco também é membro do dono do esquema public). Trocar
+    `MEMBER` por `USAGE` no `datdba`, tirar a recusa nova, o `has_schema_privilege` ou o dono do
+    esquema reprova o caso correspondente.
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
   Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500
@@ -12049,7 +12095,27 @@ e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
   título do cliente vivo, reescrever com a marca o recebimento dele ou o de título já anonimizado,
   e mudar, anular ou devolver o cliente ao título anonimizado dão P0001; o dono também não desfaz).
   Os testes do financeiro (`lgpd.test.ts`, `schema.test.ts`) passam iguais: a exclusão como
-  superusuário dá o mesmo resultado.
+  superusuário dá o mesmo resultado. A 0015 sozinha não chegava ao alcance escrito na (b): pelo
+  cliente descartável o app ainda anonimizava o título de um cliente vivo (abaixo, VV11-02).
+- **Título com recebimento ou nota não troca de cliente (achado VV11-02, migration
+  `0016_aceite_congelado_e_cliente_do_titulo`):** depois da 0015, o `client_id` do título seguia
+  livre para o papel do app. Ele criava um cliente descartável, passava para ele o título com
+  recebimento de um cliente vivo e apagava o descartável: a função do dono anonimizava para sempre
+  o título (cliente nulo, observação nula, "Cliente excluído") e apagava a observação do
+  recebimento. A 0016 cria `finance_entries_client_guard` (BEFORE UPDATE OF `client_id`): o título
+  que tem recebimento (mesmo estornado) ou nota — os que a exclusão guarda e anonimiza pela
+  retenção fiscal — não troca de um cliente para outro, para todos, dono incluído. Ficam livres o
+  cliente virar nulo (a exclusão do cliente e o a pagar que fica com a agência) e o título sem
+  recebimento nem nota (o app já pode apagá-lo; se o passar a um descartável e apagar o
+  descartável, o a receber faz o `finance_entries_client_check` recusar o DELETE, e o a pagar só
+  perde o cliente). Nenhum caso de uso troca o cliente de um título (`entries.ts` só o grava na
+  criação). Com a 0015 e a 0016, o papel do app não anonimiza título nem reescreve recebimento de
+  cliente vivo: só a exclusão de fato do cliente faz isso, e só com os títulos que já eram dele.
+  Teste "VV11-02: …" em `runtime-role.test.ts` (papel do app: passar ao descartável o a receber
+  com recebimento, o só com nota e o a pagar com pagamento dá P0001; o título sem nada passa, o
+  DELETE do descartável dá 23514 enquanto o a receber aponta para ele, e sai depois que o título
+  volta; o dono também não troca; título e recebimento ficam iguais). Tirar o gatilho, a
+  checagem do recebimento ou a da nota reprova o teste.
 - **Texto fixo, não nulo,** nos motivos: o título cancelado exige `cancel_reason`
   (`finance_entries_status_coherence_check`) e o estorno exige `void_reason`
   (`finance_payments_void_check`); o texto fixo explica na tela por que o motivo sumiu.

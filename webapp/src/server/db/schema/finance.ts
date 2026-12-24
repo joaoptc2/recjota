@@ -59,11 +59,16 @@ import { users } from './users';
  * que o pagador faz no "Já paguei", não soma: A.3, item 8); `finance_payments_guard` (o
  * recebimento só muda pelo estorno, e nunca sai); e `finance_events` só de inclusão, com
  * `recjota_forbid_update()` e `recjota_forbid_delete()` (Fase 3). Desde `0012_f416_lgpd_texto_livre`
- * os dois guardas têm uma porta estreita para a exclusão LGPD (só com a marca transacional
- * `recjota.finance_erase_client`): do recebimento de título anonimizado saem a observação e o texto
+ * os dois guardas têm uma porta estreita para a exclusão LGPD, com a marca transacional
+ * `recjota.finance_erase_client`: do recebimento de título anonimizado saem a observação e o texto
  * do motivo do estorno; do histórico daquele cliente, o `client_ulid`, o `reason` e o nome de quem
- * avisou pelo portal (`finance_events_guard()`). O `P0001` não é traduzido: todo caso de uso
- * recusa antes, com 409 e texto.
+ * avisou pelo portal (`finance_events_guard()`). Quem põe a marca, desde a 0014 (histórico) e a
+ * 0015 (títulos e recebimentos), são as funções do dono chamadas no DELETE do cliente
+ * (`finance_erase_client_events`, `finance_erase_client_entries`), não o app; a porta do recebimento
+ * exige também o dono da tabela no comando (0015), e o papel do app não tem UPDATE no histórico. No
+ * título, `finance_entries_anonymization_guard` (0015: `anonymized_at` só pelo dono, e para sempre)
+ * e `finance_entries_client_guard` (0016: o título com recebimento ou nota não troca de cliente).
+ * O `P0001` não é traduzido: todo caso de uso recusa antes, com 409 e texto.
  *
  * Retenção fiscal (H.9): o título e a nota não cascateiam com o cliente (`client_id` vira nulo, e
  * o CHECK `finance_entries_client_check` obriga a exclusão LGPD a anonimizar o a receber antes);

@@ -113,6 +113,13 @@
       "when": 1798091232706,
       "tag": "0015_numeracao_e_anonimizacao",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798096568250,
+      "tag": "0016_aceite_congelado_e_cliente_do_titulo",
+      "breakpoints": true
     }
   ]
 }

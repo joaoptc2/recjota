@@ -31,17 +31,25 @@ import {
   verifyCommercialTrail,
 } from '@/server/modules/commercial/events';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
-import { FinanceEventSource, FinanceEventType, LeadStatus, RoleName } from '@/shared/enums';
+import {
+  FinanceDirection,
+  FinanceEventSource,
+  FinanceEventType,
+  LeadStatus,
+  RoleName,
+} from '@/shared/enums';
 import { FINANCE_ERASED_CLIENT_LABEL } from '@/shared/finance-view';
 import { anonymizedEntryDescription, FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
 import { contextFor } from '../../helpers/auth';
 import {
+  type ContractBundle,
   createContract,
   createLead,
   createQuote,
   createQuoteAcceptance,
   createQuoteVersion,
   createSentQuote,
+  TEST_CPF,
 } from '../../helpers/commercial';
 import { acceptedQuote, contractWorld, signedContract } from '../../helpers/contract-flow';
 import { quoteIdent, resetDb, resetRedis } from '../../helpers/db';
@@ -50,6 +58,7 @@ import { obliterateQueues } from '../../helpers/failed-jobs';
 import {
   createFinanceEntry,
   createFinanceEvent,
+  createFinanceInvoice,
   createFinancePayment,
 } from '../../helpers/finance';
 import { sqlState } from '../../helpers/locks';
@@ -201,33 +210,102 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
 
   // FINAL-04: cada poder de administração sozinho (o superusuário não leva os outros atributos)
   // e o dono de tabela no esquema public. V11-03: o membro do papel dono de uma tabela do public
-  // (com herança, como na sonda da revisão, ou só com SET ROLE) e o papel com CREATE no banco. O
-  // papel tem senha para que um ALTER ROLE em silêncio apareça também na senha, além dos atributos,
-  // do grupo, das tabelas e do CREATE no banco.
+  // (com herança, como na sonda da revisão, ou só com SET ROLE) e o papel com CREATE no banco.
+  // VV11-03: CREATE num esquema que já existe (o `drizzle`, da sonda S4a) e o membro só com SET ROLE
+  // do dono de um esquema. VV11-05: o membro só com SET ROLE do dono do banco (a sonda S4b). O papel
+  // tem senha para que um ALTER ROLE em silêncio apareça também na senha, além dos atributos, do
+  // grupo, das tabelas, do CREATE no banco e nos esquemas. `reason` é um trecho da mensagem da
+  // recusa esperada: como uma recusa pode cobrir a outra (o membro do dono do banco também é membro
+  // do dono do esquema public), cada caso confere que quem recusou foi a sua.
   it.each([
-    { power: 'SUPERUSER', slug: 'super', attribute: 'rolsuper' },
-    { power: 'CREATEROLE', slug: 'crole', attribute: 'rolcreaterole' },
-    { power: 'CREATEDB', slug: 'cdb', attribute: 'rolcreatedb' },
-    { power: 'BYPASSRLS', slug: 'bypass', attribute: 'rolbypassrls' },
-    { power: 'REPLICATION', slug: 'repl', attribute: 'rolreplication' },
-    { power: 'dono de tabela no public', slug: 'dono', attribute: 'owner' },
-    { power: 'membro do papel dono das tabelas', slug: 'membro', attribute: 'member' },
+    {
+      power: 'SUPERUSER',
+      slug: 'super',
+      attribute: 'rolsuper',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'CREATEROLE',
+      slug: 'crole',
+      attribute: 'rolcreaterole',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'CREATEDB',
+      slug: 'cdb',
+      attribute: 'rolcreatedb',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'BYPASSRLS',
+      slug: 'bypass',
+      attribute: 'rolbypassrls',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'REPLICATION',
+      slug: 'repl',
+      attribute: 'rolreplication',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'dono de tabela no public',
+      slug: 'dono',
+      attribute: 'owner',
+      reason: 'poderes de administração',
+    },
+    {
+      power: 'membro do papel dono das tabelas',
+      slug: 'membro',
+      attribute: 'member',
+      reason: 'pertence ao papel dono das tabelas',
+    },
     {
       power: 'membro do papel dono das tabelas só com SET ROLE',
       slug: 'setrole',
       attribute: 'member-noinherit',
+      reason: 'pertence ao papel dono das tabelas',
     },
-    { power: 'CREATE no banco', slug: 'createdb', attribute: 'create-database' },
+    {
+      power: 'CREATE no banco',
+      slug: 'createdb',
+      attribute: 'create-database',
+      reason: '(CREATE no banco)',
+    },
     // O dono do banco que tirou o CREATE de si (sem isso, a recusa do CREATE já pegaria): ainda
     // pode dá-lo de volta.
-    { power: 'dono do banco', slug: 'dbowner', attribute: 'database-owner' },
+    {
+      power: 'dono do banco',
+      slug: 'dbowner',
+      attribute: 'database-owner',
+      reason: 'é o dono do banco',
+    },
+    {
+      power: 'membro do dono do banco só com SET ROLE',
+      slug: 'dbsetrole',
+      attribute: 'database-owner-setrole',
+      reason: 'é o dono do banco',
+    },
+    {
+      power: 'CREATE no esquema drizzle',
+      slug: 'schema',
+      attribute: 'create-schema',
+      reason: 'pode criar objetos no esquema "drizzle"',
+    },
+    {
+      power: 'membro do dono de um esquema só com SET ROLE',
+      slug: 'schowner',
+      attribute: 'schema-owner-setrole',
+      reason: 'pode criar objetos no esquema "zz_esquema_',
+    },
   ] as const)(
     'papel do DATABASE_URL que já existe com poder de administração ($power) não é rebaixado em silêncio: RuntimeRoleError e o papel fica como estava',
-    async ({ power, slug, attribute }) => {
+    async ({ power, slug, attribute, reason }) => {
       const user = `rjt_adm_${slug}_${tag}`;
       createdRoles.push(user);
       const table = `zz_dono_${tag}`;
       const tableOwner = `rjt_dono_${slug}_${tag}`;
+      const schema = `zz_esquema_${tag}`;
       const role = quoteIdent(user);
       const [current] = (
         await getPool().query<{ name: string; owner: string }>(
@@ -261,6 +339,30 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
         await getPool().query(`create role ${role} login password 'senha-antiga-1'`);
         await getPool().query(`alter database ${database} owner to ${role}`);
         await getPool().query(`revoke create, temporary on database ${database} from ${role}`);
+      } else if (attribute === 'database-owner-setrole') {
+        // O dono do banco é outro papel, sem login; o login só pertence a ele, sem herança.
+        createdRoles.push(tableOwner);
+        await getPool().query(`create role ${quoteIdent(tableOwner)} nologin`);
+        await getPool().query(`alter database ${database} owner to ${quoteIdent(tableOwner)}`);
+        await getPool().query(`create role ${role} login password 'senha-antiga-1'`);
+        await getPool().query(
+          `grant ${quoteIdent(tableOwner)} to ${role} with inherit false, set true`,
+        );
+      } else if (attribute === 'create-schema') {
+        await getPool().query(`create role ${role} login password 'senha-antiga-1'`);
+        await getPool().query(`grant create on schema drizzle to ${role}`);
+      } else if (attribute === 'schema-owner-setrole') {
+        // Um esquema de outro papel (sem tabela do public): o login só pertence ao dono, sem
+        // herança, e com SET ROLE cria função e gatilho nele.
+        createdRoles.push(tableOwner);
+        await getPool().query(`create role ${quoteIdent(tableOwner)} nologin`);
+        await getPool().query(
+          `create schema ${quoteIdent(schema)} authorization ${quoteIdent(tableOwner)}`,
+        );
+        await getPool().query(`create role ${role} login password 'senha-antiga-1'`);
+        await getPool().query(
+          `grant ${quoteIdent(tableOwner)} to ${role} with inherit false, set true`,
+        );
       } else {
         await getPool().query(`create role ${role} login password 'senha-antiga-1' ${power}`);
       }
@@ -278,7 +380,11 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
                   has_database_privilege(r.oid, current_database(), 'CREATE') as create_database,
                   has_database_privilege(r.oid, current_database(), 'TEMP') as temp,
                   (select d.datdba = r.oid from pg_database d
-                    where d.datname = current_database()) as owns_database
+                    where d.datname = current_database()) as owns_database,
+                  coalesce((select array_agg(n.nspname::text order by n.nspname)
+                              from pg_namespace n
+                             where has_schema_privilege(r.oid, n.oid, 'CREATE')), '{}')
+                    as create_schemas
              from pg_roles r join pg_authid a on a.oid = r.oid
             where r.rolname = $1`,
             [user],
@@ -297,6 +403,22 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
             owns_database: true,
             create_database: false,
             temp: false,
+          });
+        } else if (attribute === 'database-owner-setrole' || attribute === 'schema-owner-setrole') {
+          // Só a ligação ao dono, sem herança: nenhum privilégio dele chega ao login.
+          expect(before).toMatchObject({
+            owned: [],
+            groups: [tableOwner],
+            owns_database: false,
+            create_database: false,
+            create_schemas: [],
+          });
+        } else if (attribute === 'create-schema') {
+          expect(before).toMatchObject({
+            owned: [],
+            groups: [],
+            create_database: false,
+            create_schemas: ['drizzle'],
           });
         } else {
           // Só o poder testado: a guarda tem de pegar cada um sozinho.
@@ -317,18 +439,28 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
           (error: unknown) => error,
         );
         expect(outcome).toBeInstanceOf(RuntimeRoleError);
+        expect((outcome as Error).message).toContain(reason);
         expect((outcome as Error).message).not.toContain('senha-nova-22');
         expect(await snapshot()).toEqual(before);
       } finally {
         await getPool().query(`drop table if exists ${quoteIdent(table)}`);
+        await getPool().query(`drop schema if exists ${quoteIdent(schema)}`);
         if (attribute === 'create-database') {
           await getPool().query(`revoke create on database ${database} from ${role}`);
         }
-        if (attribute === 'database-owner') {
+        if (attribute === 'create-schema') {
+          await getPool().query(`revoke create on schema drizzle from ${role}`);
+        }
+        if (attribute === 'database-owner' || attribute === 'database-owner-setrole') {
           await getPool().query(
             `alter database ${database} owner to ${quoteIdent(current?.owner ?? '')}`,
           );
           await getPool().query(`revoke all on database ${database} from ${role}`);
+        }
+        if (attribute === 'database-owner-setrole') {
+          await getPool().query(
+            `revoke all on database ${database} from ${quoteIdent(tableOwner)}`,
+          );
         }
       }
     },
@@ -475,9 +607,10 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
     });
     // V11-01: um rascunho apagável (sem número) com versão e aceite, do mesmo cliente do contrato.
     // Trocar só o aceite do contrato assinado pelo dele e apagar o rascunho levava o contrato em
-    // cascata (quote_acceptance_id é ON DELETE CASCADE) junto com a trilha.
+    // cascata (quote_acceptance_id é ON DELETE CASCADE) junto com a trilha. A versão é congelada
+    // porque, desde a 0016, o aceite só é gravado com a versão enviada do próprio orçamento.
     const draftWithAcceptance = await createQuote({ clientId: world.client.id });
-    const draftVersion = await createQuoteVersion({ quote: draftWithAcceptance, frozen: false });
+    const draftVersion = await createQuoteVersion({ quote: draftWithAcceptance, frozen: true });
     const draftAcceptance = await createQuoteAcceptance({
       quote: draftWithAcceptance,
       version: draftVersion.version,
@@ -692,8 +825,10 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       quote: sent.quote,
       version: sent.version,
     });
+    // A versão do rascunho é congelada: desde a 0016 o aceite só é gravado com a versão enviada do
+    // próprio orçamento; o que a numeração recusa aqui é o orçamento sem número.
     const draft = await createQuote({ clientId: client.id });
-    const draftVersion = await createQuoteVersion({ quote: draft, frozen: false });
+    const draftVersion = await createQuoteVersion({ quote: draft, frozen: true });
     const draftAcceptance = await createQuoteAcceptance({
       quote: draft,
       version: draftVersion.version,
@@ -784,6 +919,171 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       quote: String(sent.quote.id),
       acceptance: String(sentAcceptance.id),
     });
+  });
+
+  it('VV11-01: o aceite só é gravado com a versão enviada (congelada) do próprio orçamento e o contrato só é numerado com esse aceite: apagar um rascunho ou uma versão rascunho não leva o contrato numerado e assinado', async () => {
+    const client = await createClient({ name: 'Clínica do Aceite' });
+    // O orçamento numerado (sem aceite: quem grava é o papel do app, como na sonda S1) e um rascunho
+    // apagável do mesmo cliente, com uma versão em rascunho e outra congelada.
+    const sent = await createSentQuote({ clientId: client.id });
+    const draft = await createQuote({ clientId: client.id });
+    const draftFrozen = await createQuoteVersion({ quote: draft, frozen: true });
+    const draftOpen = await createQuoteVersion({ quote: draft, version: 2 });
+    // Aceites anteriores à 0016 (o gatilho novo não os viu), gravados com os gatilhos desligados
+    // pelo superusuário: o de outro orçamento numerado com a versão congelada de um rascunho e o de
+    // um terceiro com uma versão rascunho dele mesmo. Cada um com o contrato rascunho que o usa.
+    const legacyOther = await createSentQuote({ clientId: client.id });
+    const legacyDraft = await createQuote({ clientId: client.id });
+    const legacyDraftFrozen = await createQuoteVersion({ quote: legacyDraft, frozen: true });
+    const legacyOwn = await createSentQuote({ clientId: client.id });
+    const legacyOwnOpen = await createQuoteVersion({ quote: legacyOwn.quote, version: 2 });
+    const legacyAcceptances: number[] = [];
+    const legacy = await getPool().connect();
+    try {
+      await legacy.query('begin');
+      await legacy.query('set local session_replication_role = replica');
+      for (const [ulid, quoteId, versionId] of [
+        ['01JVV11ACEITEANTIGOOUTRO00', legacyOther.quote.id, legacyDraftFrozen.version.id],
+        ['01JVV11ACEITEANTIGOPROPRIO', legacyOwn.quote.id, legacyOwnOpen.version.id],
+      ] as const) {
+        const inserted = await legacy.query<{ id: string }>(
+          `insert into quote_acceptances (ulid, quote_id, quote_version_id, channel, signer_name,
+             signer_document, signer_document_kind, accepted_at, content_sha256, consent_version,
+             consent_texts, event_hash)
+           values ($1, $2, $3, 'link', 'Ana Souza', $4, 'cpf', now(), 'aa', 'aceite-v1', '{}', md5($1))
+           returning id`,
+          [ulid, quoteId, versionId, TEST_CPF],
+        );
+        legacyAcceptances.push(Number(inserted.rows[0]?.id));
+      }
+      await legacy.query('commit');
+    } finally {
+      legacy.release();
+    }
+    const legacyContractOther = await createContract({
+      quote: legacyOther.quote,
+      acceptance: { id: legacyAcceptances[0] ?? 0 },
+    });
+    const legacyContractOwn = await createContract({
+      quote: legacyOwn.quote,
+      acceptance: { id: legacyAcceptances[1] ?? 0 },
+    });
+
+    const user = `rjt_vv1101_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    const insertAcceptance = (ulid: string, quoteId: number, versionId: number) =>
+      app.query<{ id: string }>(
+        `insert into quote_acceptances (ulid, quote_id, quote_version_id, channel, signer_name,
+           signer_document, signer_document_kind, accepted_at, content_sha256, consent_version,
+           consent_texts, event_hash)
+         values ($1, $2, $3, 'link', 'Ana Souza', $4, 'cpf', now(), 'aa', 'aceite-v1', '{}', md5($1))
+         returning id`,
+        [ulid, quoteId, versionId, TEST_CPF],
+      );
+    let acceptanceId = 0;
+    let signed: ContractBundle | undefined;
+    let extraVersionId = 0;
+    try {
+      // Sonda S1b: a versão rascunho que o app põe no próprio orçamento numerado.
+      const extra = await app.query<{ id: string }>(
+        `insert into quote_versions (ulid, quote_id, version, status, title, contratante, conditions,
+                                     subtotal_cents, total_once_cents)
+         select '01JVV11VERSAORASCUNHO00099', quote_id, 99, 'draft', title, contratante, conditions,
+                subtotal_cents, total_once_cents
+           from quote_versions where id = $1 returning id`,
+        [sent.version.id],
+      );
+      extraVersionId = Number(extra.rows[0]?.id);
+      // O aceite do orçamento numerado não entra com a versão de outro orçamento (o rascunho, em
+      // rascunho — sonda S1 — ou congelada) nem com uma versão rascunho dele (sonda S1b).
+      await refusedWith(
+        insertAcceptance('01JVV11ACEITERASCUNHOABERT', sent.quote.id, draftOpen.version.id),
+        'P0001',
+      );
+      await refusedWith(
+        insertAcceptance('01JVV11ACEITERASCUNHOCONGE', sent.quote.id, draftFrozen.version.id),
+        'P0001',
+      );
+      await refusedWith(
+        insertAcceptance('01JVV11ACEITEVERSAOABERTA0', sent.quote.id, extraVersionId),
+        'P0001',
+      );
+      // O contrato rascunho com um aceite anterior à 0016 assim não recebe número.
+      for (const contract of [legacyContractOther, legacyContractOwn]) {
+        await refusedWith(
+          app.query(
+            `update contracts set number_year = 2026, number_seq = $2, status = 'awaiting_signatures'
+              where id = $1`,
+            [contract.contract.id, 9400 + contract.contract.id],
+          ),
+          'P0001',
+        );
+      }
+      // O que o fluxo legítimo faz continua: o aceite da versão enviada do próprio orçamento e o
+      // contrato numerado com ele.
+      acceptanceId = Number(
+        (await insertAcceptance('01JVV11ACEITEVERSAOENVIADA', sent.quote.id, sent.version.id))
+          .rows[0]?.id,
+      );
+      signed = await createContract({ quote: sent.quote, acceptance: { id: acceptanceId } });
+      await app.query(
+        `update contracts set number_year = 2026, number_seq = 9401, status = 'awaiting_signatures'
+          where id = $1`,
+        [signed.contract.id],
+      );
+      await getPool().query(
+        `update contract_signers set status = 'signed', signed_at = now()
+          where contract_version_id = $1`,
+        [signed.version.id],
+      );
+      // O rascunho e a versão rascunho continuam apagáveis, e o contrato assinado fica.
+      expect((await app.query('delete from quotes where id = $1', [draft.id])).rowCount).toBe(1);
+      expect(
+        (await app.query('delete from quote_versions where id = $1', [extraVersionId])).rowCount,
+      ).toBe(1);
+    } finally {
+      await app.end();
+    }
+    const left = await getPool().query<{
+      number: number | null;
+      signed: string;
+      acceptance: string;
+    }>(
+      `select c.number_seq as number,
+              (select count(*) from contract_signers s join contract_versions v
+                  on v.id = s.contract_version_id
+                where v.contract_id = c.id and s.signed_at is not null)::text as signed,
+              (select count(*) from quote_acceptances a where a.id = c.quote_acceptance_id)::text
+                as acceptance
+         from contracts c where c.id = $1`,
+      [signed?.contract.id],
+    );
+    expect(left.rows).toEqual([{ number: 9401, signed: '2', acceptance: '1' }]);
+    const legacyLeft = await getPool().query<{ seq: number | null }>(
+      'select number_seq as seq from contracts where id = any($1::bigint[]) order by id',
+      [[legacyContractOther.contract.id, legacyContractOwn.contract.id]],
+    );
+    expect(legacyLeft.rows).toEqual([{ seq: null }, { seq: null }]);
+    // A cláusula do UPDATE: o `quote_acceptances_guard` (0009) já prende `quote_version_id`, então a
+    // prova desliga só ele, como o dono, numa transação desfeita.
+    const conn = await getPool().connect();
+    try {
+      await conn.query('begin');
+      await conn.query('alter table quote_acceptances disable trigger quote_acceptances_guard');
+      await refusedWith(
+        conn.query('update quote_acceptances set quote_version_id = $2 where id = $1', [
+          acceptanceId,
+          legacyOther.version.id,
+        ]),
+        'P0001',
+      );
+    } finally {
+      await conn.query('rollback');
+      conn.release();
+    }
   });
 
   it('V11-02: o papel do app não anonimiza título nem desfaz a anonimização (a porta do recebimento: anonimizar o título do cliente vivo, reescrever o recebimento com a marca da exclusão e devolver o título), e o título anonimizado não volta atrás nem para o dono', async () => {
@@ -922,6 +1222,104 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       note: 'Pago em espécie, recibo 123',
       void_reason: 'Estorno pedido por escrito',
     });
+  });
+
+  it('VV11-02: título com recebimento ou nota não troca de cliente (o cliente descartável não anonimiza o título do cliente vivo nem apaga a observação do recebimento); sem recebimento nem nota, e de cliente para nulo, segue livre', async () => {
+    const live = await createClient({ name: 'Cliente Vivo' });
+    const other = await createClient({ name: 'Outro Cliente' });
+    // Os títulos que a exclusão LGPD guarda e anonimiza: a receber com recebimento (sonda S3), a
+    // receber só com nota e a pagar com pagamento. E um a receber sem nada (o app pode apagá-lo).
+    const paid = await createFinanceEntry({
+      clientId: live.id,
+      notes: 'Observação do cliente vivo',
+    });
+    const payment = await createFinancePayment({
+      entry: paid,
+      columns: { note: 'Recibo 777 do cliente vivo' },
+    });
+    const invoice = await createFinanceInvoice({ clientId: live.id });
+    const invoiced = await createFinanceEntry({ clientId: live.id, invoiceId: invoice.id });
+    const payable = await createFinanceEntry({
+      clientId: live.id,
+      direction: FinanceDirection.Payable,
+    });
+    await createFinancePayment({ entry: payable });
+    const bare = await createFinanceEntry({ clientId: live.id });
+    const snapshot = async () =>
+      (
+        await getPool().query<Record<string, unknown>>(
+          `select e.id::text as entry, e.client_id::text as client, e.anonymized_at::text as anonymized,
+                  e.notes, e.counterparty_name,
+                  (select string_agg(coalesce(p.note, '-'), ',' order by p.id)
+                     from finance_payments p where p.entry_id = e.id) as payment_notes
+             from finance_entries e where e.id = any($1::bigint[]) order by e.id`,
+          [[paid.id, invoiced.id, payable.id]],
+        )
+      ).rows;
+    const before = await snapshot();
+
+    const user = `rjt_vv1102_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    try {
+      // A sonda S3: o cliente descartável do app.
+      const throwaway = Number(
+        (
+          await app.query<{ id: string }>(
+            `insert into clients (ulid, name) values ('01JVV11CLIENTEDESCARTAVEL0', 'Descartável')
+             returning id`,
+          )
+        ).rows[0]?.id,
+      );
+      for (const entry of [paid, invoiced, payable]) {
+        await refusedWith(
+          app.query('update finance_entries set client_id = $2 where id = $1', [
+            entry.id,
+            throwaway,
+          ]),
+          'P0001',
+        );
+      }
+      // Sem recebimento nem nota, o título passa (o app já pode apagá-lo); o a receber sem cliente
+      // e sem anonimização faz o CHECK recusar o DELETE do descartável, e de volta ao cliente sai.
+      expect(
+        (
+          await app.query('update finance_entries set client_id = $2 where id = $1', [
+            bare.id,
+            throwaway,
+          ])
+        ).rowCount,
+      ).toBe(1);
+      await refusedWith(app.query('delete from clients where id = $1', [throwaway]), '23514');
+      await app.query('update finance_entries set client_id = $2 where id = $1', [
+        bare.id,
+        live.id,
+      ]);
+      expect((await app.query('delete from clients where id = $1', [throwaway])).rowCount).toBe(1);
+    } finally {
+      await app.end();
+    }
+    // Nem o dono troca o cliente do título com recebimento; anular o cliente do a pagar (o que a
+    // exclusão faz com ele) continua.
+    await refusedWith(
+      getPool().query('update finance_entries set client_id = $2 where id = $1', [
+        paid.id,
+        other.id,
+      ]),
+      'P0001',
+    );
+    expect(await snapshot()).toEqual(before);
+    expect(before[0]).toMatchObject({
+      client: String(live.id),
+      anonymized: null,
+      notes: 'Observação do cliente vivo',
+      payment_notes: payment.note,
+    });
+    await getPool().query('update finance_entries set client_id = null where id = $1', [
+      payable.id,
+    ]);
   });
 
   it('VER-01: a exclusão LGPD pelo papel do app (clients:erase e a tela) exclui o cliente com contrato assinado, título com recebimento e histórico do financeiro, e limpa só o histórico dele', async () => {
