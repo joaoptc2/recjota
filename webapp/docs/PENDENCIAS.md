@@ -294,13 +294,6 @@ Nenhum é bloqueante nem importante.
   hovers claros do `.btn-secondary`, `.btn-ghost` e `.btn-danger`, os contornos de foco, a
   opacidade do desabilitado, o anel de foco do `.input` e a cor clara do `.label` e do
   `.eyebrow`. Correção sugerida: incluí-los na lista de `scripts/check-built-css.mjs`.
-- **e2e `comercial-orcamento.spec.ts:54` depende da ordem (baixa, só teste).** O
-  `ensureValidContractor()` de `tests/e2e/commercial-helpers.ts` faz UPDATE na linha única de
-  `commercial_settings`, que só existe depois que outro spec abre Configurações › Comercial: o
-  spec sozinho falha. Na suíte inteira ele passa (CI e conferências), mas corre em paralelo com
-  "CNPJ em branco salva e avisa" do `comercial-hub.spec.ts`, que deixa o CNPJ em branco por um
-  tempo. Correção sugerida: o helper criar a linha (como o `ensureCommercialSettings` do
-  `seed-quote.ts`) e o teste do CNPJ em branco não rodar junto dos specs que enviam orçamento.
 
 ### Revisão do papel de runtime (deixado de propósito)
 

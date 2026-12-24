@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
+import { releaseContractorCnpjLock } from './contractor-lock';
 
 /**
  * Base dos testes e2e: usuários do seed de demonstração (src/server/db/seed.ts)
@@ -42,7 +43,7 @@ export const E2E_POSTS = {
   hashtagSet: { name: 'Café da manhã', hashtags: '#cafe #manha #acme' },
 } as const;
 
-export const test = base.extend<{ browserProblems: string[] }>({
+export const test = base.extend<{ browserProblems: string[]; contractorCnpjLock: undefined }>({
   /**
    * IP próprio de cada teste no X-Forwarded-For (faixa de testes
    * 198.18.0.0/15), que o servidor lê como leria o que o Caddy acrescenta: o
@@ -68,6 +69,22 @@ export const test = base.extend<{ browserProblems: string[] }>({
       page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
       await use(problems);
       expect(problems, 'violações de CSP ou erros de JavaScript no navegador').toEqual([]);
+    },
+    { auto: true },
+  ],
+  /**
+   * Solta, no fim de todo teste (passou, falhou ou estourou o tempo), a trava do CNPJ da contratada
+   * que o teste pegou (tests/e2e/contractor-lock.ts): a compartilhada de quem envia orçamento ou
+   * contrato, a exclusiva do teste que deixa o CNPJ em branco. Sem trava, não faz nada.
+   */
+  contractorCnpjLock: [
+    // biome-ignore lint/correctness/noEmptyPattern: o Playwright exige a desestruturação no 1º argumento do fixture
+    async ({}, use) => {
+      try {
+        await use(undefined);
+      } finally {
+        await releaseContractorCnpjLock();
+      }
     },
     { auto: true },
   ],

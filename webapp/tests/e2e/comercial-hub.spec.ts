@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { lockContractorCnpjExclusive } from './contractor-lock';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { expectNoHorizontalOverflow, ownerOfTest, suffix, withDatabase } from './planning-helpers';
 
@@ -11,7 +12,9 @@ import { expectNoHorizontalOverflow, ownerOfTest, suffix, withDatabase } from '.
  * - Configurações › Comercial abre com os dados e a numeração; "Restaurar texto sugerido" avisa
  *   que nada foi gravado;
  * - o CNPJ da contratada (decisão C-D16: o dono cadastra depois): inválido dá erro no campo e não
- *   grava; em branco salva e a tela avisa que nada é enviado sem ele; válido tira o aviso;
+ *   grava; em branco salva e a tela avisa que nada é enviado sem ele; válido tira o aviso (com a
+ *   trava exclusiva do CNPJ, tests/e2e/contractor-lock.ts: nenhum teste que envia orçamento ou
+ *   contrato roda enquanto o CNPJ está em branco);
  * - nenhuma dessas telas ganha rolagem lateral a 390 px nem a 320 px; o criador não abre o hub.
  */
 
@@ -213,8 +216,8 @@ async function storedContractorCnpj(): Promise<string | null> {
 /**
  * Salva "Dados da contratada" com o CNPJ dado e espera o "Dados salvos.". A linha das
  * configurações é uma só no banco do e2e: os campos de numeração vão em branco (em branco não
- * mexem nela, e o tests/e2e/seed-quote.ts pode numerar um orçamento ao mesmo tempo) e, se outra
- * gravação passar no meio (409, "outra pessoa salvou"), recarrega a tela e tenta de novo.
+ * mexem na numeração) e, se outra gravação passar no meio (409, "outra pessoa salvou"), recarrega
+ * a tela e tenta de novo.
  */
 async function saveContractorCnpj(page: Page, cnpj: string): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
@@ -252,8 +255,8 @@ test('Configurações › Comercial: CNPJ inválido dá erro no campo e nada é 
   );
 
   // O número do material da marca não fecha o dígito verificador: o servidor recusa sem gravar.
-  // Confere só que o número recusado não foi gravado: o teste do CNPJ em branco (desktop) regrava a
-  // mesma linha única e pode rodar ao mesmo tempo no outro projeto.
+  // Confere só que o número recusado não foi gravado (não qual CNPJ está lá): este teste não grava
+  // nada e não pega a trava do CNPJ, e o teste do CNPJ em branco pode regravar a linha única agora.
   await cnpj.fill('41.882.106/0001-47');
   await form.getByRole('button', { name: 'Salvar dados da contratada' }).click();
   await expect(cnpj).toHaveAttribute('aria-invalid', 'true');
@@ -268,10 +271,12 @@ test('Configurações › Comercial: CNPJ inválido dá erro no campo e nada é 
 
 test('Configurações › Comercial: CNPJ em branco salva e avisa; o CNPJ válido tira o aviso', async ({
   page,
-}, testInfo) => {
-  // A linha das configurações é uma só no banco do e2e: só um projeto grava, para o celular e o
-  // desktop não se atropelarem na mesma linha (o inválido, que não grava, roda nos dois).
-  test.skip(testInfo.project.name !== 'desktop', 'grava a linha única das configurações');
+}) => {
+  // A linha das configurações é uma só no banco do e2e e os envios de orçamento e contrato precisam
+  // do CNPJ válido: a trava exclusiva (até o fim do teste) espera os testes que enviam terminarem e
+  // segura os próximos até o CNPJ válido voltar no `finally`. Também põe em fila as outras instâncias
+  // deste teste (o outro projeto e as repetições), que gravam a mesma linha.
+  await lockContractorCnpjExclusive();
   await login(page, await ownerOfTest('comercial-cnpj-depois'));
   await expect(page).toHaveURL(/\/painel$/);
 
@@ -290,7 +295,8 @@ test('Configurações › Comercial: CNPJ em branco salva e avisa; o CNPJ válid
     await expect(page.getByTestId('settings-cnpj-missing')).toHaveCount(0);
     expect(await storedContractorCnpj()).toBe('12345678000195');
   } finally {
-    // Os outros specs (aceite, contrato) enviam orçamentos: a linha fica com um CNPJ válido.
+    // Os outros specs (orçamento, aceite, contrato) enviam orçamentos: a linha volta com um CNPJ
+    // válido antes de a trava soltar (no fim do teste).
     if ((await storedContractorCnpj()) !== '12345678000195') {
       await withDatabase((db) =>
         db.query(

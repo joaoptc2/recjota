@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import type { Locator, Page } from '@playwright/test';
 import { Redis } from 'ioredis';
 import { hmacOtpForApp } from './app-crypto';
+import { lockContractorCnpjShared } from './contractor-lock';
 import { expect, waitForHydration } from './fixtures';
 import { expectNoHorizontalOverflow, suffix, withDatabase } from './planning-helpers';
 import {
@@ -59,12 +60,14 @@ export function commercialTag(prefix: string): string {
     .replace(/[^a-z0-9]/g, '')}${suffix()}`.slice(0, 40);
 }
 
-/** Envia um orçamento de verdade (`sendQuote`) num processo à parte, com o banco do e2e. */
-export async function seedQuote(mode: SeedMode = 'sent', prefix = 'c13'): Promise<SeededQuote> {
-  const tag = commercialTag(prefix);
+/**
+ * Roda um script de preparo do e2e (`tests/e2e/seed-*.ts`) num processo à parte, com o tsx e o hook
+ * do `server-only`, contra o banco e o Redis do e2e. Devolve a saída padrão.
+ */
+async function runSeedScript(script: string, args: readonly string[] = []): Promise<string> {
   const { stdout } = await run(
     'npx',
-    ['tsx', '--import', './scripts/server-only-hook.mjs', 'tests/e2e/seed-quote.ts', tag, mode],
+    ['tsx', '--import', './scripts/server-only-hook.mjs', script, ...args],
     {
       env: {
         ...process.env,
@@ -82,6 +85,19 @@ export async function seedQuote(mode: SeedMode = 'sent', prefix = 'c13'): Promis
       timeout: 60_000,
     },
   );
+  return stdout;
+}
+
+/**
+ * Envia um orçamento de verdade (`sendQuote`) num processo à parte, com o banco do e2e. Antes, pega
+ * a trava compartilhada do CNPJ da contratada (tests/e2e/contractor-lock.ts), que vale até o fim do
+ * teste: o envio e o que o teste faz depois (gerar e enviar o contrato) nunca pegam o CNPJ em branco
+ * do teste de Configurações › Comercial.
+ */
+export async function seedQuote(mode: SeedMode = 'sent', prefix = 'c13'): Promise<SeededQuote> {
+  await lockContractorCnpjShared();
+  const tag = commercialTag(prefix);
+  const stdout = await runSeedScript('tests/e2e/seed-quote.ts', [tag, mode]);
   const line = stdout.trim().split('\n').at(-1) ?? '';
   return JSON.parse(line) as SeededQuote;
 }
@@ -176,18 +192,16 @@ export function linkInWhatsApp(href: string, prefix: '/orcamento/' | '/contrato/
 }
 
 /**
- * CNPJ válido na contratada (Configurações › Comercial do banco do e2e): as configurações nascem
- * sem CNPJ (decisão C-D16) e, sem um válido, o envio do orçamento e do contrato bloqueia.
- * Idempotente.
+ * CNPJ válido na contratada (Configurações › Comercial do banco do e2e) até o fim do teste: as
+ * configurações nascem sem a linha e sem CNPJ (decisão C-D16) e, sem um válido, o envio do orçamento
+ * e do contrato bloqueia. Pega a trava compartilhada do CNPJ (tests/e2e/contractor-lock.ts: o teste
+ * do CNPJ em branco espera este teste terminar, e este espera aquele) e então cria a linha quando
+ * falta e grava o CNPJ fictício quando o gravado não vale, como o `seed-quote.ts`
+ * (tests/e2e/seed-contractor.ts). Idempotente. Chame antes do primeiro passo que depende do CNPJ.
  */
 export async function ensureValidContractor(): Promise<void> {
-  await withDatabase(async (db) => {
-    await db.query(
-      `update commercial_settings
-          set contractor_document = '11222333000181'
-        where contractor_document is distinct from '11222333000181'`,
-    );
-  });
+  await lockContractorCnpjShared();
+  await runSeedScript('tests/e2e/seed-contractor.ts');
 }
 
 /**

@@ -4,20 +4,13 @@ import { closeDb, getDb } from '@/server/db/client';
 import { commercialSettings, quoteVersions, users } from '@/server/db/schema';
 import { DEMO_PASSWORD } from '@/server/db/seed';
 import { closeQueues } from '@/server/jobs/queues';
-import { ValidationError } from '@/server/lib/errors';
 import { reviseQuote } from '@/server/modules/commercial/actions/quotes';
 import { sendQuote } from '@/server/modules/commercial/actions/send-quote';
-import { ensureCommercialSettings } from '@/server/modules/commercial/settings';
 import { RoleName } from '@/shared/enums';
-import { isValidCnpj } from '@/shared/rules/br-document';
 import { contextFor } from '../helpers/auth';
-import {
-  createQuote,
-  createQuoteVersion,
-  TEST_CONTRACTOR_CNPJ,
-  testContratante,
-} from '../helpers/commercial';
+import { createQuote, createQuoteVersion, testContratante } from '../helpers/commercial';
 import { createClient, createUser } from '../helpers/factories';
+import { ensureValidContractorCnpj } from './seed-contractor';
 
 /**
  * Orçamento enviado para os e2e do aceite (tests/e2e/comercial-aceite.spec.ts; passo C11a). Roda
@@ -44,41 +37,6 @@ import { createClient, createUser } from '../helpers/factories';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** Grava o CNPJ fictício da ESPEC (`TEST_CONTRACTOR_CNPJ`) quando o das configurações não vale. */
-async function ensureValidContractorCnpj(): Promise<void> {
-  const db = getDb();
-  await ensureCommercialSettings(db);
-  const [settings] = await db.select().from(commercialSettings).limit(1);
-  if (settings === undefined || !isValidCnpj(settings.contractorDocument ?? '')) {
-    await db.update(commercialSettings).set({ contractorDocument: TEST_CONTRACTOR_CNPJ });
-  }
-}
-
-/**
- * Envia com um CNPJ válido da contratada. As configurações nascem sem CNPJ (o dono cadastra o real
- * depois) e, sem um CNPJ válido, o envio bloqueia antes de gravar qualquer coisa: grava o fictício
- * da ESPEC quando falta. O e2e das configurações (tests/e2e/comercial-hub.spec.ts) salva o CNPJ em
- * branco por alguns segundos em outro worker; se o envio pegar essa janela, grava de novo e tenta
- * outra vez.
- */
-async function sendWithValidCnpj(
-  send: () => ReturnType<typeof sendQuote>,
-): Promise<Awaited<ReturnType<typeof sendQuote>>> {
-  for (let attempt = 1; ; attempt += 1) {
-    await ensureValidContractorCnpj();
-    try {
-      return await send();
-    } catch (error) {
-      const contratadaMissing =
-        error instanceof ValidationError && error.fieldErrors.contratada !== undefined;
-      if (!contratadaMissing || attempt >= 5) {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  }
-}
-
 async function main(): Promise<void> {
   const [tag, mode = 'sent'] = process.argv.slice(2);
   if (tag === undefined || !/^[a-z0-9-]{4,40}$/.test(tag)) {
@@ -88,6 +46,10 @@ async function main(): Promise<void> {
     throw new Error(`Modo desconhecido: ${mode}.`);
   }
   const db = getDb();
+  // As configurações nascem sem a linha e sem CNPJ, e sem um CNPJ válido o envio bloqueia antes de
+  // gravar qualquer coisa. Quem roda este script (o `seedQuote` de commercial-helpers.ts) já segura a
+  // trava compartilhada do CNPJ até o fim do teste: o teste do CNPJ em branco não roda no meio.
+  await ensureValidContractorCnpj(db);
 
   const [owner] = await db.select().from(users).where(eq(users.email, 'owner@agencia.test'));
   if (owner === undefined) {
@@ -139,14 +101,12 @@ async function main(): Promise<void> {
   });
   const ownerCtx = await contextFor(sender);
   const recipients = [{ name: 'Ana Souza', email: recipientEmail }];
-  const sent = await sendWithValidCnpj(() =>
-    sendQuote(ownerCtx, {
-      quoteUlid: quote.ulid,
-      versionUlid: version.ulid,
-      lockVersion: version.lockVersion,
-      recipients,
-    }),
-  );
+  const sent = await sendQuote(ownerCtx, {
+    quoteUlid: quote.ulid,
+    versionUlid: version.ulid,
+    lockVersion: version.lockVersion,
+    recipients,
+  });
   const url = sent.recipients[0]?.url;
   const token = url === undefined ? undefined : new URL(url).pathname.split('/').pop();
   if (token === undefined || token === '') {
@@ -158,14 +118,12 @@ async function main(): Promise<void> {
   if (mode === 'superseded') {
     // A versão 2 sai para o mesmo destinatário: o link da versão 1 vira "substituído".
     const revised = await reviseQuote(ownerCtx, { quoteUlid: quote.ulid });
-    const resent = await sendWithValidCnpj(() =>
-      sendQuote(ownerCtx, {
-        quoteUlid: quote.ulid,
-        versionUlid: revised.version.ulid,
-        lockVersion: revised.version.lockVersion,
-        recipients,
-      }),
-    );
+    const resent = await sendQuote(ownerCtx, {
+      quoteUlid: quote.ulid,
+      versionUlid: revised.version.ulid,
+      lockVersion: revised.version.lockVersion,
+      recipients,
+    });
     number = resent.number;
     const nextUrl = resent.recipients[0]?.url;
     currentToken = nextUrl === undefined ? '' : (new URL(nextUrl).pathname.split('/').pop() ?? '');

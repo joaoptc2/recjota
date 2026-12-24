@@ -1781,6 +1781,23 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   levam um sufixo aleatório, não só a hora (dois testes no mesmo
   milissegundo geravam a mesma imagem e o segundo caía em "já estava na
   biblioteca"). Conferido com `--repeat-each=5 --workers=4` sob carga.
+  **Estado único do banco do e2e:** o que é um só para todos os workers e
+  não dá para isolar por teste fica atrás de um advisory lock de sessão do
+  Postgres, numa conexão do próprio teste (o banco é um por porta, então a
+  trava vale entre workers, projetos e repetições). O CNPJ da contratada
+  (linha única de `commercial_settings`) tem trava de leitor/escritor
+  (`tests/e2e/contractor-lock.ts`): o `seedQuote` e o `ensureValidContractor`
+  pegam a compartilhada (o envio de orçamento e contrato precisa do CNPJ
+  válido) e o teste "CNPJ em branco salva e avisa" do `comercial-hub.spec.ts`
+  pega a exclusiva antes de gravar o CNPJ em branco; as duas valem até o fim
+  do teste (o fixture automático `contractorCnpjLock` solta) e a espera pela
+  trava não conta no tempo do teste. Antes, o teste do CNPJ em branco rodava
+  junto dos envios e o `comercial-orcamento.spec.ts` parava em "Faltam os
+  dados da contratada (CNPJ)" de vez em quando; a alternativa de rodar o teste
+  do CNPJ em branco num projeto à parte, depois do celular e do desktop
+  (`dependencies`), foi descartada: o Playwright roda os projetos de que ele
+  depende inteiros, sem o filtro de arquivo ou de linha (rodar só esse teste
+  rodaria a suíte toda antes), e pula o teste quando qualquer outro falha.
 - **Foco em controle que fica indisponível** (decisão única para a classe,
   Fase B, bloco 2, rodada final): o atributo `disabled` faz o navegador largar
   no `<body>` o foco do botão que fica desabilitado com o foco nele, e o mesmo
@@ -11426,7 +11443,10 @@ cascata da LGPD passa (testado em `immutability.test.ts`).
   `comercial-portal`, `comercial-painel-galeria` e o bloco do comercial em
   `cache-cabecalhos.spec.ts`. O código do e-mail é semeado com `hmacOtpForApp`; o orçamento é
   enviado pelo `sendQuote` de verdade num processo à parte (`tests/e2e/seed-quote.ts`), cada seed
-  com um dono próprio (o limite de 30 envios em 10 min é por pessoa).
+  com um dono próprio (o limite de 30 envios em 10 min é por pessoa). A linha das configurações e
+  o CNPJ válido saem do `tests/e2e/seed-contractor.ts` (`ensureCommercialSettings` e o CNPJ
+  fictício quando o gravado não vale), sob a trava compartilhada do CNPJ; o teste do CNPJ em
+  branco (celular e desktop) segura a exclusiva (§15, "Estado único do banco do e2e").
 
 ### Revisão adversarial da Fase 3: achados e correções
 
