@@ -67,7 +67,8 @@ import { users } from './users';
  * (`finance_erase_client_events`, `finance_erase_client_entries`), não o app; a porta do recebimento
  * exige também o dono da tabela no comando (0015), e o papel do app não tem UPDATE no histórico. No
  * título, `finance_entries_anonymization_guard` (0015: `anonymized_at` só pelo dono, e para sempre)
- * e `finance_entries_client_guard` (0016: o título com recebimento ou nota não troca de cliente).
+ * e `finance_entries_client_guard` (0016: o título com recebimento ou nota não troca direto de um
+ * cliente para outro; a rota pelo cliente nulo não é recusada, PENDENCIAS VVV-01).
  * O `P0001` não é traduzido: todo caso de uso recusa antes, com 409 e texto.
  *
  * Retenção fiscal (H.9): o título e a nota não cascateiam com o cliente (`client_id` vira nulo, e

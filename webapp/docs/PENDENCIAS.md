@@ -277,9 +277,12 @@ Nenhum é bloqueante nem importante.
 - **Exceção de cascata por profundidade (AUD-01, item 3).** As guardas de DELETE da 0009/0011
   ainda reconhecem a cascata por `pg_trigger_depth() > 1`, e a cabeça da trilha só muda com
   `pg_trigger_depth() >= 2`. O contorno (gatilho em tabela temporária) foi fechado pelos
-  privilégios: o papel do app não tem TEMP nem CREATE em esquema nenhum (o `ensureRuntimeRole`
-  recusa o papel que tem CREATE no banco ou num esquema, VV11-03) e não tem DELETE na trilha nem
-  no aceite. Mas a profundidade 2 continua ao alcance do app por qualquer pai que ele pode
+  privilégios: o papel do app não tem, direto nem herdado, TEMP nem CREATE em esquema nenhum (o
+  `ensureRuntimeRole` tira o TEMP de PUBLIC e recusa o papel que tem CREATE no banco ou num
+  esquema, ou que pertence ao dono das tabelas, do banco ou de um esquema, VV11-03) e não tem
+  DELETE na trilha nem no aceite. A pertença só com SET ROLE a outro papel que tem TEMP, CREATE ou
+  superusuário não é recusada; ela exige um GRANT manual do administrador (abaixo, VVV-02). Mas a
+  profundidade 2 continua ao alcance do app por qualquer pai que ele pode
   apagar (cliente, contato, orçamento em rascunho): a cascata da chave estrangeira roda como o
   dono. O que segura a prova é o documento numerado não poder ir para um pai descartável (VER-03,
   0013: orçamento e contrato emitidos não trocam de cliente, contato, orçamento nem aceite, e o
@@ -310,14 +313,53 @@ Nenhum é bloqueante nem importante.
   título só no DELETE do cliente"). A 0015 sozinha não bastava (achado VV11-02): o papel do app
   passava o título com recebimento do cliente vivo para um cliente descartável e apagava o
   descartável, e o banco anonimizava para sempre o título e apagava a observação do recebimento. A
-  0016 impede o título com recebimento ou nota de trocar de um cliente para outro
-  (`finance_entries_client_guard`; ARQUITETURA §38, "Título com recebimento ou nota não troca de
-  cliente"). Com as duas, o papel do app não anonimiza título nem reescreve recebimento de cliente
-  vivo: só a exclusão de fato do cliente faz isso, e só com os títulos dele. O que fica: o papel
+  0016 recusa a troca direta de um cliente para outro no título com recebimento ou nota
+  (`finance_entries_client_guard`; ARQUITETURA §38, "Título com recebimento ou nota não troca
+  direto de um cliente para outro"). Com as duas, o papel do app não anonimiza título por UPDATE,
+  não reescreve recebimento com a marca e não passa direto a um descartável o título com
+  recebimento ou nota de um cliente vivo. A rota pelo cliente nulo (o título fica sem cliente como
+  a pagar e depois vai para o descartável) não é recusada pelo banco: nenhum caso de uso faz isso,
+  e ela exige o papel do app rodando SQL arbitrário (abaixo, VVV-01). O que fica: o papel
   do app ainda tem UPDATE em `finance_payments` por causa do estorno, e o estorno continua sendo
   dele (o `finance_payments_guard` aceita só o estorno, uma vez, e as chaves que viram nulas quando
   a pessoa sai); e o título sem recebimento nem nota troca de cliente, porque o app já pode
   apagá-lo.
+- **Título com recebimento ou nota pela rota do cliente nulo (VVV-01, baixa).** O
+  `finance_entries_client_guard` (0016) só olha a troca com `OLD.client_id` e `NEW.client_id`
+  preenchidos. Com SQL à mão, o papel do app ainda leva a um cliente descartável o título de um
+  cliente vivo passando pelo nulo: o a receber com recebimento vira a pagar sem código e sem
+  cliente (o `finance_entries_client_check` aceita o a pagar sem cliente) e, num segundo UPDATE,
+  volta a receber com o código e o descartável; o a pagar com pagamento vai ao nulo e depois ao
+  descartável, e vira a receber. Apagar o descartável faz a função do dono anonimizar o título para
+  sempre e apagar a observação do recebimento. Motivo de ficar: nenhum caso de uso grava cliente
+  ou direção num título que já existe (só a exclusão LGPD anula o cliente), e o caminho exige o
+  papel do app rodando SQL arbitrário (injeção ou web comprometido). Correção sugerida, numa
+  migration nova: no `finance_entries_client_guard`, recusar `NEW.client_id IS NOT NULL AND
+  NEW.client_id IS DISTINCT FROM OLD.client_id` quando o título tem recebimento ou nota (o cliente
+  virar nulo continua livre) e, talvez, a troca de `direction` nesse título (o gatilho passa a
+  olhar também essa coluna); a rota do nulo entra no teste "VV11-02: …" de `runtime-role.test.ts`.
+- **Poderes alcançados só com SET ROLE e privilégios fora do DML (VVV-02, baixa).** O
+  `ensureRuntimeRole` recusa privilégio direto ou herdado (os atributos de administração, CREATE no
+  banco ou num esquema) e a pertença, mesmo só com SET ROLE, ao dono das tabelas, do banco ou de um
+  esquema. Não recusa: a pertença só com SET ROLE (`with inherit false, set true`) a outro papel
+  que é superusuário (depois do `set role`, o app liga `session_replication_role = replica`, que
+  desliga todos os gatilhos) ou que tem TEMP no banco ou CREATE num esquema (o
+  `has_*_privilege` só conta privilégio herdado; com o SET ROLE o app cria tabela temporária,
+  função e gatilho e apaga um documento numerado pela exceção de cascata); TRUNCATE e TRIGGER
+  dados por GRANT manual (`grant all on all tables`: o `revokeRuntimeEscapes` só tira
+  UPDATE/DELETE das tabelas só de inclusão, e o `truncate … cascade` não passa pelos gatilhos de
+  DELETE); e a pertença a
+  `pg_execute_server_program` (o `copy … to program` roda um comando no servidor do banco; na
+  sonda, um `psql` como superusuário). Motivo de ficar: tudo isso exige um GRANT manual do
+  administrador, o mesmo pré-requisito do V11-03 e do VV11-03. Correção sugerida: no
+  `refuseInheritedPowers`, olhar todo papel que o login alcança (`pg_has_role(login, r.oid,
+  'MEMBER')`, o grupo `recjota_runtime` incluído) e recusar se algum tem atributo de
+  administração, CREATE ou TEMP no banco, CREATE num esquema fora de `pg_temp*` e `pg_toast*`, ou
+  é `pg_execute_server_program`, `pg_write_server_files` ou `pg_read_server_files` (regra mais
+  simples: recusar toda pertença do login que não seja ao `recjota_runtime`, e o grupo pertencer a
+  alguém); no `revokeRuntimeEscapes`, tirar TRUNCATE, TRIGGER e REFERENCES de todas as tabelas do
+  public do grupo e do login (ou recusar se `has_table_privilege` der TRUNCATE ou TRIGGER); um caso
+  de cada no `it.each` do poder de administração.
 
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 

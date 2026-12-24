@@ -11421,7 +11421,9 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   `drizzle.__drizzle_migrations`). Papel já existente com poder de administração (superusuário,
   CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION, dono de tabela no esquema public, membro do papel
   dono delas, dono do banco, com CREATE no banco ou com CREATE num esquema) não é rebaixado em
-  silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. O teste tem um caso por poder,
+  silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. A recusa vale para o poder
+  direto ou herdado e para a pertença aos donos; o que o login só alcança com SET ROLE a outro
+  papel não é recusado (PENDENCIAS, VVV-02). O teste tem um caso por poder,
   cada um sozinho, e confere que o papel fica igual (atributos, senha, grupos, tabelas, CREATE no
   banco e nos esquemas, dono do banco) e que a recusa foi a daquele poder; o REPLICATION entrou na
   guarda nessa conferência (FINAL-04: antes o papel perdia o atributo em silêncio), o membro do
@@ -11587,7 +11589,13 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
     CREATE do `drizzle` junto com o do public. O PUBLIC não tem CREATE no `drizzle` (o esquema é do
     dono das migrations, que o cria e continua com tudo por ser o dono): só sobraria tirar um GRANT
     dado de propósito ao app, e só naquele esquema, enquanto a recusa vale para qualquer esquema e
-    não toca no que é do dono. É a mesma regra do CREATE no banco (V11-03).
+    não toca no que é do dono. É a mesma regra do CREATE no banco (V11-03). Alcance: o
+    `has_database_privilege` e o `has_schema_privilege` contam só privilégio direto ou herdado, e a
+    pertença só com SET ROLE (`pg_has_role(…, 'MEMBER')`) é olhada só para os donos das tabelas,
+    do banco e dos esquemas. Não são recusados a pertença só com SET ROLE a outro papel que é
+    superusuário ou tem TEMP ou CREATE, o TRUNCATE e o TRIGGER dados por GRANT manual e a pertença
+    a `pg_execute_server_program`; todos exigem um GRANT manual do administrador e ficam no
+    PENDENCIAS (VVV-02), com a correção sugerida.
   - (VV11-05) A recusa do membro do dono do banco só com SET ROLE não tinha caso: trocar `MEMBER`
     por `USAGE` na checagem do `datdba` passava, porque o caso "dono do banco" usa o próprio login
     como dono. O `it.each` ganhou "membro do dono do banco só com SET ROLE" (`grant <dono> to login
@@ -12096,26 +12104,37 @@ e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
   e mudar, anular ou devolver o cliente ao título anonimizado dão P0001; o dono também não desfaz).
   Os testes do financeiro (`lgpd.test.ts`, `schema.test.ts`) passam iguais: a exclusão como
   superusuário dá o mesmo resultado. A 0015 sozinha não chegava ao alcance escrito na (b): pelo
-  cliente descartável o app ainda anonimizava o título de um cliente vivo (abaixo, VV11-02).
-- **Título com recebimento ou nota não troca de cliente (achado VV11-02, migration
-  `0016_aceite_congelado_e_cliente_do_titulo`):** depois da 0015, o `client_id` do título seguia
-  livre para o papel do app. Ele criava um cliente descartável, passava para ele o título com
-  recebimento de um cliente vivo e apagava o descartável: a função do dono anonimizava para sempre
-  o título (cliente nulo, observação nula, "Cliente excluído") e apagava a observação do
-  recebimento. A 0016 cria `finance_entries_client_guard` (BEFORE UPDATE OF `client_id`): o título
-  que tem recebimento (mesmo estornado) ou nota — os que a exclusão guarda e anonimiza pela
-  retenção fiscal — não troca de um cliente para outro, para todos, dono incluído. Ficam livres o
-  cliente virar nulo (a exclusão do cliente e o a pagar que fica com a agência) e o título sem
-  recebimento nem nota (o app já pode apagá-lo; se o passar a um descartável e apagar o
-  descartável, o a receber faz o `finance_entries_client_check` recusar o DELETE, e o a pagar só
-  perde o cliente). Nenhum caso de uso troca o cliente de um título (`entries.ts` só o grava na
-  criação). Com a 0015 e a 0016, o papel do app não anonimiza título nem reescreve recebimento de
-  cliente vivo: só a exclusão de fato do cliente faz isso, e só com os títulos que já eram dele.
-  Teste "VV11-02: …" em `runtime-role.test.ts` (papel do app: passar ao descartável o a receber
-  com recebimento, o só com nota e o a pagar com pagamento dá P0001; o título sem nada passa, o
-  DELETE do descartável dá 23514 enquanto o a receber aponta para ele, e sai depois que o título
-  volta; o dono também não troca; título e recebimento ficam iguais). Tirar o gatilho, a
-  checagem do recebimento ou a da nota reprova o teste.
+  cliente descartável o app ainda anonimizava o título de um cliente vivo (abaixo, VV11-02; a 0016
+  fecha a troca direta, e a rota pelo cliente nulo continua aberta, PENDENCIAS VVV-01).
+- **Título com recebimento ou nota não troca direto de um cliente para outro (achado VV11-02,
+  migration `0016_aceite_congelado_e_cliente_do_titulo`):** depois da 0015, o `client_id` do
+  título seguia livre para o papel do app. Ele criava um cliente descartável, passava para ele o
+  título com recebimento de um cliente vivo e apagava o descartável: a função do dono anonimizava
+  para sempre o título (cliente nulo, observação nula, "Cliente excluído") e apagava a observação
+  do recebimento. A 0016 cria `finance_entries_client_guard` (BEFORE UPDATE OF `client_id`): o
+  título que tem recebimento (mesmo estornado) ou nota — os que a exclusão guarda e anonimiza pela
+  retenção fiscal — não troca de um cliente para outro (com `OLD.client_id` e `NEW.client_id`
+  preenchidos e diferentes), para todos, dono incluído; a nota conta antes e depois do UPDATE
+  (tirar a nota e trocar o cliente no mesmo comando também é recusado). Ficam livres o cliente
+  virar nulo (a exclusão do cliente e o a pagar que fica com a agência) e o título sem recebimento
+  nem nota (o app já pode apagá-lo; se o passar a um descartável e apagar o descartável, o a
+  receber faz o `finance_entries_client_check` recusar o DELETE, e o a pagar só perde o cliente).
+  Nenhum caso de uso troca o cliente ou a direção de um título (`entries.ts` só os grava na
+  criação; só a exclusão LGPD anula o cliente). Alcance: com a 0015 e a 0016, o papel do app não
+  anonimiza título por UPDATE, não reescreve recebimento com a marca e não passa direto a um
+  descartável o título com recebimento ou nota de um cliente vivo. A rota pelo cliente nulo não é
+  recusada pelo banco: o a receber vira a pagar sem código e sem cliente e, num segundo UPDATE,
+  volta a receber com o código e o descartável (no a pagar com pagamento, cliente → nulo →
+  descartável); apagar o descartável anonimiza o título. Ela exige o papel do app rodando SQL
+  arbitrário e fica no PENDENCIAS (VVV-01), com a correção sugerida (recusar todo
+  `NEW.client_id` não nulo diferente do antigo no título com recebimento ou nota). Teste
+  "VV11-02: …" em `runtime-role.test.ts` (papel do app: passar ao descartável o a receber com
+  recebimento, o só com nota e o a pagar com pagamento dá P0001; no mesmo UPDATE da troca, tirar a
+  nota do título que a tem e pôr uma nota no título sem nada também dão P0001; o título sem nada
+  passa, o DELETE do descartável dá 23514 enquanto o a receber aponta para ele, e sai depois que o
+  título volta; o dono também não troca; título e recebimento ficam iguais). Tirar o gatilho, a
+  checagem do recebimento, a de `OLD.invoice_id` ou a de `NEW.invoice_id` reprova o teste (as duas
+  últimas, cada uma sozinha, passavam antes dos dois casos do mesmo UPDATE).
 - **Texto fixo, não nulo,** nos motivos: o título cancelado exige `cancel_reason`
   (`finance_entries_status_coherence_check`) e o estorno exige `void_reason`
   (`finance_payments_void_check`); o texto fixo explica na tela por que o motivo sumiu.

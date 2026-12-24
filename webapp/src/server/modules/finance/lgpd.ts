@@ -79,10 +79,13 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  * gatilhos do `DELETE FROM clients` (do dono) mexem neles: elas põem a marca
  * `recjota.finance_erase_client` durante o próprio UPDATE, e os guardas só aceitam a limpeza com a
  * marca **e** com o dono da tabela no comando (`finance_payments_guard`, `finance_events_guard`
- * pelos privilégios) — o papel do app não anonimiza título (`finance_entries_anonymization_guard`)
- * e, mesmo pondo a marca na própria transação, não reescreve recebimento de ninguém (achado
- * V11-02: antes, o app anonimizava o título de um cliente vivo, reescrevia o recebimento com a
- * marca e desfazia a anonimização). Este código não põe a marca nem anonimiza nada.
+ * pelos privilégios) — o papel do app não anonimiza título por UPDATE
+ * (`finance_entries_anonymization_guard`) e, mesmo pondo a marca na própria transação, não
+ * reescreve recebimento de ninguém (achado V11-02: antes, o app anonimizava o título de um
+ * cliente vivo, reescrevia o recebimento com a marca e desfazia a anonimização). Levar o título
+ * a um cliente descartável e apagar o descartável faz o banco anonimizar o título: a troca
+ * direta de cliente é recusada (0016), a rota pelo cliente nulo não (PENDENCIAS, VVV-01). Este
+ * código não põe a marca nem anonimiza nada.
  */
 
 /** `case when <coluna> is null then null else <texto padrão> end` (o motivo some, a marca fica). */

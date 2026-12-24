@@ -1249,11 +1249,11 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       (
         await getPool().query<Record<string, unknown>>(
           `select e.id::text as entry, e.client_id::text as client, e.anonymized_at::text as anonymized,
-                  e.notes, e.counterparty_name,
+                  e.invoice_id::text as invoice, e.notes, e.counterparty_name,
                   (select string_agg(coalesce(p.note, '-'), ',' order by p.id)
                      from finance_payments p where p.entry_id = e.id) as payment_notes
              from finance_entries e where e.id = any($1::bigint[]) order by e.id`,
-          [[paid.id, invoiced.id, payable.id]],
+          [[paid.id, invoiced.id, payable.id, bare.id]],
         )
       ).rows;
     const before = await snapshot();
@@ -1282,6 +1282,25 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
           'P0001',
         );
       }
+      // Cada lado da nota sozinho, no mesmo UPDATE da troca de cliente: tirar a nota do título que
+      // a tem (só a checagem de OLD.invoice_id recusa) e pôr a nota no título sem nota nem
+      // recebimento (só a de NEW.invoice_id recusa). A guarda olha só a troca direta, de um cliente
+      // para outro: a rota pelo cliente nulo não é recusada pelo banco (PENDENCIAS, VVV-01).
+      await refusedWith(
+        app.query('update finance_entries set client_id = $2, invoice_id = null where id = $1', [
+          invoiced.id,
+          throwaway,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update finance_entries set client_id = $2, invoice_id = $3 where id = $1', [
+          bare.id,
+          throwaway,
+          invoice.id,
+        ]),
+        'P0001',
+      );
       // Sem recebimento nem nota, o título passa (o app já pode apagá-lo); o a receber sem cliente
       // e sem anonimização faz o CHECK recusar o DELETE do descartável, e de volta ao cliente sai.
       expect(
