@@ -47,10 +47,14 @@ async function expectIconButtonsTitled(lightbox: Locator): Promise<void> {
  * Contraste AA no claro e no escuro (o tema segue o sistema enquanto nada foi escolhido). Os chips
  * têm `transition` nas cores: logo depois da troca de tema a cor ainda está no meio do caminho, então
  * a medida espera a cor final (o poll só passa se ela chegar a 4,5:1).
+ * Antes de medir, o mouse sai de cima de tudo (canto 0,0): o último clique deixa o ponteiro parado
+ * sobre um filtro ou botão, e a medida passaria a valer para a cor do `:hover` daquela peça, não
+ * para a cor de repouso que todo mundo vê. Cada alvo continua tendo de chegar a 4,5:1 nos dois temas.
  */
 async function expectReadable(page: Page, targets: Array<[string, Locator]>): Promise<void> {
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    await page.mouse.move(0, 0);
     for (const [label, locator] of targets) {
       await expect(locator, `${label} (${scheme})`).toBeVisible();
       await expect
