@@ -181,10 +181,12 @@ async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise
  * de propósito ao app, e só naquele esquema — a recusa vale para qualquer esquema e não mexe no
  * que é do dono. O erro diz o que trocar.
  *
- * Alcance: `has_*_privilege` conta só privilégio direto ou herdado, e a pertença só com SET ROLE
- * conta apenas para os donos. A pertença só com SET ROLE a outro papel com superusuário, TEMP ou
- * CREATE, o TRUNCATE e o TRIGGER dados por GRANT e a pertença a `pg_execute_server_program`
- * não são recusados; todos exigem GRANT manual do administrador (PENDENCIAS, VVV-02).
+ * Alcance: `has_*_privilege` conta só privilégio direto ou herdado, a pertença só com SET ROLE
+ * conta apenas para os donos, e os atributos de administração são olhados só no próprio login.
+ * Não são recusados: a pertença (com ou sem herança: o atributo nunca é herdado e só vale depois
+ * do `set role`) a outro papel superusuário ou com outro atributo de administração, a pertença só
+ * com SET ROLE a papel com TEMP ou CREATE, o TRUNCATE e o TRIGGER dados por GRANT e a pertença a
+ * `pg_execute_server_program`; todos exigem GRANT manual do administrador (PENDENCIAS, VVV-02).
  */
 async function refuseInheritedPowers(client: pg.Client, user: string): Promise<void> {
   const found = await client.query<{

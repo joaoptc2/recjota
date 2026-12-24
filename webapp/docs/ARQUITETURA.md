@@ -11646,9 +11646,11 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
     não toca no que é do dono. É a mesma regra do CREATE no banco (V11-03). Alcance: o
     `has_database_privilege` e o `has_schema_privilege` contam só privilégio direto ou herdado, e a
     pertença só com SET ROLE (`pg_has_role(…, 'MEMBER')`) é olhada só para os donos das tabelas,
-    do banco e dos esquemas. Não são recusados a pertença só com SET ROLE a outro papel que é
-    superusuário ou tem TEMP ou CREATE, o TRUNCATE e o TRIGGER dados por GRANT manual e a pertença
-    a `pg_execute_server_program`; todos exigem um GRANT manual do administrador e ficam no
+    do banco e dos esquemas; os atributos de administração (superusuário e os outros) são olhados
+    só no próprio login. Não são recusados a pertença a outro papel com atributo de administração
+    (com ou sem herança: o atributo nunca é herdado e só vale depois do `set role`), a pertença só
+    com SET ROLE a papel com TEMP ou CREATE, o TRUNCATE e o TRIGGER dados por GRANT manual e a
+    pertença a `pg_execute_server_program`; todos exigem um GRANT manual do administrador e ficam no
     PENDENCIAS (VVV-02), com a correção sugerida.
   - (VV11-05) A recusa do membro do dono do banco só com SET ROLE não tinha caso: trocar `MEMBER`
     por `USAGE` na checagem do `datdba` passava, porque o caso "dono do banco" usa o próprio login
@@ -12179,10 +12181,13 @@ e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
   descartável o título com recebimento ou nota de um cliente vivo. A rota pelo cliente nulo não é
   recusada pelo banco: o a receber vira a pagar sem código e sem cliente e, num segundo UPDATE,
   volta a receber com o código e o descartável (no a pagar com pagamento, cliente → nulo →
-  descartável); apagar o descartável anonimiza o título. Ela exige o papel do app rodando SQL
-  arbitrário e fica no PENDENCIAS (VVV-01), com a correção sugerida (recusar todo
-  `NEW.client_id` não nulo diferente do antigo no título com recebimento ou nota). Teste
-  "VV11-02: …" em `runtime-role.test.ts` (papel do app: passar ao descartável o a receber com
+  descartável e troca para a receber); apagar o descartável anonimiza o título. O título só com
+  nota tem ainda a rota pela nota, sem passar pelo nulo: tirar a nota, trocar o cliente (o título
+  já não tem nota nem recebimento) e repor a nota (o gatilho só olha `client_id` e nada confere o
+  cliente da nota). As duas exigem o papel do app rodando SQL arbitrário e ficam no PENDENCIAS
+  (VVV-01), com a correção sugerida (recusar todo `NEW.client_id` não nulo diferente do antigo no
+  título com recebimento ou nota, olhar também `invoice_id` e recusar a nota de outro cliente).
+  Teste "VV11-02: …" em `runtime-role.test.ts` (papel do app: passar ao descartável o a receber com
   recebimento, o só com nota e o a pagar com pagamento dá P0001; no mesmo UPDATE da troca, tirar a
   nota do título que a tem e pôr uma nota no título sem nada também dão P0001; o título sem nada
   passa, o DELETE do descartável dá 23514 enquanto o a receber aponta para ele, e sai depois que o

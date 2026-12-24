@@ -77,7 +77,8 @@ describe('tema e CSS', () => {
     const lists = [...code.matchAll(/@apply\s+([^;]+);/g)].map((match) => match[1] ?? '');
     expect(lists.length).toBeGreaterThan(20);
     const withVariant = lists.flatMap((list) =>
-      list.split(/\s+/).filter((name) => /^[a-z-]+:/.test(name)),
+      // Variante = qualquer ':' fora de colchetes (pega também 2xl:, group-hover/x:, [&_svg]:, @md:).
+      list.split(/\s+/).filter((name) => /^(?:[^[:]|\[[^\]]*\])+:/.test(name)),
     );
     expect(withVariant).toEqual([]);
     // Os estados que a checagem pós-build confere continuam lá, cada um no seu seletor.

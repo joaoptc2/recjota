@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +114,24 @@ describe('checagem do CSS do build (scripts/check-built-css.mjs)', () => {
     expect(hover.stderr).toContain(
       'tema escuro, com o mouse em cima: `background-color: var(--color-slate-200)` em `.btn-primary:where(.dark,.dark *):hover` dentro de `@media (hover:hover)` (não encontrado).',
     );
+  });
+
+  it('chamado por um caminho com symlink, confere do mesmo jeito (não sai com 0 sem conferir)', async () => {
+    const dir = tempDir();
+    const link = path.join(dir, 'webapp-link');
+    symlinkSync(root, link, 'dir');
+    const result = await run(process.execPath, [
+      path.join(link, 'scripts', 'check-built-css.mjs'),
+      fixture('build-quebrada-btn-primary.css'),
+    ]).then(
+      () => ({ code: 0, stderr: '' }),
+      (error: { code?: number; stderr?: string }) => ({
+        code: error.code ?? -1,
+        stderr: error.stderr ?? '',
+      }),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('O CSS gerado pelo build está incompleto');
   });
 
   it('sem argumento lê .next/static (onde o build do Next grava o CSS); sem CSS nenhum, sai com 2 e manda rodar o build', async () => {

@@ -19,7 +19,7 @@
  *
  * Sem dependência: um leitor de CSS mínimo, suficiente para o CSS minificado do build.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -435,6 +435,22 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/**
+ * Roda como CLI só quando este arquivo é o script chamado. Compara os caminhos reais: o Node
+ * resolve symlinks no `import.meta.url`, mas não no `process.argv[1]`; sem o `realpathSync`, a
+ * chamada por um caminho com symlink saía com 0 sem conferir nada.
+ */
+function isEntryPoint() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   process.exitCode = main(process.argv.slice(2));
 }

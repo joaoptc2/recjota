@@ -1224,7 +1224,7 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
     });
   });
 
-  it('VV11-02: título com recebimento ou nota não troca de cliente (o cliente descartável não anonimiza o título do cliente vivo nem apaga a observação do recebimento); sem recebimento nem nota, e de cliente para nulo, segue livre', async () => {
+  it('VV11-02: título com recebimento ou nota não troca direto de um cliente para outro (nem no mesmo UPDATE que tira ou põe a nota); sem recebimento nem nota, e de cliente para nulo, segue livre', async () => {
     const live = await createClient({ name: 'Cliente Vivo' });
     const other = await createClient({ name: 'Outro Cliente' });
     // Os títulos que a exclusão LGPD guarda e anonimiza: a receber com recebimento (sonda S3), a

@@ -283,6 +283,24 @@ Nenhum é bloqueante nem importante.
   relatar ao projeto, com o caso mínimo (`disabled:`, `aria-disabled:` e `dark:` no mesmo
   `@apply`). Ao atualizar o Tailwind, o lightningcss ou o Next: rodar o build três vezes com o
   `.next` apagado e conferir que o `check:css` passa e que os `.css` saem iguais (mesmo hash).
+- **A checagem junta todos os `.css` antes de conferir (baixa).** Com vários arquivos, uma regra
+  essencial certa num deles esconde a mesma regra quebrada noutro. Hoje não acontece: o
+  `next build` limpa o `.next` e o `globals.css` cai num chunk só. Motivo de ficar: conferir
+  arquivo por arquivo pode dar alarme falso se o Next um dia dividir o `globals.css` em chunks, e
+  isso pararia o deploy; falta medir antes. Correção sugerida: avisar quando o mesmo seletor
+  essencial aparece em mais de um arquivo, com um teste de pasta com uma build boa e uma quebrada.
+- **A lista da checagem não cobre todos os estados (baixa).** As 33 declarações cobrem o tema
+  escuro de todos os componentes e o hover escuro, onde o defeito apareceu. Ficam de fora os
+  hovers claros do `.btn-secondary`, `.btn-ghost` e `.btn-danger`, os contornos de foco, a
+  opacidade do desabilitado, o anel de foco do `.input` e a cor clara do `.label` e do
+  `.eyebrow`. Correção sugerida: incluí-los na lista de `scripts/check-built-css.mjs`.
+- **e2e `comercial-orcamento.spec.ts:54` depende da ordem (baixa, só teste).** O
+  `ensureValidContractor()` de `tests/e2e/commercial-helpers.ts` faz UPDATE na linha única de
+  `commercial_settings`, que só existe depois que outro spec abre Configurações › Comercial: o
+  spec sozinho falha. Na suíte inteira ele passa (CI e conferências), mas corre em paralelo com
+  "CNPJ em branco salva e avisa" do `comercial-hub.spec.ts`, que deixa o CNPJ em branco por um
+  tempo. Correção sugerida: o helper criar a linha (como o `ensureCommercialSettings` do
+  `seed-quote.ts`) e o teste do CNPJ em branco não rodar junto dos specs que enviam orçamento.
 
 ### Revisão do papel de runtime (deixado de propósito)
 
@@ -292,10 +310,10 @@ Nenhum é bloqueante nem importante.
   privilégios: o papel do app não tem, direto nem herdado, TEMP nem CREATE em esquema nenhum (o
   `ensureRuntimeRole` tira o TEMP de PUBLIC e recusa o papel que tem CREATE no banco ou num
   esquema, ou que pertence ao dono das tabelas, do banco ou de um esquema, VV11-03) e não tem
-  DELETE na trilha nem no aceite. A pertença só com SET ROLE a outro papel que tem TEMP, CREATE ou
-  superusuário não é recusada; ela exige um GRANT manual do administrador (abaixo, VVV-02). Mas a
-  profundidade 2 continua ao alcance do app por qualquer pai que ele pode
-  apagar (cliente, contato, orçamento em rascunho): a cascata da chave estrangeira roda como o
+  DELETE na trilha nem no aceite. A pertença só com SET ROLE a outro papel que tem TEMP ou CREATE,
+  e a pertença (com ou sem herança) a um papel superusuário, não são recusadas; elas exigem um
+  GRANT manual do administrador (abaixo, VVV-02). Mas a profundidade 2 continua ao alcance do app
+  por qualquer pai que ele pode apagar (cliente, contato, orçamento em rascunho): a cascata da chave estrangeira roda como o
   dono. O que segura a prova é o documento numerado não poder ir para um pai descartável (VER-03,
   0013: orçamento e contrato emitidos não trocam de cliente, contato, orçamento nem aceite, e o
   contato convertido não sai fora da exclusão do cliente; desde a 0016, o aceite só aponta para a
@@ -342,26 +360,33 @@ Nenhum é bloqueante nem importante.
   cliente vivo passando pelo nulo: o a receber com recebimento vira a pagar sem código e sem
   cliente (o `finance_entries_client_check` aceita o a pagar sem cliente) e, num segundo UPDATE,
   volta a receber com o código e o descartável; o a pagar com pagamento vai ao nulo e depois ao
-  descartável, e vira a receber. Apagar o descartável faz a função do dono anonimizar o título para
-  sempre e apagar a observação do recebimento. Motivo de ficar: nenhum caso de uso grava cliente
+  descartável, e vira a receber. O título só com nota tem ainda a rota pela nota, sem passar pelo
+  nulo: tirar a nota (UPDATE só de `invoice_id`), trocar o cliente (o título já não tem nota nem
+  recebimento) e repor a nota (o gatilho só olha `client_id`, e nada confere o cliente da nota nem
+  impede trocar o `client_id` da própria nota). Apagar o descartável faz a função do dono
+  anonimizar o título para sempre e apagar a observação do recebimento. Motivo de ficar: nenhum caso de uso grava cliente
   ou direção num título que já existe (só a exclusão LGPD anula o cliente), e o caminho exige o
   papel do app rodando SQL arbitrário (injeção ou web comprometido). Correção sugerida, numa
   migration nova: no `finance_entries_client_guard`, recusar `NEW.client_id IS NOT NULL AND
   NEW.client_id IS DISTINCT FROM OLD.client_id` quando o título tem recebimento ou nota (o cliente
-  virar nulo continua livre) e, talvez, a troca de `direction` nesse título (o gatilho passa a
-  olhar também essa coluna); a rota do nulo entra no teste "VV11-02: …" de `runtime-role.test.ts`.
+  virar nulo continua livre) e, talvez, a troca de `direction` nesse título; estender o gatilho a
+  `UPDATE OF client_id, invoice_id` e recusar ligar ao título uma nota cujo
+  `finance_invoices.client_id` difere do do título, com o `client_id` da nota imutável depois de
+  preenchido; as duas rotas (nulo e nota, em comandos separados) entram no teste "VV11-02: …" de
+  `runtime-role.test.ts`.
 - **Poderes alcançados só com SET ROLE e privilégios fora do DML (VVV-02, baixa).** O
   `ensureRuntimeRole` recusa privilégio direto ou herdado (os atributos de administração, CREATE no
   banco ou num esquema) e a pertença, mesmo só com SET ROLE, ao dono das tabelas, do banco ou de um
-  esquema. Não recusa: a pertença só com SET ROLE (`with inherit false, set true`) a outro papel
-  que é superusuário (depois do `set role`, o app liga `session_replication_role = replica`, que
-  desliga todos os gatilhos) ou que tem TEMP no banco ou CREATE num esquema (o
+  esquema; os atributos de administração são olhados só no próprio login. Não recusa: a pertença
+  a outro papel que é superusuário, com ou sem herança (o atributo nunca é herdado e só vale depois
+  do `set role`; depois dele, o app liga `session_replication_role = replica`, que desliga todos
+  os gatilhos); a pertença só com SET ROLE (`with inherit false, set true`) a papel que tem TEMP
+  no banco ou CREATE num esquema (o
   `has_*_privilege` só conta privilégio herdado; com o SET ROLE o app cria tabela temporária,
   função e gatilho e apaga um documento numerado pela exceção de cascata); TRUNCATE e TRIGGER
   dados por GRANT manual (`grant all on all tables`: o `revokeRuntimeEscapes` só tira
   UPDATE/DELETE das tabelas só de inclusão, e o `truncate … cascade` não passa pelos gatilhos de
-  DELETE); e a pertença a
-  `pg_execute_server_program` (o `copy … to program` roda um comando no servidor do banco; na
+  DELETE); e a pertença a `pg_execute_server_program` (o `copy … to program` roda um comando no servidor do banco; na
   sonda, um `psql` como superusuário). Motivo de ficar: tudo isso exige um GRANT manual do
   administrador, o mesmo pré-requisito do V11-03 e do VV11-03. Correção sugerida: no
   `refuseInheritedPowers`, olhar todo papel que o login alcança (`pg_has_role(login, r.oid,
