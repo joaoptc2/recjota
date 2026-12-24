@@ -1,0 +1,40 @@
+{
+    "cipher": "AES-256-CBC",
+    "app_key": "base64:bGFyYXZlbC1maXh0dXJlLWtleS1vbmx5LXRlc3RzISE=",
+    "previous_key": "base64:bGFyYXZlbC1maXh0dXJlLU9MRC1rZXktdGVzdHMhISE=",
+    "payloads": [
+        {
+            "key": "current",
+            "plaintext": "IGAA-fixture-token-cliente-a-xxxxxxxxxxxxxxxxxxxxxxxx",
+            "payload": "eyJpdiI6IktOeXBTZlVEWnF1UHQzQUtHN2N0anc9PSIsInZhbHVlIjoiRnYvU0JFdXMxd0hHbDVVRVQrSXkwaU41TUkydnpDUXZ2K21TZytiTGNIOU1RRmx0UTcrK002T3ZJeEt1bGRRMmtSQ2ExckVDOFZheTNKRkMzOXp1WkE9PSIsIm1hYyI6ImViZWVkOTQ4ZjAwN2JkM2RmMzJjYzM5MGE1MGYxNWYxYmM2MjMzYmFkNWE3NmNlYTUwMTY0YWExODY5OTQ3NjgiLCJ0YWciOiIifQ=="
+        },
+        {
+            "key": "current",
+            "plaintext": "acentuação, emoji 🎉 e \"aspas\"",
+            "payload": "eyJpdiI6ImduTVhrVFFLUFkxSkxnTWNsMlV5cWc9PSIsInZhbHVlIjoiSVQ0allnVkc4b0FidCswenhJeFRMUWFvSjJjdHg5VFJxUFJCSXVMRlhsZUNJakVndEV6S0UyMmgvQVNUcFZBKyIsIm1hYyI6IjFlNWNkMmViNzlkNjgwNzMwMWUyZWQwNjYwYTU4MmU3ODFkNWMyODk5MmIxOTljMjQ1MzExMmU5OTJlMzczNDMiLCJ0YWciOiIifQ=="
+        },
+        {
+            "key": "current",
+            "plaintext": "",
+            "payload": "eyJpdiI6IlhuclV4NEhKZk5iNmJ5MDlyUHJvRFE9PSIsInZhbHVlIjoiN2M0MXU4QXFDRGlSeFMzK1cvclRCUT09IiwibWFjIjoiNDMxN2IzNWViYmUyZjMwOWZmNTU3OTQxMmQ2MDA2MjNkNDc1YzlmZDcxNzRkMGM4MThiZDkwNTBiN2IxYTNmNSIsInRhZyI6IiJ9"
+        },
+        {
+            "key": "current",
+            "plaintext": "[\"codigo-um\",\"codigo-dois\"]",
+            "payload": "eyJpdiI6ImVKcXFxR1BEbzBOdXNvTzVab2puS2c9PSIsInZhbHVlIjoia0x0TU40ZlRuVDZiWEZMWDBSR3N5WUJnTGZGVmhETVAzZktPODZmaTJ4ND0iLCJtYWMiOiI1NmE0ZTc2ZTczM2RiYTFjZjY4ZDY0MWRjZGViZjZkNmYwM2FiODM4MzY1NGUwMzBlY2U5ZjE5ODIzZDdhMjdhIiwidGFnIjoiIn0="
+        },
+        {
+            "key": "previous",
+            "plaintext": "token-cifrado-com-a-chave-antiga",
+            "payload": "eyJpdiI6IkZwSWlZNUZ1eEdUbHJnaExhTGNGcXc9PSIsInZhbHVlIjoia0dTVHRtRVhVRjU3bzYrRXZUK2ZDTVpUSkhZcWNIQTRrTmxGeGFPRUdlcmd3SEdUYVRLcGF0UXZsc2VpR2wzNiIsIm1hYyI6IjdlMjAyMjkxMDc4NTlhODVjZDA3YTFjNTc2OGE2NzdiNzgyMjA5NGE1OGFmNzk2NmIxNWJhMDg0NmQ5ZThmNjkiLCJ0YWciOiIifQ=="
+        }
+    ],
+    "serialized": {
+        "plaintext": "valor serializado",
+        "payload": "eyJpdiI6IjYxZm1FVHRDY08rVDBOVHo1RWlRa0E9PSIsInZhbHVlIjoiK1NkanJXdGJlU0FrbGhoaXJNT08rY3FCVWRLNVJnTW04Wmk4ZE9GM29Mcz0iLCJtYWMiOiI4ZjJlMTBkM2I1YjE0NWVlYTNhYjhiODE5YmQyNjYwMDExMzk1M2NhNTI3MGJkN2ExOTBlMTk3ZjE4YzUzZGJkIiwidGFnIjoiIn0="
+    },
+    "bcrypt": {
+        "plaintext": "senha-antiga-do-laravel",
+        "hash": "$2y$12$CsQ6gz1KOz3vcJYJBGm6veGvepv/G6YxZ0NbWSC6o49fBcqwI9FKa"
+    }
+}

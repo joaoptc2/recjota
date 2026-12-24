@@ -1,0 +1,135 @@
+# Proxy reverso com HTTPS automático (Let's Encrypt).
+# APP_DOMAIN, ACME_EMAIL e SITE_HOSTS vêm do .env (ver docker-compose.yml); o Caddy sobe pelo
+# docker/caddy-start.sh, que monta a lista dos domínios do site.
+# Os cabeçalhos de segurança (CSP com nonce, HSTS etc.) são aplicados pela
+# aplicação (src/proxy.ts), não aqui.
+
+# Logs sem segredos (o log de acesso e o de erro levam a requisição inteira; o
+# web fora do ar, que antes dava 502 no log de erro, hoje vira a página 503 do
+# handle_errors e o motivo vai no log de acesso, campo upstream_error):
+# - caminhos com token de uso único (redefinição de senha, com o e-mail na
+#   query; convite; link mágico e lote; mídia assinada) e os links públicos
+#   por token (galeria: o link pessoal e as rotas da sessão do visitante em
+#   /galeria/s/…; comercial: /orcamento/<token>, /contrato/<token> e
+#   /verificar/<código>; cobrança: /pagar/<token>) viram /<rota>/[REDACTED],
+#   sem a query — também com barras repetidas no começo (//galeria/<token>,
+#   que o Next atende com 308);
+# - a query de /api/* (code e state do OAuth, hub.verify_token do webhook) e
+#   do /primeiro-acesso (chave de instalação) vira ?[REDACTED];
+# - nenhum cabeçalho vai para o log, nem da requisição nem da resposta (lista
+#   de permissão, não de bloqueio): vários levam a URL da página com o token,
+#   como o Referer, e o Next-Router-State-Tree e o Next-Url que o Next manda
+#   no envio dos formulários (Server Actions) e na navegação RSC; o Location
+#   da resposta leva o state do OAuth. O User-Agent entra à parte, no campo
+#   user_agent (log_append, no bloco do site).
+(log_sem_segredos) {
+	format filter {
+		wrap json
+		fields {
+			request>uri regexp "^/*(?:(/(?:redefinir-senha|convite|aprovar/lote|aprovar|m|galeria|orcamento|contrato|verificar|pagar)/)[^?]*|(/(?:api/[^?]*|primeiro-acesso)[?])).*$" "$1$2[REDACTED]"
+			request>headers delete
+			resp_headers delete
+		}
+	}
+}
+
+{
+	email {$ACME_EMAIL}
+	# Logs do próprio Caddy, inclusive os de erro das requisições.
+	log default {
+		output stderr
+		import log_sem_segredos
+	}
+	# Prazos conferidos para o Caddy 2.11.9 (a imagem caddy:2.11.9 do docker-compose.yml;
+	# ARQUITETURA §12 e §30). write_idle e read_body_idle exigem o Caddy 2.11.5 ou mais
+	# novo; cada um leva só a duração (um segundo valor seria uma taxa mínima, que corta o
+	# download lento). Nenhum prazo total de resposta ("write" fica sem valor):
+	# a exportação .zip de um cliente grande leva minutos numa resposta só. Só cai a
+	# conexão que fica 1 min sem conseguir entregar (write_idle, recomeçado a cada
+	# escrita: um download lento que continua andando não é cortado) ou sem mandar
+	# o corpo do envio (read_body_idle, idem: um upload lento que continua chegando
+	# não é cortado; a aplicação limita cada mídia a 100 MB). No web, o prazo de 300 s
+	# do Node para receber a requisição inteira (requestTimeout) fica desligado pelo
+	# preload docker/http-timeouts.cjs (Dockerfile, NODE_OPTIONS): sem ele, o envio lento
+	# que continua chegando seria cortado lá com 408 depois de 5 minutos.
+	servers {
+		timeouts {
+			write_idle 1m
+			read_body_idle 1m
+		}
+	}
+}
+
+# Domínio do painel (APP_DOMAIN) e domínios do site (SITE_HOSTS) no mesmo bloco: herdam os logs
+# sem segredo, os prazos, a página 503, o encode e o certificado automático (um por domínio; o
+# DNS de cada um precisa apontar para a VPS antes). O Caddy expande as variáveis no texto antes
+# de separar os endereços e recusa "a.com,b.com": a lista com espaço (CADDY_SITE_HOSTS) é montada
+# pelo docker/caddy-start.sh, o entrypoint do serviço, a partir de SITE_HOSTS (minúsculas, sem
+# repetir e sem o APP_DOMAIN). Vazia, expande para nada e o bloco atende só o APP_DOMAIN. Quem
+# decide o que cada domínio serve é o app (src/proxy.ts, ARQUITETURA §33): no site, só a página
+# inicial e os arquivos dela; o resto vai (308) para o APP_DOMAIN.
+{$APP_DOMAIN} {$CADDY_SITE_HOSTS} {
+	encode zstd gzip
+
+	# Uploads de vídeo: limite generoso; a aplicação valida o tamanho real.
+	request_body {
+		max_size 1GB
+	}
+
+	# Sem buffer de resposta: o Caddy 2.11.9 repassa na hora cada pedaço de resposta
+	# sem Content-Length (a exportação .zip e a mídia de /m/<token>, que o Next manda
+	# em partes). Não acrescente response_buffers nem flush_interval aqui.
+	reverse_proxy web:3000 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	# O web fora do ar (recriado no deploy, reiniciando ou parado): em vez do 502 sem corpo
+	# do Caddy, a página 503 em pt-BR no molde das páginas de erro, com os textos de
+	# ERROR_CONTENT[503] (src/components/errors/error-content.ts; o teste
+	# tests/unit/ui/maintenance-page.test.ts confere que são os mesmos). Só pega o erro do
+	# próprio Caddy (sem resposta do web): um 503 que o web responde (o /api/health, a
+	# exportação) passa como veio. HTML sem chave nem cerquilha (o Caddy leria uma chave
+	# como marcador); cores do sistema, claro ou escuro pelo aparelho, como o layout de
+	# erro do Laravel. "Tentar de novo" abre de novo o mesmo endereço (href vazio).
+	# Erro tratado aqui o Caddy só registra no nível debug: o motivo (ex.: "dial tcp: lookup
+	# web: no such host", "EOF") vai na própria linha do log de acesso, no campo
+	# upstream_error (é o erro de rede até o web, sem a URL nem cabeçalho).
+	handle_errors 502 503 504 {
+		log_append upstream_error {http.error.message}
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control no-store
+		header Retry-After 30
+		respond <<HTML
+			<!doctype html>
+			<html lang="pt-BR">
+			<head>
+			<meta charset="utf-8">
+			<meta name="viewport" content="width=device-width, initial-scale=1">
+			<meta name="robots" content="noindex, nofollow">
+			<meta name="color-scheme" content="light dark">
+			<title>O sistema está em manutenção</title>
+			</head>
+			<body style="margin:0;padding:24px 16px;font:16px/1.55 system-ui,sans-serif;background:Canvas;color:CanvasText">
+			<main id="conteudo" style="max-width:720px;margin:0 auto">
+			<div role="alert" style="border:1px solid GrayText;border-radius:12px;padding:20px">
+			<p style="margin:0;font-size:12px">Erro 503</p>
+			<h1 style="margin:4px 0 0;font-size:20px">O sistema está em manutenção</h1>
+			<p style="margin:4px 0 0">O sistema está sendo atualizado ou reiniciado e não respondeu agora; volta em poucos minutos.</p>
+			<h2 style="margin:24px 0 0;font-size:16px">O que fazer</h2>
+			<p style="margin:8px 0 0">Aguarde e recarregue a página. Posts agendados continuam na fila e saem assim que a manutenção terminar.</p>
+			<p style="margin:20px 0 0"><a href="" style="color:LinkText">Tentar de novo</a></p>
+			</div>
+			</main>
+			</body>
+			</html>
+			HTML 503
+	}
+
+	# Log de acesso (uma linha JSON por requisição), sem cabeçalhos: só o
+	# User-Agent, em campo próprio.
+	log_append user_agent {http.request.header.User-Agent}
+	log {
+		output stdout
+		import log_sem_segredos
+	}
+}

@@ -1,0 +1,82 @@
+import { defineEnum, frozenList } from './define';
+
+/**
+ * Trilha da galeria (`gallery_events`, ESPEC-FASES-2-4, F.3.1): atividade e acesso. Os corações
+ * não viram evento; "abriu" entra no máximo um por pessoa a cada 30 min. Só do webapp.
+ */
+const base = defineEnum(
+  'GalleryEventKind',
+  {
+    Opened: 'opened',
+    PinFailed: 'pin_failed',
+    LinkLocked: 'link_locked',
+    LinkIssued: 'link_issued',
+    LinkRevoked: 'link_revoked',
+    Published: 'published',
+    Submitted: 'submitted',
+    Reopened: 'reopened',
+    SelectionRegistered: 'selection_registered',
+    Released: 'released',
+    ExtrasPaid: 'extras_paid',
+    DownloadedItem: 'downloaded_item',
+    ZipRequested: 'zip_requested',
+    ZipDownloaded: 'zip_downloaded',
+    Closed: 'closed',
+    Reactivated: 'reactivated',
+    ReminderSent: 'reminder_sent',
+    DeadlinePassed: 'deadline_passed',
+  },
+  {
+    opened: 'Abriu a galeria',
+    pin_failed: 'Errou o PIN',
+    link_locked: 'Link bloqueado',
+    link_issued: 'Link gerado',
+    link_revoked: 'Link desativado',
+    published: 'Galeria publicada',
+    submitted: 'Escolha enviada',
+    reopened: 'Seleção reaberta',
+    selection_registered: 'Escolha registrada pela agência',
+    released: 'Download liberado',
+    extras_paid: 'Extras marcadas como pagas',
+    downloaded_item: 'Baixou uma foto',
+    zip_requested: 'Pediu o .zip',
+    zip_downloaded: 'Baixou o .zip',
+    closed: 'Galeria encerrada',
+    reactivated: 'Galeria reativada',
+    reminder_sent: 'Lembrete enviado',
+    deadline_passed: 'Prazo de escolha vencido',
+  },
+);
+export type GalleryEventKind = (typeof base.values)[number];
+
+const K = base;
+
+/**
+ * Eventos que guardam IP e navegador (F.3.2): os de acesso e de prova. Nos outros as colunas
+ * ficam nulas.
+ */
+const WITH_REQUEST_META = frozenList<GalleryEventKind>(
+  K.Opened,
+  K.PinFailed,
+  K.LinkLocked,
+  K.Submitted,
+  K.DownloadedItem,
+  K.ZipDownloaded,
+);
+
+/** Eventos de segurança: retenção menor (90 dias; os outros, 365). */
+const SECURITY = frozenList<GalleryEventKind>(K.PinFailed, K.LinkLocked);
+
+export const GalleryEventKind = Object.freeze({
+  ...base,
+
+  /** O evento guarda IP e navegador? */
+  keepsRequestMeta(kind: GalleryEventKind): boolean {
+    return WITH_REQUEST_META.includes(kind);
+  },
+
+  /** Evento de segurança (PIN errado, link bloqueado)? */
+  isSecurity(kind: GalleryEventKind): boolean {
+    return SECURITY.includes(kind);
+  },
+});

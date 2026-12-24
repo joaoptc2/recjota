@@ -1,0 +1,425 @@
+@import "tailwindcss";
+
+/*
+ * Sistema visual do Laravel (../resources/css/app.css), docs/paridade/telas.md
+ * TELAS-041 a TELAS-046. Dois ritmos: painel da agência denso, portal do
+ * cliente arejado. O tema escuro é manual (classe .dark no <html>, aplicada
+ * pelo script de tema no <head>) com o sistema operacional como padrão.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /*
+   * Identidade RecJota (brand book v1.0, 2026): "Estúdio de produção encontra editorial
+   * silencioso. Premium sem ser frio." Preto profundo (INK), off-white quente (PAPER) e o
+   * vermelho de gravação (REC RED) como único acento, usado com parcimônia. Títulos em
+   * grotesca pesada e apertada (Inter Tight), rótulos em mono com tracking aberto
+   * (JetBrains Mono), texto corrido em Inter. Fontes servidas pelo próprio app
+   * (@fontsource-variable, importadas no layout raiz): nada de Google Fonts em runtime.
+   */
+  --font-sans:
+    "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-display:
+    "Inter Tight Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-rec: #e63946;
+  --color-paper: #f4efe6;
+  --color-ink: #0a0a0a;
+
+  /*
+   * Escala do acento a partir do REC RED (500). Texto e botão usam 600+ (5,6:1 sobre branco,
+   * 4,9:1 sobre o papel); 400 no tema escuro (5,9:1 sobre o cartão escuro).
+   */
+  --color-brand-50: #fdf3f3;
+  --color-brand-100: #fbe4e5;
+  --color-brand-200: #f7cacd;
+  --color-brand-300: #f0a0a6;
+  --color-brand-400: #ea6b75;
+  --color-brand-500: #e63946;
+  --color-brand-600: #c9202f;
+  --color-brand-700: #a71a27;
+  --color-brand-800: #8a1a24;
+  --color-brand-900: #731b23;
+  --color-brand-950: #3f0a0f;
+
+  /*
+   * Neutros quentes no lugar do slate frio do Tailwind: 50 é o PAPER, 950 é o INK. Toda tela
+   * que usava `slate-*` herda a identidade sem reescrever classe. Contraste conferido: 500 sobre
+   * o papel 4,7:1 (texto secundário), 400 sobre o cartão escuro 6,3:1.
+   */
+  --color-slate-50: #f4efe6;
+  --color-slate-100: #ebe5da;
+  --color-slate-200: #dcd5c8;
+  --color-slate-300: #c4bcad;
+  --color-slate-400: #a0988b;
+  --color-slate-500: #706a61;
+  --color-slate-600: #57524b;
+  --color-slate-700: #423e39;
+  --color-slate-800: #2a2724;
+  --color-slate-900: #171615;
+  --color-slate-950: #0a0a0a;
+
+  /* Cantos discretos e sem sombra nas superfícies (o brand book pede "sem sombra, sem degradê"). */
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.75rem;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 0 #0000;
+
+  /* Altura da navegação inferior (painel < 1024 px, portal < 640 px). */
+  --spacing-bottomnav: 4.25rem;
+  /*
+   * Altura do cabeçalho fixo (sticky) do painel no celular (< 1024 px). Fonte única: o
+   * cabeçalho usa `h-topbar` e o `scroll-padding-top` abaixo lê a mesma variável; em rem,
+   * acompanha o tamanho de letra escolhido no navegador.
+   */
+  --spacing-topbar: 3.5rem;
+  /*
+   * Altura da barra fixa da escolha da galeria (contador e "Enviar minha escolha"; G10): no
+   * celular o botão ocupa a linha de baixo, a partir de 640 px fica ao lado do contador.
+   */
+  --spacing-gallerybar: 6.25rem;
+  --spacing-gallerybar-sm: 4.5rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /*
+   * Classes do Laravel (app.css), com cada estado em regra própria e sem variante dentro do
+   * @apply: ver o comentário de @layer components, abaixo.
+   */
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+
+  body:where(.dark, .dark *) {
+    @apply bg-slate-950 text-slate-100;
+  }
+
+  /* Títulos na grotesca apertada do brand book. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.02em;
+  }
+
+  /* Foco sempre visível para quem navega só pelo teclado (TELAS-045). */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-500;
+  }
+
+  /*
+   * Foco nunca encoberto pelas barras fixas (WCAG 2.2 2.4.11, B-25): o navegador
+   * rola o elemento focado (Tab, `focus()`, `scrollIntoView`) até a borda da
+   * janela, e sem `scroll-padding` o controle perto do fim da página ficava atrás
+   * da barra inferior (e, subindo com Shift+Tab, atrás do cabeçalho do painel).
+   * Só na faixa em que cada barra existe: o painel tem cabeçalho sticky e barra
+   * inferior abaixo de 1024 px; o portal, só a barra inferior abaixo de 640 px
+   * (o cabeçalho dele rola com a página). A folga de 0,25rem cobre o contorno do
+   * foco (2 px + 2 px de afastamento).
+   */
+  @media (width < 64rem) {
+    html:has([data-shell="agency"]) {
+      scroll-padding-top: calc(var(--spacing-topbar) + 0.25rem);
+      scroll-padding-bottom: calc(var(--spacing-bottomnav) + env(safe-area-inset-bottom) + 0.25rem);
+    }
+  }
+
+  @media (width < 40rem) {
+    html:has([data-shell="portal"]) {
+      scroll-padding-bottom: calc(var(--spacing-bottomnav) + env(safe-area-inset-bottom) + 0.25rem);
+    }
+  }
+
+  /*
+   * A barra da escolha da galeria (`data-gallery-bar`, no link e no portal) também é fixa
+   * embaixo: o foco que desce pela grade para acima dela. No portal com menos de 640 px ela
+   * fica em cima da barra de navegação, e as duas somam. Vem depois das regras das cascas e
+   * tem especificidade maior, então vale onde a barra existe.
+   */
+  html:has([data-gallery-bar]) {
+    scroll-padding-bottom: calc(var(--spacing-gallerybar) + env(safe-area-inset-bottom) + 0.25rem);
+  }
+
+  @media (width >= 40rem) {
+    html:has([data-gallery-bar]) {
+      scroll-padding-bottom: calc(
+        var(--spacing-gallerybar-sm) +
+        env(safe-area-inset-bottom) +
+        0.25rem
+      );
+    }
+  }
+
+  /*
+   * O rodapé do editor do orçamento (`data-quote-footer`, passo C10b) fica preso embaixo com o
+   * total e os botões: o foco que desce pelo formulário para acima dele (e, abaixo de 1024 px,
+   * acima da barra inferior do painel também).
+   */
+  html:has([data-quote-footer]) {
+    scroll-padding-bottom: calc(10rem + var(--spacing-bottomnav) + env(safe-area-inset-bottom));
+  }
+
+  @media (width >= 64rem) {
+    html:has([data-quote-footer]) {
+      scroll-padding-bottom: 7rem;
+    }
+  }
+
+  @media (width < 40rem) {
+    html:has([data-shell="portal"]):has([data-gallery-bar]) {
+      scroll-padding-bottom: calc(
+        var(--spacing-gallerybar) +
+        var(--spacing-bottomnav) +
+        env(safe-area-inset-bottom) +
+        0.25rem
+      );
+    }
+  }
+}
+
+/* A barra inferior respeita a área segura do iPhone instalado como app. */
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/*
+ * Campos com 16 px no celular (TELAS-389): o Safari do iPhone dá zoom na página ao focar um
+ * campo com letra menor que 16 px ("Mês do PDF", o link de aprovação emitido, o papel na lista
+ * de usuários, a situação do briefing, "Mover para"). Abaixo de 640 px todo campo de digitar ou
+ * de escolher fica com 16 px, qualquer que seja a classe de tamanho; a partir de 640 px vale a
+ * classe (`text-xs`, `text-sm`). Fora de camada de propósito: regra sem camada vence as
+ * utilidades do Tailwind (`@layer utilities`), e assim nenhum campo novo escapa.
+ */
+@media (width < 40rem) {
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="file"],
+    [type="range"],
+    [type="color"],
+    [type="hidden"]
+  ),
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
+  }
+}
+
+/*
+ * Componentes: cada estado numa regra própria, com @apply só de utilitários sem variante.
+ * Nada de `dark:`, `hover:`, `disabled:` etc. dentro do @apply (tests/unit/ui/theme-css.test.tsx
+ * recusa). Motivo (ARQUITETURA §15, "CSS do build"): o @apply com variantes vira uma regra
+ * aninhada por utilitário, e o minificador do CSS (lightningcss, no `optimize` do Tailwind)
+ * funde essas regras; quando `disabled:` e `aria-disabled:` dão regras iguais, a fusão tira uma
+ * regra da lista e deixa para trás uma chave velha na tabela de duplicatas, e a próxima regra
+ * (a do tema escuro) às vezes era apagada como "duplicata de si mesma". Saía, por exemplo, o
+ * `.btn-primary` escuro sem fundo (texto da cor do fundo). Escritos assim, os seletores não se
+ * repetem e nada se funde. O `:where(.dark, .dark *)` é a mesma variante `dark` do topo do
+ * arquivo; o `@media (hover: hover)` é o da variante `hover` do Tailwind 4. A checagem pós-build
+ * (scripts/check-built-css.mjs) confere as declarações essenciais no CSS gerado.
+ */
+@layer components {
+  .card {
+    @apply rounded-xl border border-slate-200 bg-white shadow-xs;
+  }
+
+  .card:where(.dark, .dark *) {
+    @apply border-slate-800 bg-slate-900;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset;
+  }
+
+  /* O Tailwind 4 não deixa @apply usar outra classe de componente: cada
+     variante repete a base, como no Laravel. */
+  /*
+   * Ação principal em tinta (INK sobre o papel; no escuro, papel sobre a tinta): o vermelho
+   * fica para o acento (foco, link, item ativo, ponto de gravação), como pede o brand book.
+   */
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition bg-slate-950 text-slate-50;
+  }
+
+  @media (hover: hover) {
+    .btn-primary:hover {
+      @apply bg-slate-800;
+    }
+  }
+
+  .btn-primary:focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-600;
+  }
+
+  .btn-primary:disabled,
+  .btn-primary[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-primary:where(.dark, .dark *) {
+    @apply bg-slate-50 text-slate-950;
+  }
+
+  @media (hover: hover) {
+    .btn-primary:where(.dark, .dark *):hover {
+      @apply bg-slate-200;
+    }
+  }
+
+  .btn-primary:where(.dark, .dark *):focus-visible {
+    @apply outline-brand-400;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition border border-slate-300 bg-white text-slate-700;
+  }
+
+  @media (hover: hover) {
+    .btn-secondary:hover {
+      @apply bg-slate-50;
+    }
+  }
+
+  .btn-secondary:focus-visible {
+    @apply outline-2 outline-offset-2;
+  }
+
+  .btn-secondary:disabled,
+  .btn-secondary[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-secondary:where(.dark, .dark *) {
+    @apply border-slate-700 bg-slate-900 text-slate-200;
+  }
+
+  @media (hover: hover) {
+    .btn-secondary:where(.dark, .dark *):hover {
+      @apply bg-slate-800;
+    }
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition bg-rose-600 text-white;
+  }
+
+  @media (hover: hover) {
+    .btn-danger:hover {
+      @apply bg-rose-700;
+    }
+  }
+
+  .btn-danger:focus-visible {
+    @apply outline-2 outline-offset-2 outline-rose-600;
+  }
+
+  .btn-danger:disabled,
+  .btn-danger[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition;
+  }
+
+  @media (hover: hover) {
+    .btn-ghost:hover {
+      @apply bg-slate-100;
+    }
+  }
+
+  .btn-ghost:focus-visible {
+    @apply outline-2 outline-offset-2;
+  }
+
+  .btn-ghost:disabled,
+  .btn-ghost[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-ghost:where(.dark, .dark *) {
+    @apply text-slate-300;
+  }
+
+  @media (hover: hover) {
+    .btn-ghost:where(.dark, .dark *):hover {
+      @apply bg-slate-800;
+    }
+  }
+
+  .input {
+    @apply block w-full rounded-lg border-0 bg-white px-3 py-2.5 text-slate-900 ring-1 ring-inset ring-slate-300;
+  }
+
+  .input::placeholder {
+    @apply text-slate-500;
+  }
+
+  .input:focus {
+    @apply ring-2 ring-inset ring-slate-950;
+  }
+
+  .input:focus-visible {
+    @apply outline-none;
+  }
+
+  .input:disabled {
+    @apply cursor-not-allowed opacity-70;
+  }
+
+  .input:where(.dark, .dark *) {
+    @apply bg-slate-900 text-slate-100 ring-slate-700;
+  }
+
+  .input:where(.dark, .dark *)::placeholder {
+    @apply text-slate-400;
+  }
+
+  .input:where(.dark, .dark *):focus {
+    @apply ring-slate-50;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-slate-700;
+  }
+
+  .label:where(.dark, .dark *) {
+    @apply text-slate-300;
+  }
+
+  /* Rótulo editorial do brand book ("BRAND BOOK · V1.0 · 2026"): mono, caixa alta, tracking aberto. */
+  .eyebrow {
+    @apply font-mono text-[0.6875rem] font-medium uppercase tracking-[0.2em] text-slate-600;
+  }
+
+  .eyebrow:where(.dark, .dark *) {
+    @apply text-slate-400;
+  }
+}
+
+/* Ponto de gravação da página inicial (src/components/site/rec-timecode.tsx). */
+@keyframes rec-blink {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  61%,
+  100% {
+    opacity: 0.15;
+  }
+}
