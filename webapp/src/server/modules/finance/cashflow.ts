@@ -58,7 +58,7 @@ import { getFinanceSettings } from './settings';
  * Tudo aqui é da agência inteira (H.4): `finance.view` global (owner e admin). O gestor não vê
  * caixa, fluxo nem margem (403). "Hoje" é sempre o de Recife (`agencyToday`).
  *
- * Decisões desta frente (docs/_notas/f47.md):
+ * Decisões desta frente (ARQUITETURA §38, "Consultas, fluxo, margem e CSV"):
  * - Saldo, projeção e simulação deixam de fora a conta "não é da empresa" (o recebimento que caiu
  *   nela e o título planejado nela); o **realizado** e a **margem** contam tudo (é receita e custo
  *   da empresa, onde quer que o dinheiro tenha caído), e a base do imposto também.

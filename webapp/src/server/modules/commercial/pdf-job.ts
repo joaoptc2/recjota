@@ -292,7 +292,7 @@ async function renderReceipt(id: number, logger: Logger): Promise<RenderCommerci
  * servidor web importa este módulo para entregar os PDFs prontos (link do orçamento, portal,
  * "Tentar de novo" da Saúde) e não pode puxar o `playwright-core` ao carregar a página: o
  * standalone do Next não leva os arquivos que ele lê na importação, e a página quebrava inteira
- * (passo C11a, `docs/_notas/c11a.md`).
+ * (passo C11a, ARQUITETURA §35).
  */
 async function loadRenderer() {
   const [{ renderBrandPdf }, { PdfRenderError }] = await Promise.all([

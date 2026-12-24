@@ -42,6 +42,7 @@ export const FinanceForm = withActionConnection(function FinanceForm({
   children,
   testId,
   resetOnSuccess = false,
+  successOnPage = false,
   className,
   connection,
 }: {
@@ -54,10 +55,22 @@ export const FinanceForm = withActionConnection(function FinanceForm({
   testId?: string;
   /** Limpa os campos depois do sucesso (cadastros que continuam na tela). */
   resetOnSuccess?: boolean;
+  /**
+   * O aviso de sucesso vai para o topo da página (com o foco), não para perto do botão: para o
+   * formulário que pode sumir depois do sucesso (o "Registrar nota emitida" do último título pago
+   * dá lugar ao estado vazio, e o aviso ia junto — achado do e2e do passo F4-13).
+   */
+  successOnPage?: boolean;
   className?: string;
 } & ConnectionProp) {
+  const show = usePageFeedback();
   const connected = useConnectedActionState<FinanceFormState>(connection, action, null, {
     messages: FORM_CONNECTION_MESSAGES,
+    onResult: successOnPage
+      ? (result) => {
+          if (result?.ok) show({ ok: true, message: result.message });
+        }
+      : undefined,
   });
   const { state, formAction, draft, pending } = connected;
   const successKey = useMemo(
@@ -79,7 +92,11 @@ export const FinanceForm = withActionConnection(function FinanceForm({
     >
       <Fragment key={formKey}>{children(form)}</Fragment>
       <div className="mt-4 space-y-3">
-        <FormAlerts state={state} fields={fields} className="" />
+        <FormAlerts
+          state={successOnPage && state?.ok ? null : state}
+          fields={fields}
+          className=""
+        />
         {connected.lostAlert}
         <SubmitButton pending={pending} pendingLabel={pendingLabel} className="min-h-11">
           {submitLabel}
