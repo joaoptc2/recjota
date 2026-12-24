@@ -10876,7 +10876,9 @@ muda).
   livres. Vale como a `INTEGRATIONS_FAKE_BASE_URL` (seção 24): o `env.ts` recusa no boot em
   produção de verdade (`NODE_ENV=production` com `APP_URL` fora de loopback), onde a reserva fica
   nos 5 GiB (`tests/unit/lib/env.test.ts`); a conta "estimativa × 1,1 + reserva" é
-  `zipRequiredFreeBytes` (`tests/unit/galleries/delivery.test.ts`). O `globalSetup` do Playwright
+  `zipRequiredFreeBytes` e a decisão é `zipHasRoom` (livre igual ao exigido aceita; fronteira exata
+  em `tests/unit/galleries/delivery.test.ts`); `tests/unit/e2e/playwright-config.test.ts` importa o
+  `playwright.config.ts` e trava os 64 MiB no servidor do app. O `globalSetup` do Playwright
   (`tests/e2e/disk-guard.ts`) para a suíte antes do primeiro teste se o disco do STORAGE_PATH do
   e2e tiver menos que essa reserva mais 256 MiB, dizendo quanto liberar.
 - `src/server/modules/public-links/tokens.ts` mínimo (G3): só emitir, ler e montar a URL; o resto

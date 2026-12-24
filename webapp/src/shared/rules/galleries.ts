@@ -99,6 +99,19 @@ export function zipRequiredFreeBytes(
   return estimatedBytes * 1.1 + reserveBytes;
 }
 
+/**
+ * Há espaço para montar o .zip (F.5.2): o disco livre cobre a conta de `zipRequiredFreeBytes`. A
+ * fronteira aceita — livre igual ao exigido basta; só abaixo dele o pedido é recusado com "O
+ * servidor está sem espaço…" (`requestGalleryZip`).
+ */
+export function zipHasRoom(
+  freeBytes: number,
+  estimatedBytes: number,
+  reserveBytes: number = GALLERY_LIMITS.zipDiskReserveBytes,
+): boolean {
+  return freeBytes >= zipRequiredFreeBytes(estimatedBytes, reserveBytes);
+}
+
 /** Maior arquivo do .zip em ZIP64 (acima de 4 GiB o arquivo precisa do formato estendido). */
 export const ZIP64_THRESHOLD_BYTES = 4 * 1024 ** 3;
 

@@ -42,6 +42,7 @@ import {
   galleryDeliverySource,
   ZIP64_THRESHOLD_BYTES,
   zipEntryName,
+  zipHasRoom,
   zipRequiredFreeBytes,
 } from '@/shared/rules/galleries';
 import { type GalleryAccess, resolveGalleryActor } from './access';
@@ -329,10 +330,15 @@ export async function requestGalleryZip(
     log.warn({ err: error }, 'Espaço em disco ilegível para o .zip da galeria');
     free = 0;
   }
-  const required = zipRequiredFreeBytes(estimated, zipDiskReserveBytes());
-  if (free < required) {
+  const reserve = zipDiskReserveBytes();
+  if (!zipHasRoom(free, estimated, reserve)) {
     log.warn(
-      { gallery_ulid: gallery.ulid, estimated, free, required },
+      {
+        gallery_ulid: gallery.ulid,
+        estimated,
+        free,
+        required: zipRequiredFreeBytes(estimated, reserve),
+      },
       'Sem espaço em disco para montar o .zip da galeria',
     );
     throw new ServiceUnavailableError(GALLERY_MESSAGES.zipNoDisk(agency));

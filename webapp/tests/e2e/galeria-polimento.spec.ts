@@ -134,8 +134,18 @@ test('galeria entregue pelo link: baixar cada foto (grade e foto ampliada) e o .
   await waitForHydration(zipButton);
   await expect(zipButton).toContainText('Baixar todas (.zip');
   await zipButton.click();
-  await expect(page.getByTestId('viewer-zip-status')).toContainText('Estamos preparando o arquivo');
+  // O aviso "Estamos preparando o arquivo" é passageiro: se o worker monta o .zip antes da
+  // releitura que segue o pedido, o link pronto aparece direto e o aviso some (ou nem chega a ser
+  // visto). Vale um ou outro; um erro do pedido (ex.: "O servidor está sem espaço…") não é nenhum
+  // dos dois e reprova aqui. `first()`: por um instante os dois podem estar na tela juntos.
+  const preparing = page
+    .getByTestId('viewer-zip-status')
+    .filter({ hasText: 'Estamos preparando o arquivo' });
   const ready = page.getByTestId('viewer-zip-ready');
+  await expect(
+    preparing.or(ready).first(),
+    'o aviso de preparo ou o link pronto, não um erro do pedido',
+  ).toBeVisible();
   await expect(ready).toBeVisible({ timeout: 90_000 });
   expect(
     await page.evaluate(() => (window as unknown as { __semRecarga?: boolean }).__semRecarga),

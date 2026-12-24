@@ -9,6 +9,7 @@ import {
   GALLERY_MESSAGES,
   galleryDeliverySource,
   galleryFirstName,
+  zipHasRoom,
   zipRequiredFreeBytes,
 } from '@/shared/rules/galleries';
 import { gallerySubmittedPush } from '@/shared/rules/push';
@@ -198,6 +199,31 @@ describe('disco livre que o .zip exige (F.5.2): estimativa × 1,1 + reserva', ()
     expect(zipRequiredFreeBytes(2 * GiB)).toBeCloseTo(2.2 * GiB + 5 * GiB, 0);
     expect(zipRequiredFreeBytes(1000, 64 * MiB)).toBe(1100 + 64 * MiB);
     expect(zipRequiredFreeBytes(1000, 0)).toBe(1100);
+  });
+
+  it('fronteira exata: livre igual ao exigido aceita; um byte a menos recusa (FINAL-02)', () => {
+    // Estimativas que deixam a conta inteira (0 × 1,1 = 0; 10 × 1,1 = 11 e 1000 × 1,1 = 1100, exatos
+    // em ponto flutuante): com a conta fracionária a fronteira cai entre dois inteiros e trocar o
+    // `>=` por `>` (o `free <= required` no pedido) não mudaria nenhum resultado.
+    const cases: Array<[estimated: number, reserve: number]> = [
+      [0, 5 * GiB],
+      [10, 5 * GiB],
+      [0, 64 * MiB],
+      [10, 64 * MiB],
+      [1000, 0],
+    ];
+    for (const [estimated, reserve] of cases) {
+      const required = zipRequiredFreeBytes(estimated, reserve);
+      expect(Number.isInteger(required), `${estimated} × 1,1 + ${reserve}`).toBe(true);
+      expect(zipHasRoom(required, estimated, reserve), `livre = ${required}`).toBe(true);
+      expect(zipHasRoom(required + 1, estimated, reserve)).toBe(true);
+      expect(zipHasRoom(required - 1, estimated, reserve), `livre = ${required - 1}`).toBe(false);
+    }
+    // Sem reserva informada vale a de produção (5 GiB).
+    expect(zipHasRoom(5 * GiB, 0)).toBe(true);
+    expect(zipHasRoom(5 * GiB - 1, 0)).toBe(false);
+    expect(zipHasRoom(5 * GiB + 11, 10)).toBe(true);
+    expect(zipHasRoom(5 * GiB + 10, 10)).toBe(false);
   });
 
   it('produção de verdade fica nos 5 GiB; só o servidor do e2e (loopback) troca a reserva', () => {

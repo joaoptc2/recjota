@@ -340,7 +340,11 @@ describe('.zip das fotos liberadas', () => {
     }).catch((error: unknown) => error);
     expect(short).toBeInstanceOf(ServiceUnavailableError);
     expect((short as Error).message).toMatch(/^O servidor está sem espaço para montar o arquivo/);
-    const accepted = await requestGalleryZip(prodAccess, { freeBytes: async () => prodBoundary });
+    // A fronteira exata (livre === exigido, mesmo fracionário) aceita: o pedido usa `zipHasRoom`;
+    // um `free <= required` no lugar dele recusaria aqui.
+    const accepted = await requestGalleryZip(prodAccess, {
+      freeBytes: async () => prodNeed.required,
+    });
     expect(accepted.status).toBe(GalleryDownloadStatus.Pending);
 
     // Servidor do e2e: a reserva vem da variável (64 MiB) e o mesmo disco, bem abaixo de 5 GiB, basta.
