@@ -286,7 +286,20 @@ Nenhum é bloqueante nem importante.
   o web e o worker como `app_recjota` (serviço migrate à parte). O job `e2e` ainda conecta como
   superusuário: adaptar o `tests/e2e/e2e-db.ts` (migrations como dono, `ensureRuntimeRole`, seed
   e servidor como o papel do app) e rodar os ~540 testes com ele. A auditoria rodou assim
-  (537 passaram) sem achar diferença.
+  (537 passaram) sem achar diferença, mas foi justamente o superusuário dos testes que escondeu o
+  VER-01 (a exclusão LGPD do F4-16 com UPDATE em `finance_events`); hoje o que pega isso é o teste
+  da exclusão pelo papel do app em `runtime-role.test.ts` e a varredura
+  `tests/unit/db/append-only-dml.test.ts`.
+- **Porta do recebimento na exclusão LGPD (0012).** O papel do app tem UPDATE em
+  `finance_payments` (o estorno) e pode pôr a marca `recjota.finance_erase_client` na própria
+  transação: com ela, o `finance_payments_guard` aceita apagar a observação e trocar o texto do
+  motivo do estorno de recebimento de título já anonimizado (`anonymized_at` e sem cliente), de
+  qualquer cliente excluído. Valor, data e situação seguem congelados, e o histórico
+  (`finance_events`) não passa mais por essa porta (VER-01, migration 0014). Fechar de vez pede
+  levar também essa limpeza para o banco (função do dono chamada na exclusão do cliente), mas na
+  hora do DELETE do cliente o título já não aponta para ele: precisa de uma marca de "título
+  anonimizado nesta exclusão" que o app não forje. Fica para quando houver tempo de teste para a
+  ordem da exclusão.
 
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 

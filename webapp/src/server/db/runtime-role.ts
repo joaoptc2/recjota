@@ -152,6 +152,29 @@ async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise
 }
 
 /**
+ * O papel conectado tem as permissões de DML que o `migrate` dá (SELECT, INSERT, UPDATE e DELETE em
+ * `clients`)? Serve para distinguir, num 42501, o banco restaurado antes do migrate (sem GRANT
+ * nenhum: rodar o migrate resolve) de uma operação que o papel não pode fazer de propósito (as
+ * permissões em dia: erro do sistema, achado VER-01). `null` quando nem a pergunta deu certo.
+ */
+export async function runtimeGrantsInPlace(db: {
+  query: (sql: string) => Promise<{ rows: Array<Record<string, unknown>> }>;
+}): Promise<boolean | null> {
+  try {
+    const result = await db.query(
+      `select case when to_regclass('public.clients') is null then false
+                   else has_table_privilege(current_user, 'public.clients', 'SELECT')
+                    and has_table_privilege(current_user, 'public.clients', 'INSERT')
+                    and has_table_privilege(current_user, 'public.clients', 'UPDATE')
+                    and has_table_privilege(current_user, 'public.clients', 'DELETE') end as ok`,
+    );
+    return result.rows[0]?.ok === true;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Garante o papel de runtime do `runtimeUrl` usando a conexão do dono (`ownerUrl`). Se as duas
  * URLs usam o mesmo papel, não há separação a fazer (`separated: false`): quem chama avisa. Um
  * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS ou dono de

@@ -14,7 +14,8 @@ import {
   databaseErrorCode,
   MIGRATE_COMMAND,
 } from '@/server/db/access-errors';
-import { getDb } from '@/server/db/client';
+import { getDb, getPool } from '@/server/db/client';
+import { runtimeGrantsInPlace } from '@/server/db/runtime-role';
 import { mediaAssets, users } from '@/server/db/schema';
 import { enqueue, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
 import { EnvValidationError, getEnv } from '@/server/lib/env';
@@ -1109,7 +1110,12 @@ export const COMMANDS: readonly CliCommand[] = [
           return EXIT.failed;
         }
         if (access === 'permission') {
-          io.err(DATABASE_ACCESS_TEXT.appPermission);
+          io.err(
+            appAccessMessage(error, {
+              grantsInPlace: await runtimeGrantsInPlace(getPool()),
+              command: 'posts:before-restore',
+            }) ?? DATABASE_ACCESS_TEXT.appPermission,
+          );
           return EXIT.failed;
         }
         throw error;
@@ -1721,14 +1727,25 @@ export async function runCli(
       return EXIT.failed;
     }
     // O papel do app recusado (28000/28P01) ou sem permissão (42501, backup restaurado antes do
-    // migrate): o que fazer, em vez do "erro inesperado" (achados AUD-06 e UPG-03).
-    const access = appAccessMessage(error);
+    // migrate): o que fazer, em vez do "erro inesperado" (achados AUD-06 e UPG-03). Com 42501 e as
+    // permissões em dia, o migrate não resolve: é erro do sistema e a mensagem pede o chamado
+    // (achado VER-01).
+    const grantsInPlace =
+      databaseAccessProblem(error) === 'permission' ? await runtimeGrantsInPlace(getPool()) : null;
+    const access = appAccessMessage(error, { grantsInPlace, command: command.name });
     if (access !== null) {
       io.err(access);
-      deps.logger.warn(
-        { code: databaseErrorCode(error), command: command.name },
-        'CLI: o banco recusou o papel do app',
-      );
+      if (grantsInPlace === true) {
+        deps.logger.error(
+          { err: error, code: databaseErrorCode(error), command: command.name },
+          'CLI: o banco recusou uma operação do papel do app com as permissões em dia (erro do sistema)',
+        );
+      } else {
+        deps.logger.warn(
+          { code: databaseErrorCode(error), command: command.name },
+          'CLI: o banco recusou o papel do app',
+        );
+      }
       return EXIT.failed;
     }
     io.err(

@@ -9,7 +9,11 @@ import 'server-only';
  *   não existe também responde assim). Num Postgres novo o `app_recjota` só passa a existir depois
  *   do serviço `migrate`.
  * - `permission`: `42501`, o papel conecta mas não tem a permissão — o caso comum é logo depois de
- *   restaurar um backup (`pg_dump --no-privileges`), antes do `migrate` devolver os GRANTs.
+ *   restaurar um backup (`pg_dump --no-privileges`), antes do `migrate` devolver os GRANTs. Quando
+ *   as permissões do papel estão em dia (`runtimeGrantsInPlace`, src/server/db/runtime-role.ts), o
+ *   42501 é outra coisa: o código pediu ao banco algo que o papel do app não pode fazer de propósito
+ *   (UPDATE/DELETE numa tabela só de inclusão, achado VER-01). Aí rodar o migrate não resolve, e a
+ *   mensagem manda abrir um chamado com o comando que falhou (`appOperationRefusedMessage`).
  */
 
 export type DatabaseAccessProblem = 'role' | 'permission';
@@ -53,13 +57,33 @@ export const DATABASE_ACCESS_TEXT = Object.freeze({
   migrateWithoutOwner: `As migrations precisam do dono das tabelas, e este processo só tem o papel do app (sem MIGRATION_DATABASE_URL). No Docker, rode ${MIGRATE_COMMAND}.`,
 } as const);
 
-/** A mensagem para o papel do app (DATABASE_URL), ou `null` se o erro não é de acesso. */
-export function appAccessMessage(error: unknown): string | null {
+/**
+ * O banco recusou (42501) uma operação do papel do app que já tem as permissões em dia: erro do
+ * sistema (o código pediu algo que o papel não pode fazer de propósito), não da instalação.
+ */
+export function appOperationRefusedMessage(command: string): string {
+  return `O banco recusou uma operação que o app não tem permissão para fazer, e as permissões do papel do app estão em dia: é um erro do sistema, não da instalação, e a operação não foi concluída. Rodar o ${MIGRATE_COMMAND} de novo não resolve. Abra um chamado com o suporte informando o comando que falhou (${command}) e a hora; o log do container tem os detalhes, sem dados sensíveis.`;
+}
+
+/**
+ * A mensagem para o papel do app (DATABASE_URL), ou `null` se o erro não é de acesso. Com 42501 e
+ * `grantsInPlace` (o papel tem as permissões que o migrate dá), não manda rodar o migrate: diz que
+ * é erro do sistema e pede o chamado com o `command` que falhou.
+ */
+export function appAccessMessage(
+  error: unknown,
+  options: { grantsInPlace?: boolean | null; command?: string } = {},
+): string | null {
   const problem = databaseAccessProblem(error);
   if (problem === 'role') {
     return DATABASE_ACCESS_TEXT.appRole;
   }
-  return problem === 'permission' ? DATABASE_ACCESS_TEXT.appPermission : null;
+  if (problem !== 'permission') {
+    return null;
+  }
+  return options.grantsInPlace === true
+    ? appOperationRefusedMessage(options.command ?? 'o comando que você rodou')
+    : DATABASE_ACCESS_TEXT.appPermission;
 }
 
 /** Em que passo o migrate.js estava: diz qual conexão falhou e o que fazer. */

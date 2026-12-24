@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appAccessMessage,
+  appOperationRefusedMessage,
   DATABASE_ACCESS_TEXT,
   databaseAccessProblem,
   MIGRATE_COMMAND,
@@ -30,6 +31,29 @@ describe('falhas de acesso do papel ao banco', () => {
     expect(appAccessMessage(pgError('28P01'))).toBe(DATABASE_ACCESS_TEXT.appRole);
     expect(appAccessMessage(pgError('42501'))).toBe(DATABASE_ACCESS_TEXT.appPermission);
     expect(appAccessMessage(pgError('ECONNREFUSED'))).toBeNull();
+  });
+
+  it('42501 com as permissões do papel em dia (VER-01) não manda rodar o migrate: erro do sistema, chamado com o comando que falhou', () => {
+    const refused = appAccessMessage(pgError('42501'), {
+      grantsInPlace: true,
+      command: 'clients:erase',
+    });
+    expect(refused).toBe(appOperationRefusedMessage('clients:erase'));
+    expect(refused).toContain('clients:erase');
+    expect(refused).toContain('suporte');
+    expect(refused).toContain('não resolve');
+    expect(refused).not.toBe(DATABASE_ACCESS_TEXT.appPermission);
+    // Sem saber das permissões (a pergunta falhou) ou sem elas: o caso do backup restaurado.
+    expect(appAccessMessage(pgError('42501'), { grantsInPlace: false })).toBe(
+      DATABASE_ACCESS_TEXT.appPermission,
+    );
+    expect(appAccessMessage(pgError('42501'), { grantsInPlace: null })).toBe(
+      DATABASE_ACCESS_TEXT.appPermission,
+    );
+    // O papel recusado na conexão continua com a mensagem dele, com ou sem as permissões.
+    expect(appAccessMessage(pgError('28P01'), { grantsInPlace: true })).toBe(
+      DATABASE_ACCESS_TEXT.appRole,
+    );
   });
 
   it('as mensagens do app mandam rodar o serviço migrate; a do dono, conferir a POSTGRES_PASSWORD', () => {

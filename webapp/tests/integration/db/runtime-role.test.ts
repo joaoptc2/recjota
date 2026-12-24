@@ -2,22 +2,43 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DATABASE_ACCESS_TEXT, MIGRATE_COMMAND } from '@/server/db/access-errors';
+import {
+  appOperationRefusedMessage,
+  DATABASE_ACCESS_TEXT,
+  MIGRATE_COMMAND,
+} from '@/server/db/access-errors';
 import { getDb, getPool } from '@/server/db/client';
 import {
   APPEND_ONLY_TABLES,
   ensureRuntimeRole,
   RUNTIME_GROUP_ROLE,
   RuntimeRoleError,
+  runtimeGrantsInPlace,
 } from '@/server/db/runtime-role';
-import { commercialEvents, quotes } from '@/server/db/schema';
+import {
+  clients,
+  commercialEvents,
+  financeEvents,
+  financePayments,
+  quotes,
+} from '@/server/db/schema';
 import { QueueName } from '@/server/jobs/queues';
 import { getEnv, resetEnvCache } from '@/server/lib/env';
 import { CLI_TEXT, EXIT, runCli } from '@/server/modules/cli/commands';
 import { quoteDocumentKey, verifyCommercialTrail } from '@/server/modules/commercial/events';
+import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
+import { FinanceEventSource, FinanceEventType, RoleName } from '@/shared/enums';
+import { FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
+import { contextFor } from '../../helpers/auth';
 import { acceptedQuote, contractWorld, signedContract } from '../../helpers/contract-flow';
 import { quoteIdent, resetDb, resetRedis } from '../../helpers/db';
+import { createClient, createUser } from '../../helpers/factories';
 import { obliterateQueues } from '../../helpers/failed-jobs';
+import {
+  createFinanceEntry,
+  createFinanceEvent,
+  createFinancePayment,
+} from '../../helpers/finance';
 import { sqlState } from '../../helpers/locks';
 import { captureLogger } from '../../helpers/log-capture';
 import { useInlineMail } from '../../helpers/mail';
@@ -297,6 +318,221 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       [signed.contractUlid],
     );
     expect(Number(left.rows[0]?.n)).toBe(2);
+  });
+
+  it('VER-01: a exclusão LGPD pelo papel do app (clients:erase e a tela) exclui o cliente com contrato assinado, título com recebimento e histórico do financeiro, e limpa só o histórico dele', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ownerCtx = await contextFor(owner);
+    // Cliente da CLI: contrato assinado, título a receber com recebimento e histórico no financeiro.
+    const world = await contractWorld();
+    await signedContract(world);
+    const cliClient = world.client;
+    const cliEntry = await createFinanceEntry({ clientId: cliClient.id });
+    const cliPayment = await createFinancePayment({
+      entry: cliEntry,
+      columns: { note: 'Pago por Ana Souza, CPF 529.982.247-25' },
+    });
+    const cliEvent = await createFinanceEvent({
+      entityUlid: cliEntry.ulid,
+      clientUlid: cliClient.ulid,
+      event: FinanceEventType.Created,
+      reason: 'Combinado com Ana Souza',
+      actorLabel: 'Ana Souza',
+      actorUserUlid: '01JPESSOADOCLIENTE00000000',
+      source: FinanceEventSource.Portal,
+    });
+    // Cliente da tela: título com recebimento e histórico.
+    const screenClient = await createClient({ name: 'Ótica da Tela' });
+    const screenEntry = await createFinanceEntry({ clientId: screenClient.id });
+    await createFinancePayment({ entry: screenEntry });
+    const screenEvent = await createFinanceEvent({
+      entityUlid: screenEntry.ulid,
+      clientUlid: screenClient.ulid,
+      reason: 'Motivo escrito à mão',
+    });
+    // O histórico de outro cliente não pode mudar.
+    const other = await createClient({ name: 'Outro Cliente' });
+    const otherEvent = await createFinanceEvent({
+      clientUlid: other.ulid,
+      reason: 'Motivo do outro cliente',
+    });
+
+    const user = `rjt_ver01_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+
+    vi.stubEnv('DATABASE_URL', runtimeUrl);
+    resetEnvCache();
+    const out: string[] = [];
+    const err: string[] = [];
+    let code: number;
+    try {
+      code = await runCli(
+        ['clients:erase', cliClient.ulid, `--confirmar=${cliClient.name}`, '--contratos-baixados'],
+        { out: (text) => out.push(text), err: (text) => err.push(text), ask: null },
+        { now: () => new Date('2026-12-24T10:00:00Z'), logger: captureLogger().logger },
+      );
+      await deleteClientData(ownerCtx, screenClient.ulid, { confirmacao: screenClient.name });
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
+    expect({ code, err }).toEqual({ code: EXIT.ok, err: [] });
+
+    const remaining = await getDb()
+      .select({ id: clients.id })
+      .from(clients)
+      .where(eq(clients.ulid, cliClient.ulid));
+    expect(remaining).toEqual([]);
+    expect(
+      await getDb().select({ id: clients.id }).from(clients).where(eq(clients.id, screenClient.id)),
+    ).toEqual([]);
+    // O recebimento fica (retenção fiscal), sem a observação.
+    const [payment] = await getDb()
+      .select()
+      .from(financePayments)
+      .where(eq(financePayments.id, cliPayment.id));
+    expect(payment).toMatchObject({ note: null, principalCents: cliPayment.principalCents });
+    // O histórico dos dois perde o cliente, o motivo escrito e a pessoa do portal; valores ficam.
+    const events = await getDb().select().from(financeEvents);
+    const byId = new Map(events.map((row) => [row.id, row]));
+    expect(byId.get(cliEvent.id)).toMatchObject({
+      clientUlid: null,
+      reason: FINANCE_LGPD_TEXT.redactedReason,
+      actorLabel: FINANCE_LGPD_TEXT.erasedPersonLabel,
+      actorUserUlid: null,
+      entityUlid: cliEntry.ulid,
+      after: cliEvent.after,
+    });
+    expect(byId.get(screenEvent.id)).toMatchObject({
+      clientUlid: null,
+      reason: FINANCE_LGPD_TEXT.redactedReason,
+    });
+    expect(byId.get(otherEvent.id)).toMatchObject({
+      clientUlid: other.ulid,
+      reason: 'Motivo do outro cliente',
+    });
+    // O `client_erased` de cada um guarda o ULID (como a linha de auditoria da exclusão).
+    expect(
+      events
+        .filter((row) => row.event === FinanceEventType.ClientErased)
+        .map((row) => row.clientUlid)
+        .sort(),
+    ).toEqual([cliClient.ulid, screenClient.ulid].sort());
+  });
+
+  it('VER-01: o papel do app não reescreve o histórico do financeiro por fora da exclusão: sem UPDATE (nem com a marca da exclusão), sem chamar a função do gatilho e sem trocar o ULID do cliente', async () => {
+    const mine = await createClient({ name: 'Cliente da Marca' });
+    const other = await createClient({ name: 'Outro Cliente' });
+    const mineEvent = await createFinanceEvent({ clientUlid: mine.ulid, reason: 'Motivo meu' });
+    const otherEvent = await createFinanceEvent({ clientUlid: other.ulid, reason: 'Motivo dele' });
+    const user = `rjt_ver01b_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+
+    const app = await connectAs(runtimeUrl);
+    try {
+      const attempt = async (sql: string, params: unknown[]) => {
+        await app.query('begin');
+        try {
+          await app.query(`select set_config('recjota.finance_erase_client', $1, true)`, [
+            mine.ulid,
+          ]);
+          await app.query(sql, params);
+        } finally {
+          await app.query('rollback');
+        }
+      };
+      // Com a marca do próprio cliente: nem o texto livre, nem o vínculo, nem os valores.
+      await refusedWith(
+        attempt('update finance_events set client_ulid = null, reason = $2 where id = $1', [
+          mineEvent.id,
+          'apagado',
+        ]),
+        '42501',
+      );
+      await refusedWith(
+        attempt(`update finance_events set after = '{"amountCents": 1}'::jsonb where id = $1`, [
+          mineEvent.id,
+        ]),
+        '42501',
+      );
+      // Com a marca de um cliente, o evento de outro.
+      await refusedWith(
+        attempt('update finance_events set client_ulid = null where id = $1', [otherEvent.id]),
+        '42501',
+      );
+      // A função do gatilho não é chamável pelo app.
+      await refusedWith(app.query('select finance_erase_client_events()'), '42501');
+      // O ULID do cliente não muda (sem isso: troca o ULID do vivo, cria outro com o antigo e o
+      // apaga, e o gatilho da exclusão limparia o histórico de quem continua no sistema).
+      await refusedWith(
+        app.query('update clients set ulid = $2 where id = $1', [
+          other.id,
+          '01JULIDTROCADO000000000000',
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query(
+          `insert into clients (ulid, name, timezone, status) values ($1, 'Cópia', 'America/Sao_Paulo', 'active')`,
+          [other.ulid],
+        ),
+        '23505',
+      );
+    } finally {
+      await app.end();
+    }
+    const events = await getDb().select().from(financeEvents);
+    expect(events.map((row) => ({ id: row.id, ulid: row.clientUlid, reason: row.reason }))).toEqual(
+      expect.arrayContaining([
+        { id: mineEvent.id, ulid: mine.ulid, reason: 'Motivo meu' },
+        { id: otherEvent.id, ulid: other.ulid, reason: 'Motivo dele' },
+      ]),
+    );
+  });
+
+  it('VER-01: com as permissões do papel em dia, o 42501 não manda rodar o migrate: diz que é erro do sistema e pede o chamado com o comando que falhou', async () => {
+    const user = `rjt_ver01c_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    try {
+      expect(await runtimeGrantsInPlace(app)).toBe(true);
+    } finally {
+      await app.end();
+    }
+    // Uma permissão que o papel não tem de propósito (como o UPDATE em finance_events do VER-01),
+    // com o resto das permissões em dia: aqui, o SELECT em posts que o posts:due lê.
+    await getPool().query(`revoke select on posts from ${quoteIdent(RUNTIME_GROUP_ROLE)}`);
+    vi.stubEnv('DATABASE_URL', runtimeUrl);
+    resetEnvCache();
+    const out: string[] = [];
+    const err: string[] = [];
+    const log = captureLogger();
+    let code: number;
+    try {
+      code = await runCli(
+        ['posts:due'],
+        { out: (text) => out.push(text), err: (text) => err.push(text), ask: null },
+        { now: () => new Date('2026-12-24T10:00:00Z'), logger: log.logger },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+      await getPool().query(`grant select on posts to ${quoteIdent(RUNTIME_GROUP_ROLE)}`);
+    }
+    expect(code).toBe(EXIT.failed);
+    const text = err.join('\n');
+    expect(text).toBe(appOperationRefusedMessage('posts:due'));
+    expect(text).toContain('posts:due');
+    expect(text).toContain('suporte');
+    expect(text).not.toContain(DATABASE_ACCESS_TEXT.appPermission);
+    expect(text).not.toMatch(/\bRode docker compose run/);
+    expect(text).not.toContain('erro inesperado');
   });
 
   it('AUD-08: com o grupo já criado, não tenta o CREATE ROLE (que gravaria um ERROR no log do Postgres a cada subida)', async () => {

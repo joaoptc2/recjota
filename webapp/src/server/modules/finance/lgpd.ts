@@ -12,7 +12,6 @@ import {
   financeClientProfiles,
   financeCollectionEvents,
   financeEntries,
-  financeEvents,
   financeFiles,
   financeInvoices,
   financePayments,
@@ -24,12 +23,7 @@ import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import { appendStoredFile } from '@/server/lib/zip-stream';
 import { exportRow } from '@/server/modules/lgpd/export-rows';
 import { getStorage } from '@/server/storage';
-import {
-  FinanceDirection,
-  FinanceEventEntity,
-  FinanceEventSource,
-  FinanceEventType,
-} from '@/shared/enums';
+import { FinanceDirection, FinanceEventEntity, FinanceEventType } from '@/shared/enums';
 import { FINANCE_ERASED_CLIENT_LABEL } from '@/shared/finance-view';
 import {
   anonymizedEntryDescription,
@@ -72,19 +66,23 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  * 4. títulos sem recebimento nem nota, fees (e valores), perfil, links, histórico de cobrança e os
  *    demais arquivos do cliente: apagados;
  * 5. a pagar ligado ao cliente: `client_id` nulo (fica, é da agência);
- * 6. `finance_events` (sem `client_id`, só de inclusão): os eventos do cliente perdem o
+ * 6. `finance_events` (sem `client_id`, só de inclusão): grava o `client_erased` com as contagens (o
+ *    único que guarda o ULID do cliente, como a linha de auditoria da exclusão). O resto do
+ *    histórico do cliente é limpo pelo banco no `DELETE FROM clients` que vem depois (gatilho
+ *    `clients_finance_events_erase`, migration 0014, função do dono): os eventos perdem o
  *    `client_ulid`, o motivo escrito (qualquer `reason` vira o texto padrão) e, quando foi a pessoa
  *    do cliente que agiu pelo portal, o nome e o ULID dela; o resto (valores, datas, situação,
- *    ULIDs dos registros) fica. Depois, o `client_erased` com as contagens (o único que guarda o
- *    ULID do cliente, como a linha de auditoria da exclusão).
+ *    ULIDs dos registros) fica. O papel do app não tem UPDATE em `finance_events` (achado VER-01 da
+ *    integração com o papel de runtime): o único caminho até essa limpeza é apagar o cliente.
  *
  * **O desvio controlado dos guardas (F415-01, migration 0012):** o recebimento e o histórico são
  * imutáveis no banco. A exclusão marca a transação com `set_config('recjota.finance_erase_client',
- * <ULID do cliente>, true)` (só dela: some no fim da transação, e é zerado aqui no fim) e os
- * gatilhos aceitam, só com a marca: no recebimento de título já anonimizado, a observação virar
- * nula e o motivo do estorno trocar de texto (nunca nascer nem sumir); no evento cujo
- * `client_ulid` é o da marca, o `client_ulid` virar nulo junto com a troca do motivo e do autor.
- * Qualquer outra coluna continua recusada (P0001).
+ * <ULID do cliente>, true)` (só dela: some no fim da transação, e é zerado aqui no fim) e o
+ * gatilho do recebimento aceita, só com a marca, a observação virar nula e o motivo do estorno
+ * trocar de texto (nunca nascer nem sumir) no recebimento de título já anonimizado. A mesma marca
+ * abre o guarda do histórico (`finance_events_guard`) para o evento cujo `client_ulid` é o dela,
+ * mas quem a usa ali é a função do gatilho da 0014, que roda como o dono. Qualquer outra coluna
+ * continua recusada (P0001).
  */
 
 /** A marca da transação de exclusão que abre o desvio dos guardas (migration 0012). */
@@ -608,17 +606,9 @@ export async function detachClientFinance(
     ],
   };
 
-  // 6. O histórico mantido deixa de apontar para o cliente e perde o texto livre e a pessoa do
-  // cliente (F415-01); só os eventos dele, pelo desvio controlado do guarda.
-  await tx
-    .update(financeEvents)
-    .set({
-      clientUlid: null,
-      reason: redactedWhenPresent(financeEvents.reason),
-      actorLabel: sql`case when ${financeEvents.source} = ${FinanceEventSource.Portal} then ${FINANCE_LGPD_TEXT.erasedPersonLabel} else ${financeEvents.actorLabel} end`,
-      actorUserUlid: sql`case when ${financeEvents.source} = ${FinanceEventSource.Portal} then null else ${financeEvents.actorUserUlid} end`,
-    })
-    .where(eq(financeEvents.clientUlid, input.clientUlid));
+  // 6. O histórico (`finance_events`) não muda aqui: o papel do app não tem UPDATE nele (VER-01).
+  // Quem o limpa é o banco, como dono, no `DELETE FROM clients` que a exclusão faz logo depois
+  // (gatilho `clients_finance_events_erase`, migration 0014).
   await tx.execute(sql`select set_config(${FINANCE_ERASE_SETTING}, '', true)`);
 
   // O evento do cliente que deixou de existir, só com contagens (e só se ele tinha algum

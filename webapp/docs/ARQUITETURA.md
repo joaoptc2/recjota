@@ -11407,6 +11407,40 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   e sem o valor; o logger mascara `esquema://usuario:senha@`. Falhas de acesso do papel (28000,
   28P01, 42501) têm mensagem própria no `migrate.js`, na CLI e no `posts:before-restore`
   (`src/server/db/access-errors.ts`).
+- **Integração com o F4-16 (achado VER-01, decisão):** a exclusão LGPD do F4-16 limpava o
+  histórico do financeiro com um UPDATE do app em `finance_events` (marca
+  `recjota.finance_erase_client` + `finance_events_guard` da 0012), e o papel do app não tem esse
+  UPDATE: em produção a tela, o `clients:erase` e a reexclusão do `posts:after-restore` davam
+  42501 (os testes rodam como superusuário e não viam). Duas saídas foram pesadas. (a) Devolver o
+  UPDATE ao papel e confiar no `finance_events_guard`: a marca é um `set_config` que qualquer
+  papel põe na própria transação, então o app (uma injeção de SQL, um web comprometido) limparia
+  quando quisesse o vínculo e o texto do histórico de um cliente vivo, sem excluí-lo. (b) Manter o
+  UPDATE revogado e deixar a limpeza com o banco, como dono: escolhida, porque é o mesmo desenho
+  do comercial (a trilha sai pela cascata das chaves estrangeiras, que roda como o dono da tabela)
+  e amarra a limpeza à exclusão de fato. A migration `0014_finance_events_exclusao` cria o gatilho
+  `clients_finance_events_erase` (AFTER DELETE em `clients`, por linha) com a função SECURITY
+  DEFINER `finance_erase_client_events()` (do dono, `search_path` fixo `pg_catalog, public,
+  pg_temp`, EXECUTE tirado de PUBLIC); ela põe a marca só durante o próprio UPDATE, então o
+  `finance_events_guard` continua valendo (só `client_ulid` vira nulo, o motivo vira o texto
+  padrão e a pessoa do portal some; valores, tipo, entidade e hora ficam) e o `client_erased`
+  gravado antes do DELETE fica com o ULID. O único caminho até essa limpeza é apagar a linha do
+  cliente, e o `clients_ulid_guard` (mesma migration) impede trocar o ULID de um cliente (sem
+  ele, o app trocaria o ULID de um cliente vivo, criaria outro com o antigo e apagaria a cópia).
+  `detachClientFinance` não toca mais em `finance_events` (só grava o `client_erased`). Testes em
+  `runtime-role.test.ts`: a exclusão pela CLI (cliente com contrato assinado, título com
+  recebimento e histórico) e pela tela com o papel do app (reprovava com 42501 antes); com a
+  marca do próprio cliente ou de outro, o papel do app não faz UPDATE em `finance_events` (nem em
+  coluna de valor), não chama a função do gatilho e não troca o ULID. Varredura estática
+  (`tests/unit/db/append-only-dml.test.ts`): falha se aparecer `.update`/`.delete` do Drizzle ou
+  UPDATE/DELETE/TRUNCATE em SQL cru numa tabela de `APPEND_ONLY_TABLES` em `src/` ou `scripts/`
+  fora da lista de exceções justificadas (hoje vazia; os UPDATEs de `quote_acceptances` e
+  `finance_payments`, que só perderam o DELETE, são permitidos). Mensagem: o 42501 com as
+  permissões do papel em dia (`runtimeGrantsInPlace`: SELECT/INSERT/UPDATE/DELETE em `clients`)
+  não manda mais rodar o migrate (que reaplicaria o REVOKE): a CLI diz que é erro do sistema e
+  pede um chamado com o comando que falhou (`appOperationRefusedMessage`), e o log leva o erro
+  (sem dados sensíveis); sem as permissões (backup restaurado antes do migrate), a mensagem de
+  antes. Na tela, o 42501 continua a mensagem genérica de erro inesperado (o portal não exclui
+  cliente).
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
   Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500
@@ -11865,8 +11899,11 @@ e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
   `finance_events_forbid_update` (o nome ficou, por causa do inventário `IMMUTABLE_TRIGGERS`) e só
   aceita, com a marca igual ao `client_ulid` da linha, anular `client_ulid`/`actor_user_ulid` e
   trocar `reason`/`actor_label`; o `client_ulid` tem de sair, então a mesma linha não muda duas
-  vezes. O papel do app (sem superusuário, §37) consegue pôr a marca: a porta só apaga texto de
-  linha que já é do cliente excluído, nunca muda dinheiro.
+  vezes. A porta do histórico só é usada pela função do gatilho da 0014 (como o dono, no DELETE do
+  cliente): o papel do app não tem UPDATE em `finance_events` (§37, achado VER-01), com ou sem a
+  marca. A do recebimento o app alcança (ele tem UPDATE em `finance_payments` por causa do
+  estorno): com a marca, só apaga a observação e troca o texto do motivo do estorno de título já
+  anonimizado, nunca muda dinheiro (PENDENCIAS).
 - **Texto fixo, não nulo,** nos motivos: o título cancelado exige `cancel_reason`
   (`finance_entries_status_coherence_check`) e o estorno exige `void_reason`
   (`finance_payments_void_check`); o texto fixo explica na tela por que o motivo sumiu.

@@ -17,7 +17,8 @@ import {
   quotes,
   users,
 } from '@/server/db/schema';
-import { FinanceEventSource, RoleName } from '@/shared/enums';
+import { FinanceEventEntity, FinanceEventSource, FinanceEventType, RoleName } from '@/shared/enums';
+import { FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
 import { createLead, createSentQuote } from '../../helpers/commercial';
 import { resetDb } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
@@ -577,15 +578,44 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
       await expectState(lgpd('delete from finance_events where id = $1'), 'P0001');
     });
 
-    it('sem client_id: a exclusão do cliente não toca o histórico (guarda só o client_ulid)', async () => {
+    it('sem client_id: o histórico fica depois da exclusão do cliente, e o DELETE do cliente o desliga dele (gatilho da 0014); o client_erased guarda o ULID e o histórico de outro cliente não muda', async () => {
       const client = await createClient();
-      const event = await createFinanceEvent({ clientUlid: client.ulid });
+      const other = await createClient();
+      const event = await createFinanceEvent({
+        clientUlid: client.ulid,
+        reason: 'Motivo escrito',
+        actorLabel: 'Ana Souza',
+        actorUserUlid: '01JPESSOADOCLIENTE00000000',
+        source: FinanceEventSource.Portal,
+      });
+      const tombstone = await createFinanceEvent({
+        entity: FinanceEventEntity.Client,
+        entityUlid: client.ulid,
+        clientUlid: client.ulid,
+        event: FinanceEventType.ClientErased,
+        reason: FINANCE_LGPD_TEXT.eventReason,
+      });
+      const otherEvent = await createFinanceEvent({ clientUlid: other.ulid, reason: 'Do outro' });
       await getDb().delete(clients).where(eq(clients.id, client.id));
-      const [kept] = await getDb()
-        .select()
-        .from(financeEvents)
-        .where(eq(financeEvents.id, event.id));
-      expect(kept?.clientUlid).toBe(client.ulid);
+      const rows = new Map(
+        (await getDb().select().from(financeEvents)).map((row) => [row.id, row]),
+      );
+      expect(rows.get(event.id)).toMatchObject({
+        clientUlid: null,
+        reason: FINANCE_LGPD_TEXT.redactedReason,
+        actorLabel: FINANCE_LGPD_TEXT.erasedPersonLabel,
+        actorUserUlid: null,
+        event: event.event,
+        entity: event.entity,
+        entityUlid: event.entityUlid,
+        after: event.after,
+        createdAt: event.createdAt,
+      });
+      expect(rows.get(tombstone.id)).toMatchObject({
+        clientUlid: client.ulid,
+        reason: FINANCE_LGPD_TEXT.eventReason,
+      });
+      expect(rows.get(otherEvent.id)).toMatchObject({ clientUlid: other.ulid, reason: 'Do outro' });
     });
 
     it('a hora vem do relógio do banco no instante do evento (dois eventos na mesma transação ficam em ordem)', async () => {
