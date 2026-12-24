@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import pg from 'pg';
 import { ulid as newUlid } from 'ulid';
 import { DEMO, expect } from './fixtures';
-import { E2E_DATABASE_URL } from './run-env';
+import { E2E_OWNER_DATABASE_URL } from './run-env';
 
 /**
  * Apoio dos e2e de tarefas e planejamento (passo C3): cada teste grava os
@@ -24,7 +24,7 @@ export function futureYear(): number {
 }
 
 export async function withDatabase<T>(work: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await client.connect();
   try {
     return await work(client);

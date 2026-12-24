@@ -141,19 +141,26 @@ jobs:
       - name: Build do Next (standalone)
         run: npm run build
 
-      - name: E2E (Playwright, celular e desktop, sobre o build standalone)
+      # O app do e2e roda com o papel restrito, como em produção (achado AUD-05): o scripts/e2e-db.ts
+      # recria o banco, aplica as migrations e cria o papel com o dono (E2E_OWNER_DATABASE_URL, como
+      # o serviço migrate); o servidor e o worker recebem só E2E_APP_DATABASE_URL (só leitura e
+      # escrita, sem a conexão do dono). Um UPDATE/DELETE que o papel do app não pode fazer (o VER-01)
+      # falha aqui. Os helpers dos specs que mexem direto no banco usam o dono.
+      - name: E2E (Playwright, celular e desktop, sobre o build standalone, app com o papel restrito)
         env:
           # O webServer do playwright.config.ts recria este banco a cada execução.
-          E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_OWNER_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_APP_DATABASE_URL: postgres://recjota_e2e_app:e2e-papel-do-app@localhost:5432/recjota_e2e
           E2E_REDIS_URL: redis://localhost:6379
         run: npm run e2e
 
       # Fase 1 (ARQUITETURA §34): o modo organizador (INSTAGRAM_ENABLED=false) é o padrão de
       # produção, e os specs dele ficam pulados no e2e acima (que sobe com a flag ligada para cobrir
       # o motor). Aqui o servidor sobe de novo com a flag desligada e roda os specs do organizador.
-      - name: E2E no modo organizador (publicação automática desligada)
+      - name: E2E no modo organizador (publicação automática desligada, app com o papel restrito)
         env:
-          E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_OWNER_DATABASE_URL: postgres://postgres:postgres@localhost:5432/recjota_e2e
+          E2E_APP_DATABASE_URL: postgres://recjota_e2e_app:e2e-papel-do-app@localhost:5432/recjota_e2e
           E2E_REDIS_URL: redis://localhost:6379
         run: npm run e2e:organizador
 

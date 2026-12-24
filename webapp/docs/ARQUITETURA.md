@@ -1720,7 +1720,19 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   calendário e o "Editar configuração" da página do cliente ainda passam da
   largura nessa combinação (PENDENCIAS, "Melhorias depois da troca").
 - **E2E:** `npm run build && npm run e2e`. O webServer recria o banco
-  `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`) e sobe o
+  `recjota_e2e` com migrations e seed (`scripts/e2e-db.ts`), **com o app no papel restrito**
+  (achado AUD-05): o `e2e-db.ts` faz o papel do serviço `migrate` — com o dono
+  (`MIGRATION_DATABASE_URL` = `E2E_OWNER_DATABASE_URL`, o superusuário local) recria o banco,
+  aplica as migrations e chama `ensureRuntimeRole` para o `recjota_e2e_app`
+  (`E2E_APP_DATABASE_URL`, derivada da do dono; recusa seguir se as duas usam o mesmo usuário) — e
+  roda o seed já como o papel do app; o `scripts/e2e-server.mjs` sobe o servidor e o worker com
+  só o `DATABASE_URL` do papel do app (`MIGRATION_DATABASE_URL` vazia, como o compose dá ao `web`
+  e ao `worker`). Os helpers dos specs que gravam ou leem direto no banco (fixtures, travas, o
+  `seed-quote.ts` que desliga gatilho) usam `E2E_OWNER_DATABASE_URL`. O `E2E_DATABASE_URL` antigo
+  é recusado com a mensagem do que trocar. Foi o superusuário do e2e que escondeu o VER-01 (a
+  exclusão LGPD com UPDATE em `finance_events`, que o papel do app não tem): com o papel
+  restrito, o `lgpd.spec.ts` reprova com aquela versão. O job `checks` do CI passa as duas URLs
+  ao `npm run e2e` e ao `npm run e2e:organizador`. O webServer sobe o
   **standalone** como a imagem Docker (`scripts/e2e-server.mjs`): copiado
   para uma pasta **fora da árvore do projeto** (`$TMPDIR/recjota-e2e-web-<porta>`,
   sem `node_modules` em nenhuma pasta acima, como `/app/web` na imagem), com
@@ -11390,7 +11402,8 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   caso por poder, cada um sozinho, e confere que o papel fica igual (atributos, senha, grupos e
   tabelas); o REPLICATION entrou na guarda nessa conferência (FINAL-04: antes o papel perdia o
   atributo em silêncio). Fora do Docker, sem
-  `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e testes seguem com o superusuário local);
+  `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e a suíte do Vitest seguem com o
+  superusuário local; o e2e roda o app com o papel restrito, AUD-05, seção 15 "E2E");
   em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
   problemas) e `.env.example` documentam as variáveis.
 - **Revisão do papel de runtime (rodada seguinte ao C16):** (AUD-01) as guardas de cascata da

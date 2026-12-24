@@ -65,11 +65,27 @@ try {
   process.exit(1);
 }
 
+/**
+ * Ambiente do servidor e do worker: o do webServer sem a conexão do dono, como o compose dá ao web
+ * e ao worker (MIGRATION_DATABASE_URL vazia; só o serviço `migrate`, aqui o scripts/e2e-db.ts, a
+ * recebe). Eles conectam só com o DATABASE_URL do papel do app (achado AUD-05).
+ */
+const appEnv = { ...process.env, MIGRATION_DATABASE_URL: '' };
+if (process.env.MIGRATION_DATABASE_URL && process.env.DATABASE_URL) {
+  const user = (value) => decodeURIComponent(new URL(value).username);
+  if (user(process.env.MIGRATION_DATABASE_URL) === user(process.env.DATABASE_URL)) {
+    console.error(
+      'O servidor do e2e conectaria como o dono do banco: DATABASE_URL e MIGRATION_DATABASE_URL usam o mesmo usuário (tests/e2e/run-env.ts).',
+    );
+    process.exit(1);
+  }
+}
+
 const child = spawn(process.execPath, [path.join(webDir, 'server.js')], {
   stdio: 'inherit',
   cwd: webDir,
   env: {
-    ...process.env,
+    ...appEnv,
     // Sem atalhos de resolução fora da pasta (como na imagem).
     NODE_PATH: '',
     NODE_ENV: 'production',
@@ -88,7 +104,7 @@ const worker =
     : spawn(
         path.join(root, 'node_modules', '.bin', 'tsx'),
         ['--import', './scripts/server-only-hook.mjs', 'src/worker/main.ts'],
-        { stdio: 'inherit', cwd: root, env: { ...process.env, NODE_ENV: 'production' } },
+        { stdio: 'inherit', cwd: root, env: { ...appEnv, NODE_ENV: 'production' } },
       );
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

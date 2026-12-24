@@ -12,8 +12,48 @@ export const E2E_PORT = Number(process.env.E2E_PORT ?? 3100);
 
 export const E2E_RUN_NAME = E2E_PORT === 3100 ? 'recjota_e2e' : `recjota_${E2E_PORT}_e2e`;
 
-export const E2E_DATABASE_URL =
-  process.env.E2E_DATABASE_URL ?? `postgres://postgres@127.0.0.1:54329/${E2E_RUN_NAME}`;
+/**
+ * O banco do e2e tem duas conexões, como em produção (DEPLOY.md seção 4, achado AUD-05):
+ *
+ * - a do **dono** (`E2E_OWNER_DATABASE_URL`, o superusuário dos serviços locais): recria o banco,
+ *   aplica as migrations e cria o papel do app (scripts/e2e-db.ts, o papel do serviço `migrate`),
+ *   e é a dos helpers dos specs que gravam ou leem direto no banco (fixtures, travas, limpeza);
+ * - a do **papel do app** (`E2E_APP_DATABASE_URL`): a única que o servidor e o worker do e2e
+ *   recebem, só com leitura e escrita (`ensureRuntimeRole`), como o `app_recjota` do compose.
+ *   Uma operação que o app faz e o papel não pode (o UPDATE em tabela só de inclusão do VER-01)
+ *   falha no e2e, e não só em produção.
+ *
+ * O `E2E_DATABASE_URL` antigo misturava as duas (o servidor rodava como superusuário): quem ainda
+ * o define recebe o erro abaixo em vez de ver o valor ignorado.
+ */
+if (process.env.E2E_DATABASE_URL !== undefined) {
+  throw new Error(
+    'E2E_DATABASE_URL não é mais usada: defina E2E_OWNER_DATABASE_URL (o dono, que recria o banco e aplica as migrations) e, se quiser outro papel para o app, E2E_APP_DATABASE_URL (tests/e2e/run-env.ts).',
+  );
+}
+
+export const E2E_OWNER_DATABASE_URL =
+  process.env.E2E_OWNER_DATABASE_URL ?? `postgres://postgres@127.0.0.1:54329/${E2E_RUN_NAME}`;
+
+/**
+ * Papel de login do app no e2e: os papéis são do servidor do Postgres inteiro (não do banco), e
+ * execuções simultâneas em outras portas usam o mesmo, com a mesma senha (o `ensureRuntimeRole`
+ * só acerta atributos e permissões, por banco). A senha é só do teste.
+ */
+export const E2E_APP_ROLE = 'recjota_e2e_app';
+const E2E_APP_PASSWORD = 'e2e-papel-do-app';
+
+function appDatabaseUrl(): string {
+  if (process.env.E2E_APP_DATABASE_URL !== undefined) {
+    return process.env.E2E_APP_DATABASE_URL;
+  }
+  const url = new URL(E2E_OWNER_DATABASE_URL);
+  url.username = E2E_APP_ROLE;
+  url.password = E2E_APP_PASSWORD;
+  return url.toString();
+}
+
+export const E2E_APP_DATABASE_URL = appDatabaseUrl();
 
 /**
  * Pasta de arquivos (logos e mídias enviadas) própria de cada porta, fora do

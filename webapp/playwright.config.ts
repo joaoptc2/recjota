@@ -3,10 +3,11 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, defineConfig, devices } from '@playwright/test';
 import {
+  E2E_APP_DATABASE_URL,
   E2E_APP_KEY,
   E2E_BACKUP_PATH,
-  E2E_DATABASE_URL,
   E2E_FAKE_APIS_PORT,
+  E2E_OWNER_DATABASE_URL,
   E2E_PORT,
   E2E_REDIS_URL,
   E2E_RUN_NAME,
@@ -40,7 +41,14 @@ const RUN_NAME = E2E_RUN_NAME;
 // "localhost" (e não 127.0.0.1): o Chromium aceita cookie `secure` em
 // http://localhost, como o servidor de produção grava o da sessão.
 const baseURL = `http://localhost:${PORT}`;
-const DATABASE_URL = E2E_DATABASE_URL;
+/**
+ * O servidor e o worker conectam só com o papel do app (`E2E_APP_DATABASE_URL`, só leitura e
+ * escrita); o dono (`E2E_OWNER_DATABASE_URL`) vai como MIGRATION_DATABASE_URL só para o
+ * scripts/e2e-db.ts (o serviço `migrate` do compose), e o scripts/e2e-server.mjs o tira do
+ * ambiente do servidor e do worker, como o compose (achado AUD-05, tests/e2e/run-env.ts).
+ */
+const DATABASE_URL = E2E_APP_DATABASE_URL;
+const MIGRATION_DATABASE_URL = E2E_OWNER_DATABASE_URL;
 const REDIS_URL = E2E_REDIS_URL;
 /** Pasta de arquivos do e2e (tests/e2e/run-env.ts): absoluta, esvaziada a cada execução. */
 const STORAGE_PATH = E2E_STORAGE_PATH;
@@ -155,6 +163,7 @@ export default defineConfig({
         APP_URL: baseURL,
         APP_KEY: E2E_APP_KEY,
         DATABASE_URL,
+        MIGRATION_DATABASE_URL,
         REDIS_URL,
         REDIS_PREFIX: RUN_NAME,
         STORAGE_PATH,

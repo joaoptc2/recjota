@@ -287,14 +287,15 @@ Nenhum é bloqueante nem importante.
   que avança a cabeça para SECURITY DEFINER conferindo o último seq é defesa a mais; exige uma
   migration que reescreve as funções e reprova a exclusão LGPD se a ordem das cascatas mudar,
   então fica para uma rodada com tempo de teste próprio.
-- **E2E e fumaça do docker com o papel restrito (AUD-05).** O smoke do job `docker` do CI já sobe
-  o web e o worker como `app_recjota` (serviço migrate à parte). O job `e2e` ainda conecta como
-  superusuário: adaptar o `tests/e2e/e2e-db.ts` (migrations como dono, `ensureRuntimeRole`, seed
-  e servidor como o papel do app) e rodar os ~540 testes com ele. A auditoria rodou assim
-  (537 passaram) sem achar diferença, mas foi justamente o superusuário dos testes que escondeu o
-  VER-01 (a exclusão LGPD do F4-16 com UPDATE em `finance_events`); hoje o que pega isso é o teste
-  da exclusão pelo papel do app em `runtime-role.test.ts` e a varredura
-  `tests/unit/db/append-only-dml.test.ts`.
+- **Suíte do Vitest com o papel restrito (resto do AUD-05).** O e2e (local e o job `checks` do CI)
+  já roda o servidor e o worker com o papel só de leitura e escrita (`recjota_e2e_app`, criado
+  pelo `scripts/e2e-db.ts` com o dono, como o serviço `migrate`), e o smoke do job `docker` sobe o
+  web e o worker como `app_recjota`; com o papel restrito, o `lgpd.spec.ts` reprova a versão do
+  VER-01. A suíte de integração do Vitest continua como superusuário (ela clona um banco por
+  processo e desliga gatilho em alguns preparos): o caminho do papel do app nela é coberto pelos
+  testes de `runtime-role.test.ts` (exclusão LGPD pela CLI e pela tela, recusas das guardas) e pela
+  varredura `tests/unit/db/append-only-dml.test.ts`. Levar a suíte inteira para o papel restrito
+  pede separar, em cada teste, o preparo (dono) da operação (app).
 - **Porta do recebimento na exclusão LGPD (0012).** O papel do app tem UPDATE em
   `finance_payments` (o estorno) e pode pôr a marca `recjota.finance_erase_client` na própria
   transação: com ela, o `finance_payments_guard` aceita apagar a observação e trocar o texto do

@@ -6,7 +6,7 @@ import { expectNoHorizontalOverflow, suffix } from './planning-helpers';
 import {
   E2E_APP_KEY,
   E2E_BACKUP_PATH,
-  E2E_DATABASE_URL,
+  E2E_OWNER_DATABASE_URL,
   E2E_PORT,
   E2E_REDIS_URL,
   E2E_RUN_NAME,
@@ -46,7 +46,7 @@ async function seed(): Promise<SeededC12> {
         ...process.env,
         APP_URL: `http://localhost:${E2E_PORT}`,
         APP_KEY: E2E_APP_KEY,
-        DATABASE_URL: E2E_DATABASE_URL,
+        DATABASE_URL: E2E_OWNER_DATABASE_URL,
         REDIS_URL: E2E_REDIS_URL,
         REDIS_PREFIX: E2E_RUN_NAME,
         STORAGE_PATH: E2E_STORAGE_PATH,

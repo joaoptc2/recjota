@@ -6,6 +6,7 @@ import pg from 'pg';
 import { hashPassword } from '@/server/auth/password';
 import { closeDb, getDb } from '@/server/db/client';
 import { runMigrations } from '@/server/db/migrate';
+import { ensureRuntimeRole } from '@/server/db/runtime-role';
 import { clients, hashtagSets, socialAccounts, users } from '@/server/db/schema';
 import { DEMO_PASSWORD, seedDemo } from '@/server/db/seed';
 import { getEnv } from '@/server/lib/env';
@@ -13,12 +14,14 @@ import { logger } from '@/server/lib/logger';
 
 /**
  * Prepara o banco dos testes e2e (chamado pelo webServer do
- * playwright.config.ts antes do `next start`): recria do zero o banco de
- * DATABASE_URL (que precisa terminar em "_e2e", para nunca apagar outro),
- * aplica as migrations, roda o seed de demonstração, limpa as chaves do
- * Redis com o REDIS_PREFIX (limites de tentativas de execuções anteriores) e
- * esvazia as pastas de arquivos (STORAGE_PATH, logos enviadas) e de backups
- * (BACKUP_PATH) do e2e.
+ * playwright.config.ts antes do `next start`), do jeito do serviço `migrate` do compose
+ * (scripts/migrate.ts): com o dono (MIGRATION_DATABASE_URL), recria do zero o banco (que precisa
+ * terminar em "_e2e", para nunca apagar outro), aplica as migrations e garante o papel do app do
+ * DATABASE_URL só com leitura e escrita (`ensureRuntimeRole`, achado AUD-05). Depois, já como o
+ * papel do app (o pool da aplicação, DATABASE_URL), roda o seed de demonstração e os dados só do
+ * e2e; limpa as chaves do Redis com o REDIS_PREFIX (limites de tentativas de execuções
+ * anteriores) e esvazia as pastas de arquivos (STORAGE_PATH, logos enviadas) e de backups
+ * (BACKUP_PATH) do e2e. O servidor e o worker (scripts/e2e-server.mjs) recebem só o DATABASE_URL.
  */
 const log = logger.child({ component: 'e2e-db' });
 
@@ -31,7 +34,7 @@ async function recreateDatabase(databaseUrl: string): Promise<void> {
   const name = decodeURIComponent(url.pathname.replace(/^\//, ''));
   if (!name.endsWith('_e2e')) {
     throw new Error(
-      `DATABASE_URL aponta para "${name}". O banco dos testes e2e precisa terminar em "_e2e" (ele é apagado a cada execução).`,
+      `MIGRATION_DATABASE_URL (E2E_OWNER_DATABASE_URL) aponta para "${name}". O banco dos testes e2e precisa terminar em "_e2e" (ele é apagado a cada execução).`,
     );
   }
   url.pathname = '/postgres';
@@ -154,10 +157,38 @@ async function resetBackups(backupPath: string): Promise<void> {
   await mkdir(backupPath, { recursive: true });
 }
 
+/**
+ * Como o `migrate.js`: migrations e papel do app com o dono. Recusa rodar o e2e com o app no
+ * mesmo papel do dono (superusuário): foi esse atalho que escondeu o VER-01 (a exclusão LGPD com
+ * UPDATE numa tabela que o papel do app não pode mudar).
+ */
+async function prepareAsOwner(ownerUrl: string, appUrl: string): Promise<void> {
+  const owner = new URL(ownerUrl);
+  const app = new URL(appUrl);
+  if (owner.host !== app.host || owner.pathname !== app.pathname) {
+    throw new Error(
+      'E2E_APP_DATABASE_URL e E2E_OWNER_DATABASE_URL apontam para servidores ou bancos diferentes: o papel do app recebe as permissões no banco que o dono recria. Use o mesmo host, porta e banco nas duas.',
+    );
+  }
+  await recreateDatabase(ownerUrl);
+  await runMigrations(ownerUrl);
+  const runtime = await ensureRuntimeRole(ownerUrl, appUrl);
+  if (!runtime.separated) {
+    throw new Error(
+      'O e2e precisa do app com um papel próprio, só de leitura e escrita: DATABASE_URL (E2E_APP_DATABASE_URL) e MIGRATION_DATABASE_URL (E2E_OWNER_DATABASE_URL) usam o mesmo usuário. Deixe E2E_APP_DATABASE_URL sem definir (o papel padrão é o do tests/e2e/run-env.ts) ou use outro usuário nela.',
+    );
+  }
+  log.info({ papel: runtime.role }, 'Papel do app do e2e conferido (só leitura e escrita)');
+}
+
 async function main(): Promise<void> {
   const env = getEnv();
-  await recreateDatabase(env.DATABASE_URL);
-  await runMigrations(env.DATABASE_URL);
+  if (env.MIGRATION_DATABASE_URL === undefined) {
+    throw new Error(
+      'Falta MIGRATION_DATABASE_URL (o dono do banco do e2e): o playwright.config.ts a passa com E2E_OWNER_DATABASE_URL.',
+    );
+  }
+  await prepareAsOwner(env.MIGRATION_DATABASE_URL, env.DATABASE_URL);
   await seedDemo();
   await createE2eUsers();
   await createE2ePostFixtures();

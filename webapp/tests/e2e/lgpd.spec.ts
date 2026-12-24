@@ -7,7 +7,7 @@ import { readZip } from '../helpers/zip';
 import { textContrast } from './contrast-helpers';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
 import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
-import { E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
+import { E2E_OWNER_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
 
 /**
  * "Dados do cliente (LGPD)" na página do cliente (ARQUITETURA §30), no celular (390 px) e no
@@ -24,7 +24,7 @@ import { E2E_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
  * dentro da trava, o .zip chegar inteiro (`finished`): nenhum stream de outro teste corre junto.
  */
 async function oneExportAtATime<T>(work: () => Promise<T>): Promise<T> {
-  const lock = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const lock = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await lock.connect();
   try {
     await lock.query(`select pg_advisory_lock(hashtext('e2e-lgpd-exportacao'))`);

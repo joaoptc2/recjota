@@ -16,7 +16,7 @@ import {
   todayIn,
 } from '../../src/shared/rules/calendar';
 import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
-import { E2E_DATABASE_URL, E2E_STORAGE_PATH } from './run-env';
+import { E2E_OWNER_DATABASE_URL, E2E_STORAGE_PATH } from './run-env';
 
 /**
  * Calendário editorial (Fase B, passo C2) no celular (390 px) e no desktop:
@@ -45,7 +45,7 @@ function suffix(): string {
 }
 
 async function withDatabase<T>(work: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await client.connect();
   try {
     return await work(client);

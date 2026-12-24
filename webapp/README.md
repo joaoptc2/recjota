@@ -66,7 +66,11 @@ npm run worker:build             # empacota worker, migrate e create-owner em di
 
 Os testes de integração rodam contra Postgres e Redis de verdade. Cada
 arquivo de teste usa um banco clonado e um prefixo próprio no Redis, e tudo é
-apagado no fim. O e2e recria o banco `recjota_e2e` a cada execução. O CI
+apagado no fim. O e2e recria o banco `recjota_e2e` a cada execução e roda o
+servidor e o worker com um papel só de leitura e escrita (`recjota_e2e_app`),
+como o `app_recjota` de produção: as migrations e o papel saem com o dono
+(`E2E_OWNER_DATABASE_URL`, o superusuário local), e os helpers dos specs que
+mexem direto no banco usam o dono (`tests/e2e/run-env.ts`). O CI
 (`.github/workflows/webapp.yml`) roda esses mesmos comandos e, num job à
 parte, constrói a imagem Docker e sobe o `web` e o `worker` dela contra
 Postgres e Redis de verdade (migrations, `/api/health/live` e `/api/health`,

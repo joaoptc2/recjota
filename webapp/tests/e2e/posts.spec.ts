@@ -16,7 +16,7 @@ import {
   waitForHydration,
 } from './fixtures';
 import { planningClient, suffix } from './planning-helpers';
-import { E2E_DATABASE_URL } from './run-env';
+import { E2E_OWNER_DATABASE_URL } from './run-env';
 
 /**
  * Posts e composer (Fase B, passo C1) no celular (390 px) e no desktop:
@@ -115,7 +115,7 @@ async function lineCount(locator: Locator): Promise<number> {
  * biblioteca, a exclusão de mídia em uso é recusada).
  */
 async function withDatabase<T>(work: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await client.connect();
   try {
     return await work(client);

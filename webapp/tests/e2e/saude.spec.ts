@@ -18,7 +18,7 @@ import {
 } from './planning-helpers';
 import {
   E2E_BACKUP_PATH,
-  E2E_DATABASE_URL,
+  E2E_OWNER_DATABASE_URL,
   E2E_REDIS_URL,
   E2E_RUN_NAME,
   E2E_STORAGE_PATH,
@@ -71,7 +71,7 @@ function queue(name: string, redis: Redis): Queue {
  * outra, de transação).
  */
 async function withHeartbeatLock<T>(work: () => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await client.connect();
   try {
     await client.query("select pg_advisory_lock(hashtextextended('e2e:saude:batimento', 0))");
@@ -83,7 +83,7 @@ async function withHeartbeatLock<T>(work: () => Promise<T>): Promise<T> {
 
 /** Trava do Postgres com chave própria (a lista de restauração é um arquivo só no volume do e2e). */
 async function withLock<T>(key: string, work: () => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
   await client.connect();
   try {
     await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [key]);

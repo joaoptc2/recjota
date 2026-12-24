@@ -9,7 +9,7 @@ import { expectNoHorizontalOverflow, suffix, withDatabase } from './planning-hel
 import {
   E2E_APP_KEY,
   E2E_BACKUP_PATH,
-  E2E_DATABASE_URL,
+  E2E_OWNER_DATABASE_URL,
   E2E_PORT,
   E2E_REDIS_URL,
   E2E_RUN_NAME,
@@ -70,7 +70,7 @@ export async function seedQuote(mode: SeedMode = 'sent', prefix = 'c13'): Promis
         ...process.env,
         APP_URL: `http://localhost:${E2E_PORT}`,
         APP_KEY: E2E_APP_KEY,
-        DATABASE_URL: E2E_DATABASE_URL,
+        DATABASE_URL: E2E_OWNER_DATABASE_URL,
         REDIS_URL: E2E_REDIS_URL,
         REDIS_PREFIX: E2E_RUN_NAME,
         STORAGE_PATH: E2E_STORAGE_PATH,
