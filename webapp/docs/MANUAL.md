@@ -42,6 +42,7 @@ Sumário:
 17. [Galerias de fotos](#17-galerias-de-fotos)
 18. [Quando algo dá errado](#18-quando-algo-dá-errado)
 19. [Comercial: orçamentos, contratos e assinatura](#19-comercial-orçamentos-contratos-e-assinatura)
+20. [Financeiro: a receber, a pagar, cobrança e notas](#20-financeiro-a-receber-a-pagar-cobrança-e-notas)
 
 ---
 
@@ -138,6 +139,11 @@ cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 | Comercial: catálogo, Configurações › Comercial, converter contato em cliente, "Registrar aceite informado" | sim | sim | — | — | — | — |
 | "Assinar pela RecJota" (só quem está cadastrado como representante) | sim | sim | — | — | — | — |
 | Comercial no portal ("Contratos"): ver, aceitar e assinar | — | — | — | — | sim | — |
+| Financeiro inteiro: "Resumo", "A pagar", "Fee mensal", "Fluxo", "Margem", "Notas", "Exportar" | sim | sim | — | — | — | — |
+| Financeiro: "A receber" e "Cobrar" (o Gestor, só dos clientes a que tem acesso) | sim | sim | sim | — | — | — |
+| Financeiro: lançar, "Registrar recebimento", "Estornar", criar e mudar o fee, registrar nota | sim | sim | — | — | — | — |
+| Financeiro: trocar a chave Pix, o imposto e os lembretes | sim | — | — | — | — | — |
+| Financeiro no portal ("Pagamentos"): ver, pagar com Pix e "Já paguei, avisar a RecJota" | — | — | — | — | sim | — |
 | "Exportar dados (.zip)" do cliente (LGPD) | sim | sim | sim | — | — | — |
 | "Excluir definitivamente" um cliente | sim | — | — | — | — | — |
 
@@ -184,6 +190,10 @@ o bloco "Comercial" mostra o que pede ação: "Aguardando aceite", "Vencem em 3
 dias", "Aguardando assinatura", "Falta a sua assinatura" e "Aceitos sem
 contrato", até cinco em cada grupo, com "Ver todos (N)" quando há mais. Sem nada
 pendente, o bloco não aparece.
+Para o Proprietário e o Administrador, o bloco "Financeiro hoje" ("Vencem hoje e
+cobranças vencidas") lista "Vencem hoje" e "Cobranças vencidas", com o atalho para
+"A receber" ([seção 20](#20-financeiro-a-receber-a-pagar-cobrança-e-notas)). Sem nada
+vencendo nem vencido, o bloco não aparece.
 No fim da tela fica o botão "Avisos neste
 aparelho" (veja a [seção 13](#13-avisos-neste-aparelho-e-instalar-como-app))
 para quem recebe avisos da agência: o Gestor e o Criador ligados a algum
@@ -602,7 +612,7 @@ aviso vale por aparelho: ative em cada celular ou computador que quiser.
 
 ## 14. Configurações da agência
 
-"Configurações" (Proprietário e Administrador) tem seis partes.
+"Configurações" (Proprietário e Administrador) tem sete partes.
 
 **"Dados e branding da agência".** "Nome da agência", "E-mail de suporte" e
 "Cor primária". Aparecem no painel, nos e-mails e nos relatórios. Clique em
@@ -619,6 +629,11 @@ galerias criadas daqui em diante; cada galeria pode mudar a sua.
 numeração e às condições padrão dos orçamentos (veja a
 [seção 19](#19-comercial-orçamentos-contratos-e-assinatura)). O Gestor também
 abre essa tela, só para ler.
+
+**"Financeiro".** "Contas, categorias, chave Pix, imposto e lembretes de
+cobrança.": o botão "Abrir configurações do financeiro" leva à tela
+"Configurações do financeiro" (veja a
+[seção 20](#20-financeiro-a-receber-a-pagar-cobrança-e-notas)).
 
 **"Usuários da agência".** Lista a equipe. "Mudar papel" troca o papel de uma
 pessoa; "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
@@ -658,6 +673,13 @@ pendente tem "Reenviar" e "Cancelar".
   vencimento dos orçamentos e os lembretes do comercial. "Gerar PDF de novo"
   põe esses PDFs na fila outra vez; se voltarem a falhar, avise quem cuida do
   servidor.
+- "Rotina do financeiro": quando rodou a rotina que gera as parcelas do fee
+  mensal, avisa reajustes e confere os recebimentos (todo dia de madrugada;
+  antes da primeira vez, "ainda não rodou neste servidor"). Mais de um dia sem
+  rodar vira atenção: os fees do mês e os lembretes podem não ter saído; avise
+  quem cuida do servidor. "Conferência do financeiro" só aparece quando a
+  conferência achou algo ("Inconsistência no financeiro: …"): nada é corrigido
+  sozinho; confira os títulos citados e avise quem cuida do servidor.
 - "Espaço em disco": quanto do disco do servidor está usado. Fica amarelo a
   partir de 80% e vermelho a partir de 90%, com o aviso "O disco do servidor
   está 92% cheio." (o número muda). Com o disco cheio, envios de fotos, prévias,
@@ -693,6 +715,11 @@ Na página do cliente, a seção "Dados do cliente (LGPD)":
   assinados antes, em Comercial → Contratos.", e só exclui com a caixa "Já
   baixei os PDFs assinados (ou não preciso deles) e entendo que os contratos e
   as evidências de assinatura serão apagados." marcada.
+  Se o cliente já tem recebimento ou nota fiscal registrada no Financeiro, a
+  tela avisa "Os recebimentos e as notas fiscais deste cliente ficam guardados
+  sem o nome por 5 anos, por obrigação fiscal. O resto do financeiro dele será
+  apagado.": esses títulos continuam no Financeiro como "Cliente excluído" e
+  não mudam mais.
 
 ---
 
@@ -760,6 +787,24 @@ cima; no celular, fora da barra de baixo: chegue pelo cartão "Orçamento ou
 contrato aguardando você" do "Seu painel" ("Ver todos em Contratos") ou pelo
 link "Ver orçamentos e contratos". Sem nada enviado ainda, a tela diz "Nenhum
 orçamento ou contrato ainda".
+
+**"Pagamentos".** Só para o "Aprovador do cliente": "Suas cobranças com o Pix
+pronto, os pagamentos confirmados e as notas fiscais", nas abas "Em aberto",
+"Pagos" (os dos últimos 12 meses) e "Notas fiscais", cada uma com a contagem.
+Em cada cobrança em aberto, "Pagar com Pix" abre o detalhe com o código ("Copiar
+código Pix" e "Ver QR Code") e, se houver, o boleto. Depois de pagar, "Já paguei,
+avisar a RecJota" abre um recado opcional e "Avisar que paguei" manda o aviso: a
+agência confere e registra o pagamento (o aviso não confirma sozinho). Em
+"Notas fiscais", "Baixar PDF" baixa a nota. No computador, "Pagamentos" fica no
+menu de cima; no celular, chegue pelo cartão "Você tem 1 pagamento em aberto"
+do "Seu painel" ("Ver pagamentos") ou pelo link "Ver pagamentos e notas
+fiscais". O "Visualizador do cliente" não vê pagamentos.
+
+**Cobrança por link.** A agência também pode mandar a cobrança por um link que
+abre sem senha: a página mostra o valor, "Pagar com Pix", o boleto (quando há),
+"Já paguei, avisar a RecJota" e "Falar no WhatsApp". Depois de pago, o mesmo
+link mostra "Pagamento confirmado" e, quando a agência já registrou, "Baixar
+nota fiscal (PDF)". O link vale até 60 dias depois do vencimento.
 
 **Link do e-mail.** O aprovador também pode decidir sem entrar no portal,
 direto pelo link do e-mail (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
@@ -994,6 +1039,12 @@ comuns:
 | "Ainda falta a assinatura da RecJota." | o contratante tentou assinar antes da RecJota | o representante da RecJota usa "Assinar pela RecJota" no contrato; depois o link vai sozinho para o contratante |
 | "Gerar PDF de novo" na página do orçamento ou do contrato | o PDF não saiu (o gerador falhou) | toque em "Gerar PDF de novo"; se repetir, avise quem cuida do servidor (a linha "Documentos comerciais" da Saúde mostra quantos) |
 | "O servidor está sem espaço para montar o arquivo agora" ao baixar o .zip | o disco do servidor está cheio | o cliente baixa as fotos uma a uma; avise quem cuida do servidor (veja "Espaço em disco" na [seção 14](#14-configurações-da-agência)) |
+| O cliente vê "Cobrança não encontrada" | o link chegou cortado (às vezes o WhatsApp corta o fim) | mande o link de novo pela folha "Cobrar" do título ("Copiar link") ([seção 20](#20-financeiro-a-receber-a-pagar-cobrança-e-notas)) |
+| O cliente vê "Este link não vale mais" numa cobrança | o link foi revogado ou passou de 60 dias depois do vencimento | gere um link novo com "Copiar link" na folha "Cobrar" |
+| "O Pix desta cobrança não está disponível agora" | a chave Pix das cobranças ainda não foi cadastrada | o Proprietário cadastra em Financeiro › "Configurações" › "Chave Pix" |
+| "Este cliente não tem e-mail de cobrança" ao enviar por e-mail | falta o contato de cobrança do cliente | use "Editar contato de cobrança" e preencha o "E-mail de cobrança" |
+| "Este título mudou enquanto você editava" | outra pessoa registrou ou mudou algo no mesmo título | atualize a página, confira e repita |
+| "Inconsistência no financeiro" na "Saúde do sistema" | a conferência diária achou recebimentos, situações ou numeração que não batem | confira os títulos no painel antes de mexer e avise quem cuida do servidor |
 
 Se o problema continuar, avise quem cuida do servidor: o DEPLOY.md tem a
 lista de conferências e a solução dos problemas mais comuns.
@@ -1214,3 +1265,189 @@ aparecem com o aviso de que o banco foi restaurado, e a tela não deixa enviar,
 revisar nem gerar contrato. O comprovante enviado por e-mail às partes e os PDFs
 continuam valendo: confira com o cliente. O botão para liberar o documento
 ainda não está na tela; até lá, fale com quem cuida do servidor (DEPLOY 8.4).
+
+---
+
+## 20. Financeiro: a receber, a pagar, cobrança e notas
+
+O "Financeiro" fica no menu da agência, depois de "Comercial". O Proprietário e o
+Administrador veem tudo; o Gestor vê só "A receber" dos clientes a que tem
+acesso (veja **O que o Gestor vê**, no fim). O sistema não fala com o banco: quem
+recebe confere o extrato e registra o recebimento. A nota fiscal é emitida no
+Emissor Nacional e registrada aqui.
+
+**Abas.** "Resumo", "A receber", "A pagar", "Fee mensal", "Fluxo", "Margem",
+"Notas", "Exportar" e "Configurações", em botões no topo (no celular, deslize
+para os lados).
+
+**Primeira vez.** O "Resumo" mostra "Seu financeiro começa aqui.", com
+"Cadastrar conta" e "Configurar Pix". As categorias para foto, vídeo e social
+("Fee mensal", "Produção de fotos", "Impostos (DAS)"…) já vêm prontas.
+
+**Configurações do financeiro.** Em "Configurações" (a aba, ou Configurações ›
+"Financeiro" › "Abrir configurações do financeiro"):
+
+- "Contas": "Cadastrar conta" com "Nome", "Tipo" ("Conta bancária", "Caixa
+  (dinheiro)" ou "Cartão de crédito"), "Esta conta é da empresa", "Saldo" e
+  "Saldo em (data)" (no cartão, "Fecha no dia" e "Vence no dia"). Clique em
+  "Salvar conta"; o aviso diz "Conta salva. O saldo de hoje já entra no fluxo de
+  caixa.". Sem o saldo inicial, o saldo aparece como "indisponível". "Arquivar
+  conta" tira a conta das listas sem apagar o que já foi registrado.
+- "Categorias": "Salvar categoria" cria uma nova; "Renomear" e "Arquivar" mudam
+  as existentes (as do sistema só mudam de nome).
+- "Chave Pix" (só o Proprietário): "Chave", "Nome do recebedor", "Cidade" e
+  "Digite sua senha para confirmar"; clique em "Salvar chave Pix". Com a senha
+  errada, a tela diz "Senha incorreta. Digite a senha que você usa para
+  entrar.". Todos os proprietários recebem um e-mail quando a chave muda. Sem
+  chave, as cobranças saem sem o código Pix.
+- "Imposto" (só o Proprietário): "Alíquota efetiva que o contador usa (%)" e "O
+  DAS vence no dia"; serve só para estimar o imposto no fluxo de caixa.
+- "Lembretes" (só o Proprietário): "Enviar lembretes por e-mail" e "Quando
+  lembrar" ("3 dias antes", "No dia", "3 dias depois", "10 dias depois").
+
+O Administrador vê a chave Pix mascarada, o imposto e os lembretes, sem mudar.
+
+**Contato de cobrança do cliente.** Na página do cliente, a seção "Financeiro"
+mostra "A receber deste cliente", o fee mensal e os títulos. Em "Contato de
+cobrança", preencha "E-mail de cobrança" e "WhatsApp de cobrança", marque
+"Enviar lembretes por e-mail a este contato" e, se quiser, "Mandar recibo por
+e-mail quando o recebimento for registrado"; clique em "Salvar contato de
+cobrança".
+
+**Lançar um a receber ou a pagar.**
+
+1. Em "A receber", clique em "Novo a receber" (ou, em "A pagar", em "Novo a
+   pagar").
+2. Escolha o "Cliente" (no a pagar, "Cliente (opcional)": ligue a um cliente
+   para entrar na margem), a "Categoria", a "Descrição", o "Valor total", a
+   "Competência" e o "1º vencimento" (no cartão, a "Data da compra (no
+   cartão)": o vencimento vem da fatura).
+3. Para parcelar, use "Dividir em parcelas", "Sinal (%)" e "Intervalo"; a
+   "Prévia das parcelas" mostra cada uma.
+4. No a receber, "Mostrar ao cliente no portal" deixa o cliente ver o título em
+   "Pagamentos". "Link do boleto (opcional)" e "Linha digitável (opcional)"
+   guardam o boleto do banco.
+5. Clique em "Criar lançamento" (ou "Criar 3 parcelas"). O aviso diz quantas
+   parcelas foram criadas.
+
+**A receber e A pagar.** As listas abrem em "Em aberto". Filtre por
+"Vencimento" ("Vencidos", "Esta semana", "Este mês", "Todos"), "Situação" e
+"Cliente" e clique em "Filtrar"; "Limpar filtros" volta ao começo. Cada linha
+tem a situação em palavras ("Em aberto", "Vencido", "Pago em parte", "Pago",
+"Cancelado") e os botões "Cobrar" e "Registrar recebimento" (no a pagar,
+"Registrar pagamento"). Abaixo de "A receber", "Parcelas aguardando data" lista
+as parcelas "na entrega" dos orçamentos aceitos: quando a entrega tiver data,
+use "Definir vencimento" e a parcela vira um título.
+
+**Registrar um recebimento.** Na página do título (ou na lista), "Registrar
+recebimento" abre "Valor recebido" (já vem com o que falta), "Data do crédito",
+"Conta" e "Forma"; "Juros, multa ou desconto" abre "Juros e multa" e
+"Desconto". O resumo embaixo diz quanto abate e como o título fica. Clique em
+"Registrar recebimento": o aviso diz "Título pago." ou quanto falta. Repetir o
+clique não registra duas vezes ("Este recebimento já estava registrado."). Para
+corrigir um registro feito por engano, use "Estornar" no recebimento e preencha
+o "Motivo do estorno": o título volta a ficar em aberto e o estorno fica no
+"Histórico".
+
+**Página do título.** Mostra "Valores", "Recebimentos", "Arquivos", "Nota
+fiscal", "Cobranças" e "Histórico". "Editar título" muda os dados ("Salvar
+título"); "Cancelar título" e "Reabrir título" pedem o motivo. Em "Arquivos",
+escolha o "Tipo" e o "Arquivo" e clique em "Enviar arquivo"; cada arquivo diz
+"O cliente vê" ou "Só a agência vê", com "Mostrar ao cliente" e "Esconder do
+cliente". O boleto e o PDF da nota já entram visíveis; o comprovante e o XML,
+não. Os arquivos do a pagar nunca ficam visíveis ao cliente.
+
+**Cobrar.** O botão "Cobrar" abre a folha com:
+
+- "Cobrar no WhatsApp": abre o WhatsApp do contato com a mensagem e o link da
+  cobrança.
+- "Copiar código Pix para colar no WhatsApp": mande numa mensagem separada,
+  depois da que tem o link.
+- "Enviar por e-mail": manda a cobrança ao "E-mail de cobrança"; o aviso diz
+  "Cobrança enviada para" e o e-mail.
+- "Copiar link": "Link copiado. Ele vale até 60 dias depois do vencimento.".
+- "Registrar contato": anote em "O que foi combinado" uma conversa por telefone
+  ou pessoalmente; fica em "Cobranças".
+- "Pausar lembretes" ("Pausar até (vazio = sem prazo)") e "Retomar lembretes":
+  pausam só os lembretes automáticos; as cobranças manuais continuam
+  funcionando.
+- "Revogar links": desativa os links já enviados.
+
+Sem contato de cobrança, a página do título avisa e oferece "Editar contato de
+cobrança". Os lembretes automáticos saem às 9h10 (horário de Recife) nos dias
+escolhidos em "Lembretes", só para títulos em aberto de clientes com "E-mail de
+cobrança". Quando o cliente toca em "Já paguei, avisar a RecJota" (no link ou
+no portal), a agência recebe o aviso, "Cobranças" mostra "Cliente avisou que
+pagou" com o recado e os lembretes param por 3 dias; o recebimento continua a
+ser registrado por quem confere o extrato.
+
+**Fee mensal.** "Novo fee mensal" (na aba "Fee mensal" ou na seção do cliente)
+pede "Cliente", "Descrição", "Valor", "Categoria", "Conta prevista
+(opcional)", "Vence todo dia", "Vence no" ("mês do serviço" ou "mês
+seguinte"), "Primeiro mês", "Último mês (opcional)", "Índice" ("Sem reajuste",
+"IPCA", "IGP-M" ou "% fixo") com o "Mês do reajuste", e "Gerar com quantos meses
+de antecedência". O texto embaixo diz quais parcelas "Vão ser criadas agora".
+Clique em "Criar fee mensal": as parcelas entram em "A receber" e as próximas
+saem sozinhas todo mês. Na página do fee:
+
+- "Aplicar reajuste" ("Percentual (%)" ou "Valor novo", "A partir de"): muda as
+  parcelas em aberto daquele mês em diante; as que já têm recebimento parcial
+  ficam como estão e a tela lista quais.
+- "Pausar fee": nenhuma parcela nova sai; "Retomar fee" volta a partir do mês
+  atual, sem cobrar os meses da pausa.
+- "Encerrar fee": escolha o "Último mês" e se quer cancelar as parcelas em
+  aberto depois dele. Para renovar, crie um fee novo.
+
+Trinta dias antes do reajuste e do último mês, o Proprietário e o Administrador
+recebem um aviso. Cliente arquivado não gera parcelas; para não cobrar os meses
+em que ele ficar arquivado, pause o fee antes. Orçamento aceito (e contrato
+assinado, quando há) vira cobrança sozinho: as parcelas e o fee aparecem no
+Financeiro ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)).
+
+**Notas fiscais.** Em "Notas", "Recebimentos sem nota" lista os títulos pagos
+ainda sem nota, por cliente. "Registrar nota emitida" abre o formulário do
+cliente com os títulos pagos marcados e o "Valor da nota" já somado; "Dados para
+copiar" traz o tomador, o CPF/CNPJ, o valor, a descrição e a competência para
+colar no Emissor Nacional ("Abrir Emissor Nacional ↗"). Preencha o "Número da
+nota" e a "Data de emissão", confira "Títulos que esta nota cobre" e "Mostrar a
+nota ao cliente em Pagamentos" e clique em "Registrar nota". O aviso no topo
+diz "Nota" com o número e "registrada. O cliente vê o PDF em Pagamentos.".
+Depois, envie o "PDF da nota" e o "XML da nota" na lista de notas. "Cancelar
+nota" pede o motivo. Quando um título não precisa de nota, use "Nota não
+exigida" na página dele ("Voltar a exigir nota" desfaz).
+
+**Fluxo de caixa.** "Fluxo de caixa" mostra o "Realizado por mês" (pela data do
+crédito; retirada e aporte ficam fora do resultado) e a "Projeção" para 30, 60
+ou 90 dias ("Horizonte"), semana a semana, com o imposto estimado no dia do DAS.
+Semana com "Saldo negativo" aparece em vermelho, com o texto. Os vencidos ficam
+em "Vencidos (fora da soma)"; marque "Contar vencidos na projeção" para
+incluí-los. Em "Simular atraso", escolha "Se este cliente atrasar" e os "Dias de
+atraso (0 a 90)" e clique em "Simular": nada é gravado. Sem a alíquota, a
+provisão de imposto aparece como indisponível.
+
+**Margem.** "Margem por cliente" mostra, no "Período", o recebido, as despesas
+ligadas ao cliente e a margem.
+
+**Exportar para o contador.** Em "CSV para o contador", escolha "De", "Até" e "O
+que exportar" ("Movimentos (recebimentos e pagamentos)" ou "Títulos (a receber
+e a pagar)") e clique em "Baixar CSV". O arquivo abre no Excel com vírgula
+decimal.
+
+**O que o Gestor vê.** O Gestor abre "Financeiro" direto em "A receber", só com
+os clientes a que tem acesso. Ele usa "Cobrar" e edita o contato de cobrança na
+página do cliente; no lugar de "Registrar recebimento", a página do título diz
+"Quem registra o recebimento é o financeiro da agência. Avise pelo canal
+interno quando o cliente mandar o comprovante.". As outras abas não abrem para
+ele.
+
+**Cliente excluído.** Depois de "Excluir definitivamente" um cliente
+([seção 15](#15-dados-do-cliente-lgpd)), os títulos com recebimento ou nota
+continuam no Financeiro como "Cliente excluído", por obrigação fiscal, e não
+mudam mais.
+
+**Depois de uma restauração do banco.** Se quem cuida do servidor restaurou um
+backup, os recebimentos registrados depois daquele ponto somem e os links de
+cobrança enviados depois dele deixam de valer; quem cuida do servidor recebe a
+lista do que registrar de novo (DEPLOY 8.4), e os lembretes automáticos desses
+títulos ficam parados por 7 dias, para o cliente não ser cobrado do que já
+pagou.

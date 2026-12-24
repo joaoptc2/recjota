@@ -45,6 +45,7 @@ import { panelNoticeText } from '@/shared/panel-notices';
 import { agencyToday } from '@/shared/rules/agency-time';
 import { formatCalendarDate, monthOf } from '@/shared/rules/finance';
 import { humanSize } from '@/shared/rules/media';
+import { ensureFinanceDefaultsIfMissing } from './defaults';
 import {
   accountBalances,
   clientFinanceCard,
@@ -164,6 +165,7 @@ export async function loadNewEntryPage(
   assertWholeFinance(ctx);
   assertCan(ctx, financeEntryPolicy, 'create');
   const direction = query.tipo === 'pagar' ? FinanceDirection.Payable : FinanceDirection.Receivable;
+  await ensureFinanceDefaultsIfMissing(getDb());
   const clientOptions = await listClientOptions(ctx);
   const wanted = typeof query.cliente === 'string' ? query.cliente : null;
   return {
@@ -427,6 +429,7 @@ export async function loadNewFeePage(
 ): Promise<NewFeePage> {
   assertWholeFinance(ctx);
   assertCan(ctx, financeRecurrencePolicy, 'create');
+  await ensureFinanceDefaultsIfMissing(getDb());
   const clientOptions = await listClientOptions(ctx);
   const wanted = typeof query.cliente === 'string' ? query.cliente : null;
   return {
@@ -446,6 +449,9 @@ export async function loadNewFeePage(
 /** Configurações → Financeiro: contas, categorias, Pix, imposto e régua. */
 export async function loadFinanceSettingsPage(ctx: RequestContext) {
   const access = assertWholeFinance(ctx);
+  if (access.canManage) {
+    await ensureFinanceDefaultsIfMissing(getDb());
+  }
   const [balances, categories, settings] = await Promise.all([
     accountBalances(ctx),
     listFinanceCategories(ctx),

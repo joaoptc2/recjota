@@ -1135,10 +1135,29 @@ Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
    docker compose stop web worker
    ```
 
-2. Gere a lista e o SQL para o Laravel:
+2. Se o sistema novo já tem financeiro (títulos, fees ou notas), exporte-o
+   antes: o Laravel não tem financeiro, e tudo isso fica só no banco novo.
+   Troque as datas pelo período desde a troca (até 5 anos por arquivo) e
+   copie os dois arquivos para fora do servidor:
+
+   ```bash
+   docker compose run --rm --no-deps -T worker node /app/worker/dist/cli.js finance:export --de=2027-01-01 --ate=2027-12-31 --tipo=titulos > financeiro-titulos.csv
+   docker compose run --rm --no-deps -T worker node /app/worker/dist/cli.js finance:export --de=2027-01-01 --ate=2027-12-31 --tipo=movimentos > financeiro-movimentos.csv
+   ```
+
+   Depois, gere a lista e o SQL para o Laravel:
 
    ```bash
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback
+   ```
+
+   Com financeiro no banco, o comando recusa antes de gerar qualquer coisa
+   ("O financeiro só existe no sistema novo…", com quantos títulos e
+   recebimentos ficam só no banco novo). Depois de exportar, rode de novo com
+   a confirmação:
+
+   ```bash
+   docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:laravel-rollback --aceito-perder-financeiro
    ```
 
    Se ele recusar porque o worker bateu há pouco, rode de novo a partir do
@@ -1162,7 +1181,9 @@ Para voltar ao Laravel, nesta ordem (o cron do Laravel é o **último** passo):
    fotos). Avise os clientes antes e combine outro jeito de entregar o que
    falta. O mesmo vale para o comercial: orçamentos e contratos só existem no
    sistema novo (o comando avisa quantos); baixe antes os PDFs assinados em
-   Comercial › Contratos e guarde-os fora do servidor.
+   Comercial › Contratos e guarde-os fora do servidor. E o financeiro: com a
+   volta, as cobranças por link e "Pagamentos" do portal saem do ar; avise os
+   clientes com cobrança em aberto e combine outro jeito de pagar.
    Um papel promovido no sistema novo continua o antigo no Laravel (que não muda
    papel pela tela; o comando mostra quem), e o SQL nunca rebaixa o último
    proprietário ativo. Senhas trocadas no sistema novo voltam como estavam no
@@ -1375,7 +1396,12 @@ e mais 2 GB) e, sem ele, para e registra o motivo; faz um backup do banco na
 hora e copia para a pasta; um container temporário lê o volume `storage` (só
 leitura) e grava o `.tar.gz` (com `.part` até terminar, para uma cópia pela
 metade nunca passar por inteira), sem a pasta `manutencao` (a lista do
-`posts:before-restore`, 8.4: restaurar o storage nunca a troca) — o `tar` é o
+`posts:before-restore`, 8.4: restaurar o storage nunca a troca), mas **com** a
+pasta `agencia/` inteira — ali ficam o logo da marca d'água, os arquivos dos
+contatos do comercial e, no financeiro, os comprovantes do a pagar
+(`agencia/financeiro/<AAAA>/`) e as cópias das notas fiscais dos clientes
+excluídos (`agencia/financeiro/<AAAA>/notas/`), que ficam guardadas por
+obrigação fiscal; não acrescente um `--exclude` para ela — o `tar` é o
 da imagem do Postgres, a mesma do serviço `backup`, porque o do `alpine` não
 tem o `--exclude`; deixa os arquivos só para o root
 (`chmod 600`: o `docker compose cp` e o container não seguem o `umask` do
@@ -1490,6 +1516,19 @@ Sol)…" e com o que "Não existe no banco restaurado": guarde-a e passe à
 agência, que reenvia os links pela tela (MANUAL, seção 19). As rotinas do
 comercial (vencimento e lembretes) também não rodam enquanto a lista não for
 aplicada.
+
+**Financeiro na restauração.** A lista guarda também, na parte "Financeiro:",
+os títulos com recebimento registrado depois do backup, os títulos criados
+depois dele e os recebimentos estornados depois dele, e os links de cobrança
+emitidos ou desativados depois do ponto. O `posts:after-restore` desativa de
+novo esses links e os links que ainda valiam dos títulos recebidos (o cliente
+abriria o Pix de algo que já pagou), adia por 7 dias os lembretes desses
+títulos e imprime três listas para a agência: "Registre de novo estes
+recebimentos", "Lance de novo estes títulos" e "Estorne de novo estes
+recebimentos". Guarde a saída e passe à agência, que refaz tudo pelo painel
+(MANUAL, seção 20); a numeração das cobranças sobe junto com a do comercial (um
+código já usado não se repete). A rotina diária do financeiro e os lembretes
+de cobrança também não rodam enquanto a lista não for aplicada.
 
 1. Pare o `web` e o `worker` e guarde a lista do que foi publicado, cancelado ou
    alterado, dos clientes excluídos e dos acessos retirados desde a hora do

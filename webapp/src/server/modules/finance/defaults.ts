@@ -1,4 +1,5 @@
 import 'server-only';
+import { isNotNull } from 'drizzle-orm';
 import type { DbOrTx } from '@/server/db/client';
 import { financeCategories } from '@/server/db/schema';
 import { FINANCE_DEFAULT_CATEGORIES } from '@/shared/rules/finance';
@@ -29,4 +30,21 @@ export async function ensureFinanceDefaults(db: DbOrTx): Promise<number> {
     .onConflictDoNothing()
     .returning({ id: financeCategories.id });
   return created.length;
+}
+
+/**
+ * As categorias-modelo na primeira tela de quem lança (passo F4-13): o Resumo, **Novo a receber**,
+ * **Novo a pagar**, **Novo fee mensal** e Configurações do financeiro. Antes, só o Resumo sem conta
+ * e sem título criava os modelos; quem entrava por Configurações › Financeiro (o cartão do painel,
+ * A.18), cadastrava a conta e ia ao fee encontrava "Categoria" sem opção nenhuma, para sempre (o
+ * Resumo deixava de ser "primeira abertura"). Uma leitura barata decide: só grava quando não há
+ * nenhum modelo (`system_key`) — um modelo arquivado ou renomeado conta como existente.
+ */
+export async function ensureFinanceDefaultsIfMissing(db: DbOrTx): Promise<number> {
+  const [model] = await db
+    .select({ id: financeCategories.id })
+    .from(financeCategories)
+    .where(isNotNull(financeCategories.systemKey))
+    .limit(1);
+  return model ? 0 : ensureFinanceDefaults(db);
 }

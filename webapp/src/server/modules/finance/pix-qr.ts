@@ -4,7 +4,7 @@ import { formatBrl } from '@/shared/rules/money';
 
 /**
  * QR Code do Pix (ESPEC-FASES-2-4, H.6 e F-D8; passo F4-6): `encode(brcode, { ecc: 'M', border: 4 })`
- * do `uqr@0.1.3` (MIT, sem dependências; registrado para a ARQUITETURA §14 em `docs/_notas/f46.md`)
+ * do `uqr@0.1.3` (MIT, sem dependências; registrado na ARQUITETURA, §14)
  * → matriz de módulos → SVG montado aqui no servidor. Nada de imagem gravada, serviço externo ou
  * biblioteca no navegador.
  *

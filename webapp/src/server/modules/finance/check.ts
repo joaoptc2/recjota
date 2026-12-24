@@ -20,8 +20,8 @@ import type { FinanceCheckIssue } from '@/shared/rules/finance-daily';
  *   contador **à frente** do maior código não é divergência: acontece por desenho quando a exclusão
  *   LGPD apaga o título sem recebimento que tinha o último número, ou quando a guarda de
  *   restauração reaplica o piso (`setSequenceFloor`, "Números … pulados pela restauração"). A ESPEC
- *   pedia igualdade; ela daria alarme falso nesses dois casos (desvio registrado em
- *   `docs/_notas/f45.md`).
+ *   pedia igualdade; ela daria alarme falso nesses dois casos (desvio registrado na ARQUITETURA,
+ *   §38, "Conferência").
  */
 
 /** Quantas divergências de cada tipo voltam no detalhe (o total vem em `total`). */

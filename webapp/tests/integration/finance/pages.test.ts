@@ -153,6 +153,43 @@ describe('telas do Financeiro', () => {
     expect((await getDb().select().from(financeCategories)).length).toBeGreaterThan(5);
   });
 
+  it('owner que começa por Configurações › Financeiro (conta já cadastrada, Resumo sem "primeira abertura"): configurações, Novo fee mensal e Novo a receber trazem as categorias-modelo; o gestor não grava nada (achado do e2e F4-13)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const client = await createClient({ name: 'Clínica Fee' });
+    await createFinanceAccount({ name: 'Banco PJ' });
+    expect(await getDb().select().from(financeCategories)).toHaveLength(0);
+
+    // O gestor abre A receber e não cria nada (ele não lança).
+    const manager = await createUser({ role: RoleName.Gestor });
+    await signIn(manager.id);
+    await markup(page(ReceivablesPage));
+    expect(await getDb().select().from(financeCategories)).toHaveLength(0);
+
+    await signIn(owner.id);
+    const settings = await markup(page(FinanceSettingsPage));
+    expect(settings).toContain('Fee mensal');
+    expect(settings).toContain('Produção de fotos');
+    const created = (await getDb().select().from(financeCategories)).length;
+    expect(created).toBeGreaterThan(5);
+
+    const fee = await markup(page(NewFeePage, { cliente: client.ulid }));
+    expect(fee).toContain('data-testid="fee-form"');
+    expect(fee).toMatch(/<option value="[0-9A-Z]{26}"[^>]*>Fee mensal<\/option>/);
+
+    const receivable = await markup(page(NewEntryPage, { tipo: 'receber' }));
+    expect(receivable).not.toContain(T.noCategoriesYet);
+    expect(receivable).toContain('Produção de fotos');
+
+    // Idempotente: abrir de novo não cria outra leva; um modelo arquivado conta como existente.
+    await getDb()
+      .update(financeCategories)
+      .set({ archivedAt: new Date() })
+      .where(eq(financeCategories.systemKey, 'producao_foto'));
+    await markup(page(FinanceSummaryPage));
+    await markup(page(NewFeePage));
+    expect(await getDb().select().from(financeCategories)).toHaveLength(created);
+  });
+
   it('owner: Resumo com vencidos (REC RED com texto), A receber com Cobrar e Registrar recebimento, parcelas aguardando data vazias', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     const client = await createClient({ name: 'Padaria Sol' });
