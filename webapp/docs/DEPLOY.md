@@ -1837,26 +1837,53 @@ cd /srv/recjota/webapp
 docker compose exec backup backup.sh once
 git pull
 docker compose config -q
-docker compose up -d --build
+docker compose build &&
+  docker compose run --rm --no-deps migrate &&
+  docker compose up -d
 docker compose ps
 ```
 
 O backup vem primeiro. O `config -q` confere o `.env` com o compose novo antes
 de reconstruir (sem mensagem = tudo certo; com mensagem, corrija o que ela diz).
-O `up -d --build` reconstrói a imagem, roda o serviço `migrate` (aplica as
-migrations novas e acerta o papel `app_recjota`; o primeiro `up` desta versão o
-cria com a `APP_DB_PASSWORD`) e só então recria o `web` e o `worker`; o worker termina os
-jobs em andamento antes de sair (até 90 s), e o `web` espera os envios de mídia e
-as exportações .zip em curso por até 60 s: o que passar disso cai no meio e
-precisa ser refeito. Atualize fora do horário de uso da agência (o mesmo vale
-para o `restart` do 10.4).
+Os três comandos seguintes vão encadeados (`&&`: cada um só roda se o anterior
+deu certo, mesmo colando o bloco inteiro de uma vez):
+
+1. O `build` reconstrói a imagem. O `web` e o `worker` continuam no ar com a
+   imagem antiga.
+2. O `run --rm --no-deps migrate` roda só o serviço `migrate`, já com a imagem
+   nova: aplica as migrations novas e acerta o papel `app_recjota` (a primeira
+   atualização desta versão o cria com a `APP_DB_PASSWORD`). O `web` e o
+   `worker` antigos continuam no ar enquanto ele roda.
+3. O `up -d` recria o `web` e o `worker` com a imagem nova (antes do `web`, o
+   `migrate` roda de novo, agora sem nada pendente). O worker termina os jobs em
+   andamento antes de sair (até 90 s), e o `web` espera os envios de mídia e as
+   exportações .zip em curso por até 60 s: o que passar disso cai no meio e
+   precisa ser refeito. Atualize fora do horário de uso da agência (o mesmo vale
+   para o `restart` do 10.4).
+
+Não troque os três por `docker compose up -d --build`: nele o compose recria o
+`web` e o `worker` com a imagem nova antes de rodar o `migrate`, e um migrate
+que falha deixa o site fora do ar até ser corrigido.
 
 - Para conferir: todos `running` (o `migrate` em `exited (0)` no
   `docker compose ps -a`), o `web` `(healthy)`, o `/api/health` 200 e
   `docker compose logs migrate | grep "Papel do app no banco conferido"`
-  mostrando a linha. Se o `up` parar com `service "migrate" didn't complete
-  successfully`, `docker compose logs migrate` diz o motivo (os containers
-  antigos continuam no ar).
+  mostrando a linha.
+- Se o `docker compose run --rm --no-deps migrate` falhar, o `up -d` não roda:
+  o `web` e o `worker` antigos continuam no ar, com a imagem antiga. A última
+  linha da saída do próprio `run` (`"level":"fatal"`) diz o motivo: a variável
+  do `.env` a corrigir (começa com "Configuração de ambiente inválida (.env)")
+  ou o problema no banco (a senha do dono ou o papel do app). As migrations
+  entram numa transação só: se uma delas falha, o banco fica como estava. Se a
+  falha veio depois delas (no papel `app_recjota`), elas já ficaram aplicadas e
+  a linha diz o que trocar. Corrija e rode de novo a partir do
+  `docker compose run --rm --no-deps migrate`. Se a correção é voltar o código,
+  siga a volta de versão abaixo.
+- Se o `up -d` parar com `service "migrate" didn't complete successfully` (o
+  migrate passou no `run` e falhou na segunda vez, por exemplo com o banco
+  reiniciando no meio), o `web` e o `worker` já foram recriados e ficam parados
+  até ele passar: `docker compose logs migrate` diz o motivo; corrija e rode
+  `docker compose up -d`.
 - Se a versão nova quebrar, volte o código para a versão anterior com o worker
   parado (`git log --oneline` mostra as versões, da mais nova para a mais antiga;
   o código da versão é o do começo da linha):
@@ -2111,7 +2138,7 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
 | `docker compose` diz `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`) | variável obrigatória vazia; a `APP_DB_PASSWORD` é nova para quem já tinha a instalação | preencha no `.env` (seção 4); a `APP_DB_PASSWORD` com o comando do 10.3, que gera e acrescenta sem mostrar a senha |
-| `docker compose up` para com `service "migrate" didn't complete successfully` | o `.env` inválido ou o banco recusou o dono das tabelas | `docker compose logs migrate`: a última linha (`fatal`) diz a variável a corrigir ou que a `POSTGRES_PASSWORD` não confere com a do volume (ela só vale na criação do volume: volte a senha antiga no `.env`); depois, `docker compose up -d` |
+| `docker compose up` para com `service "migrate" didn't complete successfully` (ou, na atualização do 10.3, o `docker compose run --rm --no-deps migrate` sai com erro) | o `.env` inválido ou o banco recusou o dono das tabelas | `docker compose logs migrate` (no 10.3, a saída do próprio `run`): a última linha (`fatal`) diz a variável a corrigir ou que a `POSTGRES_PASSWORD` não confere com a do volume (ela só vale na criação do volume: volte a senha antiga no `.env`); depois, `docker compose up -d` (no 10.3, rode de novo a partir do `run`) |
 | No log do `web`, do `worker` ou da CLI: `password authentication failed`, `role "app_recjota" does not exist` ou "O banco recusou o papel do app" | o papel do app ainda não foi criado ou a `APP_DB_PASSWORD` do `.env` mudou e o `migrate` não rodou | `docker compose run --rm --no-deps migrate` (cria o papel e acerta a senha) e `docker compose up -d` |
 | `permission denied for table …` ou "O papel do app no banco está sem permissão nas tabelas" | banco restaurado (o backup não leva as permissões) sem o `migrate` depois | `docker compose run --rm --no-deps migrate` e rode de novo o que falhou (8.4, passo 3) |
 | "não é uma URL de conexão válida" ou "a senha ou o usuário da URL tem…" | a `APP_DB_PASSWORD` (ou a `POSTGRES_PASSWORD`) tem `/`, `#`, `?`, `%`, `@`, `:` ou espaço | gere outra só com letras e números (`openssl rand -hex 24`), troque no `.env` e rode `docker compose up -d` (para a `POSTGRES_PASSWORD`, troque antes no banco: ela só vale na criação do volume) |

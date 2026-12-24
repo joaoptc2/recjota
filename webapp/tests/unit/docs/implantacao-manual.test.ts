@@ -1537,6 +1537,121 @@ function versionRollbackProblems(text: string): Problem[] {
 }
 
 /**
+ * Atualização (10.3, achado VER-04): no `docker compose up -d --build` o compose recria o `web` e o
+ * `worker` com a imagem nova (o antigo é parado e removido) antes de esperar o `migrate`
+ * (`service_completed_successfully`), e o migrate que falha ali deixa o site fora do ar. A ordem
+ * certa: a `APP_DB_PASSWORD` acrescentada antes do `git pull` (sem ela o compose novo nem lê o
+ * `.env`), o backup antes de tudo, `git pull`, `config -q`, e então `build`,
+ * `run --rm --no-deps migrate` e `up -d` num encadeamento só (`&&`: colado de uma vez, o migrate
+ * que falha não chega ao `up`). O texto de falha manda ler a saída do `run` ou o
+ * `docker compose logs migrate`, e nenhum parágrafo promete os containers antigos no ar quando o
+ * `up` para no migrate.
+ */
+function updateOrderProblems(text: string): Problem[] {
+  const { body, offset } = section(text, /^### 10\.3 /m);
+  if (body === '') {
+    return [`${DEPLOY}: falta a seção 10.3 (atualizar para uma versão nova)`];
+  }
+  const problems: Problem[] = [];
+  const at = (index: number) => `${DEPLOY}:${lineOf(text, offset + Math.max(index, 0))}`;
+  // Os comandos dos blocos de código (também os de citação, "> "), um encadeamento por linha: a
+  // linha que termina em && continua na seguinte.
+  const statements: Array<{ index: number; commands: string[] }> = [];
+  let fenced = false;
+  let position = 0;
+  let pending: { index: number; text: string } | null = null;
+  for (const raw of body.split('\n')) {
+    const line = raw.replace(/^>\s?/, '');
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+    } else if (fenced && line.trim() !== '') {
+      const current: { index: number; text: string } = pending ?? { index: position, text: '' };
+      current.text = `${current.text} ${line.trim()}`.trim();
+      if (/&&\s*$/.test(line)) {
+        pending = current;
+      } else {
+        pending = null;
+        statements.push({
+          index: current.index,
+          commands: current.text.split('&&').map((command) => command.trim()),
+        });
+      }
+    }
+    position += raw.length + 1;
+  }
+  const find = (pattern: RegExp, from = 0) =>
+    statements.findIndex(
+      (statement, index) =>
+        index >= from && statement.commands.some((command) => pattern.test(command)),
+    );
+  const pull = find(/^git pull$/);
+  if (pull < 0) {
+    return [`${at(0)}: o 10.3 não tem o git pull da versão nova`];
+  }
+  const pullAt = statements[pull]?.index ?? 0;
+  const password = find(/printf '\\nAPP_DB_PASSWORD=/);
+  if (password < 0 || password > pull) {
+    problems.push(
+      `${at(pullAt)}: a APP_DB_PASSWORD não é acrescentada antes do git pull (sem ela todo docker compose da versão nova para)`,
+    );
+  }
+  const backup = find(/^docker compose exec backup backup\.sh once$/);
+  if (backup < 0 || backup > pull) {
+    problems.push(`${at(pullAt)}: o backup do banco não vem antes do git pull`);
+  }
+  const config = find(/^docker compose config -q$/, pull);
+  if (config < 0) {
+    problems.push(`${at(pullAt)}: falta o docker compose config -q depois do git pull`);
+  }
+  const up = find(/^docker compose up\b/, pull);
+  const chain = statements[up]?.commands ?? [];
+  const chainAt = statements[up]?.index ?? pullAt;
+  const upCommand = chain.findIndex((command) => /^docker compose up\b/.test(command));
+  if (up < 0) {
+    problems.push(`${at(pullAt)}: o 10.3 não sobe a versão nova (docker compose up -d)`);
+  } else if (/\s--build\b/.test(chain[upCommand] ?? '')) {
+    problems.push(
+      `${at(chainAt)}: "${chain[upCommand]}" recria o web e o worker antes do migrate: se ele falhar, o site fica fora do ar (use build, run --rm --no-deps migrate e up -d, encadeados por &&)`,
+    );
+  } else {
+    const build = chain.findIndex((command) => /^docker compose build$/.test(command));
+    const migrate = chain.findIndex((command) => MIGRATE_WITHOUT_SITE.test(command));
+    if (migrate < 0 || migrate > upCommand) {
+      problems.push(
+        `${at(chainAt)}: o migrate não roda sozinho (docker compose run --rm --no-deps migrate) antes do up -d, no mesmo encadeamento (&&): o up recria o web e o worker antes de saber se as migrations passaram`,
+      );
+    }
+    if (build < 0 || (migrate >= 0 && build > migrate) || build > upCommand) {
+      problems.push(
+        `${at(chainAt)}: o docker compose build não vem antes do migrate, no mesmo encadeamento (&&): o migrate rodaria com a imagem antiga`,
+      );
+    }
+  }
+  const prose = body.replace(/```[\s\S]*?```/g, (block) => block.replace(/[^\n]/g, ' '));
+  if (
+    !/\bSe\s+o\s+`docker compose run --rm --no-deps migrate`\s+falhar\b[\s\S]{0,400}?\bweb\b[\s\S]{0,40}?\bworker\b[\s\S]{0,40}?continuam\s+no\s+ar/.test(
+      prose,
+    ) ||
+    !/\bsaída do próprio `run`|docker compose logs migrate/.test(prose)
+  ) {
+    problems.push(
+      `${at(chainAt)}: o 10.3 não diz o que fazer se o migrate falhar (a saída do run ou docker compose logs migrate) nem que o web e o worker antigos continuam no ar`,
+    );
+  }
+  for (const paragraph of prose.split(/\n\s*\n|\n(?=- )/)) {
+    if (
+      /didn't\s+complete\s+successfully/.test(paragraph) &&
+      /antigos\s+continuam\s+no\s+ar/.test(paragraph)
+    ) {
+      problems.push(
+        `${at(prose.indexOf(paragraph))}: promete os containers antigos no ar quando o up para no migrate (o compose já recriou o web e o worker)`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
  * "Recomeçar do zero" (6.9): a reimportação traz cada post como estava no Laravel, e o que o
  * sistema novo publicou voltaria "Agendado" ou "Aguardando cliente". Então, sempre (com ou sem o
  * worker já ligado): o worker parado e a lista do `posts:before-restore --desde=importacao` antes
@@ -2671,6 +2786,10 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
     ]).toEqual([]);
   });
 
+  it('a atualização (10.3) acrescenta a APP_DB_PASSWORD antes do git pull, faz o backup antes de tudo e roda o migrate sozinho (build, run --rm --no-deps migrate e up -d encadeados) antes de recriar o web e o worker', () => {
+    expect(updateOrderProblems(deployText)).toEqual([]);
+  });
+
   it('o recomeçar do zero guarda a lista antes do dropdb, zera o Redis e só libera o worker depois do posts:after-restore, do posts:due e de uma trava; nenhuma trava aceita "não seria publicado"', () => {
     expect([...startOverProblems(deployText), ...lenientTravaProblems(deployText)]).toEqual([]);
   });
@@ -3675,6 +3794,88 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       'Os papéis mudados ficam fora da lista:',
     );
     expect(restoreOrderProblems(other)).toHaveLength(1);
+  });
+
+  it('atualização (10.3, VER-04): up -d --build, migrate depois do up ou fora do encadeamento, build depois do migrate, backup ou APP_DB_PASSWORD depois do git pull, sem o que fazer se o migrate falhar e a promessa dos containers antigos no ar com o up parado no migrate são citados', () => {
+    const at = (problems: Problem[]) => problems.map((problem) => problem.replace(/:\d+:/, ':N:'));
+    const mutate = (from: string | RegExp, to: string) => {
+      const changed = deployText.replace(from, to);
+      expect(changed).not.toBe(deployText);
+      return at(updateOrderProblems(changed));
+    };
+    const chain = [
+      'docker compose build &&',
+      '  docker compose run --rm --no-deps migrate &&',
+      '  docker compose up -d',
+    ].join('\n');
+    expect(deployText).toContain(chain);
+    const notAlone = `${DEPLOY}:N: o migrate não roda sozinho (docker compose run --rm --no-deps migrate) antes do up -d, no mesmo encadeamento (&&): o up recria o web e o worker antes de saber se as migrations passaram`;
+    const buildLate = `${DEPLOY}:N: o docker compose build não vem antes do migrate, no mesmo encadeamento (&&): o migrate rodaria com a imagem antiga`;
+    // O procedimento de antes do VER-04: up -d --build, e a falha do migrate prometendo os
+    // containers antigos no ar.
+    expect(
+      mutate(chain, 'docker compose up -d --build').concat(
+        mutate(
+          /- Se o `up -d` parar com `service "migrate" didn't complete successfully`[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n/,
+          '- Se o `up` parar com `service "migrate" didn\'t complete successfully`, `docker compose logs migrate` diz o motivo (os containers antigos continuam no ar).\n',
+        ),
+      ),
+    ).toEqual([
+      `${DEPLOY}:N: "docker compose up -d --build" recria o web e o worker antes do migrate: se ele falhar, o site fica fora do ar (use build, run --rm --no-deps migrate e up -d, encadeados por &&)`,
+      `${DEPLOY}:N: promete os containers antigos no ar quando o up para no migrate (o compose já recriou o web e o worker)`,
+    ]);
+    // O migrate depois do up, ou numa linha à parte (colado de uma vez, o up roda mesmo com o
+    // migrate falhando).
+    expect(
+      mutate(
+        chain,
+        'docker compose build &&\n  docker compose up -d &&\n  docker compose run --rm --no-deps migrate',
+      ),
+    ).toEqual([notAlone]);
+    expect(
+      mutate(
+        chain,
+        'docker compose build &&\n  docker compose run --rm --no-deps migrate\ndocker compose up -d',
+      ),
+    ).toEqual([notAlone, buildLate]);
+    expect(
+      mutate(
+        chain,
+        'docker compose run --rm --no-deps migrate &&\n  docker compose build &&\n  docker compose up -d',
+      ),
+    ).toEqual([buildLate]);
+    // O backup e a APP_DB_PASSWORD depois do git pull.
+    expect(
+      mutate(
+        'docker compose exec backup backup.sh once\ngit pull\n',
+        'git pull\ndocker compose exec backup backup.sh once\n',
+      ),
+    ).toEqual([`${DEPLOY}:N: o backup do banco não vem antes do git pull`]);
+    const passwordLate = `${DEPLOY}:N: a APP_DB_PASSWORD não é acrescentada antes do git pull (sem ela todo docker compose da versão nova para)`;
+    const withoutQuotedPassword = deployText.replace(
+      /printf '\\nAPP_DB_PASSWORD=%s\\n'/,
+      "printf 'APP_DB_PASSWORD=%s'",
+    );
+    expect(withoutQuotedPassword).not.toBe(deployText);
+    expect(at(updateOrderProblems(withoutQuotedPassword))).toEqual([passwordLate]);
+    const passwordAfterPull = withoutQuotedPassword.replace(
+      'docker compose exec backup backup.sh once\ngit pull\n',
+      'docker compose exec backup backup.sh once\ngit pull\nprintf \'\\nAPP_DB_PASSWORD=%s\\n\' "$(openssl rand -hex 24)" >> .env\n',
+    );
+    expect(passwordAfterPull).not.toBe(withoutQuotedPassword);
+    expect(at(updateOrderProblems(passwordAfterPull))).toEqual([passwordLate]);
+    // Sem o que fazer se o migrate falhar.
+    expect(
+      mutate(
+        /- Se o `docker compose run --rm --no-deps migrate` falhar[\s\S]*?siga a volta de versão abaixo\.\n/,
+        '',
+      ),
+    ).toEqual([
+      `${DEPLOY}:N: o 10.3 não diz o que fazer se o migrate falhar (a saída do run ou docker compose logs migrate) nem que o web e o worker antigos continuam no ar`,
+    ]);
+    expect(updateOrderProblems('### 10.4 Reiniciar\n')).toEqual([
+      `${DEPLOY}: falta a seção 10.3 (atualizar para uma versão nova)`,
+    ]);
   });
 
   it('volta de versão e teste mensal: git checkout de uma versão, 10.3 sem git reset --hard, sem conferir a migration, sem mandar seguir o 8.4 inteiro (ou só um passo dele, ou com um up -d no ramo com migration), e createdb recjota_teste sem o dropdb --if-exists antes são citados', () => {
