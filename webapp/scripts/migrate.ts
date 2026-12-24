@@ -20,7 +20,7 @@ import { pushConfigWarning } from '@/server/push/config';
  * superusuário nem como dono das tabelas, então não desliga os gatilhos de prova do comercial.
  *
  * Depois de aplicar, com a tabela `users` vazia, imprime no stdout o link do
- * primeiro acesso com a chave de instalação (`docker compose logs web`).
+ * primeiro acesso com a chave de instalação (`docker compose logs migrate`).
  */
 
 const WAIT_TIMEOUT_MS = Number(process.env.DATABASE_WAIT_TIMEOUT_MS ?? 120_000);
@@ -179,7 +179,8 @@ async function main(): Promise<void> {
 
 /**
  * A linha `fatal` do `.env` inválido: as variáveis e o que corrigir, numa linha só (a última de
- * `docker compose logs web`), sem a frase do banco — o problema não está no Postgres. Só nomes,
+ * `docker compose logs migrate`, e também de `logs web` e `logs worker`, que rodam o `--wait-only`
+ * no entrypoint), sem a frase do banco — o problema não está no Postgres. Só nomes,
  * mensagens e dicas do esquema (nunca o valor de uma variável).
  */
 function envFailureMessage(error: EnvValidationError): string {

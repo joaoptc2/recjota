@@ -57,7 +57,10 @@ describe('/primeiro-acesso exige a chave de instalação', () => {
     const page = await renderPage({});
     expect(findElements(page, FirstOwnerForm)).toHaveLength(0);
     const text = textOf(page);
-    expect(text).toContain('docker compose logs web');
+    // O link sai no serviço migrate (o web só espera o banco com o papel do app e não imprime o
+    // link): mandar procurar no log do web deixava o operador sem o link (VER-05).
+    expect(text).toContain('docker compose logs migrate | grep "Primeiro acesso"');
+    expect(text).not.toContain('docker compose logs web');
     expect(text).toContain('create-owner.js');
   });
 

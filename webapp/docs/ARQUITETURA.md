@@ -367,7 +367,7 @@ Diferenças em relação ao Laravel, e por quê:
 - **Chave de instalação do `/primeiro-acesso`** (diferença do Laravel): no
   Laravel o instalador também era aberto, mas o operador o executava logo
   após o upload, configurando ambiente e banco pela própria web. Aqui o
-  entrypoint aplica as migrations e o banco já nasce pronto e exposto; o
+  serviço `migrate` aplica as migrations na subida e o banco já nasce pronto e exposto; o
   Caddy emite o certificado na hora e o domínio aparece nos logs de
   Certificate Transparency, que robôs acompanham justamente para tomar
   instaladores recém-publicados. Por isso a tela e a Server Action exigem
@@ -376,7 +376,7 @@ Diferenças em relação ao Laravel, e por quê:
   estável entre reinícios e processos, nada no banco, inútil assim que existe
   usuário). Sem chave, a página não mostra o formulário e diz onde achar o
   link; chave errada na Server Action → 404 sem criar nada. O link completo
-  sai no stdout do `migrate` (`docker compose logs web`, e no
+  sai no stdout do serviço `migrate` (`docker compose logs migrate`, e no
   `npm run db:migrate` em desenvolvimento) enquanto `users` estiver vazia, e
   no `create-owner --link`. Um só caminho em todos os ambientes. O CLI
   `create-owner` não pede chave (quem o roda já está no servidor). O
@@ -1112,9 +1112,14 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   ou cabeçalho aparecer no log. O logger da
   aplicação faz o mesmo nas strings (`sanitizeString`, inclusive `chave=`).
 - **CLIs na imagem:** `dist/cli.js` (manutenção), `dist/import-laravel.js`
-  (importação do Laravel), `dist/create-owner.js` e `dist/migrate.js`, no
-  bundle do worker, rodam com `docker compose run --rm --no-deps worker node
-  /app/worker/dist/<script>.js …` ou `docker compose exec worker …`. O job
+  (importação do Laravel) e `dist/create-owner.js`, no bundle do worker, rodam
+  com o papel do app: `docker compose run --rm --no-deps worker node
+  /app/worker/dist/<script>.js …` ou `docker compose exec worker …`. O
+  `dist/migrate.js` roda só pelo serviço `migrate` (`docker compose run --rm
+  --no-deps migrate`, ou a cada `docker compose up -d`), o único que recebe a
+  conexão do dono: no `worker` e no `web`, `MIGRATION_DATABASE_URL` e
+  `POSTGRES_PASSWORD` vêm vazias e o `migrate.js` recusaria as migrations
+  (`migrateWithoutOwner`, `src/server/db/access-errors.ts`). O job
   `docker` do CI roda a ajuda das duas primeiras na imagem e confere os códigos
   de saída (sem equivalente = 3; importador sem `LARAVEL_*` = 1).
 - **Caddy fixado em `caddy:2.11.9`** (compose, CI e `scripts/check-caddy-logs.sh`, a mesma tag
@@ -1445,7 +1450,7 @@ Diferenças em relação ao Laravel (`docs/paridade/telas.md`), e por quê:
   para o CLI). `/primeiro-acesso` responde 404 quando há usuário. O
   formulário só aparece com a chave de instalação (`?chave=`, seção 4.1),
   reenviada num campo oculto e conferida de novo pela Server Action; sem
-  ela, a página explica onde achar o link (`docker compose logs web`) ou
+  ela, a página explica onde achar o link (`docker compose logs migrate`) ou
   como usar o `create-owner`. Na casca das telas públicas (`GuestShell`),
   sem e-mail de suporte salvo nem no `.env`, o rodapé diz "Precisa de
   ajuda? Fale com a agência que convidou você." (no Laravel o `mailto:`
@@ -8753,8 +8758,9 @@ passo D4b (seção 32), que cumpriu os contratos do fim desta seção.
   `banco-*.sql.gz`. `personal_access_tokens` não existe no Laravel (sem Sanctum: nenhuma
   migration a cria). Um teste confere que toda tabela do DDL do Laravel entra ou tem o motivo.
 - **Sem flag de substituir (decisão):** o importador só roda em banco vazio. Para recomeçar, a
-  mensagem manda apagar e recriar o banco (`dropdb`/`createdb` no container do Postgres, o web
-  reaplica as migrations ao subir) — nada de apagar tabela por tabela. O guia manda importar
+  mensagem manda apagar e recriar o banco (`dropdb`/`createdb` no container do Postgres e
+  `docker compose run --rm --no-deps migrate`, que recria as tabelas sem subir o site) — nada de
+  apagar tabela por tabela. O guia manda importar
   antes de abrir a tela de primeiro acesso.
 
 ### Segredos
@@ -8788,7 +8794,8 @@ conhecida, URL com senha errada e chave errada.
 Sem equivalente (código 3, com a explicação): `queue-drain`/`queue:work` (o worker é
 permanente), `cache-clear`/`optimize:clear` e `cache-build`/`optimize` (sem cache de
 configuração), `schedule-run`/`schedule:run` (os agendadores vivem no worker), `backup`
-(`docker compose exec backup backup.sh once`), `migrate` (o web aplica ao subir), `sync-roles`
+(`docker compose exec backup backup.sh once`), `migrate` (o serviço `migrate` aplica a cada
+`docker compose up -d`; à mão, `docker compose run --rm --no-deps migrate`), `sync-roles`
 e as rotinas do agendador. Esses aceitam e ignoram as opções de sempre do Laravel
 (`backup:database --reter=14`, `tokens:refresh --dias=10`, `approvals:remind --horas=24`…): a
 resposta é a explicação com o código 3, nunca "opção inválida". Códigos de saída: 0 feito, 1
@@ -8884,8 +8891,9 @@ compose é de interpolação do arquivo, não do container); no passo 11, `shred
    `.env` do Laravel e o fuso das sessões do MySQL de produção, rodando no phpMyAdmin do Laravel
    `SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP());` (é o valor
    de `LARAVEL_DB_TIME_ZONE`).
-4. Na VPS: `docker compose up -d postgres redis web` (o web aplica as migrations; o worker fica
-   parado); **não** abrir a tela de primeiro acesso.
+4. Na VPS: `docker compose up -d postgres redis web` (o serviço `migrate` roda antes do web,
+   aplica as migrations e cria o papel `app_recjota`; o worker fica parado); **não** abrir a tela
+   de primeiro acesso.
 5. MariaDB temporário com o dump, na rede do compose:
    `docker run -d --name laravel-mysql --network <projeto>_default -e MARIADB_ROOT_PASSWORD=<senha>
    -e MARIADB_DATABASE=laravel -v "$PWD/laravel.sql:/docker-entrypoint-initdb.d/laravel.sql:ro"
@@ -9402,7 +9410,9 @@ qualquer tamanho de mídia.
     para aplicar as migrations entre o banco restaurado (ou reimportado) e o `posts:after-restore`
     — o link revogado, a pessoa desativada e a conta desconectada valiam de novo nesse intervalo.
     Agora as migrations saem de `docker compose run --rm --no-deps worker node
-    /app/worker/dist/migrate.js` (o site continua parado), o after-restore roda, e só depois da
+    /app/worker/dist/migrate.js` (o site continua parado; com o papel de runtime, AUD-03, virou
+    `docker compose run --rm --no-deps migrate`, o único serviço com a conexão do dono), o
+    after-restore roda, e só depois da
     trava sobem o `web` e o `worker`; a mensagem do importador (o "Recomeçar do zero" e as
     migrations que faltam) diz o mesmo. A checagem da documentação recusa qualquer subida do site
     (`up`/`start`/`restart` de `web` ou `caddy`, ou `up` sem serviço) entre o `dropdb` e a trava e

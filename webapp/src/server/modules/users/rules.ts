@@ -125,6 +125,6 @@ export const MESSAGES = Object.freeze({
   firstOwnerUnavailable:
     'O primeiro acesso já foi feito: o proprietário da agência já existe. Entre pela tela de login.',
   firstAccessKeyInvalid:
-    'Este link de primeiro acesso está incompleto ou não confere. Abra o link exibido no log do servidor (docker compose logs web) ou crie o proprietário pela linha de comando (create-owner).',
+    'Este link de primeiro acesso está incompleto ou não confere. Abra o link exibido no log do serviço que prepara o banco (docker compose logs migrate) ou crie o proprietário pela linha de comando (create-owner).',
   firstOwnerCreated: 'Instalação concluída. Entre com o e-mail e a senha que você acabou de criar.',
 });

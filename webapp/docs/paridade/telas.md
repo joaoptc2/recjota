@@ -1019,7 +1019,7 @@ itens TELAS-NNN para o teste de paridade saber o que mudou de propósito.
    do Laravel; o mesmo caso de uso existe no CLI (`npm run create-owner`).
    **Diferença registrada (§4.1):** a tela e a Server Action exigem a chave
    de instalação (`?chave=`, derivada da APP_KEY), cujo link sai no log do
-   start (`docker compose logs web`) e no `create-owner --link`. Motivo: o
+   serviço `migrate` (`docker compose logs migrate`) e no `create-owner --link`. Motivo: o
    banco já nasce migrado e o domínio aparece nos logs de Certificate
    Transparency assim que o Caddy emite o certificado, e um robô que
    chegasse antes do operador viraria proprietário. Sem chave a página não

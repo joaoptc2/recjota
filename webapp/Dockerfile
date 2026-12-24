@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.7
 #
-# Imagem única do Recjota WebApp, usada pelos serviços `web` e `worker` do
-# docker-compose.yml:
+# Imagem única do Recjota WebApp, usada pelos serviços `web`, `worker` e
+# `migrate` do docker-compose.yml:
 #   /app/web     servidor Next.js standalone (node server.js)
 #   /app/worker  worker BullMQ e CLIs empacotados (dist/*.js) + node_modules
 #                de produção para os pacotes nativos marcados como external
-#   /app/worker/drizzle  migrations aplicadas pelo entrypoint
+#   /app/worker/drizzle  migrations aplicadas pelo serviço migrate do compose (migrate.js --wait)
 #
 #   docker build -t recjota-webapp .
 

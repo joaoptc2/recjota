@@ -6,13 +6,13 @@ import { ROUTES } from '@/shared/routes';
 /**
  * Chave de instalação do `/primeiro-acesso` (docs/ARQUITETURA.md, seção 4.1).
  *
- * O container aplica as migrations no start e o banco já nasce pronto e
- * exposto: sem uma chave, quem abrisse o site antes do operador (robôs que
+ * O serviço `migrate` do compose aplica as migrations na subida, antes do web, e o banco já
+ * nasce pronto e exposto: sem uma chave, quem abrisse o site antes do operador (robôs que
  * acompanham os logs de Certificate Transparency fazem isso em minutos)
  * criaria o proprietário. A chave é um HMAC fixo derivado da APP_KEY:
  * estável entre reinícios e entre processos (web, worker, CLI), sem guardar
  * nada no banco, e inútil assim que existe qualquer usuário. O link com a
- * chave sai no stdout do `migrate` (`docker compose logs web`) e no
+ * chave sai no stdout do serviço `migrate` (`docker compose logs migrate`) e no
  * `create-owner --link`.
  */
 

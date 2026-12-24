@@ -47,9 +47,10 @@ export default async function FirstAccessPage({ searchParams }: { searchParams: 
         </Alert>
         <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
           <p>
-            O link aparece no log do servidor quando o sistema sobe. No servidor, rode{' '}
-            <code className="break-all">docker compose logs web | grep "Primeiro acesso"</code> e
-            abra o endereço mostrado.
+            O link aparece no log do serviço que prepara o banco quando o sistema sobe. No servidor,
+            rode{' '}
+            <code className="break-all">docker compose logs migrate | grep "Primeiro acesso"</code>{' '}
+            e abra o endereço mostrado.
           </p>
           <p>
             Se preferir, crie o proprietário pela linha de comando:{' '}
