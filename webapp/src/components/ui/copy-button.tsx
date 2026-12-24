@@ -35,6 +35,12 @@ export interface CopyButtonProps {
   copiedMessage?: string;
   /** Rótulo do campo que aparece quando a cópia automática não deu. */
   fallbackLabel?: string;
+  /**
+   * Quando o texto já está à vista na tela (o código Pix na caixa, a linha digitável): a cópia
+   * automática que não deu mostra só este aviso ("Toque e segure no código acima para copiar."),
+   * sem repetir o texto num campo.
+   */
+  manualMessage?: string;
   className?: string;
   variant?: 'secondary' | 'primary' | 'ghost';
   /** Rótulo acessível completo ("Copiar link de Dra. Ana"). */
@@ -79,6 +85,7 @@ export function CopyButton({
   resolveText,
   copiedMessage = 'Copiado.',
   fallbackLabel = 'Texto para copiar',
+  manualMessage,
   className,
   variant = 'secondary',
   'aria-label': ariaLabel,
@@ -160,7 +167,12 @@ export function CopyButton({
             {outcome.message}
           </p>
         )}
-        {outcome?.kind === 'manual' && (
+        {outcome?.kind === 'manual' && manualMessage !== undefined && (
+          <p className="mt-1 text-xs text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
+            {manualMessage}
+          </p>
+        )}
+        {outcome?.kind === 'manual' && manualMessage === undefined && (
           <div className="mt-2 min-w-0">
             <label htmlFor={fieldId} className="block text-xs font-medium">
               {fallbackLabel}

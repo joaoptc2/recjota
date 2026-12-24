@@ -45,8 +45,11 @@ describe('navegação do painel e do portal', () => {
       // Divergência: no Laravel Arquivos era "em breve"; na Fase 2 virou Fotos, as galerias do
       // cliente (ESPEC-FASES-2-4 A.18 e F.2.4).
       ['Fotos', '/portal/galerias', 'galleries'],
+      // Fase 4 (ESPEC-FASES-2-4 A.18, B20, B25 e H.2.6): cobranças, Pix e notas do cliente, ícone
+      // Wallet (o mesmo do Financeiro da agência), entre Fotos e Contratos.
+      ['Pagamentos', '/portal/pagamentos', 'finance'],
       // Fase 3 (ESPEC-FASES-2-4 A.18, B20 e B25): orçamentos e contratos do cliente, ícone
-      // Signature, depois de Fotos (Pagamentos entra entre os dois na Fase 4).
+      // Signature, depois de Pagamentos.
       ['Contratos', '/portal/contratos', 'contracts'],
       ['Relatórios', '/portal/relatorios', 'reports'],
       ['Solicitações', null, 'briefs'],
@@ -56,6 +59,11 @@ describe('navegação do painel e do portal', () => {
     expect(
       contracts !== undefined && isNavItemActive(contracts, '/portal/contratos/orcamentos/01JABC'),
     ).toBe(true);
+    const payments = PORTAL_NAV.find((item) => item.key === 'payments');
+    expect(payments !== undefined && 'menuOnly' in payments && payments.menuOnly).toBe(true);
+    expect(payments !== undefined && isNavItemActive(payments, '/portal/pagamentos/01JABC')).toBe(
+      true,
+    );
     const [home] = PORTAL_NAV;
     expect(isNavItemActive(home, '/portal')).toBe(true);
     expect(isNavItemActive(home, '/portal/aprovacoes')).toBe(false);
@@ -89,8 +97,9 @@ describe('navegação do painel e do portal', () => {
   });
 
   it('barra inferior do portal: disponíveis primeiro, na ordem original (TELAS-037)', () => {
-    // Decisão I2 (ESPEC-FASES-2-4 A.18): Fotos na barra; Contratos e Relatórios ficam no menu do
-    // desktop (Contratos é `menuOnly`: nunca entra, nem quando sobra vaga).
+    // Decisão I2 (ESPEC-FASES-2-4 A.18 e E.1): Fotos na barra; Pagamentos, Contratos e Relatórios
+    // ficam no menu do desktop (Pagamentos e Contratos são `menuOnly`: nunca entram, nem quando
+    // sobra vaga).
     expect(portalBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
       'Seu painel',
       'Calendário',
@@ -118,6 +127,14 @@ describe('navegação do painel e do portal', () => {
       (item) => item.key === 'home' || item.key === 'contracts',
     );
     expect(portalBottomNav(onlyHomeAndContracts).map((item) => item.label)).toEqual(['Seu painel']);
+    // O mesmo para Pagamentos (só o client_admin, `finance.portal`): o caminho no celular é o
+    // cartão do "Seu painel" e o link discreto.
+    const onlyHomePaymentsAndContracts = PORTAL_NAV.filter(
+      (item) => item.key === 'home' || item.key === 'payments' || item.key === 'contracts',
+    );
+    expect(portalBottomNav(onlyHomePaymentsAndContracts).map((item) => item.label)).toEqual([
+      'Seu painel',
+    ]);
   });
 
   it('título do cabeçalho do celular = item ativo ou o texto padrão', () => {
