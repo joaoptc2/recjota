@@ -1,8 +1,16 @@
 import 'server-only';
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import type { DbOrTx, Transaction } from '@/server/db/client';
-import { commercialEvents } from '@/server/db/schema';
+import {
+  commercialEvents,
+  commercialLeads,
+  contractSigners,
+  contracts,
+  contractVersions,
+  quoteAcceptances,
+  quotes,
+} from '@/server/db/schema';
 import { ConflictError } from '@/server/lib/errors';
 import { dbClock } from '@/server/lib/evidence';
 import { CommercialActorKind, type CommercialEventType } from '@/shared/enums';
@@ -10,6 +18,7 @@ import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import {
   CHAIN_GENESIS,
   type ChainEvent,
+  type ChainHead,
   type ChainVerification,
   canonicalJson,
   chainHash,
@@ -218,16 +227,82 @@ export function chainEventOf(row: CommercialEventRow): ChainEvent {
   };
 }
 
+type TrailAnchor = { hash: string; seq?: number };
+
 /**
- * Confere a trilha de um documento (o selo "Trilha íntegra", a página de evidências). `anchors`
- * são os `event_hash` gravados no aceite e nos signatários: o último evento apagado só aparece por
- * elas.
+ * O que a trilha de um documento precisa conter, gravado fora dela (C16, achado C15-02): a cabeça
+ * (`trail_seq`/`trail_hash` do orçamento, do contrato ou do contato, que o banco avança a cada
+ * evento) e os `event_hash` do aceite (orçamento) e dos signatários de todas as versões
+ * (contrato). Documento que não existe mais (excluído) não tem cabeça: a conferência fica só
+ * com a cadeia.
+ */
+export async function commercialTrailAnchors(
+  db: DbOrTx,
+  documentKey: string,
+): Promise<{ head: ChainHead | undefined; anchors: TrailAnchor[] }> {
+  const separator = documentKey.indexOf(':');
+  const kind = documentKey.slice(0, separator);
+  const ulid = documentKey.slice(separator + 1);
+  if (kind === 'quote') {
+    const [row] = await db
+      .select({ id: quotes.id, seq: quotes.trailSeq, hash: quotes.trailHash })
+      .from(quotes)
+      .where(eq(quotes.ulid, ulid))
+      .limit(1);
+    if (row === undefined) {
+      return { head: undefined, anchors: [] };
+    }
+    const accepted = await db
+      .select({ hash: quoteAcceptances.eventHash })
+      .from(quoteAcceptances)
+      .where(eq(quoteAcceptances.quoteId, row.id));
+    return { head: { seq: row.seq, hash: row.hash }, anchors: accepted };
+  }
+  if (kind === 'contract') {
+    const [row] = await db
+      .select({ id: contracts.id, seq: contracts.trailSeq, hash: contracts.trailHash })
+      .from(contracts)
+      .where(eq(contracts.ulid, ulid))
+      .limit(1);
+    if (row === undefined) {
+      return { head: undefined, anchors: [] };
+    }
+    const signed = await db
+      .select({ hash: contractSigners.eventHash })
+      .from(contractSigners)
+      .innerJoin(contractVersions, eq(contractVersions.id, contractSigners.contractVersionId))
+      .where(and(eq(contractVersions.contractId, row.id), isNotNull(contractSigners.eventHash)));
+    return {
+      head: { seq: row.seq, hash: row.hash },
+      anchors: signed.map((signer) => ({ hash: signer.hash as string })),
+    };
+  }
+  if (kind === 'lead') {
+    const [row] = await db
+      .select({ seq: commercialLeads.trailSeq, hash: commercialLeads.trailHash })
+      .from(commercialLeads)
+      .where(eq(commercialLeads.ulid, ulid))
+      .limit(1);
+    return { head: row === undefined ? undefined : { seq: row.seq, hash: row.hash }, anchors: [] };
+  }
+  return { head: undefined, anchors: [] };
+}
+
+/**
+ * Confere a trilha de um documento (o selo "Trilha íntegra", a página de evidências). Sempre com
+ * as âncoras gravadas fora dela (`commercialTrailAnchors`: a cabeça do documento, o aceite, os
+ * signatários) — sem elas, apagar o último evento passava despercebido (C15-02). `anchors` soma
+ * outras, se quem chama tiver.
  */
 export async function verifyCommercialTrail(
   db: DbOrTx,
   documentKey: string,
-  anchors: ReadonlyArray<{ hash: string; seq?: number }> = [],
+  anchors: ReadonlyArray<TrailAnchor> = [],
 ): Promise<ChainVerification> {
   const rows = await listCommercialEvents(db, documentKey);
-  return verifyChain(rows.map(chainEventOf), { anchors });
+  const stored = await commercialTrailAnchors(db, documentKey);
+  return verifyChain(rows.map(chainEventOf), {
+    anchors: [...stored.anchors, ...anchors],
+    head: stored.head,
+  });
 }

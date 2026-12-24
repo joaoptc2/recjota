@@ -10,7 +10,12 @@ x-app-environment: &app-environment
   APP_URL: "https://${APP_DOMAIN:?defina APP_DOMAIN no .env, por exemplo app.suaagencia.com.br}"
   # Vazio no .env = smtp (envio real). MAIL_DRIVER=log no .env só de propósito.
   MAIL_DRIVER: "${MAIL_DRIVER:-smtp}"
-  DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
+  # O app conecta com o papel app_recjota, só de leitura e escrita (sem superusuário e sem ser dono
+  # das tabelas): por essa conexão não dá para desligar as proteções dos comprovantes do comercial.
+  # O migrate.js usa o dono (MIGRATION_DATABASE_URL, o POSTGRES_USER), aplica as migrations e cria ou
+  # atualiza o app_recjota com a senha APP_DB_PASSWORD (ARQUITETURA §37, DEPLOY.md seção 4).
+  DATABASE_URL: "postgres://app_recjota:${APP_DB_PASSWORD:?defina APP_DB_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
+  MIGRATION_DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
   REDIS_URL: redis://redis:6379
   STORAGE_PATH: /data/storage
   BACKUP_PATH: /data/backups

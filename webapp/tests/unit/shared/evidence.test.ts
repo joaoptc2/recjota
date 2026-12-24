@@ -167,6 +167,33 @@ describe('cadeia de hash (Fase 3)', () => {
     expect(result).toMatchObject({ reason: 'hash', seq: 2 });
   });
 
+  it('cabeça gravada (C16): o último elo tem de ser ela; apagar o fim, sobrar elo ou cabeça vazia com cadeia aparecem', () => {
+    const chain = buildChain(payloads);
+    const last = chain[3] as ChainEvent;
+    const head = { seq: last.seq, hash: last.hash };
+    expect(verifyChain(chain, { head })).toEqual({ ok: true, length: 4, lastHash: last.hash });
+    // O fim apagado: a cadeia que sobra é íntegra, mas não chega à cabeça.
+    expect(verifyChain(chain.slice(0, 3), { head })).toEqual({
+      ok: false,
+      reason: 'anchor',
+      index: -1,
+      seq: null,
+    });
+    // Um elo a mais que a cabeça (cabeça não avançou) também não passa.
+    expect(
+      verifyChain(chain, { head: { seq: 3, hash: (chain[2] as ChainEvent).hash } }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'anchor',
+    });
+    // Cabeça vazia: só a cadeia vazia confere.
+    expect(verifyChain([], { head: { seq: null, hash: null } }).ok).toBe(true);
+    expect(verifyChain(chain, { head: { seq: null, hash: null } }).ok).toBe(false);
+    expect(verifyChain([], { head })).toMatchObject({ ok: false, reason: 'anchor' });
+    // Sem cabeça informada, o comportamento antigo (só a cadeia) continua.
+    expect(verifyChain(chain.slice(0, 3)).ok).toBe(true);
+  });
+
   it('reordenar ou apagar um evento do meio quebra a cadeia', () => {
     const chain = buildChain(payloads);
     const reordered = [chain[0], chain[2], chain[1], chain[3]] as ChainEvent[];

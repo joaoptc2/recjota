@@ -8,6 +8,7 @@ import { getDb } from '@/server/db/client';
 import { clients, quoteAcceptances, quotes, quoteVersions } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { dbClock } from '@/server/lib/evidence';
+import { logger } from '@/server/lib/logger';
 import { memoizePerRequest } from '@/server/lib/request-memo';
 import { agencyDateBr, agencyDateTimeBr, COMMERCIAL_ROUTES } from '@/shared/commercial-view';
 import { AcceptanceChannel, QuoteStatus, QuoteVersionStatus } from '@/shared/enums';
@@ -267,7 +268,8 @@ function portalStatusOfState(state: PortalQuoteDetail['state']): PortalQuoteStat
 /**
  * `/portal/contratos/orcamentos/<ulid>`: inexistente ou rascunho → 404; de outro cliente → 403
  * (policy). O documento só aparece se conferir com o `content_sha256` do envio (senão, o aviso
- * do C6: "o documento não confere com o registro").
+ * do C6: "o documento não confere com o registro", sem "Aceitar orçamento" e com o alerta
+ * `commercial_integrity` no log; C16, achado C15-05).
  */
 export const loadPortalQuotePage = memoizePerRequest(
   async (ctx: RequestContext, quoteUlid: string): Promise<PortalQuotePage> => {
@@ -277,9 +279,15 @@ export const loadPortalQuotePage = memoizePerRequest(
       detail.documentHtml !== null &&
       detail.contentSha256 !== null &&
       sha256Hex(detail.documentHtml) === detail.contentSha256;
+    if (!intact && detail.documentHtml !== null) {
+      logger.error(
+        { quote_ulid: detail.quoteUlid, alert: 'commercial_integrity' },
+        'Comercial: o documento guardado do orçamento não confere com o content_sha256 do envio',
+      );
+    }
     const status = portalStatusOfState(detail.state);
     return {
-      detail,
+      detail: intact ? detail : { ...detail, canAccept: false, consentTexts: null },
       eyebrow: quoteEyebrowOf(detail),
       statusLabel: PORTAL_QUOTE_STATUS_LABELS[status],
       documentHtml: intact ? detail.documentHtml : null,

@@ -299,8 +299,8 @@ docker compose build
   `docker image ls recjota-webapp` mostra a imagem `latest`.
 - Se parar por falta de memória (`Killed`, `exit code 137`): crie o swap
   (passo 2.7) e rode de novo.
-- Se acusar `defina POSTGRES_PASSWORD no .env` (ou `APP_DOMAIN`, `ACME_EMAIL`):
-  falta preencher o `.env` (seção 4).
+- Se acusar `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`, `APP_DOMAIN`,
+  `ACME_EMAIL`): falta preencher o `.env` (seção 4).
 
 ---
 
@@ -333,7 +333,7 @@ estiver errada, o `web` não sobe e o log diz qual é e como corrigir
 (`docker compose logs web`).
 
 Ordem: preencha primeiro as obrigatórias (✱) — o compose não constrói nem sobe
-sem `APP_DOMAIN`, `ACME_EMAIL` e `POSTGRES_PASSWORD` —, construa a imagem
+sem `APP_DOMAIN`, `ACME_EMAIL`, `POSTGRES_PASSWORD` e `APP_DB_PASSWORD` —, construa a imagem
 (seção 3) e só então gere as chaves VAPID, que usam a imagem.
 
 ### Geradores usados abaixo
@@ -341,6 +341,7 @@ sem `APP_DOMAIN`, `ACME_EMAIL` e `POSTGRES_PASSWORD` —, construa a imagem
 ```bash
 openssl rand -base64 32    # APP_KEY
 openssl rand -hex 24       # POSTGRES_PASSWORD
+openssl rand -hex 24       # APP_DB_PASSWORD (outra execução, outro valor)
 openssl rand -hex 16       # IG_WEBHOOK_VERIFY_TOKEN
 ```
 
@@ -379,6 +380,15 @@ Docker:
   vazia. Defina antes da primeira subida: depois, o Postgres já criou o banco
   com ela.
 - `POSTGRES_DB` — Nome do banco. Deixe `recjota`.
+- `APP_DB_PASSWORD` ✱ — Senha do papel `app_recjota`, com que o `web` e o
+  `worker` conectam ao banco. Gere com `openssl rand -hex 24` (outro valor, não
+  a `POSTGRES_PASSWORD`). Esse papel só lê e grava dados: não é superusuário nem
+  dono das tabelas, então quem tiver a conexão do app não consegue desligar as
+  proteções dos comprovantes do Comercial (aceite, assinatura e trilha). O
+  `POSTGRES_USER` continua sendo o dono: é com ele que o `web` aplica as
+  migrations ao subir (e o `migrate.js` da restauração, seção 8.4), cria ou
+  atualiza o `app_recjota` com esta senha e dá a ele as permissões. Para trocar
+  a senha: mude no `.env` e rode `docker compose up -d web worker`.
 - `BACKUP_TIME` — Horário do backup diário do banco, em UTC (`02:30` = 23:30 de
   Brasília).
 - `BACKUP_RETENTION_DAYS` — Quantos dias de backup ficam no volume (padrão 14).
@@ -386,8 +396,11 @@ Docker:
 Banco, Redis e arquivos — no Docker o compose define estas (deixe como estão no
 `.env`; elas só valem fora do Docker):
 
-- `DATABASE_URL` — No Docker: o serviço `postgres` com o usuário, a senha e o
-  banco acima.
+- `DATABASE_URL` — No Docker: o serviço `postgres` com o papel `app_recjota`, a
+  `APP_DB_PASSWORD` e o banco acima.
+- `MIGRATION_DATABASE_URL` — No Docker: o mesmo banco com o `POSTGRES_USER` e a
+  `POSTGRES_PASSWORD` (o dono), usado só pelo `migrate.js`. Fora do Docker, vazia:
+  as migrations usam a `DATABASE_URL`.
 - `DATABASE_POOL_MAX` — Conexões por processo (padrão 10). Não precisa mudar.
 - `REDIS_URL` — No Docker: o serviço `redis`.
 - `REDIS_PREFIX` — Prefixo das chaves no Redis. Deixe `recjota`.
@@ -2011,7 +2024,7 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
-| `docker compose` diz `defina POSTGRES_PASSWORD no .env` | variável obrigatória vazia | preencha no `.env` (seção 4) |
+| `docker compose` diz `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`) | variável obrigatória vazia | preencha no `.env` (seção 4) |
 | `docker compose` avisa `The "…" variable is not set. Defaulting to a blank string.` | um valor do `.env` tem `$` sem aspas simples (uma senha, por exemplo): o compose cortou o valor ali | ponha o valor entre aspas simples no `.env` (seção 4) e rode `docker compose up -d` |
 | O `web` fica reiniciando (`Restarting`) ou `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web`: a última linha (`fatal`) com "Configuração de ambiente inválida (.env)" diz qual variável corrigir (depois, `docker compose up -d`); sem ela, `docker compose ps postgres redis` |
 | O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |

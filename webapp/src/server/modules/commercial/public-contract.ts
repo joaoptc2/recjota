@@ -445,6 +445,8 @@ export async function requestSignatureCode(
         throw stateError(locked.state);
       }
       const { contract, version, signer } = locked.context;
+      // Documento que não confere com o hash do envio não é assinado (C16, C15-05).
+      assertContractIntegrity(contract, version);
       const number = documentNumberOf('contract', contract) as string;
       const payload = signaturePayloadOf(data, {
         signer,

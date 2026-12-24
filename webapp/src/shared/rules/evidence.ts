@@ -217,15 +217,26 @@ export type ChainVerification =
       seq: number | null;
     };
 
+/** A cabeça gravada fora da cadeia: `seq` e `hash` do último elo (nulos = cadeia vazia). */
+export interface ChainHead {
+  seq: number | null;
+  hash: string | null;
+}
+
 /**
  * Confere a cadeia na ordem dada (a da coluna `seq`): o primeiro elo tem `seq` 1 e `prevHash`
  * nulo; cada um tem o `seq` seguinte, o `prevHash` igual ao `hash` do anterior e o `hash`
  * recalculado do `payload`. `anchors` são hashes que precisam estar na cadeia (com o `seq`
- * esperado, quando informado): é como se descobre o último evento apagado.
+ * esperado, quando informado): é como se descobre o último evento apagado. `head` (C16) é a
+ * cabeça gravada no documento: o último elo tem de ser exatamente ela (nem a menos, nem a mais);
+ * cabeça vazia exige cadeia vazia. Diferença na cabeça responde `anchor`.
  */
 export function verifyChain(
   events: readonly ChainEvent[],
-  options: { anchors?: ReadonlyArray<{ hash: string; seq?: number }> } = {},
+  options: {
+    anchors?: ReadonlyArray<{ hash: string; seq?: number }>;
+    head?: ChainHead;
+  } = {},
 ): ChainVerification {
   let previous: ChainEvent | null = null;
   for (let index = 0; index < events.length; index++) {
@@ -255,6 +266,16 @@ export function verifyChain(
         event.hash === anchor.hash && (anchor.seq === undefined || event.seq === anchor.seq),
     );
     if (found === undefined) {
+      return { ok: false, reason: 'anchor', index: -1, seq: null };
+    }
+  }
+  if (options.head !== undefined) {
+    const last = previous as ChainEvent | null;
+    const headMatches =
+      last === null
+        ? options.head.seq === null && options.head.hash === null
+        : options.head.seq === last.seq && options.head.hash === last.hash;
+    if (!headMatches) {
       return { ok: false, reason: 'anchor', index: -1, seq: null };
     }
   }
