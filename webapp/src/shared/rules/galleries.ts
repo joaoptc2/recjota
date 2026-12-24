@@ -86,6 +86,19 @@ export function formatFileSize(bytes: number): string {
   return `${String(rounded).replace('.', ',')} ${units[unit]}`;
 }
 
+/**
+ * Espaço livre que o .zip exige antes de ser pedido (F.5.2): a estimativa × 1,1 mais a reserva de
+ * disco. Sem reserva informada vale a de produção (`zipDiskReserveBytes`, 5 GiB); só o servidor
+ * do e2e passa outra (`E2E_GALLERY_ZIP_DISK_RESERVE_BYTES`, que o env.ts recusa em produção), para a
+ * suíte não depender do disco livre da máquina.
+ */
+export function zipRequiredFreeBytes(
+  estimatedBytes: number,
+  reserveBytes: number = GALLERY_LIMITS.zipDiskReserveBytes,
+): number {
+  return estimatedBytes * 1.1 + reserveBytes;
+}
+
 /** Maior arquivo do .zip em ZIP64 (acima de 4 GiB o arquivo precisa do formato estendido). */
 export const ZIP64_THRESHOLD_BYTES = 4 * 1024 ** 3;
 

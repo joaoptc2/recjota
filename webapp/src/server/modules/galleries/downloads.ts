@@ -19,7 +19,7 @@ import {
   mediaAssets,
 } from '@/server/db/schema';
 import { enqueue, JobName, jobIdFor } from '@/server/jobs/queues';
-import { getEnv } from '@/server/lib/env';
+import { type Env, getEnv } from '@/server/lib/env';
 import {
   ConflictError,
   describeWait,
@@ -42,6 +42,7 @@ import {
   galleryDeliverySource,
   ZIP64_THRESHOLD_BYTES,
   zipEntryName,
+  zipRequiredFreeBytes,
 } from '@/shared/rules/galleries';
 import { type GalleryAccess, resolveGalleryActor } from './access';
 import { recordGalleryEvent } from './activity';
@@ -226,6 +227,16 @@ function nothingToZip(linkOnly: number, agency: boolean, agencyName: string): Co
   );
 }
 
+/**
+ * Reserva de disco livre do .zip além da estimativa: a de produção (5 GiB, `GALLERY_LIMITS`), salvo
+ * no servidor do e2e (`E2E_GALLERY_ZIP_DISK_RESERVE_BYTES`, que o env.ts recusa em produção).
+ */
+export function zipDiskReserveBytes(
+  value: Pick<Env, 'E2E_GALLERY_ZIP_DISK_RESERVE_BYTES'> = getEnv(),
+): number {
+  return value.E2E_GALLERY_ZIP_DISK_RESERVE_BYTES ?? GALLERY_LIMITS.zipDiskReserveBytes;
+}
+
 /** Bytes livres no volume do `STORAGE_PATH`. */
 export async function storageFreeBytes(): Promise<number> {
   const info = await statfs(getEnv().STORAGE_PATH);
@@ -318,9 +329,10 @@ export async function requestGalleryZip(
     log.warn({ err: error }, 'Espaço em disco ilegível para o .zip da galeria');
     free = 0;
   }
-  if (free < estimated * 1.1 + GALLERY_LIMITS.zipDiskReserveBytes) {
+  const required = zipRequiredFreeBytes(estimated, zipDiskReserveBytes());
+  if (free < required) {
     log.warn(
-      { gallery_ulid: gallery.ulid, estimated, free },
+      { gallery_ulid: gallery.ulid, estimated, free, required },
       'Sem espaço em disco para montar o .zip da galeria',
     );
     throw new ServiceUnavailableError(GALLERY_MESSAGES.zipNoDisk(agency));

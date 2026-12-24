@@ -7,6 +7,7 @@ import {
   E2E_APP_KEY,
   E2E_BACKUP_PATH,
   E2E_FAKE_APIS_PORT,
+  E2E_GALLERY_ZIP_DISK_RESERVE_BYTES,
   E2E_OWNER_DATABASE_URL,
   E2E_PORT,
   E2E_REDIS_URL,
@@ -102,6 +103,9 @@ const E2E_VAPID = e2eVapidKeys();
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // Depois dos webServers e antes do primeiro teste: para a suíte com a mensagem de quanto
+  // liberar se o disco do STORAGE_PATH do e2e estiver abaixo do mínimo (tests/e2e/disk-guard.ts).
+  globalSetup: './tests/e2e/global-setup.ts',
   // Pasta de rastros por porta: o Playwright esvazia a pasta de saída no início de cada
   // execução, e duas execuções simultâneas na mesma pasta apagavam os rastros uma da outra
   // (ENOENT ao fechar o contexto). A 3100 mantém o "test-results" de sempre.
@@ -190,6 +194,10 @@ export default defineConfig({
         MS_CLIENT_ID: '00000000-0000-0000-0000-0000000e2e00',
         MS_CLIENT_SECRET: 'e2e-segredo-da-microsoft',
         INTEGRATIONS_FAKE_BASE_URL: `http://127.0.0.1:${E2E_FAKE_APIS_PORT}`,
+        // Reserva de disco do .zip das galerias (tests/e2e/run-env.ts): 64 MiB em vez dos 5 GiB de
+        // produção, para os specs do .zip não dependerem do disco livre da máquina. Só loopback:
+        // em produção de verdade o env.ts recusa a variável e a reserva fica nos 5 GiB.
+        E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: String(E2E_GALLERY_ZIP_DISK_RESERVE_BYTES),
         // Domínio do site (ARQUITETURA §33, tests/e2e/site-dominio.spec.ts): o mesmo servidor
         // aberto por http://127.0.0.1:<porta> é o "domínio do site" (só a página inicial; o resto vai
         // para o APP_URL, http://localhost:<porta>). Os demais specs usam o localhost e não mudam.

@@ -87,3 +87,19 @@ export const E2E_APP_KEY = 'ZTJlLW9ubHktYXBwLWtleS1yZWNqb3RhLTMyLWJ5dGU=';
 
 /** Prefixo do Redis do e2e (o `REDIS_PREFIX` do servidor e do worker). */
 export const E2E_REDIS_URL = process.env.E2E_REDIS_URL ?? 'redis://127.0.0.1:63799';
+
+/**
+ * Reserva de disco livre do .zip das galerias no servidor do e2e (`E2E_GALLERY_ZIP_DISK_RESERVE_BYTES`
+ * do env.ts, recusada em produção). A de produção é 5 GiB (`GALLERY_LIMITS.zipDiskReserveBytes`):
+ * com ela os specs que pedem o .zip falhavam com "O servidor está sem espaço…" em qualquer máquina
+ * com menos de ~5 GiB livres. Os .zip do e2e têm poucos KB; 64 MiB ainda exercita a conta
+ * (estimativa × 1,1 + reserva) de verdade, sem depender do disco da máquina.
+ */
+export const E2E_GALLERY_ZIP_DISK_RESERVE_BYTES = 64 * 1024 ** 2;
+
+/**
+ * Espaço livre mínimo no disco do STORAGE_PATH para o e2e começar (tests/e2e/global-setup.ts): a
+ * reserva do .zip acima mais folga para o que a suíte grava (mídias enviadas, provas, .zip, PDFs e
+ * backups, poucos MB por execução). Abaixo disto os specs falhariam no meio com erro de disco.
+ */
+export const E2E_MIN_FREE_BYTES = E2E_GALLERY_ZIP_DISK_RESERVE_BYTES + 256 * 1024 ** 2;

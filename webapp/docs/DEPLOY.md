@@ -535,6 +535,9 @@ Importação do Laravel (só no dia da troca, **fora** deste `.env`):
 Só testes automatizados:
 
 - `INTEGRATIONS_FAKE_BASE_URL` — Deixe vazia. Em produção o valor é recusado.
+- `E2E_GALLERY_ZIP_DISK_RESERVE_BYTES` — Deixe vazia. Só o e2e a usa (troca a
+  reserva de disco do .zip das galerias); em produção o valor é recusado e a
+  reserva fica fixa em 5 GiB.
 
 ---
 

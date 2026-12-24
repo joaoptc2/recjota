@@ -205,6 +205,45 @@ describe('parseEnv', () => {
     expect(parseEnv({}).INTEGRATIONS_FAKE_BASE_URL).toBeUndefined();
   });
 
+  it('E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: produção recusa a troca da reserva do .zip; o e2e (build de produção em loopback) e o desenvolvimento aceitam', () => {
+    const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
+    const real = { ...production, APP_URL: 'https://app.agencia.com.br' };
+    // Produção de verdade: nem a reserva pequena do e2e nem zero; a recusa é erro de boot.
+    for (const value of ['67108864', '0', String(10 * 1024 ** 4)]) {
+      const refused = expectInvalid(
+        { ...real, E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: value },
+        'E2E_GALLERY_ZIP_DISK_RESERVE_BYTES',
+      );
+      expect(refused.message).toMatch(
+        /E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: não pode ser usada em produção: a reserva de disco do \.zip das galerias é fixa em 5 GiB\. Como corrigir: só para testes/,
+      );
+    }
+    // Vazia (como no .env.example) vale em produção: fica de fora e a reserva é a constante.
+    expect(parseEnv(real).E2E_GALLERY_ZIP_DISK_RESERVE_BYTES).toBeUndefined();
+    expect(
+      parseEnv({ ...real, E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: ' ' })
+        .E2E_GALLERY_ZIP_DISK_RESERVE_BYTES,
+    ).toBeUndefined();
+    // O servidor do e2e: build de produção com APP_URL de loopback.
+    expect(
+      parseEnv({
+        ...production,
+        APP_URL: 'http://localhost:4410',
+        E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: '67108864',
+      }).E2E_GALLERY_ZIP_DISK_RESERVE_BYTES,
+    ).toBe(64 * 1024 ** 2);
+    expect(
+      parseEnv({ E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: '0' }).E2E_GALLERY_ZIP_DISK_RESERVE_BYTES,
+    ).toBe(0);
+    // Só bytes inteiros e não negativos.
+    for (const value of ['-1', '1.5', '64MB', 'abc']) {
+      expectInvalid(
+        { E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: value },
+        'E2E_GALLERY_ZIP_DISK_RESERVE_BYTES',
+      );
+    }
+  });
+
   it('avisa no start de produção sobre APP_URL de loopback e MAIL_DRIVER=log', () => {
     const production = { NODE_ENV: 'production', APP_KEY: VALID_KEY };
     expect(

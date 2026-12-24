@@ -10870,6 +10870,15 @@ muda).
 
 - Constantes em `GALLERY_LIMITS` (7 dias do .zip, 8 GiB, reserva de 5 GiB, 90 dias da prova, 1.000
   fotos por galeria), sem variável de ambiente nova (D19 da ESPEC; variáveis ficam para "Depois").
+  A única exceção é só de teste (achado FINAL-02): `E2E_GALLERY_ZIP_DISK_RESERVE_BYTES` troca a
+  reserva do .zip no servidor do e2e (o `playwright.config.ts` passa 64 MiB), porque com os 5 GiB
+  os specs do .zip falhavam com "O servidor está sem espaço…" em toda máquina com menos de ~5 GiB
+  livres. Vale como a `INTEGRATIONS_FAKE_BASE_URL` (seção 24): o `env.ts` recusa no boot em
+  produção de verdade (`NODE_ENV=production` com `APP_URL` fora de loopback), onde a reserva fica
+  nos 5 GiB (`tests/unit/lib/env.test.ts`); a conta "estimativa × 1,1 + reserva" é
+  `zipRequiredFreeBytes` (`tests/unit/galleries/delivery.test.ts`). O `globalSetup` do Playwright
+  (`tests/e2e/disk-guard.ts`) para a suíte antes do primeiro teste se o disco do STORAGE_PATH do
+  e2e tiver menos que essa reserva mais 256 MiB, dizendo quanto liberar.
 - `src/server/modules/public-links/tokens.ts` mínimo (G3): só emitir, ler e montar a URL; o resto
   do link (estados, cookie) é de cada área.
 - O ULID do item nunca é o da mídia (o cliente não recebe o ULID de uma mídia da biblioteca); das

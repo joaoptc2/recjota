@@ -12,6 +12,7 @@ import {
   mediaAssets,
 } from '@/server/db/schema';
 import { getQueue, JobName, jobIdFor, QueueName } from '@/server/jobs/queues';
+import { resetEnvCache } from '@/server/lib/env';
 import { ConflictError, ServiceUnavailableError } from '@/server/lib/errors';
 import { enterGallery } from '@/server/modules/galleries/access';
 import { attachUploadedItem } from '@/server/modules/galleries/actions/items';
@@ -307,6 +308,58 @@ describe('.zip das fotos liberadas', () => {
         { freeBytes: PLENTY },
       ),
     ).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it('espaço em disco: recusa abaixo de estimativa × 1,1 + 5 GiB e aceita a partir dela; a reserva do e2e troca só os 5 GiB (FINAL-02)', async () => {
+    const GiB = 1024 ** 3;
+    const MiB = 1024 ** 2;
+    const noDiskLog = 'Sem espaço em disco para montar o .zip da galeria';
+
+    /** A conta que o pedido fez (do log da recusa com o disco zerado). */
+    async function requiredFor(access: Parameters<typeof requestGalleryZip>[0]) {
+      const log = captureLogger();
+      const refused = await requestGalleryZip(access, {
+        freeBytes: async () => 0,
+        logger: log.logger,
+      }).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ServiceUnavailableError);
+      const [line] = log.withMessage(noDiskLog);
+      return { estimated: Number(line?.estimated), required: Number(line?.required) };
+    }
+
+    // Reserva de produção (sem a variável): 5 GiB.
+    const prod = await scenario();
+    const prodAccess = { kind: 'session' as const, ctx: prod.ctx, galleryUlid: prod.gallery.ulid };
+    const prodNeed = await requiredFor(prodAccess);
+    expect(prodNeed.estimated).toBeGreaterThan(0);
+    expect(prodNeed.required).toBe(prodNeed.estimated * 1.1 + 5 * GiB);
+    const prodBoundary = Math.ceil(prodNeed.required);
+    const short = await requestGalleryZip(prodAccess, {
+      freeBytes: async () => prodBoundary - 1,
+      logger: captureLogger().logger,
+    }).catch((error: unknown) => error);
+    expect(short).toBeInstanceOf(ServiceUnavailableError);
+    expect((short as Error).message).toMatch(/^O servidor está sem espaço para montar o arquivo/);
+    const accepted = await requestGalleryZip(prodAccess, { freeBytes: async () => prodBoundary });
+    expect(accepted.status).toBe(GalleryDownloadStatus.Pending);
+
+    // Servidor do e2e: a reserva vem da variável (64 MiB) e o mesmo disco, bem abaixo de 5 GiB, basta.
+    vi.stubEnv('E2E_GALLERY_ZIP_DISK_RESERVE_BYTES', String(64 * MiB));
+    resetEnvCache();
+    const e2e = await scenario();
+    const e2eAccess = { kind: 'session' as const, ctx: e2e.ctx, galleryUlid: e2e.gallery.ulid };
+    const e2eNeed = await requiredFor(e2eAccess);
+    expect(e2eNeed.required).toBe(e2eNeed.estimated * 1.1 + 64 * MiB);
+    const e2eBoundary = Math.ceil(e2eNeed.required);
+    expect(e2eBoundary).toBeLessThan(5 * GiB);
+    await expect(
+      requestGalleryZip(e2eAccess, {
+        freeBytes: async () => e2eBoundary - 1,
+        logger: captureLogger().logger,
+      }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableError);
+    const e2eAccepted = await requestGalleryZip(e2eAccess, { freeBytes: async () => e2eBoundary });
+    expect(e2eAccepted.status).toBe(GalleryDownloadStatus.Pending);
   });
 
   it('dois pedidos ao mesmo tempo viram um pedido e um job', async () => {

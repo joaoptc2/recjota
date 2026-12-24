@@ -52,6 +52,8 @@ const HINTS: Record<string, string> = {
   PLAYWRIGHT_CHROMIUM_PATH: 'informe o caminho do executável do Chromium, ex.: /usr/bin/chromium',
   INTEGRATIONS_FAKE_BASE_URL:
     'só para testes: deixe vazio em produção (o sistema fala direto com graph.instagram.com e os demais provedores); fora dela, use um endereço local, ex.: http://127.0.0.1:4100',
+  E2E_GALLERY_ZIP_DISK_RESERVE_BYTES:
+    'só para testes: deixe vazio em produção (lá a reserva de disco do .zip das galerias é fixa em 5 GiB); fora dela, informe os bytes como número inteiro, ex.: 67108864 (64 MiB)',
 };
 
 /**
@@ -248,6 +250,14 @@ const envShape = {
   // `<base>/<host>/<caminho>` (src/server/integrations/endpoints.ts). Recusada em produção de
   // verdade e fora do loopback: quem recebe estas chamadas recebe o client_secret e os tokens.
   INTEGRATIONS_FAKE_BASE_URL: fromEnv(z.url({ protocol: /^https?$/ }).optional()),
+
+  // Só testes (e2e): troca a reserva de disco livre que o .zip das galerias exige além da
+  // estimativa (5 GiB, `GALLERY_LIMITS.zipDiskReserveBytes`, decisão D19), para a suíte não
+  // depender do disco da máquina (o playwright.config.ts passa 64 MiB). Recusada em produção de
+  // verdade, como a de cima: lá a reserva é a constante. Vazia = a reserva de produção.
+  E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: fromEnv(
+    z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  ),
 };
 
 /** Nomes de todas as variáveis reconhecidas (documentadas no .env.example). */
@@ -265,6 +275,14 @@ export function isLoopbackUrl(url: string): boolean {
 }
 
 /**
+ * Produção de verdade: o build de produção fora do loopback. O e2e roda o mesmo build com
+ * `APP_URL` de loopback (o servidor local), e é só ali que os ajustes de teste valem em produção.
+ */
+export function isRealProduction(value: { NODE_ENV: string; APP_URL: string }): boolean {
+  return value.NODE_ENV === 'production' && !isLoopbackUrl(value.APP_URL);
+}
+
+/**
  * Por que a troca dos hosts das APIs externas é recusada (ou `null` quando vale). Só um
  * endereço de loopback (o servidor falso do e2e, na mesma máquina) e nunca em produção de
  * verdade: o build de produção só a aceita com `APP_URL` de loopback, que é o servidor local
@@ -278,7 +296,7 @@ export function fakeIntegrationsProblem(
   if (!isLoopbackUrl(url)) {
     return 'só aceita um endereço local (localhost, 127.0.0.1 ou ::1): as chamadas levam o segredo do app e os tokens';
   }
-  if (value.NODE_ENV === 'production' && !isLoopbackUrl(value.APP_URL)) {
+  if (isRealProduction(value)) {
     return 'não pode ser usada em produção: os provedores (Instagram, Google, Microsoft) têm endereço fixo';
   }
   return null;
@@ -310,6 +328,14 @@ const envSchema = z
       if (problem !== null) {
         ctx.addIssue({ code: 'custom', path: ['INTEGRATIONS_FAKE_BASE_URL'], message: problem });
       }
+    }
+    if (value.E2E_GALLERY_ZIP_DISK_RESERVE_BYTES !== undefined && isRealProduction(value)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['E2E_GALLERY_ZIP_DISK_RESERVE_BYTES'],
+        message:
+          'não pode ser usada em produção: a reserva de disco do .zip das galerias é fixa em 5 GiB',
+      });
     }
     if (value.APP_KEY === undefined) {
       if (value.NODE_ENV === 'production') {

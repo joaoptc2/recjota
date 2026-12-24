@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { parseEnv } from '@/server/lib/env';
 import { startsDownload } from '@/server/modules/galleries/delivery';
+import { zipDiskReserveBytes } from '@/server/modules/galleries/downloads';
 import { weakEntityTag } from '@/server/modules/galleries/http';
 import {
   formatFileSize,
+  GALLERY_LIMITS,
   GALLERY_MESSAGES,
   galleryDeliverySource,
   galleryFirstName,
+  zipRequiredFreeBytes,
 } from '@/shared/rules/galleries';
 import { gallerySubmittedPush } from '@/shared/rules/push';
 import { retryZipResolvedMessage } from '@/shared/rules/system-health';
@@ -180,5 +184,40 @@ describe('textos do .zip para o cliente: o que aconteceu e o que fazer (revisão
     expect(GALLERY_MESSAGES.zipLinksNotice(2)).toContain('2 vídeos vêm');
     expect(GALLERY_MESSAGES.zipLinksNotice(2)).toContain('não entram');
     expect(GALLERY_MESSAGES.zipOnlyLinks).toContain('Toque em Baixar');
+  });
+});
+
+describe('disco livre que o .zip exige (F.5.2): estimativa × 1,1 + reserva', () => {
+  const GiB = 1024 ** 3;
+  const MiB = 1024 ** 2;
+
+  it('a reserva padrão é a de produção, 5 GiB; com outra reserva (o e2e) a conta é a mesma', () => {
+    expect(GALLERY_LIMITS.zipDiskReserveBytes).toBe(5 * GiB);
+    expect(zipRequiredFreeBytes(0)).toBe(5 * GiB);
+    expect(zipRequiredFreeBytes(1000)).toBe(1100 + 5 * GiB);
+    expect(zipRequiredFreeBytes(2 * GiB)).toBeCloseTo(2.2 * GiB + 5 * GiB, 0);
+    expect(zipRequiredFreeBytes(1000, 64 * MiB)).toBe(1100 + 64 * MiB);
+    expect(zipRequiredFreeBytes(1000, 0)).toBe(1100);
+  });
+
+  it('produção de verdade fica nos 5 GiB; só o servidor do e2e (loopback) troca a reserva', () => {
+    const production = {
+      NODE_ENV: 'production',
+      APP_KEY: Buffer.alloc(32, 1).toString('base64'),
+    };
+    expect(
+      zipDiskReserveBytes(parseEnv({ ...production, APP_URL: 'https://app.agencia.com.br' })),
+    ).toBe(5 * GiB);
+    expect(
+      zipDiskReserveBytes(
+        parseEnv({
+          ...production,
+          APP_URL: 'http://localhost:4410',
+          E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: String(64 * MiB),
+        }),
+      ),
+    ).toBe(64 * MiB);
+    expect(zipDiskReserveBytes(parseEnv({}))).toBe(5 * GiB);
+    expect(zipDiskReserveBytes({ E2E_GALLERY_ZIP_DISK_RESERVE_BYTES: 0 })).toBe(0);
   });
 });
