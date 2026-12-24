@@ -27,9 +27,16 @@ import { getEnv, resetEnvCache } from '@/server/lib/env';
 import { CLI_TEXT, EXIT, runCli } from '@/server/modules/cli/commands';
 import { quoteDocumentKey, verifyCommercialTrail } from '@/server/modules/commercial/events';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
-import { FinanceEventSource, FinanceEventType, RoleName } from '@/shared/enums';
+import { FinanceEventSource, FinanceEventType, LeadStatus, RoleName } from '@/shared/enums';
 import { FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
 import { contextFor } from '../../helpers/auth';
+import {
+  createContract,
+  createLead,
+  createQuote,
+  createQuoteAcceptance,
+  createSentQuote,
+} from '../../helpers/commercial';
 import { acceptedQuote, contractWorld, signedContract } from '../../helpers/contract-flow';
 import { quoteIdent, resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
@@ -318,6 +325,162 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       [signed.contractUlid],
     );
     expect(Number(left.rows[0]?.n)).toBe(2);
+  });
+
+  it('VER-03: o papel do app não tira o documento numerado do dono (cliente, contato, orçamento, aceite) nem apaga o contato convertido para levar o contrato assinado em cascata', async () => {
+    const world = await contractWorld();
+    const signed = await signedContract(world);
+    const [signedQuote] = (
+      await getPool().query<{ id: string }>(
+        'select quote_id as id from contracts where ulid = $1',
+        [signed.contractUlid],
+      )
+    ).rows;
+    // Os descartáveis: cliente e contato que o papel do app pode apagar (o contato não virou
+    // cliente; o cliente não tem nada), um orçamento em rascunho e um aceite de outro orçamento.
+    const throwaway = await createClient({ name: 'Cliente descartável' });
+    const openLead = await createLead();
+    const draft = await createQuote({ clientId: world.client.id });
+    const other = await createSentQuote({ clientId: throwaway.id });
+    const otherAcceptance = await createQuoteAcceptance({
+      quote: other.quote,
+      version: other.version,
+    });
+    // Contato que virou cliente, com o orçamento numerado e aceito (lead_id e client_id) e o
+    // contrato numerado com a assinatura do contratante.
+    const convertedClient = await createClient({ name: 'Clínica Convertida' });
+    const convertedLead = await createLead({
+      status: LeadStatus.Converted,
+      convertedClientId: convertedClient.id,
+      convertedAt: new Date(),
+    });
+    const leadQuote = await createSentQuote({
+      leadId: convertedLead.id,
+      clientId: convertedClient.id,
+    });
+    const leadAcceptance = await createQuoteAcceptance({
+      quote: leadQuote.quote,
+      version: leadQuote.version,
+    });
+    const leadContract = await createContract({
+      quote: leadQuote.quote,
+      acceptance: leadAcceptance,
+      columns: { numberYear: 2026, numberSeq: 9001 },
+    });
+    await getPool().query(
+      `update contract_signers set status = 'signed', signed_at = now() where id = $1`,
+      [leadContract.signers[1]?.id],
+    );
+    // Orçamento numerado só do contato não convertido (sem cliente) e um do contato convertido que
+    // já tem outro cliente: o cliente só entra pela conversão, e quem já tem cliente não troca.
+    const leadOnly = await createSentQuote({ leadId: openLead.id });
+    const stray = await createSentQuote({ leadId: convertedLead.id, clientId: throwaway.id });
+
+    const user = `rjt_ver03_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    try {
+      // O orçamento aceito e o contrato assinado não vão para o cliente descartável.
+      await refusedWith(
+        app.query('update quotes set client_id = $2 where id = $1', [
+          signedQuote?.id,
+          throwaway.id,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update contracts set client_id = $2 where ulid = $1', [
+          signed.contractUlid,
+          throwaway.id,
+        ]),
+        'P0001',
+      );
+      // Nem para um contato que o app apaga (o orçamento iria junto pela chave lead_id).
+      await refusedWith(
+        app.query('update quotes set lead_id = $2 where id = $1', [signedQuote?.id, openLead.id]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update quotes set lead_id = null where id = $1', [leadQuote.quote.id]),
+        'P0001',
+      );
+      // O contrato não troca de orçamento nem de aceite (rascunho apagável, aceite de outro).
+      await refusedWith(
+        app.query('update contracts set quote_id = $2 where ulid = $1', [
+          signed.contractUlid,
+          draft.id,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update contracts set quote_id = $2, quote_acceptance_id = $3 where ulid = $1', [
+          signed.contractUlid,
+          other.quote.id,
+          otherAcceptance.id,
+        ]),
+        'P0001',
+      );
+      // O orçamento do contato convertido não muda de cliente, e o contato convertido não sai
+      // sozinho nem troca de cliente (sairia com o cliente descartável).
+      await refusedWith(
+        app.query('update quotes set client_id = $2 where id = $1', [
+          leadQuote.quote.id,
+          throwaway.id,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update quotes set client_id = $2 where id = $1', [
+          leadOnly.quote.id,
+          throwaway.id,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update quotes set client_id = $2 where id = $1', [
+          stray.quote.id,
+          convertedClient.id,
+        ]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('delete from commercial_leads where id = $1', [convertedLead.id]),
+        'P0001',
+      );
+      await refusedWith(
+        app.query('update commercial_leads set converted_client_id = $2 where id = $1', [
+          convertedLead.id,
+          throwaway.id,
+        ]),
+        'P0001',
+      );
+      // Orçamento sem número (rascunho) continua livre, e o app apaga o que é dele apagar.
+      await app.query('update quotes set client_id = $2 where id = $1', [draft.id, throwaway.id]);
+      await app.query('delete from clients where id = $1', [throwaway.id]);
+      await app.query('delete from commercial_leads where id = $1', [openLead.id]);
+    } finally {
+      await app.end();
+    }
+    const signedLeft = await getPool().query<{ ulid: string; signed: string }>(
+      `select c.ulid, count(s.id) filter (where s.signed_at is not null)::text as signed
+         from contracts c
+         join contract_versions v on v.contract_id = c.id
+         left join contract_signers s on s.contract_version_id = v.id
+        where c.ulid = any($1::text[])
+        group by c.ulid order by c.ulid`,
+      [[signed.contractUlid, leadContract.contract.ulid]],
+    );
+    expect(Object.fromEntries(signedLeft.rows.map((row) => [row.ulid, row.signed]))).toEqual({
+      [signed.contractUlid]: '2',
+      [leadContract.contract.ulid]: '1',
+    });
+    const [kept] = await getDb()
+      .select({ clientId: quotes.clientId, leadId: quotes.leadId })
+      .from(quotes)
+      .where(eq(quotes.id, leadQuote.quote.id));
+    expect(kept).toEqual({ clientId: convertedClient.id, leadId: convertedLead.id });
   });
 
   it('VER-01: a exclusão LGPD pelo papel do app (clients:erase e a tela) exclui o cliente com contrato assinado, título com recebimento e histórico do financeiro, e limpa só o histórico dele', async () => {

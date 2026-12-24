@@ -37,10 +37,12 @@ import { convertedLeadConflict, findLeadByUlid, leadRecord } from '../lead-recor
  * - `mode: 'link'`: leva o contato para um cliente que já existe e que a pessoa alcança
  *   (`clientPolicy.view`); cliente arquivado → 404, como em todo o webapp.
  * - Ordem das travas (G.5.2): contato `FOR UPDATE` → orçamentos dele `FOR UPDATE` (por id) →
- *   cliente novo (ou o existente `FOR KEY SHARE`) → `quotes.client_id` → `client_user` do
- *   responsável (se pedido e se ele é gestor ou criador: owner e admin já veem todos) → contato
- *   `converted`. Na mesma transação: auditoria do contato (com o `client_id`, que a exclusão LGPD
- *   do cliente usa) e o evento `lead.converted`.
+ *   cliente novo (ou o existente `FOR KEY SHARE`) → contato `converted` (a linha já travada no
+ *   começo) → `quotes.client_id` → `client_user` do responsável (se pedido e se ele é gestor ou
+ *   criador: owner e admin já veem todos). O contato vira cliente antes dos orçamentos porque o
+ *   banco só deixa o orçamento numerado ganhar cliente quando o contato dele já é desse cliente
+ *   (gatilho da migration 0013, VER-03). Na mesma transação: auditoria do contato (com o
+ *   `client_id`, que a exclusão LGPD do cliente usa) e o evento `lead.converted`.
  * - Na Fase 4 (F4-8), os orçamentos do contato que já estavam liberados ganham a cobrança aqui
  *   (`onQuoteBillingReleased` → `materializeReleasedQuote`), depois de gravar o cliente.
  */
@@ -153,6 +155,18 @@ export async function convertLeadToClient(
       client = target;
     }
 
+    // O contato vira este cliente antes de os orçamentos irem para ele: o gatilho do documento
+    // numerado (migration 0013, VER-03) só deixa o orçamento emitido ganhar cliente quando o
+    // contato dele já aponta para esse cliente (`converted_client_id`).
+    const [after] = await tx
+      .update(commercialLeads)
+      .set({
+        status: LeadStatus.Converted,
+        convertedClientId: client.id,
+        convertedAt: sql`now()`,
+      })
+      .where(eq(commercialLeads.id, lead.id))
+      .returning();
     if (leadQuotes.length > 0) {
       await tx.update(quotes).set({ clientId: client.id }).where(eq(quotes.leadId, lead.id));
     }
@@ -168,15 +182,6 @@ export async function convertLeadToClient(
       await grantAccess(ctx, tx, client, lead.ownerUserId);
     }
 
-    const [after] = await tx
-      .update(commercialLeads)
-      .set({
-        status: LeadStatus.Converted,
-        convertedClientId: client.id,
-        convertedAt: sql`now()`,
-      })
-      .where(eq(commercialLeads.id, lead.id))
-      .returning();
     await auditWebappChange(tx, {
       model: 'CommercialLead',
       event: 'updated',

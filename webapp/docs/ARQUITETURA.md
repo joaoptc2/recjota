@@ -11397,7 +11397,7 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   os desfaria numa migration), e recusa a subida se o dono não conseguiu tirar o TEMP; a cascata
   LGPD continua (as ações das chaves estrangeiras rodam como o dono da tabela). (AUD-02) A 0013
   impede anular ou trocar `number_seq`/`number_year` de orçamento e contrato emitidos, que era o
-  que tornava o documento apagável. (AUD-03) Serviço `migrate` no compose: o `web` e o `worker`
+  que tornava o documento apagável; e também tirá-los do dono (VER-03, abaixo). (AUD-03) Serviço `migrate` no compose: o `web` e o `worker`
   ficam sem `MIGRATION_DATABASE_URL` e com `POSTGRES_PASSWORD` vazia, por cima do `env_file` (o
   `.env` de produção traz a senha do dono). O passo de compose do CI confere isso com as senhas
   gravadas no próprio `.env` (com o `.env.example` em branco a checagem passava mesmo sem as
@@ -11441,6 +11441,28 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   (sem dados sensíveis); sem as permissões (backup restaurado antes do migrate), a mensagem de
   antes. Na tela, o 42501 continua a mensagem genérica de erro inesperado (o portal não exclui
   cliente).
+- **Documento numerado preso ao dono (achado VER-03):** a cascata das chaves estrangeiras roda
+  como o dono da tabela e chega à profundidade 2 (a exceção de cascata da 0011) a partir de
+  qualquer pai que o papel do app pode apagar. Com DML puro, o app movia o contrato assinado e o
+  orçamento aceito para um cliente descartável (`client_id`) e apagava o cliente, e o contrato
+  sumia inteiro com as versões congeladas, as assinaturas e a trilha. As variantes do mesmo
+  desenho: o orçamento para um contato não convertido (`lead_id`) e apagar o contato; o contrato
+  para um rascunho apagável (`quote_id`) ou para o aceite de outro orçamento
+  (`quote_acceptance_id`); apagar o contato que já virou cliente (pai do orçamento pela
+  `lead_id`) ou trocar o cliente dele (`converted_client_id`) e apagar o descartável. A guarda
+  foi para o banco, na própria 0013 (é deste branch e não foi aplicada em lugar nenhum; a guarda
+  do documento emitido fica numa função só, `commercial_document_number_guard`), e não numa 0014:
+  com `number_seq` preenchido, o orçamento não troca de contato nem de cliente, e o cliente só
+  passa de nulo para um valor na conversão, conferida com `commercial_leads.converted_client_id =
+  NEW.client_id` (o `convertLeadToClient` agora grava o contato convertido antes de levar os
+  orçamentos); o contrato não troca de cliente, de orçamento nem de aceite. O gatilho
+  `commercial_leads_conversion_guard` impede apagar o contato convertido fora da cascata da
+  exclusão do cliente e trocar o cliente dele. Sem número (rascunho), nada muda. A exclusão LGPD
+  do cliente (com contrato assinado e contato convertido), a do contato não convertido e a
+  conversão com orçamento numerado seguem iguais. Teste: "VER-03: …" em `runtime-role.test.ts`
+  (papel do app: onze UPDATE/DELETE recusados com P0001, entre eles o orçamento só do contato
+  ganhando cliente sem conversão e o do contato convertido que já tem outro cliente; o rascunho
+  continua livre e o cliente e o contato descartáveis continuam apagáveis).
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
   Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500

@@ -278,10 +278,15 @@ Nenhum é bloqueante nem importante.
   ainda reconhecem a cascata por `pg_trigger_depth() > 1`, e a cabeça da trilha só muda com
   `pg_trigger_depth() >= 2`. O contorno (gatilho em tabela temporária) foi fechado pelos
   privilégios: o papel do app não tem TEMP nem CREATE em esquema nenhum e não tem DELETE na trilha
-  nem no aceite, então não chega à profundidade 2 por conta própria. Trocar a regra por "o pai já
-  não existe" e passar a função que avança a cabeça para SECURITY DEFINER conferindo o último seq
-  é defesa a mais; exige uma migration que reescreve as funções e reprova a exclusão LGPD se a
-  ordem das cascatas mudar, então fica para uma rodada com tempo de teste próprio.
+  nem no aceite. Mas a profundidade 2 continua ao alcance do app por qualquer pai que ele pode
+  apagar (cliente, contato, orçamento em rascunho): a cascata da chave estrangeira roda como o
+  dono. O que segura a prova é o documento numerado não poder ir para um pai descartável (VER-03,
+  0013: orçamento e contrato emitidos não trocam de cliente, contato, orçamento nem aceite, e o
+  contato convertido não sai fora da exclusão do cliente); uma ligação nova até um documento
+  numerado precisa de guarda igual. Trocar a regra por "o pai já não existe" e passar a função
+  que avança a cabeça para SECURITY DEFINER conferindo o último seq é defesa a mais; exige uma
+  migration que reescreve as funções e reprova a exclusão LGPD se a ordem das cascatas mudar,
+  então fica para uma rodada com tempo de teste próprio.
 - **E2E e fumaça do docker com o papel restrito (AUD-05).** O smoke do job `docker` do CI já sobe
   o web e o worker como `app_recjota` (serviço migrate à parte). O job `e2e` ainda conecta como
   superusuário: adaptar o `tests/e2e/e2e-db.ts` (migrations como dono, `ensureRuntimeRole`, seed
