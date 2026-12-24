@@ -29,6 +29,12 @@ import { createFailedJobs, obliterateQueues, setFailedAt } from '../../helpers/f
 import { captureLogger } from '../../helpers/log-capture';
 import { mailsTo, useInlineMail } from '../../helpers/mail';
 
+// O disco da máquina de teste não entra nestes casos (o alerta de disco é testado à parte).
+vi.mock(
+  '@/server/modules/system/disk',
+  async () => (await import('../../helpers/disk')).diskModuleBelowAlert,
+);
+
 /**
  * Batimento do worker (`SystemHealthcheckAlertsTest` do Laravel; ARQUITETURA §29), com Postgres e
  * Redis reais e jobs falhos de verdade no BullMQ (prefixo exclusivo do processo de teste). O

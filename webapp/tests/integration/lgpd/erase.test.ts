@@ -111,6 +111,11 @@ import { redirectTarget, resetFakeRequest } from '../../helpers/next';
 import { subscribeDevice, useVapidKeys } from '../../helpers/push';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+// O batimento roda aqui sem tratar do disco: o da máquina de teste não pode gerar alerta.
+vi.mock(
+  '@/server/modules/system/disk',
+  async () => (await import('../../helpers/disk')).diskModuleBelowAlert,
+);
 
 /**
  * Exclusão definitiva do cliente (`DeleteClientData` + `ClientDataController::destroy` do

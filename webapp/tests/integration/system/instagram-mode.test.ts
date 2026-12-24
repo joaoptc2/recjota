@@ -25,6 +25,11 @@ vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: () => undefined }),
 }));
+// O batimento roda aqui sem tratar do disco: o da máquina de teste não pode gerar alerta.
+vi.mock(
+  '@/server/modules/system/disk',
+  async () => (await import('../../helpers/disk')).diskModuleBelowAlert,
+);
 
 /**
  * Saúde do sistema e batimento com a publicação automática desligada (Fase 1; ARQUITETURA §34):
