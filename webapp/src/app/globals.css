@@ -93,8 +93,16 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /*
+   * Classes do Laravel (app.css), com cada estado em regra própria e sem variante dentro do
+   * @apply: ver o comentário de @layer components, abaixo.
+   */
   body {
-    @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+
+  body:where(.dark, .dark *) {
+    @apply bg-slate-950 text-slate-100;
   }
 
   /* Títulos na grotesca apertada do brand book. */
@@ -212,9 +220,26 @@
   }
 }
 
+/*
+ * Componentes: cada estado numa regra própria, com @apply só de utilitários sem variante.
+ * Nada de `dark:`, `hover:`, `disabled:` etc. dentro do @apply (tests/unit/ui/theme-css.test.tsx
+ * recusa). Motivo (ARQUITETURA §15, "CSS do build"): o @apply com variantes vira uma regra
+ * aninhada por utilitário, e o minificador do CSS (lightningcss, no `optimize` do Tailwind)
+ * funde essas regras; quando `disabled:` e `aria-disabled:` dão regras iguais, a fusão tira uma
+ * regra da lista e deixa para trás uma chave velha na tabela de duplicatas, e a próxima regra
+ * (a do tema escuro) às vezes era apagada como "duplicata de si mesma". Saía, por exemplo, o
+ * `.btn-primary` escuro sem fundo (texto da cor do fundo). Escritos assim, os seletores não se
+ * repetem e nada se funde. O `:where(.dark, .dark *)` é a mesma variante `dark` do topo do
+ * arquivo; o `@media (hover: hover)` é o da variante `hover` do Tailwind 4. A checagem pós-build
+ * (scripts/check-built-css.mjs) confere as declarações essenciais no CSS gerado.
+ */
 @layer components {
   .card {
-    @apply rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900;
+    @apply rounded-xl border border-slate-200 bg-white shadow-xs;
+  }
+
+  .card:where(.dark, .dark *) {
+    @apply border-slate-800 bg-slate-900;
   }
 
   .badge {
@@ -228,32 +253,162 @@
    * fica para o acento (foco, link, item ativo, ponto de gravação), como pede o brand book.
    */
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 bg-slate-950 text-slate-50 hover:bg-slate-800 focus-visible:outline-brand-600 dark:bg-slate-50 dark:text-slate-950 dark:hover:bg-slate-200 dark:focus-visible:outline-brand-400;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition bg-slate-950 text-slate-50;
+  }
+
+  @media (hover: hover) {
+    .btn-primary:hover {
+      @apply bg-slate-800;
+    }
+  }
+
+  .btn-primary:focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-600;
+  }
+
+  .btn-primary:disabled,
+  .btn-primary[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-primary:where(.dark, .dark *) {
+    @apply bg-slate-50 text-slate-950;
+  }
+
+  @media (hover: hover) {
+    .btn-primary:where(.dark, .dark *):hover {
+      @apply bg-slate-200;
+    }
+  }
+
+  .btn-primary:where(.dark, .dark *):focus-visible {
+    @apply outline-brand-400;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition border border-slate-300 bg-white text-slate-700;
+  }
+
+  @media (hover: hover) {
+    .btn-secondary:hover {
+      @apply bg-slate-50;
+    }
+  }
+
+  .btn-secondary:focus-visible {
+    @apply outline-2 outline-offset-2;
+  }
+
+  .btn-secondary:disabled,
+  .btn-secondary[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-secondary:where(.dark, .dark *) {
+    @apply border-slate-700 bg-slate-900 text-slate-200;
+  }
+
+  @media (hover: hover) {
+    .btn-secondary:where(.dark, .dark *):hover {
+      @apply bg-slate-800;
+    }
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 bg-rose-600 text-white hover:bg-rose-700 focus-visible:outline-rose-600;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition bg-rose-600 text-white;
+  }
+
+  @media (hover: hover) {
+    .btn-danger:hover {
+      @apply bg-rose-700;
+    }
+  }
+
+  .btn-danger:focus-visible {
+    @apply outline-2 outline-offset-2 outline-rose-600;
+  }
+
+  .btn-danger:disabled,
+  .btn-danger[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
   }
 
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:text-slate-300 dark:hover:bg-slate-800;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition;
+  }
+
+  @media (hover: hover) {
+    .btn-ghost:hover {
+      @apply bg-slate-100;
+    }
+  }
+
+  .btn-ghost:focus-visible {
+    @apply outline-2 outline-offset-2;
+  }
+
+  .btn-ghost:disabled,
+  .btn-ghost[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .btn-ghost:where(.dark, .dark *) {
+    @apply text-slate-300;
+  }
+
+  @media (hover: hover) {
+    .btn-ghost:where(.dark, .dark *):hover {
+      @apply bg-slate-800;
+    }
   }
 
   .input {
-    @apply block w-full rounded-lg border-0 bg-white px-3 py-2.5 text-slate-900 ring-1 ring-inset ring-slate-300 placeholder:text-slate-500 focus:ring-2 focus:ring-inset focus:ring-slate-950 focus-visible:outline-none dark:focus:ring-slate-50 disabled:cursor-not-allowed disabled:opacity-70 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700 dark:placeholder:text-slate-400;
+    @apply block w-full rounded-lg border-0 bg-white px-3 py-2.5 text-slate-900 ring-1 ring-inset ring-slate-300;
+  }
+
+  .input::placeholder {
+    @apply text-slate-500;
+  }
+
+  .input:focus {
+    @apply ring-2 ring-inset ring-slate-950;
+  }
+
+  .input:focus-visible {
+    @apply outline-none;
+  }
+
+  .input:disabled {
+    @apply cursor-not-allowed opacity-70;
+  }
+
+  .input:where(.dark, .dark *) {
+    @apply bg-slate-900 text-slate-100 ring-slate-700;
+  }
+
+  .input:where(.dark, .dark *)::placeholder {
+    @apply text-slate-400;
+  }
+
+  .input:where(.dark, .dark *):focus {
+    @apply ring-slate-50;
   }
 
   .label {
-    @apply mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300;
+    @apply mb-1.5 block text-sm font-medium text-slate-700;
+  }
+
+  .label:where(.dark, .dark *) {
+    @apply text-slate-300;
   }
 
   /* Rótulo editorial do brand book ("BRAND BOOK · V1.0 · 2026"): mono, caixa alta, tracking aberto. */
   .eyebrow {
-    @apply font-mono text-[0.6875rem] font-medium uppercase tracking-[0.2em] text-slate-600 dark:text-slate-400;
+    @apply font-mono text-[0.6875rem] font-medium uppercase tracking-[0.2em] text-slate-600;
+  }
+
+  .eyebrow:where(.dark, .dark *) {
+    @apply text-slate-400;
   }
 }
 

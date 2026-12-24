@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import robots from '@/app/robots';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
+import { componentClasses } from './component-classes';
 
 /**
  * O sistema visual do `src/app/globals.css`: a base do `resources/css/app.css` do Laravel
@@ -25,11 +26,13 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** As classes do `seletor { @apply ...; }` de uma folha (a do Laravel quebra a linha). */
+/**
+ * As classes do componente numa folha, como um `@apply` só: no webapp cada estado é uma regra
+ * própria (`.card:where(.dark, .dark *) { @apply bg-slate-900; }` vira `dark:bg-slate-900`; ver
+ * component-classes.ts); no Laravel o `@apply` já traz as variantes (e quebra a linha).
+ */
 function applied(sheet: string, selector: string): string[] {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\:]/g, '\\$&');
-  const match = new RegExp(`(?:^|\\s)${escaped}\\s*\\{\\s*@apply ([^;]*);`, 'm').exec(sheet);
-  return match?.[1]?.split(/\s+/).filter(Boolean) ?? [];
+  return componentClasses(sheet, selector);
 }
 
 describe('tema e CSS', () => {
@@ -67,6 +70,28 @@ describe('tema e CSS', () => {
       expect.arrayContaining(['focus:ring-2', 'focus:ring-slate-950', 'dark:focus:ring-slate-50']),
     );
     expect(input.some((token) => token.includes('ring-brand'))).toBe(false);
+  });
+
+  it('nenhuma variante (dark:, hover:, disabled:...) dentro de @apply: cada estado é uma regra própria, porque o minificador às vezes apagava a regra do tema escuro gerada pelo @apply com variantes (ARQUITETURA §15, "CSS do build")', () => {
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const lists = [...code.matchAll(/@apply\s+([^;]+);/g)].map((match) => match[1] ?? '');
+    expect(lists.length).toBeGreaterThan(20);
+    const withVariant = lists.flatMap((list) =>
+      list.split(/\s+/).filter((name) => /^[a-z-]+:/.test(name)),
+    );
+    expect(withVariant).toEqual([]);
+    // Os estados que a checagem pós-build confere continuam lá, cada um no seu seletor.
+    for (const component of ['.btn-primary', '.btn-secondary', '.btn-ghost', '.card', '.input']) {
+      expect(css, component).toContain(`${component}:where(.dark, .dark *) {`);
+    }
+  });
+
+  it('todo :hover do globals.css fica dentro de @media (hover: hover), como a variante hover do Tailwind 4 (no celular o toque não deixa o botão preso na cor do hover)', () => {
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const hovers = code.match(/[^\s{}][^{}]*:hover\s*\{/g) ?? [];
+    expect(hovers.length).toBeGreaterThanOrEqual(6);
+    const wrapped = code.match(/@media \(hover: hover\) \{\s*[^{}]*:hover\s*\{/g) ?? [];
+    expect(wrapped).toHaveLength(hovers.length);
   });
 
   it('variante dark: ligada à classe .dark no <html>, não à mídia do sistema (TELAS-043)', () => {

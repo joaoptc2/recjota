@@ -7,6 +7,7 @@ import { Field, Input } from '@/components/ui/form';
 import { Pagination } from '@/components/ui/pagination';
 import { mobileColumns, Table, type TableColumn } from '@/components/ui/table';
 import { PostStatus } from '@/shared/enums';
+import { componentClasses } from './component-classes';
 
 interface Row {
   id: string;
@@ -104,7 +105,8 @@ describe('componentes de UI', () => {
 
   it('placeholder dos campos legível: slate-500 no claro (4,76:1 sobre branco), slate-400 só no escuro (B-27)', () => {
     const css = readFileSync(join(__dirname, '..', '..', '..', 'src/app/globals.css'), 'utf8');
-    const input = /\.input\s*\{\s*@apply ([^;]*);/.exec(css)?.[1]?.split(/\s+/) ?? [];
+    // Cada estado do .input é uma regra própria (ARQUITETURA §15): ::placeholder → placeholder:.
+    const input = componentClasses(css, '.input');
     expect(input).toContain('placeholder:text-slate-500');
     expect(input).toContain('dark:placeholder:text-slate-400');
     // slate-400 sobre branco dá 2,56:1 (no Laravel, app.css:78).
