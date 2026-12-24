@@ -15,6 +15,7 @@ import {
   hasLaravelMysql,
   laravelManifest,
 } from '../../helpers/laravel-mysql';
+import { setupTemporaryStorage } from '../../helpers/media';
 
 /**
  * Fumaça do bundle do worker (`scripts/build-worker.mjs`): o `dist/cli.js` e o
@@ -23,6 +24,10 @@ import {
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+// A pasta de arquivos do webapp é do próprio teste (achado V11-06): sem ela, o importador cai no
+// padrão `webapp/storage`, que é ignorada pelo git e não existe num worktree novo, e a simulação
+// falha antes de conferir os dados. O `node()` repassa o process.env, e a simulação a passa de novo.
+const storage = setupTemporaryStorage('rj-bundle-');
 const outDir = path.join(root, '.tmp', `worker-smoke-${process.pid}`);
 const run = promisify(execFile);
 
@@ -252,6 +257,7 @@ describe('bundle do worker: CLI e importador', () => {
       const simulated = await node('import-laravel.js', ['--simular'], {
         LARAVEL_DATABASE_URL: laravel.url,
         LARAVEL_APP_KEY: laravelManifest.app_key,
+        STORAGE_PATH: storage.root(),
       });
       expect(simulated.code, simulated.stdout + simulated.stderr).toBe(0);
       expect(simulated.stdout).toContain('Resultado: simulação sem erros. Nada foi gravado.');
