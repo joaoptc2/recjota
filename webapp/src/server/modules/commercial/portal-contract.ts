@@ -44,6 +44,8 @@ import { appendCommercialEvent, type CommercialEventActor, contractDocumentKey }
 import { documentNumberOf } from './numbering';
 import { createCommercialOtpChallenge, sendCommercialOtpMail } from './otp';
 import {
+  assertContractIntegrity,
+  ContractIntegrityError,
   confirmSignatureWithChallenge,
   finishSignature,
   releasesSendLimit,
@@ -178,7 +180,11 @@ export async function portalContractDetail(
       : portalStateOf({ contract, version, signers, signer: contratante, party, now });
   const accountEmail = (user.email ?? '').trim().toLowerCase();
   const isSigner = contratante !== null && contratante.email.trim().toLowerCase() === accountEmail;
+  // O HTML guardado só sai se conferir com o hash do envio (C16, achado C15-05): senão a página
+  // mostra o aviso, sem o documento e sem "Assinar contrato" (o alerta vai para o log).
+  const documentHtml = intactContractHtml(contract, version);
   const canSign =
+    documentHtml !== null &&
     isSigner &&
     state === 'open' &&
     contratante !== null &&
@@ -191,7 +197,7 @@ export async function portalContractDetail(
     status: contract.status,
     version: version.version,
     versionStatus: version.status,
-    documentHtml: version.documentHtml,
+    documentHtml,
     documentCode: contentSha256 === null ? null : documentCodeOf(contentSha256),
     contentSha256,
     agencySeal: agencySealOf(signers),
@@ -216,6 +222,21 @@ export async function portalContractDetail(
     pdfReady: version.pdfStatus === 'ready',
     finalReady: version.finalPdfStatus === 'ready',
   };
+}
+
+/** O HTML da versão se conferir com o `content_sha256`; `null` (com o alerta no log) se não. */
+function intactContractHtml(
+  contract: Pick<ContractRow, 'ulid'>,
+  version: Pick<ContractVersionRow, 'ulid' | 'documentHtml' | 'contentSha256'>,
+): string | null {
+  try {
+    return assertContractIntegrity(contract, version);
+  } catch (error) {
+    if (error instanceof ContractIntegrityError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** Trava a cadeia do signatário do contratante da versão viva e confere o portal (403). */
@@ -314,6 +335,7 @@ export async function requestPortalSignatureCode(
       if (state !== 'open') {
         throw portalStateError(state);
       }
+      assertContractIntegrity(context.contract, context.version);
       const number = documentNumberOf('contract', context.contract) as string;
       const payload = signaturePayloadOf(data, {
         signer: context.signer,

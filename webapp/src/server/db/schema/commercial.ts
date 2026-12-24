@@ -182,6 +182,13 @@ export const commercialLeads = pgTable(
     }),
     convertedAt: timestamptz('converted_at'),
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * Cabeça da trilha (C16, C15-02): `seq` e `hash` do último evento do documento, gravados pelo
+     * banco a cada evento (`commercial_events_advance_head`, 0011). O app nunca escreve aqui; a
+     * conferência da trilha exige que o último evento bata com eles (apagar o fim aparece).
+     */
+    trailSeq: integer('trail_seq'),
+    trailHash: text('trail_hash'),
     lockVersion: lockVersionColumn(),
     ...timestamps(),
   },
@@ -231,6 +238,13 @@ export const quotes = pgTable(
     }),
     restoreAttentionAt: timestamptz('restore_attention_at'),
     reminderStage: smallint('reminder_stage').notNull().default(0),
+    /**
+     * Cabeça da trilha (C16, C15-02): `seq` e `hash` do último evento do documento, gravados pelo
+     * banco a cada evento (`commercial_events_advance_head`, 0011). O app nunca escreve aqui; a
+     * conferência da trilha exige que o último evento bata com eles (apagar o fim aparece).
+     */
+    trailSeq: integer('trail_seq'),
+    trailHash: text('trail_hash'),
     lockVersion: lockVersionColumn(),
     ...timestamps(),
   },
@@ -610,6 +624,13 @@ export const contracts = pgTable(
     restoreAttentionAt: timestamptz('restore_attention_at'),
     reminderStage: smallint('reminder_stage').notNull().default(0),
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * Cabeça da trilha (C16, C15-02): `seq` e `hash` do último evento do documento, gravados pelo
+     * banco a cada evento (`commercial_events_advance_head`, 0011). O app nunca escreve aqui; a
+     * conferência da trilha exige que o último evento bata com eles (apagar o fim aparece).
+     */
+    trailSeq: integer('trail_seq'),
+    trailHash: text('trail_hash'),
     lockVersion: lockVersionColumn(),
     ...timestamps(),
   },

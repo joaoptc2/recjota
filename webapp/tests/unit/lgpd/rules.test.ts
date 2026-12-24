@@ -66,6 +66,12 @@ const ALLOWED_SECRET_LIKE = new Set([
   // de acesso da NFS-e (dado fiscal público da nota, que vai na exportação do cliente).
   'finance_categories.system_key',
   'finance_invoices.access_key',
+  // Cabeça da trilha (C16, achado C15-02): o `seq` e o `hash` do último evento gravados pelo banco
+  // na linha do documento. É prova como a cadeia (quem recebe confere que a trilha termina ali),
+  // então sai junto com ela.
+  'commercial_leads.trail_hash',
+  'quotes.trail_hash',
+  'contracts.trail_hash',
 ]);
 
 describe('colunas exportadas', () => {

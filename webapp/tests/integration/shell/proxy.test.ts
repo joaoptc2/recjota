@@ -522,4 +522,43 @@ describe('proxy.ts: páginas de token (PUBLIC_TOKEN_PREFIXES, ESPEC-FASES-2-4 A.
       expect(response.headers.get('x-robots-tag'), path).toBeNull();
     }
   });
+
+  it('percent-encoding inválido no caminho (C16, C15-04): 307 para um token inexistente, com os cabeçalhos do token, no-store e sem renovar a sessão; caminho válido segue sem redirecionar', async () => {
+    const user = await createUser({ role: RoleName.Owner });
+    const old = new Date(Date.now() - SESSION_TOUCH_INTERVAL_MS - 60_000);
+    const { token } = await createSession(user.id, {}, { now: old });
+    const cookie = `${SESSION_COOKIE}=${encodeURIComponent(token)}`;
+    for (const [path, rewritten] of [
+      ['/orcamento/%E0%A4%A', '/orcamento/_invalido'],
+      ['/orcamento/%E0%A4%A/pdf', '/orcamento/_invalido/pdf'],
+      ['/contrato/%E0%A4%A/pdf', '/contrato/_invalido/pdf'],
+      ['/verificar/abc%E0%A4%A', '/verificar/_invalido'],
+      ['/verificar/%C0%AF', '/verificar/_invalido'],
+      ['/galeria/%E0%A4%A', '/galeria/_invalido'],
+      [
+        '/pagar/%C0%AF/arquivo/01J00000000000000000000001',
+        '/pagar/_invalido/arquivo/01J00000000000000000000001',
+      ],
+    ] as const) {
+      const response = await proxy(request(path, { cookie }));
+      expect(response.status, path).toBe(307);
+      expect(response.headers.get('location'), path).toBe(`http://localhost:3000${rewritten}`);
+      expect(response.headers.get('x-middleware-rewrite'), path).toBeNull();
+      expect(response.headers.get('cache-control'), path).toBe('no-store');
+      expectTokenHeaders(response, path);
+      expect(response.headers.get('set-cookie'), path).toBeNull();
+    }
+    // Fora dos prefixos de token também (o link de aprovação, o painel): 404 da rota, não 500.
+    const approval = await proxy(request('/aprovar/%E0%A4%A?x=1'));
+    expect(approval.status).toBe(307);
+    expect(approval.headers.get('location')).toBe('http://localhost:3000/aprovar/_invalido?x=1');
+    expect(approval.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    // Percent-encoding válido (inclusive `%25`) segue sem redirecionar.
+    for (const path of ['/orcamento/%25', '/verificar/ABCD-EFGH-JKMN-PQRS', '/galeria/a%20b']) {
+      const response = await proxy(request(path));
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('location'), path).toBeNull();
+      expect(response.headers.get('x-middleware-next'), path).toBe('1');
+    }
+  });
 });

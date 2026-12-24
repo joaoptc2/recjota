@@ -42,6 +42,7 @@ import {
   type AcceptanceCodeSent,
   type AcceptanceDone,
   acceptancePayloadOf,
+  assertDocumentIntegrity,
   confirmWithChallenge,
   finishConfirmation,
   type PortalAcceptanceContext,
@@ -315,6 +316,8 @@ export async function requestPortalAcceptanceCode(
       if (context.version.contentSha256 !== data.contentSha256) {
         throw new ConflictError(COMMERCIAL_MESSAGES.publicQuote.versionChanged);
       }
+      // Documento que não confere com o hash do envio não é aceito (C16, C15-05).
+      assertDocumentIntegrity(context.quote, context.version);
       const number = documentNumberOf('quote', context.quote) as string;
       const payload = acceptancePayloadOf(
         { ...data, email },

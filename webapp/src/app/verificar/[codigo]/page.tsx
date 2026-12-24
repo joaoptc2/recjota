@@ -33,11 +33,15 @@ function HashLine({ label, value }: { label: string; value: string | null }) {
  * `/verificar/<código>` (ESPEC-FASES-2-4, G.2.8; passo C11b): o número e a versão do contrato, a
  * situação, as iniciais de quem assinou e os SHA-256; "Confira seu arquivo" calcula o hash do PDF
  * no navegador. Sem enumeração: código malformado e inexistente dão a mesma resposta (200 com
- * "Documento não encontrado"). Limite por IP; Redis fora → tela própria.
+ * "Documento não encontrado"), inclusive percent-encoding inválido (o proxy redireciona com o
+ * trecho trocado; C16, C15-04). Limite por IP; Redis fora → tela própria.
  */
 export default async function VerifyCodePage({ params }: { params: Params }) {
   const { codigo } = await params;
-  const page = await load(decodeURIComponent(codigo));
+  // O Next já entrega o parâmetro decodificado; um `decodeURIComponent` a mais derrubava a página
+  // (500) com `%` solto. Percent-encoding inválido o proxy já redirecionou para um código
+  // inexistente.
+  const page = await load(codigo);
   const agencyName = (await getShellBranding()).name;
   const another = (
     <LinkButton href={COMMERCIAL_ROUTES.verify} variant="secondary" className="mt-4 min-h-11">

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { renderBrandPdf } from '@/server/documents/render';
 import { buildQuoteDocument } from '@/server/modules/commercial/documents/quote-html';
 import { ChromiumPdfRenderer, resolveChromiumExecutable } from '@/server/modules/reports/pdf';
+import { SUGGESTED_QUOTE_CONDITIONS } from '@/shared/rules/commercial/conditions';
 import { isCi } from '../../helpers/ffmpeg';
 import { quoteDocumentSnapshot } from '../../helpers/quote-document';
 
@@ -84,5 +85,64 @@ describe('orçamento em PDF pelo Chromium', () => {
       expect(fonts).toMatch(/\bInter(?!Tight)/);
     },
     60_000,
+  );
+
+  it.skipIf(chromium === null && !isCi())(
+    'as linhas de assinatura nunca ficam sozinhas na última página (C16, C15-09): o fim das Condições vai junto',
+    async () => {
+      expect(chromium, 'Chromium ausente: defina PLAYWRIGHT_CHROMIUM_PATH').not.toBeNull();
+      if (spawnSync('pdftotext', ['-v']).error !== undefined) {
+        expect(isCi(), 'pdftotext ausente no CI: instale poppler-utils').toBe(false);
+        return;
+      }
+      const renderer = new ChromiumPdfRenderer();
+      const base = quoteDocumentSnapshot();
+      const firstItem = base.items[0];
+      if (firstItem === undefined) {
+        throw new Error('retrato sem itens');
+      }
+      // Com as condições sugeridas, de 5 a 8 itens a mais as Condições terminam no pé da página 2 e,
+      // sem o `break-before: avoid`, as assinaturas caíam sozinhas na página 3 (a janela calibrada
+      // pela sonda do C16; 4 tamanhos seguidos para não depender de um pixel de fonte).
+      for (const extra of [5, 6, 7, 8]) {
+        const items = [
+          ...base.items,
+          ...Array.from({ length: extra }, (_, index) => ({
+            ...firstItem,
+            groupLabel: 'Extra',
+            name: `Item extra ${index + 1}`,
+            description: 'Descrição curta.',
+          })),
+        ];
+        const fragment = buildQuoteDocument(
+          quoteDocumentSnapshot({ items, conditions: [...SUGGESTED_QUOTE_CONDITIONS] }),
+        );
+        const output = await renderBrandPdf({
+          fragment,
+          reference: 'Orçamento 2026/112 v1',
+          code: '3F2A-91C0',
+          title: 'Orçamento 2026/112',
+          renderer,
+        });
+        const text = popplerTool('pdftotext', output.pdf, ['-layout']) ?? '';
+        const pages = text.split('\f').filter((page) => page.trim() !== '');
+        const last = (pages.at(-1) ?? '')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== '');
+        expect(last.join('\n'), `${extra} itens a mais`).toContain('Nome, cargo e data');
+        const besidesSignatures = last.filter(
+          (line) =>
+            !/^Contratante\s+RecJota$/.test(line) &&
+            !/^Nome, cargo e data(\s+Nome, cargo e data)?$/.test(line) &&
+            !line.startsWith('RECJOTA COMUNICAÇÃO LTDA.'),
+        );
+        expect(
+          besidesSignatures.length,
+          `${extra} itens a mais: a última página (${pages.length}) só tem a assinatura`,
+        ).toBeGreaterThan(0);
+      }
+    },
+    120_000,
   );
 });

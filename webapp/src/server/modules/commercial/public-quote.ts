@@ -342,7 +342,14 @@ export class CommercialIntegrityError extends Error {
   }
 }
 
-function assertDocumentIntegrity(quote: QuoteWithParty, version: QuoteVersionRow): string {
+/**
+ * O HTML congelado da versão, conferido contra o `content_sha256` do envio. Também antes de
+ * mandar o código do aceite (C16, achado C15-05): ninguém aceita um documento que não confere.
+ */
+export function assertDocumentIntegrity(
+  quote: Pick<QuoteWithParty, 'ulid'>,
+  version: Pick<QuoteVersionRow, 'ulid' | 'documentHtml' | 'contentSha256'>,
+): string {
   const html = version.documentHtml;
   if (
     html === null ||
@@ -623,6 +630,7 @@ export async function requestAcceptanceCode(
     ({ created, number } = await withTransaction(async (tx) => {
       const locked = await lockedContext(tx, context.link);
       await assertAcceptable(tx, locked, data.contentSha256);
+      assertDocumentIntegrity(locked.quote, locked.version);
       const documentNumber = documentNumberOf('quote', locked.quote) as string;
       const payload = acceptancePayloadOf(data, {
         contratante: locked.version.contratante as PartySnapshot,

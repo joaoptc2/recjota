@@ -12,6 +12,7 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadPortalContractPage } from '@/server/modules/commercial/contract-public-screens';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
+import { CONTRACT_FLOW_MESSAGES } from '@/shared/rules/commercial/contract-flow';
 import {
   PORTAL_CONTRACT_MESSAGES as M,
   CONTRACT_PUBLIC_MESSAGES as P,
@@ -85,8 +86,13 @@ export default async function PortalContractPage({ params }: { params: Params })
           {detail.signerIsOther}
         </Alert>
       )}
-      {page.documentHtml !== null && (
+      {page.documentHtml !== null ? (
         <QuoteDocument html={page.documentHtml} label={P.documentTitle(detail.number)} />
+      ) : (
+        // O documento guardado não confere com o hash do envio (C16, C15-05): sem HTML e sem assinar.
+        <Alert type="error" className="mt-6" data-testid="portal-contract-integrity">
+          {CONTRACT_FLOW_MESSAGES.integrityBroken}
+        </Alert>
       )}
       {detail.canSign && detail.contentSha256 !== null && detail.consentTexts !== null && (
         <Card className="mt-6 p-4" data-testid="portal-contract-sign">

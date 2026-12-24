@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { getDb, getPool } from '@/server/db/client';
 import {
   clients,
+  commercialLeads,
   financeChargeLinks,
   financeClientProfiles,
   financeCollectionEvents,
@@ -17,7 +18,7 @@ import {
   users,
 } from '@/server/db/schema';
 import { RoleName } from '@/shared/enums';
-import { createSentQuote } from '../../helpers/commercial';
+import { createLead, createSentQuote } from '../../helpers/commercial';
 import { resetDb } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
 import {
@@ -723,18 +724,20 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
     });
 
     it('excluir o orçamento solta o título e o fee materializados (quote_id e a parcela viram nulos)', async () => {
-      const sent = await createSentQuote();
+      // Orçamento numerado só sai pela cascata da exclusão LGPD (C16, gatilho da 0011): aqui, a do
+      // contato. O DELETE direto é recusado.
+      const lead = await createLead();
+      const sent = await createSentQuote({ clientId: null, leadId: lead.id });
       const installment = sent.installments[0];
       const entry = await createFinanceEntry({
-        clientId: sent.quote.clientId,
         quoteId: sent.quote.id,
         quoteInstallmentId: installment?.id,
       });
       const { recurrence } = await createFinanceRecurrence({
-        clientId: sent.quote.clientId ?? undefined,
         quoteId: sent.quote.id,
       });
-      await getDb().delete(quotes).where(eq(quotes.id, sent.quote.id));
+      await expectState(getDb().delete(quotes).where(eq(quotes.id, sent.quote.id)), 'P0001');
+      await getDb().delete(commercialLeads).where(eq(commercialLeads.id, lead.id));
       expect(await reloadFinanceEntry(entry.id)).toMatchObject({
         quoteId: null,
         quoteInstallmentId: null,

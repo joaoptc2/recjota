@@ -17,7 +17,8 @@ import { BRAND_FONT_STACKS, brandFontFacesCss } from './fonts';
  *   esquerda: a primeira linha do fragmento (`.rj-doc-eyebrow`, alinhada à direita) fica na mesma
  *   linha, como no modelo "[•] RECJOTA        ORÇAMENTO 2026/112 · 14 SET 2026 · VÁLIDO 15 DIAS";
  * - `Content-Security-Policy` sem rede (só estilo inline, fonte e imagem `data:`), além do
- *   bloqueio de rede e do JavaScript desligado no renderizador.
+ *   bloqueio de rede e do JavaScript desligado no renderizador;
+ * - `break-before: avoid` nas linhas de assinatura, para elas não ficarem sozinhas numa página.
  *
  * Puro e determinístico: o mesmo fragmento dá os mesmos bytes (as fontes são lidas uma vez).
  */
@@ -71,6 +72,10 @@ function wrapperCss(paper: boolean): string {
     '.rj-brand-mark{display:block;flex:none;}',
     '.rj-doc-eyebrow{line-height:20px;}',
     '.rj-doc-title{clear:both;}',
+    // As linhas de assinatura nunca ficam sozinhas na última página (C16, achado C15-09): sem
+    // quebra antes delas, o Chromium leva junto o fim das Condições (ou a seção inteira). Fica no
+    // invólucro, fora do hash: vale também para o PDF de documento já enviado.
+    '.rj-doc-signatures{break-before:avoid;page-break-before:avoid;}',
   ].join('\n');
 }
 

@@ -28,6 +28,11 @@ import { planningClient, suffix } from './planning-helpers';
  *   `/verificar` (sem código no caminho) fica com os cabeçalhos comuns, mas também `no-store`; um
  *   código válido em `?codigo=` vai por redirecionamento para `/verificar/<código>`. O contrato de
  *   verdade (200) é conferido em `comercial-contrato.spec.ts`, que gera o link pela tela.
+ * - Percent-encoding inválido (passo C16, achado C15-04): `/orcamento/%E0%A4%A`, `/verificar/%C0%AF`
+ *   e afins davam 500 sem página. Agora o proxy responde 307 (no-store, sem cookie, com os
+ *   cabeçalhos do token) para o caminho com o trecho trocado por `_invalido`, e lá a resposta é a
+ *   de um token inexistente — 404 com a página "não encontrado" (200 "Documento não encontrado" no
+ *   `/verificar`) e os mesmos cabeçalhos.
  */
 
 async function uniquePng(): Promise<Buffer> {
@@ -271,4 +276,54 @@ test('comercial por link: /orcamento/, /contrato/ e /verificar/ com no-referrer,
   // No navegador, a página do orçamento também declara o referrer (prévia antes dos cabeçalhos).
   await page.goto(`/orcamento/${quote.token}`);
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
+});
+
+test('percent-encoding inválido no token (C16, C15-04): /orcamento, /contrato, /verificar, /galeria e /aprovar respondem como token inexistente, sem 500 e com os cabeçalhos do token', async ({
+  page,
+}) => {
+  const tokenHeaders = (headers: Record<string, string>, what: string) => {
+    expect(headers['referrer-policy'], what).toBe('no-referrer');
+    expect(headers['x-robots-tag'], what).toBe('noindex, nofollow, noarchive');
+    expect(headers['x-frame-options'], what).toBe('DENY');
+    expect(headers['content-security-policy'], what).toContain("frame-ancestors 'none'");
+    expect(headers['set-cookie'], what).toBeUndefined();
+  };
+  for (const bad of ['%E0%A4%A', '%C0%AF', 'abc%E0%A4%A']) {
+    for (const [path, status, token] of [
+      [`/orcamento/${bad}`, 404, true],
+      [`/orcamento/${bad}/pdf`, 404, true],
+      [`/contrato/${bad}`, 404, true],
+      [`/contrato/${bad}/pdf`, 404, true],
+      [`/verificar/${bad}`, 200, true],
+      [`/galeria/${bad}`, 404, true],
+      [`/aprovar/${bad}`, 404, false],
+    ] as const) {
+      // Primeiro o 307 do proxy para o caminho com o trecho trocado, sem cache e sem cookie.
+      const hop = await page.request.get(path, { maxRedirects: 0 });
+      expect(hop.status(), path).toBe(307);
+      expect(new URL(hop.headers().location ?? '', 'http://x').pathname, path).toBe(
+        path.replace(bad, '_invalido'),
+      );
+      expect(hop.headers()['cache-control'], path).toBe('no-store');
+      expect(hop.headers()['set-cookie'], path).toBeUndefined();
+      if (token) {
+        tokenHeaders(hop.headers(), path);
+      }
+      // Lá, a resposta de um token inexistente.
+      const response = await page.request.get(path);
+      expect(response.status(), path).toBe(status);
+      if (token) {
+        tokenHeaders(response.headers(), path);
+      }
+      if (!path.endsWith('/pdf')) {
+        const html = await response.text();
+        // A página da rota (não o 500 sem título do Next).
+        expect(html, path).toMatch(/<title>[^<]+<\/title>/);
+        expect(html, path).not.toContain('Internal Server Error');
+      }
+    }
+  }
+  // No navegador, a verificação mostra o mesmo "Documento não encontrado" de um código inexistente.
+  await page.goto('/verificar/%C0%AF');
+  await expect(page.getByTestId('verify-not-found')).toBeVisible();
 });

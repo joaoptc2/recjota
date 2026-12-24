@@ -18,6 +18,7 @@ import {
 import { isSiteHost, siteRedirectUrl } from '@/server/lib/site-host';
 import { shouldRedirectToFirstAccess } from '@/server/modules/users/first-access-gate';
 import { ROUTES } from '@/shared/routes';
+import { pathWithoutMalformedEncoding } from '@/shared/rules/malformed-path';
 import { siteRequestAction } from '@/shared/rules/site-host';
 
 /**
@@ -57,6 +58,14 @@ import { siteRequestAction } from '@/shared/rules/site-host';
  *    dependeriam da ordem. Falha do banco aqui não derruba a requisição. As
  *    páginas e arquivos de token (`/galeria/…`) também ficam de fora: quem abre é
  *    um visitante sem conta, e a resposta não deve levar o cookie da agência.
+ *
+ * 5. Percent-encoding inválido (C16, achado C15-04): um trecho do caminho que não decodifica
+ *    (`/orcamento/%E0%A4%A`) dava 500 sem página no Next. O proxy responde 307 para o mesmo
+ *    caminho com o trecho trocado por `_invalido` (`pathWithoutMalformedEncoding`), com os
+ *    cabeçalhos do item 3, `Cache-Control: no-store` e sem renovar a sessão; lá a rota responde
+ *    como a um token inexistente (404 com a página certa; `/verificar`, 200 "Documento não
+ *    encontrado"). Redireciona em vez de reescrever: numa reescrita a rota dinâmica ainda casa
+ *    os parâmetros com a URL original (`handleRewrites` do Next 16) e o 500 voltava.
  *
  * Autorização NÃO fica aqui: cada página, Server Action e Route Handler
  * confere sessão e policy por conta própria.
@@ -105,6 +114,16 @@ export async function proxy(request: NextRequest) {
     // Também o redirecionamento leva os cabeçalhos (no Laravel o do instalador saía sem
     // eles, CLIENTES-285).
     return withSecurityHeaders(NextResponse.redirect(target, 302), csp, https, publicToken);
+  }
+
+  // Percent-encoding inválido no caminho (item 5): 307 para o caminho com um token que não existe.
+  const malformedFixed = pathWithoutMalformedEncoding(pathname);
+  if (malformedFixed !== null) {
+    const target = request.nextUrl.clone();
+    target.pathname = malformedFixed;
+    return withNoStore(
+      withSecurityHeaders(NextResponse.redirect(target, 307), csp, https, publicToken),
+    );
   }
 
   const response = withSecurityHeaders(

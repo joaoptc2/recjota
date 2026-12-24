@@ -1,15 +1,21 @@
 import pg from 'pg';
 import { hasMigrations, MIGRATIONS_FOLDER, runMigrations } from '@/server/db/migrate';
+import { ensureRuntimeRole } from '@/server/db/runtime-role';
 import { EnvValidationError, getEnv, productionWarnings } from '@/server/lib/env';
 import { logger } from '@/server/lib/logger';
 import { firstAccessUrl } from '@/server/modules/users/first-access-key';
 import { pushConfigWarning } from '@/server/push/config';
 
 /**
- * Aplica as migrations pendentes em DATABASE_URL.
+ * Aplica as migrations pendentes (com MIGRATION_DATABASE_URL, o dono das tabelas; sem ela, com
+ * DATABASE_URL).
  *   npm run db:migrate                 (desenvolvimento)
  *   node dist/migrate.js --wait        (container: espera o banco e aplica)
  *   node dist/migrate.js --wait-only   (container do worker: só espera o banco)
+ *
+ * Com MIGRATION_DATABASE_URL (o compose sempre define), depois das migrations garante o papel do
+ * DATABASE_URL só com leitura e escrita (`ensureRuntimeRole`, C16): o app não conecta como
+ * superusuário nem como dono das tabelas, então não desliga os gatilhos de prova do comercial.
  *
  * Depois de aplicar, com a tabela `users` vazia, imprime no stdout o link do
  * primeiro acesso com a chave de instalação (`docker compose logs web`).
@@ -88,6 +94,7 @@ async function main(): Promise<void> {
   const wait = waitOnly || process.argv.includes('--wait');
   const env = getEnv();
   const { DATABASE_URL } = env;
+  const migrationUrl = env.MIGRATION_DATABASE_URL ?? DATABASE_URL;
   if (!waitOnly) {
     for (const warning of productionWarnings(env)) {
       log.warn(warning);
@@ -100,7 +107,8 @@ async function main(): Promise<void> {
   }
 
   if (wait) {
-    await waitForDatabase(DATABASE_URL);
+    // Na primeira subida o papel do DATABASE_URL ainda não existe: o web espera pelo dono.
+    await waitForDatabase(waitOnly ? DATABASE_URL : migrationUrl);
     log.info('Banco disponível');
   }
   if (waitOnly) {
@@ -110,8 +118,25 @@ async function main(): Promise<void> {
     log.info({ folder: MIGRATIONS_FOLDER }, 'Nenhuma migration gerada ainda; nada a aplicar');
     return;
   }
-  await runMigrations(DATABASE_URL);
+  await runMigrations(migrationUrl);
   log.info({ folder: MIGRATIONS_FOLDER }, 'Migrations aplicadas');
+  if (env.MIGRATION_DATABASE_URL !== undefined) {
+    const runtime = await ensureRuntimeRole(migrationUrl, DATABASE_URL);
+    if (runtime.separated) {
+      log.info(
+        { papel: runtime.role, criado: runtime.created },
+        'Papel do app no banco conferido (só leitura e escrita)',
+      );
+    }
+  }
+  const runtimeIsOwner =
+    env.MIGRATION_DATABASE_URL === undefined ||
+    new URL(env.MIGRATION_DATABASE_URL).username === new URL(DATABASE_URL).username;
+  if (env.NODE_ENV === 'production' && runtimeIsOwner) {
+    log.warn(
+      'O app conecta ao banco com o mesmo papel das migrations (dono das tabelas): quem tiver essa conexão consegue desligar as proteções dos comprovantes. Defina APP_DB_PASSWORD no .env e suba com o docker-compose.yml do projeto (DEPLOY.md, seção 4).',
+    );
+  }
   await printFirstAccessLink(DATABASE_URL);
 }
 

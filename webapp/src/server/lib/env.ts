@@ -26,6 +26,8 @@ const HINTS: Record<string, string> = {
     'informe a URL pública com protocolo, ex.: https://app.suaagencia.com.br (no Docker ela vem de APP_DOMAIN)',
   APP_KEY: APP_KEY_HELP,
   DATABASE_URL: 'use o formato postgres://usuario:senha@host:5432/banco',
+  MIGRATION_DATABASE_URL:
+    'use o formato postgres://usuario:senha@host:5432/banco (o dono das tabelas; no Docker o compose define)',
   DATABASE_POOL_MAX: 'informe um número inteiro de conexões, ex.: 10',
   REDIS_URL: 'use o formato redis://host:6379 (ou rediss:// com TLS)',
   REDIS_PREFIX: 'use só letras, números, "-" e "_" (ex.: recjota)',
@@ -97,6 +99,16 @@ const envShape = {
       .string()
       .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
       .default('postgres://postgres@127.0.0.1:54329/recjota'),
+  ),
+  /**
+   * Conexão do dono das tabelas, só para o `migrate.js` (C16): aplica as migrations e garante o
+   * papel do DATABASE_URL só com leitura e escrita. Vazia = as migrations usam o DATABASE_URL.
+   */
+  MIGRATION_DATABASE_URL: fromEnv(
+    z
+      .string()
+      .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
+      .optional(),
   ),
   REDIS_URL: fromEnv(
     z
