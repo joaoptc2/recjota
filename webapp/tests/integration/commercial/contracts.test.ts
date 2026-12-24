@@ -1,9 +1,10 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
 import {
   commercialEvents,
   commercialLinks,
+  commercialOtpChallenges,
   commercialSettings,
   contractSigners,
   documentSequences,
@@ -745,6 +746,203 @@ describe('contrato: portal e verificação', () => {
     );
     const opened = await openContractLink('nao-e-token');
     expect(opened.state).toBe('not_found');
+  });
+});
+
+/**
+ * `signInPortal` com o contrato aberto para a contratante (achado FINAL-01): a RecJota já assinou e
+ * o portal está no estado `open`, o ramo em que `lockPortalContext` confere a policy. Outra conta do
+ * MESMO cliente (o `client_admin` com outro e-mail e um `client_viewer`) recebe 403 ao pedir o código
+ * e ao confirmar; nada sai nem é gravado (código por e-mail, desafio, assinatura, evento na trilha).
+ * A conta com o e-mail da signatária, com os mesmos dados, pede o código — então a negativa vem do
+ * e-mail da conta, não da entrada.
+ */
+describe('contrato: portal com outra conta do mesmo cliente enquanto aguarda a contratante', () => {
+  useContractTestSetup();
+
+  async function awaitingContratante() {
+    const world = await contractWorld();
+    const { contractUlid, versionUlid } = await sentContract(world);
+    await signAsAgency(world, contractUlid);
+    const version = await versionRow(versionUlid);
+    const contratante = (await signersOf(version.id)).find(
+      (signer) => signer.party === SignerParty.Contratante,
+    );
+    if (contratante === undefined) {
+      throw new Error('O contrato enviado não tem o signatário do contratante.');
+    }
+    expect(contratante).toMatchObject({
+      status: SignerStatus.Pending,
+      email: ANA.email,
+      signedAt: null,
+    });
+    expect(world.clientAdmin.email).not.toBe(ANA.email);
+    const viewer = await createUser({
+      role: RoleName.ClientViewer,
+      name: 'Vera Visualiza',
+      email: `vera-${world.client.id}@clinica.test`,
+      clients: [world.client],
+    });
+    const carlaCtx = await contextFor(world.clientAdmin);
+    const seenByCarla = await portalContractDetail(carlaCtx, contractUlid);
+    expect(seenByCarla.state).toBe('open');
+    expect(seenByCarla.canSign).toBe(false);
+    const outsiders = [
+      { user: world.clientAdmin, ctx: carlaCtx },
+      { user: viewer, ctx: await contextFor(viewer) },
+    ];
+    const codeInput = {
+      contractUlid,
+      documentConfirm: TEST_CPF,
+      readConfirmed: true,
+      esignConfirmed: true,
+      contentSha256: version.contentSha256,
+    };
+    const signatory = await createUser({
+      role: RoleName.ClientAdmin,
+      name: ANA.name,
+      email: ANA.email,
+      clients: [world.client],
+    });
+    return {
+      contractUlid,
+      version,
+      contratante,
+      outsiders,
+      codeInput,
+      signatory,
+      signatoryCtx: await contextFor(signatory),
+    };
+  }
+
+  async function trailOf(contractUlid: string) {
+    return getDb()
+      .select({
+        seq: commercialEvents.seq,
+        type: commercialEvents.type,
+        actorUserId: commercialEvents.actorUserId,
+      })
+      .from(commercialEvents)
+      .where(eq(commercialEvents.documentKey, contractDocumentKey(contractUlid)))
+      .orderBy(asc(commercialEvents.seq));
+  }
+
+  function otpMailsTo(email: string) {
+    return mailsTo(email).filter((mail) => mail.template === 'email-otp');
+  }
+
+  async function expectStillAwaiting(contractUlid: string, versionUlid: string) {
+    const contract = await contractRow(contractUlid);
+    expect(contract.status).toBe(ContractStatus.AwaitingSignatures);
+    expect(contract.signedVersion).toBeNull();
+    const version = await versionRow(versionUlid);
+    expect(version.completedAt).toBeNull();
+    const contratante = (await signersOf(version.id)).find(
+      (signer) => signer.party === SignerParty.Contratante,
+    );
+    expect(contratante).toMatchObject({
+      status: SignerStatus.Pending,
+      signedAt: null,
+      otpChallengeId: null,
+      emailVerifiedAt: null,
+      eventHash: null,
+    });
+  }
+
+  it('client_admin com outro e-mail e client_viewer do mesmo cliente recebem 403 ao pedir o código: nenhum código sai, nenhum desafio é gravado, o contrato continua aguardando e a trilha não muda; a signatária pede com os mesmos dados', async () => {
+    const { contractUlid, version, contratante, outsiders, codeInput, signatory, signatoryCtx } =
+      await awaitingContratante();
+    const trailBefore = await trailOf(contractUlid);
+    const challengesBefore = await getDb().select().from(commercialOtpChallenges);
+    const mailsBefore = outsiders.map(({ user }) => mailsTo(user.email).length);
+
+    for (const { ctx } of outsiders) {
+      await expect(requestPortalSignatureCode(ctx, codeInput)).rejects.toBeInstanceOf(
+        ForbiddenError,
+      );
+    }
+
+    for (const [index, { user }] of outsiders.entries()) {
+      expect(otpMailsTo(user.email)).toEqual([]);
+      expect(mailsTo(user.email)).toHaveLength(mailsBefore[index] as number);
+    }
+    const outsiderIds = outsiders.map(({ user }) => user.id);
+    expect(
+      await getDb()
+        .select()
+        .from(commercialOtpChallenges)
+        .where(inArray(commercialOtpChallenges.requestedByUserId, outsiderIds)),
+    ).toEqual([]);
+    expect(await getDb().select().from(commercialOtpChallenges)).toEqual(challengesBefore);
+    expect(await trailOf(contractUlid)).toEqual(trailBefore);
+    await expectStillAwaiting(contractUlid, version.ulid);
+
+    const sent = await requestPortalSignatureCode(signatoryCtx, codeInput);
+    const [challenge] = await getDb()
+      .select()
+      .from(commercialOtpChallenges)
+      .where(eq(commercialOtpChallenges.ulid, sent.challengeUlid));
+    expect(challenge).toMatchObject({
+      requestedByUserId: signatory.id,
+      contractSignerId: contratante.id,
+      email: ANA.email,
+      linkId: null,
+    });
+    expect(lastCodeTo(ANA.email)).toMatch(/^\d{6}$/);
+    expect((await trailOf(contractUlid)).slice(trailBefore.length)).toEqual([
+      expect.objectContaining({ type: CommercialEventType.OtpSent, actorUserId: signatory.id }),
+    ]);
+    for (const { user } of outsiders) {
+      expect(otpMailsTo(user.email)).toEqual([]);
+    }
+  });
+
+  it('client_admin com outro e-mail e client_viewer do mesmo cliente recebem 403 ao confirmar, mesmo com o desafio e o código que a signatária recebeu: nada é assinado e o código dela continua valendo', async () => {
+    const { contractUlid, version, outsiders, codeInput, signatoryCtx } =
+      await awaitingContratante();
+    const sent = await requestPortalSignatureCode(signatoryCtx, codeInput);
+    const code = lastCodeTo(ANA.email);
+    const trailBefore = await trailOf(contractUlid);
+    const [challengeBefore] = await getDb()
+      .select()
+      .from(commercialOtpChallenges)
+      .where(eq(commercialOtpChallenges.ulid, sent.challengeUlid));
+
+    for (const { ctx } of outsiders) {
+      for (const attempt of [
+        { challengeUlid: sent.challengeUlid, code },
+        { challengeUlid: '01J0000000000000000000000A', code: '123456' },
+      ]) {
+        await expect(
+          signContractInPortal(ctx, { contractUlid, ...attempt }),
+        ).rejects.toBeInstanceOf(ForbiddenError);
+      }
+    }
+
+    await expectStillAwaiting(contractUlid, version.ulid);
+    expect(await trailOf(contractUlid)).toEqual(trailBefore);
+    const [challengeAfter] = await getDb()
+      .select()
+      .from(commercialOtpChallenges)
+      .where(eq(commercialOtpChallenges.ulid, sent.challengeUlid));
+    expect(challengeAfter).toEqual(challengeBefore);
+    expect(challengeAfter).toMatchObject({
+      attempts: 0,
+      verifiedAt: null,
+      consumedAt: null,
+      lockedAt: null,
+    });
+    for (const { user } of outsiders) {
+      expect(otpMailsTo(user.email)).toEqual([]);
+    }
+
+    const done = await signContractInPortal(signatoryCtx, {
+      contractUlid,
+      challengeUlid: sent.challengeUlid,
+      code,
+    });
+    expect(done.completed).toBe(true);
+    expect((await contractRow(contractUlid)).status).toBe(ContractStatus.Signed);
   });
 });
 
