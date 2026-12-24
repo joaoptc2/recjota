@@ -296,17 +296,19 @@ Nenhum é bloqueante nem importante.
   testes de `runtime-role.test.ts` (exclusão LGPD pela CLI e pela tela, recusas das guardas) e pela
   varredura `tests/unit/db/append-only-dml.test.ts`. Levar a suíte inteira para o papel restrito
   pede separar, em cada teste, o preparo (dono) da operação (app).
-- **Porta do recebimento na exclusão LGPD (0012).** O papel do app tem UPDATE em
-  `finance_payments` (o estorno) e pode pôr a marca `recjota.finance_erase_client` na própria
-  transação: com ela, o `finance_payments_guard` aceita apagar a observação e trocar o texto do
-  motivo do estorno de recebimento de título já anonimizado (`anonymized_at` e sem cliente), de
-  qualquer cliente excluído. Valor, data e situação seguem congelados, e o histórico
-  (`finance_events`) não passa mais por essa porta (VER-01, migration 0014). Fechar de vez pede
-  levar também essa limpeza para o banco (função do dono chamada na exclusão do cliente), mas na
-  hora do DELETE do cliente o título já não aponta para ele: precisa de uma marca de "título
-  anonimizado nesta exclusão" que o app não forje. Fica para quando houver tempo de teste para a
-  ordem da exclusão.
-
+- **Porta do recebimento na exclusão LGPD (0012) — fechada na 0015 (achado V11-02).** O texto
+  daqui dizia que a marca forjada `recjota.finance_erase_client` só alcançava recebimento de
+  cliente já excluído. Não era só isso: o papel do app anonimizava o título de um cliente vivo
+  (`anonymized_at` e `client_id` nulo), reescrevia com a marca a observação, o motivo do estorno e
+  quem registrou e estornou o recebimento, e devolvia o título ao cliente na mesma transação. A
+  0015 levou a anonimização dos títulos e a limpeza dos recebimentos para a função do dono chamada
+  no DELETE do cliente (`clients_finance_entries_erase`, como o histórico na 0014), tornou o
+  `anonymized_at` definitivo (não muda, não volta a nulo, o título não volta a ter cliente) e só
+  abre a porta do recebimento com o dono da tabela no comando (ARQUITETURA §38, "Anonimização do
+  título só no DELETE do cliente"). O que fica: o papel do app ainda tem UPDATE em
+  `finance_payments` por causa do estorno, e o estorno continua sendo dele (o
+  `finance_payments_guard` aceita só o estorno, uma vez, e as chaves que viram nulas quando a
+  pessoa sai).
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 
 O que só se confere com as contas e os serviços reais. O passo a passo, o que

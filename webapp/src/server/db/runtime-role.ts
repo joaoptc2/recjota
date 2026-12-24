@@ -152,6 +152,61 @@ async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise
 }
 
 /**
+ * Poderes que o papel de runtime teria por fora dos próprios atributos (achado V11-03 da revisão do
+ * papel), conferidos no fim, já com o grupo dado (a herança pelo grupo também conta). Os três vêm de
+ * um GRANT (ou ALTER) manual do administrador e os três contornam os gatilhos de prova:
+ *
+ * - **membro do papel dono de alguma tabela do public** (`pg_has_role(…, 'MEMBER')`: com herança,
+ *   ou só com SET ROLE): o membro altera a tabela como o dono, desliga gatilho (`alter table … disable
+ *   trigger`) e reescreve a prova. A guarda de `owns` acima só olha o próprio papel;
+ * - **CREATE no banco**: cria um esquema e, nele, função e gatilho numa tabela própria; o DELETE de
+ *   dentro de um gatilho passa pela exceção de cascata (`pg_trigger_depth() > 1`), o mesmo vetor do
+ *   AUD-01 com TEMP;
+ * - **dono do banco** (ou membro do dono): tem CREATE por padrão e, mesmo que o tenha tirado de si,
+ *   pode dá-lo de volta a qualquer momento (`GRANT CREATE ON DATABASE`).
+ *
+ * Recusa com `RuntimeRoleError` e a transação desfaz tudo (o papel fica como estava), como os
+ * atributos de administração. O CREATE no banco não é tirado em silêncio, ao contrário do TEMP: o
+ * TEMP vem de PUBLIC por padrão em todo banco (ninguém o deu ao app de propósito), o CREATE não —
+ * alguém o deu, e o REVOKE em PUBLIC tiraria também o CREATE de um dono das migrations que só o tem
+ * por PUBLIC (o migrator do Drizzle cria o esquema `drizzle`). O erro diz o que trocar.
+ */
+async function refuseInheritedPowers(client: pg.Client, user: string): Promise<void> {
+  const found = await client.query<{
+    owners: string[] | null;
+    createDb: boolean;
+    ownsDb: boolean;
+  }>(
+    `select (select array_agg(distinct pg_get_userbyid(c.relowner)::text order by pg_get_userbyid(c.relowner)::text)
+               from pg_class c
+              where c.relnamespace = 'public'::regnamespace
+                and pg_has_role($1::name, c.relowner, 'MEMBER')) as owners,
+            has_database_privilege($1::name, current_database(), 'CREATE') as "createDb",
+            exists(select 1 from pg_database d
+                    where d.datname = current_database()
+                      and pg_has_role($1::name, d.datdba, 'MEMBER')) as "ownsDb"`,
+    [user],
+  );
+  const row = found.rows[0];
+  const owners = row?.owners ?? [];
+  if (owners.length > 0) {
+    throw new RuntimeRoleError(
+      `O papel "${user}" do DATABASE_URL pertence ao papel dono das tabelas do banco (${owners.map((name) => `"${name}"`).join(', ')}) e, com isso, altera tabela e desliga os gatilhos de prova como o dono. O app precisa de um papel só de leitura e escrita: tire essa ligação (REVOKE do papel dono para "${user}", como o dono) ou use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
+    );
+  }
+  if (row?.ownsDb === true) {
+    throw new RuntimeRoleError(
+      `O papel "${user}" do DATABASE_URL é o dono do banco (ou pertence ao papel dono) e pode se dar de volta a permissão de criar esquemas, função e gatilho que contornam as guardas de prova. Use no DATABASE_URL um papel que não é dono do banco (no Docker, app_recjota; o banco fica com o POSTGRES_USER) e suba de novo.`,
+    );
+  }
+  if (row?.createDb === true) {
+    throw new RuntimeRoleError(
+      `O papel "${user}" do DATABASE_URL pode criar esquemas no banco (CREATE no banco) e, com isso, função e gatilho que contornam as guardas de prova. Tire essa permissão (REVOKE CREATE ON DATABASE, do papel "${user}" e de PUBLIC, como o dono do banco) ou use outro nome no DATABASE_URL (no Docker, app_recjota) e suba de novo.`,
+    );
+  }
+}
+
+/**
  * O papel conectado tem as permissões de DML que o `migrate` dá (SELECT, INSERT, UPDATE e DELETE em
  * `clients`)? Serve para distinguir, num 42501, o banco restaurado antes do migrate (sem GRANT
  * nenhum: rodar o migrate resolve) de uma operação que o papel não pode fazer de propósito (as
@@ -177,8 +232,9 @@ export async function runtimeGrantsInPlace(db: {
 /**
  * Garante o papel de runtime do `runtimeUrl` usando a conexão do dono (`ownerUrl`). Se as duas
  * URLs usam o mesmo papel, não há separação a fazer (`separated: false`): quem chama avisa. Um
- * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION
- * ou dono de tabelas no esquema public não é rebaixado em silêncio: o erro diz o que trocar.
+ * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS/REPLICATION,
+ * dono de tabelas no esquema public, membro do papel dono delas, dono do banco ou com CREATE no
+ * banco (`refuseInheritedPowers`) não é rebaixado em silêncio: o erro diz o que trocar.
  */
 export async function ensureRuntimeRole(
   ownerUrl: string,
@@ -264,6 +320,7 @@ export async function ensureRuntimeRole(
         `O papel "${runtime.user}" do DATABASE_URL continua podendo criar tabela temporária no banco, e o dono do MIGRATION_DATABASE_URL não conseguiu tirar essa permissão (ele não é o dono do banco). Use no MIGRATION_DATABASE_URL o dono do banco (no Docker, o POSTGRES_USER) e suba de novo.`,
       );
     }
+    await refuseInheritedPowers(client, runtime.user);
     await client.query('commit');
     return { separated: true, role: runtime.user, created };
   } catch (error) {

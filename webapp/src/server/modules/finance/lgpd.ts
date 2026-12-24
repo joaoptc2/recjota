@@ -1,13 +1,12 @@
 import 'server-only';
 import type { ZipArchive } from 'archiver';
-import { and, asc, eq, gt, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { RequestContext } from '@/server/authz/context';
 import { financeInvoicePolicy } from '@/server/authz/policies';
 import { tenantScope } from '@/server/authz/tenancy';
 import type { DbOrTx, Transaction } from '@/server/db/client';
 import {
-  financeCategories,
   financeChargeLinks,
   financeClientProfiles,
   financeCollectionEvents,
@@ -24,9 +23,7 @@ import { appendStoredFile } from '@/server/lib/zip-stream';
 import { exportRow } from '@/server/modules/lgpd/export-rows';
 import { getStorage } from '@/server/storage';
 import { FinanceDirection, FinanceEventEntity, FinanceEventType } from '@/shared/enums';
-import { FINANCE_ERASED_CLIENT_LABEL } from '@/shared/finance-view';
 import {
-  anonymizedEntryDescription,
   erasedInvoiceFileName,
   erasedInvoiceFilePath,
   FINANCE_LGPD_TEXT,
@@ -50,12 +47,14 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  * 1. trava `fee → título → recebimento → nota → link → arquivo → evento de cobrança → perfil` do
  *    cliente (a ordem dos casos de uso; as que têm `client_id` já vieram travadas pela exclusão);
  * 2. título a receber **com recebimento** (mesmo estornado: o recebimento é imutável e nunca sai,
- *    `restrict` + `finance_payments_guard`) **ou com nota**: anonimizado (`client_id` nulo, "Cliente
- *    excluído", descrição = rótulo da categoria, sem observação, rótulo do job e boleto, motivo do
- *    cancelamento e da "nota não exigida" trocados pelo texto padrão, `anonymized_at`);
- *    recebimentos ficam (retenção fiscal de 5 anos), sem a observação e com o motivo do estorno
- *    trocado pelo texto padrão (revisão F4-15, F415-01: o texto livre pode citar nome, CPF ou
- *    e-mail; o `finance_payments_guard` só aceita essa troca dentro da exclusão, ver abaixo);
+ *    `restrict` + `finance_payments_guard`) **ou com nota**: fica, e quem o anonimiza é o banco, no
+ *    `DELETE FROM clients` que vem depois (gatilho `clients_finance_entries_erase`, migration 0015,
+ *    função SECURITY DEFINER do dono; achado V11-02): `client_id` nulo, "Cliente excluído",
+ *    descrição = rótulo da categoria, sem observação, rótulo do job e boleto, motivo do
+ *    cancelamento e da "nota não exigida" trocados pelo texto padrão, `anonymized_at`; os
+ *    recebimentos dele ficam (retenção fiscal de 5 anos), sem a observação e com o motivo do
+ *    estorno trocado pelo texto padrão (revisão F4-15, F415-01: o texto livre pode citar nome, CPF
+ *    ou e-mail). Aqui só se conta quantos ficam (`anonymizedEntries`);
  * 3. notas: ficam sem o cliente, sem a observação dos impostos e com o motivo do cancelamento
  *    trocado pelo texto padrão; os arquivos delas (PDF e XML) ficam com o nome "nota-fiscal" e são
  *    **copiados** para
@@ -75,18 +74,16 @@ import { type FinanceActor, recordFinanceEvent } from './events';
  *    ULIDs dos registros) fica. O papel do app não tem UPDATE em `finance_events` (achado VER-01 da
  *    integração com o papel de runtime): o único caminho até essa limpeza é apagar o cliente.
  *
- * **O desvio controlado dos guardas (F415-01, migration 0012):** o recebimento e o histórico são
- * imutáveis no banco. A exclusão marca a transação com `set_config('recjota.finance_erase_client',
- * <ULID do cliente>, true)` (só dela: some no fim da transação, e é zerado aqui no fim) e o
- * gatilho do recebimento aceita, só com a marca, a observação virar nula e o motivo do estorno
- * trocar de texto (nunca nascer nem sumir) no recebimento de título já anonimizado. A mesma marca
- * abre o guarda do histórico (`finance_events_guard`) para o evento cujo `client_ulid` é o dela,
- * mas quem a usa ali é a função do gatilho da 0014, que roda como o dono. Qualquer outra coluna
- * continua recusada (P0001).
+ * **O desvio controlado dos guardas (F415-01, migrations 0012, 0014 e 0015):** o recebimento e o
+ * histórico são imutáveis no banco, e o título anonimizado não volta atrás. Só as funções dos
+ * gatilhos do `DELETE FROM clients` (do dono) mexem neles: elas põem a marca
+ * `recjota.finance_erase_client` durante o próprio UPDATE, e os guardas só aceitam a limpeza com a
+ * marca **e** com o dono da tabela no comando (`finance_payments_guard`, `finance_events_guard`
+ * pelos privilégios) — o papel do app não anonimiza título (`finance_entries_anonymization_guard`)
+ * e, mesmo pondo a marca na própria transação, não reescreve recebimento de ninguém (achado
+ * V11-02: antes, o app anonimizava o título de um cliente vivo, reescrevia o recebimento com a
+ * marca e desfazia a anonimização). Este código não põe a marca nem anonimiza nada.
  */
-
-/** A marca da transação de exclusão que abre o desvio dos guardas (migration 0012). */
-export const FINANCE_ERASE_SETTING = 'recjota.finance_erase_client';
 
 /** `case when <coluna> is null then null else <texto padrão> end` (o motivo some, a marca fica). */
 function redactedWhenPresent(column: PgColumn): SQL {
@@ -382,13 +379,11 @@ export async function detachClientFinance(
       ulid: financeEntries.ulid,
       direction: financeEntries.direction,
       invoiceId: financeEntries.invoiceId,
-      categoryName: financeCategories.name,
     })
     .from(financeEntries)
-    .leftJoin(financeCategories, eq(financeCategories.id, financeEntries.categoryId))
     .where(eq(financeEntries.clientId, clientId))
     .orderBy(asc(financeEntries.id))
-    .for('update', { of: financeEntries });
+    .for('update');
   const receivables = entryRows.filter((row) => row.direction === FinanceDirection.Receivable);
   const receivableIds = receivables.map((row) => row.id);
   const paidEntryIds = new Set<number>();
@@ -445,8 +440,6 @@ export async function detachClientFinance(
     tx,
     sql`select ${financeClientProfiles.id} as id from ${financeClientProfiles} where ${financeClientProfiles.clientId} = ${clientId} for update`,
   );
-  // A marca da exclusão (só desta transação) que abre o desvio controlado dos guardas.
-  await tx.execute(sql`select set_config(${FINANCE_ERASE_SETTING}, ${input.clientUlid}, true)`);
   const recurrenceUlids = (
     recurrenceIds.length === 0
       ? []
@@ -506,7 +499,8 @@ export async function detachClientFinance(
     .where(eq(financeChargeLinks.clientId, clientId))
     .returning({ id: financeChargeLinks.id });
 
-  // 2 e 4. Títulos a receber: com recebimento ou nota ficam sem o nome; o resto sai.
+  // 2 e 4. Títulos a receber: com recebimento ou nota ficam (o banco os anonimiza, com os
+  // recebimentos, no DELETE do cliente: migration 0015); o resto sai agora.
   const kept = receivables.filter((row) => paidEntryIds.has(row.id) || row.invoiceId !== null);
   const dropped = receivables.filter((row) => !paidEntryIds.has(row.id) && row.invoiceId === null);
   if (dropped.length > 0) {
@@ -517,39 +511,6 @@ export async function detachClientFinance(
       ),
     );
   }
-  for (const row of kept) {
-    await tx
-      .update(financeEntries)
-      .set({
-        clientId: null,
-        counterpartyName: FINANCE_ERASED_CLIENT_LABEL,
-        description: anonymizedEntryDescription(row.categoryName),
-        notes: null,
-        jobLabel: null,
-        boletoUrl: null,
-        boletoLine: null,
-        cancelReason: redactedWhenPresent(financeEntries.cancelReason),
-        invoiceWaivedReason: redactedWhenPresent(financeEntries.invoiceWaivedReason),
-        anonymizedAt: sql`now()`,
-      })
-      .where(eq(financeEntries.id, row.id));
-  }
-  // Os recebimentos dos que ficaram: sem a observação; o estorno continua, com o texto padrão.
-  if (kept.length > 0) {
-    await tx
-      .update(financePayments)
-      .set({ note: null, voidReason: redactedWhenPresent(financePayments.voidReason) })
-      .where(
-        and(
-          inArray(
-            financePayments.entryId,
-            kept.map((row) => row.id),
-          ),
-          or(isNotNull(financePayments.note), isNotNull(financePayments.voidReason)),
-        ),
-      );
-  }
-
   // 3. Notas: ficam, sem o cliente.
   const keptInvoices =
     invoiceIds.length === 0
@@ -609,7 +570,6 @@ export async function detachClientFinance(
   // 6. O histórico (`finance_events`) não muda aqui: o papel do app não tem UPDATE nele (VER-01).
   // Quem o limpa é o banco, como dono, no `DELETE FROM clients` que a exclusão faz logo depois
   // (gatilho `clients_finance_events_erase`, migration 0014).
-  await tx.execute(sql`select set_config(${FINANCE_ERASE_SETTING}, '', true)`);
 
   // O evento do cliente que deixou de existir, só com contagens (e só se ele tinha algum
   // financeiro: o cliente sem nada no financeiro não deixa rastro aqui).

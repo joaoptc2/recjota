@@ -74,7 +74,9 @@ export function financeExportEntryName(fileUlid: string, storedPath: string): st
 
 /**
  * A descrição do título anonimizado: só o rótulo da categoria (H.9). A descrição escrita pela
- * agência pode citar pessoa, procedimento ou endereço do cliente.
+ * agência pode citar pessoa, procedimento ou endereço do cliente. Desde a migration 0015 (achado
+ * V11-02) quem grava é o banco, no DELETE do cliente (`finance_erase_client_entries`), com esta
+ * mesma regra em SQL; o teste "VER-01" de `runtime-role.test.ts` compara as duas.
  */
 export function anonymizedEntryDescription(categoryName: string | null): string {
   const name = (categoryName ?? '').trim();

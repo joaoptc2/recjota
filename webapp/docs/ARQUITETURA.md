@@ -8549,7 +8549,8 @@ contagem) ou na resposta de erro. Erro do banco passa pelo `db-errors.ts` antes 
 - **Exclusão (retenção fiscal):** o financeiro entra em `CLIENT_ROWS_LOCK_ORDER` depois de
   `client_settings` (fee → título → nota → link → histórico de cobrança → perfil → arquivo) e
   `detachClientFinance` roda logo antes do `DELETE` do cliente. Fica, **sem o nome**, todo a
-  receber com recebimento (mesmo estornado: o recebimento é imutável) ou com nota; o resto do a
+  receber com recebimento (mesmo estornado: o recebimento é imutável) ou com nota — anonimizado
+  pelo banco no próprio `DELETE` do cliente (migration 0015, achado V11-02) —; o resto do a
   receber sai com links, histórico de cobrança e arquivos. As cópias dos arquivos de nota vão,
   dentro da transação, para `agencia/financeiro/<ano>/notas/<ulid>.<ext>`. Evento `client_erased`
   só com contagens. A tela mostra o aviso da retenção (`client-delete-retained-finance`) só quando
@@ -11418,11 +11419,12 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   (`app_recjota` no compose, senha `APP_DB_PASSWORD`), membro do grupo `recjota_runtime` (só
   SELECT/INSERT/UPDATE/DELETE nas tabelas, uso das sequências e leitura de
   `drizzle.__drizzle_migrations`). Papel já existente com poder de administração (superusuário,
-  CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION ou dono de tabela no esquema public) não é
-  rebaixado em silêncio: a subida para com `RuntimeRoleError` e diz o que fazer. O teste tem um
-  caso por poder, cada um sozinho, e confere que o papel fica igual (atributos, senha, grupos e
-  tabelas); o REPLICATION entrou na guarda nessa conferência (FINAL-04: antes o papel perdia o
-  atributo em silêncio). Fora do Docker, sem
+  CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION, dono de tabela no esquema public, membro do papel
+  dono delas, dono do banco ou com CREATE no banco) não é rebaixado em silêncio: a subida para com
+  `RuntimeRoleError` e diz o que fazer. O teste tem um caso por poder, cada um sozinho, e confere
+  que o papel fica igual (atributos, senha, grupos, tabelas, CREATE no banco e dono do banco); o
+  REPLICATION entrou na guarda nessa conferência (FINAL-04: antes o papel perdia o atributo em
+  silêncio), e o membro do dono, o dono do banco e o CREATE no banco na revisão V11 (abaixo). Fora do Docker, sem
   `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e a suíte do Vitest seguem com o
   superusuário local; o e2e roda o app com o papel restrito, AUD-05, seção 15 "E2E");
   em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
@@ -11504,6 +11506,50 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   (papel do app: onze UPDATE/DELETE recusados com P0001, entre eles o orçamento só do contato
   ganhando cliente sem conversão e o do contato convertido que já tem outro cliente; o rascunho
   continua livre e o cliente e o contato descartáveis continuam apagáveis).
+- **Revisão V11 do papel de runtime (achados V11-01, V11-03 e V11-04; migration
+  `0015_numeracao_e_anonimizacao`):**
+  - (V11-01) A recusa de trocar só o aceite do contrato emitido (`quote_acceptance_id`) não tinha
+    teste: o único caso trocava o orçamento e o aceite juntos, e a recusa do `quote_id` já pegava.
+    O "VER-03" de `runtime-role.test.ts` ganhou, com o papel do app, a troca só do aceite pelo de
+    um rascunho apagável (P0001), e depois apaga o rascunho (o aceite vai junto, em cascata) e
+    confere que o contrato assinado, a trilha dele e o aceite a que aponta ficam. Tirar a
+    cláusula da função (numa migration temporária, fora do commit) reprova o teste nessa linha.
+  - (V11-03) O `ensureRuntimeRole` aceitava como papel do app um login membro do papel dono das
+    tabelas (com herança ele altera a tabela e desliga gatilho como o dono; sem herança, faz SET
+    ROLE) ou com CREATE no banco (cria esquema, função e gatilho em tabela própria, e o DELETE de
+    dentro do gatilho passa pela exceção de cascata, o vetor do AUD-01). Os dois exigem um GRANT
+    manual do administrador. Agora `refuseInheritedPowers`, no fim e já com o grupo dado (a
+    herança pelo grupo conta), recusa com `RuntimeRoleError` quando
+    `pg_has_role(login, dono, 'MEMBER')` vale para o dono de alguma relação do public, quando o
+    login é (ou pertence a) o dono do banco — que tem CREATE por padrão e, mesmo que o tire de
+    si, pode dá-lo de volta — ou quando `has_database_privilege(login, banco, 'CREATE')`; a
+    transação desfaz tudo e o papel fica como estava. Decisão: recusar o CREATE em vez de
+    revogá-lo como o TEMP. O TEMP vem de PUBLIC por padrão (ninguém o deu ao app); o CREATE no
+    banco alguém deu de propósito, e o REVOKE em PUBLIC tiraria também o CREATE de um dono das
+    migrations que só o tem por PUBLIC (o migrator cria o esquema `drizzle`). O erro diz o REVOKE
+    a fazer. Quatro casos novos no `it.each` do poder de administração (membro com herança, membro
+    só com SET ROLE, CREATE no banco e dono do banco sem o próprio CREATE); tirar a chamada, cada
+    uma das três recusas ou trocar `MEMBER` por `USAGE` reprova.
+  - (V11-04) A guarda da 0013 só prendia o documento depois de numerado: as ligações postas no
+    rascunho valiam para sempre. Um orçamento com cliente e com um contato que não virou esse
+    cliente era numerado, aceito e ganhava contrato assinado, e apagar o contato (livre, porque
+    não foi convertido) levava tudo em cascata; o mesmo com o contrato rascunho apontado para o
+    aceite de um orçamento rascunho apagável. A 0015 refaz `commercial_document_number_guard`
+    (agora BEFORE INSERT OR UPDATE) e confere no momento em que o número entra — o envio
+    (`number_seq` passando de nulo a um valor) ou um INSERT que já traz o número: orçamento com
+    contato e cliente só com `commercial_leads.converted_client_id = client_id`; contrato só com
+    o `quote_id` de um orçamento numerado, o `quote_acceptance_id` de um aceite desse orçamento e
+    o mesmo `client_id` do orçamento. Depois da numeração vale a 0013, e o rascunho continua
+    livre. O fluxo legítimo nunca cria essas combinações (`createQuote` grava o cliente ou o
+    contato; a conversão grava o contato convertido antes de levar os orçamentos; o contrato nasce
+    do aceite do orçamento do cliente): `tests/integration/commercial` e
+    `tests/integration/finance` inteiros passam. Teste "V11-04: …" em `runtime-role.test.ts`
+    (papel do app: a numeração recusada no orçamento da sonda B, no INSERT já numerado, no
+    contrato com o aceite de outro orçamento, com outro cliente, com o rascunho e o aceite dele —
+    direto e em dois passos — e no INSERT do contrato já numerado; numerados o orçamento do
+    contato convertido, o só do contato e o contrato coerente). No "VER-03", o orçamento do
+    contato convertido com outro cliente (que prova a recusa de trocar o cliente já gravado) virou
+    dado anterior à 0015, numerado com os gatilhos desligados pelo superusuário do teste.
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
   Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500
@@ -11800,7 +11846,9 @@ aqui).
   (mesmo estornado: o recebimento é imutável e a FK é `restrict`) ou com nota; o resto do a
   receber do cliente sai com links, histórico de cobrança e arquivos. A anonimização limpa
   `client_id`, põe "Cliente excluído" no favorecido e o rótulo da categoria na descrição, apaga
-  observação, rótulo do job e boleto, e grava `anonymized_at`. Desde o F4-16 (F415-01) sai também o
+  observação, rótulo do job e boleto, e grava `anonymized_at` — desde a 0015 (achado V11-02,
+  "Revisão adversarial da Fase 4" abaixo) quem anonimiza o título e limpa os recebimentos dele é o
+  banco, no `DELETE FROM clients`, e o `anonymized_at` é definitivo. Desde o F4-16 (F415-01) sai também o
   texto livre que podia citar o cliente: motivo do cancelamento e da nota não exigida do título,
   observação e motivo do estorno do recebimento, observação dos impostos e motivo do cancelamento
   da nota, nome original do PDF da nota, e no histórico do cliente o `client_ulid`, o `reason` e o
@@ -11964,9 +12012,44 @@ e não desvia dinheiro (a chave do BR Code não muda). Está no PENDENCIAS.
   trocar `reason`/`actor_label`; o `client_ulid` tem de sair, então a mesma linha não muda duas
   vezes. A porta do histórico só é usada pela função do gatilho da 0014 (como o dono, no DELETE do
   cliente): o papel do app não tem UPDATE em `finance_events` (§37, achado VER-01), com ou sem a
-  marca. A do recebimento o app alcança (ele tem UPDATE em `finance_payments` por causa do
-  estorno): com a marca, só apaga a observação e troca o texto do motivo do estorno de título já
-  anonimizado, nunca muda dinheiro (PENDENCIAS).
+  marca. A do recebimento, desde a 0015, também só abre com o dono da tabela no comando (abaixo,
+  V11-02): antes o app a alcançava com a marca, porque tem UPDATE em `finance_payments` (o
+  estorno).
+- **Anonimização do título só no DELETE do cliente, e para sempre (achado V11-02, migration
+  `0015_numeracao_e_anonimizacao`):** a revisão V11 mostrou que a "porta do recebimento" ia além do
+  cliente excluído. O papel do app anonimizava o título de um cliente **vivo** (`anonymized_at` e
+  `client_id` nulo: `finance_entries` não tinha guarda nessas colunas), punha a marca, reescrevia a
+  observação, o motivo do estorno e quem registrou e estornou o recebimento, e devolvia o título
+  ao cliente antes do COMMIT. Duas saídas foram pesadas. (a) Só um gatilho que torna
+  `anonymized_at` definitivo: fecha o "desfazer", mas o app continuaria anonimizando para sempre o
+  título de um cliente vivo e reescrevendo o recebimento dele. (b) Levar a anonimização dos
+  títulos e a limpeza dos recebimentos para uma função SECURITY DEFINER do dono chamada no DELETE
+  do cliente e tirar o caminho do app: escolhida, porque é o mesmo desenho do VER-01 (o histórico,
+  0014) e amarra a anonimização à exclusão de fato. O que a 0015 faz: gatilho
+  `clients_finance_entries_erase` (BEFORE DELETE em `clients`, por linha) com a função
+  `finance_erase_client_entries()` (do dono, `search_path` fixo, EXECUTE tirado de PUBLIC) — com o
+  título ainda apontando para o cliente que sai (BEFORE, porque o `client_id` é `SET NULL` e o
+  `finance_entries_client_check` recusaria o a receber sem cliente nem `anonymized_at`), anonimiza
+  os a receber que ficam pela retenção fiscal (com recebimento ou nota) com os mesmos textos do
+  app (`FINANCE_ERASED_CLIENT_LABEL`, `anonymizedEntryDescription`,
+  `FINANCE_LGPD_TEXT.redactedReason`) e limpa os recebimentos deles (observação nula, motivo do
+  estorno trocado), com a marca só durante os próprios UPDATEs; `finance_entries_anonymization_guard`
+  (BEFORE UPDATE em `finance_entries`): `anonymized_at` só passa de nulo a um valor com o dono da
+  tabela no comando (`pg_has_role(current_user, dono, 'MEMBER')`: a função acima, ou o dono numa
+  manutenção) e, uma vez preenchido, não muda nem volta a nulo, e o `client_id` não volta a um
+  valor — para todos, dono incluído; o `finance_payments_guard` passa a exigir, além da marca e do
+  título anonimizado, o dono da tabela no comando. O `detachClientFinance` não põe mais a marca
+  nem anonimiza: trava, apaga o a receber sem recebimento nem nota e conta os que ficam
+  (`anonymizedEntries`). O resto do que sai na exclusão segue no app (arquivos e cópia das notas,
+  notas sem o cliente, a pagar, fees, perfil, links), porque não é prova imutável. Testes em
+  `runtime-role.test.ts`: "VER-01: …" (exclusão pela CLI e pela tela com o papel do app, agora com
+  título estornado, título cancelado com estorno e título em aberto: os dois primeiros ficam
+  anonimizados pelo banco com os textos do app, o estorno fica com o motivo trocado, o em aberto
+  sai) e "V11-02: …" (com o papel do app: a sonda A inteira para no primeiro passo; anonimizar o
+  título do cliente vivo, reescrever com a marca o recebimento dele ou o de título já anonimizado,
+  e mudar, anular ou devolver o cliente ao título anonimizado dão P0001; o dono também não desfaz).
+  Os testes do financeiro (`lgpd.test.ts`, `schema.test.ts`) passam iguais: a exclusão como
+  superusuário dá o mesmo resultado.
 - **Texto fixo, não nulo,** nos motivos: o título cancelado exige `cancel_reason`
   (`finance_entries_status_coherence_check`) e o estorno exige `void_reason`
   (`finance_payments_void_check`); o texto fixo explica na tela por que o motivo sumiu.
