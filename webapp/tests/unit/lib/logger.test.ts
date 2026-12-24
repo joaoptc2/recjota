@@ -428,3 +428,41 @@ describe('erro do banco no log (DrizzleQueryError e erro do Postgres)', () => {
     expect((shown.cause as DatabaseError).detail).toBeUndefined();
   });
 });
+
+describe('senha em URL de conexão (SEC-01)', () => {
+  it('mascara a senha de postgres:// e redis://, inclusive a que quebra a URL; sem senha, fica igual', () => {
+    expect(sanitizeString('postgres://app_recjota:Segredo1@postgres:5432/recjota')).toBe(
+      `postgres://app_recjota:${REDACTED}@postgres:5432/recjota`,
+    );
+    for (const url of [
+      'postgres://app_recjota:Segredo/Barra1@127.0.0.1:54329/db',
+      'postgres://app_recjota:Segredo#Hash1@127.0.0.1:54329/db',
+      'postgresql://app_recjota:Se@gredo@127.0.0.1:54329/db',
+      'redis://:SegredoRedis@redis:6379',
+    ]) {
+      const masked = sanitizeString(`falhou em ${url} agora`);
+      expect(masked).toContain(REDACTED);
+      for (const secret of ['Segredo', 'Barra1', 'Hash1', 'gredo', 'SegredoRedis']) {
+        expect(masked).not.toContain(secret);
+      }
+      expect(masked).toMatch(/ agora$/);
+    }
+    expect(sanitizeString('postgres://postgres@127.0.0.1:54329/recjota')).toBe(
+      'postgres://postgres@127.0.0.1:54329/recjota',
+    );
+  });
+
+  it('o erro de URL inválida do Node (input com a URL inteira) sai sem a senha', () => {
+    let failure: unknown;
+    try {
+      new URL('postgres://app_recjota:Segredo/Barra1@127.0.0.1:54329/recjota_upgrade_sim');
+    } catch (error) {
+      failure = error;
+    }
+    const redacted = JSON.stringify(redactDeep({ err: failure }));
+    expect(redacted).not.toContain('Segredo');
+    expect(redacted).not.toContain('Barra1');
+    expect(isSensitiveEntry('input', 'postgres://u:p@h/db')).toBe(true);
+    expect(isSensitiveEntry('input', 'texto digitado')).toBe(false);
+  });
+});

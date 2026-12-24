@@ -84,7 +84,7 @@ describe('bundle do worker: CLI e importador', () => {
     expect(down.stdout + down.stderr).not.toContain('senha-que-nao-aparece');
   }, 60_000);
 
-  it('entrypoint.sh de verdade: o comando de manutenção (cli.js) roda sem esperar o banco e diz o próprio erro — o banco que não existe dá "não há como guardar a lista" em segundos —; o comando do serviço (worker.js, server.js) espera o banco, não sobe sem ele e, com RUN_MIGRATIONS=1, aplica as migrations', async () => {
+  it('entrypoint.sh de verdade: o comando de manutenção (cli.js) roda sem esperar o banco e diz o próprio erro — o banco que não existe dá "não há como guardar a lista" em segundos —; o comando do serviço (worker.js, server.js) espera o banco com o papel do app, não sobe sem ele e nunca aplica migrations (quem aplica é o serviço migrate, AUD-03), nem com o RUN_MIGRATIONS antigo', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'rj-entrypoint-'));
     try {
       // O entrypoint da imagem, com o migrate.js do bundle no lugar do caminho da imagem.
@@ -140,12 +140,61 @@ describe('bundle do worker: CLI e importador', () => {
       expect(worker.out).toContain('servico iniciado');
       const web = await sh(['node', 'server.js'], { RUN_MIGRATIONS: '1' });
       expect(web.code, web.out).toBe(0);
-      expect(web.out).toContain('[entrypoint] Esperando o banco e aplicando as migrations...');
+      expect(web.out).toContain('[entrypoint] Esperando o banco...');
+      expect(web.out).not.toContain('aplicando as migrations');
       expect(web.out).toContain('servico iniciado');
+
+      // O papel do app que ainda não existe (Postgres novo, antes do serviço migrate): espera até o
+      // prazo e diz o que fazer, sem "confira a DATABASE_URL" (UPG-03).
+      const noRole = new URL(getEnv().DATABASE_URL);
+      noRole.username = `rj_sem_papel_${process.pid}`;
+      const roleMissing = await sh(['node', path.join(dir, 'worker.js')], {
+        DATABASE_URL: noRole.toString(),
+        DATABASE_WAIT_TIMEOUT_MS: '1500',
+        LOG_LEVEL: 'info',
+      });
+      expect(roleMissing.code, roleMissing.out).toBe(1);
+      expect(roleMissing.out).toContain('ainda recusa o papel do app');
+      expect(roleMissing.out).toContain('docker compose run --rm --no-deps migrate');
+      expect(roleMissing.out).not.toContain('servico iniciado');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  it('migrate.js com a APP_DB_PASSWORD que quebra a URL (/ ou #): sai com 1 antes de aplicar migration, diz o que fazer e não grava a senha no log (SEC-01)', async () => {
+    for (const password of ['Segredo/Barra1', 'Segredo#Hash1']) {
+      let code = 0;
+      let output = '';
+      try {
+        const result = await run(process.execPath, [path.join(outDir, 'migrate.js'), '--wait'], {
+          cwd: root,
+          env: {
+            PATH: process.env.PATH ?? '',
+            NODE_ENV: 'production',
+            APP_URL: 'https://exemplo.test',
+            APP_KEY: Buffer.alloc(32, 7).toString('base64'),
+            DATABASE_URL: `postgres://app_recjota:${password}@127.0.0.1:1/recjota`,
+            MIGRATION_DATABASE_URL: 'postgres://recjota:dono123@127.0.0.1:1/recjota',
+            REDIS_URL: 'redis://127.0.0.1:1',
+            LOG_LEVEL: 'info',
+          },
+          timeout: 30_000,
+        });
+        output = result.stdout + result.stderr;
+      } catch (error) {
+        const failure = error as { code?: number; stdout?: string; stderr?: string };
+        code = failure.code ?? -1;
+        output = (failure.stdout ?? '') + (failure.stderr ?? '');
+      }
+      expect(code, output).toBe(1);
+      expect(output).toContain('DATABASE_URL');
+      expect(output).toContain('APP_DB_PASSWORD');
+      expect(output).not.toContain('Migrations aplicadas');
+      expect(output).not.toContain(password);
+      expect(output).not.toContain(password.slice(0, 7));
+    }
+  }, 60_000);
 
   it('migrate.js com o .env inválido (APP_KEY ausente em produção): sai com 1 e a linha fatal diz a variável e como corrigir, sem mandar conferir o banco', async () => {
     // O ambiente do container, sem a APP_KEY (como o `env -i` da verificação): nada do processo de

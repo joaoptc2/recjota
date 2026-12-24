@@ -864,9 +864,11 @@ function siteUps(text: string): Array<{ index: number; command: string }> {
   return found.sort((a, b) => a.index - b.index);
 }
 
-/** O `migrate.js` pelo `run --rm --no-deps`: as migrations sem subir o site. */
-const MIGRATE_WITHOUT_SITE =
-  /docker compose run --rm --no-deps worker node \/app\/worker\/dist\/migrate\.js\b/;
+/**
+ * O serviço `migrate` pelo `run --rm --no-deps`: as migrations (e as permissões do papel do app,
+ * que o backup não leva) sem subir o site. O `worker` não tem a conexão do dono das tabelas.
+ */
+const MIGRATE_WITHOUT_SITE = /docker compose run --rm --no-deps migrate\b/;
 
 /**
  * `docker compose exec worker …` com o worker parado não roda (o compose diz que o serviço não
@@ -1315,7 +1317,7 @@ function restoreOrderProblems(text: string): Problem[] {
   // As migrations que o backup não tem (de antes de uma versão nova), sem subir o site.
   if (migrate < restore || (apply >= 0 && migrate > apply)) {
     problems.push(
-      `${at(restore)}: a restauração não aplica as migrations sem subir o site (run --rm --no-deps worker … migrate.js) entre o psql e o posts:after-restore`,
+      `${at(restore)}: a restauração não aplica as migrations sem subir o site (run --rm --no-deps migrate) entre o psql e o posts:after-restore`,
     );
   }
   const desde = (index: number) => /--desde=(\S+)/.exec(body.slice(index))?.[1] ?? '';
@@ -1573,7 +1575,7 @@ function startOverProblems(text: string): Problem[] {
   }
   if (migrate < create || (apply >= 0 && migrate > apply)) {
     problems.push(
-      `${at(create)}: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps worker … migrate.js) depois do createdb`,
+      `${at(create)}: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps migrate) depois do createdb`,
     );
   }
   // O site fica fora do ar até a trava (sobe no 6.11): no banco reimportado, o que o sistema novo
@@ -2338,10 +2340,11 @@ function envQuotingProblems(example: string, deploy: string): Problem[] {
 }
 
 /**
- * O `.env` inválido no start: o `migrate.js` do entrypoint sai com 1 e o compose reinicia o `web` em
- * laço (`Restarting`), não `unhealthy`; a linha `fatal` começa com "Configuração de ambiente
- * inválida (.env)" e diz a variável (scripts/migrate.ts). O 5.1 e o quadro do 12 dizem os dois
- * estados e a frase a procurar.
+ * O `.env` inválido no start: o serviço `migrate` sai com 1 (o `up` para e o `web` não sobe), e o
+ * `migrate.js --wait-only` do entrypoint do `web` faz o mesmo, com o compose reiniciando o `web`
+ * em laço (`Restarting`), não `unhealthy`; a linha `fatal` começa com "Configuração de ambiente
+ * inválida (.env)" e diz a variável (scripts/migrate.ts). O 5.1 e o quadro do 12 dizem o
+ * `Restarting`, a frase a procurar e o log do `migrate`.
  */
 function envFailureDocsProblems(text: string): Problem[] {
   const problems: Problem[] = [];
@@ -2351,9 +2354,13 @@ function envFailureDocsProblems(text: string): Problem[] {
     ['5.1', first.body, first.offset],
     ['quadro do 12', table.body, table.offset],
   ] as const) {
-    if (!/Restarting/.test(body) || !/Configuração de ambiente\s+inválida \(\.env\)/.test(body)) {
+    if (
+      !/Restarting/.test(body) ||
+      !/Configuração de ambiente\s+inválida \(\.env\)/.test(body) ||
+      !/docker compose logs migrate/.test(body)
+    ) {
       problems.push(
-        `${DEPLOY}:${lineOf(text, offset)}: o ${where} não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
+        `${DEPLOY}:${lineOf(text, offset)}: o ${where} não diz que o web fica reiniciando (Restarting) com o .env inválido, a frase "Configuração de ambiente inválida (.env)" da linha fatal e o log do migrate (docker compose logs migrate)`,
       );
     }
   }
@@ -2591,7 +2598,7 @@ describe('DEPLOY.md e MANUAL.md conferem com o código', () => {
   it('todo serviço citado num comando docker compose existe no docker-compose.yml, e todo volume ou rede recjota_* também', () => {
     expect(compose.project).toBe('recjota');
     expect(compose.services).toEqual(
-      new Set(['caddy', 'web', 'worker', 'postgres', 'redis', 'backup']),
+      new Set(['migrate', 'caddy', 'web', 'worker', 'postgres', 'redis', 'backup']),
     );
     expect(composeProblems(DEPLOY, deployText, compose)).toEqual([]);
     expect(composeProblems(MANUAL, manualText, compose)).toEqual([]);
@@ -3451,7 +3458,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       [before, '### 8.4 Restaurar o banco', body, '### 8.5 Outro'].join('\n').replace(/^\n/, '');
     const cli = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
     const lostBox = `- [ ] Só se disse \`${CLI_TEXT.noList}\`: ${cli} posts:due --sem-lista, cancele com ${cli} posts:cancel --ja-publicado <ULID>, ${cli} clients:erase <ULID do cliente>, encerre as sessões com ${cli} sessions:end-all e refaça pela tela o que a agência retirou depois do backup; os convites aceitos depois do backup voltam pendentes: revogue-os em "Convites pendentes".`;
-    const MIGRATE = 'docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js';
+    const MIGRATE = 'docker compose run --rm --no-deps migrate';
     const good = [
       'docker compose stop web worker',
       `${cli} posts:before-restore --desde=recjota-<data>.sql.gz`,
@@ -3599,7 +3606,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     // antigo), o Caddy ou o run sem --no-deps (sobe o web junto) põem o banco restaurado no ar
     // antes da trava; sem o migrate.js, o backup de antes de uma versão nova quebra o after-restore.
     expect(without(MIGRATE, 'docker compose up -d web')).toEqual([
-      `${DEPLOY}:10: a restauração não aplica as migrations sem subir o site (run --rm --no-deps worker … migrate.js) entre o psql e o posts:after-restore`,
+      `${DEPLOY}:10: a restauração não aplica as migrations sem subir o site (run --rm --no-deps migrate) entre o psql e o posts:after-restore`,
       `${DEPLOY}:12: "docker compose up -d web" põe o site no ar antes da trava do posts:after-restore (o que foi retirado depois do backup vale de novo até lá)`,
     ]);
     expect(without(MIGRATE, `${MIGRATE}\ndocker compose up -d caddy`)).toEqual([
@@ -3731,7 +3738,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
   it('recomeçar do zero: sem a lista antes do dropdb (com o worker parado), sem o FLUSHALL antes do web, sem o after-restore e o posts:due depois de reimportar, sem trava (ou trava sem o "Pronto"), com o worker ligado dentro dele, e trava que aceita "não seria publicado" são citados', () => {
     const startOver = (body: string) =>
       ['### 6.9 Importar', '#### Recomeçar do zero', body, '### 6.10 Outro'].join('\n');
-    const MIGRATE = 'docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js';
+    const MIGRATE = 'docker compose run --rm --no-deps migrate';
     const cli = 'docker compose run --rm --no-deps worker node /app/worker/dist/cli.js';
     const good = [
       'Depois da limpeza (6.13), antes do passo 1, refaça o 6.4 a 6.7; no 6.7 refeito o `worker` ainda aparece no ps — é esperado, o passo 1 o para.',
@@ -3775,7 +3782,7 @@ describe('as checagens pegam o defeito (texto montado)', () => {
     // banco reimportado no ar antes do after-restore; sem o migrate.js, a reimportação não acha as
     // tabelas.
     expect(variant(MIGRATE, 'docker compose up -d web')).toEqual([
-      `${DEPLOY}:8: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps worker … migrate.js) depois do createdb`,
+      `${DEPLOY}:8: o recomeçar não cria as tabelas sem subir o site (run --rm --no-deps migrate) depois do createdb`,
       `${DEPLOY}:10: "docker compose up -d web" põe o site no ar dentro do recomeçar (antes do "${CLI_TEXT.restoreDone}" e da trava; ele sobe no 6.11)`,
     ]);
     expect(variant(MIGRATE, `${MIGRATE}\ndocker compose up -d caddy`)).toEqual([
@@ -4535,8 +4542,8 @@ describe('as checagens pegam o defeito (texto montado)', () => {
       .replace(/ fica reiniciando \(`Restarting`\) ou `unhealthy`/, ' fica `unhealthy`');
     expect(onlyUnhealthy).not.toBe(deployText);
     expect(at(envFailureDocsProblems(onlyUnhealthy))).toEqual([
-      `${DEPLOY}:N: o 5.1 não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
-      `${DEPLOY}:N: o quadro do 12 não diz que o web fica reiniciando (Restarting) com o .env inválido nem a frase "Configuração de ambiente inválida (.env)" da linha fatal`,
+      `${DEPLOY}:N: o 5.1 não diz que o web fica reiniciando (Restarting) com o .env inválido, a frase "Configuração de ambiente inválida (.env)" da linha fatal e o log do migrate (docker compose logs migrate)`,
+      `${DEPLOY}:N: o quadro do 12 não diz que o web fica reiniciando (Restarting) com o .env inválido, a frase "Configuração de ambiente inválida (.env)" da linha fatal e o log do migrate (docker compose logs migrate)`,
     ]);
   });
 });

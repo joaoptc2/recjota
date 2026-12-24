@@ -186,7 +186,7 @@ export const WORKER_AFTER_FILES =
  * reimportação e sairia de novo (ARQUITETURA §32).
  */
 export const START_OVER =
-  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": antes de apagar, guarde a lista do que o sistema novo já publicou ou mudou, para nada sair de novo no Instagram depois da reimportação. Os comandos (no Docker): docker compose stop web worker; docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js — ele cria as tabelas sem subir o site, e o web e o worker continuam parados até a trava do fim. Depois rode a importação de novo e, ainda com os dois parados: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao';
+  'Para recomeçar, siga o DEPLOY.md, passo 6.9, "Recomeçar do zero": antes de apagar, guarde a lista do que o sistema novo já publicou ou mudou, para nada sair de novo no Instagram depois da reimportação. Os comandos (no Docker): docker compose stop web worker; docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=importacao; docker compose exec postgres dropdb -U recjota recjota; docker compose exec postgres createdb -U recjota recjota; docker compose exec redis redis-cli FLUSHALL; docker compose run --rm --no-deps migrate — ele cria as tabelas (e dá ao papel do app as permissões nelas) sem subir o site, e o web e o worker continuam parados até a trava do fim. Depois rode a importação de novo e, ainda com os dois parados: docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=importacao';
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -479,7 +479,7 @@ async function assertMigrated(client: pg.Client): Promise<void> {
   const last = Number(applied?.rows[0]?.last ?? 0);
   if (last < lastWhen) {
     throw new ImportAbort(
-      'O banco do webapp não está com todas as migrations aplicadas. Aplique-as sem subir o site (docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js) e tente de novo.',
+      'O banco do webapp não está com todas as migrations aplicadas. Aplique-as sem subir o site (docker compose run --rm --no-deps migrate) e tente de novo.',
     );
   }
 }

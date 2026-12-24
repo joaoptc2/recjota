@@ -142,6 +142,41 @@ describe('guardas de DELETE do comercial', () => {
     expect(await getDb().select({ id: quotes.id }).from(quotes)).toHaveLength(1);
   });
 
+  it('AUD-02: o número do orçamento e do contrato não some nem muda depois de emitido (era o que deixava o DELETE levar tudo em cascata)', async () => {
+    const world = await contractWorld();
+    const signed = await signedContract(world);
+    const contract = (
+      await getDb().select().from(contracts).where(eq(contracts.ulid, signed.contractUlid))
+    )[0];
+    if (contract === undefined || contract.numberSeq === null) {
+      throw new Error('sem contrato numerado');
+    }
+    await refused(q('update contracts set number_seq = null where id = $1', [contract.id]));
+    await refused(
+      q('update contracts set number_seq = number_seq + 1000 where id = $1', [contract.id]),
+    );
+    await refused(
+      q('update contracts set number_year = number_year + 1 where id = $1', [contract.id]),
+    );
+    await refused(
+      q('update quotes set number_seq = null, number_year = null where id = $1', [
+        contract.quoteId,
+      ]),
+    );
+    await refused(
+      q('update quotes set number_seq = number_seq + 1000 where id = $1', [contract.quoteId]),
+    );
+    // Regravar o mesmo número (a revisão do orçamento faz isso) passa.
+    await q('update quotes set number_seq = number_seq, number_year = number_year where id = $1', [
+      contract.quoteId,
+    ]);
+    await q('update contracts set number_seq = number_seq where id = $1', [contract.id]);
+    await refused(q('delete from contracts where id = $1', [contract.id]));
+    await refused(q('delete from quotes where id = $1', [contract.quoteId]));
+    const [after] = await getDb().select().from(contracts).where(eq(contracts.id, contract.id));
+    expect(after?.numberSeq).toBe(contract.numberSeq);
+  });
+
   it('a cascata passa: exclusão LGPD do cliente, exclusão do contato e o rascunho nunca enviado', async () => {
     const world = await contractWorld();
     await signedContract(world);

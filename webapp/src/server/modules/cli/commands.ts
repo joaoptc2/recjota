@@ -7,6 +7,13 @@ import { toAuthUser } from '@/server/auth/auth-user';
 import { endAllSessions } from '@/server/auth/session-cleanup';
 import { buildRequestContext, systemContext } from '@/server/authz/context';
 import { tenantScope } from '@/server/authz/tenancy';
+import {
+  appAccessMessage,
+  DATABASE_ACCESS_TEXT,
+  databaseAccessProblem,
+  databaseErrorCode,
+  MIGRATE_COMMAND,
+} from '@/server/db/access-errors';
 import { getDb } from '@/server/db/client';
 import { mediaAssets, users } from '@/server/db/schema';
 import { enqueue, enqueueMany, JobName, jobIdFor } from '@/server/jobs/queues';
@@ -86,6 +93,7 @@ import {
   RoleName,
   UserType,
 } from '@/shared/enums';
+import { SIGNED_CONTRACTS_FIELD } from '@/shared/rules/commercial/lgpd';
 import {
   COMMERCIAL_RESTORE_TEXT,
   missingAfterRestoreLine,
@@ -553,6 +561,8 @@ export const CLI_TEXT = Object.freeze({
    * caso a restauração segue sem a lista (o DEPLOY.md, 8.4, cita).
    */
   noList: 'não há como guardar a lista',
+  eraseSignedContracts:
+    'Este cliente tem contrato assinado: a exclusão apaga também os contratos e as evidências de assinatura. Baixe antes os PDFs assinados (Comercial → Contratos) e rode de novo com --contratos-baixados. Nada foi apagado.',
   /** O começo da recusa com o worker batendo há pouco. */
   workerRunning: 'O worker está ligado ou foi desligado há pouco',
   /** O posts:before-restore com o Postgres parado (o banco pode estar inteiro: nunca seguir sem a lista). */
@@ -812,10 +822,11 @@ export const COMMANDS: readonly CliCommand[] = [
   },
   {
     name: 'clients:erase',
-    usage: 'clients:erase <ULID do cliente> [--confirmar="Nome exato do cliente"]',
+    usage:
+      'clients:erase <ULID do cliente> [--confirmar="Nome exato do cliente"] [--contratos-baixados]',
     summary:
-      'Exclusão definitiva LGPD de um cliente (também arquivado): dados, arquivos e as pessoas do portal só dele. Pede o nome digitado, como na tela.',
-    options: { confirmar: { type: 'string' } },
+      'Exclusão definitiva LGPD de um cliente (também arquivado): dados, arquivos e as pessoas do portal só dele. Pede o nome digitado, como na tela; com contrato assinado, também --contratos-baixados (a caixa da tela).',
+    options: { confirmar: { type: 'string' }, 'contratos-baixados': { type: 'boolean' } },
     positionals: true,
     async run(values, positionals, io, deps) {
       const parsed = z
@@ -852,13 +863,19 @@ export const COMMANDS: readonly CliCommand[] = [
         const result = await deleteClientData(
           systemContext(),
           ulid,
-          { confirmacao: typed },
+          { confirmacao: typed, contratosBaixados: values['contratos-baixados'] === true },
           { logger: deps.logger, source: FinanceEventSource.Cli },
         );
         io.out(clientErasedMessage(result.name, result.files, result.people));
         return EXIT.ok;
       } catch (error) {
         if (error instanceof ValidationError) {
+          // A caixa "Já baixei os PDFs assinados" da tela, pela CLI (achados AUD-07 e OPS-01).
+          const contracts = error.fieldErrors[SIGNED_CONTRACTS_FIELD];
+          if (contracts !== undefined && contracts.length > 0) {
+            io.err(CLI_TEXT.eraseSignedContracts);
+            return EXIT.failed;
+          }
           io.err(Object.values(error.fieldErrors).flat().join(' '));
           return EXIT.failed;
         }
@@ -1080,6 +1097,19 @@ export const COMMANDS: readonly CliCommand[] = [
               'O banco atual não existe ou não tem as tabelas do webapp (banco apagado, volume recriado).',
             ),
           );
+          return EXIT.failed;
+        }
+        // Num Postgres novo (servidor perdido, volume recriado) o papel do app ainda não existe:
+        // quem cria é o migrate do passo 3 da restauração (achado UPG-02).
+        const access = databaseAccessProblem(error);
+        if (access === 'role') {
+          io.err(
+            `${lost('O banco recusou o papel do app (no Docker, app_recjota): num Postgres novo ele ainda não existe.')} Se o banco antigo continua no ar, a senha não confere com a APP_DB_PASSWORD do .env: rode ${MIGRATE_COMMAND} (acerta a senha) e rode este comando de novo.`,
+          );
+          return EXIT.failed;
+        }
+        if (access === 'permission') {
+          io.err(DATABASE_ACCESS_TEXT.appPermission);
           return EXIT.failed;
         }
         throw error;
@@ -1557,7 +1587,7 @@ export const COMMANDS: readonly CliCommand[] = [
     'migrate',
     [],
     'Atualizar o banco (Laravel).',
-    'Sem equivalente na CLI: o web aplica as migrations ao subir (docker compose up -d web). À mão, sem subir o site: docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js.',
+    'Sem equivalente na CLI: o serviço migrate aplica as migrations a cada docker compose up -d. À mão, sem subir o site: docker compose run --rm --no-deps migrate.',
   ),
   equivalent(
     'sync-roles',
@@ -1688,6 +1718,17 @@ export async function runCli(
     }
     if (error instanceof DomainError) {
       io.err(error.message);
+      return EXIT.failed;
+    }
+    // O papel do app recusado (28000/28P01) ou sem permissão (42501, backup restaurado antes do
+    // migrate): o que fazer, em vez do "erro inesperado" (achados AUD-06 e UPG-03).
+    const access = appAccessMessage(error);
+    if (access !== null) {
+      io.err(access);
+      deps.logger.warn(
+        { code: databaseErrorCode(error), command: command.name },
+        'CLI: o banco recusou o papel do app',
+      );
       return EXIT.failed;
     }
     io.err(

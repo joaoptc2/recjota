@@ -329,8 +329,8 @@ Para conferir depois de editar: `ls -l .env` mostra `-rw-------` e
 `docker compose config -q` termina sem mensagem nenhuma (o arquivo tem o que o
 compose exige). Um aviso `The "…" variable is not set` nessa hora é um `$` sem
 aspas simples (veja acima): corrija antes de subir. Se uma variável da aplicação
-estiver errada, o `web` não sobe e o log diz qual é e como corrigir
-(`docker compose logs web`).
+estiver errada, o serviço `migrate` para antes de tocar no banco, o `web` não
+sobe e o log diz qual é e como corrigir (`docker compose logs migrate`).
 
 Ordem: preencha primeiro as obrigatórias (✱) — o compose não constrói nem sobe
 sem `APP_DOMAIN`, `ACME_EMAIL`, `POSTGRES_PASSWORD` e `APP_DB_PASSWORD` —, construa a imagem
@@ -381,14 +381,19 @@ Docker:
   com ela.
 - `POSTGRES_DB` — Nome do banco. Deixe `recjota`.
 - `APP_DB_PASSWORD` ✱ — Senha do papel `app_recjota`, com que o `web` e o
-  `worker` conectam ao banco. Gere com `openssl rand -hex 24` (outro valor, não
-  a `POSTGRES_PASSWORD`). Esse papel só lê e grava dados: não é superusuário nem
-  dono das tabelas, então quem tiver a conexão do app não consegue desligar as
-  proteções dos comprovantes do Comercial (aceite, assinatura e trilha). O
-  `POSTGRES_USER` continua sendo o dono: é com ele que o `web` aplica as
-  migrations ao subir (e o `migrate.js` da restauração, seção 8.4), cria ou
-  atualiza o `app_recjota` com esta senha e dá a ele as permissões. Para trocar
-  a senha: mude no `.env` e rode `docker compose up -d web worker`.
+  `worker` conectam ao banco. Use só letras e números (ela entra crua na URL de
+  conexão: `/`, `#`, `?`, `%`, `@`, `:` ou espaço quebram a URL e o sistema não
+  sobe). Gere com `openssl rand -hex 24` (outro valor, não a
+  `POSTGRES_PASSWORD`). Esse papel só lê e grava dados: não é superusuário nem
+  dono das tabelas, não cria tabela temporária e não apaga nem altera a trilha
+  e os comprovantes, então quem tiver a conexão do app não consegue desligar as
+  proteções do Comercial (aceite, assinatura e trilha). O `POSTGRES_USER`
+  continua sendo o dono, e só o serviço `migrate` recebe a senha dele (o `web`
+  e o `worker` não): a cada `docker compose up -d` o `migrate` aplica as
+  migrations, cria ou atualiza o `app_recjota` com esta senha e dá a ele as
+  permissões, e só então o `web` sobe. Para trocar a senha: mude no `.env` e
+  rode `docker compose up -d`. Numa instalação que já existia antes desta
+  variável, veja o 10.3.
 - `BACKUP_TIME` — Horário do backup diário do banco, em UTC (`02:30` = 23:30 de
   Brasília).
 - `BACKUP_RETENTION_DAYS` — Quantos dias de backup ficam no volume (padrão 14).
@@ -399,8 +404,9 @@ Banco, Redis e arquivos — no Docker o compose define estas (deixe como estão 
 - `DATABASE_URL` — No Docker: o serviço `postgres` com o papel `app_recjota`, a
   `APP_DB_PASSWORD` e o banco acima.
 - `MIGRATION_DATABASE_URL` — No Docker: o mesmo banco com o `POSTGRES_USER` e a
-  `POSTGRES_PASSWORD` (o dono), usado só pelo `migrate.js`. Fora do Docker, vazia:
-  as migrations usam a `DATABASE_URL`.
+  `POSTGRES_PASSWORD` (o dono), só no serviço `migrate` (no `web` e no `worker`
+  ela e a `POSTGRES_PASSWORD` ficam vazias). Fora do Docker, vazia: as
+  migrations usam a `DATABASE_URL`.
 - `DATABASE_POOL_MAX` — Conexões por processo (padrão 10). Não precisa mudar.
 - `REDIS_URL` — No Docker: o serviço `redis`.
 - `REDIS_PREFIX` — Prefixo das chaves no Redis. Deixe `recjota`.
@@ -545,24 +551,31 @@ docker compose up -d
 docker compose ps
 ```
 
-O que acontece: sobem o `postgres` e o `redis`; o `web` espera o banco, aplica
-as migrations e fica "healthy"; depois sobem o `worker` e o `caddy` (que pede o
-certificado HTTPS na primeira requisição) e o `backup`.
+O que acontece: sobem o `postgres` e o `redis`; o `migrate` espera o banco,
+aplica as migrations, cria o papel `app_recjota` (log: "Papel do app no banco
+conferido") e sai; o `web` sobe em seguida e fica "healthy"; depois sobem o
+`worker` e o `caddy` (que pede o certificado HTTPS na primeira requisição) e o
+`backup`. O `migrate` aparece como `exited (0)` no `docker compose ps -a`: é o
+esperado.
 
 - Para conferir: em até 2 minutos, `docker compose ps` mostra todos `running`
   e o `web` `(healthy)`.
-- Se o `web` ficar reiniciando (`Restarting` no `docker compose ps`) ou
-  `starting` e depois `unhealthy`: `docker compose logs web` — a última linha
+- Se o `docker compose up -d` parar com `service "migrate" didn't complete
+  successfully`: `docker compose logs migrate` — a última linha
   (`"level":"fatal"`) diz o que corrigir. Com o `.env` inválido ela começa com
   "Configuração de ambiente inválida (.env)" e diz a variável e como corrigir
   (ex.: `APP_KEY`); corrija e rode `docker compose up -d`. Sem essa frase, o
-  problema é o banco (`docker compose ps postgres`).
+  problema é o banco (`docker compose ps postgres`; a linha diz se foi a senha
+  do dono ou do app).
+- Se o `web` ficar reiniciando (`Restarting` no `docker compose ps`) ou
+  `starting` e depois `unhealthy`: `docker compose logs web` — a última linha
+  (`"level":"fatal"`) diz o que corrigir, como acima.
 
-Com o banco vazio, o start imprime o link de primeiro acesso, com a chave de
-instalação:
+Com o banco vazio, o `migrate` imprime o link de primeiro acesso, com a chave
+de instalação:
 
 ```bash
-docker compose logs web | grep "Primeiro acesso"
+docker compose logs migrate | grep "Primeiro acesso"
 ```
 
 Abra o endereço (`https://<seu-domínio>/primeiro-acesso?chave=…`) e crie o
@@ -809,8 +822,9 @@ docker compose up -d postgres redis web
 docker compose ps
 ```
 
-O `web` aplica as migrations ao subir. O worker **fica parado**. **Não** abra a
-tela de primeiro acesso (o link aparece no log; ignore).
+O serviço `migrate` aplica as migrations (e cria o papel `app_recjota`) antes
+do `web` subir. O worker **fica parado**. **Não** abra a tela de primeiro acesso
+(o link aparece no log do `migrate`; ignore).
 
 - Para conferir: `web` `(healthy)` e nenhum `worker` na lista do `ps`.
 
@@ -958,14 +972,14 @@ está ligado desde o 6.11: no 6.7 refeito, o `docker compose ps` ainda mostra o
    docker compose exec postgres dropdb -U recjota recjota
    docker compose exec postgres createdb -U recjota recjota
    docker compose exec redis redis-cli FLUSHALL
-   docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js
+   docker compose run --rm --no-deps migrate
    ```
 
    O `FLUSHALL` zera a fila: se o worker já tinha rodado, os jobs que ele
    guardou (os concluídos por 24 horas, os falhados por 14 dias) têm a chave de
    cada post e mídia com os mesmos ids que a reimportação traz, e fariam o
-   despacho e as miniaturas deles não saírem. O `migrate.js` cria as tabelas no
-   banco novo; com ele vazio, imprime também `Primeiro acesso:` e um link —
+   despacho e as miniaturas deles não saírem. O `migrate` cria as tabelas no
+   banco novo e dá ao papel do app (`app_recjota`) as permissões nelas; com ele vazio, imprime também `Primeiro acesso:` e um link —
    ignore esse link (não o abra nem o repasse): a reimportação do passo 3 traz
    os usuários do Laravel, e um proprietário criado por ele faria o importador
    recusar o banco por já ter dados. O site fica fora do ar até a trava do fim: no banco reimportado,
@@ -1572,16 +1586,20 @@ de cobrança também não rodam enquanto a lista não for aplicada.
 
    ```bash
    docker compose exec redis redis-cli FLUSHALL
-   docker compose run --rm --no-deps worker node /app/worker/dist/migrate.js
+   docker compose run --rm --no-deps migrate
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=recjota-<data>.sql.gz
    docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:due
    ```
 
    O site continua fora do ar até a trava do fim: no banco restaurado, o que foi
    retirado depois do backup (o link revogado, a pessoa desativada, as sessões)
-   vale de novo até o `posts:after-restore`. O `migrate.js` aplica as migrations
-   que o backup não tem (um backup de antes de uma versão nova, 10.3), o que o
-   `web` faria ao subir. O `FLUSHALL` zera a fila do Redis: os jobs guardados de
+   vale de novo até o `posts:after-restore`. O `migrate` aplica as migrations
+   que o backup não tem (um backup de antes de uma versão nova, 10.3), como na
+   subida normal do sistema, e é obrigatório mesmo com um backup desta
+   versão: ele também dá ao papel do app (`app_recjota`) as permissões nas
+   tabelas recriadas, que o backup não leva (`pg_dump --no-privileges`). Sem
+   ele, os comandos seguintes param com "O papel do app no banco está sem
+   permissão nas tabelas". O `FLUSHALL` zera a fila do Redis: os jobs guardados de
    antes (os concluídos por 24 horas, os falhados por 14 dias) levam a chave de
    cada post e versão e atrapalhariam o despacho dos posts restaurados. Os
    agendadores voltam sozinhos quando o worker liga. O `posts:after-restore` deixa "Cancelado" o que foi
@@ -1615,8 +1633,10 @@ de cobrança também não rodam enquanto a lista não for aplicada.
   aprovação, os sem data e os rascunhos) e cancele o que já está lá com
   `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:cancel --ja-publicado <ULID>`;
   exclua de novo, com
-  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>`,
-  os clientes que a agência excluiu definitivamente depois da data do backup;
+  `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>`
+  (com contrato assinado, acrescente `--contratos-baixados` depois de baixar os
+  PDFs assinados, como a caixa da tela), os clientes que a agência excluiu
+  definitivamente depois da data do backup;
   encerre todas as sessões com
   `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js sessions:end-all`
   (as do banco restaurado são as da hora do backup: a de quem saiu ou foi
@@ -1768,7 +1788,7 @@ mensagem diz o que usar). As opções globais do Artisan (`-q`, `-v`, `-n`,
 | Conferir o financeiro (recebimentos × títulos, situações, numeração das cobranças) e listar as divergências; sai com o código 1 se houver alguma e não corrige nada | `docker compose exec worker node /app/worker/dist/cli.js finance:check` |
 | Gerar o CSV para o contador sem abrir o painel (o mesmo de Financeiro → Exportar): movimentos pela data do crédito ou títulos pela competência (`--tipo=titulos`), período de até 5 anos. O CSV sai na saída do comando (o `-T` evita que o terminal estrague o arquivo): redirecione para um arquivo e copie do servidor | `docker compose exec -T worker node /app/worker/dist/cli.js finance:export --de=2027-01-01 --ate=2027-01-31 --tipo=movimentos > financeiro-movimentos.csv` |
 | Gerar todas as miniaturas pendentes (depois da importação) | `docker compose exec worker node /app/worker/dist/cli.js media:derivatives` |
-| Exclusão definitiva (LGPD) de um cliente, também arquivado; pede o nome digitado | `docker compose exec worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>` |
+| Exclusão definitiva (LGPD) de um cliente, também arquivado; pede o nome digitado (com contrato assinado, também `--contratos-baixados`, a caixa "Já baixei os PDFs assinados" da tela) | `docker compose exec worker node /app/worker/dist/cli.js clients:erase <ULID do cliente>` |
 | Antes de restaurar um backup do banco (8.4) ou de recomeçar a importação (6.9), com o worker parado: guardar a lista do que foi publicado, cancelado ou alterado, dos clientes excluídos (LGPD) e dos acessos retirados desde o ponto para o qual o banco volta | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --desde=<recjota-AAAAMMDD-HHMMSS.sql.gz ou importacao>` |
 | Depois de restaurar ou de reimportar, antes de ligar o worker: aplicar a lista (o publicado ou cancelado fica "Cancelado", o alterado volta a "Rascunho", os links de aprovação deles são revogados, os clientes excluídos são excluídos de novo, os acessos retirados são retirados de novo, os papéis rebaixados são rebaixados de novo e todas as sessões caem). Enquanto ela não for aplicada, o worker não publica nada | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:after-restore --desde=<o mesmo de antes>` |
 | Desistiu de restaurar depois de guardar a lista (o banco atual é o que estava no ar): apagar a lista não aplicada, para o worker voltar a publicar | `docker compose run --rm --no-deps worker node /app/worker/dist/cli.js posts:before-restore --descartar` |
@@ -1794,22 +1814,49 @@ Com o worker parado, `docker compose exec worker` não funciona; use
 
 ### 10.3 Atualizar para uma versão nova
 
+> **Instalação de antes do papel `app_recjota` (o `.env` sem `APP_DB_PASSWORD`).**
+> A versão com o serviço `migrate` exige a `APP_DB_PASSWORD` no `.env`. Antes do
+> `git pull` desta versão, gere e acrescente a senha (o comando não a mostra na
+> tela, não duplica a linha se ela já existir preenchida e começa numa linha
+> nova, mesmo que o `.env` não termine com quebra de linha):
+>
+> ```bash
+> cd /srv/recjota/webapp
+> grep -q '^APP_DB_PASSWORD=..*' .env || { sed -i '/^APP_DB_PASSWORD=/d' .env; printf '\nAPP_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env; }
+> grep -c '^APP_DB_PASSWORD=' .env
+> ```
+>
+> O `grep -c` tem de mostrar `1` (uma linha só). Guarde a nova cópia do `.env`
+> no cofre (seção 4). Se esquecer: depois do `git pull`, todo `docker compose`
+> (também `ps`, `logs`, o backup e os comandos de volta abaixo) para com
+> `required variable APP_DB_PASSWORD is missing a value`; os containers antigos
+> continuam no ar como estavam. Acrescente a senha com o comando acima e siga.
+
 ```bash
 cd /srv/recjota/webapp
 docker compose exec backup backup.sh once
 git pull
+docker compose config -q
 docker compose up -d --build
 docker compose ps
 ```
 
-O backup vem primeiro. O `up -d --build` reconstrói a imagem e recria o `web` e
-o `worker`; o `web` aplica as migrations novas ao subir; o worker termina os
+O backup vem primeiro. O `config -q` confere o `.env` com o compose novo antes
+de reconstruir (sem mensagem = tudo certo; com mensagem, corrija o que ela diz).
+O `up -d --build` reconstrói a imagem, roda o serviço `migrate` (aplica as
+migrations novas e acerta o papel `app_recjota`; o primeiro `up` desta versão o
+cria com a `APP_DB_PASSWORD`) e só então recria o `web` e o `worker`; o worker termina os
 jobs em andamento antes de sair (até 90 s), e o `web` espera os envios de mídia e
 as exportações .zip em curso por até 60 s: o que passar disso cai no meio e
 precisa ser refeito. Atualize fora do horário de uso da agência (o mesmo vale
 para o `restart` do 10.4).
 
-- Para conferir: todos `running`, o `web` `(healthy)` e o `/api/health` 200.
+- Para conferir: todos `running` (o `migrate` em `exited (0)` no
+  `docker compose ps -a`), o `web` `(healthy)`, o `/api/health` 200 e
+  `docker compose logs migrate | grep "Papel do app no banco conferido"`
+  mostrando a linha. Se o `up` parar com `service "migrate" didn't complete
+  successfully`, `docker compose logs migrate` diz o motivo (os containers
+  antigos continuam no ar).
 - Se a versão nova quebrar, volte o código para a versão anterior com o worker
   parado (`git log --oneline` mostra as versões, da mais nova para a mais antiga;
   o código da versão é o do começo da linha):
@@ -2063,9 +2110,13 @@ da permissão de métricas (11.1). Nos dois casos a conta não é marcada.
 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
-| `docker compose` diz `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`) | variável obrigatória vazia | preencha no `.env` (seção 4) |
+| `docker compose` diz `defina POSTGRES_PASSWORD no .env` (ou `APP_DB_PASSWORD`) | variável obrigatória vazia; a `APP_DB_PASSWORD` é nova para quem já tinha a instalação | preencha no `.env` (seção 4); a `APP_DB_PASSWORD` com o comando do 10.3, que gera e acrescenta sem mostrar a senha |
+| `docker compose up` para com `service "migrate" didn't complete successfully` | o `.env` inválido ou o banco recusou o dono das tabelas | `docker compose logs migrate`: a última linha (`fatal`) diz a variável a corrigir ou que a `POSTGRES_PASSWORD` não confere com a do volume (ela só vale na criação do volume: volte a senha antiga no `.env`); depois, `docker compose up -d` |
+| No log do `web`, do `worker` ou da CLI: `password authentication failed`, `role "app_recjota" does not exist` ou "O banco recusou o papel do app" | o papel do app ainda não foi criado ou a `APP_DB_PASSWORD` do `.env` mudou e o `migrate` não rodou | `docker compose run --rm --no-deps migrate` (cria o papel e acerta a senha) e `docker compose up -d` |
+| `permission denied for table …` ou "O papel do app no banco está sem permissão nas tabelas" | banco restaurado (o backup não leva as permissões) sem o `migrate` depois | `docker compose run --rm --no-deps migrate` e rode de novo o que falhou (8.4, passo 3) |
+| "não é uma URL de conexão válida" ou "a senha ou o usuário da URL tem…" | a `APP_DB_PASSWORD` (ou a `POSTGRES_PASSWORD`) tem `/`, `#`, `?`, `%`, `@`, `:` ou espaço | gere outra só com letras e números (`openssl rand -hex 24`), troque no `.env` e rode `docker compose up -d` (para a `POSTGRES_PASSWORD`, troque antes no banco: ela só vale na criação do volume) |
 | `docker compose` avisa `The "…" variable is not set. Defaulting to a blank string.` | um valor do `.env` tem `$` sem aspas simples (uma senha, por exemplo): o compose cortou o valor ali | ponha o valor entre aspas simples no `.env` (seção 4) e rode `docker compose up -d` |
-| O `web` fica reiniciando (`Restarting`) ou `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs web`: a última linha (`fatal`) com "Configuração de ambiente inválida (.env)" diz qual variável corrigir (depois, `docker compose up -d`); sem ela, `docker compose ps postgres redis` |
+| O `web` fica reiniciando (`Restarting`) ou `unhealthy` | `.env` inválido ou banco/Redis fora | `docker compose logs migrate` e `docker compose logs web`: a última linha (`fatal`) com "Configuração de ambiente inválida (.env)" diz qual variável corrigir (depois, `docker compose up -d`); sem ela, `docker compose ps postgres redis` |
 | O site não abre (erro de certificado ou conexão recusada) | DNS não aponta para a VPS, porta 80/443 fechada ou Caddy parado | `dig +short <seu-domínio>`; `sudo ufw status`; `docker compose logs caddy` |
 | O domínio do site (`SITE_HOSTS`) não abre ou mostra o login | DNS do domínio fora da VPS, domínio fora da lista do Caddy ou o `web` sem a lista nova | seção 7, "Domínios do site": `dig +short <domínio-do-site>`, o `adapt` do passo 4 e `docker compose up -d caddy web` |
 | Página "O sistema está em manutenção" (erro 503) no navegador | o `web` está sendo recriado (deploy), reiniciando ou caiu: é o Caddy que responde no lugar dele | se passar de alguns minutos: `docker compose ps web`; `docker compose logs --tail=100 web`; o motivo do Caddy está no campo `upstream_error` de `docker compose logs --tail=20 caddy` |

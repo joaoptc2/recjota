@@ -261,6 +261,22 @@ Nenhum é bloqueante nem importante.
   código: o tique real sai sem fazer nada com o salvamento em curso ou sem mudança. Trocar o
   intervalo por um id falso não faz mal, se voltar a falhar.
 
+### Revisão do papel de runtime (deixado de propósito)
+
+- **Exceção de cascata por profundidade (AUD-01, item 3).** As guardas de DELETE da 0009/0011
+  ainda reconhecem a cascata por `pg_trigger_depth() > 1`, e a cabeça da trilha só muda com
+  `pg_trigger_depth() >= 2`. O contorno (gatilho em tabela temporária) foi fechado pelos
+  privilégios: o papel do app não tem TEMP nem CREATE em esquema nenhum e não tem DELETE na trilha
+  nem no aceite, então não chega à profundidade 2 por conta própria. Trocar a regra por "o pai já
+  não existe" e passar a função que avança a cabeça para SECURITY DEFINER conferindo o último seq
+  é defesa a mais; exige uma migration que reescreve as funções e reprova a exclusão LGPD se a
+  ordem das cascatas mudar, então fica para uma rodada com tempo de teste próprio.
+- **E2E e fumaça do docker com o papel restrito (AUD-05).** O smoke do job `docker` do CI já sobe
+  o web e o worker como `app_recjota` (serviço migrate à parte). O job `e2e` ainda conecta como
+  superusuário: adaptar o `tests/e2e/e2e-db.ts` (migrations como dono, `ensureRuntimeRole`, seed
+  e servidor como o papel do app) e rodar os ~540 testes com ele. A auditoria rodou assim
+  (537 passaram) sem achar diferença.
+
 ### Fase E — conferir no dia da troca (DEPLOY.md, roteiro)
 
 O que só se confere com as contas e os serviços reais. O passo a passo, o que

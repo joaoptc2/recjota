@@ -278,3 +278,54 @@ describe('.env.example', () => {
     );
   });
 });
+
+describe('URL de conexão com senha que quebra a URL (SEC-01)', () => {
+  const base = { NODE_ENV: 'development' };
+  const broken = [
+    ['barra', 'postgres://app_recjota:Segredo/Barra1@postgres:5432/recjota'],
+    ['cerquilha', 'postgres://app_recjota:Segredo#Hash1@postgres:5432/recjota'],
+    ['interrogação', 'postgres://app_recjota:Segredo?Q1@postgres:5432/recjota'],
+    ['% solto', 'postgres://app_recjota:Segredo%zzPct1@postgres:5432/recjota'],
+    ['dígitos e barra (vira host:porta)', 'postgres://app_recjota:1234/abcd@postgres:5432/recjota'],
+  ] as const;
+
+  it.each(broken)(
+    'DATABASE_URL com %s: recusa com a dica, sem a senha na mensagem',
+    (_name, url) => {
+      let error: unknown;
+      try {
+        parseEnv({ ...base, DATABASE_URL: url });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(EnvValidationError);
+      const message = (error as Error).message;
+      expect(message).toContain('DATABASE_URL');
+      expect(message).toContain('APP_DB_PASSWORD');
+      expect(message).toContain('openssl rand -hex 24');
+      for (const secret of ['Segredo', 'Barra1', 'Hash1', 'zzPct1', '1234/abcd']) {
+        expect(message).not.toContain(secret);
+      }
+    },
+  );
+
+  it('MIGRATION_DATABASE_URL com senha que quebra a URL também é recusada, com a dica da POSTGRES_PASSWORD', () => {
+    expect(() =>
+      parseEnv({
+        ...base,
+        MIGRATION_DATABASE_URL: 'postgres://recjota:Dono/Barra@postgres/recjota',
+      }),
+    ).toThrow(/MIGRATION_DATABASE_URL[\s\S]*POSTGRES_PASSWORD/);
+  });
+
+  it('senha só de letras e números, com @ ou : (a URL ainda se lê) e sem senha passam', () => {
+    for (const url of [
+      'postgres://app_recjota:abc123DEF@postgres:5432/recjota',
+      'postgres://app_recjota:Se@gredo@postgres:5432/recjota',
+      'postgres://app_recjota:Se:gredo@postgres:5432/recjota',
+      'postgres://postgres@127.0.0.1:54329/recjota',
+    ]) {
+      expect(parseEnv({ ...base, DATABASE_URL: url }).DATABASE_URL).toBe(url);
+    }
+  });
+});

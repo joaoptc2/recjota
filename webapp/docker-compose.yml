@@ -1,7 +1,8 @@
 # Recjota WebApp na VPS:  cp .env.example .env  (edite)  &&  docker compose up -d --build
 #
 # Serviços: caddy (HTTPS) → web (Next.js) ; worker (BullMQ) ; postgres ; redis ;
-# backup (pg_dump diário, retenção de 14 dias). Só o caddy expõe portas.
+# migrate (aplica as migrations e sai, antes do web) ; backup (pg_dump diário, retenção de
+# 14 dias). Só o caddy expõe portas.
 name: recjota
 
 x-app-environment: &app-environment
@@ -12,10 +13,15 @@ x-app-environment: &app-environment
   MAIL_DRIVER: "${MAIL_DRIVER:-smtp}"
   # O app conecta com o papel app_recjota, só de leitura e escrita (sem superusuário e sem ser dono
   # das tabelas): por essa conexão não dá para desligar as proteções dos comprovantes do comercial.
-  # O migrate.js usa o dono (MIGRATION_DATABASE_URL, o POSTGRES_USER), aplica as migrations e cria ou
-  # atualiza o app_recjota com a senha APP_DB_PASSWORD (ARQUITETURA §37, DEPLOY.md seção 4).
-  DATABASE_URL: "postgres://app_recjota:${APP_DB_PASSWORD:?defina APP_DB_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
-  MIGRATION_DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
+  # Só o serviço migrate recebe o dono (MIGRATION_DATABASE_URL, o POSTGRES_USER): aplica as
+  # migrations e cria ou atualiza o app_recjota com a senha APP_DB_PASSWORD (ARQUITETURA §37,
+  # DEPLOY.md seção 4). Variável nova numa instalação que já existe: DEPLOY.md 10.3.
+  DATABASE_URL: "postgres://app_recjota:${APP_DB_PASSWORD:?defina APP_DB_PASSWORD no .env (gere com openssl rand -hex 24; instalação que já existe: DEPLOY.md 10.3)}@postgres:5432/${POSTGRES_DB:-recjota}"
+  # A senha do dono não chega ao web nem ao worker: o env_file traz o .env inteiro, então as duas
+  # são esvaziadas aqui (vazia = ausente). Um processo do web comprometido fica só com o
+  # app_recjota (o PID 1 guarda o ambiente em /proc/1/environ; um unset no entrypoint não bastaria).
+  MIGRATION_DATABASE_URL: ""
+  POSTGRES_PASSWORD: ""
   REDIS_URL: redis://redis:6379
   STORAGE_PATH: /data/storage
   BACKUP_PATH: /data/backups
@@ -42,6 +48,21 @@ x-app: &app
   init: true
 
 services:
+  # Aplica as migrations com o dono das tabelas, garante o papel app_recjota (senha, atributos e
+  # permissões, inclusive depois de restaurar um backup) e sai. O web só sobe depois que ele termina
+  # bem; todo "docker compose up -d" roda de novo. À mão: docker compose run --rm --no-deps migrate.
+  # Com o banco vazio, imprime o link de primeiro acesso (docker compose logs migrate).
+  migrate:
+    <<: *app
+    command: ["node", "/app/worker/dist/migrate.js", "--wait"]
+    restart: "no"
+    environment:
+      <<: *app-environment
+      MIGRATION_DATABASE_URL: "postgres://${POSTGRES_USER:-recjota}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@postgres:5432/${POSTGRES_DB:-recjota}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   caddy:
     # Versão exata, fixada de propósito: as diretivas e os prazos do docker/Caddyfile
     # foram conferidos no Caddy 2.11.9. write_idle e read_body_idle só existem a partir
@@ -80,8 +101,6 @@ services:
     command: ["node", "server.js"]
     environment:
       <<: *app-environment
-      # Só o web aplica migrations no start; o worker espera por ele.
-      RUN_MIGRATIONS: "1"
     # Encerramento gracioso: no SIGTERM (atualização, reinício) o Next para de aceitar conexões e
     # espera as requisições em andamento — um envio de mídia ou uma exportação .zip — antes de
     # sair. Sem isto valem os 10 s padrão do Docker e o envio em curso morre com SIGKILL no meio.
@@ -92,6 +111,9 @@ services:
       - storage:/data/storage
       - backups:/data/backups:ro
     depends_on:
+      # As migrations e o papel do app antes do web (e, por ele, antes do worker).
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -115,7 +137,6 @@ services:
     command: ["node", "/app/worker/dist/worker.js"]
     environment:
       <<: *app-environment
-      RUN_MIGRATIONS: "0"
     volumes:
       - storage:/data/storage
     # Encerramento gracioso: termina os jobs em andamento antes de sair.

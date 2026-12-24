@@ -16,14 +16,41 @@ import pg from 'pg';
  *   superusuário nem dono de nada, então não altera tabela, não desliga gatilho e não troca
  *   `session_replication_role`; os gatilhos de imutabilidade (0009, 0011) valem para ele.
  *
- * `ensureRuntimeRole` roda no `migrate.js`, com a conexão do dono, depois das migrations: cria o
- * grupo e o papel de login do `DATABASE_URL` (ou acerta a senha e os atributos), e dá as
- * permissões em todas as tabelas e sequências — inclusive as recriadas por uma restauração
- * (`pg_dump --no-privileges`), por isso a cada subida e não só numa migration. Idempotente.
+ * `ensureRuntimeRole` roda no `migrate.js` (no Docker, o serviço `migrate`), com a conexão do dono,
+ * depois das migrations: cria o grupo e o papel de login do `DATABASE_URL` (ou acerta a senha e os
+ * atributos), e dá as permissões em todas as tabelas e sequências — inclusive as recriadas por uma
+ * restauração (`pg_dump --no-privileges`), por isso a cada subida e não só numa migration.
+ * Idempotente. O web e o worker não recebem a conexão do dono (só o serviço `migrate`): um
+ * processo do web comprometido fica com o papel de runtime.
+ *
+ * Revisão do papel (achado AUD-01): as guardas de DELETE da 0009/0011 deixam passar a cascata
+ * (`pg_trigger_depth() > 1`). Com TEMP no banco (concedido a PUBLIC por padrão), o papel de
+ * runtime criava uma função e um gatilho numa tabela temporária e apagava aceite e trilha "de
+ * dentro de um gatilho". Por isso, aqui: (1) TEMP sai de PUBLIC neste banco (o app não usa tabela
+ * temporária) e (2) as tabelas só de inclusão ficam sem UPDATE/DELETE para o grupo
+ * (`APPEND_ONLY_TABLES`) — a cascata da exclusão LGPD continua, porque as ações das chaves
+ * estrangeiras rodam como o dono da tabela. Os dois REVOKEs ficam aqui, e não numa migration,
+ * porque o GRANT em bloco de cada subida os desfaria.
  */
 
 /** Grupo que carrega as permissões de DML (o papel de login herda dele). */
 export const RUNTIME_GROUP_ROLE = 'recjota_runtime';
+
+/**
+ * Tabelas de prova só de inclusão e o que o papel de runtime não faz nelas (achado AUD-01). A
+ * trilha comercial e o histórico do financeiro nunca mudam nem saem pelo app; o aceite e o
+ * recebimento mudam (o comprovante em PDF do aceite, o estorno do recebimento), mas nunca saem. O
+ * que o banco faz sozinho (ON DELETE CASCADE / SET NULL) roda como o dono e continua.
+ */
+export const APPEND_ONLY_TABLES: ReadonlyArray<{
+  table: string;
+  revoke: 'update, delete' | 'delete';
+}> = [
+  { table: 'commercial_events', revoke: 'update, delete' },
+  { table: 'finance_events', revoke: 'update, delete' },
+  { table: 'quote_acceptances', revoke: 'delete' },
+  { table: 'finance_payments', revoke: 'delete' },
+];
 
 export type RuntimeRoleOutcome =
   | { separated: true; role: string; created: boolean }
@@ -41,12 +68,23 @@ interface ConnectionUser {
   password: string;
 }
 
-function userOf(databaseUrl: string): ConnectionUser {
-  const url = new URL(databaseUrl);
-  return {
-    user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
-  };
+/**
+ * Usuário e senha do `DATABASE_URL`. A URL inválida (senha com `/`, `#`, `?` ou `%` solto, que o
+ * compose põe crua na URL) vira `RuntimeRoleError` sem o valor: o erro do Node leva a URL inteira
+ * (com a senha) no campo `input` (achado SEC-01).
+ */
+export function userOf(databaseUrl: string, variable = 'DATABASE_URL'): ConnectionUser {
+  try {
+    const url = new URL(databaseUrl);
+    return {
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+    };
+  } catch {
+    throw new RuntimeRoleError(
+      `${variable} não é uma URL de conexão válida: a senha (no Docker, APP_DB_PASSWORD ou POSTGRES_PASSWORD) tem caractere que quebra a URL (/ # ? % @ : ou espaço). Gere outra só com letras e números (openssl rand -hex 24), troque no .env e suba de novo (docker compose up -d).`,
+    );
+  }
 }
 
 /** CREATE ROLE tolerante a outra sessão criando o mesmo papel ao mesmo tempo. */
@@ -91,6 +129,29 @@ async function grantRuntimePrivileges(client: pg.Client): Promise<void> {
 }
 
 /**
+ * O que o papel de runtime não pode ter (achado AUD-01), depois do GRANT em bloco: UPDATE/DELETE nas
+ * tabelas só de inclusão (do grupo e, se alguém deu direto, do login), TEMP no banco (de PUBLIC,
+ * de onde vem por padrão) e CREATE no esquema public (o padrão do Postgres 15+, reforçado para um
+ * banco criado antes dele).
+ */
+async function revokeRuntimeEscapes(client: pg.Client, roles: string[]): Promise<void> {
+  const targets = roles.map((role) => client.escapeIdentifier(role)).join(', ');
+  for (const { table, revoke } of APPEND_ONLY_TABLES) {
+    const exists = await client.query<{ exists: boolean }>(
+      `select to_regclass($1) is not null as "exists"`,
+      [`public.${table}`],
+    );
+    if (exists.rows[0]?.exists === true) {
+      await client.query(`revoke ${revoke} on ${client.escapeIdentifier(table)} from ${targets}`);
+    }
+  }
+  const database = await client.query<{ name: string }>('select current_database() as name');
+  const name = client.escapeIdentifier(database.rows[0]?.name ?? '');
+  await client.query(`revoke temporary on database ${name} from public, ${targets}`);
+  await client.query(`revoke create on schema public from public, ${targets}`);
+}
+
+/**
  * Garante o papel de runtime do `runtimeUrl` usando a conexão do dono (`ownerUrl`). Se as duas
  * URLs usam o mesmo papel, não há separação a fazer (`separated: false`): quem chama avisa. Um
  * papel de runtime que já existe como superusuário, com CREATEROLE/CREATEDB/BYPASSRLS ou dono de
@@ -112,10 +173,19 @@ export async function ensureRuntimeRole(
     // Duas subidas ao mesmo tempo (web e um migrate.js manual) não disputam as mesmas linhas.
     await client.query(`select pg_advisory_xact_lock(hashtextextended('recjota:runtime-role', 0))`);
     const group = client.escapeIdentifier(RUNTIME_GROUP_ROLE);
-    await createRoleIfMissing(
-      client,
-      `create role ${group} nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls`,
+    // Só tenta o CREATE quando o grupo não existe: o CREATE que falha por já existir, mesmo
+    // capturado, grava um ERROR no log do Postgres a cada subida (achado AUD-08). O savepoint fica
+    // para a corrida (outra sessão criando o grupo entre a consulta e o CREATE).
+    const groupExists = await client.query<{ exists: boolean }>(
+      `select exists(select 1 from pg_roles where rolname = $1) as "exists"`,
+      [RUNTIME_GROUP_ROLE],
     );
+    if (groupExists.rows[0]?.exists !== true) {
+      await createRoleIfMissing(
+        client,
+        `create role ${group} nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls`,
+      );
+    }
     await grantRuntimePrivileges(client);
 
     const login = client.escapeIdentifier(runtime.user);
@@ -156,6 +226,18 @@ export async function ensureRuntimeRole(
     if (!created) {
       await client.query(`alter role ${login} ${attributes}`);
       await client.query(`grant ${group} to ${login}`);
+    }
+    await revokeRuntimeEscapes(client, [RUNTIME_GROUP_ROLE, runtime.user]);
+    // Sem ser dono do banco (um MIGRATION_DATABASE_URL que não é superusuário nem dono), o REVOKE
+    // do TEMP só avisa e não tira nada: a guarda de cascata continuaria contornável. Recusa.
+    const temp = await client.query<{ temp: boolean }>(
+      `select has_database_privilege($1, current_database(), 'TEMP') as temp`,
+      [runtime.user],
+    );
+    if (temp.rows[0]?.temp === true) {
+      throw new RuntimeRoleError(
+        `O papel "${runtime.user}" do DATABASE_URL continua podendo criar tabela temporária no banco, e o dono do MIGRATION_DATABASE_URL não conseguiu tirar essa permissão (ele não é o dono do banco). Use no MIGRATION_DATABASE_URL o dono do banco (no Docker, o POSTGRES_USER) e suba de novo.`,
+      );
     }
     await client.query('commit');
     return { separated: true, role: runtime.user, created };

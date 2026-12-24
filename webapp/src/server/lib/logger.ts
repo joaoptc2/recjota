@@ -65,6 +65,9 @@ export const SENSITIVE_KEYS = [
 const SENSITIVE_WHEN_STRING: Record<string, (value: string) => boolean> = {
   auth: () => true,
   code: (value) => value.length >= 32,
+  // O `input` do erro de URL inválida do Node (ERR_INVALID_URL) é a URL inteira: com usuário e
+  // senha, sai inteiro (achado SEC-01). O `input` sem "://…@" continua no log.
+  input: (value) => /:\/\/[^\s]*@/.test(value),
 };
 
 const NORMALIZED_SENSITIVE = SENSITIVE_KEYS.map((key) => normalizeKey(key));
@@ -123,6 +126,9 @@ const STRING_PATTERNS: Array<[RegExp, string]> = [
   [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m|galeria)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
   // Authorization: Bearer xxx / Basic xxx
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`],
+  // Senha em URL de conexão (postgres://usuario:senha@host, redis://:senha@host), inclusive a
+  // senha que quebra a URL (com / # ? %), até o último @ antes de um espaço (achado SEC-01).
+  [/\b((?:postgres(?:ql)?|rediss?|mysql|mariadb):\/\/[^:/?#@\s"']*:)[^\s"']*@/gi, `$1${REDACTED}@`],
 ];
 
 /** Mascara tokens embutidos num texto. */

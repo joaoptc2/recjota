@@ -25,9 +25,10 @@ const HINTS: Record<string, string> = {
   APP_URL:
     'informe a URL pública com protocolo, ex.: https://app.suaagencia.com.br (no Docker ela vem de APP_DOMAIN)',
   APP_KEY: APP_KEY_HELP,
-  DATABASE_URL: 'use o formato postgres://usuario:senha@host:5432/banco',
+  DATABASE_URL:
+    'use o formato postgres://usuario:senha@host:5432/banco, com a senha só de letras e números (no Docker a senha é a APP_DB_PASSWORD do .env: gere outra com openssl rand -hex 24, troque no .env e rode docker compose up -d)',
   MIGRATION_DATABASE_URL:
-    'use o formato postgres://usuario:senha@host:5432/banco (o dono das tabelas; no Docker o compose define)',
+    'use o formato postgres://usuario:senha@host:5432/banco, com a senha só de letras e números (o dono das tabelas; no Docker o compose define com a POSTGRES_PASSWORD do .env, DEPLOY.md seção 4)',
   DATABASE_POOL_MAX: 'informe um número inteiro de conexões, ex.: 10',
   REDIS_URL: 'use o formato redis://host:6379 (ou rediss:// com TLS)',
   REDIS_PREFIX: 'use só letras, números, "-" e "_" (ex.: recjota)',
@@ -75,6 +76,46 @@ function fromEnv<T extends z.ZodType>(schema: T) {
 }
 
 const optionalText = () => fromEnv(z.string().default(''));
+
+/**
+ * A URL de conexão que o `migrate.js` e o `pg` leem do mesmo jeito (achado SEC-01). No Docker a
+ * senha entra crua na URL (o compose não codifica): com `/`, `#` ou `?` a URL termina antes do `@`
+ * (ou nem se lê) e com `%` solto a decodificação falha — o erro do Node levava a URL inteira, com a
+ * senha, para o log. `null` quando está boa; senão, o problema, sem o valor.
+ */
+export function connectionUrlProblem(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'não é uma URL de conexão válida: a senha ou o usuário tem caractere que quebra a URL (/ # ? % @ : ou espaço)';
+  }
+  try {
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
+  } catch {
+    return 'a senha ou o usuário da URL tem um % que não forma um código válido';
+  }
+  const afterScheme = value.slice(value.indexOf('://') + 3);
+  if (afterScheme.includes('@') && url.username === '') {
+    return 'a URL termina antes do usuário e da senha: a senha tem caractere que quebra a URL (/ # ?)';
+  }
+  if (url.hostname === '') {
+    return 'a URL não tem o endereço do servidor (host)';
+  }
+  return null;
+}
+
+const connectionUrl = () =>
+  z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
+    .superRefine((value, ctx) => {
+      const problem = /^postgres(ql)?:\/\//.test(value) ? connectionUrlProblem(value) : null;
+      if (problem !== null) {
+        ctx.addIssue({ code: 'custom', message: problem, input: undefined });
+      }
+    });
 const optionalUrl = () => fromEnv(z.url().optional());
 
 /** Decodifica APP_KEY (base64, aceita o prefixo "base64:" do Laravel). Lança se não tiver 32 bytes. */
@@ -94,22 +135,12 @@ const envShape = {
   NODE_ENV: fromEnv(z.enum(['development', 'test', 'production']).default('development')),
   APP_URL: fromEnv(z.url({ protocol: /^https?$/ }).default('http://localhost:3000')),
   APP_KEY: fromEnv(z.string().optional()),
-  DATABASE_URL: fromEnv(
-    z
-      .string()
-      .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
-      .default('postgres://postgres@127.0.0.1:54329/recjota'),
-  ),
+  DATABASE_URL: fromEnv(connectionUrl().default('postgres://postgres@127.0.0.1:54329/recjota')),
   /**
    * Conexão do dono das tabelas, só para o `migrate.js` (C16): aplica as migrations e garante o
    * papel do DATABASE_URL só com leitura e escrita. Vazia = as migrations usam o DATABASE_URL.
    */
-  MIGRATION_DATABASE_URL: fromEnv(
-    z
-      .string()
-      .regex(/^postgres(ql)?:\/\//, 'precisa começar com postgres://')
-      .optional(),
-  ),
+  MIGRATION_DATABASE_URL: fromEnv(connectionUrl().optional()),
   REDIS_URL: fromEnv(
     z
       .string()

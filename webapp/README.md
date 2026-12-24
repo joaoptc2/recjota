@@ -80,14 +80,19 @@ primeira subida, dia da troca com a importação, HTTPS, backups,
 monitoramento, operação e solução de problemas. Abaixo, só o resumo.
 
 ```bash
-cp .env.example .env   # revise APP_KEY, APP_DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, MAIL_DRIVER e SMTP_*
+cp .env.example .env   # revise APP_KEY, APP_DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, APP_DB_PASSWORD, MAIL_DRIVER e SMTP_*
 docker compose up -d --build
 ```
 
 No Docker, o `APP_URL` vem de `APP_DOMAIN` (`https://APP_DOMAIN`); o valor do
 `.env` só vale fora dele. `MAIL_DRIVER` vazio vale `smtp` (envio real); com
-`log` os e-mails só vão para o log. O compose não sobe sem
-`POSTGRES_PASSWORD` (gere com `openssl rand -hex 24`).
+`log` os e-mails só vão para o log. O compose não sobe sem `APP_DOMAIN`,
+`ACME_EMAIL`, `POSTGRES_PASSWORD` e `APP_DB_PASSWORD` (as duas senhas
+diferentes e só com letras e números: gere cada uma com
+`openssl rand -hex 24`). A `APP_DB_PASSWORD` é do papel `app_recjota`, só de
+leitura e escrita, com que o `web` e o `worker` conectam; a senha do dono das
+tabelas fica só com o serviço `migrate` e o `backup`. Instalação de antes dessa
+variável: DEPLOY.md 10.3.
 
 Os logs dos containers têm rotação no próprio compose (driver `local`, 5
 arquivos de 20 MB por container); mudar o bloco `logging` recria os containers
@@ -97,9 +102,10 @@ criados depois: `/etc/docker/daemon.json` com
 `systemctl restart docker`. O compose continua sendo a fonte de verdade.
 
 O compose sobe os serviços `caddy` (HTTPS), `web`, `worker`, `postgres`,
-`redis` e `backup`. O `web` aplica as migrations no start. Enquanto não existe
-nenhum usuário, o start imprime o link de primeiro acesso com a chave de
-instalação: rode `docker compose logs web | grep "Primeiro acesso"` e abra o
+`redis`, `backup` e `migrate`, que aplica as migrations (e acerta o papel
+`app_recjota`) e sai antes do `web` subir. Enquanto não existe nenhum usuário,
+o `migrate` imprime o link de primeiro acesso com a chave de instalação: rode
+`docker compose logs migrate | grep "Primeiro acesso"` e abra o
 endereço para criar o proprietário (sem a chave, `/primeiro-acesso` não mostra
 o formulário). Também dá para criá-lo com
 `docker compose exec web node /app/worker/dist/create-owner.js --name "..." --email ...`

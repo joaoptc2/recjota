@@ -110,7 +110,7 @@ describe('ajuda, comando desconhecido e comandos do Laravel sem equivalente', ()
       'schedule:run': /rodam dentro do worker/,
       backup: /docker compose exec backup backup\.sh once/,
       'backup:database': /docker compose exec backup backup\.sh once/,
-      migrate: /aplica as migrations ao subir/,
+      migrate: /serviço migrate aplica as migrations.*docker compose run --rm --no-deps migrate/s,
       'sync-roles': /vivem no código/,
       'tokens:refresh': /rodam sozinhas no worker/,
     };

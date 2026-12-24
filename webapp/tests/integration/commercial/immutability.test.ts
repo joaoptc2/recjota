@@ -543,9 +543,11 @@ describe('comercial: imutabilidade e integridade no banco', () => {
         'update quotes set client_id = null, lead_id = null where id = $1',
         [f.draftQuoteId],
       ],
+      // No rascunho (sem número): o número já emitido não muda (gatilho
+      // quotes_number_guard, migration 0012), então o par é testado antes.
       quotes_number_pair_check: (f) => [
-        'update quotes set number_seq = null where id = $1',
-        [f.sentQuoteId],
+        'update quotes set number_year = 2026 where id = $1',
+        [f.draftQuoteId],
       ],
       quote_versions_totals_check: (f) => [
         'update quote_versions set total_once_cents = -1 where id = $1',

@@ -1051,11 +1051,14 @@ consulta: a auditoria sai na exportação LGPD (seção 30, "Auditoria na tela")
   do `posts:before-restore`, seção 32; 8.3: cópia semanal cifrada com `gpg` para fora
   da VPS; 8.5 e 8.6: restaurar, com o mesmo `--exclude`, e testar a restauração todo mês).
 - Volumes: `pgdata`, `redisdata`, `storage`, `backups`, `caddy_data`, `caddy_config`.
-- `docker/entrypoint.sh` roda as migrations no start do `web` (`RUN_MIGRATIONS=1`) e faz o
-  `worker` esperar o banco — só para os serviços (`node server.js` e `node worker.js`). Os
-  comandos de manutenção (`cli.js`, `import-laravel.js`, `migrate.js`) passam direto: cada um
-  diz o que fazer com o banco fora, e o `migrate.js` aplica as migrations sem subir o site
-  (seção 32, sexta rodada).
+- `docker/entrypoint.sh` faz o `web` e o `worker` esperarem o banco com o papel do app
+  (`migrate.js --wait-only`, que também espera o papel ser criado e confere que ele lê as
+  tabelas) — só para os serviços (`node server.js` e `node worker.js`). As migrations rodam no
+  serviço `migrate` do compose (`migrate.js --wait`, `restart: "no"`), do qual o `web` depende
+  com `service_completed_successfully`: só ele recebe a conexão do dono (revisão do papel de
+  runtime, AUD-03). Os comandos de manutenção (`cli.js`, `import-laravel.js`) passam direto:
+  cada um diz o que fazer com o banco fora, e `docker compose run --rm --no-deps migrate`
+  aplica as migrations sem subir o site (seção 32, sexta rodada).
 - **Imagem** (`Dockerfile`): base `node:22-trixie-slim` em todos os estágios,
   com o Debian fixado de propósito (`ARG DEBIAN_RELEASE=trixie`): a tag
   flutuante `node:22-slim` troca de Debian sem aviso, mudando os pacotes apt
@@ -11383,6 +11386,21 @@ duração da suspensão). Está no PENDENCIAS, com o resto do que a revisão sug
   `MIGRATION_DATABASE_URL`, nada muda (desenvolvimento e testes seguem com o superusuário local);
   em produção com o mesmo papel nas duas URLs, o `migrate.js` avisa. DEPLOY (seção 4 e tabela de
   problemas) e `.env.example` documentam as variáveis.
+- **Revisão do papel de runtime (rodada seguinte ao C16):** (AUD-01) as guardas de cascata da
+  0009/0011 (`pg_trigger_depth() > 1`) eram contornáveis com gatilho em tabela temporária, porque
+  TEMP vem para PUBLIC; o `ensureRuntimeRole` tira TEMP de PUBLIC no banco, CREATE no esquema
+  public, e UPDATE/DELETE de `commercial_events` e `finance_events` e DELETE de
+  `quote_acceptances` e `finance_payments` do grupo (e do login), a cada subida (o GRANT em bloco
+  os desfaria numa migration), e recusa a subida se o dono não conseguiu tirar o TEMP; a cascata
+  LGPD continua (as ações das chaves estrangeiras rodam como o dono da tabela). (AUD-02) A 0012
+  impede anular ou trocar `number_seq`/`number_year` de orçamento e contrato emitidos, que era o
+  que tornava o documento apagável. (AUD-03) Serviço `migrate` no compose: o `web` e o `worker`
+  ficam sem `MIGRATION_DATABASE_URL` e com `POSTGRES_PASSWORD` vazia. (AUD-08) O CREATE ROLE do
+  grupo só roda quando ele não existe (sem ERROR no log do Postgres a cada subida). (SEC-01) URL
+  de conexão que não se lê (senha com `/ # ? %`) é recusada no `env.ts` com a dica e sem o
+  valor; o logger mascara `esquema://usuario:senha@`. Falhas de acesso do papel (28000, 28P01,
+  42501) têm mensagem própria no `migrate.js`, na CLI e no `posts:before-restore`
+  (`src/server/db/access-errors.ts`).
 - **Percent-encoding inválido no proxy para todo caminho:** a primeira versão reescrevia a
   requisição (`NextResponse.rewrite`), passou na integração e reprovou no e2e com servidor real (o
   Next 16 casa os parâmetros da rota dinâmica com a URL original mesmo depois da reescrita e o 500

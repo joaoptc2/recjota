@@ -1,12 +1,15 @@
 #!/bin/sh
-# Entrypoint dos containers web e worker.
+# Entrypoint dos containers web, worker e migrate.
 #   1. só no comando do serviço (server.js do web, worker.js do worker): espera o Postgres aceitar
-#      conexões e, com RUN_MIGRATIONS=1 (o web), aplica as migrations pendentes;
+#      conexões com o papel do app (DATABASE_URL) e confere que ele lê as tabelas. As migrations
+#      não rodam aqui: quem aplica é o serviço migrate do compose (node …/migrate.js --wait, com o
+#      dono das tabelas), que termina antes do web subir. O web e o worker não recebem a senha do
+#      dono (DEPLOY.md seção 4);
 #   2. executa o comando (exec: o processo recebe SIGTERM direto).
 # Os comandos de manutenção (`docker compose run --rm --no-deps worker node …/cli.js`,
-# import-laravel.js, migrate.js, create-owner.js) rodam direto, sem a espera: cada um diz o próprio
-# erro (o banco parado, o banco que não existe), em vez de 2 minutos de espera e uma mensagem
-# genérica.
+# import-laravel.js, create-owner.js) e o migrate.js do serviço migrate rodam direto, sem a espera:
+# cada um diz o próprio erro (o banco parado, o banco que não existe), em vez de 2 minutos de espera
+# e uma mensagem genérica.
 set -eu
 
 MIGRATE="node /app/worker/dist/migrate.js"
@@ -19,13 +22,8 @@ if [ "${1:-}" = "node" ]; then
 fi
 
 if [ "$servico" = "1" ]; then
-  if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
-    echo "[entrypoint] Esperando o banco e aplicando as migrations..."
-    $MIGRATE --wait
-  else
-    echo "[entrypoint] Esperando o banco..."
-    $MIGRATE --wait-only
-  fi
+  echo "[entrypoint] Esperando o banco..."
+  $MIGRATE --wait-only
 fi
 
 echo "[entrypoint] Iniciando: $*"
