@@ -1,8 +1,14 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import type { Locator, Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, Request, TestInfo } from '@playwright/test';
 import pg from 'pg';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
+import {
+  captureAutosaveTimer,
+  responseOf,
+  runAutosaveTick,
+  unrouteQuietly,
+} from './composer-helpers';
 import { textContrast } from './contrast-helpers';
 import { agencyUser } from './dashboard-helpers';
 import {
@@ -76,8 +82,12 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
     .toBe(0);
 }
 
+/**
+ * Abre o composer e espera a hidratação. A navegação tem prazo próprio (o `navigationTimeout`
+ * do projeto é 0): uma página que não carrega falha nesta linha, e não no prazo do teste inteiro.
+ */
 async function openComposer(page: Page, path = '/painel/posts/novo'): Promise<void> {
-  await page.goto(path);
+  await page.goto(path, { timeout: 30_000 });
   await waitForHydration(page.getByLabel('Legenda'));
 }
 
@@ -206,32 +216,6 @@ function recordServerActions(page: Page): string[] {
     }
   });
   return calls;
-}
-
-/**
- * Guarda o callback do temporizador de 20 s do salvamento automático (antes de a página
- * carregar), para o teste disparar o salvamento na hora que quiser, sem esperar 20 s e sem
- * corrida com o relógio: `runAutosaveTick` chama o do composer montado por último.
- */
-async function captureAutosaveTimer(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const ticks: Array<() => void> = [];
-    (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks = ticks;
-    const original = window.setInterval.bind(window);
-    window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-      if (timeout === 20_000 && typeof handler === 'function') {
-        ticks.push(() => handler(...rest));
-      }
-      return original(handler, timeout, ...rest);
-    }) as typeof window.setInterval;
-  });
-}
-
-async function runAutosaveTick(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const ticks = (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks;
-    ticks[ticks.length - 1]?.();
-  });
 }
 
 /** Versão gravada e quantas versões o post tem no banco do e2e. */
@@ -483,10 +467,12 @@ async function createDraft(page: Page, caption: string): Promise<string> {
   await login(page, DEMO.gestor.email);
   await expect(page).toHaveURL(/\/painel$/);
   await openComposer(page);
-  await page.getByLabel('Legenda').fill(caption);
+  // Prazos explícitos: o `actionTimeout` do projeto é 0, e uma ação presa só cairia no prazo do
+  // teste inteiro, sem apontar a linha.
+  await page.getByLabel('Legenda').fill(caption, { timeout: 15_000 });
   const save = page.getByRole('button', { name: 'Salvar rascunho' });
-  await save.scrollIntoViewIfNeeded();
-  await save.click();
+  await save.scrollIntoViewIfNeeded({ timeout: 15_000 });
+  await save.click({ timeout: 15_000 });
   await expect(page).toHaveURL(new RegExp(`/painel/posts/${ULID}/editar`));
   // Post novo: a edição abre no topo, com o aviso à vista. O botão que tinha o foco ficou na
   // página anterior: o aviso que chega pela URL recebe o foco, em vez do <body> (B-22).
@@ -669,6 +655,7 @@ test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a respo
     releaseRest = resolve;
   });
   let serverActions = 0;
+  let saveRequest: Request | undefined;
   await page.route(
     (url) => url.pathname === path,
     async (route) => {
@@ -678,6 +665,9 @@ test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a respo
         return;
       }
       serverActions++;
+      if (serverActions === 1) {
+        saveRequest = request;
+      }
       await (serverActions === 1 ? saveHeld : restHeld);
       await route.continue();
     },
@@ -699,13 +689,11 @@ test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a respo
         target.__legendBlurs++;
       });
     });
-    const response = page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === 'POST' &&
-        candidate.request().headers()['next-action'] !== undefined,
-    );
+    await expect
+      .poll(() => serverActions, { message: 'o "Salvar rascunho" chegou à rota e ficou segurado' })
+      .toBeGreaterThanOrEqual(1);
     releaseSave();
-    expect((await response).status()).toBe(200);
+    expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
     await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
     // O retorno move o foco (quando move) num quadro de animação depois da resposta.
     await animationFrames(page, 5);
@@ -735,7 +723,7 @@ test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a respo
   } finally {
     releaseSave();
     releaseRest();
-    await page.unrouteAll({ behavior: 'wait' });
+    await unrouteQuietly(page);
   }
 });
 
@@ -792,13 +780,16 @@ test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e
   await expect(status).toContainText('versão 1');
   const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
 
-  // O salvamento automático fica segurado até o foco ser conferido com ele em andamento.
+  // O salvamento automático fica segurado até o foco ser conferido com ele em andamento. A
+  // requisição segurada fica guardada: a resposta conferida adiante é a dela (o temporizador de
+  // verdade não está armado, e nada mais envia Server Action antes do Enter).
   const path = new URL(editUrl).pathname;
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   let serverActions = 0;
+  let autosaveRequest: Request | undefined;
   await page.route(
     (url) => url.pathname === path,
     async (route) => {
@@ -809,28 +800,37 @@ test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e
       }
       serverActions++;
       if (serverActions === 1) {
+        autosaveRequest = request;
         await held;
       }
       await route.continue();
     },
   );
   try {
-    await page.getByLabel('Legenda').fill(`${caption} (mudou)`);
-    await save.focus();
+    // Prazos explícitos: o `actionTimeout` do projeto é 0 (uma ação presa só cairia no prazo do
+    // teste inteiro, sem apontar a linha).
+    await page.getByLabel('Legenda').fill(`${caption} (mudou)`, { timeout: 15_000 });
+    await save.focus({ timeout: 15_000 });
     await runAutosaveTick(page);
     await expect(page.getByTestId('autosave-status')).toHaveText('salvando…');
+    await expect
+      .poll(() => serverActions, {
+        message: 'o salvamento automático chegou à rota e ficou segurado',
+        timeout: 15_000,
+      })
+      .toBe(1);
+    expect(
+      autosaveRequest?.postData() ?? '',
+      'a requisição segurada é o salvamento automático da legenda mudada',
+    ).toContain(`${caption} (mudou)`);
     // Durante o salvamento automático o botão continua disponível e com o foco (antes ficava
     // desabilitado e o foco caía no <body>).
     await expect(save).toBeFocused();
     await expect(save).toHaveText('Salvar rascunho');
     await expect(save).not.toHaveAttribute('aria-disabled', 'true');
-    const response = page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === 'POST' &&
-        candidate.request().headers()['next-action'] !== undefined,
-    );
     release();
-    expect((await response).status()).toBe(200);
+    const response = await responseOf(autosaveRequest, 'salvamento automático segurado');
+    expect(response.status()).toBe(200);
     await expect(page.getByTestId('autosave-status')).toContainText('salvo automaticamente às');
     await expect(status).toContainText('versão 2');
     await expect(save).toBeFocused();
@@ -846,7 +846,7 @@ test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e
     expect(serverActions).toBe(2);
   } finally {
     release();
-    await page.unrouteAll({ behavior: 'wait' });
+    await unrouteQuietly(page);
   }
 });
 
@@ -868,6 +868,7 @@ test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do sal
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let saveRequest: Request | undefined;
   await page.route(
     (url) => url.pathname === path,
     async (route) => {
@@ -876,6 +877,7 @@ test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do sal
         await route.fallback();
         return;
       }
+      saveRequest ??= request;
       await held;
       await route.continue();
     },
@@ -892,13 +894,13 @@ test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do sal
     await legend.click();
     await legend.press('ControlOrMeta+End');
     await page.keyboard.type(' abc');
-    const response = page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === 'POST' &&
-        candidate.request().headers()['next-action'] !== undefined,
-    );
+    await expect
+      .poll(() => saveRequest !== undefined, {
+        message: 'o "Salvar rascunho" chegou à rota e ficou segurado',
+      })
+      .toBe(true);
     release();
-    expect((await response).status()).toBe(200);
+    expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
     await expect(page.getByTestId('autosave-status')).toContainText('Salvamento automático parado');
     await animationFrames(page, 5);
 
@@ -928,7 +930,7 @@ test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do sal
     await expectNoHorizontalOverflow(page);
   } finally {
     release();
-    await page.unrouteAll({ behavior: 'wait' });
+    await unrouteQuietly(page);
   }
 });
 
@@ -1437,6 +1439,6 @@ test('composer: o envio de arquivos que termina com a biblioteca do post fechada
   } finally {
     // Nenhuma requisição fica presa, mesmo se uma conferência acima falhar antes da liberação.
     release();
-    await page.unrouteAll({ behavior: 'wait' });
+    await unrouteQuietly(page);
   }
 });

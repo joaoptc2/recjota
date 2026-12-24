@@ -12,6 +12,7 @@ import {
   readyPost,
   type Seeded,
 } from './approval-helpers';
+import { captureAutosaveTimer } from './composer-helpers';
 import { DEMO, E2E_USERS, expect, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
@@ -409,18 +410,9 @@ test('corrida no composer: "Enviar para aprovação" no instante em que o salvam
   const racing = await readyPost({ clientId: client.id, accountId, caption: `Corrida ${tag}` });
   const doubled = await readyPost({ clientId: client.id, accountId, caption: `Duplo ${tag}` });
 
-  // Guarda o temporizador de 20 s do salvamento automático para dispará-lo na hora certa.
-  await page.addInitScript(() => {
-    const ticks: Array<() => void> = [];
-    (window as unknown as { __autosaveTicks: Array<() => void> }).__autosaveTicks = ticks;
-    const original = window.setInterval.bind(window);
-    window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-      if (timeout === 20_000 && typeof handler === 'function') {
-        ticks.push(() => handler(...rest));
-      }
-      return original(handler, timeout, ...rest);
-    }) as typeof window.setInterval;
-  });
+  // Guarda o temporizador de 20 s do salvamento automático (sem armá-lo de verdade) para
+  // dispará-lo na hora certa.
+  await captureAutosaveTimer(page);
   await login(page, DEMO.gestor.email);
   await expect(page).toHaveURL(/\/painel$/);
   await page.goto(`/painel/posts/${racing.ulid}/editar`);
