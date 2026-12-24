@@ -1,6 +1,6 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QueueName } from '@/server/jobs/queues';
+import { getQueue, JobName, QueueName } from '@/server/jobs/queues';
 import { getEnv, resetEnvCache, SMTP_TIMEOUT_LIMITS } from '@/server/lib/env';
 import { sendMail } from '@/server/mail/send';
 import {
@@ -8,11 +8,13 @@ import {
   getMailTransport,
   SMTP_TIMEOUTS,
   SmtpDeadlineError,
+  SmtpDeliveryError,
   smtpSendDeadlineMs,
   smtpTransportOptions,
 } from '@/server/mail/transport';
 import { DEFAULT_SHUTDOWN_TIMINGS, startWorker, type WorkerHandle } from '@/worker/main';
 import { resetDb, resetRedis } from '../../helpers/db';
+import { captureLogger } from '../../helpers/log-capture';
 
 /**
  * Prazos do SMTP (B-15 e VS-01; ARQUITETURA §6 e §8.1): sem eles, um servidor que aceita a
@@ -46,10 +48,12 @@ interface FakeSmtp {
  * - `mute-after-data`: conversa até o fim do DATA e então fica mudo (o servidor recebeu a
  *   mensagem, mas não responde o 250);
  * - `slow`: responde cada passo (saudação, EHLO, MAIL, RCPT, DATA, fim da mensagem) depois de
- *   `delayMs`, sem nunca ficar calado por mais tempo que isso.
+ *   `delayMs`, sem nunca ficar calado por mais tempo que isso;
+ * - `reject-rcpt`: recusa todo destinatário com 550, repetindo o endereço na resposta (como os
+ *   servidores reais fazem; revisão F4-15, F415-02).
  */
 async function fakeSmtp(
-  mode: 'mute-greeting' | 'mute-after-data' | 'slow',
+  mode: 'mute-greeting' | 'mute-after-data' | 'slow' | 'reject-rcpt',
   delayMs = 0,
 ): Promise<FakeSmtp> {
   const sockets = new Set<Socket>();
@@ -101,6 +105,9 @@ async function fakeSmtp(
         const command = line.slice(0, 4).toUpperCase();
         if (command === 'EHLO' || command === 'HELO') {
           reply('250-smtp.falso.test\r\n250 8BITMIME\r\n');
+        } else if (command === 'RCPT' && mode === 'reject-rcpt') {
+          const address = /<([^>]*)>/.exec(line)?.[1] ?? '';
+          reply(`550 5.1.1 <${address}>: Recipient address rejected: User unknown\r\n`);
         } else if (command === 'MAIL' || command === 'RCPT') {
           reply('250 OK\r\n');
         } else if (command === 'DATA') {
@@ -263,6 +270,34 @@ describe('prazos do SMTP (B-15)', () => {
     expect(server.dataSeen()).toBe(1);
   });
 
+  it('destinatário recusado (550 no RCPT): o erro que sai do transporte não traz o endereço em campo nenhum, e diz o que houve e o que fazer (F415-02)', async () => {
+    server = await fakeSmtp('reject-rcpt');
+    useSmtp(server.port, { connection: 2_000, socket: 2_000 });
+    const outcome = await getMailTransport()
+      .send({ ...MESSAGE, to: ['ana.souza@clinica.test'] })
+      .then(
+        () => 'enviado',
+        (error: unknown) => error,
+      );
+    expect(outcome).toBeInstanceOf(SmtpDeliveryError);
+    const error = outcome as SmtpDeliveryError;
+    expect(error).toMatchObject({
+      code: 'EENVELOPE',
+      responseCode: 550,
+      command: 'RCPT TO',
+      permanent: true,
+    });
+    const everything = JSON.stringify({
+      ...error,
+      message: error.message,
+      stack: error.stack,
+      cause: String(error.cause),
+    });
+    expect(everything).not.toContain('ana.souza');
+    expect(error.message).toContain('a***@clinica.test');
+    expect(error.message).toContain('Confira o e-mail do destinatário');
+  });
+
   describe('no worker (fila mail)', () => {
     let handle: WorkerHandle | undefined;
 
@@ -313,6 +348,58 @@ describe('prazos do SMTP (B-15)', () => {
       expect(attemptsMade).toBe(1);
       expect(at - start).toBeLessThan(2_500);
       expect(server.dataSeen()).toBe(0);
+    });
+
+    it('job send-mail recusado pelo SMTP: nem o registro "Job falhou" nem o Redis (failedReason e stack) trazem o endereço (F415-02)', async () => {
+      await resetDb();
+      await resetRedis();
+      server = await fakeSmtp('reject-rcpt');
+      useSmtp(server.port, { connection: 2_000, socket: 2_000 });
+      handle = await startWorker({ schedulers: [], queues: [QueueName.Mail] });
+      const [worker] = handle.workers;
+      const failed = new Promise<{ jobId: string | undefined; error: Error }>((resolve) => {
+        worker?.on('failed', (job, error) => resolve({ jobId: job?.id, error }));
+      });
+      const queue = getQueue(QueueName.Mail);
+      // Template sem link secreto: o job falho fica no Redis (os sensíveis saem com removeOnFail).
+      const added = await queue.add(JobName.SendMail, {
+        template: 'approval-decided',
+        to: ['ana.souza@clinica.test'],
+        data: {
+          deciderName: null,
+          verb: 'aprovou',
+          clientName: 'Clínica Sol',
+          postLabel: 'Post de Natal',
+          postVersion: 1,
+          note: null,
+          postUrl: 'http://localhost:3000/painel/posts/01JPOSTDETESTE0000000000000',
+        },
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        failed,
+        new Promise<'pendente'>((resolve) => {
+          timer = setTimeout(() => resolve('pendente'), 8_000);
+        }),
+      ]);
+      clearTimeout(timer);
+      expect(result).not.toBe('pendente');
+      const { jobId, error } = result as { jobId: string | undefined; error: Error };
+      expect(jobId).toBe(added.id);
+      expect(error).toBeInstanceOf(SmtpDeliveryError);
+      // O mesmo registro do worker (src/worker/main.ts), pelo logger real com o mascaramento.
+      const captured = captureLogger();
+      captured.logger.error(
+        { queue: QueueName.Mail, job: JobName.SendMail, jobId, err: error },
+        'Job falhou',
+      );
+      expect(captured.withMessage('Job falhou')).toHaveLength(1);
+      expect(captured.text()).not.toContain('ana.souza');
+      expect(captured.text()).toContain('EENVELOPE');
+      const stored = await queue.getJob(String(added.id));
+      expect(stored?.failedReason).toContain('EENVELOPE');
+      expect(stored?.failedReason).not.toContain('ana.souza');
+      expect((stored?.stacktrace ?? []).join('\n')).not.toContain('ana.souza');
     });
   });
 });

@@ -365,6 +365,49 @@ describe('detalhe do título', () => {
     await expectRejects(getEntryDetail(gestor, '01ARZ3NDEKTSV4RRFFQ69G5FAV', NOW), NotFoundError);
     await expectRejects(getEntryDetail(gestor, 'nada', NOW), NotFoundError);
   });
+
+  it('o gestor não vê o nome da conta (do título nem dos recebimentos); owner e admin veem (F415-05)', async () => {
+    const s = await scenario();
+    const gestor = await as(RoleName.Gestor, [s.a]);
+    const received = await createFinanceEntry({ clientId: s.a.id, accountId: s.account.id });
+    await createFinancePayment({ entry: received, account: s.account });
+    const forGestor = await getEntryDetail(gestor, received.ulid, NOW);
+    expect(forGestor.accountName).toBeNull();
+    expect(forGestor.payments).toHaveLength(1);
+    expect(forGestor.payments.map((payment) => payment.accountName)).toEqual([null]);
+    expect(JSON.stringify(forGestor)).not.toContain('Itaú PJ');
+    for (const role of [RoleName.Owner, RoleName.Admin]) {
+      const detail = await getEntryDetail(await as(role), received.ulid, NOW);
+      expect(detail.accountName, role).toBe('Itaú PJ');
+      expect(detail.payments[0]?.accountName, role).toBe('Itaú PJ');
+    }
+  });
+
+  it('título anonimizado pela LGPD: o owner vê, mas nenhuma ação vem liberada (F415-03)', async () => {
+    const s = await scenario();
+    await createFinancePayment({
+      entry: s.erased,
+      account: s.account,
+      settle: false,
+      principalCents: 1_000,
+    });
+    await createFinanceFile({ entry: s.erased });
+    for (const role of [RoleName.Owner, RoleName.Admin]) {
+      const detail = await getEntryDetail(await as(role), s.erased.ulid, NOW);
+      expect(detail.files).toHaveLength(1);
+      expect(detail.can, role).toEqual({
+        update: false,
+        cancel: false,
+        reopen: false,
+        registerPayment: false,
+        voidPayment: false,
+        manageInvoice: false,
+        collect: false,
+        recordContact: false,
+        manageFiles: false,
+      });
+    }
+  });
 });
 
 describe('parcelas aguardando data', () => {

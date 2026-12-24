@@ -15,6 +15,10 @@ import {
   financeRecurrencePolicy,
   settingPolicy,
 } from '@/server/authz/policies';
+import {
+  agencyCollectsFinanceEntry,
+  agencyManagesFinanceEntry,
+} from '@/server/authz/policies/finance-entry';
 import type {
   FinanceEntryRecord,
   FinanceFileRecord,
@@ -202,6 +206,33 @@ describe('financeEntryPolicy: a receber', () => {
       expect(financeEntryPolicy[action](owner, anonymized), action).toBe(false);
     }
     expect(financeEntryPolicy.reopen(owner, { ...anonymized, status: 'canceled' })).toBe(false);
+  });
+
+  it('anonimizado não muda por ninguém, nem pela rotina (sistema alcança tudo) nem com o cliente ainda gravado (F415-03, mutação M29)', () => {
+    const system = systemContext();
+    const erased = receivable({ clientId: null, anonymizedAt: new Date('2027-01-01') });
+    // No meio da exclusão o título já tem `anonymized_at` com o cliente ainda gravado: a checagem do
+    // anonimizado é a única que segura a edição (o alcance do cliente passaria).
+    const midErase = receivable({ anonymizedAt: new Date('2027-01-01') });
+    for (const [who, entry] of [
+      [system, erased],
+      [system, midErase],
+      [owner, midErase],
+      [admin, midErase],
+    ] as const) {
+      expect(agencyManagesFinanceEntry(who, entry)).toBe(false);
+      expect(agencyCollectsFinanceEntry(who, entry)).toBe(false);
+      for (const action of ['update', 'cancel', 'registerPayment', 'manageInvoice'] as const) {
+        expect(financeEntryPolicy[action](who, entry), action).toBe(false);
+      }
+      expect(financeEntryPolicy.reopen(who, { ...entry, status: 'canceled' })).toBe(false);
+      const file = { entry, invoice: null, visibleToClient: false } satisfies FinanceFileRecord;
+      expect(financeFilePolicy.update(who, file)).toBe(false);
+      expect(financeFilePolicy.delete(who, file)).toBe(false);
+    }
+    // O mesmo título sem a marca: a rotina e o owner mexem (a checagem é a do anonimizado).
+    expect(agencyManagesFinanceEntry(system, receivable())).toBe(true);
+    expect(agencyManagesFinanceEntry(owner, receivable())).toBe(true);
   });
 
   it('criar o a receber exige o cliente informado e alcançado', () => {

@@ -581,6 +581,9 @@ export async function getEntryDetail(
     .limit(DETAIL_HISTORY_LIMIT);
   const shown = displayStatus(entry, today);
   const manages = agencyManagesFinanceEntry(ctx, record);
+  // A conta é do caixa da agência: o gestor (sem `finance.view`) vê o título do cliente vinculado,
+  // mas não as contas, como na lista e no saldo (F415-05).
+  const seesAccounts = financeAccountPolicy.viewAny(ctx);
   return {
     ulid: entry.ulid,
     direction: entry.direction,
@@ -595,7 +598,7 @@ export async function getEntryDetail(
         : (client?.name ?? null),
     counterpartyName: entry.counterpartyName,
     categoryName: category?.name ?? '',
-    accountName: account?.name ?? null,
+    accountName: seesAccounts ? (account?.name ?? null) : null,
     description: entry.description,
     notes: entry.notes,
     jobLabel: entry.jobLabel,
@@ -627,7 +630,7 @@ export async function getEntryDetail(
       discountCents: row.payment.discountCents,
       method: row.payment.method,
       methodLabel: FinancePaymentMethod.label(row.payment.method),
-      accountName: row.accountName,
+      accountName: seesAccounts ? row.accountName : null,
       recordedByName: row.recordedByName ?? null,
       voided: row.payment.voidedAt !== null,
       voidReason: row.payment.voidReason,

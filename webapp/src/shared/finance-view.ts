@@ -322,6 +322,27 @@ export function paymentSummaryText(principalCents: number, remainingCents: numbe
     : `Abate ${formatBrl(principalCents)} · faltam ${formatBrl(remainingCents)}.`;
 }
 
+/**
+ * Segunda linha do recebimento no detalhe do título: "Itaú PJ · juros R$ 12,00 · Marina · estorno:
+ * …". Sem a conta para quem não vê as contas (o gestor, F415-05); vazia quando não há nada a dizer.
+ */
+export function paymentDetailsText(
+  payment: Pick<
+    FinancePaymentRow,
+    'accountName' | 'chargesCents' | 'discountCents' | 'recordedByName' | 'voidReason'
+  >,
+): string {
+  return [
+    payment.accountName,
+    payment.chargesCents > 0 ? `juros ${formatBrl(payment.chargesCents)}` : null,
+    payment.discountCents > 0 ? `desconto ${formatBrl(payment.discountCents)}` : null,
+    payment.recordedByName,
+    payment.voidReason !== null ? `estorno: ${payment.voidReason}` : null,
+  ]
+    .filter((part): part is string => part !== null && part !== '')
+    .join(' · ');
+}
+
 /** No cartão: "Vence com a fatura do cartão em 10/01/2027." */
 export function cardDueText(dueOn: string): string {
   return `Vence com a fatura do cartão em ${formatCalendarDate(dueOn)}.`;
@@ -492,7 +513,8 @@ export interface FinancePaymentRow {
   discountCents: number;
   method: FinancePaymentMethod;
   methodLabel: string;
-  accountName: string;
+  /** Conta do caixa; `null` para quem não vê as contas (o gestor, F415-05). */
+  accountName: string | null;
   recordedByName: string | null;
   voided: boolean;
   voidReason: string | null;

@@ -153,10 +153,21 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
   mesmo estornado, ou com nota) continua em aberto se não foi quitado (literal da H.9). A projeção
   já o tira e a régua não o alcança (sem cliente). Decidir se a tela oferece "Cancelar" para ele
   ou se a exclusão o cancela.
-- **Texto livre que fica na anonimização.** A exclusão limpa nome, descrição, observações, rótulo
-  do job e boleto, mas ficam `cancel_reason`, `invoice_waived_reason`, a observação e o motivo do
-  estorno dos recebimentos (imutáveis) e `taxes_note` da nota: texto da agência que pode citar o
-  cliente. Revisar com o advogado se algum deles precisa sair.
+- **A pagar ligado ao cliente excluído.** Desde o F4-16 (F415-01) a exclusão LGPD tira do a
+  receber, dos recebimentos, das notas e do histórico todo texto livre que podia citar o cliente
+  (ARQUITETURA §38, "Revisão adversarial da Fase 4"). O a pagar ligado ao cliente só perde o
+  `client_id`: descrição, observação, favorecido e motivo do cancelamento são da agência e ficam
+  (um "Fotógrafo do evento da Clínica Sol" continua escrito). Revisar com o advogado se esse texto
+  também precisa sair na exclusão.
+- **CNPJ do recebedor sem senha (F415-06).** O documento que a página `/pagar` mostra para o
+  pagador conferir o recebedor vem de Configurações › Comercial (`contractor_document`), que o
+  owner e o admin trocam sem senha e sem aviso aos proprietários — ao contrário da chave Pix (só o
+  owner, com senha, limite de tentativas e aviso a todos os owners). Não desvia dinheiro (a chave
+  do BR Code não muda) e a troca fica no `activity_log`, mas um CNPJ trocado pode fazer um golpe
+  parecer legítimo. Ficou de fora do F4-16 por não ser pequeno: escolher entre (1) avisar os
+  owners quando o documento mudar (tipo de notificação, modelo de e-mail e texto novos) ou (2)
+  guardar o documento do recebedor nas configurações do financeiro, com a mesma proteção da chave
+  Pix (e decidir de onde o contrato passa a ler o CNPJ).
 - **"Mais" do financeiro.** "Exportar" e "Configurações" ficam como os dois últimos chips da
   barra de abas, não num menu "Mais" (H.7): assim a aba atual continua visível e tudo funciona sem
   JavaScript. Se a RecJota preferir o menu, é só trocar a renderização em `FinanceTabs`.

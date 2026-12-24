@@ -1,5 +1,6 @@
 import 'server-only';
 import pino, { type Logger, type LoggerOptions } from 'pino';
+import { PUBLIC_TOKEN_PREFIXES } from '@/shared/public-links';
 import { safeDatabaseErrorFields } from './db-errors';
 
 /**
@@ -107,6 +108,34 @@ export function isSensitiveEntry(key: string, value: unknown): boolean {
   return check !== undefined && typeof value === 'string' && check(value);
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Prefixos de caminho cujo segmento seguinte é um token: os links do próprio sistema (redefinição
+ * de senha, convite, link mágico de aprovação e lote, mídia assinada para a Meta) e as páginas
+ * públicas por token, da **mesma lista** que o proxy usa para os cabeçalhos
+ * (`PUBLIC_TOKEN_PREFIXES`: galeria, orçamento, contrato, verificar, pagar). Prefixo público novo
+ * entra lá e já sai redigido aqui (revisão F4-15, F415-04: `/pagar/`, `/orcamento/` e
+ * `/contrato/` ficavam de fora da lista solta de antes). O mais longo vem antes (`aprovar/lote`).
+ */
+export const TOKEN_PATH_PREFIXES: readonly string[] = Object.freeze(
+  [
+    'redefinir-senha',
+    'convite',
+    'aprovar/lote',
+    'aprovar',
+    'm',
+    ...PUBLIC_TOKEN_PREFIXES.map((prefix) => prefix.replace(/^\/+|\/+$/g, '')),
+  ].sort((a, b) => b.length - a.length),
+);
+
+const TOKEN_PATH_PATTERN = new RegExp(
+  `\\/(${TOKEN_PATH_PREFIXES.map(escapeRegExp).join('|')})\\/[^/?#\\s"']+`,
+  'g',
+);
+
 const STRING_PATTERNS: Array<[RegExp, string]> = [
   // ?access_token=...&  (URLs da Graph API, corpo form-urlencoded), inclusive
   // com prefixo: fb_exchange_token=, id_token=, appsecret_proof=; e a chave de
@@ -120,16 +149,63 @@ const STRING_PATTERNS: Array<[RegExp, string]> = [
     /("(?:access_token|refresh_token|id_token|client_secret|password|token|code)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
     `$1${REDACTED}"`,
   ],
-  // Tokens no caminho dos links do próprio sistema: redefinição de senha,
-  // convite, link mágico de aprovação (e lote), mídia assinada para a Meta e o
-  // link público da galeria (ESPEC-FASES-2-4, A.4).
-  [/\/(redefinir-senha|convite|aprovar(?:\/lote)?|m|galeria)\/[^/?#\s"']+/g, `/$1/${REDACTED}`],
+  // Tokens no caminho dos links do sistema e das páginas públicas (TOKEN_PATH_PREFIXES).
+  [TOKEN_PATH_PATTERN, `/$1/${REDACTED}`],
   // Authorization: Bearer xxx / Basic xxx
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`],
   // Senha em URL de conexão (postgres://usuario:senha@host, redis://:senha@host), inclusive a
   // senha que quebra a URL (com / # ? %), até o último @ antes de um espaço (achado SEC-01).
   [/\b((?:postgres(?:ql)?|rediss?|mysql|mariadb):\/\/[^:/?#@\s"']*:)[^\s"']*@/gi, `$1${REDACTED}@`],
 ];
+
+const EMAIL_PATTERN =
+  /([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/g;
+
+/**
+ * Mascara os e-mails de um texto como `a***@dominio` (revisão F4-15, F415-02): a mensagem, a
+ * resposta e o stack de um erro do SMTP trazem o destinatário recusado. Os erros passam por aqui no
+ * log (`redactError`) e o transporte de e-mail já devolve o erro do SMTP mascarado.
+ */
+export function maskEmails(value: string): string {
+  return value.replace(EMAIL_PATTERN, '$1***@$2');
+}
+
+/** Texto de erro para o log: tokens mascarados e e-mails mascarados. */
+function sanitizeErrorText(value: string): string {
+  return maskEmails(sanitizeString(value));
+}
+
+/**
+ * Erro do nodemailer (tem `command`, `responseCode`, `rejected`…): no log só o código, a resposta
+ * numérica, o comando e se é permanente — `response`, `rejected`, `rejectedErrors`, `accepted`,
+ * `envelope` e `recipient` levam os endereços (F415-02). Mensagem e stack saem mascarados.
+ */
+const SMTP_ERROR_MARKERS = ['command', 'responseCode', 'rejected', 'rejectedErrors', 'envelope'];
+
+function isSmtpError(error: Error): boolean {
+  return SMTP_ERROR_MARKERS.some((key) => Object.hasOwn(error, key));
+}
+
+function smtpErrorFields(error: Error): Record<string, unknown> {
+  const fields = error as Error & {
+    code?: unknown;
+    responseCode?: unknown;
+    command?: unknown;
+    permanent?: unknown;
+  };
+  const output: Record<string, unknown> = {
+    type: error.name,
+    message: sanitizeErrorText(error.message),
+  };
+  if (error.stack) {
+    output.stack = sanitizeErrorText(error.stack);
+  }
+  if (typeof fields.code === 'string') output.code = fields.code;
+  if (typeof fields.responseCode === 'number') output.responseCode = fields.responseCode;
+  if (typeof fields.command === 'string') output.command = sanitizeErrorText(fields.command);
+  if (typeof fields.permanent === 'boolean') output.permanent = fields.permanent;
+  return output;
+}
 
 /** Mascara tokens embutidos num texto. */
 export function sanitizeString(value: string): string {
@@ -221,15 +297,26 @@ function redactError(error: Error, depth: number, seen: WeakSet<object>): Record
     }
     return database;
   }
+  if (isSmtpError(error)) {
+    const smtp = smtpErrorFields(error);
+    if (error.cause !== undefined) {
+      smtp.cause = redactValue(error.cause, depth + 1, seen);
+    }
+    return smtp;
+  }
   const output: Record<string, unknown> = {
     type: error.name,
-    message: sanitizeString(error.message),
+    message: sanitizeErrorText(error.message),
   };
   if (error.stack) {
-    output.stack = sanitizeString(error.stack);
+    output.stack = sanitizeErrorText(error.stack);
   }
   for (const [key, item] of Object.entries(error)) {
-    output[key] = isSensitiveEntry(key, item) ? REDACTED : redactValue(item, depth + 1, seen);
+    output[key] = isSensitiveEntry(key, item)
+      ? REDACTED
+      : typeof item === 'string'
+        ? sanitizeErrorText(item)
+        : redactValue(item, depth + 1, seen);
   }
   if (error.cause !== undefined) {
     output.cause = redactValue(error.cause, depth + 1, seen);

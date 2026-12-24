@@ -58,8 +58,12 @@ import { users } from './users';
  * `finance_recurrences`; `finance_entries_bump_lock_version` no título (a escrita da cobrança,
  * que o pagador faz no "Já paguei", não soma: A.3, item 8); `finance_payments_guard` (o
  * recebimento só muda pelo estorno, e nunca sai); e `finance_events` só de inclusão, com
- * `recjota_forbid_update()` e `recjota_forbid_delete()` (Fase 3). O `P0001` não é traduzido: todo
- * caso de uso recusa antes, com 409 e texto.
+ * `recjota_forbid_update()` e `recjota_forbid_delete()` (Fase 3). Desde `0012_f416_lgpd_texto_livre`
+ * os dois guardas têm uma porta estreita para a exclusão LGPD (só com a marca transacional
+ * `recjota.finance_erase_client`): do recebimento de título anonimizado saem a observação e o texto
+ * do motivo do estorno; do histórico daquele cliente, o `client_ulid`, o `reason` e o nome de quem
+ * avisou pelo portal (`finance_events_guard()`). O `P0001` não é traduzido: todo caso de uso
+ * recusa antes, com 409 e texto.
  *
  * Retenção fiscal (H.9): o título e a nota não cascateiam com o cliente (`client_id` vira nulo, e
  * o CHECK `finance_entries_client_check` obriga a exclusão LGPD a anonimizar o a receber antes);

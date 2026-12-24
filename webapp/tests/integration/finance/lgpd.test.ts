@@ -16,6 +16,10 @@ import {
   financePayments,
   financeRecurrences,
 } from '@/server/db/schema';
+import { notifyPayerPaidInPortal } from '@/server/modules/finance/charge-public';
+import { cancelEntry, reopenEntry } from '@/server/modules/finance/entries';
+import { cancelInvoice, registerInvoice, waiveInvoice } from '@/server/modules/finance/invoices';
+import { registerPayment, voidPayment } from '@/server/modules/finance/payments';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import { retainedFinanceForErase } from '@/server/modules/lgpd/queries';
 import { resolveStoragePath } from '@/server/storage';
@@ -26,6 +30,7 @@ import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
 import {
+  createFinanceAccount,
   createFinanceChargeLink,
   createFinanceClientProfile,
   createFinanceCollectionEvent,
@@ -37,6 +42,7 @@ import {
   financeCategory,
   reloadFinanceEntry,
 } from '../../helpers/finance';
+import { paymentInput } from '../../helpers/finance-core';
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage, signIn } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
@@ -99,6 +105,33 @@ async function rowsReferencing(column: string, id: number): Promise<Record<strin
     if (count > 0) leftovers[table] = count;
   }
   return leftovers;
+}
+
+/**
+ * Onde cada texto ainda aparece, em toda coluna de texto ou JSON das tabelas `finance_*` (a
+ * regressão do F415-01: a exclusão LGPD deixava nome, CPF e e-mail nos textos livres que ficam).
+ */
+async function financeTextLeftovers(needles: readonly string[]): Promise<string[]> {
+  const columns = await getPool().query<{ table_name: string; column_name: string }>(
+    `select table_name, column_name from information_schema.columns
+      where table_schema = 'public' and table_name like 'finance\\_%'
+        and data_type in ('text', 'character varying', 'jsonb', 'json')
+      order by table_name, column_name`,
+  );
+  expect(columns.rows.length).toBeGreaterThan(20);
+  const found: string[] = [];
+  for (const { table_name: table, column_name: column } of columns.rows) {
+    for (const needle of needles) {
+      const result = await getPool().query<{ n: string }>(
+        `select count(*)::text as n from public."${table}"
+          where position(lower($1) in lower("${column}"::text)) > 0`,
+        [needle],
+      );
+      const count = Number(result.rows[0]?.n ?? 0);
+      if (count > 0) found.push(`${table}.${column} (${needle}): ${count}`);
+    }
+  }
+  return found;
 }
 
 /** Um cliente com um pouco de todo o financeiro, os arquivos no disco e o financeiro de outro. */
@@ -375,5 +408,124 @@ describe('LGPD: financeiro do cliente', () => {
     expect(row?.clientId).toBeNull();
     const events = await getDb().select().from(financeEvents);
     expect(events.map((event) => event.entityUlid)).toEqual([client.ulid]);
+  });
+
+  it('a exclusão não deixa nome, CPF nem e-mail da pessoa nos textos livres que ficam (motivos, observações, histórico, nota e arquivo), e o histórico mantido deixa de apontar para o cliente (F415-01)', async () => {
+    const PERSON = 'Ana Souza CPF 529.982.247-25 ana@clinica.test';
+    const NEEDLES = ['Ana Souza', '529.982.247-25', 'ana@clinica.test', 'Clínica Sol'];
+    const owner = await createUser({ role: RoleName.Owner, name: 'Dona Rita' });
+    const ctx = await contextFor(owner);
+    const client = await createClient({ name: 'Clínica Sol' });
+    const person = await createUser({
+      role: RoleName.ClientAdmin,
+      clients: [client],
+      name: 'Ana Souza',
+      email: 'ana@clinica.test',
+    });
+    const account = await createFinanceAccount();
+
+    // Recebido com "Nota não exigida" e observação no recebimento: fica (retenção fiscal).
+    const waived = await createFinanceEntry({ clientId: client.id });
+    await waiveInvoice(ctx, { entryUlid: waived.ulid, reason: `Pessoa física: ${PERSON}` });
+    await registerPayment(ctx, paymentInput(waived, account, { note: `Pix de ${PERSON}` }));
+    // Recebimento estornado e título cancelado: fica (o recebimento nunca sai).
+    const voided = await createFinanceEntry({ clientId: client.id });
+    const { payment } = await registerPayment(ctx, paymentInput(voided, account));
+    await voidPayment(ctx, { paymentUlid: payment.ulid, reason: `Devolvido para ${PERSON}` });
+    await cancelEntry(ctx, {
+      entryUlid: voided.ulid,
+      lockVersion: String((await reloadFinanceEntry(voided.id)).lockVersion),
+      reason: `Desistiu: ${PERSON}`,
+    });
+    // Com nota (observação dos impostos e arquivo com o nome da pessoa): fica.
+    const invoiced = await createFinanceEntry({ clientId: client.id });
+    const { invoice } = await registerInvoice(ctx, {
+      clientUlid: client.ulid,
+      number: '4321',
+      issuedOn: '2027-01-08',
+      amount: '1.500,00',
+      accessKey: '',
+      verificationUrl: 'https://www.nfse.gov.br/consulta/4321',
+      taxesNote: `ISS retido de ${PERSON}`,
+      entryUlids: [invoiced.ulid],
+      visibleToClient: 'on',
+    });
+    await createFinanceFile({
+      invoice,
+      columns: { originalName: 'NFSe Ana Souza 529.982.247-25.pdf' },
+    });
+    // Nota cancelada com motivo: a nota fica; o título dela, sem recebimento, sai.
+    const reinvoiced = await createFinanceEntry({ clientId: client.id });
+    const { invoice: canceledInvoice } = await registerInvoice(ctx, {
+      clientUlid: client.ulid,
+      number: '4322',
+      issuedOn: '2027-01-09',
+      amount: '1.500,00',
+      accessKey: '',
+      verificationUrl: '',
+      entryUlids: [reinvoiced.ulid],
+      visibleToClient: 'on',
+    });
+    await cancelInvoice(ctx, {
+      invoiceUlid: canceledInvoice.ulid,
+      reason: `Emitida no CPF errado: ${PERSON}`,
+    });
+    // Cancelado e reaberto (sem recebimento: sai, o histórico dele fica).
+    const reopened = await createFinanceEntry({ clientId: client.id });
+    const canceled = await cancelEntry(ctx, {
+      entryUlid: reopened.ulid,
+      lockVersion: String(reopened.lockVersion),
+      reason: `Pedido de ${PERSON}`,
+    });
+    await reopenEntry(ctx, {
+      entryUlid: reopened.ulid,
+      lockVersion: String(canceled.entry.lockVersion),
+      reason: `Voltou: ${PERSON}`,
+    });
+    // "Já paguei" pelo portal: o histórico guarda quem avisou (a pessoa do cliente).
+    await notifyPayerPaidInPortal(await contextFor(person), {
+      entryUlid: reopened.ulid,
+      message: 'Paguei hoje.',
+    });
+    // Antes da exclusão, os textos estão lá (a sonda enxerga o que deveria sumir).
+    expect((await financeTextLeftovers(NEEDLES)).length).toBeGreaterThan(5);
+
+    await deleteClientData(ctx, client.ulid, { confirmacao: client.name });
+
+    expect(await rowsReferencing('client_id', client.id)).toEqual({});
+    expect(await financeTextLeftovers(NEEDLES)).toEqual([]);
+    // O histórico mantido não aponta mais para o cliente: só o `client_erased` guarda o ULID dele.
+    const pointing = await getDb()
+      .select({ event: financeEvents.event })
+      .from(financeEvents)
+      .where(eq(financeEvents.clientUlid, client.ulid));
+    expect(pointing.map((row) => row.event)).toEqual([FinanceEventType.ClientErased]);
+    // O que fica continua coerente: motivo padrão onde o banco exige motivo, "Nota não exigida"
+    // continua marcada, o estorno continua estornado e a nota cancelada continua com motivo.
+    const keptWaived = await reloadFinanceEntry(waived.id);
+    expect(keptWaived.invoiceWaivedReason).toBe(FINANCE_LGPD_TEXT.redactedReason);
+    const keptVoided = await reloadFinanceEntry(voided.id);
+    expect(keptVoided).toMatchObject({
+      status: 'canceled',
+      cancelReason: FINANCE_LGPD_TEXT.redactedReason,
+    });
+    const payments = await getDb().select().from(financePayments);
+    expect(payments.map((row) => row.note)).toEqual([null, null]);
+    expect(payments.find((row) => row.voidedAt !== null)?.voidReason).toBe(
+      FINANCE_LGPD_TEXT.redactedReason,
+    );
+    const [keptCanceledInvoice] = await getDb()
+      .select()
+      .from(financeInvoices)
+      .where(eq(financeInvoices.id, canceledInvoice.id));
+    expect(keptCanceledInvoice).toMatchObject({
+      status: 'canceled',
+      cancelReason: FINANCE_LGPD_TEXT.redactedReason,
+    });
+    const [keptFile] = await getDb()
+      .select({ originalName: financeFiles.originalName })
+      .from(financeFiles)
+      .where(eq(financeFiles.invoiceId, invoice.id));
+    expect(keptFile?.originalName).toBe('nota-fiscal.pdf');
   });
 });

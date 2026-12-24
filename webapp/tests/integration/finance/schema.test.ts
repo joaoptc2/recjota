@@ -17,7 +17,7 @@ import {
   quotes,
   users,
 } from '@/server/db/schema';
-import { RoleName } from '@/shared/enums';
+import { FinanceEventSource, RoleName } from '@/shared/enums';
 import { createLead, createSentQuote } from '../../helpers/commercial';
 import { resetDb } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
@@ -69,6 +69,29 @@ async function count(table: string, id?: number): Promise<number> {
     id === undefined ? [] : [id],
   );
   return Number(rows[0]?.total);
+}
+
+/**
+ * Roda `statement` numa transação marcada como a exclusão LGPD do cliente `clientUlid` (a marca
+ * que `detachClientFinance` põe, `recjota.finance_erase_client`, só da transação).
+ */
+async function inErasingTransaction(
+  clientUlid: string,
+  statement: string,
+  values: unknown[],
+): Promise<void> {
+  const conn = await getPool().connect();
+  try {
+    await conn.query('begin');
+    await conn.query("select set_config('recjota.finance_erase_client', $1, true)", [clientUlid]);
+    await conn.query(statement, values);
+    await conn.query('commit');
+  } catch (error) {
+    await conn.query('rollback');
+    throw error;
+  } finally {
+    conn.release();
+  }
 }
 
 let ulidCounter = 0;
@@ -433,6 +456,49 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
       await expectState(q('delete from finance_accounts where id = $1', [account.id]), '23503');
       expect(await count('finance_payments', payment.id)).toBe(1);
     });
+
+    it('exclusão LGPD (F415-01): só com a marca da transação e o título já anonimizado, a observação vira nula e o motivo do estorno troca de texto; nada mais', async () => {
+      const { payment, entry } = await paymentFixture();
+      await q(
+        "update finance_payments set voided_at = now(), void_reason = 'Devolvido para Ana' where id = $1",
+        [payment.id],
+      );
+      const lgpd = (statement: string) =>
+        inErasingTransaction('01JTESTECLIENTEEXCLUIDO000', statement, [payment.id]);
+      // Título ainda com cliente: a marca não basta (o guarda de sempre recusa).
+      await expectState(lgpd('update finance_payments set note = null where id = $1'), 'P0001');
+      await q('update finance_entries set client_id = null, anonymized_at = now() where id = $1', [
+        entry.id,
+      ]);
+      // Título anonimizado, mas sem a marca: recusa.
+      await expectState(
+        q('update finance_payments set note = null where id = $1', [payment.id]),
+        'P0001',
+      );
+      // Com a marca: a observação não troca por outro texto, o estorno não some, o valor não muda.
+      for (const statement of [
+        "update finance_payments set note = 'outra' where id = $1",
+        'update finance_payments set void_reason = null, voided_at = null where id = $1',
+        'update finance_payments set voided_at = now() where id = $1',
+        'update finance_payments set cash_cents = cash_cents + 1, principal_cents = principal_cents + 1 where id = $1',
+      ]) {
+        const error = await expectState(lgpd(statement), 'P0001');
+        expect(error.message, statement).toContain('Exclusão LGPD');
+      }
+      await lgpd(
+        "update finance_payments set note = null, void_reason = 'Motivo removido' where id = $1",
+      );
+      const [kept] = await getDb()
+        .select()
+        .from(financePayments)
+        .where(eq(financePayments.id, payment.id));
+      expect(kept).toMatchObject({
+        note: null,
+        voidReason: 'Motivo removido',
+        principalCents: 50_000,
+      });
+      expect(kept?.voidedAt).not.toBeNull();
+    });
   });
 
   describe('finance_events: só inclusão', () => {
@@ -452,6 +518,63 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
       );
       expect(error.message).toContain('finance_events não aceita exclusão');
       expect(await count('finance_events', event.id)).toBe(1);
+    });
+
+    it('exclusão LGPD (F415-01): só o evento do cliente da marca, uma vez só, perde o client_ulid, o motivo e o autor; o resto fica', async () => {
+      const ERASED = '01JTESTECLIENTEEXCLUIDO000';
+      const event = await createFinanceEvent({
+        clientUlid: ERASED,
+        reason: 'Desistiu: Ana Souza',
+        actorLabel: 'Ana Souza',
+        actorUserUlid: '01JTESTEPESSOADOCLIENTE000',
+        source: FinanceEventSource.Portal,
+      });
+      const other = await createFinanceEvent({
+        clientUlid: '01JTESTEOUTROCLIENTE000000',
+        reason: 'x',
+      });
+      const lgpd = (statement: string, id = event.id) =>
+        inErasingTransaction(ERASED, statement, [id]);
+      // Evento de outro cliente: a marca não alcança.
+      const otherError = await expectState(
+        lgpd('update finance_events set client_ulid = null, reason = null where id = $1', other.id),
+        'P0001',
+      );
+      expect(otherError.message).toContain('finance_events não aceita alteração');
+      // O evento da marca: sem tirar o client_ulid, ou mexendo em outra coluna, recusa.
+      for (const statement of [
+        "update finance_events set reason = 'Motivo removido' where id = $1",
+        "update finance_events set client_ulid = null, event = 'updated' where id = $1",
+        "update finance_events set client_ulid = null, after = '{}'::jsonb where id = $1",
+        "update finance_events set client_ulid = null, entity_ulid = 'outro' where id = $1",
+        "update finance_events set client_ulid = '01JTESTEOUTROCLIENTE000000' where id = $1",
+      ]) {
+        const error = await expectState(lgpd(statement), 'P0001');
+        expect(error.message, statement).toContain('Exclusão LGPD');
+      }
+      await lgpd(
+        "update finance_events set client_ulid = null, reason = 'Motivo removido', actor_label = 'Pessoa do cliente excluído', actor_user_ulid = null where id = $1",
+      );
+      // Uma vez só: sem o client_ulid, a marca não o alcança mais.
+      await expectState(
+        lgpd("update finance_events set reason = 'de novo' where id = $1"),
+        'P0001',
+      );
+      const [kept] = await getDb()
+        .select()
+        .from(financeEvents)
+        .where(eq(financeEvents.id, event.id));
+      expect(kept).toMatchObject({
+        clientUlid: null,
+        reason: 'Motivo removido',
+        actorLabel: 'Pessoa do cliente excluído',
+        actorUserUlid: null,
+        event: event.event,
+        entityUlid: event.entityUlid,
+        after: event.after,
+      });
+      // E a exclusão de eventos continua recusada, com ou sem a marca.
+      await expectState(lgpd('delete from finance_events where id = $1'), 'P0001');
     });
 
     it('sem client_id: a exclusão do cliente não toca o histórico (guarda só o client_ulid)', async () => {

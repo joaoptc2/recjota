@@ -1,13 +1,15 @@
 import 'server-only';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { type Env, getEnv } from '@/server/lib/env';
-import { createLogger } from '@/server/lib/logger';
+import { createLogger, maskEmails } from '@/server/lib/logger';
 
 /**
  * Transporte de e-mail, escolhido por `MAIL_DRIVER`:
  * - `smtp`: envio real pelo SMTP do `.env` (nodemailer);
- * - `log`: não envia; registra destinatários e assunto (nunca o corpo, que
- *   pode ter link com token);
+ * - `log`: não envia; registra o template, os destinatários mascarados
+ *   (`a***@dominio`) e quantos anexos (nunca o assunto, que pode levar valor e
+ *   nome do cliente, nem o corpo, que pode ter link com token; revisão F4-15,
+ *   F415-07);
  * - `memory`: guarda as mensagens na memória do processo para os testes
  *   inspecionarem (`sentMail()`, `clearSentMail()`).
  */
@@ -132,6 +134,74 @@ export class SmtpDeadlineError extends Error {
   }
 }
 
+/**
+ * O servidor SMTP recusou ou não concluiu o envio (revisão F4-15, F415-02). O erro do nodemailer
+ * traz o endereço do destinatário em `message`, `response`, `stack`, `rejected` e
+ * `rejectedErrors`, e o worker grava o erro no log ("Job falhou") e o BullMQ grava a mensagem e o
+ * stack no Redis (a lista de jobs falhados em Configurações › Saúde mostra a primeira linha). Este
+ * erro fica só com o código, a resposta numérica, o comando e a mensagem com os e-mails mascarados
+ * (`a***@dominio`); a causa original não vai junto (levaria os endereços de volta).
+ */
+export class SmtpDeliveryError extends Error {
+  override readonly name = 'SmtpDeliveryError';
+
+  constructor(
+    message: string,
+    readonly code: string | undefined,
+    readonly responseCode: number | undefined,
+    readonly command: string | undefined,
+    readonly permanent: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** O que fazer, pelo código do nodemailer (a mensagem da Saúde diz o que houve e o que fazer). */
+function smtpNextStep(code: string | undefined): string {
+  switch (code) {
+    case 'EENVELOPE':
+      return 'Confira o e-mail do destinatário; o envio não é repetido sozinho.';
+    case 'EAUTH':
+      return 'Confira SMTP_USER e SMTP_PASS no .env; o envio não é repetido sozinho.';
+    default:
+      return 'Confira se o servidor de e-mail (SMTP_HOST) está respondendo; o envio não é repetido sozinho.';
+  }
+}
+
+/** O erro do envio pelo SMTP sem nenhum endereço (F415-02); outros valores passam como vieram. */
+export function sanitizeSmtpError(error: unknown): unknown {
+  if (!(error instanceof Error) || error instanceof SmtpDeliveryError) {
+    return error;
+  }
+  const fields = error as Error & {
+    code?: unknown;
+    responseCode?: unknown;
+    command?: unknown;
+    permanent?: unknown;
+  };
+  const code = typeof fields.code === 'string' ? fields.code : undefined;
+  const responseCode = typeof fields.responseCode === 'number' ? fields.responseCode : undefined;
+  const command = typeof fields.command === 'string' ? maskEmails(fields.command) : undefined;
+  const details = [
+    code,
+    responseCode === undefined ? null : `resposta ${responseCode}`,
+    command === undefined ? null : `no ${command}`,
+  ]
+    .filter((part): part is string => typeof part === 'string' && part !== '')
+    .join(', ');
+  const original = maskEmails(error.message.split('\n')[0] ?? '').slice(0, 300);
+  const message =
+    `O envio pelo SMTP falhou${details === '' ? '' : ` (${details})`}: ${original} ` +
+    smtpNextStep(code);
+  return new SmtpDeliveryError(
+    message,
+    code,
+    responseCode,
+    command,
+    fields.permanent === true || (responseCode !== undefined && responseCode >= 500),
+  );
+}
+
 let smtp: { transporter: Transporter; key: string } | undefined;
 
 function smtpTransporter(): Transporter {
@@ -171,9 +241,8 @@ export function getMailTransport(): MailTransport {
           log.info(
             {
               template: message.template,
-              to: message.to,
-              subject: message.subject,
-              attachments: message.attachments?.map((item) => item.filename) ?? [],
+              to: message.to.map((address) => maskEmails(address)),
+              attachments: message.attachments?.length ?? 0,
             },
             'E-mail não enviado (MAIL_DRIVER=log): só registrado',
           );
@@ -202,9 +271,9 @@ export function getMailTransport(): MailTransport {
             });
           } catch (error) {
             if (deadline.aborted && (error as { code?: unknown }).code === 'EABORT') {
-              throw new SmtpDeadlineError(deadlineMs, { cause: error });
+              throw new SmtpDeadlineError(deadlineMs, { cause: sanitizeSmtpError(error) });
             }
-            throw error;
+            throw sanitizeSmtpError(error);
           }
         },
       };
