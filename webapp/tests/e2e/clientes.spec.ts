@@ -1,7 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import type { Locator, Page, Route, TestInfo } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
-import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  E2E_USERS,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import {
   agencyMemberOfTest,
   ownerOfTest,
@@ -898,79 +907,88 @@ test('nomes, e-mails e endereços longos sem espaço não alargam as telas de cl
 const offline = (route: Route) =>
   route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
 
-test('sem conexão: "Cadastrar cliente" e "Enviar convite" guardam o que foi preenchido, dizem o que aconteceu e o foco fica no aviso; o aviso do cliente cadastrado recebe o foco (B-19, B-22)', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  const name = unique(testInfo, 'Cliente sem rede');
-  const email = `sem-rede-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
+test.describe('cadastro e convite sem conexão', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action não pode ser contornado por
+  // ele; o teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  // Owner só deste teste (o limite de convites por hora é por pessoa).
-  await login(page, await ownerOfTest('clientes'));
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto('/painel/clientes/novo');
-  const nameField = page.getByLabel('Nome do cliente');
-  await waitForHydration(nameField);
-  await nameField.fill(name);
-  await page.getByLabel('Razão social (opcional)').fill(`${name} LTDA`);
-  await page.getByLabel('Fuso horário').selectOption('America/Manaus');
-  await page.getByLabel('Observações (opcional)').fill('Texto digitado sem rede.');
+  test('sem conexão: "Cadastrar cliente" e "Enviar convite" guardam o que foi preenchido, dizem o que aconteceu e o foco fica no aviso; o aviso do cliente cadastrado recebe o foco (B-19, B-22)', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const name = unique(testInfo, 'Cliente sem rede');
+    const email = `sem-rede-${testInfo.project.name}-${Date.now().toString(36)}${randomBytes(2).toString('hex')}@cliente.test`;
 
-  await page.route((url) => url.pathname === '/painel/clientes/novo', offline);
-  const submit = page.getByRole('button', { name: 'Cadastrar cliente' });
-  await submit.click();
-  const lost = page.getByTestId('action-connection-lost');
-  await expect(lost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
-  );
-  await expect(lost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  // O formulário foi montado de novo com o que estava nos campos.
-  await expect(page.getByLabel('Nome do cliente')).toHaveValue(name);
-  await expect(page.getByLabel('Razão social (opcional)')).toHaveValue(`${name} LTDA`);
-  await expect(page.getByLabel('Fuso horário')).toHaveValue('America/Manaus');
-  await expect(page.getByLabel('Observações (opcional)')).toHaveValue('Texto digitado sem rede.');
-  await expectNoHorizontalScroll(page);
-  const before = await withDatabase(async (db) => {
-    const { rows } = await db.query('select 1 from clients where name = $1', [name]);
-    return rows.length;
+    // Owner só deste teste (o limite de convites por hora é por pessoa).
+    await login(page, await ownerOfTest('clientes'));
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto('/painel/clientes/novo');
+    const nameField = page.getByLabel('Nome do cliente');
+    await waitForHydration(nameField);
+    await nameField.fill(name);
+    await page.getByLabel('Razão social (opcional)').fill(`${name} LTDA`);
+    await page.getByLabel('Fuso horário').selectOption('America/Manaus');
+    await page.getByLabel('Observações (opcional)').fill('Texto digitado sem rede.');
+
+    await expectNoServiceWorker(page);
+    await page.route((url) => url.pathname === '/painel/clientes/novo', offline);
+    const submit = page.getByRole('button', { name: 'Cadastrar cliente' });
+    await submit.click();
+    const lost = page.getByTestId('action-connection-lost');
+    await expect(lost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
+    );
+    await expect(lost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    // O formulário foi montado de novo com o que estava nos campos.
+    await expect(page.getByLabel('Nome do cliente')).toHaveValue(name);
+    await expect(page.getByLabel('Razão social (opcional)')).toHaveValue(`${name} LTDA`);
+    await expect(page.getByLabel('Fuso horário')).toHaveValue('America/Manaus');
+    await expect(page.getByLabel('Observações (opcional)')).toHaveValue('Texto digitado sem rede.');
+    await expectNoHorizontalScroll(page);
+    const before = await withDatabase(async (db) => {
+      const { rows } = await db.query('select 1 from clients where name = $1', [name]);
+      return rows.length;
+    });
+    expect(before).toBe(0);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    // Com a rede de volta, pelo teclado: a página do cliente chega com o aviso, que recebe o foco.
+    await submit.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(
+      /\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/,
+    );
+    await expect(page.getByTestId('page-success')).toContainText('Cliente cadastrado.');
+    await expect(page.getByTestId('page-feedback')).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    const ulid = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url())?.[1] ?? '';
+
+    // Convite do cliente sem conexão: os campos e o papel ficam, o aviso fica junto do botão.
+    const invite = page.getByTestId('client-invite-form');
+    await waitForHydration(invite.getByLabel('E-mail'));
+    await invite.getByLabel('Nome (opcional)').fill('Rita Sem Rede');
+    await invite.getByLabel('E-mail').fill(email);
+    await invite.getByLabel('Papel').selectOption('client_viewer');
+    await page.route((url) => url.pathname === `/painel/clientes/${ulid}`, offline);
+    await invite.getByRole('button', { name: 'Enviar convite' }).click();
+    const inviteLost = invite.getByTestId('action-connection-lost');
+    await expect(inviteLost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o formulário foi enviado. O que você preencheu continua aqui: confira a conexão e envie de novo.',
+    );
+    await expect(inviteLost).toBeFocused();
+    await expect(invite.getByLabel('Nome (opcional)')).toHaveValue('Rita Sem Rede');
+    await expect(invite.getByLabel('E-mail')).toHaveValue(email);
+    await expect(invite.getByLabel('Papel')).toHaveValue('client_viewer');
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    await invite.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(
+      page.getByText(`Convite enviado para ${email}. O link vale por 7 dias.`),
+    ).toBeVisible();
+    await expect(inviteLost).toHaveCount(0);
+    await expect(invite.getByRole('button', { name: 'Enviar convite' })).toBeFocused();
   });
-  expect(before).toBe(0);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  // Com a rede de volta, pelo teclado: a página do cliente chega com o aviso, que recebe o foco.
-  await submit.focus();
-  await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/);
-  await expect(page.getByTestId('page-success')).toContainText('Cliente cadastrado.');
-  await expect(page.getByTestId('page-feedback')).toBeFocused();
-  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
-  const ulid = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url())?.[1] ?? '';
-
-  // Convite do cliente sem conexão: os campos e o papel ficam, o aviso fica junto do botão.
-  const invite = page.getByTestId('client-invite-form');
-  await waitForHydration(invite.getByLabel('E-mail'));
-  await invite.getByLabel('Nome (opcional)').fill('Rita Sem Rede');
-  await invite.getByLabel('E-mail').fill(email);
-  await invite.getByLabel('Papel').selectOption('client_viewer');
-  await page.route((url) => url.pathname === `/painel/clientes/${ulid}`, offline);
-  await invite.getByRole('button', { name: 'Enviar convite' }).click();
-  const inviteLost = invite.getByTestId('action-connection-lost');
-  await expect(inviteLost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o formulário foi enviado. O que você preencheu continua aqui: confira a conexão e envie de novo.',
-  );
-  await expect(inviteLost).toBeFocused();
-  await expect(invite.getByLabel('Nome (opcional)')).toHaveValue('Rita Sem Rede');
-  await expect(invite.getByLabel('E-mail')).toHaveValue(email);
-  await expect(invite.getByLabel('Papel')).toHaveValue('client_viewer');
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectNoHorizontalScroll(page);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  await invite.getByRole('button', { name: 'Enviar convite' }).click();
-  await expect(
-    page.getByText(`Convite enviado para ${email}. O link vale por 7 dias.`),
-  ).toBeVisible();
-  await expect(inviteLost).toHaveCount(0);
-  await expect(invite.getByRole('button', { name: 'Enviar convite' })).toBeFocused();
 });

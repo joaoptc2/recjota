@@ -7,7 +7,15 @@ import {
   readyPost,
 } from './approval-helpers';
 import { textContrast } from './contrast-helpers';
-import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import { planningClient, suffix } from './planning-helpers';
 
 /**
@@ -146,98 +154,105 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-test('decisão do cliente sem a nota obrigatória: no link mágico e na fila do portal, o foco vai ao campo da nota, que o leitor de tela lê com o erro; quem já foi para outro campo enquanto o servidor respondia continua onde está', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Zz Nota obrigatória ${tag}`, []);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const linked = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Pelo link ${tag}`,
-    status: 'awaiting_client',
-  });
-  const queued = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Pela fila ${tag}`,
-    status: 'awaiting_client',
-  });
-  await pendingApproval(client.id, linked.id);
-  await pendingApproval(client.id, queued.id);
-  const token = await magicLink({ clientId: client.id, postId: linked.id });
+test.describe('decisão do portal com a resposta segurada', () => {
+  // Sem o service worker: o `page.route` que segura a Server Action não pode ser contornado por
+  // ele; o teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  // Link mágico: "Enviar pedido de ajuste" sem o texto.
-  await page.goto(`/aprovar/${token}`);
-  const summary = page.locator('summary', { hasText: 'Solicitar ajustes' });
-  await waitForHydration(summary);
-  await summary.click();
-  const changes = page.getByTestId('decision-changes');
-  await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
-  await expectFieldErrorAnnounced(
+  test('decisão do cliente sem a nota obrigatória: no link mágico e na fila do portal, o foco vai ao campo da nota, que o leitor de tela lê com o erro; quem já foi para outro campo enquanto o servidor respondia continua onde está', async ({
     page,
-    changes.getByLabel('O que precisa mudar?'),
-    'Descreva o ajuste desejado.',
-  );
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Zz Nota obrigatória ${tag}`, []);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const linked = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Pelo link ${tag}`,
+      status: 'awaiting_client',
+    });
+    const queued = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Pela fila ${tag}`,
+      status: 'awaiting_client',
+    });
+    await pendingApproval(client.id, linked.id);
+    await pendingApproval(client.id, queued.id);
+    const token = await magicLink({ clientId: client.id, postId: linked.id });
 
-  // Fila do portal: "Solicitar ajustes" sem o comentário da decisão.
-  const approver = await clientUser({
-    clientId: client.id,
-    role: 'client_admin',
-    name: `Aprovador ${tag}`,
-    tag,
-  });
-  await login(page, approver.email);
-  await expect(page).toHaveURL(/\/portal$/);
-  await page.goto('/portal/aprovacoes');
-  const card = page.locator(`[data-testid="queue-card"][data-post="${queued.ulid}"]`);
-  const toggle = card.getByTestId('queue-toggle');
-  await waitForHydration(toggle);
-  await toggle.click();
-  const panel = card.getByTestId('queue-panel');
-  const note = panel.getByLabel('Comentário da decisão');
-  await panel.getByRole('button', { name: 'Solicitar ajustes' }).click();
-  await expectFieldErrorAnnounced(page, note, 'Descreva o ajuste desejado.');
-
-  // A resposta demora e a pessoa vai para o comentário da conversa: o foco fica lá.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let arrived = () => {};
-  const requested = new Promise<void>((resolve) => {
-    arrived = resolve;
-  });
-  await page.route('**/portal/aprovacoes**', async (route) => {
-    if (route.request().method() === 'POST') {
-      arrived();
-      await held;
-    }
-    await route.continue();
-  });
-  try {
-    const response = page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === 'POST' && candidate.url().includes('/portal/aprovacoes'),
+    // Link mágico: "Enviar pedido de ajuste" sem o texto.
+    await page.goto(`/aprovar/${token}`);
+    const summary = page.locator('summary', { hasText: 'Solicitar ajustes' });
+    await waitForHydration(summary);
+    await summary.click();
+    const changes = page.getByTestId('decision-changes');
+    await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
+    await expectFieldErrorAnnounced(
+      page,
+      changes.getByLabel('O que precisa mudar?'),
+      'Descreva o ajuste desejado.',
     );
-    await panel.getByRole('button', { name: 'Reprovar' }).click();
-    await requested;
-    const comment = panel.getByLabel('Novo comentário');
-    await comment.focus();
-    await comment.pressSequentially('digitando');
-    release();
-    await response;
-    await expect(
-      panel.getByText('Diga o motivo da reprovação: sem isso a equipe não sabe o que corrigir.'),
-    ).toBeVisible();
-    await expect(comment).toBeFocused();
-    await expect(comment).toHaveValue('digitando');
-  } finally {
-    release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
+
+    // Fila do portal: "Solicitar ajustes" sem o comentário da decisão.
+    const approver = await clientUser({
+      clientId: client.id,
+      role: 'client_admin',
+      name: `Aprovador ${tag}`,
+      tag,
+    });
+    await login(page, approver.email);
+    await expect(page).toHaveURL(/\/portal$/);
+    await page.goto('/portal/aprovacoes');
+    const card = page.locator(`[data-testid="queue-card"][data-post="${queued.ulid}"]`);
+    const toggle = card.getByTestId('queue-toggle');
+    await waitForHydration(toggle);
+    await toggle.click();
+    const panel = card.getByTestId('queue-panel');
+    const note = panel.getByLabel('Comentário da decisão');
+    await panel.getByRole('button', { name: 'Solicitar ajustes' }).click();
+    await expectFieldErrorAnnounced(page, note, 'Descreva o ajuste desejado.');
+
+    // A resposta demora e a pessoa vai para o comentário da conversa: o foco fica lá.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let arrived = () => {};
+    const requested = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    await expectNoServiceWorker(page);
+    await page.route('**/portal/aprovacoes**', async (route) => {
+      if (route.request().method() === 'POST') {
+        arrived();
+        await held;
+      }
+      await route.continue();
+    });
+    try {
+      const response = page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === 'POST' && candidate.url().includes('/portal/aprovacoes'),
+      );
+      await panel.getByRole('button', { name: 'Reprovar' }).click();
+      await requested;
+      const comment = panel.getByLabel('Novo comentário');
+      await comment.focus();
+      await comment.pressSequentially('digitando');
+      release();
+      await response;
+      await expect(
+        panel.getByText('Diga o motivo da reprovação: sem isso a equipe não sabe o que corrigir.'),
+      ).toBeVisible();
+      await expect(comment).toBeFocused();
+      await expect(comment).toHaveValue('digitando');
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
 });
 
 test('celular: a mensagem de erro de campo não fica atrás do cabeçalho fixo nem da barra inferior no evento (o campo do título logo abaixo do cabeçalho)', async ({

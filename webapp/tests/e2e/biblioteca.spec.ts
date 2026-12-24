@@ -2,7 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import type { Page, Route, TestInfo } from '@playwright/test';
 import sharp from 'sharp';
 import { ulid as newUlid } from 'ulid';
-import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import { DEMO, expect, expectNoServiceWorker, login, test, waitForHydration } from './fixtures';
 import { planningClient, suffix, withDatabase } from './planning-helpers';
 
 /**
@@ -78,135 +78,6 @@ async function openFolder(page: Page, name: string): Promise<void> {
 async function upload(page: Page, file: { name: string; mimeType: string; buffer: Buffer }) {
   await page.locator('input[type="file"]').setInputFiles(file);
 }
-
-test('enviar imagem, ver a miniatura na grade, criar pasta, mover, recusar tipo errado e excluir', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  const origin = unique(testInfo, 'Origem');
-  const target = unique(testInfo, 'Destino');
-  const filename = `${unique(testInfo, 'foto').replaceAll(' ', '-')}.png`;
-  const seed = randomSeed();
-  const png = await uniquePng(seed);
-
-  await login(page, DEMO.owner.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await openLibrary(page);
-  // Owner com vários clientes: abre o primeiro por nome, com o seletor.
-  await expect(page.getByText('Acme Café', { exact: true }).first()).toBeVisible();
-  await expect(page.getByLabel('Cliente')).toBeVisible();
-  await expect(page.getByLabel('Buscar')).toHaveAttribute('placeholder', 'nome do arquivo');
-  // Seletor da nuvem (passo C3): sem conexão, quem pode conectar vê "Conectar …".
-  const cloud = page.getByTestId('seletor-nuvem');
-  await expect(cloud.getByRole('link', { name: 'Conectar Google Drive' })).toBeVisible();
-  await expect(cloud.getByRole('link', { name: 'Conectar OneDrive' })).toBeVisible();
-
-  await createFolder(page, origin);
-  await createFolder(page, target);
-  await openFolder(page, origin);
-  await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
-
-  // Enviar: resultado por arquivo e a mídia na grade; a miniatura chega pelo worker.
-  await upload(page, { name: filename, mimeType: 'image/png', buffer: png });
-  await expect(page.getByTestId('upload-ok')).toHaveText(
-    'Entrou na biblioteca. A miniatura aparece em instantes.',
-  );
-  const item = page.getByTestId('media-item').filter({ hasText: filename });
-  await expect(item).toBeVisible();
-  const thumb = item.getByRole('img', { name: filename });
-  await expect(thumb).toBeVisible({ timeout: 45_000 });
-  await expect
-    .poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth), { timeout: 15_000 })
-    .toBe(320);
-  // Dimensões lidas no envio e o tamanho, na grade.
-  await expect(item).toContainText(`${widthFor(seed)}×500 · `);
-
-  // Entrega no servidor real (standalone, como na imagem Docker): Range com o tamanho
-  // total no Content-Range. Limitação registrada na ARQUITETURA §17: o Next 16 descarta o
-  // Content-Length dos route handlers (sai em chunked), na rota autenticada e na /m/.
-  const original = (await thumb.getAttribute('src'))?.replace(/miniatura$/, 'original') ?? '';
-  expect(original).toMatch(/^\/api\/midia\/[0-9A-HJKMNP-TV-Z]{26}\/original$/);
-  const head = await page.request.head(original);
-  expect(head.status()).toBe(200);
-  expect(head.headers()['content-type']).toBe('image/png');
-  expect(head.headers()['accept-ranges']).toBe('bytes');
-  expect(head.headers()['content-length']).toBeUndefined();
-  const part = await page.request.get(original, { headers: { Range: 'bytes=0-99' } });
-  expect(part.status()).toBe(206);
-  expect(part.headers()['content-range']).toBe(`bytes 0-99/${png.byteLength}`);
-  expect((await part.body()).byteLength).toBe(100);
-
-  // Mesmo arquivo de novo: avisa que já estava (no Laravel a duplicata era silenciosa).
-  // O envio fica segurado até o "Enviando…" aparecer na tela; só então segue. Sem espera
-  // fixa e sem corrida: a rota só sai depois de o handler terminar (`behavior: 'wait'`),
-  // então o `route.continue()` nunca roda numa rota já removida.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await page.route('**/api/midia/enviar**', async (route) => {
-    await held;
-    await route.continue();
-  });
-  try {
-    const response = page.waitForResponse(
-      (candidate) =>
-        candidate.url().includes('/api/midia/enviar') && candidate.request().method() === 'POST',
-    );
-    await upload(page, { name: `copia-${filename}`, mimeType: 'image/png', buffer: png });
-    await expect(page.getByText('Enviando e gerando miniaturas…')).toBeVisible();
-    release();
-    expect((await response).status()).toBe(200);
-  } finally {
-    release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
-  await expect(page.getByTestId('upload-ok')).toHaveText(
-    `Já estava na biblioteca como "${filename}" (arquivo idêntico); nada foi enviado de novo.`,
-  );
-
-  // Texto com nome de imagem: recusado pelo conteúdo, com o que fazer.
-  await upload(page, {
-    name: 'nota.jpg',
-    mimeType: 'image/jpeg',
-    buffer: Buffer.from('isto não é uma imagem, é texto'),
-  });
-  await expect(page.getByTestId('upload-error')).toHaveText(
-    'Tipo de arquivo não aceito (desconhecido). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
-  );
-
-  // Mover para a outra pasta pela seleção.
-  await page.getByLabel(`Selecionar ${filename}`).check();
-  await expect(page.getByText('1 selecionada', { exact: true })).toBeVisible();
-  await page.getByLabel('Mover para').selectOption({ label: target });
-  await page.getByRole('button', { name: 'Mover', exact: true }).click();
-  await expect(page.getByTestId('page-success')).toHaveText(`1 mídia movida para "${target}".`);
-  await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
-
-  await page.getByRole('link', { name: 'Todas as mídias' }).click();
-  await openFolder(page, target);
-  await expect(item).toBeVisible();
-
-  // Detalhe e exclusão com confirmação (MIDIA-129).
-  await page.getByRole('button', { name: `Ver detalhes de ${filename}` }).click();
-  const dialog = page.getByRole('dialog', { name: filename });
-  await expect(dialog.getByRole('link', { name: 'Baixar original' })).toBeVisible();
-  await expect(dialog.getByText(target, { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Excluir' }).click();
-  await expect(dialog.getByText(`Excluir ${filename}? Isto não pode ser desfeito.`)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Excluir' }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByTestId('page-success')).toHaveText(
-    `${filename} foi excluída da biblioteca.`,
-  );
-  await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
-
-  // Excluir a pasta (confirmação) volta para "Todas as mídias".
-  await page.getByRole('button', { name: 'Excluir pasta' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Excluir pasta' }).click();
-  await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${target}" excluída.`);
-  await expect(page).not.toHaveURL(/pasta=/);
-});
 
 test('busca sem resultado diz o próximo passo e limpa a busca', async ({ page }, testInfo) => {
   const term = unique(testInfo, 'nada-com-este-nome').replaceAll(' ', '-');
@@ -292,81 +163,6 @@ test('buscar mantém o foco e o texto no campo depois da pausa de 300 ms (MIDIA-
   await expect(field).toBeFocused();
   await expect(field).toHaveValue('Ação Café x');
   await expect(page.getByRole('searchbox')).toHaveCount(1);
-});
-
-test('o seletor de cliente mantém o foco e a escolha quando a busca reescreve o endereço', async ({
-  page,
-}) => {
-  await login(page, DEMO.owner.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await openLibrary(page);
-  const selector = page.locator('#seletor-cliente');
-  await waitForHydration(selector);
-  const form = page.locator('form:has(#seletor-cliente)');
-  const term = `zz${randomBytes(3).toString('hex')}`;
-
-  // A tela nova da busca (pedida 300 ms depois de parar de digitar) fica segurada até a
-  // escolha no seletor: a ordem dos passos não depende da velocidade da máquina. A rota só
-  // sai depois de o handler terminar (`behavior: 'wait'`), sem requisição presa.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let arrived = () => {};
-  const requested = new Promise<void>((resolve) => {
-    arrived = resolve;
-  });
-  await page.route(
-    (url) => url.pathname === '/painel/biblioteca' && url.searchParams.get('busca') === term,
-    async (route) => {
-      const headers = route.request().headers();
-      if (
-        route.request().method() !== 'GET' ||
-        headers.rsc === undefined ||
-        headers['next-router-prefetch'] !== undefined
-      ) {
-        await route.fallback();
-        return;
-      }
-      arrived();
-      await held;
-      await route.continue();
-    },
-  );
-  let chosen = '';
-  try {
-    await page.getByLabel('Buscar').fill(term);
-    await requested;
-    // Pelo teclado, de volta ao seletor: a seta muda a opção (sem enviar).
-    await selector.focus();
-    const values = await selector
-      .locator('option')
-      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
-    const before = await selector.inputValue();
-    await page.keyboard.press(
-      values.indexOf(before) === values.length - 1 ? 'ArrowUp' : 'ArrowDown',
-    );
-    chosen = await selector.inputValue();
-    expect(chosen).not.toBe(before);
-    release();
-    await expect(page).toHaveURL((url) => url.searchParams.get('busca') === term);
-    // O formulário do seletor já foi redesenhado com a busca nova nos campos mantidos...
-    await expect(form.locator('input[type="hidden"][name="busca"]')).toHaveValue(term);
-    // ...e a lista continua com o foco e com a escolha ainda não enviada (remontá-la
-    // jogava o foco no <body> e voltava ao cliente atual, WCAG 2.4.3).
-    await expect(selector).toBeFocused();
-    await expect(selector).toHaveValue(chosen);
-  } finally {
-    release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
-
-  // "Ver" leva ao cliente escolhido, mantendo a busca.
-  await page.getByRole('button', { name: 'Ver', exact: true }).click();
-  await expect(page).toHaveURL(
-    (url) => url.searchParams.get('cliente') === chosen && url.searchParams.get('busca') === term,
-  );
-  await expect(selector).toHaveValue(chosen);
 });
 
 /** A página não rola de lado (regra mobile-first: nada passa dos 390 px). */
@@ -647,52 +443,6 @@ async function liveAssets(clientId: number): Promise<number> {
 const offline = (route: Route) =>
   route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
 
-test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para confirmar, o nome fica e o foco não cai no <body>; no topo, o erro toma o lugar do sucesso (B-19, TELAS-385)', async ({
-  page,
-}) => {
-  const library = await libraryClient('sem-rede', 2);
-  const path = '/painel/biblioteca';
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await openLibrary(page, `${path}?cliente=${library.ulid}`);
-
-  // "Nova pasta": o diálogo continua aberto, com o nome digitado e o aviso; o foco no botão.
-  const folderName = `Pasta sem rede ${suffix()}`;
-  await page.getByRole('button', { name: 'Nova pasta' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Nome da pasta').fill(folderName);
-  await page.route((url) => url.pathname === path, offline);
-  const create = dialog.getByRole('button', { name: 'Criar pasta' });
-  await create.click();
-  await expect(dialog).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se a pasta foi salva. O nome continua no campo',
-  );
-  await expect(dialog.getByLabel('Nome da pasta')).toHaveValue(folderName);
-  await expect(create).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectNoHorizontalScroll(page);
-  await page.unrouteAll({ behavior: 'wait' });
-  await create.click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${folderName}" criada.`);
-
-  // "Excluir" mídias selecionadas sem conexão: o aviso vai para o topo, como as recusas.
-  await page.getByLabel(`Selecionar ${library.files[0]}`).check();
-  await page.route((url) => url.pathname === path, offline);
-  await page.getByRole('toolbar').getByRole('button', { name: 'Excluir' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click();
-  await expect(page.getByTestId('page-error')).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se as mídias foram excluídas.',
-  );
-  // Um retorno só no alerta do topo: o erro novo substitui o sucesso de antes (TELAS-385).
-  await expect(page.getByTestId('page-success')).toHaveCount(0);
-  await expect(page.getByTestId('page-feedback').locator(':scope > *')).toHaveCount(1);
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
-  expect(await liveAssets(library.id)).toBe(2);
-  await page.unrouteAll({ behavior: 'wait' });
-});
-
 test('detalhe da mídia: fechar por Esc ou por "Fechar" devolve o foco a "Ver detalhes"; depois de excluir, o foco vai para o aviso (B-23)', async ({
   page,
 }) => {
@@ -811,4 +561,267 @@ test('a busca não empilha uma entrada por letra e Voltar desfaz a troca de pág
     .toBe(false);
   await page.goForward();
   await expect(pagination).toContainText('Mostrando 25–25 de 25');
+});
+
+test.describe('envio, busca e Server Action segurados ou derrubados pela rota', () => {
+  // Sem o service worker: o `page.route` que segura o envio e a busca ou derruba a Server Action
+  // não pode ser contornado por ele; cada teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
+
+  test('enviar imagem, ver a miniatura na grade, criar pasta, mover, recusar tipo errado e excluir', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const origin = unique(testInfo, 'Origem');
+    const target = unique(testInfo, 'Destino');
+    const filename = `${unique(testInfo, 'foto').replaceAll(' ', '-')}.png`;
+    const seed = randomSeed();
+    const png = await uniquePng(seed);
+
+    await login(page, DEMO.owner.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await openLibrary(page);
+    // Owner com vários clientes: abre o primeiro por nome, com o seletor.
+    await expect(page.getByText('Acme Café', { exact: true }).first()).toBeVisible();
+    await expect(page.getByLabel('Cliente')).toBeVisible();
+    await expect(page.getByLabel('Buscar')).toHaveAttribute('placeholder', 'nome do arquivo');
+    // Seletor da nuvem (passo C3): sem conexão, quem pode conectar vê "Conectar …".
+    const cloud = page.getByTestId('seletor-nuvem');
+    await expect(cloud.getByRole('link', { name: 'Conectar Google Drive' })).toBeVisible();
+    await expect(cloud.getByRole('link', { name: 'Conectar OneDrive' })).toBeVisible();
+
+    await createFolder(page, origin);
+    await createFolder(page, target);
+    await openFolder(page, origin);
+    await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
+
+    // Enviar: resultado por arquivo e a mídia na grade; a miniatura chega pelo worker.
+    await upload(page, { name: filename, mimeType: 'image/png', buffer: png });
+    await expect(page.getByTestId('upload-ok')).toHaveText(
+      'Entrou na biblioteca. A miniatura aparece em instantes.',
+    );
+    const item = page.getByTestId('media-item').filter({ hasText: filename });
+    await expect(item).toBeVisible();
+    const thumb = item.getByRole('img', { name: filename });
+    await expect(thumb).toBeVisible({ timeout: 45_000 });
+    await expect
+      .poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth), { timeout: 15_000 })
+      .toBe(320);
+    // Dimensões lidas no envio e o tamanho, na grade.
+    await expect(item).toContainText(`${widthFor(seed)}×500 · `);
+
+    // Entrega no servidor real (standalone, como na imagem Docker): Range com o tamanho
+    // total no Content-Range. Limitação registrada na ARQUITETURA §17: o Next 16 descarta o
+    // Content-Length dos route handlers (sai em chunked), na rota autenticada e na /m/.
+    const original = (await thumb.getAttribute('src'))?.replace(/miniatura$/, 'original') ?? '';
+    expect(original).toMatch(/^\/api\/midia\/[0-9A-HJKMNP-TV-Z]{26}\/original$/);
+    const head = await page.request.head(original);
+    expect(head.status()).toBe(200);
+    expect(head.headers()['content-type']).toBe('image/png');
+    expect(head.headers()['accept-ranges']).toBe('bytes');
+    expect(head.headers()['content-length']).toBeUndefined();
+    const part = await page.request.get(original, { headers: { Range: 'bytes=0-99' } });
+    expect(part.status()).toBe(206);
+    expect(part.headers()['content-range']).toBe(`bytes 0-99/${png.byteLength}`);
+    expect((await part.body()).byteLength).toBe(100);
+
+    // Mesmo arquivo de novo: avisa que já estava (no Laravel a duplicata era silenciosa).
+    // O envio fica segurado até o "Enviando…" aparecer na tela; só então segue. Sem espera
+    // fixa e sem corrida: a rota só sai depois de o handler terminar (`behavior: 'wait'`),
+    // então o `route.continue()` nunca roda numa rota já removida.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await expectNoServiceWorker(page);
+    await page.route('**/api/midia/enviar**', async (route) => {
+      await held;
+      await route.continue();
+    });
+    try {
+      const response = page.waitForResponse(
+        (candidate) =>
+          candidate.url().includes('/api/midia/enviar') && candidate.request().method() === 'POST',
+      );
+      await upload(page, { name: `copia-${filename}`, mimeType: 'image/png', buffer: png });
+      await expect(page.getByText('Enviando e gerando miniaturas…')).toBeVisible();
+      release();
+      expect((await response).status()).toBe(200);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+    await expect(page.getByTestId('upload-ok')).toHaveText(
+      `Já estava na biblioteca como "${filename}" (arquivo idêntico); nada foi enviado de novo.`,
+    );
+
+    // Texto com nome de imagem: recusado pelo conteúdo, com o que fazer.
+    await upload(page, {
+      name: 'nota.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from('isto não é uma imagem, é texto'),
+    });
+    await expect(page.getByTestId('upload-error')).toHaveText(
+      'Tipo de arquivo não aceito (desconhecido). Envie JPEG, PNG, WebP, GIF, MP4 ou MOV.',
+    );
+
+    // Mover para a outra pasta pela seleção.
+    await page.getByLabel(`Selecionar ${filename}`).check();
+    await expect(page.getByText('1 selecionada', { exact: true })).toBeVisible();
+    await page.getByLabel('Mover para').selectOption({ label: target });
+    await page.getByRole('button', { name: 'Mover', exact: true }).click();
+    await expect(page.getByTestId('page-success')).toHaveText(`1 mídia movida para "${target}".`);
+    await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
+
+    await page.getByRole('link', { name: 'Todas as mídias' }).click();
+    await openFolder(page, target);
+    await expect(item).toBeVisible();
+
+    // Detalhe e exclusão com confirmação (MIDIA-129).
+    await page.getByRole('button', { name: `Ver detalhes de ${filename}` }).click();
+    const dialog = page.getByRole('dialog', { name: filename });
+    await expect(dialog.getByRole('link', { name: 'Baixar original' })).toBeVisible();
+    await expect(dialog.getByText(target, { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Excluir' }).click();
+    await expect(
+      dialog.getByText(`Excluir ${filename}? Isto não pode ser desfeito.`),
+    ).toBeVisible();
+    await dialog.getByRole('button', { name: 'Excluir' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('page-success')).toHaveText(
+      `${filename} foi excluída da biblioteca.`,
+    );
+    await expect(page.getByText('Nenhum arquivo nesta pasta')).toBeVisible();
+
+    // Excluir a pasta (confirmação) volta para "Todas as mídias".
+    await page.getByRole('button', { name: 'Excluir pasta' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Excluir pasta' }).click();
+    await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${target}" excluída.`);
+    await expect(page).not.toHaveURL(/pasta=/);
+  });
+
+  test('o seletor de cliente mantém o foco e a escolha quando a busca reescreve o endereço', async ({
+    page,
+  }) => {
+    await login(page, DEMO.owner.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await openLibrary(page);
+    const selector = page.locator('#seletor-cliente');
+    await waitForHydration(selector);
+    const form = page.locator('form:has(#seletor-cliente)');
+    const term = `zz${randomBytes(3).toString('hex')}`;
+
+    // A tela nova da busca (pedida 300 ms depois de parar de digitar) fica segurada até a
+    // escolha no seletor: a ordem dos passos não depende da velocidade da máquina. A rota só
+    // sai depois de o handler terminar (`behavior: 'wait'`), sem requisição presa.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let arrived = () => {};
+    const requested = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    await expectNoServiceWorker(page);
+    await page.route(
+      (url) => url.pathname === '/painel/biblioteca' && url.searchParams.get('busca') === term,
+      async (route) => {
+        const headers = route.request().headers();
+        if (
+          route.request().method() !== 'GET' ||
+          headers.rsc === undefined ||
+          headers['next-router-prefetch'] !== undefined
+        ) {
+          await route.fallback();
+          return;
+        }
+        arrived();
+        await held;
+        await route.continue();
+      },
+    );
+    let chosen = '';
+    try {
+      await page.getByLabel('Buscar').fill(term);
+      await requested;
+      // Pelo teclado, de volta ao seletor: a seta muda a opção (sem enviar).
+      await selector.focus();
+      const values = await selector
+        .locator('option')
+        .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+      const before = await selector.inputValue();
+      await page.keyboard.press(
+        values.indexOf(before) === values.length - 1 ? 'ArrowUp' : 'ArrowDown',
+      );
+      chosen = await selector.inputValue();
+      expect(chosen).not.toBe(before);
+      release();
+      await expect(page).toHaveURL((url) => url.searchParams.get('busca') === term);
+      // O formulário do seletor já foi redesenhado com a busca nova nos campos mantidos...
+      await expect(form.locator('input[type="hidden"][name="busca"]')).toHaveValue(term);
+      // ...e a lista continua com o foco e com a escolha ainda não enviada (remontá-la
+      // jogava o foco no <body> e voltava ao cliente atual, WCAG 2.4.3).
+      await expect(selector).toBeFocused();
+      await expect(selector).toHaveValue(chosen);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+
+    // "Ver" leva ao cliente escolhido, mantendo a busca.
+    await page.getByRole('button', { name: 'Ver', exact: true }).click();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('cliente') === chosen && url.searchParams.get('busca') === term,
+    );
+    await expect(selector).toHaveValue(chosen);
+  });
+
+  test('sem conexão: "Nova pasta" e "Excluir" mídias dizem que não deu para confirmar, o nome fica e o foco não cai no <body>; no topo, o erro toma o lugar do sucesso (B-19, TELAS-385)', async ({
+    page,
+  }) => {
+    const library = await libraryClient('sem-rede', 2);
+    const path = '/painel/biblioteca';
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await openLibrary(page, `${path}?cliente=${library.ulid}`);
+
+    // "Nova pasta": o diálogo continua aberto, com o nome digitado e o aviso; o foco no botão.
+    const folderName = `Pasta sem rede ${suffix()}`;
+    await page.getByRole('button', { name: 'Nova pasta' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Nome da pasta').fill(folderName);
+    await expectNoServiceWorker(page);
+    await page.route((url) => url.pathname === path, offline);
+    const create = dialog.getByRole('button', { name: 'Criar pasta' });
+    await create.click();
+    await expect(dialog).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se a pasta foi salva. O nome continua no campo',
+    );
+    await expect(dialog.getByLabel('Nome da pasta')).toHaveValue(folderName);
+    await expect(create).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await page.unrouteAll({ behavior: 'wait' });
+    await create.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('page-success')).toHaveText(`Pasta "${folderName}" criada.`);
+
+    // "Excluir" mídias selecionadas sem conexão: o aviso vai para o topo, como as recusas.
+    await page.getByLabel(`Selecionar ${library.files[0]}`).check();
+    await page.route((url) => url.pathname === path, offline);
+    await page.getByRole('toolbar').getByRole('button', { name: 'Excluir' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click();
+    await expect(page.getByTestId('page-error')).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se as mídias foram excluídas.',
+    );
+    // Um retorno só no alerta do topo: o erro novo substitui o sucesso de antes (TELAS-385).
+    await expect(page.getByTestId('page-success')).toHaveCount(0);
+    await expect(page.getByTestId('page-feedback').locator(':scope > *')).toHaveCount(1);
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement !== document.body))
+      .toBe(true);
+    expect(await liveAssets(library.id)).toBe(2);
+    await page.unrouteAll({ behavior: 'wait' });
+  });
 });

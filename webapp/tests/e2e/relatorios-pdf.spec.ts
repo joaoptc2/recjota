@@ -8,7 +8,7 @@ import { encryptForApp } from './app-crypto';
 import { clientUser, expectFocusInside } from './approval-helpers';
 import { textContrast } from './contrast-helpers';
 import { agencyUser } from './dashboard-helpers';
-import { expect, login, test, waitForHydration } from './fixtures';
+import { expect, expectNoServiceWorker, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
@@ -138,6 +138,9 @@ async function downloadPdf(page: Page, link: Locator): Promise<{ name: string; h
 
 test.describe('Relatórios em PDF', () => {
   test.setTimeout(120_000);
+  // Sem o service worker: o `page.route` que segura (ou responde 401 à) conferência da lista não
+  // pode ser contornado por ele; os testes que a seguram conferem com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
   test('agência: "Gerar PDF" mostra "Gerando…" e, sem recarregar, o PDF pronto que baixa com o nome do relatório; o foco não cai no body e os estados têm contraste', async ({
     page,
@@ -187,6 +190,7 @@ test.describe('Relatórios em PDF', () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    await expectNoServiceWorker(page);
     await page.route(`**/painel/relatorios/${client.ulid}/pdfs`, async (route) => {
       await held;
       await route.continue();
@@ -280,6 +284,7 @@ test.describe('Relatórios em PDF', () => {
 
     // Sessão expirada durante a geração: a conferência recebe 401 e para, com o que fazer.
     let polls = 0;
+    await expectNoServiceWorker(page);
     await page.route(`**/painel/relatorios/${client.ulid}/pdfs`, async (route) => {
       polls += 1;
       await route.fulfill({ status: 401, body: '' });

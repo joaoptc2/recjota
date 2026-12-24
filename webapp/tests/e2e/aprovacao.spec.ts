@@ -13,7 +13,15 @@ import {
   type Seeded,
 } from './approval-helpers';
 import { captureAutosaveTimer } from './composer-helpers';
-import { DEMO, E2E_USERS, expect, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  E2E_USERS,
+  expect,
+  expectNoServiceWorker,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
@@ -333,50 +341,6 @@ test('link que não vale mais: vencido, revogado e de versão antiga dizem o mot
   expect((await postState(post.ulid)).status).toBe('awaiting_client');
 });
 
-test('queda de conexão ao pedir ajustes: o aviso recebe o foco, o texto digitado fica e "Tentar de novo" volta ao formulário', async ({
-  page,
-}) => {
-  test.setTimeout(60_000);
-  const tag = suffix();
-  const client = await planningClient(`Conexão e2e ${tag}`, []);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const post = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Post ${tag}`,
-    status: 'awaiting_client',
-  });
-  await pendingApproval(client.id, post.id);
-  const token = await magicLink({ clientId: client.id, postId: post.id });
-  const path = `/aprovar/${token}`;
-
-  await page.goto(path);
-  const changes = await openSummary(page, 'Solicitar ajustes');
-  const note = `Ajustar a cor do fundo ${tag}`;
-  await changes.getByLabel('O que precisa mudar?').fill(note);
-  await changes.getByLabel('Seu nome').fill('Rita');
-
-  // A Server Action não chega ao servidor (rede caiu no meio).
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route(`**${path}`, offline);
-  await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
-  const lost = page.getByTestId('connection-lost');
-  await expect(lost).toContainText('Sem conexão com o servidor');
-  await expect(lost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await page.unroute(`**${path}`, offline);
-
-  await lost.getByRole('button', { name: 'Tentar de novo' }).click();
-  await expect(changes.getByLabel('O que precisa mudar?')).toHaveValue(note);
-  await expect(changes.getByLabel('Seu nome')).toHaveValue('Rita');
-  await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
-  await expect(page.getByTestId('decision-success')).toHaveText(
-    'Ajuste solicitado. A equipe recebeu o seu recado.',
-  );
-  expect((await postState(post.ulid)).status).toBe('changes_requested');
-});
-
 /** Server Actions enviadas pela página (POST com o cabeçalho `Next-Action`). */
 function recordServerActions(page: Page): string[] {
   const calls: string[] = [];
@@ -539,351 +503,6 @@ test('página do post: o comentário marcado "Interno" continua interno depois d
   const conversation = page.getByRole('region', { name: 'Conversa' });
   await expect(conversation).toContainText(shared);
   await expect(page.getByText(secret)).toHaveCount(0);
-});
-
-test('página do post sem conexão: "Comentar", "Enviar para aprovação" e "Revogar" dizem o que aconteceu, o texto e a marca "Interno" ficam e o foco nunca cai no <body>', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Sem conexão e2e ${tag}`, [
-    { email: DEMO.gestor.email, role: 'gestor' },
-  ]);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
-  const postPath = `/painel/posts/${post.ulid}`;
-
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(postPath);
-  const conversation = page.getByRole('region', { name: 'Conversa' });
-  const body = conversation.getByLabel('Novo comentário');
-  const internal = conversation.getByLabel('Interno — o cliente não vê');
-  const comment = conversation.getByRole('button', { name: 'Comentar' });
-  const panel = page.getByTestId('approval-panel');
-  const send = panel.getByTestId('approval-send');
-  await expect(send).toHaveText('Enviar para aprovação');
-  await waitForHydration(comment);
-  await waitForHydration(send);
-
-  // A Server Action não chega ao servidor (a rede caiu): nada de "Erro 500".
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route(`**${postPath}`, offline);
-
-  const text = `Comentário escrito sem rede ${tag}`;
-  await body.fill(text);
-  await internal.check();
-  await comment.click();
-  const commentLost = conversation.getByTestId('action-connection-lost');
-  await expect(commentLost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
-  );
-  await expect(commentLost).toBeFocused();
-  await expect(body).toHaveValue(text);
-  await expect(internal).toBeChecked();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectNoHorizontalOverflow(page);
-
-  await send.click();
-  const sendLost = panel.getByTestId('action-connection-lost');
-  await expect(sendLost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado.',
-  );
-  await expect(sendLost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  // O comentário continua na tela, com o texto e a marca.
-  await expect(body).toHaveValue(text);
-  await expect(internal).toBeChecked();
-  expect((await postState(post.ulid)).status).toBe('draft');
-  expect(await commentsOf(post.id)).toEqual([]);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  // Com a rede de volta: o mesmo botão envia, o aviso some e o comentário sai interno.
-  await comment.click();
-  await expect(
-    conversation.getByText('Comentário interno salvo — o cliente não vê.'),
-  ).toBeVisible();
-  await expect(commentLost).toHaveCount(0);
-  await expect(comment).toBeFocused();
-  await expect(body).toHaveValue('');
-  await expect(internal).not.toBeChecked();
-  expect(await commentsOf(post.id)).toEqual([{ body: text, internal: true }]);
-
-  await send.click();
-  await expect(panel.getByTestId('approval-feedback')).toContainText(
-    'Nenhum aprovador cadastrado para este cliente',
-  );
-  await expect(panel.getByTestId('issued-link-url')).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
-  await expect(sendLost).toHaveCount(0);
-  expect((await postState(post.ulid)).status).toBe('awaiting_client');
-
-  // "Revogar" sem conexão: o aviso vai para o topo, como as outras recusas.
-  const links = await openSummary(page, 'Links enviados (1)');
-  await page.route(`**${postPath}`, offline);
-  await links.getByRole('button', { name: 'Revogar' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Revogar' }).click();
-  await expect(page.getByTestId('page-error')).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o link foi revogado.',
-  );
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectFocusInside(page);
-  await page.unrouteAll({ behavior: 'wait' });
-  expect((await linksOfPost(post.id)).map((link) => link.revoked)).toEqual([false]);
-});
-
-test('composer sem conexão: "Enviar para aprovação" e "Salvar rascunho" dizem que não deu para confirmar, a legenda fica e o foco continua no botão', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Composer sem conexão e2e ${tag}`, [
-    { email: DEMO.gestor.email, role: 'gestor' },
-  ]);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
-  const editPath = `/painel/posts/${post.ulid}/editar`;
-
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(editPath);
-  const caption = page.getByLabel('Legenda');
-  await waitForHydration(caption);
-  const send = page.getByTestId('send-for-approval');
-  const save = page.getByRole('button', { name: 'Salvar rascunho' });
-  await waitForHydration(send);
-
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route(`**${editPath}`, offline);
-  const text = `Legenda escrita sem rede ${tag}`;
-  await caption.fill(text);
-
-  await send.click();
-  const feedback = page.getByTestId('save-feedback');
-  await expect(feedback).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o post foi enviado para aprovação.',
-  );
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(caption).toHaveValue(text);
-  await expect(send).toBeFocused();
-  await expectNoHorizontalOverflow(page);
-
-  await save.click();
-  await expect(feedback).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o rascunho foi salvo.',
-  );
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(caption).toHaveValue(text);
-  await expect(save).toBeFocused();
-  expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
-  await page.unrouteAll({ behavior: 'wait' });
-
-  // Com a rede de volta, o mesmo botão envia o que está na tela.
-  await send.click();
-  await expect(page).toHaveURL(new RegExp(`/painel/posts/${post.ulid}$`));
-  expect(await postState(post.ulid)).toMatchObject({ status: 'awaiting_client', version: 2 });
-});
-
-test('resposta inesperada do servidor (502 em HTML, app reiniciando no deploy): "Comentar" e "Salvar rascunho" dizem que o servidor não respondeu direito, o texto fica e nada de "Erro 500" (B-21)', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Resposta 502 e2e ${tag}`, [
-    { email: DEMO.gestor.email, role: 'gestor' },
-  ]);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
-  const postPath = `/painel/posts/${post.ulid}`;
-  const editPath = `${postPath}/editar`;
-  // O Caddy responde no lugar do app (reiniciando): HTML, sem o cabeçalho da Server Action.
-  const badGateway = (route: Route) =>
-    route.request().method() === 'POST'
-      ? route.fulfill({
-          status: 502,
-          contentType: 'text/html',
-          body: '<html><body><h1>502 Bad Gateway</h1></body></html>',
-        })
-      : route.continue();
-
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(postPath);
-  const conversation = page.getByRole('region', { name: 'Conversa' });
-  const body = conversation.getByLabel('Novo comentário');
-  const comment = conversation.getByRole('button', { name: 'Comentar' });
-  await waitForHydration(comment);
-
-  await page.route(`**${postPath}`, badGateway);
-  const text = `Comentário durante o deploy ${tag}`;
-  await body.fill(text);
-  await comment.click();
-  const commentLost = conversation.getByTestId('action-connection-lost');
-  await expect(commentLost).toContainText(
-    'O servidor não respondeu direito (ele pode estar sendo atualizado) e não deu para confirmar se o pedido chegou. Aguarde alguns instantes e tente de novo',
-  );
-  await expect(commentLost).toBeFocused();
-  await expect(body).toHaveValue(text);
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(/Algo deu errado/);
-  await expectNoHorizontalOverflow(page);
-  expect(await commentsOf(post.id)).toEqual([]);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  // O servidor voltou: o mesmo botão envia o texto que ficou.
-  await comment.click();
-  await expect(conversation.getByText('Comentário enviado.')).toBeVisible();
-  await expect(commentLost).toHaveCount(0);
-  expect(await commentsOf(post.id)).toEqual([{ body: text, internal: false }]);
-
-  // Composer: "Salvar rascunho" com o 502 vira a recusa junto dos botões, a legenda fica.
-  await page.goto(editPath);
-  const caption = page.getByLabel('Legenda');
-  await waitForHydration(caption);
-  const save = page.getByRole('button', { name: 'Salvar rascunho' });
-  await page.route(`**${editPath}`, badGateway);
-  const legend = `Legenda durante o deploy ${tag}`;
-  await caption.fill(legend);
-  await save.click();
-  const feedback = page.getByTestId('save-feedback');
-  await expect(feedback).toContainText('O servidor não respondeu direito');
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(caption).toHaveValue(legend);
-  await expect(save).toBeFocused();
-  expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
-  await page.unrouteAll({ behavior: 'wait' });
-
-  await save.click();
-  await expect(page.getByTestId('composer-status')).toContainText('versão 2');
-  await expect(page.getByText('Rascunho salvo.', { exact: true }).last()).toBeVisible();
-  expect((await postState(post.ulid)).version).toBe(2);
-});
-
-test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo; o foco nunca cai no <body>', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Links da página e2e ${tag}`, [
-    { email: DEMO.gestor.email, role: 'gestor' },
-  ]);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const post = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Post dos links ${tag}`,
-    status: 'awaiting_client',
-  });
-  await pendingApproval(client.id, post.id);
-  // Os dois são aprovadores do cliente: só quem ainda aprova tem "Reemitir" (VS-02).
-  const ritaUser = await clientUser({
-    clientId: client.id,
-    role: 'client_admin',
-    name: `Rita ${tag}`,
-    tag,
-  });
-  const brunoUser = await clientUser({
-    clientId: client.id,
-    role: 'client_admin',
-    name: `Bruno ${tag}`,
-    tag,
-  });
-  const ritaUlid = newUlid();
-  const brunoUlid = newUlid();
-  await magicLink({
-    clientId: client.id,
-    postId: post.id,
-    recipientName: ritaUser.name,
-    recipientEmail: ritaUser.email,
-    ulid: ritaUlid,
-  });
-  await magicLink({
-    clientId: client.id,
-    postId: post.id,
-    recipientName: brunoUser.name,
-    recipientEmail: brunoUser.email,
-    ulid: brunoUlid,
-  });
-
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(`/painel/posts/${post.ulid}`);
-  await openSummary(page, 'Links enviados (2)');
-  const links = page.getByTestId('approval-links');
-
-  // Revogar: confirmação no diálogo; o retorno no topo recebe o foco (o botão some).
-  const rita = links.locator(`[data-link="${ritaUlid}"]`);
-  await rita.getByRole('button', { name: 'Revogar' }).click();
-  const confirmRevoke = page.getByRole('dialog').getByRole('button', { name: 'Revogar' });
-  await expect(page.getByRole('dialog')).toContainText(`Revogar o link de Rita ${tag}?`);
-  await confirmRevoke.click();
-  await expect(page.getByTestId('page-success')).toContainText('Link revogado.');
-  await expect(rita).toContainText('Este link foi revogado pela agência.');
-  await expect(rita.getByRole('button', { name: 'Revogar' })).toHaveCount(0);
-  await expectFocusInside(page);
-
-  // Reemitir sem conexão: o aviso fica na linha (sem afirmar que nada mudou) e o foco no botão.
-  const bruno = links.locator(`[data-link="${brunoUlid}"]`);
-  const reissue = bruno.getByRole('button', { name: 'Reemitir' });
-  const postPath = `/painel/posts/${post.ulid}`;
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route(`**${postPath}`, offline);
-  await reissue.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
-  await expect(bruno.getByTestId('reissue-feedback')).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido.',
-  );
-  await expect(reissue).toBeFocused();
-  await page.unroute(`**${postPath}`, offline);
-  expect(await linksOfPost(post.id)).toHaveLength(2);
-
-  // Reemitir: confirmação; o link novo vai por e-mail e aparece na linha para copiar, e o foco
-  // volta ao botão.
-  await reissue.click();
-  await expect(page.getByRole('dialog')).toContainText(`Reemitir o link de Bruno ${tag}?`);
-  await expect(page.getByRole('dialog')).toContainText('O novo vai por e-mail para ela');
-  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
-  await expect(bruno.getByTestId('reissue-feedback')).toContainText(
-    'Link novo emitido e enviado por e-mail; os links anteriores desta pessoa para este post deixaram de valer.',
-  );
-  const url = bruno.getByTestId('issued-link-url');
-  await expect(url).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
-  await expect(reissue).toBeFocused();
-  await expect(links.locator('summary')).toHaveText('Links enviados (3)');
-  await expectNoHorizontalOverflow(page);
-  expect(await linksOfPost(post.id)).toEqual([
-    { recipient: `Rita ${tag}`, revoked: true, version: 1 },
-    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
-    { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
-  ]);
-  const firstPath = new URL(await url.inputValue()).pathname;
-
-  // De novo pela linha antiga (já revogada): o diálogo diz que o link mais novo da pessoa
-  // também cai, e cai mesmo — nunca ficam dois links válidos para o Bruno.
-  await reissue.click();
-  await expect(page.getByRole('dialog')).toContainText(
-    'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo.',
-  );
-  await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
-  await expect(links.locator('summary')).toHaveText('Links enviados (4)');
-  await expect(url).not.toHaveValue(new RegExp(`${firstPath}$`));
-  await expect(reissue).toBeFocused();
-  expect(await linksOfPost(post.id)).toEqual([
-    { recipient: `Rita ${tag}`, revoked: true, version: 1 },
-    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
-    { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
-    { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
-  ]);
-
-  // O link da primeira reemissão não abre mais; o novo abre a tela de aprovação sem login.
-  const path = new URL(await url.inputValue()).pathname;
-  await page.context().clearCookies();
-  await page.goto(firstPath);
-  await expect(page.getByText('Este link foi revogado pela agência.')).toBeVisible();
-  await page.goto(path);
-  await expect(page.getByRole('heading', { name: 'Aprovar post' })).toBeVisible();
 });
 
 test('página do post: "Reemitir" num link só com nome (importado do Laravel): o diálogo e o retorno falam da pessoa, o link novo leva o nome, só os links dela caem e o avulso continua valendo (LT-01)', async ({
@@ -1498,5 +1117,405 @@ test.describe('derivado ausente no disco', () => {
     await expect.poll(() => brokenImages(page)).toBe(0);
     await expectNoHorizontalOverflow(page);
     await releaseBatch();
+  });
+});
+
+test.describe('Server Action sem conexão ou com resposta inesperada', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action (sem conexão, 502) não pode
+  // ser contornado por ele; cada teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
+
+  test('queda de conexão ao pedir ajustes: o aviso recebe o foco, o texto digitado fica e "Tentar de novo" volta ao formulário', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const tag = suffix();
+    const client = await planningClient(`Conexão e2e ${tag}`, []);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const post = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Post ${tag}`,
+      status: 'awaiting_client',
+    });
+    await pendingApproval(client.id, post.id);
+    const token = await magicLink({ clientId: client.id, postId: post.id });
+    const path = `/aprovar/${token}`;
+
+    await page.goto(path);
+    const changes = await openSummary(page, 'Solicitar ajustes');
+    const note = `Ajustar a cor do fundo ${tag}`;
+    await changes.getByLabel('O que precisa mudar?').fill(note);
+    await changes.getByLabel('Seu nome').fill('Rita');
+
+    // A Server Action não chega ao servidor (rede caiu no meio).
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route(`**${path}`, offline);
+    await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
+    const lost = page.getByTestId('connection-lost');
+    await expect(lost).toContainText('Sem conexão com o servidor');
+    await expect(lost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await page.unroute(`**${path}`, offline);
+
+    await lost.getByRole('button', { name: 'Tentar de novo' }).click();
+    await expect(changes.getByLabel('O que precisa mudar?')).toHaveValue(note);
+    await expect(changes.getByLabel('Seu nome')).toHaveValue('Rita');
+    await changes.getByRole('button', { name: 'Enviar pedido de ajuste' }).click();
+    await expect(page.getByTestId('decision-success')).toHaveText(
+      'Ajuste solicitado. A equipe recebeu o seu recado.',
+    );
+    expect((await postState(post.ulid)).status).toBe('changes_requested');
+  });
+
+  test('página do post sem conexão: "Comentar", "Enviar para aprovação" e "Revogar" dizem o que aconteceu, o texto e a marca "Interno" ficam e o foco nunca cai no <body>', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Sem conexão e2e ${tag}`, [
+      { email: DEMO.gestor.email, role: 'gestor' },
+    ]);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+    const postPath = `/painel/posts/${post.ulid}`;
+
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(postPath);
+    const conversation = page.getByRole('region', { name: 'Conversa' });
+    const body = conversation.getByLabel('Novo comentário');
+    const internal = conversation.getByLabel('Interno — o cliente não vê');
+    const comment = conversation.getByRole('button', { name: 'Comentar' });
+    const panel = page.getByTestId('approval-panel');
+    const send = panel.getByTestId('approval-send');
+    await expect(send).toHaveText('Enviar para aprovação');
+    await waitForHydration(comment);
+    await waitForHydration(send);
+
+    // A Server Action não chega ao servidor (a rede caiu): nada de "Erro 500".
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route(`**${postPath}`, offline);
+
+    const text = `Comentário escrito sem rede ${tag}`;
+    await body.fill(text);
+    await internal.check();
+    await comment.click();
+    const commentLost = conversation.getByTestId('action-connection-lost');
+    await expect(commentLost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
+    );
+    await expect(commentLost).toBeFocused();
+    await expect(body).toHaveValue(text);
+    await expect(internal).toBeChecked();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+
+    await send.click();
+    const sendLost = panel.getByTestId('action-connection-lost');
+    await expect(sendLost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o post foi enviado.',
+    );
+    await expect(sendLost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    // O comentário continua na tela, com o texto e a marca.
+    await expect(body).toHaveValue(text);
+    await expect(internal).toBeChecked();
+    expect((await postState(post.ulid)).status).toBe('draft');
+    expect(await commentsOf(post.id)).toEqual([]);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    // Com a rede de volta: o mesmo botão envia, o aviso some e o comentário sai interno.
+    await comment.click();
+    await expect(
+      conversation.getByText('Comentário interno salvo — o cliente não vê.'),
+    ).toBeVisible();
+    await expect(commentLost).toHaveCount(0);
+    await expect(comment).toBeFocused();
+    await expect(body).toHaveValue('');
+    await expect(internal).not.toBeChecked();
+    expect(await commentsOf(post.id)).toEqual([{ body: text, internal: true }]);
+
+    await send.click();
+    await expect(panel.getByTestId('approval-feedback')).toContainText(
+      'Nenhum aprovador cadastrado para este cliente',
+    );
+    await expect(panel.getByTestId('issued-link-url')).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
+    await expect(sendLost).toHaveCount(0);
+    expect((await postState(post.ulid)).status).toBe('awaiting_client');
+
+    // "Revogar" sem conexão: o aviso vai para o topo, como as outras recusas.
+    const links = await openSummary(page, 'Links enviados (1)');
+    await page.route(`**${postPath}`, offline);
+    await links.getByRole('button', { name: 'Revogar' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Revogar' }).click();
+    await expect(page.getByTestId('page-error')).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o link foi revogado.',
+    );
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectFocusInside(page);
+    await page.unrouteAll({ behavior: 'wait' });
+    expect((await linksOfPost(post.id)).map((link) => link.revoked)).toEqual([false]);
+  });
+
+  test('composer sem conexão: "Enviar para aprovação" e "Salvar rascunho" dizem que não deu para confirmar, a legenda fica e o foco continua no botão', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Composer sem conexão e2e ${tag}`, [
+      { email: DEMO.gestor.email, role: 'gestor' },
+    ]);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+    const editPath = `/painel/posts/${post.ulid}/editar`;
+
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(editPath);
+    const caption = page.getByLabel('Legenda');
+    await waitForHydration(caption);
+    const send = page.getByTestId('send-for-approval');
+    const save = page.getByRole('button', { name: 'Salvar rascunho' });
+    await waitForHydration(send);
+
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route(`**${editPath}`, offline);
+    const text = `Legenda escrita sem rede ${tag}`;
+    await caption.fill(text);
+
+    await send.click();
+    const feedback = page.getByTestId('save-feedback');
+    await expect(feedback).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o post foi enviado para aprovação.',
+    );
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(caption).toHaveValue(text);
+    await expect(send).toBeFocused();
+    await expectNoHorizontalOverflow(page);
+
+    await save.click();
+    await expect(feedback).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o rascunho foi salvo.',
+    );
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(caption).toHaveValue(text);
+    await expect(save).toBeFocused();
+    expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
+    await page.unrouteAll({ behavior: 'wait' });
+
+    // Com a rede de volta, o mesmo botão envia o que está na tela.
+    await send.click();
+    await expect(page).toHaveURL(new RegExp(`/painel/posts/${post.ulid}$`));
+    expect(await postState(post.ulid)).toMatchObject({ status: 'awaiting_client', version: 2 });
+  });
+
+  test('resposta inesperada do servidor (502 em HTML, app reiniciando no deploy): "Comentar" e "Salvar rascunho" dizem que o servidor não respondeu direito, o texto fica e nada de "Erro 500" (B-21)', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Resposta 502 e2e ${tag}`, [
+      { email: DEMO.gestor.email, role: 'gestor' },
+    ]);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const post = await readyPost({ clientId: client.id, accountId, caption: `Rascunho ${tag}` });
+    const postPath = `/painel/posts/${post.ulid}`;
+    const editPath = `${postPath}/editar`;
+    // O Caddy responde no lugar do app (reiniciando): HTML, sem o cabeçalho da Server Action.
+    const badGateway = (route: Route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 502,
+            contentType: 'text/html',
+            body: '<html><body><h1>502 Bad Gateway</h1></body></html>',
+          })
+        : route.continue();
+
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(postPath);
+    const conversation = page.getByRole('region', { name: 'Conversa' });
+    const body = conversation.getByLabel('Novo comentário');
+    const comment = conversation.getByRole('button', { name: 'Comentar' });
+    await waitForHydration(comment);
+
+    await expectNoServiceWorker(page);
+    await page.route(`**${postPath}`, badGateway);
+    const text = `Comentário durante o deploy ${tag}`;
+    await body.fill(text);
+    await comment.click();
+    const commentLost = conversation.getByTestId('action-connection-lost');
+    await expect(commentLost).toContainText(
+      'O servidor não respondeu direito (ele pode estar sendo atualizado) e não deu para confirmar se o pedido chegou. Aguarde alguns instantes e tente de novo',
+    );
+    await expect(commentLost).toBeFocused();
+    await expect(body).toHaveValue(text);
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(/Algo deu errado/);
+    await expectNoHorizontalOverflow(page);
+    expect(await commentsOf(post.id)).toEqual([]);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    // O servidor voltou: o mesmo botão envia o texto que ficou.
+    await comment.click();
+    await expect(conversation.getByText('Comentário enviado.')).toBeVisible();
+    await expect(commentLost).toHaveCount(0);
+    expect(await commentsOf(post.id)).toEqual([{ body: text, internal: false }]);
+
+    // Composer: "Salvar rascunho" com o 502 vira a recusa junto dos botões, a legenda fica.
+    await page.goto(editPath);
+    const caption = page.getByLabel('Legenda');
+    await waitForHydration(caption);
+    const save = page.getByRole('button', { name: 'Salvar rascunho' });
+    await page.route(`**${editPath}`, badGateway);
+    const legend = `Legenda durante o deploy ${tag}`;
+    await caption.fill(legend);
+    await save.click();
+    const feedback = page.getByTestId('save-feedback');
+    await expect(feedback).toContainText('O servidor não respondeu direito');
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(caption).toHaveValue(legend);
+    await expect(save).toBeFocused();
+    expect(await postState(post.ulid)).toMatchObject({ status: 'draft', version: 1 });
+    await page.unrouteAll({ behavior: 'wait' });
+
+    await save.click();
+    await expect(page.getByTestId('composer-status')).toContainText('versão 2');
+    await expect(page.getByText('Rascunho salvo.', { exact: true }).last()).toBeVisible();
+    expect((await postState(post.ulid)).version).toBe(2);
+  });
+
+  test('página do post: "Revogar" pela confirmação e "Reemitir" com o link novo; o foco nunca cai no <body>', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Links da página e2e ${tag}`, [
+      { email: DEMO.gestor.email, role: 'gestor' },
+    ]);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const post = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Post dos links ${tag}`,
+      status: 'awaiting_client',
+    });
+    await pendingApproval(client.id, post.id);
+    // Os dois são aprovadores do cliente: só quem ainda aprova tem "Reemitir" (VS-02).
+    const ritaUser = await clientUser({
+      clientId: client.id,
+      role: 'client_admin',
+      name: `Rita ${tag}`,
+      tag,
+    });
+    const brunoUser = await clientUser({
+      clientId: client.id,
+      role: 'client_admin',
+      name: `Bruno ${tag}`,
+      tag,
+    });
+    const ritaUlid = newUlid();
+    const brunoUlid = newUlid();
+    await magicLink({
+      clientId: client.id,
+      postId: post.id,
+      recipientName: ritaUser.name,
+      recipientEmail: ritaUser.email,
+      ulid: ritaUlid,
+    });
+    await magicLink({
+      clientId: client.id,
+      postId: post.id,
+      recipientName: brunoUser.name,
+      recipientEmail: brunoUser.email,
+      ulid: brunoUlid,
+    });
+
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(`/painel/posts/${post.ulid}`);
+    await openSummary(page, 'Links enviados (2)');
+    const links = page.getByTestId('approval-links');
+
+    // Revogar: confirmação no diálogo; o retorno no topo recebe o foco (o botão some).
+    const rita = links.locator(`[data-link="${ritaUlid}"]`);
+    await rita.getByRole('button', { name: 'Revogar' }).click();
+    const confirmRevoke = page.getByRole('dialog').getByRole('button', { name: 'Revogar' });
+    await expect(page.getByRole('dialog')).toContainText(`Revogar o link de Rita ${tag}?`);
+    await confirmRevoke.click();
+    await expect(page.getByTestId('page-success')).toContainText('Link revogado.');
+    await expect(rita).toContainText('Este link foi revogado pela agência.');
+    await expect(rita.getByRole('button', { name: 'Revogar' })).toHaveCount(0);
+    await expectFocusInside(page);
+
+    // Reemitir sem conexão: o aviso fica na linha (sem afirmar que nada mudou) e o foco no botão.
+    const bruno = links.locator(`[data-link="${brunoUlid}"]`);
+    const reissue = bruno.getByRole('button', { name: 'Reemitir' });
+    const postPath = `/painel/posts/${post.ulid}`;
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route(`**${postPath}`, offline);
+    await reissue.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+    await expect(bruno.getByTestId('reissue-feedback')).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o link foi reemitido.',
+    );
+    await expect(reissue).toBeFocused();
+    await page.unroute(`**${postPath}`, offline);
+    expect(await linksOfPost(post.id)).toHaveLength(2);
+
+    // Reemitir: confirmação; o link novo vai por e-mail e aparece na linha para copiar, e o foco
+    // volta ao botão.
+    await reissue.click();
+    await expect(page.getByRole('dialog')).toContainText(`Reemitir o link de Bruno ${tag}?`);
+    await expect(page.getByRole('dialog')).toContainText('O novo vai por e-mail para ela');
+    await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+    await expect(bruno.getByTestId('reissue-feedback')).toContainText(
+      'Link novo emitido e enviado por e-mail; os links anteriores desta pessoa para este post deixaram de valer.',
+    );
+    const url = bruno.getByTestId('issued-link-url');
+    await expect(url).toHaveValue(/\/aprovar\/[A-Za-z0-9]{64}$/);
+    await expect(reissue).toBeFocused();
+    await expect(links.locator('summary')).toHaveText('Links enviados (3)');
+    await expectNoHorizontalOverflow(page);
+    expect(await linksOfPost(post.id)).toEqual([
+      { recipient: `Rita ${tag}`, revoked: true, version: 1 },
+      { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+      { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
+    ]);
+    const firstPath = new URL(await url.inputValue()).pathname;
+
+    // De novo pela linha antiga (já revogada): o diálogo diz que o link mais novo da pessoa
+    // também cai, e cai mesmo — nunca ficam dois links válidos para o Bruno.
+    await reissue.click();
+    await expect(page.getByRole('dialog')).toContainText(
+      'Os links desta pessoa para este post deixam de valer, inclusive um mais novo que ainda esteja valendo.',
+    );
+    await page.getByRole('dialog').getByRole('button', { name: 'Reemitir' }).click();
+    await expect(links.locator('summary')).toHaveText('Links enviados (4)');
+    await expect(url).not.toHaveValue(new RegExp(`${firstPath}$`));
+    await expect(reissue).toBeFocused();
+    expect(await linksOfPost(post.id)).toEqual([
+      { recipient: `Rita ${tag}`, revoked: true, version: 1 },
+      { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+      { recipient: `Bruno ${tag}`, revoked: true, version: 1 },
+      { recipient: `Bruno ${tag}`, revoked: false, version: 1 },
+    ]);
+
+    // O link da primeira reemissão não abre mais; o novo abre a tela de aprovação sem login.
+    const path = new URL(await url.inputValue()).pathname;
+    await page.context().clearCookies();
+    await page.goto(firstPath);
+    await expect(page.getByText('Este link foi revogado pela agência.')).toBeVisible();
+    await page.goto(path);
+    await expect(page.getByRole('heading', { name: 'Aprovar post' })).toBeVisible();
   });
 });

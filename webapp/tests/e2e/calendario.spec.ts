@@ -15,7 +15,15 @@ import {
   periodLabel,
   todayIn,
 } from '../../src/shared/rules/calendar';
-import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import { E2E_OWNER_DATABASE_URL, E2E_STORAGE_PATH } from './run-env';
 
 /**
@@ -771,81 +779,88 @@ test('menu "Reagendar": o erro de uma abertura não volta na seguinte, depois de
   expect((await savedPost(second.ulid)).version).toBe(1);
 });
 
-test('sem conexão ao mover (arrastar ou menu): o aviso diz o que houve e o que fazer, sem página de erro', async ({
-  page,
-}) => {
-  const year = postYear();
-  const acme = await calendarClient();
-  const caption = `Sem rede ${suffix()}`;
-  const post = await insertPost({
-    clientId: acme.id,
-    caption,
-    scheduledAt: `${year}-03-10T21:00:00Z`,
+test.describe('mover sem conexão', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action não pode ser contornado por
+  // ele; o teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
+
+  test('sem conexão ao mover (arrastar ou menu): o aviso diz o que houve e o que fazer, sem página de erro', async ({
+    page,
+  }) => {
+    const year = postYear();
+    const acme = await calendarClient();
+    const caption = `Sem rede ${suffix()}`;
+    const post = await insertPost({
+      clientId: acme.id,
+      caption,
+      scheduledAt: `${year}-03-10T21:00:00Z`,
+    });
+    await signIn(page, DEMO.gestor.email);
+    await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
+
+    await expectNoServiceWorker(page);
+    // A Server Action (POST na própria página) falha na rede, como no celular sem sinal.
+    await page.route(
+      (url) => url.pathname === '/painel/calendario',
+      async (route) => {
+        if (route.request().method() === 'POST') {
+          await route.abort('internetdisconnected');
+        } else {
+          await route.fallback();
+        }
+      },
+    );
+
+    // Pelo menu: o aviso aparece no diálogo, que continua aberto. O dia digitado é válido: o
+    // campo não é marcado como inválido (o leitor de tela não o anuncia com erro).
+    const handle = board(page).locator(`[data-move-handle="${post.ulid}"]`);
+    await waitForHydration(handle);
+    await handle.click();
+    const dialog = page.getByRole('dialog', { name: 'Reagendar post' });
+    await expect(dialog).toBeVisible();
+    const field = dialog.getByLabel('Novo dia');
+    await field.fill(`${year}-03-18`);
+    // Enviado pelo teclado no botão: ele fica indisponível durante o envio sem largar o foco
+    // (com `disabled`, o foco caía no <body> com o diálogo aberto).
+    const submit = dialog.getByRole('button', { name: 'Mover para este dia' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByText(CALENDAR_MESSAGES.offline)).toBeVisible();
+    await expect(field).not.toHaveAttribute('aria-invalid');
+    await expect(field).toHaveAttribute('aria-describedby', 'reagendar-dia-dica');
+    await expect(dialog.getByTestId('reschedule-error')).toHaveText(CALENDAR_MESSAGES.offline);
+    // A recusa entra numa região viva que já estava no menu (é anunciada) e o foco continua
+    // no botão, dentro do diálogo.
+    await expect(dialog.getByTestId('reschedule-error-region')).toHaveAttribute(
+      'aria-live',
+      'polite',
+    );
+    await expect(submit).toBeFocused();
+    expect(await focusSummary(page)).toEqual({ body: false, inDialog: true });
+    await expect(dialog).toBeVisible();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    // Arrastando: o aviso no alerta vermelho, e o post volta para onde estava (a tela não
+    // recebeu nada do servidor).
+    await dragPostToDay(page, post.ulid, `${year}-03-17`);
+    await expect(page.getByTestId('calendar-error')).toHaveText(CALENDAR_MESSAGES.offline);
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(postInDay(page, post.ulid, `${year}-03-10`)).toBeVisible();
+    expect((await savedPost(post.ulid)).version).toBe(1);
+
+    // Com a conexão de volta, o mesmo gesto move o post.
+    await page.unrouteAll({ behavior: 'wait' });
+    await dragPostToDay(page, post.ulid, `${year}-03-17`);
+    await expect(page.getByTestId('calendar-success')).toHaveText(
+      `“${caption}” foi para ${dmy(year, 3, 17)} 18:00.`,
+    );
+    await expect(postInDay(page, post.ulid, `${year}-03-17`)).toBeVisible();
+    expect((await savedPost(post.ulid)).scheduledAt.toISOString()).toBe(
+      `${year}-03-17T21:00:00.000Z`,
+    );
   });
-  await signIn(page, DEMO.gestor.email);
-  await page.goto(calendarUrl({ cliente: acme.ulid, anchor: `${year}-03-10` }));
-
-  // A Server Action (POST na própria página) falha na rede, como no celular sem sinal.
-  await page.route(
-    (url) => url.pathname === '/painel/calendario',
-    async (route) => {
-      if (route.request().method() === 'POST') {
-        await route.abort('internetdisconnected');
-      } else {
-        await route.fallback();
-      }
-    },
-  );
-
-  // Pelo menu: o aviso aparece no diálogo, que continua aberto. O dia digitado é válido: o
-  // campo não é marcado como inválido (o leitor de tela não o anuncia com erro).
-  const handle = board(page).locator(`[data-move-handle="${post.ulid}"]`);
-  await waitForHydration(handle);
-  await handle.click();
-  const dialog = page.getByRole('dialog', { name: 'Reagendar post' });
-  await expect(dialog).toBeVisible();
-  const field = dialog.getByLabel('Novo dia');
-  await field.fill(`${year}-03-18`);
-  // Enviado pelo teclado no botão: ele fica indisponível durante o envio sem largar o foco
-  // (com `disabled`, o foco caía no <body> com o diálogo aberto).
-  const submit = dialog.getByRole('button', { name: 'Mover para este dia' });
-  await submit.focus();
-  await page.keyboard.press('Enter');
-  await expect(dialog.getByText(CALENDAR_MESSAGES.offline)).toBeVisible();
-  await expect(field).not.toHaveAttribute('aria-invalid');
-  await expect(field).toHaveAttribute('aria-describedby', 'reagendar-dia-dica');
-  await expect(dialog.getByTestId('reschedule-error')).toHaveText(CALENDAR_MESSAGES.offline);
-  // A recusa entra numa região viva que já estava no menu (é anunciada) e o foco continua
-  // no botão, dentro do diálogo.
-  await expect(dialog.getByTestId('reschedule-error-region')).toHaveAttribute(
-    'aria-live',
-    'polite',
-  );
-  await expect(submit).toBeFocused();
-  expect(await focusSummary(page)).toEqual({ body: false, inDialog: true });
-  await expect(dialog).toBeVisible();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-
-  // Arrastando: o aviso no alerta vermelho, e o post volta para onde estava (a tela não
-  // recebeu nada do servidor).
-  await dragPostToDay(page, post.ulid, `${year}-03-17`);
-  await expect(page.getByTestId('calendar-error')).toHaveText(CALENDAR_MESSAGES.offline);
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(postInDay(page, post.ulid, `${year}-03-10`)).toBeVisible();
-  expect((await savedPost(post.ulid)).version).toBe(1);
-
-  // Com a conexão de volta, o mesmo gesto move o post.
-  await page.unrouteAll({ behavior: 'wait' });
-  await dragPostToDay(page, post.ulid, `${year}-03-17`);
-  await expect(page.getByTestId('calendar-success')).toHaveText(
-    `“${caption}” foi para ${dmy(year, 3, 17)} 18:00.`,
-  );
-  await expect(postInDay(page, post.ulid, `${year}-03-17`)).toBeVisible();
-  expect((await savedPost(post.ulid)).scheduledAt.toISOString()).toBe(
-    `${year}-03-17T21:00:00.000Z`,
-  );
 });
 
 test('menu "Reagendar" recusado (o post foi publicado por fora): o foco fica no menu e, ao fechar, vai para o alerta do calendário com a recusa', async ({

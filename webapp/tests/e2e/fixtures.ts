@@ -103,3 +103,23 @@ export async function waitForHydration(locator: Locator): Promise<void> {
 export function isMobile(page: Page): boolean {
   return (page.viewportSize()?.width ?? 1024) < 640;
 }
+
+/**
+ * Premissa dos testes que seguram, trocam ou derrubam requisições com `page.route` num
+ * `test.describe` com `test.use({ serviceWorkers: 'block' })`: nenhum service worker controla a
+ * página nem está registrado nela. Com a página controlada pelo service worker, a requisição pode
+ * sair por fora do `page.route` (o manipulador da rota nem a vê) e o teste falha de vez em quando,
+ * sob carga, longe da causa. Sem o bloqueio (o `test.use` tirado, o teste movido para fora do
+ * bloco), esta conferência falha na hora, dizendo por quê. Chamada com uma tela do sistema já
+ * aberta: o registro sai na hidratação da primeira tela.
+ */
+export async function expectNoServiceWorker(page: Page): Promise<void> {
+  const state = await page.evaluate(async () => ({
+    controlled: navigator.serviceWorker.controller !== null,
+    registrations: (await navigator.serviceWorker.getRegistrations()).length,
+  }));
+  expect(
+    state,
+    'nenhum service worker controla a página nem está registrado: o `page.route` vê as requisições dela',
+  ).toEqual({ controlled: false, registrations: 0 });
+}

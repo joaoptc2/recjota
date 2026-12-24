@@ -5,7 +5,15 @@ import { Redis } from 'ioredis';
 import pg from 'pg';
 import { readZip } from '../helpers/zip';
 import { textContrast } from './contrast-helpers';
-import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
 import { E2E_OWNER_DATABASE_URL, E2E_REDIS_URL, E2E_RUN_NAME } from './run-env';
 
@@ -66,211 +74,6 @@ async function noHorizontalScroll(page: Page): Promise<void> {
     )
     .toBe(0);
 }
-
-test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e exclui de vez: nome errado deixa o erro com o foco no campo, o nome certo passa pelo diálogo e volta à lista com a mensagem, sem o cliente', async ({
-  page,
-}) => {
-  const tag = suffix();
-  // Nome comprido sem espaço no meio: nada pode alargar a tela no celular.
-  const name = `Zz LGPD ${tag} Padaria_Com_Nome_Muito_Comprido_${'x'.repeat(60)}`;
-  const client = await planningClient(name);
-  await login(page, await ownerOfTest('lgpd'));
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(`/painel/clientes/${client.ulid}`);
-
-  const section = page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
-  await expect(
-    section.getByText('Exportar tudo que o sistema guarda sobre este cliente, ou apagar de vez.'),
-  ).toBeVisible();
-  await noHorizontalScroll(page);
-
-  // Exportar: enquanto o servidor não responde (a resposta fica segurada), o botão diz
-  // "Gerando o .zip…", fica ocupado e continua com o foco; depois o navegador baixa o arquivo
-  // com o nome do servidor e o botão volta, ainda com o foco.
-  const exportButton = section.getByRole('button', { name: 'Exportar dados (.zip)' });
-  await waitForHydration(exportButton);
-  const download = await oneExportAtATime(async (): Promise<Download> => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await page.route('**/exportar-dados', async (route) => {
-      await held;
-      await route.continue();
-    });
-    try {
-      const downloadPromise = page.waitForEvent('download');
-      await exportButton.click();
-      const generating = section.getByRole('button', { name: 'Gerando o .zip…' });
-      await expect(generating).toBeVisible();
-      await expect(generating).toHaveAttribute('aria-busy', 'true');
-      await expect(generating).toHaveAttribute('aria-disabled', 'true');
-      await expect(generating).toBeFocused();
-      release();
-      return await finished(await downloadPromise);
-    } finally {
-      release();
-      await page.unrouteAll({ behavior: 'wait' });
-    }
-  });
-  const slug = `zz-lgpd-${tag}-padaria-com-nome-muito-comprido-${'x'.repeat(60)}`;
-  expect(download.suggestedFilename()).toMatch(new RegExp(`^dados-${slug}-\\d{8}-\\d{6}\\.zip$`));
-  const zip = readZip(await readFile(await download.path()));
-  for (const file of [
-    'cliente.json',
-    'posts.json',
-    'pessoas.json',
-    'auditoria.json',
-    'LEIA-ME.txt',
-  ]) {
-    expect(zip.has(file), file).toBe(true);
-  }
-  expect(zip.json<{ name: string; ulid: string }>('cliente.json')).toMatchObject({
-    name,
-    ulid: client.ulid,
-  });
-  await expect(section.getByTestId('client-export-feedback')).toHaveText(
-    'O download do .zip começou. Confira a pasta de downloads do aparelho.',
-  );
-  await expect(exportButton).toBeFocused();
-
-  // Contraste nos dois temas: o aviso em vermelho e o botão de perigo; o diálogo (a pergunta e o
-  // botão de perigo dele); e o erro do campo (enviar vazio passa pelo diálogo e volta com o erro).
-  const form = section.getByTestId('client-delete-form');
-  const deleteButton = form.getByRole('button', { name: 'Excluir definitivamente' });
-  const warning = form.getByText('Exclusão definitiva: posts, mídias, relatórios');
-  const dialog = page.getByRole('dialog', { name: 'Excluir definitivamente' });
-  const question = dialog.getByText(`Excluir ${name} e TODOS os seus dados? Não há como desfazer.`);
-  const confirm = dialog.getByRole('button', { name: 'Excluir definitivamente' });
-  const emptyError = form.getByText(
-    'Digite o nome do cliente no campo para confirmar a exclusão definitiva.',
-  );
-  for (const scheme of ['dark', 'light'] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.goto(`/painel/clientes/${client.ulid}`);
-    if (scheme === 'dark') {
-      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-    } else {
-      await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
-    }
-    await waitForHydration(deleteButton);
-    const measure = async (label: string, locator: typeof warning) => {
-      const ratio = await textContrast(locator);
-      expect(
-        ratio,
-        `contraste do ${label} (${scheme}): ${ratio.toFixed(2)}`,
-      ).toBeGreaterThanOrEqual(4.5);
-    };
-    await measure('botão', deleteButton);
-    await measure('aviso', warning);
-    // Com o diálogo aberto, o resto da página sai da árvore de acessibilidade (aria-hidden).
-    await deleteButton.click();
-    await expect(dialog).toBeVisible();
-    await measure('pergunta do diálogo', question);
-    await measure('botão do diálogo', confirm);
-    await confirm.click();
-    await expect(emptyError).toBeVisible();
-    await measure('erro do campo', emptyError);
-  }
-  await page.goto(`/painel/clientes/${client.ulid}`);
-  await noHorizontalScroll(page);
-
-  // Cancelar o diálogo (clique e Esc): nada acontece e o foco volta ao botão na hora — a trilha
-  // do foco nunca passa pelo <body>, nem por um instante.
-  const field = form.getByLabel('Digite o nome do cliente para confirmar');
-  await waitForHydration(deleteButton);
-  await expect(field).toHaveAttribute('placeholder', name);
-  await expect(field).toHaveAttribute('maxlength', '255');
-  await deleteButton.click();
-  await expect(dialog).toBeVisible();
-  await expect(question).toBeVisible();
-  await expect.poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
-  let trail = await trackFocus(page);
-  await dialog.getByRole('button', { name: 'Cancelar' }).click();
-  await expect(dialog).toBeHidden();
-  await expect(deleteButton).toBeFocused();
-  expect(await trail(), 'foco ao cancelar').not.toContain('BODY');
-  await deleteButton.press('Enter');
-  await expect(dialog).toBeVisible();
-  trail = await trackFocus(page);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(deleteButton).toBeFocused();
-  expect(await trail(), 'foco no Esc').not.toContain('BODY');
-  await expect(page).toHaveURL(new RegExp(`/painel/clientes/${client.ulid}$`));
-  // O Radix ainda devolve o foco depois de fechar, num `setTimeout`: o foco que a pessoa pôs em
-  // outro lugar nesse intervalo fica lá. Fechar e mudar o foco na mesma tarefa, e esperar a fila de
-  // tarefas da página andar (um `setTimeout(0)` dela, sem relógio) antes de conferir.
-  // (O id antes de abrir: com o diálogo aberto, o resto da página sai da árvore de acessibilidade.)
-  const fieldId = (await field.getAttribute('id')) ?? '';
-  expect(fieldId).not.toBe('');
-  await deleteButton.click();
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Cancelar' }).evaluate((cancel, id) => {
-    (cancel as HTMLButtonElement).click();
-    document.getElementById(id)?.focus();
-  }, fieldId);
-  await expect(dialog).toBeHidden();
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  await expect(field).toBeFocused();
-
-  // Nome errado: a mensagem do Laravel no campo, que recebe o foco.
-  await field.fill(name.toUpperCase());
-  await deleteButton.click();
-  await confirm.click();
-  const mismatch =
-    'Digite o nome do cliente exatamente como aparece para confirmar a exclusão definitiva.';
-  await expect(form.getByText(mismatch)).toBeVisible();
-  // Uma vez só, junto do campo (no Laravel saía também no alerta do topo, TELAS-219).
-  await expect(page.getByText(mismatch)).toHaveCount(1);
-  await expect(field).toBeFocused();
-  await expect(field).toHaveAttribute('aria-invalid', 'true');
-  await expect(field).toHaveValue(name.toUpperCase());
-  await noHorizontalScroll(page);
-
-  // Nome certo, pelo teclado (Enter no campo abre o diálogo). Enquanto a exclusão não responde
-  // (segurada), o botão diz "Excluindo…", ocupado e ainda focável, e o foco fica no campo de onde
-  // veio o Enter; depois, a lista com a mensagem.
-  let releaseDelete = () => {};
-  const heldDelete = new Promise<void>((resolve) => {
-    releaseDelete = resolve;
-  });
-  await page.route(`**/painel/clientes/${client.ulid}`, async (route) => {
-    const request = route.request();
-    if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) {
-      await heldDelete;
-    }
-    await route.continue();
-  });
-  try {
-    await field.fill(name);
-    await field.press('Enter');
-    await expect(dialog).toBeVisible();
-    await confirm.click();
-    const deleting = form.getByRole('button', { name: 'Excluindo…' });
-    await expect(deleting).toBeVisible();
-    await expect(deleting).toHaveAttribute('aria-busy', 'true');
-    await expect(field).toBeFocused();
-    await deleting.focus();
-    await expect(deleting).toBeFocused();
-    releaseDelete();
-    await expect(page).toHaveURL(/\/painel\/clientes\?retorno=/);
-  } finally {
-    releaseDelete();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
-  const notice = page.getByTestId('page-feedback');
-  await expect(notice).toContainText(
-    `Cliente "${name}" excluído definitivamente: 0 arquivo(s) e 0 usuário(s) do portal removidos. Isto não pode ser desfeito.`,
-  );
-  await expect(notice).toBeFocused();
-  await expect(page.getByRole('link', { name })).toHaveCount(0);
-  await noHorizontalScroll(page);
-
-  // A página do cliente excluído não existe mais.
-  const gone = await page.goto(`/painel/clientes/${client.ulid}`);
-  expect(gone?.status()).toBe(404);
-});
 
 /**
  * Enche o limite de exportações da pessoa (5 em 10 min, `RATE_LIMITS.clientExport`) direto no
@@ -377,90 +180,308 @@ test('gestor vê "Exportar dados (.zip)" e não vê a exclusão; criador não v�
   await expect(page.getByText('Exportar dados (.zip)')).toHaveCount(0);
 });
 
-test('duas abas exportando ao mesmo tempo: cada uma recebe o próprio aviso de download, sem uma apagar o da outra (cookie por envio)', async ({
-  page,
-  context,
-}) => {
-  test.setTimeout(90_000);
-  const first = await planningClient(`Zz LGPD aba 1 ${suffix()}`);
-  const second = await planningClient(`Zz LGPD aba 2 ${suffix()}`);
-  await login(page, await ownerOfTest('lgpd'));
-  await expect(page).toHaveURL(/\/painel$/);
-  // A segunda aba, na mesma sessão (os cookies são os mesmos, como duas abas do navegador).
-  const other = await context.newPage();
-  const tabs = [
-    { page, client: first },
-    { page: other, client: second },
-  ];
-  for (const tab of tabs) {
-    await tab.page.goto(`/painel/clientes/${tab.client.ulid}`);
-  }
+test.describe('exportação e exclusão com o envio segurado', () => {
+  // Sem o service worker: o `page.route` que segura a exportação e a Server Action da exclusão
+  // não pode ser contornado por ele; cada teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  // Segura os dois envios nativos até os dois chegarem e solta os dois juntos: as respostas
-  // gravam o cookie de início quase ao mesmo tempo (antes, um cookie só para todas as abas: a
-  // segunda resposta trocava o valor e a primeira aba ficava em "Gerando o .zip…" sem o aviso).
-  //
-  // O clique **não** é esperado antes de soltar: quando o envio nativo começa ainda dentro do
-  // clique (a pré-checagem respondeu rápido), o Playwright faz o `click()` esperar a navegação do
-  // envio — que está segura aqui até as duas chegarem. Esperar o clique da segunda aba antes de
-  // soltar travava o teste até estourar o tempo, com a vez das exportações presa (revisão E3,
-  // E2E-LGPD-DUAS-ABAS-CORRIDA). Espera-se o envio da aba chegar à rota; os cliques terminam
-  // depois de soltar.
-  let releaseAll = () => {};
-  const released = new Promise<void>((resolve) => {
-    releaseAll = resolve;
-  });
-  let held = 0;
-  const hold = async (route: import('@playwright/test').Route) => {
-    const request = route.request();
-    if (request.method() === 'POST' && request.headers()['x-recjota-export-check'] === undefined) {
-      held += 1;
-      await released;
-    }
-    await route.continue();
-  };
-  const clicks: Array<Promise<void>> = [];
-  try {
-    await oneExportAtATime(async () => {
-      const downloads: Array<Promise<Download>> = [];
-      for (const [index, tab] of tabs.entries()) {
-        await tab.page.route('**/exportar-dados', hold);
-        const button = tab.page
-          .getByRole('region', { name: 'Dados do cliente (LGPD)' })
-          .getByRole('button', { name: 'Exportar dados (.zip)' });
-        await waitForHydration(button);
-        downloads.push(tab.page.waitForEvent('download', { timeout: 30_000 }));
-        clicks.push(button.click());
-        await expect.poll(() => held, { timeout: 15_000 }).toBe(index + 1);
+  test('owner exporta o .zip (dados-{slug}-AAAAMMDD-HHMMSS.zip com os JSON) e exclui de vez: nome errado deixa o erro com o foco no campo, o nome certo passa pelo diálogo e volta à lista com a mensagem, sem o cliente', async ({
+    page,
+  }) => {
+    const tag = suffix();
+    // Nome comprido sem espaço no meio: nada pode alargar a tela no celular.
+    const name = `Zz LGPD ${tag} Padaria_Com_Nome_Muito_Comprido_${'x'.repeat(60)}`;
+    const client = await planningClient(name);
+    await login(page, await ownerOfTest('lgpd'));
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(`/painel/clientes/${client.ulid}`);
+
+    const section = page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
+    await expect(
+      section.getByText('Exportar tudo que o sistema guarda sobre este cliente, ou apagar de vez.'),
+    ).toBeVisible();
+    await noHorizontalScroll(page);
+
+    // Exportar: enquanto o servidor não responde (a resposta fica segurada), o botão diz
+    // "Gerando o .zip…", fica ocupado e continua com o foco; depois o navegador baixa o arquivo
+    // com o nome do servidor e o botão volta, ainda com o foco.
+    const exportButton = section.getByRole('button', { name: 'Exportar dados (.zip)' });
+    await waitForHydration(exportButton);
+    const download = await oneExportAtATime(async (): Promise<Download> => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await expectNoServiceWorker(page);
+      await page.route('**/exportar-dados', async (route) => {
+        await held;
+        await route.continue();
+      });
+      try {
+        const downloadPromise = page.waitForEvent('download');
+        await exportButton.click();
+        const generating = section.getByRole('button', { name: 'Gerando o .zip…' });
+        await expect(generating).toBeVisible();
+        await expect(generating).toHaveAttribute('aria-busy', 'true');
+        await expect(generating).toHaveAttribute('aria-disabled', 'true');
+        await expect(generating).toBeFocused();
+        release();
+        return await finished(await downloadPromise);
+      } finally {
+        release();
+        await page.unrouteAll({ behavior: 'wait' });
       }
-      releaseAll();
-      await Promise.all(clicks);
-      const files = await Promise.all(downloads);
-      expect(files.map((file) => file.suggestedFilename()).sort()).toEqual([
-        expect.stringMatching(/^dados-zz-lgpd-aba-1-.+\.zip$/),
-        expect.stringMatching(/^dados-zz-lgpd-aba-2-.+\.zip$/),
-      ]);
-      await Promise.all(files.map(finished));
     });
-    for (const tab of tabs) {
-      const section = tab.page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
-      await expect(section.getByTestId('client-export-feedback')).toHaveText(
-        'O download do .zip começou. Confira a pasta de downloads do aparelho.',
-        { timeout: 10_000 },
-      );
-      await expect(section.getByRole('button', { name: 'Exportar dados (.zip)' })).toBeFocused();
+    const slug = `zz-lgpd-${tag}-padaria-com-nome-muito-comprido-${'x'.repeat(60)}`;
+    expect(download.suggestedFilename()).toMatch(new RegExp(`^dados-${slug}-\\d{8}-\\d{6}\\.zip$`));
+    const zip = readZip(await readFile(await download.path()));
+    for (const file of [
+      'cliente.json',
+      'posts.json',
+      'pessoas.json',
+      'auditoria.json',
+      'LEIA-ME.txt',
+    ]) {
+      expect(zip.has(file), file).toBe(true);
     }
-    // Cada aba apagou o próprio cookie de início.
-    const left = (await context.cookies()).filter((cookie) =>
-      cookie.name.startsWith('rj_export_started'),
+    expect(zip.json<{ name: string; ulid: string }>('cliente.json')).toMatchObject({
+      name,
+      ulid: client.ulid,
+    });
+    await expect(section.getByTestId('client-export-feedback')).toHaveText(
+      'O download do .zip começou. Confira a pasta de downloads do aparelho.',
     );
-    expect(left).toEqual([]);
-  } finally {
-    releaseAll();
-    await Promise.allSettled(clicks);
-    for (const tab of tabs) {
-      await tab.page.unrouteAll({ behavior: 'wait' });
+    await expect(exportButton).toBeFocused();
+
+    // Contraste nos dois temas: o aviso em vermelho e o botão de perigo; o diálogo (a pergunta e o
+    // botão de perigo dele); e o erro do campo (enviar vazio passa pelo diálogo e volta com o erro).
+    const form = section.getByTestId('client-delete-form');
+    const deleteButton = form.getByRole('button', { name: 'Excluir definitivamente' });
+    const warning = form.getByText('Exclusão definitiva: posts, mídias, relatórios');
+    const dialog = page.getByRole('dialog', { name: 'Excluir definitivamente' });
+    const question = dialog.getByText(
+      `Excluir ${name} e TODOS os seus dados? Não há como desfazer.`,
+    );
+    const confirm = dialog.getByRole('button', { name: 'Excluir definitivamente' });
+    const emptyError = form.getByText(
+      'Digite o nome do cliente no campo para confirmar a exclusão definitiva.',
+    );
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.goto(`/painel/clientes/${client.ulid}`);
+      if (scheme === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+      }
+      await waitForHydration(deleteButton);
+      const measure = async (label: string, locator: typeof warning) => {
+        const ratio = await textContrast(locator);
+        expect(
+          ratio,
+          `contraste do ${label} (${scheme}): ${ratio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      };
+      await measure('botão', deleteButton);
+      await measure('aviso', warning);
+      // Com o diálogo aberto, o resto da página sai da árvore de acessibilidade (aria-hidden).
+      await deleteButton.click();
+      await expect(dialog).toBeVisible();
+      await measure('pergunta do diálogo', question);
+      await measure('botão do diálogo', confirm);
+      await confirm.click();
+      await expect(emptyError).toBeVisible();
+      await measure('erro do campo', emptyError);
     }
-    await other.close();
-  }
+    await page.goto(`/painel/clientes/${client.ulid}`);
+    await noHorizontalScroll(page);
+
+    // Cancelar o diálogo (clique e Esc): nada acontece e o foco volta ao botão na hora — a trilha
+    // do foco nunca passa pelo <body>, nem por um instante.
+    const field = form.getByLabel('Digite o nome do cliente para confirmar');
+    await waitForHydration(deleteButton);
+    await expect(field).toHaveAttribute('placeholder', name);
+    await expect(field).toHaveAttribute('maxlength', '255');
+    await deleteButton.click();
+    await expect(dialog).toBeVisible();
+    await expect(question).toBeVisible();
+    await expect.poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    let trail = await trackFocus(page);
+    await dialog.getByRole('button', { name: 'Cancelar' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(deleteButton).toBeFocused();
+    expect(await trail(), 'foco ao cancelar').not.toContain('BODY');
+    await deleteButton.press('Enter');
+    await expect(dialog).toBeVisible();
+    trail = await trackFocus(page);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(deleteButton).toBeFocused();
+    expect(await trail(), 'foco no Esc').not.toContain('BODY');
+    await expect(page).toHaveURL(new RegExp(`/painel/clientes/${client.ulid}$`));
+    // O Radix ainda devolve o foco depois de fechar, num `setTimeout`: o foco que a pessoa pôs em
+    // outro lugar nesse intervalo fica lá. Fechar e mudar o foco na mesma tarefa, e esperar a fila de
+    // tarefas da página andar (um `setTimeout(0)` dela, sem relógio) antes de conferir.
+    // (O id antes de abrir: com o diálogo aberto, o resto da página sai da árvore de acessibilidade.)
+    const fieldId = (await field.getAttribute('id')) ?? '';
+    expect(fieldId).not.toBe('');
+    await deleteButton.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancelar' }).evaluate((cancel, id) => {
+      (cancel as HTMLButtonElement).click();
+      document.getElementById(id)?.focus();
+    }, fieldId);
+    await expect(dialog).toBeHidden();
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await expect(field).toBeFocused();
+
+    // Nome errado: a mensagem do Laravel no campo, que recebe o foco.
+    await field.fill(name.toUpperCase());
+    await deleteButton.click();
+    await confirm.click();
+    const mismatch =
+      'Digite o nome do cliente exatamente como aparece para confirmar a exclusão definitiva.';
+    await expect(form.getByText(mismatch)).toBeVisible();
+    // Uma vez só, junto do campo (no Laravel saía também no alerta do topo, TELAS-219).
+    await expect(page.getByText(mismatch)).toHaveCount(1);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(field).toHaveValue(name.toUpperCase());
+    await noHorizontalScroll(page);
+
+    // Nome certo, pelo teclado (Enter no campo abre o diálogo). Enquanto a exclusão não responde
+    // (segurada), o botão diz "Excluindo…", ocupado e ainda focável, e o foco fica no campo de onde
+    // veio o Enter; depois, a lista com a mensagem.
+    let releaseDelete = () => {};
+    const heldDelete = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    await page.route(`**/painel/clientes/${client.ulid}`, async (route) => {
+      const request = route.request();
+      if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) {
+        await heldDelete;
+      }
+      await route.continue();
+    });
+    try {
+      await field.fill(name);
+      await field.press('Enter');
+      await expect(dialog).toBeVisible();
+      await confirm.click();
+      const deleting = form.getByRole('button', { name: 'Excluindo…' });
+      await expect(deleting).toBeVisible();
+      await expect(deleting).toHaveAttribute('aria-busy', 'true');
+      await expect(field).toBeFocused();
+      await deleting.focus();
+      await expect(deleting).toBeFocused();
+      releaseDelete();
+      await expect(page).toHaveURL(/\/painel\/clientes\?retorno=/);
+    } finally {
+      releaseDelete();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+    const notice = page.getByTestId('page-feedback');
+    await expect(notice).toContainText(
+      `Cliente "${name}" excluído definitivamente: 0 arquivo(s) e 0 usuário(s) do portal removidos. Isto não pode ser desfeito.`,
+    );
+    await expect(notice).toBeFocused();
+    await expect(page.getByRole('link', { name })).toHaveCount(0);
+    await noHorizontalScroll(page);
+
+    // A página do cliente excluído não existe mais.
+    const gone = await page.goto(`/painel/clientes/${client.ulid}`);
+    expect(gone?.status()).toBe(404);
+  });
+
+  test('duas abas exportando ao mesmo tempo: cada uma recebe o próprio aviso de download, sem uma apagar o da outra (cookie por envio)', async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(90_000);
+    const first = await planningClient(`Zz LGPD aba 1 ${suffix()}`);
+    const second = await planningClient(`Zz LGPD aba 2 ${suffix()}`);
+    await login(page, await ownerOfTest('lgpd'));
+    await expect(page).toHaveURL(/\/painel$/);
+    // A segunda aba, na mesma sessão (os cookies são os mesmos, como duas abas do navegador).
+    const other = await context.newPage();
+    const tabs = [
+      { page, client: first },
+      { page: other, client: second },
+    ];
+    for (const tab of tabs) {
+      await tab.page.goto(`/painel/clientes/${tab.client.ulid}`);
+      await expectNoServiceWorker(tab.page);
+    }
+
+    // Segura os dois envios nativos até os dois chegarem e solta os dois juntos: as respostas
+    // gravam o cookie de início quase ao mesmo tempo (antes, um cookie só para todas as abas: a
+    // segunda resposta trocava o valor e a primeira aba ficava em "Gerando o .zip…" sem o aviso).
+    //
+    // O clique **não** é esperado antes de soltar: quando o envio nativo começa ainda dentro do
+    // clique (a pré-checagem respondeu rápido), o Playwright faz o `click()` esperar a navegação do
+    // envio — que está segura aqui até as duas chegarem. Esperar o clique da segunda aba antes de
+    // soltar travava o teste até estourar o tempo, com a vez das exportações presa (revisão E3,
+    // E2E-LGPD-DUAS-ABAS-CORRIDA). Espera-se o envio da aba chegar à rota; os cliques terminam
+    // depois de soltar.
+    let releaseAll = () => {};
+    const released = new Promise<void>((resolve) => {
+      releaseAll = resolve;
+    });
+    let held = 0;
+    const hold = async (route: import('@playwright/test').Route) => {
+      const request = route.request();
+      if (
+        request.method() === 'POST' &&
+        request.headers()['x-recjota-export-check'] === undefined
+      ) {
+        held += 1;
+        await released;
+      }
+      await route.continue();
+    };
+    const clicks: Array<Promise<void>> = [];
+    try {
+      await oneExportAtATime(async () => {
+        const downloads: Array<Promise<Download>> = [];
+        for (const [index, tab] of tabs.entries()) {
+          await tab.page.route('**/exportar-dados', hold);
+          const button = tab.page
+            .getByRole('region', { name: 'Dados do cliente (LGPD)' })
+            .getByRole('button', { name: 'Exportar dados (.zip)' });
+          await waitForHydration(button);
+          downloads.push(tab.page.waitForEvent('download', { timeout: 30_000 }));
+          clicks.push(button.click());
+          await expect.poll(() => held, { timeout: 15_000 }).toBe(index + 1);
+        }
+        releaseAll();
+        await Promise.all(clicks);
+        const files = await Promise.all(downloads);
+        expect(files.map((file) => file.suggestedFilename()).sort()).toEqual([
+          expect.stringMatching(/^dados-zz-lgpd-aba-1-.+\.zip$/),
+          expect.stringMatching(/^dados-zz-lgpd-aba-2-.+\.zip$/),
+        ]);
+        await Promise.all(files.map(finished));
+      });
+      for (const tab of tabs) {
+        const section = tab.page.getByRole('region', { name: 'Dados do cliente (LGPD)' });
+        await expect(section.getByTestId('client-export-feedback')).toHaveText(
+          'O download do .zip começou. Confira a pasta de downloads do aparelho.',
+          { timeout: 10_000 },
+        );
+        await expect(section.getByRole('button', { name: 'Exportar dados (.zip)' })).toBeFocused();
+      }
+      // Cada aba apagou o próprio cookie de início.
+      const left = (await context.cookies()).filter((cookie) =>
+        cookie.name.startsWith('rj_export_started'),
+      );
+      expect(left).toEqual([]);
+    } finally {
+      releaseAll();
+      await Promise.allSettled(clicks);
+      for (const tab of tabs) {
+        await tab.page.unrouteAll({ behavior: 'wait' });
+      }
+      await other.close();
+    }
+  });
 });

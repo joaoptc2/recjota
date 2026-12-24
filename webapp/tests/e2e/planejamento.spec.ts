@@ -1,7 +1,16 @@
 import type { Page, Route } from '@playwright/test';
 import { ulid as newUlid } from 'ulid';
 import { addDays, dayKey, isoWeekday } from '../../src/shared/rules/calendar';
-import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  E2E_USERS,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import {
   expectNoHorizontalOverflow,
   futureYear,
@@ -422,75 +431,82 @@ async function insertEvent(clientId: number, title: string, startsAt: string): P
   });
 }
 
-test('sem conexão: "Criar campanha" e "Excluir evento" mostram o aviso junto do botão, com o que foi preenchido e o foco; com a rede de volta, o aviso que chega pela URL recebe o foco (B-19, B-22)', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Sem conexão planejamento e2e ${tag}`);
-  const year = futureYear();
-  const name = `Campanha sem rede ${tag}`;
-  await signIn(page, DEMO.gestor.email);
-  await page.goto(`/painel/campanhas/nova?cliente=${client.ulid}`);
-  const nameField = page.getByLabel('Nome');
-  await waitForHydration(nameField);
-  await nameField.fill(name);
-  await page.getByLabel('Objetivo (opcional)').fill('Objetivo digitado sem rede');
-  await page.getByLabel('Início (opcional)').fill(`${year}-06-01`);
+test.describe('campanha e evento sem conexão', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action não pode ser contornado por
+  // ele; o teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  await page.route((url) => url.pathname === '/painel/campanhas/nova', offline);
-  const create = page.getByRole('button', { name: 'Criar campanha' });
-  await create.click();
-  const lost = page.getByTestId('action-connection-lost');
-  await expect(lost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
-  );
-  await expect(lost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(page.getByLabel('Nome')).toHaveValue(name);
-  await expect(page.getByLabel('Objetivo (opcional)')).toHaveValue('Objetivo digitado sem rede');
-  await expect(page.getByLabel('Início (opcional)')).toHaveValue(`${year}-06-01`);
-  await expect(page.getByLabel('Cliente')).toHaveValue(client.ulid);
-  await expectNoHorizontalOverflow(page);
-  expect(await campaignByName(name)).toBeNull();
-  await page.unrouteAll({ behavior: 'wait' });
+  test('sem conexão: "Criar campanha" e "Excluir evento" mostram o aviso junto do botão, com o que foi preenchido e o foco; com a rede de volta, o aviso que chega pela URL recebe o foco (B-19, B-22)', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Sem conexão planejamento e2e ${tag}`);
+    const year = futureYear();
+    const name = `Campanha sem rede ${tag}`;
+    await signIn(page, DEMO.gestor.email);
+    await page.goto(`/painel/campanhas/nova?cliente=${client.ulid}`);
+    const nameField = page.getByLabel('Nome');
+    await waitForHydration(nameField);
+    await nameField.fill(name);
+    await page.getByLabel('Objetivo (opcional)').fill('Objetivo digitado sem rede');
+    await page.getByLabel('Início (opcional)').fill(`${year}-06-01`);
 
-  // Com a rede de volta, pelo teclado: a lista chega com o aviso, que recebe o foco.
-  await create.focus();
-  await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(new RegExp(`/painel/campanhas\\?cliente=${client.ulid}`));
-  await expect(page.getByTestId('page-success')).toContainText('Campanha criada.');
-  await expect(page.getByTestId('page-feedback')).toBeFocused();
-  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
-  expect(await campaignByName(name)).not.toBeNull();
+    await expectNoServiceWorker(page);
+    await page.route((url) => url.pathname === '/painel/campanhas/nova', offline);
+    const create = page.getByRole('button', { name: 'Criar campanha' });
+    await create.click();
+    const lost = page.getByTestId('action-connection-lost');
+    await expect(lost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
+    );
+    await expect(lost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(page.getByLabel('Nome')).toHaveValue(name);
+    await expect(page.getByLabel('Objetivo (opcional)')).toHaveValue('Objetivo digitado sem rede');
+    await expect(page.getByLabel('Início (opcional)')).toHaveValue(`${year}-06-01`);
+    await expect(page.getByLabel('Cliente')).toHaveValue(client.ulid);
+    await expectNoHorizontalOverflow(page);
+    expect(await campaignByName(name)).toBeNull();
+    await page.unrouteAll({ behavior: 'wait' });
 
-  // "Excluir evento" sem conexão: o diálogo continua aberto com o aviso, que recebe o foco.
-  const title = `Evento sem rede ${tag}`;
-  const eventUlid = await insertEvent(client.id, title, `${year}-03-12T03:00:00Z`);
-  const eventPath = `/painel/calendario/eventos/${eventUlid}`;
-  await page.goto(eventPath);
-  const remove = page.getByRole('button', { name: 'Excluir evento' });
-  await waitForHydration(remove);
-  await remove.click();
-  const dialog = page.getByRole('dialog', { name: /^Excluir o evento/ });
-  await page.route((url) => url.pathname === eventPath, offline);
-  await dialog.getByRole('button', { name: 'Excluir evento' }).click();
-  const dialogLost = dialog.getByTestId('action-connection-lost');
-  await expect(dialogLost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o evento foi excluído.',
-  );
-  await expect(dialogLost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectNoHorizontalOverflow(page);
-  expect((await eventByTitle(title))?.deleted_at).toBeNull();
-  await page.unrouteAll({ behavior: 'wait' });
+    // Com a rede de volta, pelo teclado: a lista chega com o aviso, que recebe o foco.
+    await create.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`/painel/campanhas\\?cliente=${client.ulid}`));
+    await expect(page.getByTestId('page-success')).toContainText('Campanha criada.');
+    await expect(page.getByTestId('page-feedback')).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    expect(await campaignByName(name)).not.toBeNull();
 
-  const confirm = dialog.getByRole('button', { name: 'Excluir evento' });
-  await confirm.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByTestId('page-success')).toContainText('Evento excluído do calendário.');
-  await expect(page.getByTestId('page-feedback')).toBeFocused();
-  expect((await eventByTitle(title))?.deleted_at).not.toBeNull();
+    // "Excluir evento" sem conexão: o diálogo continua aberto com o aviso, que recebe o foco.
+    const title = `Evento sem rede ${tag}`;
+    const eventUlid = await insertEvent(client.id, title, `${year}-03-12T03:00:00Z`);
+    const eventPath = `/painel/calendario/eventos/${eventUlid}`;
+    await page.goto(eventPath);
+    const remove = page.getByRole('button', { name: 'Excluir evento' });
+    await waitForHydration(remove);
+    await remove.click();
+    const dialog = page.getByRole('dialog', { name: /^Excluir o evento/ });
+    await page.route((url) => url.pathname === eventPath, offline);
+    await dialog.getByRole('button', { name: 'Excluir evento' }).click();
+    const dialogLost = dialog.getByTestId('action-connection-lost');
+    await expect(dialogLost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o evento foi excluído.',
+    );
+    await expect(dialogLost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    expect((await eventByTitle(title))?.deleted_at).toBeNull();
+    await page.unrouteAll({ behavior: 'wait' });
+
+    const confirm = dialog.getByRole('button', { name: 'Excluir evento' });
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('page-success')).toContainText('Evento excluído do calendário.');
+    await expect(page.getByTestId('page-feedback')).toBeFocused();
+    expect((await eventByTitle(title))?.deleted_at).not.toBeNull();
+  });
 });
 
 test('o aviso que chega pela URL (salvar campanha, registrar briefing, criar e salvar evento) recebe o foco, em vez de o foco cair no <body> (B-22)', async ({

@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { clientUser } from './approval-helpers';
 import { strokeContrast, textContrast } from './contrast-helpers';
-import { DEMO, expect, login, test, waitForHydration } from './fixtures';
+import { DEMO, expect, expectNoServiceWorker, login, test, waitForHydration } from './fixtures';
 import { planningClient, suffix } from './planning-helpers';
 
 /**
@@ -19,6 +19,7 @@ async function holdScreen(page: Page, path: string): Promise<{ release: () => vo
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+  await expectNoServiceWorker(page);
   await page.route(
     (url) => url.pathname === path,
     async (route) => {
@@ -43,78 +44,84 @@ async function expectWaiting(item: Locator): Promise<void> {
   expect(await textContrast(item), 'contraste do item esperando').toBeGreaterThanOrEqual(4.5);
 }
 
-for (const scheme of ['light', 'dark'] as const) {
-  test(`menu com o servidor lento (${scheme}): o item tocado mostra a espera (ocupado, indicador no lugar do ícone, foco nele) até a tela nova chegar; no celular a gaveta fica aberta até lá`, async ({
+test.describe('menu com a tela nova segurada', () => {
+  // Sem o service worker: o `page.route` que segura a tela nova (RSC) não pode ser contornado por
+  // ele; cada teste confere com `expectNoServiceWorker` (em `holdScreen`).
+  test.use({ serviceWorkers: 'block' });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`menu com o servidor lento (${scheme}): o item tocado mostra a espera (ocupado, indicador no lugar do ícone, foco nele) até a tela nova chegar; no celular a gaveta fica aberta até lá`, async ({
+      page,
+      isMobile,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await login(page, DEMO.owner.email);
+      await expect(page).toHaveURL(/\/painel$/);
+
+      const screen = await holdScreen(page, '/painel/relatorios');
+      try {
+        let item: Locator;
+        if (isMobile) {
+          const open = page.getByRole('button', { name: 'Abrir menu' });
+          await waitForHydration(open);
+          await open.click();
+          const drawer = page.getByRole('dialog');
+          item = drawer.getByRole('navigation', { name: 'Menu' }).getByRole('link', {
+            name: 'Relatórios',
+          });
+        } else {
+          item = page
+            .getByRole('navigation', { name: 'Navegação principal' })
+            .getByRole('link', { name: 'Relatórios' });
+          await waitForHydration(item);
+        }
+        await item.click();
+        await expectWaiting(item);
+        // A tela antiga continua (nada chegou), mas o toque teve resposta.
+        await expect(page).toHaveURL(/\/painel$/);
+        if (isMobile) {
+          await expect(page.getByRole('dialog')).toBeVisible();
+        }
+        screen.release();
+        await page.unrouteAll({ behavior: 'wait' });
+        await expect(page).toHaveURL(/\/painel\/relatorios$/);
+        await expect(page.getByRole('heading', { level: 1, name: 'Relatórios' })).toBeVisible();
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+        // O foco não cai no <body> quando a gaveta fecha.
+        await expect
+          .poll(() => page.evaluate(() => document.activeElement?.tagName ?? 'BODY'))
+          .not.toBe('BODY');
+      } finally {
+        screen.release();
+        await page.unrouteAll({ behavior: 'wait' });
+      }
+    });
+  }
+
+  test('celular: o item da barra inferior também mostra a espera até a tela nova chegar', async ({
     page,
     isMobile,
   }) => {
-    await page.emulateMedia({ colorScheme: scheme });
+    test.skip(!isMobile, 'a barra inferior é do celular');
     await login(page, DEMO.owner.email);
     await expect(page).toHaveURL(/\/painel$/);
-
-    const screen = await holdScreen(page, '/painel/relatorios');
+    const screen = await holdScreen(page, '/painel/calendario');
     try {
-      let item: Locator;
-      if (isMobile) {
-        const open = page.getByRole('button', { name: 'Abrir menu' });
-        await waitForHydration(open);
-        await open.click();
-        const drawer = page.getByRole('dialog');
-        item = drawer.getByRole('navigation', { name: 'Menu' }).getByRole('link', {
-          name: 'Relatórios',
-        });
-      } else {
-        item = page
-          .getByRole('navigation', { name: 'Navegação principal' })
-          .getByRole('link', { name: 'Relatórios' });
-        await waitForHydration(item);
-      }
+      const item = page.getByTestId('bottom-nav').getByRole('link', { name: 'Calendário' });
+      await waitForHydration(item);
       await item.click();
       await expectWaiting(item);
-      // A tela antiga continua (nada chegou), mas o toque teve resposta.
-      await expect(page).toHaveURL(/\/painel$/);
-      if (isMobile) {
-        await expect(page.getByRole('dialog')).toBeVisible();
-      }
       screen.release();
       await page.unrouteAll({ behavior: 'wait' });
-      await expect(page).toHaveURL(/\/painel\/relatorios$/);
-      await expect(page.getByRole('heading', { level: 1, name: 'Relatórios' })).toBeVisible();
-      await expect(page.getByRole('dialog')).toHaveCount(0);
-      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-      // O foco não cai no <body> quando a gaveta fecha.
-      await expect
-        .poll(() => page.evaluate(() => document.activeElement?.tagName ?? 'BODY'))
-        .not.toBe('BODY');
+      await expect(page).toHaveURL(/\/painel\/calendario/);
+      await expect(item).not.toHaveAttribute('aria-busy', 'true');
+      await expect(item).toHaveAttribute('aria-current', 'page');
     } finally {
       screen.release();
       await page.unrouteAll({ behavior: 'wait' });
     }
   });
-}
-
-test('celular: o item da barra inferior também mostra a espera até a tela nova chegar', async ({
-  page,
-  isMobile,
-}) => {
-  test.skip(!isMobile, 'a barra inferior é do celular');
-  await login(page, DEMO.owner.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  const screen = await holdScreen(page, '/painel/calendario');
-  try {
-    const item = page.getByTestId('bottom-nav').getByRole('link', { name: 'Calendário' });
-    await waitForHydration(item);
-    await item.click();
-    await expectWaiting(item);
-    screen.release();
-    await page.unrouteAll({ behavior: 'wait' });
-    await expect(page).toHaveURL(/\/painel\/calendario/);
-    await expect(item).not.toHaveAttribute('aria-busy', 'true');
-    await expect(item).toHaveAttribute('aria-current', 'page');
-  } finally {
-    screen.release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
 });
 
 /**

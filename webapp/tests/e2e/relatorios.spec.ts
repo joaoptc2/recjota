@@ -8,7 +8,7 @@ import { encryptForApp } from './app-crypto';
 import { clientUser, expectFocusInside } from './approval-helpers';
 import { strokeContrast, textContrast } from './contrast-helpers';
 import { agencyUser } from './dashboard-helpers';
-import { expect, isMobile, login, test, waitForHydration } from './fixtures';
+import { expect, expectNoServiceWorker, isMobile, login, test, waitForHydration } from './fixtures';
 import {
   expectNoHorizontalOverflow,
   planningClient,
@@ -213,6 +213,9 @@ async function checkDashboardContrast(page: Page): Promise<void> {
 
 test.describe('Relatórios', () => {
   test.setTimeout(120_000);
+  // Sem o service worker: o `page.route` que segura a troca de período (RSC) não pode ser
+  // contornado por ele; o teste que a segura confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
   test('agência: a coleta do worker vira números, o período muda pelo teclado sem perder o foco, o CSV baixa e a troca de cliente mostra o vazio', async ({
     page,
@@ -271,6 +274,7 @@ test.describe('Relatórios', () => {
     const requested = new Promise<void>((resolve) => {
       arrived = resolve;
     });
+    await expectNoServiceWorker(page);
     await page.route(
       (url) => url.pathname === '/painel/relatorios' && url.searchParams.get('periodo') === '90',
       async (route) => {

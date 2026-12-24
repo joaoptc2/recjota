@@ -1,5 +1,14 @@
 import type { Page, Route } from '@playwright/test';
-import { DEMO, E2E_USERS, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  E2E_USERS,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import {
   expectNoHorizontalOverflow,
   futureYear,
@@ -350,48 +359,57 @@ test('título e nome de cliente longos sem espaço não alargam a tela (quadro e
   await expectNoHorizontalOverflow(page);
 });
 
-test('sem conexão: "Criar tarefa" volta com o que foi preenchido e o aviso junto do botão, com o foco; com a rede de volta, cria (B-19)', async ({
-  page,
-}) => {
-  const tag = suffix();
-  const client = await planningClient(`Tarefas sem rede e2e ${tag}`);
-  const year = futureYear();
-  const title = `Tarefa sem rede ${tag}`;
-  await signIn(page, DEMO.gestor.email);
-  await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
-  const toggle = page.getByRole('button', { name: 'Nova tarefa' });
-  await waitForHydration(toggle);
-  await toggle.click();
-  await page.getByLabel('Título').fill(title);
-  await page.getByLabel('Prazo').fill(`${year}-03-12T18:30`);
-  await page.getByLabel('Prioridade').selectOption('high');
+test.describe('tarefa sem conexão', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action não pode ser contornado por
+  // ele; o teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route((url) => url.pathname === '/painel/tarefas', offline);
-  await page.getByRole('button', { name: 'Criar tarefa' }).click();
-  const lost = page.getByTestId('action-connection-lost');
-  await expect(lost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
-  );
-  await expect(lost).toBeFocused();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expect(page.getByLabel('Título')).toHaveValue(title);
-  await expect(page.getByLabel('Prazo')).toHaveValue(`${year}-03-12T18:30`);
-  await expect(page.getByLabel('Prioridade')).toHaveValue('high');
-  await expectNoHorizontalOverflow(page);
-  expect(
-    await withDatabase(async (db) => {
-      const { rows } = await db.query('select 1 from tasks where title = $1', [title]);
-      return rows.length;
-    }),
-  ).toBe(0);
-  await page.unrouteAll({ behavior: 'wait' });
+  test('sem conexão: "Criar tarefa" volta com o que foi preenchido e o aviso junto do botão, com o foco; com a rede de volta, cria (B-19)', async ({
+    page,
+  }) => {
+    const tag = suffix();
+    const client = await planningClient(`Tarefas sem rede e2e ${tag}`);
+    const year = futureYear();
+    const title = `Tarefa sem rede ${tag}`;
+    await signIn(page, DEMO.gestor.email);
+    await page.goto(`/painel/tarefas?cliente=${client.ulid}`);
+    const toggle = page.getByRole('button', { name: 'Nova tarefa' });
+    await waitForHydration(toggle);
+    await toggle.click();
+    await page.getByLabel('Título').fill(title);
+    await page.getByLabel('Prazo').fill(`${year}-03-12T18:30`);
+    await page.getByLabel('Prioridade').selectOption('high');
 
-  await page.getByRole('button', { name: 'Criar tarefa' }).click();
-  await expect(page.getByTestId('task-success')).toHaveText(`Tarefa “${title}” criada em A fazer.`);
-  await expect(page.getByRole('button', { name: 'Nova tarefa' })).toBeFocused();
-  expect((await savedTask({ title })).priority).toBe('high');
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route((url) => url.pathname === '/painel/tarefas', offline);
+    await page.getByRole('button', { name: 'Criar tarefa' }).click();
+    const lost = page.getByTestId('action-connection-lost');
+    await expect(lost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o cadastro foi feito. O que você preencheu continua aqui.',
+    );
+    await expect(lost).toBeFocused();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expect(page.getByLabel('Título')).toHaveValue(title);
+    await expect(page.getByLabel('Prazo')).toHaveValue(`${year}-03-12T18:30`);
+    await expect(page.getByLabel('Prioridade')).toHaveValue('high');
+    await expectNoHorizontalOverflow(page);
+    expect(
+      await withDatabase(async (db) => {
+        const { rows } = await db.query('select 1 from tasks where title = $1', [title]);
+        return rows.length;
+      }),
+    ).toBe(0);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    await page.getByRole('button', { name: 'Criar tarefa' }).click();
+    await expect(page.getByTestId('task-success')).toHaveText(
+      `Tarefa “${title}” criada em A fazer.`,
+    );
+    await expect(page.getByRole('button', { name: 'Nova tarefa' })).toBeFocused();
+    expect((await savedTask({ title })).priority).toBe('high');
+  });
 });
 
 test('"Todas as tarefas"/"Só as minhas" pelo teclado: o link escolhido continua com o foco (o filtro fica fora do trecho recriado, B-24)', async ({

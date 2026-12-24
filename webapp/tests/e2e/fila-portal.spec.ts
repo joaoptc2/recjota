@@ -11,7 +11,15 @@ import {
   readyPost,
   requireInternalReview,
 } from './approval-helpers';
-import { DEMO, expect, isMobile, login, test, waitForHydration } from './fixtures';
+import {
+  DEMO,
+  expect,
+  expectNoServiceWorker,
+  isMobile,
+  login,
+  test,
+  waitForHydration,
+} from './fixtures';
 import { expectNoHorizontalOverflow, planningClient, suffix } from './planning-helpers';
 
 /**
@@ -232,99 +240,6 @@ test('agência: o seletor mantém o filtro; enviar em "Com ajustes" tira o post 
   await expectNoHorizontalOverflow(page);
 });
 
-test('conversa da fila: a caixa "Interno" continua marcada ao fechar o painel e ao abrir outro post (TELAS-129); sem conexão, o texto e a marca ficam e o foco vai para o aviso', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Interno e2e ${tag}`, [
-    { email: DEMO.gestor.email, role: 'gestor' },
-  ]);
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const first = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Primeiro ${tag}`,
-    status: 'awaiting_client',
-  });
-  const second = await readyPost({
-    clientId: client.id,
-    accountId,
-    caption: `Segundo ${tag}`,
-    status: 'awaiting_client',
-  });
-  await pendingApproval(client.id, first.id);
-  await pendingApproval(client.id, second.id);
-
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(`/painel/aprovacoes?cliente=${client.ulid}`);
-  const firstCard = await card(page, first.ulid);
-  const secondCard = await card(page, second.ulid);
-  const firstToggle = firstCard.getByTestId('queue-toggle');
-  await waitForHydration(firstToggle);
-
-  // Marca "Interno", fecha e reabre: a caixa continua marcada (como o `$comentarioInterno`).
-  await firstToggle.click();
-  const firstInternal = firstCard.getByLabel('Interno — o cliente não vê');
-  await firstInternal.check();
-  await firstToggle.click();
-  await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
-  await firstToggle.click();
-  await expect(firstInternal).toBeChecked();
-
-  // Abrir o outro post fecha este; a caixa do outro painel vem marcada.
-  await secondCard.getByTestId('queue-toggle').click();
-  await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
-  const conversation = secondCard.getByTestId('queue-conversation');
-  const internal = conversation.getByLabel('Interno — o cliente não vê');
-  const body = conversation.getByLabel('Novo comentário');
-  const submit = conversation.getByRole('button', { name: 'Comentar' });
-  await expect(internal).toBeChecked();
-  await waitForHydration(submit);
-
-  // Erro de validação (comentário vazio): a marca continua (APROVACAO-103) e o foco vai ao
-  // campo do comentário, lido com o erro (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
-  await submit.click();
-  await expect(
-    conversation.getByText('Escreva o comentário antes de enviar.').first(),
-  ).toBeVisible();
-  await expect(internal).toBeChecked();
-  await expect(body).toBeFocused();
-  await expect(body).toHaveAccessibleDescription(/Escreva o comentário antes de enviar\./);
-
-  // Sem conexão: o aviso junto do botão recebe o foco; o texto e a marca ficam.
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route((url) => url.pathname === '/painel/aprovacoes', offline);
-  const text = `Só para a equipe ${tag}`;
-  await body.fill(text);
-  await submit.click();
-  const lost = conversation.getByTestId('action-connection-lost');
-  await expect(lost).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
-  );
-  await expect(lost).toBeFocused();
-  await expect(body).toHaveValue(text);
-  await expect(internal).toBeChecked();
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await expectNoHorizontalOverflow(page);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  await submit.click();
-  await expect(
-    conversation.getByText('Comentário interno salvo — o cliente não vê.'),
-  ).toBeVisible();
-  await expect(lost).toHaveCount(0);
-  await expect(submit).toBeFocused();
-  // Depois de gravar, a caixa volta desmarcada (APROVACAO-206) — também no outro cartão.
-  await expect(body).toHaveValue('');
-  await expect(internal).not.toBeChecked();
-  await expect(conversation).toContainText(text);
-  await firstToggle.click();
-  await expect(firstCard.getByLabel('Interno — o cliente não vê')).not.toBeChecked();
-});
-
 test('cliente decide pelo portal e vê a conversa sem os comentários internos; a nota obrigatória fica junto do campo', async ({
   page,
 }) => {
@@ -434,115 +349,6 @@ test('cliente decide pelo portal e vê a conversa sem os comentários internos; 
   await expect(page.getByTestId('portal-post-comments')).toContainText(`Troque a foto ${tag}`);
   await expect(page.getByTestId('portal-post-comments')).not.toContainText('SEGREDO');
   await expectNoHorizontalOverflow(page);
-});
-
-test('"Aprovar" de um toque (duplo clique decide uma vez) e "Aprovar todos" com confirmação; o foco vai para o retorno', async ({
-  page,
-}) => {
-  test.setTimeout(90_000);
-  const tag = suffix();
-  const client = await planningClient(`Aprovar todos ${tag}`, []);
-  const approver = await clientUser({
-    clientId: client.id,
-    role: 'client_admin',
-    name: `Aprovador ${tag}`,
-    tag,
-  });
-  const accountId = await connectedAccount(client.id, `conta_${tag}`);
-  const posts = [];
-  for (let i = 1; i <= 3; i++) {
-    const post = await readyPost({
-      clientId: client.id,
-      accountId,
-      caption: `Post ${i} ${tag}`,
-      status: 'awaiting_client',
-    });
-    await pendingApproval(client.id, post.id);
-    posts.push(post);
-  }
-  const [first, second, third] = posts;
-  if (first === undefined || second === undefined || third === undefined) {
-    throw new Error('posts não criados');
-  }
-
-  await login(page, approver.email);
-  await expect(page).toHaveURL(/\/portal$/);
-  await page.goto('/portal/aprovacoes');
-  // Fechar o painel limpa o comentário da decisão (APROVACAO-128/TELAS-129): reabrir mostra o
-  // campo vazio e o "Aprovar" do cartão fechado não leva o texto esquecido.
-  const thirdCard = await card(page, third.ulid);
-  const thirdToggle = thirdCard.getByTestId('queue-toggle');
-  await waitForHydration(thirdToggle);
-  await thirdToggle.click();
-  await thirdCard.getByLabel('Comentário da decisão').fill(`Esquecido ${tag}`);
-  await thirdCard.getByLabel('Novo comentário').fill(`Rascunho da conversa ${tag}`);
-  await thirdToggle.click();
-  await expect(thirdCard.getByTestId('queue-panel')).toHaveCount(0);
-  await expect(thirdToggle).toBeFocused();
-  await thirdToggle.click();
-  await expect(thirdCard.getByLabel('Comentário da decisão')).toHaveValue('');
-  await expect(thirdCard.getByLabel('Novo comentário')).toHaveValue('');
-
-  // O comentário digitado no painel de outro post não vai junto do "Aprovar" deste (APROVACAO-283),
-  // e abrir outro cartão limpa o do anterior.
-  await thirdCard.getByLabel('Comentário da decisão').fill(`Esquecido ${tag}`);
-  const secondCard = await card(page, second.ulid);
-  const secondToggle = secondCard.getByTestId('queue-toggle');
-  await waitForHydration(secondToggle);
-  await secondToggle.click();
-  await expect(thirdCard.getByTestId('queue-panel')).toHaveCount(0);
-  await secondCard.getByLabel('Comentário da decisão').fill(`Só do segundo ${tag}`);
-
-  // Sem conexão: o aviso fica no cartão (sem afirmar que nada mudou) e o foco no botão.
-  const firstCard = await card(page, first.ulid);
-  const quick = firstCard.getByTestId('queue-approve');
-  await waitForHydration(quick);
-  const offline = (route: Route) =>
-    route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
-  await page.route('**/portal/aprovacoes', offline);
-  await quick.click();
-  await expect(firstCard.getByTestId('queue-card-error')).toContainText(
-    'Sem conexão com o servidor: não deu para confirmar se a ação chegou.',
-  );
-  await expect(quick).toBeFocused();
-  await page.unroute('**/portal/aprovacoes', offline);
-  expect(await approvalsOfPost(first.id)).toEqual([{ status: 'pending', via: null, note: null }]);
-
-  await quick.dblclick();
-  await expect(page.getByTestId('page-success')).toHaveText(
-    'Decisão registrada. A equipe foi avisada.',
-  );
-  await expect(page.locator(`[data-post="${first.ulid}"]`)).toHaveCount(0);
-  await expectFocusInside(page);
-  expect(await approvalsOfPost(first.id)).toEqual([
-    { status: 'approved', via: 'portal', note: null },
-  ]);
-
-  const all = page.getByRole('button', { name: 'Aprovar todos' });
-  await waitForHydration(all);
-  await all.click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Aprovar todos os posts pendentes?');
-  await expect(dialog).toContainText('Os 2 posts desta lista');
-  await dialog.getByRole('button', { name: 'Aprovar todos' }).click();
-  await expect(page.getByTestId('page-success')).toHaveText('2 post(s) aprovado(s).');
-  await expect(page.getByTestId('queue-empty')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Aprovar todos' })).toHaveCount(0);
-  await expectFocusInside(page);
-  for (const post of [second, third]) {
-    expect(await postState(post.ulid)).toMatchObject({ status: 'approved', approvedVersion: 1 });
-    expect(await approvalsOfPost(post.id)).toEqual([
-      { status: 'approved', via: 'portal', note: null },
-    ]);
-  }
-  // Os aprovados aparecem em "Aprovados" e nas próximas publicações do painel.
-  await page.goto('/portal/aprovacoes?filtro=prontos');
-  await expect(page.getByTestId('queue-card')).toHaveCount(3);
-  await page.goto('/portal');
-  await expect(page.getByTestId('portal-nothing-awaiting')).toContainText(
-    'Nada esperando por você',
-  );
-  await expect(page.getByTestId('portal-upcoming').getByRole('link')).toHaveCount(3);
 });
 
 test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicial na cor do cliente com contraste', async ({
@@ -839,4 +645,214 @@ test('post aguardando sem pedido da versão atual (aprovado e editado depois): "
       'Escreva abaixo para falar com a equipe. Para aprovar, pedir ajustes ou reprovar, use Aprovações.',
     ),
   ).toBeVisible();
+});
+
+test.describe('fila com a Server Action derrubada', () => {
+  // Sem o service worker: o `page.route` que derruba a Server Action não pode ser contornado por
+  // ele; cada teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
+
+  test('conversa da fila: a caixa "Interno" continua marcada ao fechar o painel e ao abrir outro post (TELAS-129); sem conexão, o texto e a marca ficam e o foco vai para o aviso', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Interno e2e ${tag}`, [
+      { email: DEMO.gestor.email, role: 'gestor' },
+    ]);
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const first = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Primeiro ${tag}`,
+      status: 'awaiting_client',
+    });
+    const second = await readyPost({
+      clientId: client.id,
+      accountId,
+      caption: `Segundo ${tag}`,
+      status: 'awaiting_client',
+    });
+    await pendingApproval(client.id, first.id);
+    await pendingApproval(client.id, second.id);
+
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(`/painel/aprovacoes?cliente=${client.ulid}`);
+    const firstCard = await card(page, first.ulid);
+    const secondCard = await card(page, second.ulid);
+    const firstToggle = firstCard.getByTestId('queue-toggle');
+    await waitForHydration(firstToggle);
+
+    // Marca "Interno", fecha e reabre: a caixa continua marcada (como o `$comentarioInterno`).
+    await firstToggle.click();
+    const firstInternal = firstCard.getByLabel('Interno — o cliente não vê');
+    await firstInternal.check();
+    await firstToggle.click();
+    await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
+    await firstToggle.click();
+    await expect(firstInternal).toBeChecked();
+
+    // Abrir o outro post fecha este; a caixa do outro painel vem marcada.
+    await secondCard.getByTestId('queue-toggle').click();
+    await expect(firstCard.getByTestId('queue-panel')).toHaveCount(0);
+    const conversation = secondCard.getByTestId('queue-conversation');
+    const internal = conversation.getByLabel('Interno — o cliente não vê');
+    const body = conversation.getByLabel('Novo comentário');
+    const submit = conversation.getByRole('button', { name: 'Comentar' });
+    await expect(internal).toBeChecked();
+    await waitForHydration(submit);
+
+    // Erro de validação (comentário vazio): a marca continua (APROVACAO-103) e o foco vai ao
+    // campo do comentário, lido com o erro (TELAS-ERRO-DE-CAMPO-SEM-AVISO).
+    await submit.click();
+    await expect(
+      conversation.getByText('Escreva o comentário antes de enviar.').first(),
+    ).toBeVisible();
+    await expect(internal).toBeChecked();
+    await expect(body).toBeFocused();
+    await expect(body).toHaveAccessibleDescription(/Escreva o comentário antes de enviar\./);
+
+    // Sem conexão: o aviso junto do botão recebe o foco; o texto e a marca ficam.
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route((url) => url.pathname === '/painel/aprovacoes', offline);
+    const text = `Só para a equipe ${tag}`;
+    await body.fill(text);
+    await submit.click();
+    const lost = conversation.getByTestId('action-connection-lost');
+    await expect(lost).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se o comentário foi enviado.',
+    );
+    await expect(lost).toBeFocused();
+    await expect(body).toHaveValue(text);
+    await expect(internal).toBeChecked();
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    await submit.click();
+    await expect(
+      conversation.getByText('Comentário interno salvo — o cliente não vê.'),
+    ).toBeVisible();
+    await expect(lost).toHaveCount(0);
+    await expect(submit).toBeFocused();
+    // Depois de gravar, a caixa volta desmarcada (APROVACAO-206) — também no outro cartão.
+    await expect(body).toHaveValue('');
+    await expect(internal).not.toBeChecked();
+    await expect(conversation).toContainText(text);
+    await firstToggle.click();
+    await expect(firstCard.getByLabel('Interno — o cliente não vê')).not.toBeChecked();
+  });
+
+  test('"Aprovar" de um toque (duplo clique decide uma vez) e "Aprovar todos" com confirmação; o foco vai para o retorno', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tag = suffix();
+    const client = await planningClient(`Aprovar todos ${tag}`, []);
+    const approver = await clientUser({
+      clientId: client.id,
+      role: 'client_admin',
+      name: `Aprovador ${tag}`,
+      tag,
+    });
+    const accountId = await connectedAccount(client.id, `conta_${tag}`);
+    const posts = [];
+    for (let i = 1; i <= 3; i++) {
+      const post = await readyPost({
+        clientId: client.id,
+        accountId,
+        caption: `Post ${i} ${tag}`,
+        status: 'awaiting_client',
+      });
+      await pendingApproval(client.id, post.id);
+      posts.push(post);
+    }
+    const [first, second, third] = posts;
+    if (first === undefined || second === undefined || third === undefined) {
+      throw new Error('posts não criados');
+    }
+
+    await login(page, approver.email);
+    await expect(page).toHaveURL(/\/portal$/);
+    await page.goto('/portal/aprovacoes');
+    // Fechar o painel limpa o comentário da decisão (APROVACAO-128/TELAS-129): reabrir mostra o
+    // campo vazio e o "Aprovar" do cartão fechado não leva o texto esquecido.
+    const thirdCard = await card(page, third.ulid);
+    const thirdToggle = thirdCard.getByTestId('queue-toggle');
+    await waitForHydration(thirdToggle);
+    await thirdToggle.click();
+    await thirdCard.getByLabel('Comentário da decisão').fill(`Esquecido ${tag}`);
+    await thirdCard.getByLabel('Novo comentário').fill(`Rascunho da conversa ${tag}`);
+    await thirdToggle.click();
+    await expect(thirdCard.getByTestId('queue-panel')).toHaveCount(0);
+    await expect(thirdToggle).toBeFocused();
+    await thirdToggle.click();
+    await expect(thirdCard.getByLabel('Comentário da decisão')).toHaveValue('');
+    await expect(thirdCard.getByLabel('Novo comentário')).toHaveValue('');
+
+    // O comentário digitado no painel de outro post não vai junto do "Aprovar" deste (APROVACAO-283),
+    // e abrir outro cartão limpa o do anterior.
+    await thirdCard.getByLabel('Comentário da decisão').fill(`Esquecido ${tag}`);
+    const secondCard = await card(page, second.ulid);
+    const secondToggle = secondCard.getByTestId('queue-toggle');
+    await waitForHydration(secondToggle);
+    await secondToggle.click();
+    await expect(thirdCard.getByTestId('queue-panel')).toHaveCount(0);
+    await secondCard.getByLabel('Comentário da decisão').fill(`Só do segundo ${tag}`);
+
+    // Sem conexão: o aviso fica no cartão (sem afirmar que nada mudou) e o foco no botão.
+    const firstCard = await card(page, first.ulid);
+    const quick = firstCard.getByTestId('queue-approve');
+    await waitForHydration(quick);
+    const offline = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
+    await expectNoServiceWorker(page);
+    await page.route('**/portal/aprovacoes', offline);
+    await quick.click();
+    await expect(firstCard.getByTestId('queue-card-error')).toContainText(
+      'Sem conexão com o servidor: não deu para confirmar se a ação chegou.',
+    );
+    await expect(quick).toBeFocused();
+    await page.unroute('**/portal/aprovacoes', offline);
+    expect(await approvalsOfPost(first.id)).toEqual([{ status: 'pending', via: null, note: null }]);
+
+    await quick.dblclick();
+    await expect(page.getByTestId('page-success')).toHaveText(
+      'Decisão registrada. A equipe foi avisada.',
+    );
+    await expect(page.locator(`[data-post="${first.ulid}"]`)).toHaveCount(0);
+    await expectFocusInside(page);
+    expect(await approvalsOfPost(first.id)).toEqual([
+      { status: 'approved', via: 'portal', note: null },
+    ]);
+
+    const all = page.getByRole('button', { name: 'Aprovar todos' });
+    await waitForHydration(all);
+    await all.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Aprovar todos os posts pendentes?');
+    await expect(dialog).toContainText('Os 2 posts desta lista');
+    await dialog.getByRole('button', { name: 'Aprovar todos' }).click();
+    await expect(page.getByTestId('page-success')).toHaveText('2 post(s) aprovado(s).');
+    await expect(page.getByTestId('queue-empty')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Aprovar todos' })).toHaveCount(0);
+    await expectFocusInside(page);
+    for (const post of [second, third]) {
+      expect(await postState(post.ulid)).toMatchObject({ status: 'approved', approvedVersion: 1 });
+      expect(await approvalsOfPost(post.id)).toEqual([
+        { status: 'approved', via: 'portal', note: null },
+      ]);
+    }
+    // Os aprovados aparecem em "Aprovados" e nas próximas publicações do painel.
+    await page.goto('/portal/aprovacoes?filtro=prontos');
+    await expect(page.getByTestId('queue-card')).toHaveCount(3);
+    await page.goto('/portal');
+    await expect(page.getByTestId('portal-nothing-awaiting')).toContainText(
+      'Nada esperando por você',
+    );
+    await expect(page.getByTestId('portal-upcoming').getByRole('link')).toHaveCount(3);
+  });
 });

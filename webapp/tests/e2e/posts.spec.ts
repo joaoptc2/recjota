@@ -16,6 +16,7 @@ import {
   E2E_POSTS,
   E2E_USERS,
   expect,
+  expectNoServiceWorker,
   isMobile,
   login,
   test,
@@ -625,108 +626,6 @@ test('troca só de campanha em outra aba (sem versão nova): a aba antiga recebe
   expect(stored?.caption).toBe(`Post com campanha ${tag} (aba 1)`);
 });
 
-test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a resposta não tira o foco nem rola a tela, e o que se digita depois entra na legenda', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  const mark = stamp(testInfo);
-  const caption = `Salvar e continuar ${mark}`;
-  const editUrl = await createDraft(page, caption);
-  // A edição aberta de novo, sem o aviso da URL no topo (ele sai na resposta do salvamento
-  // e deslocaria a legenda por si só). Nada mudou desde a abertura: o salvamento automático
-  // não tem o que gravar, e a primeira Server Action da página é a do "Salvar rascunho".
-  await openComposer(page, editUrl);
-  const status = page.getByTestId('composer-status');
-  await expect(status).toContainText('versão 1');
-  const legend = page.getByLabel('Legenda');
-  const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
-  const formSubmits = await countFormSubmits(page);
-
-  // O "Salvar rascunho" fica segurado até a pessoa voltar à legenda e digitar; as Server
-  // Actions seguintes (o salvamento automático do que ela digitou, ou um salvamento que
-  // ninguém pediu) ficam segurados até o fim, para a versão na tela não mudar sozinha.
-  const path = new URL(editUrl).pathname;
-  let releaseSave = () => {};
-  const saveHeld = new Promise<void>((resolve) => {
-    releaseSave = resolve;
-  });
-  let releaseRest = () => {};
-  const restHeld = new Promise<void>((resolve) => {
-    releaseRest = resolve;
-  });
-  let serverActions = 0;
-  let saveRequest: Request | undefined;
-  await page.route(
-    (url) => url.pathname === path,
-    async (route) => {
-      const request = route.request();
-      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
-        await route.fallback();
-        return;
-      }
-      serverActions++;
-      if (serverActions === 1) {
-        saveRequest = request;
-      }
-      await (serverActions === 1 ? saveHeld : restHeld);
-      await route.continue();
-    },
-  );
-  try {
-    await save.scrollIntoViewIfNeeded();
-    await save.click();
-    await expect(save).toHaveText('Salvando…');
-    // Rede lenta: a pessoa volta à legenda e continua escrevendo antes da resposta.
-    await legend.click();
-    await legend.press('ControlOrMeta+End');
-    await page.keyboard.type(' abc');
-    await expect(legend).toHaveValue(`${caption} abc`);
-    const before = await legend.boundingBox();
-    await legend.evaluate((element) => {
-      const target = window as unknown as { __legendBlurs: number };
-      target.__legendBlurs = 0;
-      element.addEventListener('blur', () => {
-        target.__legendBlurs++;
-      });
-    });
-    await expect
-      .poll(() => serverActions, { message: 'o "Salvar rascunho" chegou à rota e ficou segurado' })
-      .toBeGreaterThanOrEqual(1);
-    releaseSave();
-    expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
-    await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
-    // O retorno move o foco (quando move) num quadro de animação depois da resposta.
-    await animationFrames(page, 5);
-
-    // A legenda continua com o foco, no mesmo lugar da tela (no celular, rolar a levava
-    // para baixo do cabeçalho e fechava o teclado)...
-    await expect(legend).toBeFocused();
-    const after = await legend.boundingBox();
-    expect(before).not.toBeNull();
-    expect(after).not.toBeNull();
-    if (before !== null && after !== null) {
-      expect(Math.abs(after.y - before.y), 'a legenda não saiu do lugar').toBeLessThanOrEqual(1);
-    }
-    // ...e o que se digita depois da resposta entra nela: o Espaço não aciona o
-    // "Salvar rascunho" (que gravaria uma versão sem a pessoa pedir).
-    await page.keyboard.type(' def');
-    await expect(legend).toHaveValue(`${caption} abc def`);
-    await expect(legend).toBeFocused();
-    expect(await formSubmits(), 'um envio só: o do clique').toBe(1);
-    expect(
-      await page.evaluate(() => (window as unknown as { __legendBlurs: number }).__legendBlurs),
-      'a legenda não perdeu o foco',
-    ).toBe(0);
-    await expect(save).toHaveText('Salvar rascunho');
-    await expect(status).toContainText('versão 1');
-    await expectNoHorizontalOverflow(page);
-  } finally {
-    releaseSave();
-    releaseRest();
-    await unrouteQuietly(page);
-  }
-});
-
 test('"Salvar rascunho" no mesmo instante em que o salvamento automático dispara: espera a resposta dele e grava sem o falso 409', async ({
   page,
 }, testInfo) => {
@@ -765,173 +664,6 @@ test('"Salvar rascunho" no mesmo instante em que o salvamento automático dispar
     'aria-disabled',
     'true',
   );
-});
-
-test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e o Enter seguinte salva', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  const mark = stamp(testInfo);
-  const caption = `Foco no botão ${mark}`;
-  await captureAutosaveTimer(page);
-  const editUrl = await createDraft(page, caption);
-  await openComposer(page, editUrl);
-  const status = page.getByTestId('composer-status');
-  await expect(status).toContainText('versão 1');
-  const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
-
-  // O salvamento automático fica segurado até o foco ser conferido com ele em andamento. A
-  // requisição segurada fica guardada: a resposta conferida adiante é a dela (o temporizador de
-  // verdade não está armado, e nada mais envia Server Action antes do Enter).
-  const path = new URL(editUrl).pathname;
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let serverActions = 0;
-  let autosaveRequest: Request | undefined;
-  await page.route(
-    (url) => url.pathname === path,
-    async (route) => {
-      const request = route.request();
-      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
-        await route.fallback();
-        return;
-      }
-      serverActions++;
-      if (serverActions === 1) {
-        autosaveRequest = request;
-        await held;
-      }
-      await route.continue();
-    },
-  );
-  try {
-    // Prazos explícitos: o `actionTimeout` do projeto é 0 (uma ação presa só cairia no prazo do
-    // teste inteiro, sem apontar a linha).
-    await page.getByLabel('Legenda').fill(`${caption} (mudou)`, { timeout: 15_000 });
-    await save.focus({ timeout: 15_000 });
-    await runAutosaveTick(page);
-    await expect(page.getByTestId('autosave-status')).toHaveText('salvando…');
-    await expect
-      .poll(() => serverActions, {
-        message: 'o salvamento automático chegou à rota e ficou segurado',
-        timeout: 15_000,
-      })
-      .toBe(1);
-    expect(
-      autosaveRequest?.postData() ?? '',
-      'a requisição segurada é o salvamento automático da legenda mudada',
-    ).toContain(`${caption} (mudou)`);
-    // Durante o salvamento automático o botão continua disponível e com o foco (antes ficava
-    // desabilitado e o foco caía no <body>).
-    await expect(save).toBeFocused();
-    await expect(save).toHaveText('Salvar rascunho');
-    await expect(save).not.toHaveAttribute('aria-disabled', 'true');
-    release();
-    const response = await responseOf(autosaveRequest, 'salvamento automático segurado');
-    expect(response.status()).toBe(200);
-    await expect(page.getByTestId('autosave-status')).toContainText('salvo automaticamente às');
-    await expect(status).toContainText('versão 2');
-    await expect(save).toBeFocused();
-    expect(
-      await page.evaluate(() => document.activeElement === document.body),
-      'o foco não caiu no <body>',
-    ).toBe(false);
-
-    // O Enter seguinte, no botão, salva.
-    await page.keyboard.press('Enter');
-    await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
-    await expect(save).toBeFocused();
-    expect(serverActions).toBe(2);
-  } finally {
-    release();
-    await unrouteQuietly(page);
-  }
-});
-
-test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do salvamento parado fica à vista, sem tirar o foco dela', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  const mark = stamp(testInfo);
-  const caption = `Parado e à vista ${mark}`;
-  const editUrl = await createDraft(page, caption);
-  await openComposer(page, editUrl);
-  await expect(page.getByTestId('composer-status')).toContainText('versão 1');
-  const legend = page.getByLabel('Legenda');
-  const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
-
-  // O "Salvar rascunho" fica segurado; enquanto isso, outra janela grava a versão 2.
-  const path = new URL(editUrl).pathname;
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let saveRequest: Request | undefined;
-  await page.route(
-    (url) => url.pathname === path,
-    async (route) => {
-      const request = route.request();
-      if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
-        await route.fallback();
-        return;
-      }
-      saveRequest ??= request;
-      await held;
-      await route.continue();
-    },
-  );
-  try {
-    await save.scrollIntoViewIfNeeded();
-    await save.click();
-    await expect(save).toHaveText('Salvando…');
-    const ulid = path.split('/')[3];
-    await withDatabase((db) =>
-      db.query('update posts set current_version = current_version + 1 where ulid = $1', [ulid]),
-    );
-    // A pessoa volta à legenda e continua escrevendo antes da resposta.
-    await legend.click();
-    await legend.press('ControlOrMeta+End');
-    await page.keyboard.type(' abc');
-    await expect
-      .poll(() => saveRequest !== undefined, {
-        message: 'o "Salvar rascunho" chegou à rota e ficou segurado',
-      })
-      .toBe(true);
-    release();
-    expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
-    await expect(page.getByTestId('autosave-status')).toContainText('Salvamento automático parado');
-    await animationFrames(page, 5);
-
-    // O foco continua na legenda e o motivo está na tela de quem escreve (o retorno junto dos
-    // botões ficou fora dela): o alerta do topo acompanha a rolagem, abaixo do cabeçalho.
-    await expect(legend).toBeFocused();
-    const notice = page.getByTestId('autosave-blocked');
-    await expect(notice).toContainText('Este post mudou depois que esta tela abriu');
-    await expect(notice).toContainText('agora está na versão 2');
-    await expectOnScreen(page, notice);
-    const header = page.locator('header').first();
-    if (await header.isVisible()) {
-      const [noticeBox, headerBox] = await Promise.all([
-        notice.boundingBox(),
-        header.boundingBox(),
-      ]);
-      if (noticeBox !== null && headerBox !== null) {
-        expect(noticeBox.y, 'o alerta fica abaixo do cabeçalho fixo').toBeGreaterThanOrEqual(
-          headerBox.y + headerBox.height - 1,
-        );
-      }
-    }
-    // Rolando até o fim do composer, o alerta continua à vista.
-    await save.scrollIntoViewIfNeeded();
-    await expectOnScreen(page, notice);
-    await expect(save).toBeDisabled();
-    await expectNoHorizontalOverflow(page);
-  } finally {
-    release();
-    await unrouteQuietly(page);
-  }
 });
 
 test('Enter em "Publicar também em" e em "Agendar para" não envia o composer: o "Salvar rascunho" sai só do botão', async ({
@@ -1003,34 +735,6 @@ test('Enter na busca da biblioteca do composer só busca: não salva nem cria o 
   await expect(search).toBeFocused();
   await expect(page).toHaveURL(/\/painel\/posts\/novo$/);
   await expect(page.getByTestId('composer-status')).toHaveCount(0);
-});
-
-test('biblioteca do composer sem conexão: a mensagem diz o que aconteceu e o que fazer, em pt-BR, sem o "Failed to fetch" do navegador; "Tentar de novo" carrega (B-20)', async ({
-  page,
-}) => {
-  await login(page, DEMO.gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await openComposer(page);
-  const picker = page.getByTestId('media-picker');
-  await page.route(
-    (url) => url.pathname === '/api/midia/selecao',
-    (route) => route.abort('internetdisconnected'),
-  );
-  await page.getByRole('button', { name: 'Escolher da biblioteca' }).click();
-  await expect(picker).toContainText(
-    'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
-  );
-  await expect(picker.getByText('Failed to fetch')).toHaveCount(0);
-  await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
-  await page.unrouteAll({ behavior: 'wait' });
-
-  await picker.getByRole('button', { name: 'Tentar de novo' }).click();
-  await expect(picker.getByText('Não foi possível carregar a biblioteca agora.')).toHaveCount(0);
-  await expect(
-    picker
-      .getByRole('list', { name: 'Mídias da biblioteca' })
-      .or(picker.getByText(/Nenhum arquivo na biblioteca/)),
-  ).toBeVisible();
 });
 
 test('mídia excluída da biblioteca com o composer aberto: o erro com o nome longo do arquivo quebra sem alargar a tela nem cobrir os botões', async ({
@@ -1348,97 +1052,411 @@ test('textos secundários legíveis (4,5:1) no claro e no escuro: selo e chip "C
   }
 });
 
-test('composer: o envio de arquivos que termina com a biblioteca do post fechada mostra o andamento e as recusas junto da mídia do post, numa região viva, uma vez só, sem tirar o foco do botão nem alargar a tela, legível nos dois temas (Fase E, §26)', async ({
-  page,
-}) => {
-  test.setTimeout(120_000);
-  const client = await planningClient(`Cliente Envio fechado ${suffix()}`);
-  const gestor = await agencyUser('gestor', [client.id]);
-  await login(page, gestor.email);
-  await expect(page).toHaveURL(/\/painel$/);
-  await page.goto(`/painel/posts/novo?cliente=${client.ulid}`);
-  const library = page.getByRole('button', { name: 'Escolher da biblioteca' });
-  await waitForHydration(library);
-  await library.click();
-  const picker = page.getByTestId('media-picker');
-  const input = picker.locator('input[type="file"]');
-  await waitForHydration(input);
-  // A biblioteca terminou de carregar (o "Carregando a biblioteca…" também é role=status, dentro
-  // do mesmo media-picker): só então o envio começa, e a região do envio é procurada dentro da
-  // própria área do envio.
-  await expect(picker.getByText('Carregando a biblioteca…')).toHaveCount(0);
-  const insideArea = picker.getByTestId('upload-area');
+test.describe('composer com a requisição segurada ou derrubada pela rota', () => {
+  // Sem o service worker: o `page.route` que segura a Server Action (ou o envio e a busca da
+  // biblioteca) não pode ser contornado por ele; cada teste confere com `expectNoServiceWorker`.
+  test.use({ serviceWorkers: 'block' });
 
-  // Os envios ficam segurados até a biblioteca fechar: o resultado só chega com ela fechada.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await page.route('**/api/midia/enviar**', async (route) => {
-    await held;
-    await route.continue();
-  });
-  try {
-    // Nomes longos sem espaço (o que a pessoa escolheu): quebram em vez de alargar a tela.
-    const good = `aceita_${'a'.repeat(90)}_${suffix()}.png`;
-    const bad = `recusada_${'r'.repeat(90)}_${suffix()}.png`;
-    await input.setInputFiles([
-      { name: good, mimeType: 'image/png', buffer: await uniquePng() },
-      // O navegador aceita (o tipo informado é PNG); o servidor recusa pela assinatura.
-      { name: bad, mimeType: 'image/png', buffer: Buffer.from(`não é imagem ${suffix()}`) },
-    ]);
-    await expect(insideArea.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
-    const close = page.getByRole('button', { name: 'Fechar biblioteca' });
-    await close.click();
-    await expect(picker).toBeHidden();
-    await expect(library).toBeFocused();
+  test('voltar a escrever na legenda com o "Salvar rascunho" em andamento: a resposta não tira o foco nem rola a tela, e o que se digita depois entra na legenda', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const mark = stamp(testInfo);
+    const caption = `Salvar e continuar ${mark}`;
+    const editUrl = await createDraft(page, caption);
+    // A edição aberta de novo, sem o aviso da URL no topo (ele sai na resposta do salvamento
+    // e deslocaria a legenda por si só). Nada mudou desde a abertura: o salvamento automático
+    // não tem o que gravar, e a primeira Server Action da página é a do "Salvar rascunho".
+    await openComposer(page, editUrl);
+    await expectNoServiceWorker(page);
+    const status = page.getByTestId('composer-status');
+    await expect(status).toContainText('versão 1');
+    const legend = page.getByLabel('Legenda');
+    const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
+    const formSubmits = await countFormSubmits(page);
 
-    // Fechada: o andamento fica junto da mídia do post, fora da biblioteca escondida.
-    const outside = page.getByTestId('post-importacoes-nuvem');
-    await expect(outside.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
-    await expect(outside.getByRole('progressbar', { name: `Envio de ${good}` })).toBeVisible();
-    await expect(outside.getByRole('progressbar', { name: `Envio de ${bad}` })).toBeVisible();
-    const area = outside.getByTestId('upload-area');
-    await expect(area).toHaveAttribute('aria-live', 'polite');
-    await expectNoHorizontalOverflow(page);
+    // O "Salvar rascunho" fica segurado até a pessoa voltar à legenda e digitar; as Server
+    // Actions seguintes (o salvamento automático do que ela digitou, ou um salvamento que
+    // ninguém pediu) ficam segurados até o fim, para a versão na tela não mudar sozinha.
+    const path = new URL(editUrl).pathname;
+    let releaseSave = () => {};
+    const saveHeld = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    let releaseRest = () => {};
+    const restHeld = new Promise<void>((resolve) => {
+      releaseRest = resolve;
+    });
+    let serverActions = 0;
+    let saveRequest: Request | undefined;
+    await page.route(
+      (url) => url.pathname === path,
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+          await route.fallback();
+          return;
+        }
+        serverActions++;
+        if (serverActions === 1) {
+          saveRequest = request;
+        }
+        await (serverActions === 1 ? saveHeld : restHeld);
+        await route.continue();
+      },
+    );
+    try {
+      await save.scrollIntoViewIfNeeded();
+      await save.click();
+      await expect(save).toHaveText('Salvando…');
+      // Rede lenta: a pessoa volta à legenda e continua escrevendo antes da resposta.
+      await legend.click();
+      await legend.press('ControlOrMeta+End');
+      await page.keyboard.type(' abc');
+      await expect(legend).toHaveValue(`${caption} abc`);
+      const before = await legend.boundingBox();
+      await legend.evaluate((element) => {
+        const target = window as unknown as { __legendBlurs: number };
+        target.__legendBlurs = 0;
+        element.addEventListener('blur', () => {
+          target.__legendBlurs++;
+        });
+      });
+      await expect
+        .poll(() => serverActions, {
+          message: 'o "Salvar rascunho" chegou à rota e ficou segurado',
+          timeout: 15_000,
+        })
+        .toBeGreaterThanOrEqual(1);
+      releaseSave();
+      expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
+      await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
+      // O retorno move o foco (quando move) num quadro de animação depois da resposta.
+      await animationFrames(page, 5);
 
-    // Os envios terminam com a biblioteca fechada: a recusa e o aceito aparecem ali, anunciados,
-    // e a mídia aceita entra no post; o foco continua no botão.
-    release();
-    const refusal = area.getByTestId('upload-error');
-    await expect(refusal).toBeVisible({ timeout: 30_000 });
-    await expect(area.getByTestId('upload-ok')).toBeVisible({ timeout: 30_000 });
-    await expect(area.getByRole('status')).toHaveCount(0);
-    await expect(page.getByTestId('selected-media')).toHaveCount(1, { timeout: 20_000 });
-    await expect(library).toBeFocused();
-    await expect(page.getByTestId('upload-error')).toHaveCount(1);
-    await expectNoHorizontalOverflow(page);
-    for (const scheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme: scheme });
-      if (scheme === 'dark') {
-        await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-      } else {
-        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+      // A legenda continua com o foco, no mesmo lugar da tela (no celular, rolar a levava
+      // para baixo do cabeçalho e fechava o teclado)...
+      await expect(legend).toBeFocused();
+      const after = await legend.boundingBox();
+      expect(before).not.toBeNull();
+      expect(after).not.toBeNull();
+      if (before !== null && after !== null) {
+        expect(Math.abs(after.y - before.y), 'a legenda não saiu do lugar').toBeLessThanOrEqual(1);
       }
-      expect(await textContrast(refusal), `recusa do envio (${scheme})`).toBeGreaterThanOrEqual(
-        4.5,
-      );
+      // ...e o que se digita depois da resposta entra nela: o Espaço não aciona o
+      // "Salvar rascunho" (que gravaria uma versão sem a pessoa pedir).
+      await page.keyboard.type(' def');
+      await expect(legend).toHaveValue(`${caption} abc def`);
+      await expect(legend).toBeFocused();
+      expect(await formSubmits(), 'um envio só: o do clique').toBe(1);
       expect(
-        await textContrast(area.getByTestId('upload-ok')),
-        `envio aceito (${scheme})`,
-      ).toBeGreaterThanOrEqual(4.5);
+        await page.evaluate(() => (window as unknown as { __legendBlurs: number }).__legendBlurs),
+        'a legenda não perdeu o foco',
+      ).toBe(0);
+      await expect(save).toHaveText('Salvar rascunho');
+      await expect(status).toContainText('versão 1');
+      await expectNoHorizontalOverflow(page);
+    } finally {
+      releaseSave();
+      releaseRest();
+      await unrouteQuietly(page);
     }
-    await page.emulateMedia({ colorScheme: 'light' });
+  });
 
-    // Reaberta: o resultado volta para dentro da biblioteca, sem repetir do lado de fora.
+  test('teclado: o salvamento automático não tira o foco do "Salvar rascunho", e o Enter seguinte salva', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const mark = stamp(testInfo);
+    const caption = `Foco no botão ${mark}`;
+    await captureAutosaveTimer(page);
+    const editUrl = await createDraft(page, caption);
+    await openComposer(page, editUrl);
+    await expectNoServiceWorker(page);
+    const status = page.getByTestId('composer-status');
+    await expect(status).toContainText('versão 1');
+    const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
+
+    // O salvamento automático fica segurado até o foco ser conferido com ele em andamento. A
+    // requisição segurada fica guardada: a resposta conferida adiante é a dela (o temporizador de
+    // verdade não está armado, e nada mais envia Server Action antes do Enter).
+    const path = new URL(editUrl).pathname;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let serverActions = 0;
+    let autosaveRequest: Request | undefined;
+    await page.route(
+      (url) => url.pathname === path,
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+          await route.fallback();
+          return;
+        }
+        serverActions++;
+        if (serverActions === 1) {
+          autosaveRequest = request;
+          await held;
+        }
+        await route.continue();
+      },
+    );
+    try {
+      // Prazos explícitos: o `actionTimeout` do projeto é 0 (uma ação presa só cairia no prazo do
+      // teste inteiro, sem apontar a linha).
+      await page.getByLabel('Legenda').fill(`${caption} (mudou)`, { timeout: 15_000 });
+      await save.focus({ timeout: 15_000 });
+      await runAutosaveTick(page);
+      await expect(page.getByTestId('autosave-status')).toHaveText('salvando…');
+      await expect
+        .poll(() => serverActions, {
+          message: 'o salvamento automático chegou à rota e ficou segurado',
+          timeout: 15_000,
+        })
+        .toBe(1);
+      expect(
+        autosaveRequest?.postData() ?? '',
+        'a requisição segurada é o salvamento automático da legenda mudada',
+      ).toContain(`${caption} (mudou)`);
+      // Durante o salvamento automático o botão continua disponível e com o foco (antes ficava
+      // desabilitado e o foco caía no <body>).
+      await expect(save).toBeFocused();
+      await expect(save).toHaveText('Salvar rascunho');
+      await expect(save).not.toHaveAttribute('aria-disabled', 'true');
+      release();
+      const response = await responseOf(autosaveRequest, 'salvamento automático segurado');
+      expect(response.status()).toBe(200);
+      await expect(page.getByTestId('autosave-status')).toContainText('salvo automaticamente às');
+      await expect(status).toContainText('versão 2');
+      await expect(save).toBeFocused();
+      expect(
+        await page.evaluate(() => document.activeElement === document.body),
+        'o foco não caiu no <body>',
+      ).toBe(false);
+
+      // O Enter seguinte, no botão, salva.
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('save-success')).toHaveText('Rascunho salvo.');
+      await expect(save).toBeFocused();
+      expect(serverActions).toBe(2);
+    } finally {
+      release();
+      await unrouteQuietly(page);
+    }
+  });
+
+  test('409 no "Salvar rascunho" com a pessoa de volta na legenda: o motivo do salvamento parado fica à vista, sem tirar o foco dela', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const mark = stamp(testInfo);
+    const caption = `Parado e à vista ${mark}`;
+    const editUrl = await createDraft(page, caption);
+    await openComposer(page, editUrl);
+    await expectNoServiceWorker(page);
+    await expect(page.getByTestId('composer-status')).toContainText('versão 1');
+    const legend = page.getByLabel('Legenda');
+    const save = page.getByRole('button', { name: /^(Salvar rascunho|Salvando…)$/ });
+
+    // O "Salvar rascunho" fica segurado; enquanto isso, outra janela grava a versão 2.
+    const path = new URL(editUrl).pathname;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let saveRequest: Request | undefined;
+    await page.route(
+      (url) => url.pathname === path,
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) {
+          await route.fallback();
+          return;
+        }
+        saveRequest ??= request;
+        await held;
+        await route.continue();
+      },
+    );
+    try {
+      await save.scrollIntoViewIfNeeded();
+      await save.click();
+      await expect(save).toHaveText('Salvando…');
+      const ulid = path.split('/')[3];
+      await withDatabase((db) =>
+        db.query('update posts set current_version = current_version + 1 where ulid = $1', [ulid]),
+      );
+      // A pessoa volta à legenda e continua escrevendo antes da resposta.
+      await legend.click();
+      await legend.press('ControlOrMeta+End');
+      await page.keyboard.type(' abc');
+      await expect
+        .poll(() => saveRequest !== undefined, {
+          message: 'o "Salvar rascunho" chegou à rota e ficou segurado',
+          timeout: 15_000,
+        })
+        .toBe(true);
+      release();
+      expect((await responseOf(saveRequest, '"Salvar rascunho" segurado')).status()).toBe(200);
+      await expect(page.getByTestId('autosave-status')).toContainText(
+        'Salvamento automático parado',
+      );
+      await animationFrames(page, 5);
+
+      // O foco continua na legenda e o motivo está na tela de quem escreve (o retorno junto dos
+      // botões ficou fora dela): o alerta do topo acompanha a rolagem, abaixo do cabeçalho.
+      await expect(legend).toBeFocused();
+      const notice = page.getByTestId('autosave-blocked');
+      await expect(notice).toContainText('Este post mudou depois que esta tela abriu');
+      await expect(notice).toContainText('agora está na versão 2');
+      await expectOnScreen(page, notice);
+      const header = page.locator('header').first();
+      if (await header.isVisible()) {
+        const [noticeBox, headerBox] = await Promise.all([
+          notice.boundingBox(),
+          header.boundingBox(),
+        ]);
+        if (noticeBox !== null && headerBox !== null) {
+          expect(noticeBox.y, 'o alerta fica abaixo do cabeçalho fixo').toBeGreaterThanOrEqual(
+            headerBox.y + headerBox.height - 1,
+          );
+        }
+      }
+      // Rolando até o fim do composer, o alerta continua à vista.
+      await save.scrollIntoViewIfNeeded();
+      await expectOnScreen(page, notice);
+      await expect(save).toBeDisabled();
+      await expectNoHorizontalOverflow(page);
+    } finally {
+      release();
+      await unrouteQuietly(page);
+    }
+  });
+
+  test('biblioteca do composer sem conexão: a mensagem diz o que aconteceu e o que fazer, em pt-BR, sem o "Failed to fetch" do navegador; "Tentar de novo" carrega (B-20)', async ({
+    page,
+  }) => {
+    await login(page, DEMO.gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await openComposer(page);
+    await expectNoServiceWorker(page);
+    const picker = page.getByTestId('media-picker');
+    await page.route(
+      (url) => url.pathname === '/api/midia/selecao',
+      (route) => route.abort('internetdisconnected'),
+    );
+    await page.getByRole('button', { name: 'Escolher da biblioteca' }).click();
+    await expect(picker).toContainText(
+      'Não foi possível carregar a biblioteca agora. Verifique a conexão e clique em "Tentar de novo".',
+    );
+    await expect(picker.getByText('Failed to fetch')).toHaveCount(0);
+    await expect(page.getByText('Algo deu errado do nosso lado')).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'wait' });
+
+    await picker.getByRole('button', { name: 'Tentar de novo' }).click();
+    await expect(picker.getByText('Não foi possível carregar a biblioteca agora.')).toHaveCount(0);
+    await expect(
+      picker
+        .getByRole('list', { name: 'Mídias da biblioteca' })
+        .or(picker.getByText(/Nenhum arquivo na biblioteca/)),
+    ).toBeVisible();
+  });
+
+  test('composer: o envio de arquivos que termina com a biblioteca do post fechada mostra o andamento e as recusas junto da mídia do post, numa região viva, uma vez só, sem tirar o foco do botão nem alargar a tela, legível nos dois temas (Fase E, §26)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const client = await planningClient(`Cliente Envio fechado ${suffix()}`);
+    const gestor = await agencyUser('gestor', [client.id]);
+    await login(page, gestor.email);
+    await expect(page).toHaveURL(/\/painel$/);
+    await page.goto(`/painel/posts/novo?cliente=${client.ulid}`);
+    const library = page.getByRole('button', { name: 'Escolher da biblioteca' });
+    await waitForHydration(library);
+    await expectNoServiceWorker(page);
     await library.click();
-    await expect(picker.getByTestId('upload-error')).toBeVisible();
-    await expect(outside.getByTestId('upload-area')).toHaveCount(0);
-    await expect(page.getByTestId('upload-error')).toHaveCount(1);
-    await expect(close).toBeFocused();
-  } finally {
-    // Nenhuma requisição fica presa, mesmo se uma conferência acima falhar antes da liberação.
-    release();
-    await unrouteQuietly(page);
-  }
+    const picker = page.getByTestId('media-picker');
+    const input = picker.locator('input[type="file"]');
+    await waitForHydration(input);
+    // A biblioteca terminou de carregar (o "Carregando a biblioteca…" também é role=status, dentro
+    // do mesmo media-picker): só então o envio começa, e a região do envio é procurada dentro da
+    // própria área do envio.
+    await expect(picker.getByText('Carregando a biblioteca…')).toHaveCount(0);
+    const insideArea = picker.getByTestId('upload-area');
+
+    // Os envios ficam segurados até a biblioteca fechar: o resultado só chega com ela fechada.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/midia/enviar**', async (route) => {
+      await held;
+      await route.continue();
+    });
+    try {
+      // Nomes longos sem espaço (o que a pessoa escolheu): quebram em vez de alargar a tela.
+      const good = `aceita_${'a'.repeat(90)}_${suffix()}.png`;
+      const bad = `recusada_${'r'.repeat(90)}_${suffix()}.png`;
+      await input.setInputFiles([
+        { name: good, mimeType: 'image/png', buffer: await uniquePng() },
+        // O navegador aceita (o tipo informado é PNG); o servidor recusa pela assinatura.
+        { name: bad, mimeType: 'image/png', buffer: Buffer.from(`não é imagem ${suffix()}`) },
+      ]);
+      await expect(insideArea.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
+      const close = page.getByRole('button', { name: 'Fechar biblioteca' });
+      await close.click();
+      await expect(picker).toBeHidden();
+      await expect(library).toBeFocused();
+
+      // Fechada: o andamento fica junto da mídia do post, fora da biblioteca escondida.
+      const outside = page.getByTestId('post-importacoes-nuvem');
+      await expect(outside.getByRole('status')).toHaveText('Enviando e gerando miniaturas…');
+      await expect(outside.getByRole('progressbar', { name: `Envio de ${good}` })).toBeVisible();
+      await expect(outside.getByRole('progressbar', { name: `Envio de ${bad}` })).toBeVisible();
+      const area = outside.getByTestId('upload-area');
+      await expect(area).toHaveAttribute('aria-live', 'polite');
+      await expectNoHorizontalOverflow(page);
+
+      // Os envios terminam com a biblioteca fechada: a recusa e o aceito aparecem ali, anunciados,
+      // e a mídia aceita entra no post; o foco continua no botão.
+      release();
+      const refusal = area.getByTestId('upload-error');
+      await expect(refusal).toBeVisible({ timeout: 30_000 });
+      await expect(area.getByTestId('upload-ok')).toBeVisible({ timeout: 30_000 });
+      await expect(area.getByRole('status')).toHaveCount(0);
+      await expect(page.getByTestId('selected-media')).toHaveCount(1, { timeout: 20_000 });
+      await expect(library).toBeFocused();
+      await expect(page.getByTestId('upload-error')).toHaveCount(1);
+      await expectNoHorizontalOverflow(page);
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        if (scheme === 'dark') {
+          await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+        } else {
+          await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+        }
+        expect(await textContrast(refusal), `recusa do envio (${scheme})`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(
+          await textContrast(area.getByTestId('upload-ok')),
+          `envio aceito (${scheme})`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
+
+      // Reaberta: o resultado volta para dentro da biblioteca, sem repetir do lado de fora.
+      await library.click();
+      await expect(picker.getByTestId('upload-error')).toBeVisible();
+      await expect(outside.getByTestId('upload-area')).toHaveCount(0);
+      await expect(page.getByTestId('upload-error')).toHaveCount(1);
+      await expect(close).toBeFocused();
+    } finally {
+      // Nenhuma requisição fica presa, mesmo se uma conferência acima falhar antes da liberação.
+      release();
+      await unrouteQuietly(page);
+    }
+  });
 });
