@@ -1,3 +1,4 @@
+import type { ApprovalLinkAccess } from './enums/approval-link-access';
 import type { ApprovalStatus } from './enums/approval-status';
 import type { PostStatus } from './enums/post-status';
 
@@ -62,6 +63,13 @@ export interface MagicLinkPostView {
   statusLabel: string;
   recipientName: string | null;
   comments: MagicLinkComment[];
+  /**
+   * O que este link deixa fazer agora (ESPEC-FASE-5, A-D6): o gravado na emissão, limitado pelo
+   * papel atual do destinatário. Só `decide` mostra os botões da decisão.
+   */
+  access: ApprovalLinkAccess;
+  /** "Comentários de revisores (N)" acima dos botões (A-D11); `null` fora do link que decide. */
+  reviewerComments: number | null;
 }
 
 export interface MagicLinkBatchItem {
@@ -72,12 +80,16 @@ export interface MagicLinkBatchItem {
   metaLabel: string;
   cover: MagicLinkMedia | null;
   mediaCount: number;
+  /** "Comentários de revisores (N)" do post (A-D11); `null` fora do link que decide. */
+  reviewerComments: number | null;
 }
 
 export interface MagicLinkBatchView {
   kind: 'batch';
   brand: MagicLinkBrand;
   posts: MagicLinkBatchItem[];
+  /** O que o link deixa fazer agora (A-D6): só `decide` mostra "Aprovar este". */
+  access: ApprovalLinkAccess;
 }
 
 export interface MagicLinkUnavailableView {
@@ -102,6 +114,8 @@ export type MagicLinkPageView =
 export interface IssuedLink {
   recipientName: string | null;
   recipientEmail: string | null;
+  /** O que o link deixa fazer: "Decide", "Só comenta" ou "Só vê" (ESPEC-FASE-5, A-D6). */
+  accessLabel: string;
   url: string;
   whatsAppUrl: string;
 }
@@ -127,6 +141,8 @@ export interface ApprovalLinkRowView {
   unavailableReason: string | null;
   /** O link tem destinatário (nome ou e-mail); senão é "Link avulso". */
   hasRecipient: boolean;
+  /** O acesso gravado no link: "Decide", "Só comenta" ou "Só vê" (ESPEC-FASE-5, A-D6). */
+  accessLabel: string;
   canRevoke: boolean;
   /**
    * "Reemitir" (link novo para o mesmo destinatário; os links dele para o
@@ -176,5 +192,58 @@ export interface PostApprovalPanel {
   sendNote: string | null;
   links: ApprovalLinkRowView[];
   canManageLinks: boolean;
+  /** Há quem decida com e-mail (senão o envio gera o link avulso, A-D6). */
   hasApprovers: boolean;
+  /** "Gerar link para {pessoa}" (A-D10); vazio sem pedido pendente ou sem permissão. */
+  personLinks: ApprovalPersonLinkOption[];
+}
+
+/** Uma pessoa da aprovação no "Gerar link para {pessoa}" da página do post. */
+export interface ApprovalPersonLinkOption {
+  /** ULID da conta ou da pessoa sem conta. */
+  ulid: string;
+  name: string;
+  roleLabel: string;
+  /** O acesso do link que sai para ela (o do papel). */
+  accessLabel: string;
+  withAccount: boolean;
+  receivesEmail: boolean;
+  /** Por que não há botão (sem o módulo Aprovações); `null` = pode gerar. */
+  note: string | null;
+}
+
+/**
+ * Seção "Pessoas da aprovação" da página do cliente (ESPEC-FASE-5, FA.5; trilha A1): quem decide,
+ * revisa ou acompanha os pedidos do cliente. Só a agência vê; só quem tem `clients.manage_team`
+ * muda (`canManage`).
+ */
+export interface ApprovalPeopleSectionView {
+  clientUlid: string;
+  canManage: boolean;
+  /** Há quem decida com e-mail e com o módulo (senão os pedidos saem com link avulso). */
+  hasDecider: boolean;
+  people: ApprovalPersonRowView[];
+  /** Cadastros sem conta cujo e-mail agora tem conta no cliente: a tela pede a remoção (A-D8). */
+  shadowed: ApprovalPersonRowView[];
+}
+
+export interface ApprovalPersonRowView {
+  kind: 'member' | 'guest';
+  /** ULID da conta (com conta) ou da pessoa sem conta. */
+  ulid: string;
+  name: string;
+  /** Só da pessoa sem conta (a conta aparece com o e-mail em "Pessoas com acesso"). */
+  email: string | null;
+  phone: string | null;
+  /** Papel efetivo: "decider", "reviewer" ou "follower". */
+  role: string;
+  roleLabel: string;
+  /** O que está gravado: `null` = o padrão da conta (só com conta). */
+  chosenRole: string | null;
+  receivesEmail: boolean;
+  chosenReceivesEmail: boolean | null;
+  /** O visualizador do portal não pode ser Decide (a opção sai da lista). */
+  canDecide: boolean;
+  /** "Sem o módulo Aprovações: …" (com conta e sem o módulo), ou `null`. */
+  note: string | null;
 }

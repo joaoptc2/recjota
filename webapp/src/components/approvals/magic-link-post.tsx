@@ -20,7 +20,9 @@ import type {
   MagicLinkMedia,
   MagicLinkPostView,
 } from '@/shared/approvals-view';
+import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
+import { linkPostTitle, APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import {
   APPROVAL_NAME_MAX,
@@ -47,6 +49,11 @@ import { ConnectionBoundary } from './connection-boundary';
  * digitado preservado (no Laravel a nota voltava vazia, APROVACAO-079); na
  * nota obrigatória (ou no nome) recusada, o foco vai ao campo, que o leitor de
  * tela lê com o erro (ARQUITETURA §15, "Erro de campo depois do envio").
+ *
+ * Fase 5 (ESPEC-FASE-5, A-D6 e FA.5): o link tem um acesso. "Decide" é a tela de sempre, com
+ * "Comentários de revisores (N)" acima dos botões; "Só comenta" mostra a faixa "Você foi convidado
+ * a revisar…" e "Só vê", "Para acompanhar…", sem os botões da decisão (o servidor também recusa,
+ * 403). O comentário pelo link é da trilha V.
  */
 
 type DecisionAction = (
@@ -104,7 +111,12 @@ export function MagicLinkPostScreen({
           </Alert>
         )}
       </div>
-      <h1 className="mb-3 text-lg font-semibold">Aprovar post</h1>
+      <h1 className="mb-3 text-lg font-semibold">{linkPostTitle(view.access)}</h1>
+      {view.access !== ApprovalLinkAccess.Decide && (
+        <Alert type="info" className="mb-4" data-testid="link-access-banner">
+          {view.access === ApprovalLinkAccess.Comment ? R.linkReviewBanner : R.linkViewBanner}
+        </Alert>
+      )}
 
       <article className="card overflow-hidden">
         <MediaBlock media={view.media} />
@@ -136,7 +148,7 @@ export function MagicLinkPostScreen({
         </div>
       </article>
 
-      {decided !== null ? (
+      {view.access !== ApprovalLinkAccess.Decide ? null : decided !== null ? (
         <div className="card mt-4 p-4 text-center" data-testid="already-decided">
           <p className="text-sm font-medium">Este post já foi decidido.</p>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
@@ -145,6 +157,15 @@ export function MagicLinkPostScreen({
         </div>
       ) : (
         <div className="mt-4 space-y-3">
+          {view.reviewerComments !== null && (
+            <p
+              className="text-sm text-slate-700 dark:text-slate-200"
+              data-testid="reviewer-comments"
+            >
+              {R.reviewerComments(view.reviewerComments)}
+              {view.reviewerComments > 0 && ' — leia na conversa abaixo antes de decidir.'}
+            </p>
+          )}
           <ConnectionBoundary>
             <DecisionForm
               action={action}

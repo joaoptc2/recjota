@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   type ApprovalPanelState,
   enviarPelaPagina,
+  gerarLinkParaPessoa,
   reemitirLink,
   revogarLink,
 } from '@/app/_actions/approvals';
@@ -14,13 +15,20 @@ import {
   withActionConnection,
 } from '@/components/feedback/action-connection';
 import { ActionButton } from '@/components/feedback/page-feedback';
+import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert, Badge } from '@/components/ui/display';
 import { isFocusUnclaimed } from '@/components/ui/form-keyboard';
 import { SubmitButton } from '@/components/ui/submit-button';
-import type { ApprovalLinkRowView, PostApprovalPanel } from '@/shared/approvals-view';
+import type {
+  ApprovalLinkRowView,
+  ApprovalPersonLinkOption,
+  PostApprovalPanel,
+} from '@/shared/approvals-view';
+import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
+import { APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
-import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
+import { APPROVAL_FORM_FIELDS as F, APPROVAL_PEOPLE_FIELDS as P } from '@/shared/schemas/approvals';
 import { IssuedLinks } from './issued-links';
 
 const OVERDUE_BADGE =
@@ -89,6 +97,14 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
             linhas abaixo continuam na tela. */}
         <SendForApproval panel={panel} />
 
+        {panel.personLinks.length > 0 && (
+          <PersonLinks
+            postUlid={panel.postUlid}
+            version={panel.version}
+            people={panel.personLinks}
+          />
+        )}
+
         {panel.canManageLinks && <ApprovalLinksDetails links={panel.links} />}
       </div>
     </section>
@@ -135,6 +151,35 @@ const SendForApproval = withActionConnection(function SendForApproval({
           <input type="hidden" name={F.postUlid} value={panel.postUlid} />
           <input type="hidden" name={F.expectedVersion} value={panel.version} />
           <input type="hidden" name={F.expectedStatus} value={panel.status} />
+          {/* Sem decisor, o envio gera o link avulso: a agência escolhe o acesso dele (A-D6). */}
+          {!panel.hasApprovers && panel.sendLabel !== 'Enviar para revisão interna' && (
+            <fieldset className="mb-3 min-w-0" data-testid="anonymous-access">
+              <legend className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                {R.anonymousAccessLegend}
+              </legend>
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                <label className="flex min-h-11 items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name={P.anonymousAccess}
+                    value={ApprovalLinkAccess.Decide}
+                    defaultChecked
+                    className="size-4 shrink-0 accent-brand-600"
+                  />
+                  {R.anonymousAccessDecide}
+                </label>
+                <label className="flex min-h-11 items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name={P.anonymousAccess}
+                    value={ApprovalLinkAccess.Comment}
+                    className="size-4 shrink-0 accent-brand-600"
+                  />
+                  {R.anonymousAccessComment}
+                </label>
+              </div>
+            </fieldset>
+          )}
           <SubmitButton ref={buttonRef} pendingLabel="Enviando…" data-testid="approval-send">
             {panel.sendLabel}
           </SubmitButton>
@@ -218,6 +263,9 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
           <p className="text-xs text-slate-600 dark:text-slate-400">
             Emitido em {link.createdAtLabel} · vale até {link.expiresAtLabel} · {link.usesLabel}
           </p>
+          <p className="text-xs text-slate-600 dark:text-slate-400" data-testid="link-access">
+            {R.linkAccessNote(link.accessLabel)}
+          </p>
           <p className="text-xs text-slate-600 dark:text-slate-400">
             {link.unavailableReason ?? 'Válido'}
           </p>
@@ -286,6 +334,101 @@ function LinkRow({ link }: { link: ApprovalLinkRowView }) {
               {reissued.message}
             </Alert>
             {reissued.ok && reissued.data && <IssuedLinks links={reissued.data.links} />}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * "Gerar link para {pessoa}" (ESPEC-FASE-5, A-D10): o link pessoal de cada pessoa da aprovação,
+ * com o acesso do papel dela, para quem não recebe e-mail ou perdeu o link. O link novo aparece
+ * na linha da pessoa (o token só existe agora), com "Copiar" e "WhatsApp"; os anteriores dela para
+ * esta versão deixam de valer. A pessoa com conta sem o módulo Aprovações mostra o motivo no lugar
+ * do botão.
+ */
+function PersonLinks({
+  postUlid,
+  version,
+  people,
+}: {
+  postUlid: string;
+  version: number;
+  people: ApprovalPersonLinkOption[];
+}) {
+  return (
+    <details className="group" data-testid="person-links">
+      <summary className="cursor-pointer text-sm font-medium text-brand-700 dark:text-brand-300">
+        {R.personLinksTitle}
+      </summary>
+      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{R.personLinksHint}</p>
+      <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+        {people.map((person) => (
+          <PersonLinkRow key={person.ulid} postUlid={postUlid} version={version} person={person} />
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function PersonLinkRow({
+  postUlid,
+  version,
+  person,
+}: {
+  postUlid: string;
+  version: number;
+  person: ApprovalPersonLinkOption;
+}) {
+  const [issued, setIssued] = useState<ApprovalPanelState>(null);
+  const [pending, setPending] = useState(false);
+  async function generate() {
+    setPending(true);
+    try {
+      setIssued(
+        await callActionSafely(
+          () => gerarLinkParaPessoa(postUlid, person.ulid, version),
+          R.personLinkConnectionLost,
+        ),
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <li className="min-w-0 py-2" data-testid="person-link">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-medium [overflow-wrap:anywhere]">{person.name}</p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            {person.withAccount ? R.withAccount : R.withoutAccount} · {person.roleLabel} ·{' '}
+            {R.linkAccessNote(person.accessLabel)}
+          </p>
+          {person.note !== null && (
+            <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{person.note}</p>
+          )}
+        </div>
+        {person.note === null && (
+          <Button
+            type="button"
+            variant="secondary"
+            className="px-3 py-1.5 text-xs"
+            onClick={generate}
+            pending={pending}
+            pendingLabel="Gerando…"
+          >
+            {R.generatePersonLink(person.name)}
+          </Button>
+        )}
+      </div>
+      <div aria-live="polite" className="min-w-0">
+        {issued !== null && (
+          <div className="mt-2 space-y-2">
+            <Alert type={issued.ok ? 'success' : 'error'} live={false}>
+              {issued.message}
+            </Alert>
+            {issued.ok && issued.data && <IssuedLinks links={issued.data.links} />}
           </div>
         )}
       </div>

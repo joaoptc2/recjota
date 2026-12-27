@@ -12,6 +12,7 @@ import { submitPostForApproval } from '@/server/modules/approvals/actions/submit
 import { getApprovalQueue } from '@/server/modules/approvals/queue';
 import { ApprovalStatus, DecisionChannel, PostStatus, RoleName } from '@/shared/enums';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import {
   approvalScenario,
@@ -364,9 +365,11 @@ describe('fila do portal: o que o cliente vê', () => {
     expect(viewer.viewerOnly).toBe(true);
     expect(viewer.approveAll).toBeNull();
     expect(viewer.cards[0]?.canDecide).toBe(false);
+    // Fase 5 (A.6, FA.5): o visualizador revisa por padrão; a faixa diz quem decide.
     expect(viewer.cards[0]?.waitingNote).toBe(
-      'Quem aprova pelo cliente decide este post; você acompanha por aqui.',
+      APPROVAL_ROLE_MESSAGES.portalReviewerBanner([s.approver?.name ?? '']),
     );
+    expect(viewer.cards[0]?.canComment).toBe(true);
   });
 
   it('usuário com dois clientes vê a união, com o nome do cliente no cartão (APROVACAO-211)', async () => {

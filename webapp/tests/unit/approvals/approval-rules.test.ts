@@ -363,12 +363,23 @@ describe('schemas', () => {
   });
 
   it('envio: versão e situação da tela, lixo vira "não informado"', () => {
+    // Fase 5 (A1): sem a escolha do link avulso, ele decide (`anonymousAccess`, A-D6).
     expect(
       submitApprovalSchema.parse({ postUlid: 'x', expectedVersion: '3', expectedStatus: 'draft' }),
-    ).toEqual({ postUlid: 'x', expectedVersion: 3, expectedStatus: 'draft' });
+    ).toEqual({
+      postUlid: 'x',
+      expectedVersion: 3,
+      expectedStatus: 'draft',
+      anonymousAccess: 'decide',
+    });
     expect(
       submitApprovalSchema.parse({ postUlid: 'x', expectedVersion: 'abc', expectedStatus: '' }),
-    ).toEqual({ postUlid: 'x', expectedVersion: null, expectedStatus: null });
+    ).toEqual({
+      postUlid: 'x',
+      expectedVersion: null,
+      expectedStatus: null,
+      anonymousAccess: 'decide',
+    });
     // Só um valor de PostStatus, aparado; o resto (até com NUL) vale como ausente.
     expect(expectedStatusField.parse(' awaiting_client ')).toBe('awaiting_client');
     expect(expectedStatusField.parse('dr\u0000aft')).toBeNull();

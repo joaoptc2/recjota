@@ -95,6 +95,13 @@ export interface QueueCard {
   sendLabel: string | null;
   /** Quem vê pode decidir agora (permissão, aguardando o cliente, pedido da versão atual). */
   canDecide: boolean;
+  /**
+   * Quem vê pode comentar neste post (`postPolicy.comment`, ESPEC-FASE-5 A.6): no portal, quem só
+   * acompanha o cliente não comenta.
+   */
+  canComment: boolean;
+  /** "Comentários de revisores (N)" acima dos botões da decisão (A-D11); `null` sem decisão. */
+  reviewerComments: number | null;
   /** Aguardando o cliente sem pedido da versão atual: o texto que explica (APROVACAO-285). */
   waitingNote: string | null;
   comments: QueueComment[];

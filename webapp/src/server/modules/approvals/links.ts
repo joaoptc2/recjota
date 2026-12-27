@@ -6,7 +6,7 @@ import { approvalLinks } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { DomainError } from '@/server/lib/errors';
 import { APPROVAL_ROUTES, type IssuedLink } from '@/shared/approvals-view';
-import { ApprovalLinkScope } from '@/shared/enums';
+import { ApprovalLinkAccess, ApprovalLinkScope } from '@/shared/enums';
 import { APPROVAL_LIMITS, magicLinkExpiresAt, whatsAppApprovalUrl } from '@/shared/rules/approvals';
 import { type ApprovalLinkRow, hashMagicToken } from './records';
 
@@ -45,6 +45,9 @@ export interface LinkRecipient {
 /**
  * Link de post único (`forPost`, APROVACAO-026): 20 usos, preso à versão
  * atual ("editar o post mata este link"), validade de min(3 × prazo, 168 h).
+ * `access` (ESPEC-FASE-5, A-D6): o que o link deixa fazer, gravado na emissão — o do papel da
+ * pessoa (`linkAccessFor`), ou o escolhido em "Gerar link" no avulso; sem ele, `decide` (o link
+ * de hoje).
  */
 export async function issuePostLink(
   db: DbOrTx,
@@ -54,6 +57,7 @@ export async function issuePostLink(
     createdBy: number | null;
     deadlineHours: number;
     now: Date;
+    access?: ApprovalLinkAccess;
   },
 ): Promise<IssuedLinkRecord> {
   const token = generateToken();
@@ -70,6 +74,7 @@ export async function issuePostLink(
       recipientName: input.recipient?.name ?? null,
       boundVersion: input.post.currentVersion,
       createdBy: input.createdBy,
+      access: input.access ?? ApprovalLinkAccess.Decide,
     })
     .returning();
   if (link === undefined) {
@@ -81,7 +86,9 @@ export async function issuePostLink(
 /**
  * Link de lote (`forBatch`, APROVACAO-027): todos os posts aguardando o
  * cliente, 50 usos, sem versão. No Laravel nada o emitia; aqui fica pronto
- * para a fila do passo D2 (e para os testes).
+ * para a fila do passo D2 (e para os testes). `access` (A-D6; gancho da revisão adversarial
+ * para a pauta da trilha A3, que só chama e não edita este arquivo): o do papel da pessoa, ou o
+ * escolhido no avulso; sem ele, `decide`.
  */
 export async function issueBatchLink(
   db: DbOrTx,
@@ -91,6 +98,7 @@ export async function issueBatchLink(
     createdBy: number | null;
     deadlineHours: number;
     now: Date;
+    access?: ApprovalLinkAccess;
   },
 ): Promise<IssuedLinkRecord> {
   const token = generateToken();
@@ -107,6 +115,7 @@ export async function issueBatchLink(
       recipientName: input.recipient?.name ?? null,
       boundVersion: null,
       createdBy: input.createdBy,
+      access: input.access ?? ApprovalLinkAccess.Decide,
     })
     .returning();
   if (link === undefined) {
@@ -180,6 +189,7 @@ export function toIssuedLink(
   return {
     recipientName: record.link.recipientName,
     recipientEmail: record.link.recipientEmail,
+    accessLabel: ApprovalLinkAccess.label(record.link.access),
     url: record.url,
     whatsAppUrl: whatsAppApprovalUrl({
       clientName: context.clientName,

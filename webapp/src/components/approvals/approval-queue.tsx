@@ -31,6 +31,7 @@ import { queueCardId } from '@/shared/approval-queue-view';
 import type { IssuedLink } from '@/shared/approvals-view';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { exceedsServerActionBodyLimit, FORM_TOO_LARGE_MESSAGE } from '@/shared/rules/form-size';
 import { APPROVAL_NOTE_MAX, APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { IssuedLinks } from './issued-links';
@@ -517,6 +518,15 @@ function QueueCardItem({
 
           {card.canDecide && (
             <div className="mt-4">
+              {card.reviewerComments !== null && (
+                <p
+                  className="mb-2 text-sm text-slate-700 dark:text-slate-200"
+                  data-testid="reviewer-comments"
+                >
+                  {APPROVAL_ROLE_MESSAGES.reviewerComments(card.reviewerComments)}
+                  {card.reviewerComments > 0 && ' — veja na conversa abaixo antes de decidir.'}
+                </p>
+              )}
               <Label htmlFor={noteId}>Comentário da decisão</Label>
               <Textarea
                 {...fieldA11y(noteId, error?.noteErrors)}
@@ -702,8 +712,8 @@ function QueueConversation({ card, page }: { card: QueueCard; page: ApprovalQueu
       <div className="mt-3 overflow-hidden rounded-lg bg-white dark:bg-slate-900">
         <PostCommentForm
           postUlid={card.postUlid}
-          canComment={page.canComment}
-          canCommentInternally={page.canCommentInternally}
+          canComment={page.canComment && card.canComment}
+          canCommentInternally={page.canCommentInternally && card.canComment}
           internal={commentInternal?.internal}
           onInternalChange={commentInternal?.setInternal}
         />

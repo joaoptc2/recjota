@@ -12,7 +12,9 @@ import type {
   MagicLinkDecisionData,
   MagicLinkMedia,
 } from '@/shared/approvals-view';
+import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
+import { APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { ConnectionBoundary } from './connection-boundary';
@@ -37,10 +39,14 @@ type DecisionAction = (
 export function MagicLinkBatchScreen({
   posts,
   action,
+  access = ApprovalLinkAccess.Decide,
 }: {
   posts: MagicLinkBatchItem[];
   action: DecisionAction;
+  /** O acesso do link (ESPEC-FASE-5, A-D6): só `decide` mostra "Aprovar este". */
+  access?: ApprovalLinkAccess;
 }) {
+  const decides = access === ApprovalLinkAccess.Decide;
   const [items, setItems] = useState(posts);
   const [message, setMessage] = useState<string | null>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
@@ -67,9 +73,16 @@ export function MagicLinkBatchScreen({
           </Alert>
         )}
       </div>
-      <h1 className="text-lg font-semibold">Aprovações pendentes</h1>
+      <h1 className="text-lg font-semibold">
+        {decides ? 'Aprovações pendentes' : 'Posts aguardando o cliente'}
+      </h1>
+      {!decides && (
+        <Alert type="info" className="mt-2" data-testid="link-access-banner">
+          {access === ApprovalLinkAccess.Comment ? R.linkReviewBanner : R.linkViewBanner}
+        </Alert>
+      )}
       <p className="mb-4 text-sm text-slate-600 dark:text-slate-300" data-testid="batch-count">
-        {items.length} aguardando você
+        {decides ? `${items.length} aguardando você` : `${items.length} aguardando decisão`}
       </p>
       {items.length === 0 ? (
         <div className="card">
@@ -96,14 +109,25 @@ export function MagicLinkBatchScreen({
                   {item.captionExcerpt}
                 </p>
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{item.metaLabel}</p>
-                <ConnectionBoundary>
-                  <ApproveOne
-                    action={action}
-                    postUlid={item.postUlid}
-                    version={item.version}
-                    onApproved={onApproved}
-                  />
-                </ConnectionBoundary>
+                {decides && item.reviewerComments !== null && item.reviewerComments > 0 && (
+                  <p
+                    className="mt-2 text-xs text-slate-700 dark:text-slate-200"
+                    data-testid="reviewer-comments"
+                  >
+                    {R.reviewerComments(item.reviewerComments)} — abra o post pelo link do e-mail
+                    para ler antes de aprovar.
+                  </p>
+                )}
+                {decides && (
+                  <ConnectionBoundary>
+                    <ApproveOne
+                      action={action}
+                      postUlid={item.postUlid}
+                      version={item.version}
+                      onApproved={onApproved}
+                    />
+                  </ConnectionBoundary>
+                )}
               </div>
             </li>
           ))}

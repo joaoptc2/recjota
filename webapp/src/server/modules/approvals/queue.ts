@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
 import {
@@ -16,7 +16,6 @@ import {
   approvals,
   clientSettings,
   clients,
-  clientUser,
   comments,
   MorphType,
   mediaAssets,
@@ -41,11 +40,11 @@ import {
 } from '@/shared/approval-queue-view';
 import {
   AppModule,
+  ApprovalRole,
   ApprovalStatus,
   PostStatus,
   PostType,
   RoleName,
-  UserType,
 } from '@/shared/enums';
 import { MediaProcessingStatus } from '@/shared/enums/media-processing-status';
 import { POST_ROUTES } from '@/shared/posts-view';
@@ -62,11 +61,20 @@ import {
   queueFilterStatuses,
   queueMetaLine,
 } from '@/shared/rules/approval-queue';
+import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { captionExcerpt, isApprovalOverdue } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import { APPROVE_ALL_MAX_ITEMS } from '@/shared/schemas/approvals';
+import {
+  type ApprovalPerson,
+  approvalPeopleByClient,
+  deciderNames,
+  emailRecipients,
+  isEffectiveDecider,
+  reviewerCommentCounts,
+} from './people';
 import { LINKS_PER_POST, toLinkRows } from './queries';
-import { approvalEmailClientIds, approverEmailsByClient } from './records';
+import { approvalEmailClientIds } from './records';
 
 /**
  * Fila de aprovação (`ApprovalQueue` do Laravel) nos dois lados:
@@ -255,8 +263,16 @@ async function linksByPost(db: DbOrTx, postIds: readonly number[]) {
   return map;
 }
 
-/** Revisão interna e "tem aprovador" por cliente (o texto do botão de envio da agência). */
-async function sendContextByClient(db: DbOrTx, clientIds: readonly number[]) {
+/**
+ * Revisão interna e "tem decisor" por cliente (o texto do botão de envio da agência). "Tem decisor"
+ * é o mesmo critério do envio (`submit.ts`): alguém que decide, com o módulo Aprovações e e-mail
+ * (ESPEC-FASE-5, A.6); sem ele, o envio gera o link avulso ("Gerar link").
+ */
+async function sendContextByClient(
+  db: DbOrTx,
+  clientIds: readonly number[],
+  peopleByClient: ReadonlyMap<number, readonly ApprovalPerson[]>,
+) {
   const internal = new Set<number>();
   const withApprovers = new Set<number>();
   if (clientIds.length === 0) {
@@ -274,24 +290,9 @@ async function sendContextByClient(db: DbOrTx, clientIds: readonly number[]) {
   for (const row of settings) {
     internal.add(row.clientId);
   }
-  const approvers = await db
-    .select({ clientId: clientUser.clientId, total: count() })
-    .from(clientUser)
-    .innerJoin(users, eq(users.id, clientUser.userId))
-    .where(
-      and(
-        inArray(clientUser.clientId, [...clientIds]),
-        eq(clientUser.role, RoleName.ClientAdmin),
-        eq(users.type, UserType.Client),
-        eq(users.isActive, true),
-        // Os mesmos aprovadores de `approversOf` (sem os excluídos).
-        isNull(users.deletedAt),
-      ),
-    )
-    .groupBy(clientUser.clientId);
-  for (const row of approvers) {
-    if (row.total > 0) {
-      withApprovers.add(row.clientId);
+  for (const id of clientIds) {
+    if (emailRecipients(peopleByClient.get(id) ?? []).some(isEffectiveDecider)) {
+      withApprovers.add(id);
     }
   }
   return { internal, withApprovers };
@@ -372,19 +373,21 @@ export async function getApprovalQueue(
     area === 'agency'
       ? rows.filter((row) => can(ctx, approvalLinkPolicy, 'view', { clientId: row.clientId }))
       : [];
-  const [pending, media, conversation, sendContext, issued, approverEmails] = await Promise.all([
+  const clientIds = [...new Set(rows.map((row) => row.clientId))];
+  // As pessoas da aprovação de cada cliente (A1): o "tem decisor" do envio, a linha do link de
+  // quem saiu (sem "Reemitir"), a faixa do revisor e os "Comentários de revisores (N)".
+  const peopleByClient = new Map(
+    [...(await approvalPeopleByClient(clientIds, db))].map(([id, list]) => [id, list.people]),
+  );
+  const [pending, media, conversation, sendContext, issued] = await Promise.all([
     pendingByPost(db, rows),
     mediaByPost(db, ids),
     commentsByPost(db, ctx, rows),
-    area === 'agency'
-      ? sendContextByClient(db, [...new Set(rows.map((row) => row.clientId))])
-      : Promise.resolve(null),
+    area === 'agency' ? sendContextByClient(db, clientIds, peopleByClient) : Promise.resolve(null),
     linksByPost(
       db,
       linkRows.map((row) => row.id),
     ),
-    // Quem ainda aprova em cada cliente: a linha do link de quem saiu não oferece "Reemitir".
-    approverEmailsByClient([...new Set(linkRows.map((row) => row.clientId))], db),
   ]);
 
   const viewerOnly =
@@ -395,11 +398,31 @@ export async function getApprovalQueue(
       ? await approvalEmailClientIds(ctx.user.id, db)
       : new Set<number>();
   const multiClient = options.length > 1;
+  const decidableRows = rows.filter(
+    (row) =>
+      row.status === PostStatus.AwaitingClient &&
+      pending.get(row.id) != null &&
+      can(ctx, postPolicy, 'decide', row),
+  );
+  const reviewerComments = await reviewerCommentCounts(db, decidableRows, peopleByClient);
   const cards = rows.map((row): QueueCard => {
     const timeZone = displayTimezone(row.clientTimezone);
     const request = pending.get(row.id) ?? null;
     const awaiting = row.status === PostStatus.AwaitingClient;
     const canDecide = awaiting && request !== null && can(ctx, postPolicy, 'decide', row);
+    // Faixa do papel no portal (A.6): quem revisa vê quem decide; quem acompanha, que não precisa
+    // fazer nada.
+    const approvalRole = isClient(ctx) ? (ctx.approvalRoles.get(row.clientId) ?? null) : null;
+    const roleNote =
+      area !== 'portal' || !awaiting || request === null || canDecide
+        ? null
+        : approvalRole === ApprovalRole.Reviewer
+          ? APPROVAL_ROLE_MESSAGES.portalReviewerBanner(
+              deciderNames(peopleByClient.get(row.clientId) ?? []),
+            )
+          : approvalRole === ApprovalRole.Follower
+            ? APPROVAL_ROLE_MESSAGES.portalFollowerBanner
+            : null;
     const canSend =
       sendContext !== null &&
       canSendFromQueue(row.status) &&
@@ -434,6 +457,8 @@ export async function getApprovalQueue(
             )
           : null,
       canDecide,
+      canComment: can(ctx, postPolicy, 'comment', row),
+      reviewerComments: canDecide ? (reviewerComments.get(row.id) ?? 0) : null,
       waitingNote:
         awaiting && request === null
           ? area === 'portal'
@@ -443,15 +468,17 @@ export async function getApprovalQueue(
             : can(ctx, postPolicy, 'requestApproval', row)
               ? QUEUE_MESSAGES.waitingResendAgency
               : QUEUE_MESSAGES.waitingResendAgencyNoSend
-          : awaiting && viewerOnly
-            ? QUEUE_MESSAGES.viewerNote
-            : null,
+          : roleNote !== null
+            ? roleNote
+            : awaiting && viewerOnly
+              ? QUEUE_MESSAGES.viewerNote
+              : null,
       comments: conversation.get(row.id) ?? [],
       links: toLinkRows(ctx, issued.get(row.id) ?? [], {
         currentVersion: row.currentVersion,
         hasPending: request !== null,
         clientArchived: false,
-        approverEmails: approverEmails.get(row.clientId) ?? new Set<string>(),
+        people: peopleByClient.get(row.clientId) ?? [],
         timeZone,
         now,
       }),
