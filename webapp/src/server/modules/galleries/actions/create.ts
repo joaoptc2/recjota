@@ -19,6 +19,7 @@ import {
 } from '@/shared/rules/galleries';
 import { MEDIA_FOLDER_NAME_MAX } from '@/shared/rules/media';
 import { galleryCreateSchema } from '@/shared/schemas/galleries';
+import { freezeGalleryPackage } from '../package';
 import { assertClientActive, type GalleryRow } from '../records';
 import { readAgencyWatermarkDefault, watermarkLogoAvailable } from '../watermark-settings';
 import {
@@ -63,7 +64,9 @@ async function initialWatermark(): Promise<WatermarkConfig> {
  *   no máximo 90 dias) → 422 por campo;
  * - numa transação: a pasta "Galerias" (se faltar) e "Galerias › {título}" (título repetido ganha
  *   " (2)") pelo mesmo caminho da "Nova pasta" (`insertFolderInTx`), a galeria em rascunho com a
- *   cópia da marca padrão e o hash dela, e a auditoria `created`.
+ *   cópia da marca padrão e o hash dela, e a auditoria `created`;
+ * - o "Pacote" (ESPEC-FASE-5, G5-D3) é relido no servidor e congelado (origem, nome e valor):
+ *   pacote do catálogo arquivado no meio → 409; os números continuam vindo dos campos.
  */
 export async function createGallery(
   ctx: RequestContext,
@@ -106,8 +109,10 @@ export async function createGallery(
       name: galleryFolderName(data.title),
       onTaken: 'suffix',
     });
-    // O cliente por último (FOR KEY SHARE): arquivado no meio do caminho → 404.
+    // O cliente (FOR KEY SHARE): arquivado no meio do caminho → 404.
     await assertClientActive(tx, client.id);
+    // G5-D3: relê o pacote (catálogo FOR SHARE; contrato do mesmo cliente) e congela a cópia.
+    const frozen = await freezeGalleryPackage(tx, ctx, client.id, data.package);
     const [created] = await tx
       .insert(galleries)
       .values({
@@ -123,7 +128,7 @@ export async function createGallery(
         extraPriceCents: data.extraPrice,
         selectionDueAt,
         expiresAt,
-        deadlineRule: data.deadlineRule,
+        ...frozen,
         containsPatients: data.containsPatients,
         watermark,
         watermarkHash: hash,

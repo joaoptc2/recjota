@@ -22,6 +22,7 @@ import type { GalleryItemVariant, GalleryVisitorVariant } from '@/shared/galleri
 import {
   GALLERY_MESSAGES,
   galleryDeliverySource,
+  galleryHasReleased,
   visitorAccessState,
 } from '@/shared/rules/galleries';
 import { verifyGallerySession } from './access';
@@ -258,6 +259,10 @@ export async function resolveVisitorSession(
     linkRevokedAt: row.reviewer.linkRevokedAt,
     lockedAt: row.reviewer.lockedAt,
     expiresAt: row.gallery.expiresAt,
+    // G5-D7/D9 (G1): prazo vencido sem nada liberado = link expirado (a mídia responde 404).
+    selectionDueAt: row.gallery.selectionDueAt,
+    mode: row.gallery.mode,
+    hasReleased: galleryHasReleased(row.gallery),
     pinRequired: row.gallery.pinEncrypted !== null,
     sessionValid,
   });

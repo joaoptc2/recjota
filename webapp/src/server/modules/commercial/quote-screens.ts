@@ -222,6 +222,8 @@ async function activeCatalog(): Promise<EditorCatalogItem[]> {
     includedRevisionRounds: row.includedRevisionRounds,
     deliveryBusinessDays: row.deliveryBusinessDays,
     licenseDefaults: row.licenseDefaults,
+    photosIncluded: row.photosIncluded,
+    extraPhotoCents: row.extraPhotoCents,
   }));
 }
 
@@ -275,6 +277,8 @@ async function getQuoteEditorPage(ctx: RequestContext, ulid: string): Promise<Qu
       includedRevisionRounds: item.includedRevisionRounds,
       deliveryBusinessDays: item.deliveryBusinessDays,
       license: item.license,
+      photosIncluded: item.photosIncluded,
+      extraPhotoCents: item.extraPhotoCents,
     })),
     discount: { kind: draft.discountKind, bps: draft.discountBps, cents: draft.discountCents },
     installments: children.installments,

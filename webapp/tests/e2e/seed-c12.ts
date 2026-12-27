@@ -12,7 +12,7 @@ import { createClient, createUser } from '../helpers/factories';
  * Dados do e2e do passo C12 (tests/e2e/comercial-painel-galeria.spec.ts): um cliente só do teste,
  * um gestor vinculado só a ele (o bloco "Comercial" do painel mostra só o que é dele), um orçamento
  * enviado esperando o aceite e um contrato assinado com o pacote mensal (25 fotos, R$ 40,00 a
- * extra) — o que a "Nova galeria" oferece como "Usar o combinado do contrato". Roda fora do Next,
+ * extra) — o que a "Nova galeria" oferece como "Combinado do contrato". Roda fora do Next,
  * com o tsx e o hook do `server-only` (como o tests/e2e/seed-quote.ts), contra o banco do e2e.
  * Imprime em JSON o e-mail do gestor, o cliente e o orçamento (só para o spec).
  *

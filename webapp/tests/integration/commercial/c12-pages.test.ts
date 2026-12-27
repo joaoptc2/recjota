@@ -154,7 +154,7 @@ describe('C12: Comercial no painel e o combinado do contrato na Nova galeria', (
     expect(waiting).not.toContain('Falta a sua assinatura');
   });
 
-  it('Nova galeria: com contrato assinado que traz fotos incluídas, oferece "Usar o combinado do contrato" (e ?pacote=contrato já preenche); sem contrato, nada', async () => {
+  it('Nova galeria: com contrato assinado que traz fotos incluídas, o campo "Pacote" traz "Combinado do contrato" pré-escolhido e preenchido (G5-D4); "Personalizado" não preenche; sem contrato, nada', async () => {
     const world = await contractWorld();
     const contract = await signedContract(world);
     const other = await createClient({ name: 'Bonsai Studio' });
@@ -164,7 +164,7 @@ describe('C12: Comercial no painel e o combinado do contrato na Nova galeria', (
     const before = await markup(
       NewGalleryPage({ searchParams: Promise.resolve({ cliente: world.client.ulid }) }),
     );
-    expect(before).not.toContain('Usar o combinado do contrato');
+    expect(before).not.toContain('Combinado do contrato');
 
     const [version] = await getDb()
       .select()
@@ -187,12 +187,28 @@ describe('C12: Comercial no painel e o combinado do contrato na Nova galeria', (
     const offered = await markup(
       NewGalleryPage({ searchParams: Promise.resolve({ cliente: world.client.ulid }) }),
     );
-    expect(offered).toContain('Usar o combinado do contrato: 25 fotos, R$ 40,00 a extra');
-    expect(offered).toContain('data-testid="gallery-contract-offer"');
-    expect(offered).toContain(`/painel/galerias/nova?cliente=${world.client.ulid}&pacote=contrato`);
-    // O formulário não vem preenchido sem o pedido (o atalho não trava nada).
-    expect(offered).not.toMatch(/name="includedCount"[^>]*value="25"/);
+    expect(offered).toContain('Combinado do contrato: 25 fotos, R$ 40,00 a extra');
+    expect(offered).toContain('data-testid="gallery-package"');
+    // Pré-escolhido (G5-D4) e com os campos preenchidos; tudo segue editável.
+    expect(offered).toMatch(/<option value="contrato:[0-9A-HJKMNP-TV-Z]{26}" selected="">/);
+    expect(offered).toMatch(
+      /name="includedCount"[^>]*value="25"|value="25"[^>]*name="includedCount"/,
+    );
+    expect(offered).toContain('value="40,00"');
+    // Sem JavaScript, cada opção é um link que reabre a página preenchida.
+    expect(offered).toContain(
+      `/painel/galerias/nova?cliente=${world.client.ulid}&pacote=contrato%3A`,
+    );
 
+    const custom = await markup(
+      NewGalleryPage({
+        searchParams: Promise.resolve({ cliente: world.client.ulid, pacote: 'personalizado' }),
+      }),
+    );
+    expect(custom).not.toMatch(/name="includedCount"[^>]*value="25"/);
+    expect(custom).toMatch(/<option value="personalizado" selected="">/);
+
+    // O atalho de antes (?pacote=contrato) continua preenchendo.
     const prefilled = await markup(
       NewGalleryPage({
         searchParams: Promise.resolve({ cliente: world.client.ulid, pacote: 'contrato' }),
@@ -209,7 +225,7 @@ describe('C12: Comercial no painel e o combinado do contrato na Nova galeria', (
         searchParams: Promise.resolve({ cliente: other.ulid, pacote: 'contrato' }),
       }),
     );
-    expect(otherPage).not.toContain('Usar o combinado do contrato');
+    expect(otherPage).not.toContain('Combinado do contrato');
     expect(otherPage).not.toContain('value="40,00"');
   });
 

@@ -41,6 +41,7 @@ import {
 import { FinancePixKeyChangedMail, FinanceReceiptMail } from './templates/finance-mails';
 import { FinanceRecurrenceAlertMail } from './templates/finance-recurrence-mail';
 import {
+  GalleryDeadlineExtendedMail,
   GalleryExpiringMail,
   GalleryInviteMail,
   GalleryReceiptMail,
@@ -100,6 +101,8 @@ const components: Components = {
   'gallery-zip-ready': GalleryZipReadyMail,
   'gallery-reminder': GalleryReminderMail,
   'gallery-expiring': GalleryExpiringMail,
+  // Prazo prorrogado (ESPEC-FASE-5, G5-D8; trilha G1)
+  'gallery-deadline-extended': GalleryDeadlineExtendedMail,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   'email-otp': EmailOtpMail,
   // Orçamento (ESPEC-FASES-2-4, G.7; passos C5 e C6)

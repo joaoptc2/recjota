@@ -893,6 +893,32 @@ export function QuoteEditor(props: QuoteEditorProps) {
                     maxLength={3}
                   />
                 </div>
+                {item.unit === 'pacote_fotos' && (
+                  <div
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                    data-testid="quote-item-photo-package"
+                  >
+                    <TextField
+                      id={fid(`${base}.photosIncluded`)}
+                      label="Fotos incluídas"
+                      value={item.photosIncluded}
+                      onChange={(photosIncluded) => updateItem(index, { photosIncluded })}
+                      errors={errors}
+                      inputMode="numeric"
+                      maxLength={4}
+                    />
+                    <TextField
+                      id={fid(`${base}.extraPhotoPrice`)}
+                      label="Preço da foto extra (R$)"
+                      hint="Vazio = este pacote não vende fotos extras."
+                      value={item.extraPhotoPrice}
+                      onChange={(extraPhotoPrice) => updateItem(index, { extraPhotoPrice })}
+                      errors={errors}
+                      inputMode="decimal"
+                      maxLength={20}
+                    />
+                  </div>
+                )}
                 {item.unit === 'licenca_uso' && (
                   <p className="text-sm text-slate-600 dark:text-slate-300">{M.licenseNote}</p>
                 )}

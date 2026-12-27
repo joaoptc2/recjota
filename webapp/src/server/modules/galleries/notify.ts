@@ -282,6 +282,7 @@ export async function queueSubmissionNotices(input: {
 }
 
 type AudienceTemplate =
+  | 'gallery-deadline-extended'
   | 'gallery-reopened'
   | 'gallery-released'
   | 'gallery-receipt'

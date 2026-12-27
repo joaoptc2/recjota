@@ -314,6 +314,17 @@ export default async function CommercialHubRoute({ searchParams }: { searchParam
                       tab="catalogo"
                       text="Nenhum serviço com estes filtros. Limpe os filtros para ver todos."
                     />
+                  ) : page.status === 'pacotes' ? (
+                    <EmptyState
+                      title="Nenhum pacote de fotos"
+                      action={
+                        data.list.canManage
+                          ? { label: 'Novo item', href: COMMERCIAL_ROUTES.catalogNew }
+                          : undefined
+                      }
+                    >
+                      {H.catalogPackagesEmpty}
+                    </EmptyState>
                   ) : page.status === 'arquivados' ? (
                     <EmptyState
                       title="Nenhum serviço arquivado"

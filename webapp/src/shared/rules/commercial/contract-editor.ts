@@ -1,6 +1,7 @@
 import { formatBrDocument } from '../br-document';
 import { bpsToInput, centsToInput } from '../money';
 import type {
+  ContractPhotoPackage,
   ContractTerms,
   DepositKind,
   InterestMode,
@@ -62,6 +63,11 @@ export interface ContractTermsForm {
   termination: { noticeDays: string; penaltyKind: PenaltyKind; penaltyValue: string };
   retainDeliverablesOnDefault: boolean;
   forum: { cityUf: string; consumerDomicileException: boolean };
+  /**
+   * Pacote de fotos copiado do orçamento aceito (ESPEC-FASE-5, G5-D6): não se edita no formulário,
+   * só passa adiante (o rascunho salvo não o perde).
+   */
+  photoPackage: ContractPhotoPackage | null;
 }
 
 export interface ContractSignerForm {
@@ -146,6 +152,7 @@ export function contractTermsFormOf(terms: ContractTerms): ContractTermsForm {
       cityUf: terms.forum.cityUf,
       consumerDomicileException: terms.forum.consumerDomicileException,
     },
+    photoPackage: terms.photoPackage ?? null,
   };
 }
 
@@ -222,6 +229,8 @@ export function contractTermsPayload(form: ContractTermsForm): Record<string, un
       cityUf: form.forum.cityUf,
       consumerDomicileException: form.forum.consumerDomicileException,
     },
+    // Sem o pacote, o campo não vai (o JSON do contrato fica como antes da Fase 5).
+    ...(form.photoPackage === null ? {} : { photoPackage: form.photoPackage }),
   };
 }
 

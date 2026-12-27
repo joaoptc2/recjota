@@ -38,7 +38,7 @@ export async function generateMetadata({
 /**
  * `/painel/galerias` (ESPEC-FASES-2-4, F.6.1): as galerias dos clientes que a pessoa alcança,
  * as mais novas primeiro, 20 por página, com filtros Cliente e Situação (inclui o calculado
- * "Prazo vencido"). `galleries.view` (toda a agência); "Nova galeria" com `galleries.manage`.
+ * "Link expirado"). `galleries.view` (toda a agência); "Nova galeria" com `galleries.manage`.
  * Os filtros são um formulário GET (funciona sem JavaScript; o "Filtrar" envia, nunca a troca da
  * opção, WCAG 3.2.2). Estado vazio com o próximo passo.
  */

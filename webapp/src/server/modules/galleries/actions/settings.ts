@@ -11,6 +11,7 @@ import { parseInput } from '@/server/lib/validation';
 import { GalleryItemKind, GalleryStatus } from '@/shared/enums';
 import { GALLERY_MESSAGES, galleryDatesProblems, galleryProofHash } from '@/shared/rules/galleries';
 import { gallerySettingsSchema, saveGalleryWatermarkSchema } from '@/shared/schemas/galleries';
+import { freezeGalleryPackage, samePackageOrigin } from '../package';
 import { enqueueGalleryProofs, itemsNeedingProof } from '../proofs';
 import { assertClientActive, type GalleryRow, lockGallery } from '../records';
 import { assertWatermarkUsable } from '../watermark-settings';
@@ -57,10 +58,19 @@ export async function updateGallerySettings(
     const expiresAt = expiresAtFromDay(data.expiresOn, timeZone);
     const dueChanged = !sameInstant(selectionDueAt, before.selectionDueAt);
     const expiryChanged = !sameInstant(expiresAt, before.expiresAt);
+    // G5-D3: a mesma origem fica como está (arquivar o pacote não mexe na galeria); outra é relida.
+    const frozen = await freezeGalleryPackage(tx, ctx, before.clientId, data.package, {
+      packageSource: before.packageSource,
+      packageCatalogItemId: before.packageCatalogItemId,
+      packageContractId: before.packageContractId,
+      packageName: before.packageName,
+      packagePriceCents: before.packagePriceCents,
+    });
     const packageChanged =
       data.includedCount !== before.includedCount ||
       data.allowExtras !== before.allowExtras ||
-      data.extraPrice !== before.extraPriceCents;
+      data.extraPrice !== before.extraPriceCents ||
+      !samePackageOrigin(before, frozen);
     const patientsChanged = data.containsPatients !== before.containsPatients;
     const published = before.status !== GalleryStatus.Draft;
 
@@ -110,7 +120,7 @@ export async function updateGallerySettings(
         extraPriceCents: data.extraPrice,
         selectionDueAt,
         expiresAt,
-        deadlineRule: data.deadlineRule,
+        ...frozen,
         containsPatients: data.containsPatients,
         ...(dueChanged ? { deadlineReminderStage: 0, deadlineHandledAt: null } : {}),
         ...(expiryChanged ? { expiryNoticeStage: 0 } : {}),

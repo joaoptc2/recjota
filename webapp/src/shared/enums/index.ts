@@ -65,7 +65,6 @@ export { FinanceTaxRegime } from './finance-tax-regime';
 // das áreas novas e os enums das galerias. O `parity.test.ts` só percorre os 22 do Laravel.
 export { GalleryClosedReason } from './gallery-closed-reason';
 export { GalleryCommentShortcut } from './gallery-comment-shortcut';
-export { GalleryDeadlineRule } from './gallery-deadline-rule';
 export { GalleryDownloadStatus } from './gallery-download-status';
 export { GalleryEventKind } from './gallery-event-kind';
 export { GalleryItemKind } from './gallery-item-kind';

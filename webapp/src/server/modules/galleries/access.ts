@@ -30,12 +30,14 @@ import { parseInput } from '@/server/lib/validation';
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { parsePublicToken, recordPublicOpen } from '@/server/modules/public-links';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
-import { GalleryEventKind, GalleryReviewerRole, GalleryStatus } from '@/shared/enums';
-import { visitorCookieName } from '@/shared/galleries-view';
+import { GalleryEventKind, GalleryMode, GalleryReviewerRole, GalleryStatus } from '@/shared/enums';
+import { galleryDueDateTimeLabel, visitorCookieName } from '@/shared/galleries-view';
 import { formatIn } from '@/shared/rules/datetime';
 import {
   GALLERY_LIMITS,
   GALLERY_MESSAGES,
+  galleryHasReleased,
+  galleryTimeState,
   type VisitorAccessState,
   visitorAccessState,
 } from '@/shared/rules/galleries';
@@ -255,6 +257,9 @@ export async function resolveGalleryLink(
     linkRevokedAt: found.reviewer.linkRevokedAt,
     lockedAt: found.reviewer.lockedAt,
     expiresAt: found.gallery.expiresAt,
+    selectionDueAt: found.gallery.selectionDueAt,
+    mode: found.gallery.mode,
+    hasReleased: galleryHasReleased(found.gallery),
     pinRequired: found.gallery.pinEncrypted !== null,
     sessionValid,
   });
@@ -280,12 +285,23 @@ export function galleryAvailableUntilLabel(
 export function unavailableMessage(
   state: Exclude<VisitorAccessState, 'ok' | 'needs_pin'>,
   context: {
-    gallery?: Pick<GalleryRow, 'expiresAt' | 'closedAt'>;
+    gallery?: Pick<GalleryRow, 'expiresAt' | 'closedAt'> &
+      Partial<Pick<GalleryRow, 'selectionDueAt'>>;
     timeZone?: string;
     agency: string;
   },
 ): string {
   switch (state) {
+    case 'deadline_expired': {
+      // G5-D7: prazo vencido sem escolha enviada = link expirado; nada foi apagado.
+      const due = context.gallery?.selectionDueAt ?? null;
+      return GALLERY_MESSAGES.deadlineExpired(
+        due === null
+          ? formatIn(new Date(), 'dd/MM', context.timeZone ?? 'UTC')
+          : galleryDueDateTimeLabel(due, context.timeZone ?? 'UTC'),
+        context.agency,
+      );
+    }
     case 'not_found':
       return GALLERY_MESSAGES.notFound(context.agency);
     case 'revoked':
@@ -415,6 +431,23 @@ export async function portalGalleryActor(
   const expired = gallery.expiresAt !== null && gallery.expiresAt.getTime() <= now.getTime();
   if (!GalleryStatus.isLive(gallery.status) || expired) {
     throw unavailableError(gallery.status === GalleryStatus.Closed ? 'closed' : 'expired', {
+      gallery,
+      timeZone: displayTimezone(client.timezone),
+      agency: await agencyName(),
+    });
+  }
+  // G5-D7/D9: no portal vale a mesma regra do link (prazo vencido sem nada liberado → 410).
+  if (
+    gallery.mode === GalleryMode.Selection &&
+    galleryTimeState({
+      now,
+      status: gallery.status,
+      selectionDueAt: gallery.selectionDueAt,
+      expiresAt: gallery.expiresAt,
+      hasReleased: galleryHasReleased(gallery),
+    }).linkExpired
+  ) {
+    throw unavailableError('deadline_expired', {
       gallery,
       timeZone: displayTimezone(client.timezone),
       agency: await agencyName(),

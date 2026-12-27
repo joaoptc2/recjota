@@ -377,20 +377,30 @@ export interface CommercialEntitlements {
   /** Fotos incluídas e preço da extra: a Nova galeria oferece o combinado (C12). */
   photosIncluded: number | null;
   extraPhotoCents: number | null;
+  /** Nome do pacote de fotos do contrato (`terms.photoPackage`, ESPEC-FASE-5, G5-D6). */
+  photoPackageName: string | null;
   piecesPerMonth: number | null;
   revisionRoundsPerPiece: number | null;
   extraPieceCents: number | null;
   extraRoundCents: number | null;
 }
 
-/** O escopo contado dos termos assinados (nulos quando o contrato não tem pacote mensal). */
+/**
+ * O escopo contado dos termos assinados (nulos quando o contrato não tem pacote mensal). As fotos
+ * vêm de `photoPackage` (o item "Pacote de fotos" do orçamento, em qualquer contrato; G5-D6) e, sem
+ * ele, do pacote mensal (`monthly`): contratos assinados antes da Fase 5 não têm o campo e
+ * continuam lendo o mensal.
+ */
 export function entitlementsFromTerms(
-  terms: Pick<ContractTerms, 'monthly'>,
+  terms: Pick<ContractTerms, 'monthly'> & Partial<Pick<ContractTerms, 'photoPackage'>>,
 ): CommercialEntitlements {
   const monthly = terms.monthly;
+  const photoPackage = terms.photoPackage ?? null;
   return {
-    photosIncluded: monthly?.photosIncluded ?? null,
-    extraPhotoCents: monthly?.extraPhotoCents ?? null,
+    photosIncluded: photoPackage?.photosIncluded ?? monthly?.photosIncluded ?? null,
+    extraPhotoCents:
+      photoPackage !== null ? photoPackage.extraPhotoCents : (monthly?.extraPhotoCents ?? null),
+    photoPackageName: photoPackage?.name ?? null,
     piecesPerMonth: monthly?.piecesPerMonth ?? null,
     revisionRoundsPerPiece: monthly?.revisionRoundsPerPiece ?? null,
     extraPieceCents: monthly?.extraPieceCents ?? null,

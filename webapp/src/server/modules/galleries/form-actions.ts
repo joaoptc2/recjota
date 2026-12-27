@@ -19,7 +19,12 @@ import {
 } from '@/shared/schemas/galleries';
 import { createGallery } from './actions/create';
 import { addItemsFromLibrary, removeGalleryItems, setItemHighlight } from './actions/items';
-import { closeGallery, deleteGallery, reactivateGallery } from './actions/lifecycle';
+import {
+  closeGallery,
+  deleteGallery,
+  extendSelectionDeadline,
+  reactivateGallery,
+} from './actions/lifecycle';
 import { revealGalleryPin, setGalleryPin } from './actions/pin';
 import { publishGallery } from './actions/publish';
 import { releaseDownloads, setExternalFinalUrl, setItemFinal } from './actions/release';
@@ -67,7 +72,7 @@ export const GALLERY_FORM_NAMES = Object.freeze([
   F.allowExtras,
   F.extraPrice,
   F.dueLocal,
-  F.deadlineRule,
+  F.package,
   F.expiresOn,
   F.containsPatients,
   F.message,
@@ -405,6 +410,29 @@ export async function reactivateGalleryAction(
   try {
     const ctx = await getRequestContext();
     return success((await reactivateGallery(ctx, { galleryUlid, ...fields })).message);
+  } catch (error) {
+    return actionFailure(error, { values: values(fields) });
+  }
+}
+
+/**
+ * "Prorrogar prazo" (ESPEC-FASE-5, G5-D8): o novo prazo (`datetime-local`), "Avisar por e-mail"
+ * e a versão lida pela tela (trava otimista).
+ */
+export async function extendSelectionDeadlineAction(
+  galleryUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const fields = formFields(formData, [A.newDueLocal, A.notifyByEmail, F.lockVersion]);
+  try {
+    const ctx = await getRequestContext();
+    const { message } = await extendSelectionDeadline(ctx, {
+      galleryUlid,
+      newDueLocal: fields[A.newDueLocal],
+      notify: fields[A.notifyByEmail],
+      lockVersion: fields[F.lockVersion],
+    });
+    return success(message);
   } catch (error) {
     return actionFailure(error, { values: values(fields) });
   }

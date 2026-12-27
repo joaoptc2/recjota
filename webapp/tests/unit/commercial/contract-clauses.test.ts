@@ -358,3 +358,40 @@ describe('buildContractClauses', () => {
     ).toBe('Captação aos sábados.');
   });
 });
+
+describe('pacote de fotos no contrato (ESPEC-FASE-5, G5-D6; trilha G1)', () => {
+  const photoPackageItem: AcceptedItem = {
+    ...projectItem,
+    name: 'Pacote Essencial',
+    unit: 'pacote_fotos',
+    billing: 'once',
+    photosIncluded: 25,
+    extraPhotoCents: 6_000,
+  };
+
+  it('sem item "Pacote de fotos" os termos não ganham `photoPackage` e as cláusulas não mudam', () => {
+    const terms = pjTerms();
+    expect(terms).not.toHaveProperty('photoPackage');
+    const text = buildContractClauses(terms, context())
+      .map((clause) => clause.text)
+      .join('\n');
+    expect(text).not.toContain('pacote de fotos');
+  });
+
+  it('com o item, `photoPackage` copia nome, fotos e extra, e o escopo cita o pacote', () => {
+    const terms = pjTerms([projectItem, photoPackageItem]);
+    expect(terms.photoPackage).toEqual({
+      name: 'Pacote Essencial',
+      photosIncluded: 25,
+      extraPhotoCents: 6_000,
+    });
+    const scope = buildContractClauses(terms, context()).find(
+      (clause) => clause.title === 'Escopo dos serviços',
+    );
+    expect(scope?.text.replaceAll('\u00a0', ' ')).toContain(
+      'O pacote de fotos "Pacote Essencial" inclui 25 fotos tratadas; cada foto extra custa R$ 60,00.',
+    );
+    const noExtra = pjTerms([{ ...photoPackageItem, extraPhotoCents: null }]);
+    expect(noExtra.photoPackage?.extraPhotoCents).toBeNull();
+  });
+});

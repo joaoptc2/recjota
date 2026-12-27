@@ -50,6 +50,8 @@ export default async function NewCatalogItemPage() {
               billing: BillingKind.Once,
               includedRevisionRounds: '',
               deliveryBusinessDays: '',
+              photosIncluded: '',
+              extraPhotoPrice: '',
             }}
             license={page.licenseDefaults}
             submitLabel="Salvar serviço"

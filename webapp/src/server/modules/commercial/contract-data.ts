@@ -241,6 +241,9 @@ export function acceptedItemsOf(items: readonly QuoteItemRow[]): AcceptedItem[] 
     includedRevisionRounds: item.includedRevisionRounds,
     deliveryBusinessDays: item.deliveryBusinessDays,
     license: item.license ?? null,
+    // G5-D6 (trilha G1): o item "Pacote de fotos" leva a cópia para `terms.photoPackage`.
+    photosIncluded: item.photosIncluded,
+    extraPhotoCents: item.extraPhotoCents,
   }));
 }
 

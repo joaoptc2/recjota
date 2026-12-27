@@ -1,14 +1,15 @@
 import 'server-only';
-import { and, asc, count, desc, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
 import { clampPage, totalPagesFor } from '@/components/ui/pagination-logic';
 import type { RequestContext } from '@/server/authz/context';
 import { serviceCatalogItemPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { serviceCatalogItems } from '@/server/db/schema';
-import type { BillingKind, ServiceUnit } from '@/shared/enums';
+import { type BillingKind, ServiceUnit } from '@/shared/enums';
 import {
   catalogDetailsLabel,
+  catalogPhotoPackageLabel,
   catalogPriceLabel,
   catalogUnitLabel,
 } from '@/shared/rules/commercial/catalog';
@@ -60,6 +61,9 @@ export interface CatalogItemForm {
     billing: BillingKind;
     includedRevisionRounds: string;
     deliveryBusinessDays: string;
+    /** Pacote de fotos (G5-D1): fotos incluídas e preço da extra (vazio = sem extras). */
+    photosIncluded: string;
+    extraPhotoPrice: string;
   };
   licenseDefaults: LicenseTerms | null;
 }
@@ -73,7 +77,11 @@ function toListRow(item: CatalogItemRow): CatalogListRow {
     priceLabel: catalogPriceLabel(item),
     priceIsZero: item.defaultPriceCents === 0,
     billing: item.billing,
-    details: catalogDetailsLabel(item),
+    // "Pacote de fotos · 25 fotos · extra R$ 60,00" (G.5) antes das rodadas e do prazo.
+    details:
+      [catalogPhotoPackageLabel(item), catalogDetailsLabel(item)]
+        .filter((part): part is string => part !== null)
+        .join(' · ') || null,
     archived: item.archivedAt !== null,
   };
 }
@@ -90,6 +98,9 @@ export async function listCatalog(
       ? isNotNull(serviceCatalogItems.archivedAt)
       : isNull(serviceCatalogItems.archivedAt),
   ];
+  if (filter.kind === 'photo-packages') {
+    conditions.push(eq(serviceCatalogItems.unit, ServiceUnit.PacoteFotos));
+  }
   if (options.q) {
     conditions.push(sql`${serviceCatalogItems.name} ilike ${likePattern(options.q)}`);
   }
@@ -149,6 +160,8 @@ export async function catalogItemForm(
         item.includedRevisionRounds === null ? '' : String(item.includedRevisionRounds),
       deliveryBusinessDays:
         item.deliveryBusinessDays === null ? '' : String(item.deliveryBusinessDays),
+      photosIncluded: item.photosIncluded === null ? '' : String(item.photosIncluded),
+      extraPhotoPrice: item.extraPhotoCents === null ? '' : centsToInput(item.extraPhotoCents),
     },
     licenseDefaults: item.licenseDefaults ?? null,
   };

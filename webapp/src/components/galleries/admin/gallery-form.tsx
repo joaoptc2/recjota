@@ -9,18 +9,17 @@ import {
   withActionConnection,
 } from '@/components/feedback/action-connection';
 import { ClientField } from '@/components/planning/client-field';
-import { buttonClasses, LinkButton } from '@/components/ui/button';
+import { LinkButton } from '@/components/ui/button';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { MoneyInput } from '@/components/ui/money-input';
 import { SubmitButton } from '@/components/ui/submit-button';
-import { GalleryDeadlineRule } from '@/shared/enums/gallery-deadline-rule';
 import { GalleryMode } from '@/shared/enums/gallery-mode';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import {
   CONTRACT_PACKAGE_PARAM,
-  CONTRACT_PACKAGE_VALUE,
   type ContractGalleryOffer,
+  CUSTOM_PACKAGE_CHOICE,
 } from '@/shared/rules/commercial/gallery-package';
 import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 import { GALLERY_LIMITS, GALLERY_MESSAGES } from '@/shared/rules/galleries';
@@ -35,14 +34,14 @@ const FIELDS = [
   'allowExtras',
   'extraPrice',
   'dueLocal',
-  'deadlineRule',
+  'package',
   'expiresOn',
   'containsPatients',
   'message',
 ] as const;
 
 /** Campos que ficam em "Mais opções" (abre sozinho quando um deles tem erro). */
-const ADVANCED = ['deadlineRule', 'message'] as const;
+const ADVANCED = ['message'] as const;
 
 export interface GalleryFormInitial {
   title: string;
@@ -52,7 +51,8 @@ export interface GalleryFormInitial {
   allowExtras: boolean;
   extraPrice: string;
   dueLocal: string;
-  deadlineRule: GalleryDeadlineRule;
+  /** Campo "Pacote" (G5-D4): `personalizado`, `catalogo:<ULID>` ou `contrato:<ULID>`. */
+  package: string;
   expiresOn: string;
   containsPatients: boolean;
   message: string;
@@ -71,12 +71,19 @@ function checked(value: string | undefined, fallback: boolean): boolean {
   return value === undefined ? fallback : value === 'on' || value === 'true' || value === '1';
 }
 
+/** Uma opção do campo "Pacote" com o valor que vai no `FormData`. */
+function packageOptionOf(offer: ContractGalleryOffer): { value: string; label: string } | null {
+  return offer.choice === undefined ? null : { value: offer.choice, label: offer.label };
+}
+
 /**
- * "Nova galeria" e a aba "Configurações" (ESPEC-FASES-2-4, F.2.1-A): título, data da sessão,
- * modo ("Seleção e entrega" ou "Só entrega"), pacote, extras com o preço (`MoneyInput`), prazo e
- * o que acontece quando ele vence, "Disponível até", "Tem fotos de paciente" (com o aviso da
- * LGPD) e o recado. No modo "Só entrega" o pacote, as extras e o prazo somem (o servidor também
- * os ignora). Os avançados ficam em "Mais opções". Datas no fuso do cliente (`timeZoneLabel`).
+ * "Nova galeria" e a aba "Configurações" (ESPEC-FASES-2-4, F.2.1-A; ESPEC-FASE-5, G5-D4): título,
+ * data da sessão, modo ("Seleção e entrega" ou "Só entrega"), o campo "Pacote" (combinado do
+ * contrato, pacotes do catálogo ou "Personalizado": escolher preenche os campos, nada trava),
+ * fotos incluídas, extras com o preço (`MoneyInput`), prazo (vencido, o link para de abrir; as
+ * fotos ficam), "Disponível até", "Tem fotos de paciente" (com o aviso da LGPD) e o recado. No
+ * modo "Só entrega" o pacote, as extras e o prazo somem (o servidor também os ignora). Os
+ * avançados ficam em "Mais opções". Datas no fuso do cliente (`timeZoneLabel`).
  * Funciona sem JavaScript (a Server Action é o `action`); depois de um erro, os campos voltam
  * com o que foi digitado, e o foco vai ao primeiro campo com erro. Na edição vai a versão lida
  * (`lockVersion`): outra pessoa salvou no meio → 409 com o que fazer.
@@ -92,6 +99,9 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   modeLocked = false,
   packageLockedNote = null,
   contractOffers,
+  packageOffers = [],
+  currentPackage = null,
+  catalogHref = null,
   connection,
 }: {
   action: (state: GalleryFormState, formData: FormData) => Promise<GalleryFormState>;
@@ -107,10 +117,19 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   /** Escolha enviada: o pacote e o preço só mudam depois de reabrir. */
   packageLockedNote?: string | null;
   /**
-   * Só na galeria nova (passo C12): o combinado do contrato assinado de cada cliente, por ULID. O
-   * atalho "Usar o combinado do contrato: …" preenche o pacote e a extra; tudo segue editável.
+   * O combinado do contrato assinado de cada cliente, por ULID (passo C12; G5-D4). Vira a opção
+   * "Combinado do contrato: …" do campo "Pacote" (pré-escolhida na galeria nova).
    */
   contractOffers?: Readonly<Record<string, ContractGalleryOffer>>;
+  /** Os pacotes de fotos ativos do catálogo (G5-D1), como opções do campo "Pacote". */
+  packageOffers?: readonly ContractGalleryOffer[];
+  /**
+   * Aba "Configurações": a origem congelada da galeria quando ela não está mais entre as opções
+   * (pacote arquivado ou contrato trocado), para salvar sem mudar o pacote.
+   */
+  currentPackage?: { value: string; label: string } | null;
+  /** "Comercial › Catálogo" vira link só para quem pode cadastrar pacotes. */
+  catalogHref?: string | null;
 } & ConnectionProp) {
   const creating = clients !== undefined;
   const connected = useConnectedActionState<GalleryFormState>(connection, action, null, {
@@ -136,8 +155,36 @@ export const GalleryForm = withActionConnection(function GalleryForm({
   const [clientUlid, setClientUlid] = useState<string>(text('clientUlid'));
   const [hydrated, setHydrated] = useState(false);
   const [applied, setApplied] = useState<AppliedPackage | null>(null);
+  const [packageChoice, setPackageChoice] = useState<string>(
+    text('package') === '' ? CUSTOM_PACKAGE_CHOICE : text('package'),
+  );
   useEffect(() => setHydrated(true), []);
-  const offer = creating && clientUlid !== '' ? (contractOffers?.[clientUlid] ?? null) : null;
+  const offer =
+    clientUlid !== '' || !creating
+      ? (contractOffers?.[creating ? clientUlid : (Object.keys(contractOffers ?? {})[0] ?? '')] ??
+        null)
+      : null;
+  const offersByChoice = new Map<string, ContractGalleryOffer>();
+  for (const candidate of [...(offer === null ? [] : [offer]), ...packageOffers]) {
+    if (candidate.choice !== undefined) {
+      offersByChoice.set(candidate.choice, candidate);
+    }
+  }
+  const packageOptions = [
+    ...(offer === null ? [] : [packageOptionOf(offer)]),
+    ...packageOffers.map(packageOptionOf),
+  ].filter((option): option is { value: string; label: string } => option !== null);
+  if (
+    currentPackage !== null &&
+    currentPackage.value !== CUSTOM_PACKAGE_CHOICE &&
+    !packageOptions.some((option) => option.value === currentPackage.value)
+  ) {
+    packageOptions.unshift(currentPackage);
+  }
+  const selectedPackage = packageOptions.some((option) => option.value === packageChoice)
+    ? packageChoice
+    : CUSTOM_PACKAGE_CHOICE;
+  const noPackages = packageOptions.length === 0;
   const current = applied !== null && applied.formKey === formKey ? applied : null;
   const includedDefault = current?.offer.values.includedCount ?? text('includedCount');
   const extrasValues =
@@ -169,6 +216,14 @@ export const GalleryForm = withActionConnection(function GalleryForm({
           const target = event.target;
           if (target instanceof HTMLSelectElement && target.name === F.clientUlid) {
             setClientUlid(target.value);
+            // O combinado do contrato segue o cliente: pré-escolhido quando existe (G5-D4).
+            const next = contractOffers?.[target.value] ?? null;
+            if (next?.choice !== undefined) {
+              setPackageChoice(next.choice);
+              applyOffer(next);
+            } else if (packageChoice.startsWith('contrato:')) {
+              setPackageChoice(CUSTOM_PACKAGE_CHOICE);
+            }
           }
         }}
         className="grid grid-cols-1 gap-4 sm:grid-cols-2"
@@ -266,44 +321,76 @@ export const GalleryForm = withActionConnection(function GalleryForm({
                 {packageLockedNote}
               </p>
             )}
-            {offer !== null && selection && (
-              <div className="min-w-0 sm:col-span-2" data-testid="gallery-contract-offer">
-                {hydrated ? (
-                  <button
-                    type="button"
-                    onClick={() => applyOffer(offer)}
-                    aria-describedby="galeria-combinado-dica"
-                    className={buttonClasses('secondary', {
-                      className: 'h-auto min-h-11 max-w-full py-2 text-left whitespace-normal',
-                    })}
-                  >
-                    {offer.label}
-                  </button>
-                ) : (
-                  <a
-                    href={`${GALLERY_ROUTES.create(clientUlid)}&${CONTRACT_PACKAGE_PARAM}=${CONTRACT_PACKAGE_VALUE}`}
-                    aria-describedby="galeria-combinado-dica"
-                    className={buttonClasses('secondary', {
-                      className: 'h-auto min-h-11 max-w-full py-2 text-left whitespace-normal',
-                    })}
-                  >
-                    {offer.label}
-                  </a>
-                )}
-                <p
-                  id="galeria-combinado-dica"
-                  className="mt-1.5 text-xs text-slate-600 dark:text-slate-400"
+            <div
+              className={selection ? 'min-w-0 sm:col-span-2' : 'hidden'}
+              data-testid="gallery-package"
+            >
+              {noPackages ? (
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {catalogHref === null ? (
+                    GALLERY_MESSAGES.packageNoneInCatalog
+                  ) : (
+                    <>
+                      Nenhum pacote cadastrado. Preencha os campos abaixo ou cadastre pacotes em{' '}
+                      <a
+                        href={catalogHref}
+                        className="font-medium text-slate-900 underline underline-offset-2 dark:text-slate-50"
+                      >
+                        Comercial › Catálogo
+                      </a>
+                      .
+                    </>
+                  )}
+                  <input type="hidden" name={F.package} value={CUSTOM_PACKAGE_CHOICE} />
+                </p>
+              ) : (
+                <Field
+                  id="galeria-pacote"
+                  label="Pacote"
+                  errors={errors('package')}
+                  hint="Escolher preenche as fotos incluídas e a extra; você ainda pode mudar os campos. O valor do pacote não aparece para o cliente."
                 >
-                  Do contrato assinado com o cliente. Preenche o pacote e a extra; você ainda pode
-                  mudar os campos.
-                </p>
-                <p role="status" className="mt-1 text-sm text-slate-700 dark:text-slate-200">
-                  {current !== null
-                    ? 'Combinado do contrato aplicado. Confira os campos abaixo.'
-                    : ''}
-                </p>
-              </div>
-            )}
+                  <Select
+                    {...fieldA11y('galeria-pacote', errors('package'))}
+                    name={F.package}
+                    value={selectedPackage}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setPackageChoice(value);
+                      const chosen = offersByChoice.get(value);
+                      if (chosen !== undefined) {
+                        applyOffer(chosen);
+                      }
+                    }}
+                    className="w-full"
+                  >
+                    {packageOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_PACKAGE_CHOICE}>Personalizado</option>
+                  </Select>
+                </Field>
+              )}
+              {!hydrated && creating && clientUlid !== '' && packageOptions.length > 0 && (
+                <ul className="mt-2 space-y-1 text-sm" aria-label="Preencher com um pacote">
+                  {packageOptions.map((option) => (
+                    <li key={option.value}>
+                      <a
+                        href={`${GALLERY_ROUTES.create(clientUlid)}&${CONTRACT_PACKAGE_PARAM}=${encodeURIComponent(option.value)}`}
+                        className="text-slate-900 underline underline-offset-2 dark:text-slate-50"
+                      >
+                        Preencher com {option.label}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p role="status" className="mt-1 text-sm text-slate-700 dark:text-slate-200">
+                {current !== null ? 'Pacote aplicado. Confira os campos abaixo.' : ''}
+              </p>
+            </div>
             <Field
               id="galeria-incluidas"
               label="Fotos incluídas no pacote"
@@ -350,7 +437,7 @@ export const GalleryForm = withActionConnection(function GalleryForm({
               id="galeria-prazo"
               label="Prazo para escolher"
               errors={errors('dueLocal')}
-              hint={`No fuso do cliente (${timeZoneLabel}). Vazio = sem prazo.`}
+              hint={`No fuso do cliente (${timeZoneLabel}). Vazio = sem prazo. ${GALLERY_MESSAGES.deadlineFormHelp}`}
               className={selection ? undefined : 'hidden'}
             >
               <Input
@@ -409,25 +496,6 @@ export const GalleryForm = withActionConnection(function GalleryForm({
               Mais opções
             </summary>
             <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field
-                id="galeria-regra-prazo"
-                label="Quando o prazo vencer"
-                errors={errors('deadlineRule')}
-                className={selection ? undefined : 'hidden'}
-              >
-                <Select
-                  {...fieldA11y('galeria-regra-prazo', errors('deadlineRule'))}
-                  name={F.deadlineRule}
-                  defaultValue={text('deadlineRule')}
-                  className="w-full"
-                >
-                  {GalleryDeadlineRule.values.map((value) => (
-                    <option key={value} value={value}>
-                      {GalleryDeadlineRule.label(value)}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
               <Field
                 id="galeria-recado"
                 label="Recado para o cliente (opcional)"

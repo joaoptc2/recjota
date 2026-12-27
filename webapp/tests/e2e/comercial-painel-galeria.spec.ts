@@ -18,7 +18,7 @@ import {
  *
  * - o bloco "Comercial" do painel inicial mostra o orçamento esperando o aceite (título do grupo
  *   com a contagem) e leva ao orçamento;
- * - na "Nova galeria", com contrato assinado que traz o pacote, "Usar o combinado do contrato: 25
+ * - na "Nova galeria", com contrato assinado que traz o pacote, "Combinado do contrato: 25
  *   fotos, R$ 40,00 a extra" preenche o pacote e a extra sem apagar o que já foi digitado, e os
  *   campos continuam editáveis.
  *
@@ -92,7 +92,7 @@ test('painel: o bloco "Comercial" mostra o orçamento esperando o aceite e leva 
   await expect(page).toHaveURL(new RegExp(`/painel/comercial/orcamentos/${data.quoteUlid}$`));
 });
 
-test('Nova galeria: "Usar o combinado do contrato" preenche o pacote e a extra, sem travar a edição', async ({
+test('Nova galeria: o campo "Pacote" traz o "Combinado do contrato" pré-escolhido e preenchido, sem travar a edição (G5-D4)', async ({
   page,
 }) => {
   const data = await seed();
@@ -101,23 +101,21 @@ test('Nova galeria: "Usar o combinado do contrato" preenche o pacote e a extra, 
   await page.goto(`/painel/galerias/nova?cliente=${data.clientUlid}`);
 
   const form = page.getByTestId('gallery-form');
+  const picker = form.getByLabel('Pacote', { exact: true });
+  await waitForHydration(picker);
   await form.getByLabel('Título', { exact: true }).fill('Ensaio de verão');
   // O preço vem com o espaço não separável do "R$" (formatBrl): `\s` cobre os dois.
-  const offer = form.getByRole('button', {
-    name: /^Usar o combinado do contrato: 25 fotos, R\$\s40,00 a extra$/,
-  });
-  await waitForHydration(offer);
-  await expect(form.getByLabel('Fotos incluídas no pacote')).toHaveValue('');
-  await expectNoOverflowAt(page, [390, 320]);
-
-  await offer.click();
-  await expect(
-    form.getByRole('status').filter({ hasText: 'Combinado do contrato aplicado' }),
-  ).toBeVisible();
+  await expect(picker.locator('option:checked')).toHaveText(
+    /^Combinado do contrato: 25 fotos, R\$\s40,00 a extra$/,
+  );
   await expect(form.getByLabel('Fotos incluídas no pacote')).toHaveValue('25');
   await expect(form.getByLabel('Permitir fotos extras')).toBeChecked();
   await expect(form.getByLabel('Preço da foto extra (R$)')).toHaveValue('40,00');
-  // O que já estava digitado continua; o pacote segue editável.
+  await expectNoOverflowAt(page, [390, 320]);
+
+  // "Personalizado" não apaga nada; o pacote segue editável.
+  await picker.selectOption({ label: 'Personalizado' });
+  await expect(form.getByLabel('Fotos incluídas no pacote')).toHaveValue('25');
   await expect(form.getByLabel('Título', { exact: true })).toHaveValue('Ensaio de verão');
   await form.getByLabel('Fotos incluídas no pacote').fill('30');
   await expect(form.getByLabel('Fotos incluídas no pacote')).toHaveValue('30');

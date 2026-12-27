@@ -7,7 +7,6 @@ import { Card, EmptyState } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadNewGalleryPage } from '@/server/modules/galleries/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { GalleryDeadlineRule } from '@/shared/enums/gallery-deadline-rule';
 import { GalleryMode } from '@/shared/enums/gallery-mode';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
@@ -33,9 +32,10 @@ export async function generateMetadata({
  * `/painel/galerias/nova?cliente=` (ESPEC-FASES-2-4, F.2.1-A e F.6.1): `galleries.manage` (sem
  * ela → 403); o cliente sugerido pelo `?cliente=` (alheio → 403, inexistente → 404). Padrões:
  * escolha em 7 dias às 18:00 do cliente e disponível por 90 dias (decisão G-D9). No sucesso, a
- * página da galeria com "Galeria criada. Agora envie as fotos." Com contrato assinado que traz
- * fotos incluídas (passo C12), o formulário oferece "Usar o combinado do contrato: …"; sem
- * JavaScript o atalho reabre a página com `?pacote=contrato` e os campos já preenchidos.
+ * página da galeria com "Galeria criada. Agora envie as fotos." O campo "Pacote" (ESPEC-FASE-5,
+ * G5-D4) oferece o combinado do contrato (pré-escolhido quando existe, passo C12), os pacotes de
+ * fotos do catálogo e "Personalizado"; sem JavaScript, cada pacote é um link que reabre a página
+ * com `?pacote=<escolha>` e os campos já preenchidos.
  */
 export default async function NewGalleryPage({ searchParams }: { searchParams: Query }) {
   const ctx = await requireAgencyContext();
@@ -71,6 +71,8 @@ export default async function NewGalleryPage({ searchParams }: { searchParams: Q
               submitLabel="Criar galeria"
               cancelHref={back}
               contractOffers={page.contractOffers}
+              packageOffers={page.packageOffers}
+              catalogHref={page.catalogHref}
               initial={{
                 title: '',
                 mode: GalleryMode.Selection,
@@ -79,7 +81,7 @@ export default async function NewGalleryPage({ searchParams }: { searchParams: Q
                 allowExtras: page.contractPrefill?.allowExtras ?? true,
                 extraPrice: page.contractPrefill?.extraPrice ?? '',
                 dueLocal: page.defaults.dueLocal,
-                deadlineRule: GalleryDeadlineRule.KeepOpen,
+                package: page.packageChoice,
                 expiresOn: page.defaults.expiresOn,
                 containsPatients: false,
                 message: '',

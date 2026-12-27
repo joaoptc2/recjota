@@ -323,16 +323,20 @@ export function GalleryViewer({
           className="space-y-1 text-sm text-slate-800 dark:text-slate-200"
           data-testid="viewer-terms"
         >
-          {data.packageIncluded !== null && (
-            <li>
-              Seu pacote inclui <strong>{data.packageIncluded}</strong>.
-              {data.extraPrice !== null && (
-                <>
-                  {' '}
-                  Cada foto extra custa <strong>{data.extraPrice}</strong>.
-                </>
-              )}
-            </li>
+          {data.packageBanner !== null ? (
+            <li data-testid="viewer-package">{data.packageBanner}</li>
+          ) : (
+            data.packageIncluded !== null && (
+              <li>
+                Seu pacote inclui <strong>{data.packageIncluded}</strong>.
+                {data.extraPrice !== null && (
+                  <>
+                    {' '}
+                    Cada foto extra custa <strong>{data.extraPrice}</strong>.
+                  </>
+                )}
+              </li>
+            )
           )}
           {data.dueText !== null && (
             <li>

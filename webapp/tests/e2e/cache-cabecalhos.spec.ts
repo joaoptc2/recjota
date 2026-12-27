@@ -4,7 +4,7 @@ import { seedQuote } from './commercial-helpers';
 import { DEMO, expect, login, test, waitForHydration } from './fixtures';
 import { GALLERY_PIN, reviewerLastOpenedAt, seedGallery } from './gallery-helpers';
 import { configureE2ePix, seedCharge } from './payment-helpers';
-import { planningClient, suffix } from './planning-helpers';
+import { planningClient, suffix, withDatabase } from './planning-helpers';
 
 /**
  * Revisão E3 (grupo Servidor), no servidor de produção do e2e:
@@ -382,4 +382,48 @@ test('cobrança por link: /pagar/ e os arquivos com no-referrer, X-Robots-Tag, D
   expect(missing.status()).toBe(404);
   expectTokenPage(missing.headers(), '/pagar/%E0%A4%A');
   expect(await missing.text()).toContain('Cobrança não encontrada');
+});
+
+test('galeria com o prazo vencido (G1; ESPEC-FASE-5, G5-D7): "Este link expirou" com 200, noindex, no-referrer, no-store e frame-ancestors none; a mídia da pessoa 404', async ({
+  page,
+}) => {
+  const tag = suffix();
+  const client = await planningClient(`Cabeçalhos prazo ${tag}`, []);
+  const gallery = await seedGallery({
+    clientId: client.id,
+    tag,
+    reviewers: [{ name: `Ana ${tag}` }],
+  });
+  await withDatabase((db) =>
+    db.query(`update galleries set selection_due_at = now() - interval '1 hour' where id = $1`, [
+      gallery.id,
+    ]),
+  );
+  const token = gallery.token as string;
+  const response = await page.request.get(`/galeria/${token}`, { maxRedirects: 0 });
+  expect(response.status()).toBe(200);
+  const headers = response.headers();
+  expect(headers['referrer-policy']).toBe('no-referrer');
+  expect(headers['x-robots-tag']).toBe('noindex, nofollow, noarchive');
+  expect(headers['x-frame-options']).toBe('DENY');
+  expect(headers['cache-control']).toContain('no-store');
+  expect(headers['content-security-policy']).toContain("frame-ancestors 'none'");
+  expect(headers['set-cookie']).toBeUndefined();
+  expect(await response.text()).toContain('Este link expirou');
+
+  await page.goto(`/galeria/${token}`);
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+  await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
+  await expect(page.getByTestId('gallery-unavailable')).toContainText('Este link expirou');
+  // A prova da pessoa (sem sessão válida e com o link expirado) não sai.
+  const reviewerUlid = await withDatabase(async (db) => {
+    const { rows } = await db.query<{ ulid: string }>(
+      'select ulid from gallery_reviewers where gallery_id = $1 limit 1',
+      [gallery.id],
+    );
+    return String(rows[0]?.ulid);
+  });
+  const item = gallery.items[0]?.ulid as string;
+  const media = await page.request.get(`/galeria/s/${reviewerUlid}/midia/${item}/grade`);
+  expect(media.status()).toBe(404);
 });

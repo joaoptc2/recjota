@@ -59,6 +59,9 @@ export interface EditorItem {
   includedRevisionRounds: string;
   deliveryBusinessDays: string;
   license: LicenseTerms | null;
+  /** Pacote de fotos (ESPEC-FASE-5, G5-D6): copiado do catálogo, editável no rascunho. */
+  photosIncluded: string;
+  extraPhotoPrice: string;
 }
 
 export interface EditorInstallment {
@@ -101,6 +104,8 @@ export interface EditorCatalogItem {
   includedRevisionRounds: number | null;
   deliveryBusinessDays: number | null;
   licenseDefaults: LicenseTerms | null;
+  photosIncluded: number | null;
+  extraPhotoCents: number | null;
 }
 
 /** Linhas gravadas de uma versão em rascunho, como o servidor as entrega. */
@@ -122,6 +127,8 @@ export interface DraftRows {
     includedRevisionRounds: number | null;
     deliveryBusinessDays: number | null;
     license: LicenseTerms | null;
+    photosIncluded: number | null;
+    extraPhotoCents: number | null;
   }>;
   discount: { kind: QuoteDiscountKind; bps: number; cents: number };
   installments: ReadonlyArray<{
@@ -189,6 +196,8 @@ export function editorStateOf(rows: DraftRows): EditorState {
       includedRevisionRounds: text(item.includedRevisionRounds),
       deliveryBusinessDays: text(item.deliveryBusinessDays),
       license: item.license,
+      photosIncluded: text(item.photosIncluded),
+      extraPhotoPrice: item.extraPhotoCents === null ? '' : centsToInput(item.extraPhotoCents),
     })),
     discountKind: rows.discount.kind,
     discountValue:
@@ -233,6 +242,8 @@ export function blankItem(): EditorItem {
     includedRevisionRounds: '',
     deliveryBusinessDays: '',
     license: null,
+    photosIncluded: '',
+    extraPhotoPrice: '',
   };
 }
 
@@ -253,6 +264,8 @@ export function itemFromCatalog(catalog: EditorCatalogItem): EditorItem {
     includedRevisionRounds: text(catalog.includedRevisionRounds),
     deliveryBusinessDays: text(catalog.deliveryBusinessDays),
     license: catalog.licenseDefaults === null ? null : { ...catalog.licenseDefaults },
+    photosIncluded: text(catalog.photosIncluded),
+    extraPhotoPrice: catalog.extraPhotoCents === null ? '' : centsToInput(catalog.extraPhotoCents),
   };
 }
 
@@ -425,6 +438,8 @@ export function editorPayload(
       includedRevisionRounds: nullable(item.includedRevisionRounds),
       deliveryBusinessDays: nullable(item.deliveryBusinessDays),
       license: item.unit === 'licenca_uso' ? item.license : null,
+      photosIncluded: item.unit === 'pacote_fotos' ? nullable(item.photosIncluded) : null,
+      extraPhotoPrice: item.unit === 'pacote_fotos' ? nullable(item.extraPhotoPrice) : null,
     })),
     discount:
       state.discountKind === 'percent'

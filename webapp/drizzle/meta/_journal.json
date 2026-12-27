@@ -155,6 +155,13 @@
       "when": 1798396647192,
       "tag": "0021_galerias_pacotes_guarda_extras",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798408616602,
+      "tag": "0022_galerias_prazo_unico",
+      "breakpoints": true
     }
   ]
 }
