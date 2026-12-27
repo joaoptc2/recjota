@@ -667,12 +667,41 @@ describe('Simples Nacional e Sicoob (Fase 5)', () => {
       paidCents: 150_000,
       paidOn: recifeYesterday(),
     });
+    const person = await createClient({ name: 'Dra. Ana', document: '52998224725' });
+    await createFinanceEntry({
+      clientId: person.id,
+      status: 'paid',
+      paidCents: 150_000,
+      paidOn: recifeYesterday(),
+    });
     await signIn(owner.id);
-    const html = await markup(page(InvoicesPage, { cliente: valid.ulid }));
+    const copyBlock = (html: string) => {
+      const start = html.indexOf(T.copyData);
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf('</details>', start));
+    };
+    const html = copyBlock(await markup(page(InvoicesPage, { cliente: valid.ulid })));
     expect(html).toContain('11.222.333/0001-81');
     expect(html).not.toContain('11222333000181');
-    const legacyHtml = await markup(page(InvoicesPage, { cliente: legacy.ulid }));
+    // Rótulo e tipo de pessoa pelo documento (D-D12, ligado na tela de notas pela integração da onda 3a).
+    expect(html).toContain('>CNPJ</span>');
+    expect(html).not.toContain(T.copyDocumentFallbackLabel);
+    expect(html).toContain(T.copyPersonKind);
+    expect(html).toContain('Pessoa jurídica');
+    expect(html).not.toContain(T.copyDocumentInvalid);
+
+    const personHtml = copyBlock(await markup(page(InvoicesPage, { cliente: person.ulid })));
+    expect(personHtml).toContain('529.982.247-25');
+    expect(personHtml).toContain('>CPF</span>');
+    expect(personHtml).toContain('Pessoa física');
+    expect(personHtml).not.toContain(T.copyDocumentInvalid);
+
+    const legacyHtml = copyBlock(await markup(page(InvoicesPage, { cliente: legacy.ulid })));
     expect(legacyHtml).toContain('abc-123');
+    // Valor antigo que não fecha: rótulo genérico, sem tipo de pessoa e com o aviso do que fazer.
+    expect(legacyHtml).toContain(`>${T.copyDocumentFallbackLabel}</span>`);
+    expect(legacyHtml).not.toContain(T.copyPersonKind);
+    expect(legacyHtml).toContain(T.copyDocumentInvalid);
   });
 
   it('Server Action do imposto: o admin recebe 403 e nada é salvo; o owner salva com a mensagem certa', async () => {

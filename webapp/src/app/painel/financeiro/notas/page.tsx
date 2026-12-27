@@ -7,7 +7,7 @@ import { FinanceFrame } from '@/components/finance/finance-frame';
 import { FinanceSection, Money } from '@/components/finance/finance-ui';
 import { LinkButton } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
-import { Badge } from '@/components/ui/display';
+import { Alert, Badge } from '@/components/ui/display';
 import { Pagination } from '@/components/ui/pagination';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import {
@@ -148,7 +148,23 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Que
               <div className="mt-2 flex flex-col gap-3">
                 <CopyLine label="Tomador" value={form.copy.taker} />
                 {form.copy.document !== null && (
-                  <CopyLine label="CPF/CNPJ" value={form.copy.document} />
+                  <CopyLine
+                    label={form.copy.documentLabel ?? T.copyDocumentFallbackLabel}
+                    value={form.copy.document}
+                  />
+                )}
+                {form.copy.personLabel !== null && (
+                  <p className="min-w-0 text-sm [overflow-wrap:anywhere]">
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
+                      {T.copyPersonKind}
+                    </span>
+                    <span className="font-medium">{form.copy.personLabel}</span>
+                  </p>
+                )}
+                {form.copy.documentInvalid && (
+                  <Alert type="error" live={false} data-testid="invoice-document-invalid">
+                    {T.copyDocumentInvalid}
+                  </Alert>
                 )}
                 <CopyLine label="Valor" value={formatBrl(form.copy.amountCents)} />
                 <CopyLine label="Descrição" value={form.copy.description} />

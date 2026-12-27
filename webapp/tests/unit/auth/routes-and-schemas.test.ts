@@ -123,7 +123,23 @@ describe('schemas de formulário', () => {
   it('convite: e-mail normalizado, nome vazio vira nulo, papel validado', () => {
     expect(
       inviteUserSchema.parse({ name: '  ', email: ' Nova@Agencia.TEST ', role: 'gestor' }),
-    ).toEqual({ name: null, email: 'nova@agencia.test', role: 'gestor', clientUlid: null });
+    ).toEqual({
+      name: null,
+      email: 'nova@agencia.test',
+      role: 'gestor',
+      clientUlid: null,
+      // Sem o bloco "Acesso" (ESPEC-FASE-5, P-D10; trilha P2): todos os módulos que o papel permite.
+      modulesMode: 'all',
+      modules: [],
+    });
+    expect(
+      inviteUserSchema.parse({
+        email: 'nova@agencia.test',
+        role: 'gestor',
+        modulesMode: 'custom',
+        modules: ['conteudo', 'aprovacoes'],
+      }),
+    ).toMatchObject({ modulesMode: 'custom', modules: ['conteudo', 'aprovacoes'] });
     expect(messages(inviteUserSchema.safeParse({ email: '', role: 'x' }))).toEqual([
       'email: Informe o e-mail de quem vai receber o convite.',
       'role: Escolha um papel válido.',

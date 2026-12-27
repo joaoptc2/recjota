@@ -365,6 +365,11 @@ export const FINANCE_SCREEN_TEXT = Object.freeze({
   noInvoicesYet: 'Nenhuma nota registrada ainda.',
   openEmissor: 'Abrir Emissor Nacional ↗',
   copyData: 'Dados para copiar',
+  /** Rótulo do documento quando o valor gravado não fecha como CNPJ nem CPF (ESPEC-FASE-5, D-D12). */
+  copyDocumentFallbackLabel: 'CPF/CNPJ',
+  copyPersonKind: 'Tipo de pessoa',
+  copyDocumentInvalid:
+    'Este documento não confere como CNPJ nem como CPF. Corrija no cadastro do cliente antes de emitir a nota.',
   invoiceFormTitle: 'Registrar nota emitida',
   invoiceClientField: 'Cliente da nota',
   invoiceNumberField: 'Número da nota',
