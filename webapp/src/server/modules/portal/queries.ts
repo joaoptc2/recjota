@@ -2,7 +2,7 @@ import 'server-only';
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { commentPolicy, postPolicy } from '@/server/authz/policies';
+import { approvalPolicy, commentPolicy, postPolicy } from '@/server/authz/policies';
 import { allowsGlobally, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
@@ -14,6 +14,7 @@ import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { approvalEmailClientIds, receivesPortalPush } from '@/server/modules/approvals/records';
 import { byName, displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
+import { portalNavigationFor } from '@/server/modules/shell/navigation';
 import { getPortalClient } from '@/server/modules/shell/queries';
 import { pushPublicKey } from '@/server/push/config';
 import {
@@ -23,7 +24,7 @@ import {
   type PortalPostPage,
   queueHref,
 } from '@/shared/approval-queue-view';
-import { ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
+import { AppModule, ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
 import {
   isPostVisibleToClient,
   portalAwaitingTitle,
@@ -120,20 +121,38 @@ const portalRowColumns = {
  * conta todas, APROVACAO-207) e os publicados no mês **no fuso de cada
  * cliente** (no Laravel, o mês UTC, TELAS-224). `/portal` não chama policy,
  * como no Laravel (TELAS-419): só o escopo.
+ *
+ * Módulos (ESPEC-FASE-5, P-D6 e P.5): cada cartão só com o módulo dele — a faixa "aguardam" e o
+ * "Nada aguardando" com Aprovações (`approvalPolicy.viewQueue`); os indicadores e as próximas
+ * publicações com Calendário (`postPolicy.viewAny`). Fotos, Contratos e Pagamentos cortam pelas
+ * próprias consultas. `hasAreas` = alguma área liberada além do "Seu painel" (sem nenhuma, a tela
+ * diz para falar com a agência, sem "módulo" nem "permissão").
  */
+export interface PortalHomeView extends PortalHomePage {
+  showsApprovals: boolean;
+  showsPosts: boolean;
+  hasAreas: boolean;
+}
+
 export async function getPortalHome(
   ctx: RequestContext,
   now: Date = new Date(),
-): Promise<PortalHomePage> {
+): Promise<PortalHomeView> {
   const db = getDb();
   const options = await listClientOptions(ctx);
   const showClient = options.length > 1;
-  const canDecide = allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const canDecide = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Aprovacoes);
+  const showsApprovals = can(ctx, approvalPolicy, 'viewQueue');
+  const showsPosts = can(ctx, postPolicy, 'viewAny');
+  const hasAreas = portalNavigationFor(ctx).some((key) => key !== 'home' && key !== 'briefs');
   const portalZone = await portalTimeZone(ctx);
   const monthLabel = formatIn(now, "MMMM 'de' yyyy", portalZone);
 
   if (options.length === 0) {
     return {
+      showsApprovals,
+      showsPosts,
+      hasAreas,
       hasClients: false,
       canDecide,
       awaiting: [],
@@ -149,17 +168,18 @@ export async function getPortalHome(
     };
   }
 
-  const visible = and(
-    tenantScope(ctx, posts.clientId),
-    isNull(posts.deletedAt),
-    isNull(clients.deletedAt),
-  );
-  const awaitingRows = await db
-    .select(portalRowColumns)
-    .from(posts)
-    .innerJoin(clients, eq(clients.id, posts.clientId))
-    .where(and(visible, eq(posts.status, PostStatus.AwaitingClient)))
-    .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
+  // Sem o módulo, as consultas de posts não devolvem nada (e os cartões não aparecem).
+  const visible = showsPosts
+    ? and(tenantScope(ctx, posts.clientId), isNull(posts.deletedAt), isNull(clients.deletedAt))
+    : sql`false`;
+  const awaitingRows = !showsApprovals
+    ? []
+    : await db
+        .select(portalRowColumns)
+        .from(posts)
+        .innerJoin(clients, eq(clients.id, posts.clientId))
+        .where(and(visible, eq(posts.status, PostStatus.AwaitingClient)))
+        .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
 
   // Prazo mais próximo: só pedidos pendentes da versão atual de posts aguardando.
   const [deadline] =
@@ -258,6 +278,9 @@ export async function getPortalHome(
 
   const dueAt = deadline?.dueAt ?? null;
   return {
+    showsApprovals,
+    showsPosts,
+    hasAreas,
     hasClients: true,
     // Quem decide **e** tem o que decidir agora (o rótulo do caminho para Aprovações); a faixa
     // usa a permissão sozinha ("aguarda sua aprovação" para quem decide, APROVACAO-331).

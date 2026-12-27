@@ -1,8 +1,10 @@
 import 'server-only';
 import type { RequestContext } from '@/server/authz/context';
+import type { MediaUploadArea } from '@/server/authz/modules';
 import { clientPolicy, mediaAssetPolicy, mediaFolderPolicy } from '@/server/authz/policies';
 import { assertCan, can, isAgency } from '@/server/authz/policy';
 import { ForbiddenError } from '@/server/lib/errors';
+import { AppModule } from '@/shared/enums';
 
 /**
  * Autorização da biblioteca. No Laravel o envio conferia só a permissão
@@ -16,29 +18,55 @@ import { ForbiddenError } from '@/server/lib/errors';
  * mas no Laravel a biblioteca só existia no painel (middleware `agency`,
  * MIDIA-184) e o portal não tem biblioteca. Ver a mídia (entrega
  * autenticada) continua valendo para o portal, pela policy.
+ *
+ * Módulos (ESPEC-FASE-5, P-D6): mover, excluir, pastas e importar da nuvem são da tela Biblioteca
+ * (`mediaAssetPolicy.browse`, módulo Biblioteca). O envio diz de onde vem (`?origem=`): a área de
+ * `media.upload` é `biblioteca` (padrão), `conteudo` (composer), `galerias` (`?galeria=`) ou
+ * `briefings` (`?pedido=`, trilha A2).
  */
 
+/** De onde vem o envio (`?origem=`) → a área de `media.upload` (A.3). */
+export const UPLOAD_ORIGIN_AREA = Object.freeze({
+  biblioteca: AppModule.Biblioteca,
+  post: AppModule.Conteudo,
+  galeria: AppModule.Galerias,
+  pedido: AppModule.Briefings,
+} as const satisfies Record<string, MediaUploadArea>);
+
+export type UploadOrigin = keyof typeof UPLOAD_ORIGIN_AREA;
+
 /** Enviar arquivos para a biblioteca do cliente: `create` (global) + `media.upload` no cliente. */
-export function canUploadToClient(ctx: RequestContext, clientId: number): boolean {
+export function canUploadToClient(
+  ctx: RequestContext,
+  clientId: number,
+  area: MediaUploadArea = AppModule.Biblioteca,
+): boolean {
   return (
     isAgency(ctx) &&
-    can(ctx, mediaAssetPolicy, 'create') &&
-    can(ctx, mediaAssetPolicy, 'update', { clientId })
+    can(ctx, mediaAssetPolicy, 'create', area) &&
+    can(ctx, mediaAssetPolicy, 'update', { clientId }, area)
   );
 }
 
-/** Mudanças na biblioteca: só a equipe da agência (o portal não tem biblioteca). */
+/** Mudanças na biblioteca: só a equipe da agência (o portal não tem biblioteca) com o módulo. */
 export function assertAgencyLibrary(ctx: RequestContext): void {
   if (!isAgency(ctx)) {
     throw new ForbiddenError();
   }
+  assertCan(ctx, mediaAssetPolicy, 'browse');
 }
 
-export function assertCanUploadToClient(ctx: RequestContext, client: { id: number }): void {
-  assertAgencyLibrary(ctx);
+export function assertCanUploadToClient(
+  ctx: RequestContext,
+  client: { id: number },
+  area: MediaUploadArea = AppModule.Biblioteca,
+): void {
+  if (!isAgency(ctx)) {
+    throw new ForbiddenError();
+  }
   assertCan(ctx, clientPolicy, 'view', client);
-  assertCan(ctx, mediaAssetPolicy, 'create');
-  assertCan(ctx, mediaAssetPolicy, 'update', { clientId: client.id });
+  assertCan(ctx, mediaAssetPolicy, 'create', area);
+  assertCan(ctx, mediaAssetPolicy, 'update', { clientId: client.id }, area);
 }
 
 /** Excluir mídia do cliente (`media.delete` no cliente). */
@@ -46,7 +74,7 @@ export function canDeleteInClient(ctx: RequestContext, clientId: number): boolea
   return isAgency(ctx) && can(ctx, mediaAssetPolicy, 'delete', { clientId });
 }
 
-/** Mover mídia entre pastas (`update` no asset = `media.upload` no cliente). */
+/** Mover mídia entre pastas (`update` no asset = `media.upload` no cliente, área Biblioteca). */
 export function canMoveInClient(ctx: RequestContext, clientId: number): boolean {
   return isAgency(ctx) && can(ctx, mediaAssetPolicy, 'update', { clientId });
 }

@@ -1,4 +1,5 @@
 import 'server-only';
+import { AppModule } from '@/shared/enums';
 import type { RequestContext } from '../context';
 import { Permission, WebappPermission } from '../permissions';
 import { allowsGlobally, definePolicy, isAgency } from '../policy';
@@ -21,8 +22,8 @@ export const galleryCommentPolicy = definePolicy({
   create: (ctx) =>
     isAgency(ctx)
       ? allowsGlobally(ctx, WebappPermission.GalleriesManage)
-      : allowsGlobally(ctx, Permission.CommentsCreate) ||
-        allowsGlobally(ctx, Permission.ApprovalsDecide),
+      : allowsGlobally(ctx, Permission.CommentsCreate, AppModule.Galerias) ||
+        allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Galerias),
   /** Comentar nesta galeria: decide, sugere ou monta (resposta da agência). */
   comment: (ctx, target: GalleryChild) =>
     target.gallery !== null &&

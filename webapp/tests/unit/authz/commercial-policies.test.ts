@@ -19,6 +19,7 @@ import type {
   QuoteRecord,
 } from '@/server/authz/policies/records';
 import { RoleName, UserType } from '@/shared/enums';
+import { contextExtras } from '../../helpers/unit-context';
 
 /**
  * Policies do comercial por papel (ESPEC-FASES-2-4, G.4, matriz A.1 e decisão E.1 I8): owner e
@@ -45,6 +46,7 @@ function user(role: RoleName, overrides: Partial<AuthUser> = {}): AuthUser {
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules: null,
     ...overrides,
   };
 }
@@ -54,12 +56,14 @@ function ctx(
   clientIds: readonly number[] | 'all' = [CLIENT],
   overrides: Partial<AuthUser> = {},
 ): RequestContext {
+  const u = user(role, overrides);
   return {
-    user: user(role, overrides),
+    user: u,
     roles: [role],
     accessibleClientIds: clientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(u, clientIds),
   };
 }
 

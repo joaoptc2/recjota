@@ -120,6 +120,13 @@
       "when": 1798096568250,
       "tag": "0016_aceite_congelado_e_cliente_do_titulo",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798391952732,
+      "tag": "0017_modulos_e_papeis",
+      "breakpoints": true
     }
   ]
 }

@@ -40,7 +40,7 @@ import {
 import { getLibraryCloudPicker } from '@/server/modules/cloud/queries';
 import { canUploadToClient } from '@/server/modules/media/access';
 import { type MediaAssetRow, toMediaAssetView } from '@/server/modules/media/queries';
-import { ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
+import { AppModule, ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
 import type {
   ComposerAccount,
   ComposerBestHours,
@@ -328,7 +328,8 @@ async function composerDataFor(
     permissions: {
       canSchedule: allows(ctx, Permission.PostsSchedule, client.id),
       canRequestApproval: allows(ctx, Permission.ApprovalsRequest, client.id),
-      canUploadMedia: canUploadToClient(ctx, client.id),
+      // Envio pelo composer: `media.upload` na área Calendário e posts (ESPEC-FASE-5, P-D6).
+      canUploadMedia: canUploadToClient(ctx, client.id, AppModule.Conteudo),
       canConnectInstagram: can(ctx, socialAccountPolicy, 'create'),
     },
     removedMediaCount,

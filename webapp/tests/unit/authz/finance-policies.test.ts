@@ -27,6 +27,7 @@ import type {
   FinanceRecurrenceRecord,
 } from '@/server/authz/policies/records';
 import { RoleName, UserType } from '@/shared/enums';
+import { contextExtras } from '../../helpers/unit-context';
 
 /**
  * Policies do financeiro por papel (ESPEC-FASES-2-4, H.4, matriz A.1 e decisão E.1 I8): owner e
@@ -54,16 +55,19 @@ function user(role: RoleName): AuthUser {
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules: null,
   };
 }
 
 function ctx(role: RoleName, clientIds: readonly number[] | 'all' = [CLIENT]): RequestContext {
+  const u = user(role);
   return {
-    user: user(role),
+    user: u,
     roles: [role],
     accessibleClientIds: clientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(u, clientIds),
   };
 }
 

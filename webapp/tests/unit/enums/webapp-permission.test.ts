@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { rolesHavePermission } from '@/server/authz/permissions';
 import { Permission, RoleName, WebappPermission } from '@/shared/enums';
 
-/** As permissões das fases anteriores (sem as do financeiro, que têm o bloco próprio no fim). */
-const withoutFinance = (list: readonly string[]) => list.filter((p) => !p.startsWith('finance.'));
+/** As 4 permissões da Fase 5 (ESPEC-FASE-5, A.3), em bloco próprio no fim. */
+const PHASE5 = ['galleries.purge', 'compliance.check', 'consents.view', 'consents.manage'];
+
+/** As permissões das Fases 2 e 3 (sem as do financeiro nem as da Fase 5, que têm blocos próprios). */
+const withoutFinance = (list: readonly string[]) =>
+  list.filter((p) => !p.startsWith('finance.') && !PHASE5.includes(p));
 
 /**
  * Catálogo de permissões que só o webapp tem (ESPEC-FASES-2-4, A.1). O `permission.test.ts`
@@ -136,8 +140,8 @@ describe('WebappPermission — financeiro (Fase 4)', () => {
       expect(WebappPermission.label(value).length).toBeGreaterThan(10);
       expect(Permission.is(value), value).toBe(false);
     }
-    // Acrescentadas no fim de cada papel: a ordem das fases anteriores não muda.
-    const owner = WebappPermission.forRole(RoleName.Owner);
+    // Acrescentadas no fim de cada papel (antes das da Fase 5): a ordem das anteriores não muda.
+    const owner = WebappPermission.forRole(RoleName.Owner).filter((p) => !PHASE5.includes(p));
     expect(owner.slice(-3)).toEqual([
       WebappPermission.FinanceView,
       WebappPermission.FinanceManage,
@@ -175,5 +179,54 @@ describe('WebappPermission — financeiro (Fase 4)', () => {
     expect(rolesHavePermission([RoleName.Owner], Permission.BillingManage)).toBe(true);
     expect(rolesHavePermission([RoleName.Admin], Permission.BillingManage)).toBe(false);
     expect(WebappPermission.roleHas(RoleName.Admin, WebappPermission.FinanceManage)).toBe(true);
+  });
+});
+
+/**
+ * Fase 5 (ESPEC-FASE-5, A.3; trilha P1), em bloco próprio no fim: apagar fotos é só de owner e
+ * admin; conferência CFM e autorizações de imagem são de owner, admin e gestor; o criador e os
+ * papéis do cliente nunca. As matrizes anteriores só mudam por estas quatro.
+ */
+describe('WebappPermission — Fase 5', () => {
+  const phase5 = (role: RoleName) =>
+    WebappPermission.forRole(role).filter((p) => PHASE5.includes(p));
+
+  it('as quatro permissões novas vêm no fim do catálogo, com os rótulos da A.3', () => {
+    expect(WebappPermission.values.slice(-4)).toEqual(PHASE5);
+    expect(WebappPermission.label(WebappPermission.GalleriesPurge)).toBe(
+      'Apagar do servidor as fotos de galerias encerradas e decidir o que guardar',
+    );
+    expect(WebappPermission.label(WebappPermission.ComplianceCheck)).toBe(
+      'Confirmar a conferência de publicidade médica (CFM) antes do envio',
+    );
+    expect(WebappPermission.label(WebappPermission.ConsentsView)).toBe(
+      'Ver autorizações de imagem e baixar o termo (dado de saúde)',
+    );
+    expect(WebappPermission.label(WebappPermission.ConsentsManage)).toBe(
+      'Cadastrar, ligar, revogar e excluir autorizações de imagem',
+    );
+  });
+
+  it('rótulo novo de galleries.deliver: sem "marcar extras como pagas" (G5-D24)', () => {
+    expect(WebappPermission.label(WebappPermission.GalleriesDeliver)).toBe(
+      'Liberar downloads e lançar no financeiro a cobrança das extras',
+    );
+  });
+
+  it('matriz da A.3 por papel; acrescentadas no fim de cada papel', () => {
+    expect(phase5(RoleName.Owner)).toEqual(PHASE5);
+    expect(phase5(RoleName.Admin)).toEqual(PHASE5);
+    expect(phase5(RoleName.Gestor)).toEqual([
+      'compliance.check',
+      'consents.view',
+      'consents.manage',
+    ]);
+    for (const role of [RoleName.Criador, RoleName.ClientAdmin, RoleName.ClientViewer]) {
+      expect(phase5(role), role).toEqual([]);
+    }
+    for (const role of RoleName.values) {
+      const all = WebappPermission.forRole(role);
+      expect(all.slice(all.length - phase5(role).length), role).toEqual(phase5(role));
+    }
   });
 });

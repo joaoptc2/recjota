@@ -1,4 +1,5 @@
 import 'server-only';
+import { z } from 'zod';
 import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext, getRequestContext } from '@/server/authz/context';
 import { type ActionResult, actionFailure, formText } from '@/server/lib/action-result';
@@ -13,6 +14,7 @@ import {
 } from '@/server/modules/galleries/actions/items';
 import { UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
+import { UPLOAD_ORIGIN_AREA, type UploadOrigin } from './access';
 import { deleteMediaAssets } from './actions/delete-media';
 import { createMediaFolder, deleteMediaFolder, renameMediaFolder } from './actions/folders';
 import { moveMediaAssets } from './actions/move-media';
@@ -59,6 +61,36 @@ function failure(message: string, status: number): ActionResult<UploadedMediaDat
   return { ok: false, message, errors: { [UPLOAD_FIELD]: [message] }, status };
 }
 
+/** `?origem=` do envio (ESPEC-FASE-5, P-D6); vazio = `biblioteca`. */
+const uploadOriginSchema = z.enum(
+  Object.keys(UPLOAD_ORIGIN_AREA) as [UploadOrigin, ...UploadOrigin[]],
+);
+
+const UNKNOWN_ORIGIN =
+  'Não foi possível saber de onde veio este envio. Recarregue a página e envie o arquivo de novo.';
+const ORDER_UPLOAD_UNAVAILABLE =
+  'O envio de arquivos por pedido de material ainda não está disponível. Envie pela Biblioteca ou fale com a equipe.';
+
+/**
+ * De onde vem o envio: com `galeria=` é `galeria` à força; com `pedido=`, `pedido` à força; senão o
+ * `origem=` (padrão `biblioteca`). A origem escolhe a área de `media.upload` (A.3): quem tem
+ * Galerias e não tem Biblioteca envia para a galeria e não para a Biblioteca.
+ */
+function uploadOrigin(url: URL): UploadOrigin | null {
+  if (url.searchParams.get('galeria')) {
+    return 'galeria';
+  }
+  if (url.searchParams.get('pedido')) {
+    return 'pedido';
+  }
+  const raw = url.searchParams.get('origem');
+  if (raw === null || raw === '') {
+    return 'biblioteca';
+  }
+  const parsed = uploadOriginSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 /**
  * "Enviar arquivos" (`POST /api/midia/enviar?cliente=<ulid>&pasta=<ulid>`,
  * um arquivo por requisição, corpo = o arquivo, nome no cabeçalho
@@ -87,9 +119,18 @@ export async function uploadMediaRequest(
     }
     const ctx = await buildRequestContext(user);
     const url = new URL(request.url);
+    const origin = uploadOrigin(url);
+    if (origin === null) {
+      return failure(UNKNOWN_ORIGIN, 422);
+    }
+    if (origin === 'pedido') {
+      // Gancho da trilha A2 (pedidos de material): ela troca esta recusa pelo envio ao item.
+      return failure(ORDER_UPLOAD_UNAVAILABLE, 422);
+    }
+    const area = UPLOAD_ORIGIN_AREA[origin];
     clientUlid = url.searchParams.get('cliente') ?? '';
     const folderUlid = url.searchParams.get('pasta') || null;
-    const target = await resolveUploadTarget(ctx, { clientUlid, folderUlid });
+    const target = await resolveUploadTarget(ctx, { clientUlid, folderUlid, area });
     const galleryUlid = url.searchParams.get('galeria') || null;
     let galleryRole: GalleryUploadRole | null = null;
     if (galleryUlid !== null) {
@@ -105,7 +146,7 @@ export async function uploadMediaRequest(
     });
     const file = received;
     received = null;
-    const result = await storeUploadedMedia(ctx, { clientUlid, folderUlid, filename, file });
+    const result = await storeUploadedMedia(ctx, { clientUlid, folderUlid, filename, file, area });
     if (galleryUlid !== null && galleryRole !== null) {
       try {
         const attached = await attachUploadedItem(

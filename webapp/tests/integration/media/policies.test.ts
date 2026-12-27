@@ -74,15 +74,21 @@ describe('policies de mídia, pasta e conexão de nuvem por papel', () => {
     expect(table[RoleName.Owner]).toEqual(all(true));
     expect(table[RoleName.Admin]).toEqual(all(true));
     expect(table[RoleName.Gestor]).toEqual(all(true));
-    // Criador e aprovador enviam e organizam (media.upload), mas não excluem nem conectam nuvem.
-    for (const role of [RoleName.Criador, RoleName.ClientAdmin]) {
-      expect(table[role], role).toEqual({
-        ...all(true),
-        assetDelete: false,
-        cloudCreate: false,
-        cloudDelete: false,
-      });
-    }
+    // Criador envia e organiza (media.upload), mas não exclui nem conecta nuvem.
+    expect(table[RoleName.Criador]).toEqual({
+      ...all(true),
+      assetDelete: false,
+      cloudCreate: false,
+      cloudDelete: false,
+    });
+    // O aprovador tem media.upload, mas a área padrão é a Biblioteca, que o portal não tem
+    // (ESPEC-FASE-5, P-D6; o portal nunca teve biblioteca, MIDIA-184): com a origem da galeria ou
+    // do composer, a permissão passa (o envio pelo portal só existe pelo pedido de material, A2).
+    expect(table[RoleName.ClientAdmin]).toEqual({
+      ...all(false),
+      cloudCreate: false,
+      cloudDelete: false,
+    });
     expect(table[RoleName.ClientViewer]).toEqual(all(false));
   });
 

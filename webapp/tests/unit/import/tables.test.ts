@@ -37,9 +37,28 @@ const laravel = laravelTables();
 
 /** Colunas que só o webapp tem (ficam no padrão), com o motivo. */
 const WEBAPP_ONLY_COLUMNS: Record<string, readonly string[]> = {
-  users: ['role'], // papel global (no Laravel, no spatie: lido de model_has_roles)
+  // papel global (no Laravel, no spatie: lido de model_has_roles); `modules` (ESPEC-FASE-5, P-D7,
+  // migration 0017): nulo = todos os módulos que o papel permite — importado fica nulo.
+  users: ['role', 'modules'],
   media_assets: ['processing_status'], // situação dos derivados (decidida na importação)
   posts: ['lock_version'], // token de concorrência do composer: começa em 0 (§3.1)
+  // Fase 5 (migration 0017): módulos do convite e papel na aprovação do vínculo; importados nulos
+  // (o comportamento de hoje).
+  invitations: ['modules'],
+  client_user: ['approval_role', 'approval_emails'],
+};
+
+/**
+ * CHECKs que não são de enum nas tabelas importadas (`<tabela>_<regra>_check`), com o motivo: os
+ * dos módulos (ESPEC-FASE-5, P.3) valem só para colunas só do webapp, que a importação deixa nulas.
+ */
+const NON_ENUM_CHECKS: Record<string, readonly string[]> = {
+  users: ['users_modules_valid_check', 'users_modules_audience_check', 'users_modules_owner_check'],
+  invitations: [
+    'invitations_modules_valid_check',
+    'invitations_modules_audience_check',
+    'invitations_modules_owner_check',
+  ],
 };
 
 /** Tabelas que só o webapp tem (nada a importar). */
@@ -253,6 +272,9 @@ describe('mapeamento das tabelas do Laravel', () => {
         PgColumn & { enumValues?: readonly string[] }
       >;
       for (const check of getTableConfig(spec.table).checks) {
+        if ((NON_ENUM_CHECKS[tableNameOf(spec)] ?? []).includes(check.name)) {
+          continue;
+        }
         const column = columns.find(
           (candidate) => check.name === `${tableNameOf(spec)}_${candidate.name}_check`,
         );

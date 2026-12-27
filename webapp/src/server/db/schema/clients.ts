@@ -1,4 +1,5 @@
 import { boolean, date, index, integer, jsonb, pgTable, text, unique } from 'drizzle-orm/pg-core';
+import { ApprovalRole } from '../../../shared/enums/approval-role';
 import { ClientStatus } from '../../../shared/enums/client-status';
 import { RoleName } from '../../../shared/enums/role-name';
 import { APPROVAL_DEFAULTS } from '../../../shared/rules/limits';
@@ -59,12 +60,20 @@ export const clientUser = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     role: text('role', { enum: RoleName.values }).notNull(),
     isPrimaryContact: boolean('is_primary_contact').notNull().default(false),
+    /**
+     * Papel desta pessoa na aprovação deste cliente (ESPEC-FASE-5, A-D1/A-D2; migration 0017):
+     * Decide, Revisa ou Acompanha. Nulo = o papel derivado de hoje (`effectiveApprovalRole`).
+     */
+    approvalRole: text('approval_role', { enum: ApprovalRole.values }),
+    /** Recebe os e-mails da aprovação (A-D3). Nulo = só o `client_admin`, como hoje. */
+    approvalEmails: boolean('approval_emails'),
     ...timestamps(),
   },
   (t) => [
     unique('client_user_client_id_user_id_unique').on(t.clientId, t.userId),
     index('client_user_user_id_client_id_index').on(t.userId, t.clientId),
     enumCheck('client_user', t.role, RoleName.values),
+    enumCheck('client_user', t.approvalRole, ApprovalRole.values),
   ],
 );
 

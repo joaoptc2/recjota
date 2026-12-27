@@ -273,7 +273,8 @@ export async function getMediaLibrary(
   ctx: RequestContext,
   params: Record<string, string | string[] | undefined>,
 ): Promise<MediaLibraryResult> {
-  assertCan(ctx, mediaAssetPolicy, 'viewAny');
+  // A tela Biblioteca exige o módulo Biblioteca (ESPEC-FASE-5, P-D6).
+  assertCan(ctx, mediaAssetPolicy, 'browse');
   const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
   const selection = await resolveClientSelection(ctx, first(params.cliente), 'required');
   if (selection.selected === null) {

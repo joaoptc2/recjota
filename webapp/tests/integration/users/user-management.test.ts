@@ -107,7 +107,7 @@ describe('gestão de usuários: listas', () => {
     );
   });
 
-  it('usuários da agência para o gestor (passa no viewAny por users.invite): só quem divide cliente com ele, sem ações', async () => {
+  it('usuários da agência: o gestor não abre a lista da equipe (users.invite na área Configurações, que o teto dele não tem; ESPEC-FASE-5, P-D5)', async () => {
     const clientA = await createClient();
     const clientB = await createClient();
     const gestor = await createUser({
@@ -119,9 +119,11 @@ describe('gestão de usuários: listas', () => {
     await createUser({ role: RoleName.Criador, name: 'Criador B', clients: [clientB] });
     await createUser({ role: RoleName.Owner, name: 'Dona' });
 
-    const list = await listAgencyUsers(await contextFor(gestor));
-    expect(list.map((item) => item.name)).toEqual(['Colega A', 'Gestor A']);
-    expect(list.every((item) => !item.canToggle && item.roleOptions.length === 0)).toBe(true);
+    // A lista mora em Configurações (que o gestor nunca abriu: `settings.manage`); com módulos, o
+    // `users.invite` dele vale só na área Clientes (convidar pela página do cliente).
+    expect(await rejection(listAgencyUsers(await contextFor(gestor)))).toBeInstanceOf(
+      ForbiddenError,
+    );
   });
 
   it('convites pendentes: só utilizáveis, do mais novo ao mais antigo, com cliente e validade no fuso de quem vê (AUTH-188)', async () => {

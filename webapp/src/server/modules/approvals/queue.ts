@@ -2,7 +2,12 @@ import 'server-only';
 import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { approvalLinkPolicy, commentPolicy, postPolicy } from '@/server/authz/policies';
+import {
+  approvalLinkPolicy,
+  approvalPolicy,
+  commentPolicy,
+  postPolicy,
+} from '@/server/authz/policies';
 import { allowsGlobally, assertCan, can, isClient } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb } from '@/server/db/client';
@@ -34,7 +39,14 @@ import {
   type QueueMedia,
   queueHref,
 } from '@/shared/approval-queue-view';
-import { ApprovalStatus, PostStatus, PostType, RoleName, UserType } from '@/shared/enums';
+import {
+  AppModule,
+  ApprovalStatus,
+  PostStatus,
+  PostType,
+  RoleName,
+  UserType,
+} from '@/shared/enums';
 import { MediaProcessingStatus } from '@/shared/enums/media-processing-status';
 import { POST_ROUTES } from '@/shared/posts-view';
 import {
@@ -297,7 +309,8 @@ export async function getApprovalQueue(
   params: QueueParams,
   now: Date = new Date(),
 ): Promise<ApprovalQueuePage> {
-  assertCan(ctx, postPolicy, 'viewAny');
+  // A fila é uma lista de posts e exige o módulo Aprovações (ESPEC-FASE-5, P-D6).
+  assertCan(ctx, approvalPolicy, 'viewQueue');
   const db = getDb();
   const filter = parseQueueFilter(params[QUEUE_FILTER_PARAM]);
 
@@ -374,7 +387,8 @@ export async function getApprovalQueue(
     approverEmailsByClient([...new Set(linkRows.map((row) => row.clientId))], db),
   ]);
 
-  const viewerOnly = area === 'portal' && !allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const viewerOnly =
+    area === 'portal' && !allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Aprovacoes);
   // "Você recebe um e-mail" só para quem recebe o pedido por e-mail (vínculo client_admin).
   const emailedClients =
     area === 'portal' && ctx.user !== null

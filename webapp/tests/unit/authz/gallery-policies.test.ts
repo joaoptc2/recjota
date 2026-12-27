@@ -12,6 +12,7 @@ import {
 } from '@/server/authz/policies';
 import type { GalleryChild, GalleryRecord } from '@/server/authz/policies/records';
 import { GalleryStatus, RoleName, UserType } from '@/shared/enums';
+import { contextExtras } from '../../helpers/unit-context';
 
 /**
  * Policies das galerias por papel (ESPEC-FASES-2-4, F.4 e matriz A.1). A agência monta
@@ -36,6 +37,7 @@ function user(role: RoleName, overrides: Partial<AuthUser> = {}): AuthUser {
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules: null,
     ...overrides,
   };
 }
@@ -52,6 +54,7 @@ function ctx(
     accessibleClientIds: clientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(u, clientIds),
   };
 }
 

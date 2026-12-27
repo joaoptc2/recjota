@@ -7,9 +7,16 @@ import {
   portalNavigationFor,
 } from '@/server/modules/shell/navigation';
 import { clientInitial, resolvePrimaryColor } from '@/server/modules/shell/queries';
-import { RoleName, UserType } from '@/shared/enums';
+import { AppModule, RoleName, UserType } from '@/shared/enums';
+import type { AgencyNavKey, PortalNavKey } from '@/shared/navigation';
+import { ROLE_MODULE_CEILING, withDependencies } from '@/shared/rules/modules';
+import { contextExtras } from '../../helpers/unit-context';
 
-function contextFor(role: RoleName | null, type: UserType = UserType.Agency): RequestContext {
+function contextFor(
+  role: RoleName | null,
+  type: UserType = UserType.Agency,
+  modules: readonly AppModule[] | null = null,
+): RequestContext {
   const user: AuthUser = {
     id: 1,
     ulid: '01JTESTE0000000000000000AA',
@@ -22,14 +29,17 @@ function contextFor(role: RoleName | null, type: UserType = UserType.Agency): Re
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules,
   };
   const all = role === RoleName.Owner || role === RoleName.Admin;
+  const accessibleClientIds = all && type === UserType.Agency ? 'all' : [10];
   return {
     user,
     roles: role === null ? [] : [role],
-    accessibleClientIds: all && type === UserType.Agency ? 'all' : [10],
+    accessibleClientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(user, accessibleClientIds),
   };
 }
 
@@ -164,5 +174,120 @@ describe('menu do portal por papel (TELAS-419)', () => {
 
   it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações, Fotos e Relatórios)', () => {
     expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual(['home', 'briefs']);
+  });
+});
+
+/** Módulo de cada item do menu (o Painel e "Seu painel" não são módulos, A.1). */
+const AGENCY_NAV_MODULE: Record<Exclude<AgencyNavKey, 'dashboard'>, AppModule> = {
+  clients: AppModule.Clientes,
+  calendar: AppModule.Conteudo,
+  approvals: AppModule.Aprovacoes,
+  media: AppModule.Biblioteca,
+  galleries: AppModule.Galerias,
+  tasks: AppModule.Tarefas,
+  campaigns: AppModule.Campanhas,
+  briefs: AppModule.Briefings,
+  commercial: AppModule.Comercial,
+  finance: AppModule.Financeiro,
+  reports: AppModule.Relatorios,
+  integrations: AppModule.Integracoes,
+  settings: AppModule.Configuracoes,
+};
+const PORTAL_NAV_MODULE: Partial<Record<PortalNavKey, AppModule>> = {
+  calendar: AppModule.Conteudo,
+  approvals: AppModule.Aprovacoes,
+  galleries: AppModule.Galerias,
+  payments: AppModule.Financeiro,
+  contracts: AppModule.Comercial,
+  reports: AppModule.Relatorios,
+};
+
+function agencyModulesOpened(ctx: RequestContext): AppModule[] {
+  return agencyNavigationFor(ctx).flatMap((key) =>
+    key === 'dashboard' ? [] : [AGENCY_NAV_MODULE[key]],
+  );
+}
+
+describe('módulos no menu (ESPEC-FASE-5, P-D4 e P-D6)', () => {
+  it('o teto de cada papel é o que o menu abre hoje (derivado com todos os módulos)', () => {
+    for (const role of RoleName.agencyRoles()) {
+      expect(agencyModulesOpened(contextFor(role)), role).toEqual([...ROLE_MODULE_CEILING[role]]);
+    }
+    for (const role of RoleName.clientRoles()) {
+      const opened = portalNavigationFor(contextFor(role, UserType.Client)).flatMap((key) => {
+        const module = PORTAL_NAV_MODULE[key];
+        return module === undefined ? [] : [module];
+      });
+      // "Pedidos" (briefings) entra no teto do portal agora (A.2), mas só abre página com a trilha
+      // A2; até lá, o item "Solicitações" continua "em breve" para todos.
+      const expected = ROLE_MODULE_CEILING[role].filter((m) => m !== AppModule.Briefings);
+      expect(
+        AppModule.values.filter((m) => opened.includes(m)),
+        role,
+      ).toEqual(expected);
+      expect(ROLE_MODULE_CEILING[role], role).toContain(AppModule.Briefings);
+    }
+  });
+
+  it('sem um módulo, o item some do menu (e as dependências caem junto); os outros ficam', () => {
+    for (const module of AppModule.values) {
+      const kept = withDependencies(AppModule.values.filter((m) => m !== module));
+      const opened = agencyModulesOpened(contextFor(RoleName.Admin, UserType.Agency, kept));
+      expect(opened, module).toEqual(kept);
+      expect(opened, module).not.toContain(module);
+    }
+    // Tirar Calendário e posts tira Aprovações e Campanhas (P-D3).
+    const noContent = withDependencies(AppModule.values.filter((m) => m !== AppModule.Conteudo));
+    expect(noContent).not.toContain(AppModule.Aprovacoes);
+    expect(noContent).not.toContain(AppModule.Campanhas);
+  });
+
+  it('gestor só com Galerias vê só "Painel" e "Galerias"; a URL do financeiro nega', () => {
+    const ctx = contextFor(RoleName.Gestor, UserType.Agency, [AppModule.Galerias]);
+    expect(agencyNavigationFor(ctx)).toEqual(['dashboard', 'galleries']);
+    expect(canOpenAgencyArea(ctx, 'finance')).toBe(false);
+    expect(canOpenAgencyArea(ctx, 'clients')).toBe(false);
+  });
+
+  it('o módulo nunca dá o que o papel não dá: criador com Comercial na lista não vê Comercial', () => {
+    const ctx = contextFor(RoleName.Criador, UserType.Agency, [
+      AppModule.Conteudo,
+      AppModule.Comercial,
+      AppModule.Configuracoes,
+    ]);
+    expect(agencyNavigationFor(ctx)).toEqual(['dashboard', 'calendar']);
+  });
+
+  it('o proprietário sempre tem tudo (P-D8), mesmo com uma lista gravada por engano', () => {
+    expect(
+      agencyNavigationFor(contextFor(RoleName.Owner, UserType.Agency, [AppModule.Galerias])),
+    ).toEqual(EVERYTHING);
+  });
+
+  it('portal: aprovador sem Pagamentos não vê Pagamentos; sem Aprovações, não vê a fila', () => {
+    const ctx = contextFor(RoleName.ClientAdmin, UserType.Client, [
+      AppModule.Conteudo,
+      AppModule.Galerias,
+      AppModule.Relatorios,
+    ]);
+    expect(portalNavigationFor(ctx)).toEqual([
+      'home',
+      'calendar',
+      'galleries',
+      'reports',
+      'briefs',
+    ]);
+    const withApprovals = contextFor(RoleName.ClientAdmin, UserType.Client, [
+      AppModule.Conteudo,
+      AppModule.Aprovacoes,
+      AppModule.Financeiro,
+    ]);
+    expect(portalNavigationFor(withApprovals)).toEqual([
+      'home',
+      'calendar',
+      'approvals',
+      'payments',
+      'briefs',
+    ]);
   });
 });

@@ -23,7 +23,7 @@ import { approvals, clients, posts, socialAccounts, tasks } from '@/server/db/sc
 import { instagramEnabled } from '@/server/lib/features';
 import { receivesAgencyPush } from '@/server/modules/approvals/records';
 import { byName, displayTimezone } from '@/server/modules/clients/queries';
-import { canOpenAgencyArea } from '@/server/modules/shell/navigation';
+import { agencyNavigationFor, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { pushPublicKey } from '@/server/push/config';
 import { queueHref } from '@/shared/approval-queue-view';
 import { CALENDAR_PATH } from '@/shared/calendar-view';
@@ -34,6 +34,7 @@ import type {
   DashboardStat,
 } from '@/shared/dashboard-view';
 import { ApprovalStatus, PostStatus, TaskStatus } from '@/shared/enums';
+import { AGENCY_NAV } from '@/shared/navigation';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 import {
@@ -78,17 +79,30 @@ import { TASKS_PATH, tasksHref } from '@/shared/tasks-view';
  * pendente da **versão atual** do post (APROVACAO-192; seção 23).
  * Além do Laravel: o prazo de decisão em "Travado com o cliente"
  * (CLIENTES-292), "Próximas publicações" e os atalhos (seção 23).
+ *
+ * Módulos (ESPEC-FASE-5, P-D6): os números e as listas de posts (indicadores, travados, falhas,
+ * contas, hoje, atrasados, próximas, volume) só com `postPolicy.viewAny` (módulo Calendário e
+ * posts); "Minhas tarefas" só com o módulo Tarefas. Os blocos de galerias, comercial e financeiro
+ * já cortam pelas próprias policies. `areaLabels` são as áreas do menu (sem o Painel), para o
+ * texto do painel sem nenhum bloco.
  */
+export interface AgencyDashboardPage extends AgencyDashboard {
+  showsPosts: boolean;
+  showsTasks: boolean;
+  areaLabels: string[];
+}
+
 export async function getAgencyDashboard(
   ctx: RequestContext,
   now: Date = new Date(),
-): Promise<AgencyDashboard> {
+): Promise<AgencyDashboardPage> {
   const db = getDb();
-  const visiblePost = and(
-    tenantScope(ctx, posts.clientId),
-    isNull(posts.deletedAt),
-    isNull(clients.deletedAt),
-  );
+  const showsPosts = can(ctx, postPolicy, 'viewAny');
+  const opensTasks = canOpenAgencyArea(ctx, 'tasks');
+  // Sem o módulo, as consultas de posts não devolvem nada (e não são mostradas).
+  const visiblePost = showsPosts
+    ? and(tenantScope(ctx, posts.clientId), isNull(posts.deletedAt), isNull(clients.deletedAt))
+    : sql`false`;
 
   const clientRows = await db
     .select({ id: clients.id, ulid: clients.ulid, name: clients.name, timezone: clients.timezone })
@@ -197,6 +211,7 @@ export async function getAgencyDashboard(
   // --- Contas que vão parar de publicar (e "Tokens expirando") -----------------------------
   const tokenLimit = new Date(now.getTime() + DASHBOARD_TOKEN_DAYS * 86_400_000);
   const expiringWhere = and(
+    showsPosts ? undefined : sql`false`,
     tenantScope(ctx, socialAccounts.clientId),
     isNull(socialAccounts.deletedAt),
     isNull(clients.deletedAt),
@@ -229,7 +244,7 @@ export async function getAgencyDashboard(
 
   // --- Minhas tarefas ------------------------------------------------------------------------
   const taskRows =
-    ctx.user === null
+    ctx.user === null || !opensTasks
       ? []
       : await db
           .select({
@@ -384,7 +399,6 @@ export async function getAgencyDashboard(
 
   const opensClients = canOpenAgencyArea(ctx, 'clients');
   const opensApprovals = canOpenAgencyArea(ctx, 'approvals');
-  const opensTasks = canOpenAgencyArea(ctx, 'tasks');
   const approvalsHref = opensApprovals ? queueHref('agency', {}) : null;
 
   const stats: DashboardStat[] = [
@@ -471,12 +485,18 @@ export async function getAgencyDashboard(
     };
   };
 
+  const openKeys = new Set(agencyNavigationFor(ctx));
   return {
     mode: automatic ? 'automatic' : 'organizer',
     hasClients: clientRows.length > 0,
     seesEveryClient: seesEveryClient(ctx),
     clientsHref: opensClients ? CLIENT_ROUTES.list : null,
-    stats,
+    showsPosts,
+    showsTasks: opensTasks,
+    areaLabels: AGENCY_NAV.filter((item) => item.key !== 'dashboard' && openKeys.has(item.key)).map(
+      (item) => item.label,
+    ),
+    stats: showsPosts ? stats : [],
     shortcuts,
     stuck: stuckRows.map((row) =>
       postRow(
@@ -520,7 +540,7 @@ export async function getAgencyDashboard(
     overdue: overdueRows.map((row) =>
       postRow(row, { text: DASHBOARD_MESSAGES.overdueLine, overdue: true }),
     ),
-    volume: clientRows.map((row) => {
+    volume: (showsPosts ? clientRows : []).map((row) => {
       const clientMonth = monthLabelIn(zoneByClient.get(row.id) ?? displayTimezone(null));
       return {
         clientUlid: row.ulid,

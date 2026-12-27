@@ -30,6 +30,7 @@ import { encryptSecret, sha256Hex } from '@/server/lib/crypto';
 import {
   AccountType,
   ApprovalLinkScope,
+  type ApprovalRole,
   ApprovalStatus,
   ClientStatus,
   CloudProvider,
@@ -232,6 +233,10 @@ export interface ClientLink {
   /** Papel do vínculo (padrão: o papel global do usuário). */
   role?: RoleName;
   isPrimaryContact?: boolean;
+  /** Papel na aprovação (P1, `client_user.approval_role`); padrão `null` = derivado do papel. */
+  approvalRole?: ApprovalRole | null;
+  /** Recebe e-mails de aprovação (P1, `client_user.approval_emails`); padrão `null` = derivado. */
+  approvalEmails?: boolean | null;
 }
 
 export type UserAttrs = Partial<typeof users.$inferInsert> & {
@@ -242,7 +247,8 @@ export type UserAttrs = Partial<typeof users.$inferInsert> & {
 /**
  * Usuário de agência ativo e verificado. Com `role`, o tipo acompanha o
  * papel (como `UserFactory::withRole()`); sem `role`, fica sem papel (nenhuma
- * permissão), como no Laravel.
+ * permissão), como no Laravel. `modules` (P1) fica `null` (= teto do papel)
+ * salvo quando passado: `createUser({ role, modules: [AppModule.Galerias] })`.
  */
 export async function createUser(
   attrs: UserAttrs = {},
@@ -298,6 +304,8 @@ export async function attachUserToClient(
         userId: user.id,
         role,
         isPrimaryContact: link.isPrimaryContact ?? false,
+        approvalRole: link.approvalRole ?? null,
+        approvalEmails: link.approvalEmails ?? null,
       })
       .returning(),
     'vínculo com cliente',

@@ -1,4 +1,5 @@
 import 'server-only';
+import type { AppModule } from '@/shared/enums';
 import { users } from '../db/schema';
 
 /**
@@ -18,6 +19,7 @@ export const authUserColumns = {
   locale: users.locale,
   avatarPath: users.avatarPath,
   lastLoginAt: users.lastLoginAt,
+  modules: users.modules,
 } as const;
 
 export interface AuthUser {
@@ -32,6 +34,12 @@ export interface AuthUser {
   locale: string;
   avatarPath: string | null;
   lastLoginAt: Date | null;
+  /**
+   * Módulos gravados (ESPEC-FASE-5, P-D7). Nulo = todos os que o papel permite. O efetivo (papel ∩
+   * módulos) fica em `RequestContext.modules`; a linha é relida a cada requisição, então a mudança
+   * vale na próxima página (P-D12).
+   */
+  modules: readonly AppModule[] | null;
 }
 
 /** Recorta um registro completo de `users` para `AuthUser` (descarta senha e tokens). */
@@ -48,5 +56,6 @@ export function toAuthUser(row: typeof users.$inferSelect): AuthUser {
     locale: row.locale,
     avatarPath: row.avatarPath,
     lastLoginAt: row.lastLoginAt,
+    modules: row.modules ?? null,
   };
 }

@@ -16,13 +16,15 @@ export interface ErrorContent {
 }
 
 export const ERROR_CONTENT = {
+  // ESPEC-FASE-5, P-D19: o 403 da equipe cita o módulo; o do portal fica em
+  // `PORTAL_FORBIDDEN_CONTENT`, sem "módulo" nem "permissão".
   403: {
     code: 403,
     title: 'Você não tem acesso a isto',
     happened:
-      'A sua conta não tem permissão para esta página ou este registro pertence a outro cliente.',
+      'A sua conta não tem permissão para esta ação, este módulo não está liberado para você ou o registro pertence a outro cliente.',
     whatToDo:
-      'Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel. Nada foi alterado.',
+      'Se acha que deveria ter acesso, peça a quem cuida da equipe na agência para revisar o seu papel e os seus módulos. Nada foi alterado.',
     actionLabel: 'Voltar ao início',
   },
   404: {
@@ -69,6 +71,18 @@ export const ERROR_CONTENT = {
 } as const satisfies Record<number, ErrorContent>;
 
 export type ErrorCode = keyof typeof ERROR_CONTENT;
+
+/**
+ * 403 para o usuário do cliente (ESPEC-FASE-5, P-D19, revisão adversarial): o portal nunca diz
+ * "módulo" nem "permissão" (o teste falha se disser), e o próximo passo é falar com a agência.
+ */
+export const PORTAL_FORBIDDEN_CONTENT = {
+  code: 403,
+  title: 'Você não tem acesso a isto',
+  happened: 'Você não tem acesso a esta área.',
+  whatToDo: 'Se acha que deveria ter, fale com a agência.',
+  actionLabel: 'Voltar ao início',
+} as const satisfies ErrorContent;
 
 /**
  * "Detalhe: …" só para mensagem própria da exceção; as genéricas do

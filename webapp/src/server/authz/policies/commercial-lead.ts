@@ -1,5 +1,5 @@
 import 'server-only';
-import { LeadStatus } from '@/shared/enums';
+import { AppModule, LeadStatus } from '@/shared/enums';
 import type { RequestContext } from '../context';
 import { Permission, WebappPermission } from '../permissions';
 import { allowsGlobally, definePolicy, isAgency, seesEveryClient } from '../policy';
@@ -37,5 +37,7 @@ export const commercialLeadPolicy = definePolicy({
   delete: (ctx, lead: CommercialLeadRecord) =>
     view(ctx, lead) && seesEveryClient(ctx) && open(lead),
   convert: (ctx, lead: CommercialLeadRecord) =>
-    view(ctx, lead) && open(lead) && allowsGlobally(ctx, Permission.ClientsCreate),
+    view(ctx, lead) &&
+    open(lead) &&
+    allowsGlobally(ctx, Permission.ClientsCreate, AppModule.Comercial),
 });

@@ -1,5 +1,5 @@
 import 'server-only';
-import { GalleryStatus } from '@/shared/enums';
+import { AppModule, GalleryStatus } from '@/shared/enums';
 import type { RequestContext } from '../context';
 import { Permission, WebappPermission } from '../permissions';
 import { allows, allowsGlobally, definePolicy, isAgency, isClient } from '../policy';
@@ -15,6 +15,9 @@ import type { GalleryRecord } from './records';
  *   quem decide (`approvals.decide`, o `client_admin`); decide com `approvals.decide`, sugere com
  *   `comments.create`. Nunca vê a atividade, os links nem os outros contatos.
  *
+ * Módulo (ESPEC-FASE-5, A.3): tudo na área `galerias` — inclusive `approvals.decide` (escolha e
+ * galeria com paciente) e `comments.create` (sugerir), que são compartilhadas.
+ *
  * O visitante do link não tem usuário: o caso de uso confere o link e consulta com
  * `clientRestrictedContext` (F.4, "O link é a credencial").
  */
@@ -28,7 +31,10 @@ function view(ctx: RequestContext, gallery: GalleryRecord): boolean {
   if (!GalleryStatus.clientCanSee(gallery.status)) {
     return false;
   }
-  return !gallery.containsPatients || allows(ctx, Permission.ApprovalsDecide, gallery.clientId);
+  return (
+    !gallery.containsPatients ||
+    allows(ctx, Permission.ApprovalsDecide, gallery.clientId, AppModule.Galerias)
+  );
 }
 
 function update(ctx: RequestContext, gallery: GalleryRecord): boolean {
@@ -62,10 +68,12 @@ export const galleryPolicy = definePolicy({
   decide: (ctx, gallery: GalleryRecord) =>
     isClient(ctx) &&
     view(ctx, gallery) &&
-    allows(ctx, Permission.ApprovalsDecide, gallery.clientId),
+    allows(ctx, Permission.ApprovalsDecide, gallery.clientId, AppModule.Galerias),
   /** No portal: sugere e pede ajuste (o `client_viewer`, e quem decide também comenta). */
   suggest: (ctx, gallery: GalleryRecord) =>
-    isClient(ctx) && view(ctx, gallery) && allows(ctx, Permission.CommentsCreate, gallery.clientId),
+    isClient(ctx) &&
+    view(ctx, gallery) &&
+    allows(ctx, Permission.CommentsCreate, gallery.clientId, AppModule.Galerias),
   /** Baixar: quem vê a galeria; a liberação de cada foto é conferida no caso de uso. */
   download: view,
 });

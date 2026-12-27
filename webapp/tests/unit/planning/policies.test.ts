@@ -9,6 +9,7 @@ import {
 } from '@/server/authz/policies';
 import { can } from '@/server/authz/policy';
 import { RoleName, UserType } from '@/shared/enums';
+import { contextExtras } from '../../helpers/unit-context';
 
 /**
  * Policies de tarefas, campanhas, briefings e eventos (POSTS-154 a POSTS-157,
@@ -37,14 +38,17 @@ function contextFor(
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules: null,
   };
   const all = role === RoleName.Owner || role === RoleName.Admin;
+  const accessibleClientIds = all ? 'all' : [OWN];
   return {
     user,
     roles: role === null ? [] : [role],
-    accessibleClientIds: all ? 'all' : [OWN],
+    accessibleClientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(user, accessibleClientIds),
   };
 }
 
@@ -114,7 +118,14 @@ describe('CampaignPolicy (POSTS-155)', () => {
       client_admin: false,
       client_viewer: false,
     };
-    expect(matrix((ctx) => can(ctx, campaignPolicy, 'viewAny'))).toEqual(everyone);
+    // A lista de campanhas (tela da agência) exige o módulo Campanhas (ESPEC-FASE-5, P-D6), que
+    // não existe no portal: os papéis do cliente não abrem a lista (nunca abriram, a tela é do
+    // painel); o rótulo da campanha (`view`) continua para todos.
+    expect(matrix((ctx) => can(ctx, campaignPolicy, 'viewAny'))).toEqual({
+      ...everyone,
+      client_admin: false,
+      client_viewer: false,
+    });
     expect(matrix((ctx) => can(ctx, campaignPolicy, 'view', own))).toEqual(everyone);
     expect(matrix((ctx) => can(ctx, campaignPolicy, 'create'))).toEqual(managers);
     expect(matrix((ctx) => can(ctx, campaignPolicy, 'update', own))).toEqual(managers);

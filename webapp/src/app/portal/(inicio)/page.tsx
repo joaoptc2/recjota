@@ -21,6 +21,7 @@ import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { portalApprovalsLinkLabel, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { PORTAL_CONTRACT_MESSAGES } from '@/shared/rules/commercial/contract-screens';
 import { QUOTE_SCREEN_MESSAGES } from '@/shared/rules/commercial/quote-screens';
+import { MODULE_MESSAGES } from '@/shared/rules/modules';
 import { formatBrl } from '@/shared/rules/money';
 
 /** Quantos cartões de galeria o painel mostra; o resto fica em "Fotos". */
@@ -56,6 +57,10 @@ export const metadata: Metadata = { title: 'Seu painel' };
  * Fase 4 (ESPEC-FASES-2-4 A.18, H.2.6; passo F4-12): para o client_admin, o cartão "Você tem N
  * pagamento(s) em aberto" com o total e **Ver pagamentos**; sem nada em aberto, o link discreto
  * para "Pagamentos" (que também não está na barra de baixo).
+ *
+ * Fase 5 (ESPEC-FASE-5, P-D6 e P.5): cada cartão só com a área liberada para a pessoa — a faixa de
+ * aprovação com Aprovações, os indicadores e as próximas publicações com Calendário. Sem nenhuma
+ * área, "A agência ainda não liberou nenhuma área para você. Fale com a agência." (nada técnico).
  */
 export default async function PortalHomePage() {
   const ctx = await requireClientContext();
@@ -71,7 +76,13 @@ export default async function PortalHomePage() {
   return (
     <>
       <PageHeader variant="portal" title="Seu painel" subtitle="O que precisa de você agora" />
-      {!home.hasClients ? (
+      {!home.hasAreas ? (
+        <Card className="mt-5" data-testid="portal-no-areas">
+          <EmptyState title={MODULE_MESSAGES.portalNoAreasTitle}>
+            {MODULE_MESSAGES.portalNoAreas}
+          </EmptyState>
+        </Card>
+      ) : !home.hasClients ? (
         // Sem cliente vinculado não há post nem número para mostrar: nada de zero inventado.
         <Card className="mt-5" data-testid="portal-no-client">
           <EmptyState title={QUEUE_MESSAGES.portalNoClientTitle}>
@@ -80,7 +91,7 @@ export default async function PortalHomePage() {
         </Card>
       ) : (
         <div className="mt-5 space-y-6">
-          {home.awaitingTitle !== null ? (
+          {!home.showsApprovals ? null : home.awaitingTitle !== null ? (
             <section aria-labelledby="aguardando">
               <div
                 className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/60"
@@ -271,57 +282,61 @@ export default async function PortalHomePage() {
             </section>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
-            {/* A dica pode trazer nomes de cliente (perto da virada, com fusos diferentes): quebra
+          {home.showsPosts && (
+            <div className="grid grid-cols-2 gap-3">
+              {/* A dica pode trazer nomes de cliente (perto da virada, com fusos diferentes): quebra
                 em qualquer ponto, sem alargar a grade a 390 px. */}
-            <Stat
-              label="Publicados no mês"
-              value={home.publishedThisMonth}
-              hint={home.monthHint}
-              className="min-w-0 [overflow-wrap:anywhere]"
-            />
-            <Stat label="Próximas publicações" value={home.upcomingCount} />
-          </div>
+              <Stat
+                label="Publicados no mês"
+                value={home.publishedThisMonth}
+                hint={home.monthHint}
+                className="min-w-0 [overflow-wrap:anywhere]"
+              />
+              <Stat label="Próximas publicações" value={home.upcomingCount} />
+            </div>
+          )}
 
-          <section className="card min-w-0" aria-labelledby="proximas">
-            <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <h2 id="proximas" className="text-sm font-semibold">
-                Próximas publicações
-              </h2>
-            </header>
-            {home.upcoming.length === 0 ? (
-              <EmptyState title={QUEUE_MESSAGES.portalNoUpcoming}>
-                {QUEUE_MESSAGES.portalNoUpcomingHint}
-              </EmptyState>
-            ) : (
-              <ul data-testid="portal-upcoming">
-                {home.upcoming.map((post) => (
-                  <li
-                    key={post.postUlid}
-                    className="border-b border-slate-100 last:border-0 dark:border-slate-800"
-                  >
-                    <NextLink
-                      href={post.href}
-                      prefetch={false}
-                      className="flex min-w-0 items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 dark:hover:bg-slate-900"
+          {home.showsPosts && (
+            <section className="card min-w-0" aria-labelledby="proximas">
+              <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 id="proximas" className="text-sm font-semibold">
+                  Próximas publicações
+                </h2>
+              </header>
+              {home.upcoming.length === 0 ? (
+                <EmptyState title={QUEUE_MESSAGES.portalNoUpcoming}>
+                  {QUEUE_MESSAGES.portalNoUpcomingHint}
+                </EmptyState>
+              ) : (
+                <ul data-testid="portal-upcoming">
+                  {home.upcoming.map((post) => (
+                    <li
+                      key={post.postUlid}
+                      className="border-b border-slate-100 last:border-0 dark:border-slate-800"
                     >
-                      <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
-                        {post.captionExcerpt}
-                        {post.clientName !== null && (
-                          <span className="block text-xs text-slate-600 dark:text-slate-400">
-                            {post.clientName}
-                          </span>
-                        )}
-                      </span>
-                      <span className="shrink-0 text-xs text-slate-600 dark:text-slate-400">
-                        {post.scheduledLabel}
-                      </span>
-                    </NextLink>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+                      <NextLink
+                        href={post.href}
+                        prefetch={false}
+                        className="flex min-w-0 items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 dark:hover:bg-slate-900"
+                      >
+                        <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
+                          {post.captionExcerpt}
+                          {post.clientName !== null && (
+                            <span className="block text-xs text-slate-600 dark:text-slate-400">
+                              {post.clientName}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-xs text-slate-600 dark:text-slate-400">
+                          {post.scheduledLabel}
+                        </span>
+                      </NextLink>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
 
           {showContractsLink && (
             <p className="text-sm">

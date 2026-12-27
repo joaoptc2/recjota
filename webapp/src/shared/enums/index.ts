@@ -5,7 +5,11 @@
  */
 export { AcceptanceChannel } from './acceptance-channel';
 export { AccountType } from './account-type';
+// Só do webapp (ESPEC-FASE-5, A.7; trilha P1): módulos por usuário e papel na aprovação. O
+// `parity.test.ts` só percorre os 22 do Laravel.
+export { AppModule } from './app-module';
 export { ApprovalLinkScope } from './approval-link-scope';
+export { ApprovalRole } from './approval-role';
 export { ApprovalStatus } from './approval-status';
 export { BillingKind } from './billing-kind';
 export { BillingReleasedReason } from './billing-released-reason';
