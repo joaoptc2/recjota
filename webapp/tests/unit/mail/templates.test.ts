@@ -16,6 +16,10 @@ describe('templates de e-mail', () => {
       'approval-decided',
       'approval-requested',
       'cloud-connection-expired',
+      // Autorizações de imagem (Fase 5, trilha C1; grupo consent-definitions.ts).
+      'consent-expired',
+      'consent-expiring',
+      'consent-revoked',
       'contract-agency-turn',
       'contract-signature-reminder',
       'contract-signature-request',

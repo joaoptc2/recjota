@@ -218,6 +218,11 @@ const ROUTE_MODULE: Record<string, AppModule | 'painel' | 'erro'> = {
   // Exportação LGPD: módulo Clientes e, além dele, todos os do teto do papel (`hasFullCeiling`,
   // revisão adversarial; trilha X1).
   '/painel/clientes/[ulid]/exportar-dados': C.Clientes,
+  // Autorizações de imagem (Fase 5, trilha C1): `consents.view` vive no módulo Calendário e posts
+  // (`authz/modules.ts`), embora a página fique sob o cliente.
+  '/painel/clientes/[ulid]/autorizacoes': C.Conteudo,
+  '/painel/clientes/[ulid]/autorizacoes/[consentUlid]': C.Conteudo,
+  '/painel/clientes/[ulid]/autorizacoes/nova': C.Conteudo,
   '/painel/tarefas': C.Tarefas,
   '/portal': 'painel',
   '/portal/[...resto]': 'erro',
@@ -278,7 +283,13 @@ describe('inventário rota → módulo (ESPEC-FASE-5, P-D6)', () => {
     for (const href of navHrefs) {
       expect(NAV_MODULE[href], href).toBeDefined();
     }
-    const exceptions = new Set(['/painel/configuracoes/comercial']);
+    const exceptions = new Set([
+      '/painel/configuracoes/comercial',
+      // Autorizações de imagem do cliente: módulo Calendário e posts (trilha C1).
+      '/painel/clientes/[ulid]/autorizacoes',
+      '/painel/clientes/[ulid]/autorizacoes/[consentUlid]',
+      '/painel/clientes/[ulid]/autorizacoes/nova',
+    ]);
     for (const [route, module] of Object.entries(ROUTE_MODULE)) {
       const owner = navHrefs
         .filter((href) => route === href || route.startsWith(`${href}/`))

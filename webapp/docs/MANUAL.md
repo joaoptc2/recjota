@@ -288,6 +288,20 @@ OneDrive" (o mesmo seletor aparece na mídia do composer).
 O andamento de cada arquivo aparece logo abaixo dos botões. Quando termina, o
 arquivo está na Biblioteca como se tivesse sido enviado daqui.
 
+**Paciente na imagem.** Cada foto ou vídeo diz se aparece paciente. Na grade,
+o selo "Paciente" marca as mídias com paciente e, em cliente da área médica, o
+selo "Sem classificação" marca as que ainda não foram classificadas. O filtro
+"Paciente" separa "Sem classificação", "Com paciente" e "Sem autorização
+válida". No detalhe da mídia, "Paciente na imagem" tem três escolhas: "Não
+aparece paciente", "Aparece sem identificação" e "Aparece e pode ser
+reconhecido"; clique em "Salvar marcação". Quem envia arquivos pode marcar que
+aparece paciente; tirar a marcação, ou passar de "Aparece e pode ser
+reconhecido" para "Aparece sem identificação", fica com quem cuida das
+autorizações de imagem. Se a mudança deixa a mídia sem autorização válida, os
+posts ainda não publicados com ela voltam para rascunho. Em "Autorizações
+ligadas" aparecem os termos da mídia, e "Ligar autorização" liga um termo do
+cliente (passo a passo na [seção 21](#21-publicidade-médica-conferência-cfm-e-autorizações-de-imagem)).
+
 **Galerias.** As fotos de uma sessão para o cliente escolher e baixar ficam em
 "Galerias", com passo a passo próprio na [seção 17](#17-galerias-de-fotos). As
 fotos enviadas por uma galeria entram também na Biblioteca do cliente; uma foto
@@ -1469,6 +1483,79 @@ cobrança enviados depois dele deixam de valer; quem cuida do servidor recebe a
 lista do que registrar de novo (DEPLOY 8.4), e os lembretes automáticos desses
 títulos ficam parados por 7 dias, para o cliente não ser cobrado do que já
 pagou.
+
+---
+
+## 21. Publicidade médica: conferência CFM e autorizações de imagem
+
+### Autorizações de imagem
+
+Foto ou vídeo em que aparece paciente só vai para o ar com o termo de
+autorização de imagem assinado (Código de Ética Médica, art. 75; Resolução
+CFM 2.336, art. 14). O sistema guarda o termo de cada pessoa, liga o termo às
+mídias em que ela aparece e não deixa uma mídia com paciente seguir sem
+autorização válida. Quem cadastra, liga, revoga e exclui é quem cuida das
+autorizações de imagem do cliente; as outras pessoas da agência veem só a
+situação.
+
+**A lista.** A página "Autorizações de imagem" do cliente mostra um cartão por
+termo, com a situação ("Válida", "Incompleta", "Vencida" ou "Revogada"), a
+validade e quantas mídias o termo liga. Os filtros "Todas", "Válidas",
+"Incompletas", "Vencidas" e "Revogadas" mostram quantos há em cada situação.
+
+**Cadastrar.** Use "Cadastrar autorização" e preencha "Quem aparece na imagem"
+("Paciente", "Equipe" ou "Outra pessoa"), o "Nome de quem aparece, como está no
+termo", a "Finalidade autorizada no termo", "Onde a imagem pode ser usada"
+("Instagram", "Facebook", "Site", "Anúncios pagos", "Material impresso" ou
+"Outro"), a "Data da assinatura" e, se o termo tiver prazo, "Válida até
+(opcional)"; em branco, o termo não vence. Para menor de idade, marque "Pessoa
+menor de idade" e informe o "Nome de quem assinou como responsável".
+
+O termo assinado vai junto, no mesmo formulário: "Escolher arquivo" aceita PDF,
+JPEG, PNG ou WebP de até 10 MB; no celular, "Tirar foto do termo" abre a
+câmera. A tela mostra só o tipo e o tamanho do arquivo escolhido: o nome do
+arquivo não é guardado. Sem o arquivo, a autorização fica "Incompleta" e não
+vale; na página dela, "Enviar termo" completa. Se a conexão cair no envio, a
+autorização fica cadastrada e a página dela pede o termo de novo.
+
+**A página da autorização.** Mostra os dados do termo, "Baixar termo" (o
+arquivo sai com o nome da autorização, sem o nome da pessoa), "Trocar termo"
+enquanto nenhum post usa as mídias, as "Mídias ligadas" e o formulário para
+corrigir os dados ("Salvar autorização"). Depois que o termo está em uso, a
+finalidade, os canais e as datas não mudam mais: para mudar, revogue e cadastre
+outra.
+
+**Ligar às mídias.** A ligação é feita na Biblioteca (veja a
+[seção 5](#5-biblioteca-e-arquivos-da-nuvem)): abra a foto ou o vídeo, marque em
+"Paciente na imagem" como o paciente aparece e, em "Ligar autorização", escolha
+o termo em "Autorização" e clique em "Ligar". Só termos válidos ou incompletos
+aparecem na lista. Na página da autorização, "Ligar mídias na Biblioteca" abre a
+Biblioteca já filtrada pelas mídias com paciente sem autorização válida, e
+"Desligar" tira uma mídia do termo (mídia já publicada com o termo não sai:
+revogue a autorização).
+
+**Revogar.** Quando a pessoa retira a autorização, use "Revogar autorização". A
+pergunta diz quantos posts voltam para rascunho e quantos publicados vão para a
+retirada. Os posts ainda não publicados com as mídias do termo voltam para
+rascunho, com o motivo no histórico. Os publicados aparecem em "Posts
+publicados para retirar do ar": o sistema não apaga posts no Instagram; retire
+cada um à mão e depois clique em "Já retirei do ar".
+
+**Vencimento.** Quinze dias antes do fim da validade, quem cuida das
+autorizações recebe um aviso se algum post em andamento usa as mídias do termo.
+No dia seguinte ao fim da validade, a autorização fica "Vencida", os posts não
+publicados com as mídias voltam para rascunho e chega outro aviso. Os avisos e
+os e-mails não trazem o nome da pessoa.
+
+**Marcar como publicado.** Um post com mídia de paciente sem autorização válida
+não pode ser marcado como publicado: a tela diz qual mídia falta e o que fazer
+(atualizar a autorização ou trocar a mídia).
+
+**Excluir.** "Excluir autorização" apaga o termo e o arquivo de vez; use quando
+a pessoa pedir a exclusão dos dados. A confirmação pede para digitar
+excluir e clicar em "Excluir de vez". Enquanto houver post publicado com as
+mídias do termo ainda não retirado do ar, a exclusão é recusada: revogue,
+retire os posts e marque "Já retirei do ar" antes.
 
 ---
 

@@ -20,6 +20,7 @@ import {
 } from '@/server/modules/clients/queries';
 import { MediaProcessingStatus, type MediaSource } from '@/shared/enums';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
+import { type PatientFilter, parsePatientFilter } from '@/shared/rules/consents';
 import {
   dimensionsLabel,
   durationLabel,
@@ -31,6 +32,15 @@ import {
   parseMediaSearch,
   parseMediaTypeFilter,
 } from '@/shared/rules/media';
+import {
+  type LibraryPatientPermissions,
+  libraryPatientContext,
+  libraryPatientFacts,
+  libraryPatientPermissions,
+  type MediaPatientView,
+  patientFilterCondition,
+  presenceLabel,
+} from '../consents/library';
 import {
   canDeleteInClient,
   canManageFoldersInClient,
@@ -234,17 +244,26 @@ function typeCondition(type: MediaTypeFilter): SQL | undefined {
   return undefined;
 }
 
+/** Mídia da grade da Biblioteca: a vista de sempre e a marcação de paciente (trilha C1). */
+export type LibraryItemView = MediaAssetView & { patient: MediaPatientView };
+
 export interface MediaLibraryPage {
   client: ClientOption;
   clientOptions: ClientOption[];
-  filters: { search: string; type: MediaTypeFilter; folderUlid: string | null };
+  filters: {
+    search: string;
+    type: MediaTypeFilter;
+    folderUlid: string | null;
+    /** Filtro "Paciente" (`?paciente=`, ESPEC-FASE-5 C.5; trilha C1). */
+    patient: PatientFilter;
+  };
   folder: { ulid: string; name: string } | null;
   breadcrumb: Array<{ ulid: string; name: string }>;
   /** Subpastas da pasta atual (na raiz, as pastas-raiz). */
   folders: Array<{ ulid: string; name: string }>;
   /** Todas as pastas do cliente (destinos de "Mover para"). */
   folderOptions: Array<{ ulid: string; label: string }>;
-  items: MediaAssetView[];
+  items: LibraryItemView[];
   page: number;
   totalPages: number;
   totalItems: number;
@@ -257,6 +276,8 @@ export interface MediaLibraryPage {
     canMove: boolean;
     canManageFolders: boolean;
   };
+  /** Marcação de paciente: cliente da área médica (selo "Sem classificação") e o que se pode fazer. */
+  patient: { medical: boolean; permissions: LibraryPatientPermissions };
 }
 
 export type MediaLibraryResult = { kind: 'no-client' } | ({ kind: 'library' } & MediaLibraryPage);
@@ -306,6 +327,12 @@ export async function getMediaLibrary(
   if (byType !== undefined) {
     conditions.push(byType);
   }
+  const patientFilter = parsePatientFilter(first(params.paciente));
+  const patientContext = await libraryPatientContext(client.id);
+  const byPatient = patientFilterCondition(patientFilter, patientContext.today);
+  if (byPatient !== undefined) {
+    conditions.push(byPatient);
+  }
   const where = and(...conditions);
 
   const [{ total } = { total: 0 }] = await db
@@ -325,7 +352,10 @@ export async function getMediaLibrary(
     .offset((page - 1) * MEDIA_PAGE_SIZE);
 
   let libraryHasAssets = total > 0;
-  if (!libraryHasAssets && (folder !== null || search !== '' || byType !== undefined)) {
+  if (
+    !libraryHasAssets &&
+    (folder !== null || search !== '' || byType !== undefined || byPatient !== undefined)
+  ) {
     const [any] = await db
       .select({ id: mediaAssets.id })
       .from(mediaAssets)
@@ -342,19 +372,32 @@ export async function getMediaLibrary(
 
   const allFolders = await listClientFolders(ctx, client.id, db);
   const navigation = folderNavigation(allFolders, folder?.ulid ?? null);
+  const patientFacts = await libraryPatientFacts(
+    ctx,
+    { id: client.id, ulid: client.ulid },
+    rows.map((row) => ({ id: row.asset.id, patientPresence: row.asset.patientPresence })),
+    patientContext,
+  );
 
   return {
     kind: 'library',
     client: { ulid: client.ulid, name: client.name },
     clientOptions: selection.options,
-    filters: { search, type, folderUlid: folder?.ulid ?? null },
+    filters: { search, type, folderUlid: folder?.ulid ?? null, patient: patientFilter },
     folder: folder === null ? null : { ulid: folder.ulid, name: folder.name },
     breadcrumb: navigation.breadcrumb,
     folders: navigation.children.map(({ ulid, name }) => ({ ulid, name })),
     folderOptions: allFolders.map(({ ulid, label }) => ({ ulid, label })),
-    items: rows.map((row) =>
-      toMediaAssetView(row.asset, row.folderUlid, displayTimezone(client.timezone)),
-    ),
+    items: rows.map((row) => ({
+      ...toMediaAssetView(row.asset, row.folderUlid, displayTimezone(client.timezone)),
+      patient: patientFacts.get(row.asset.id) ?? {
+        presence: row.asset.patientPresence,
+        presenceLabel: presenceLabel(row.asset.patientPresence),
+        badge: null,
+        missingConsent: false,
+        linked: [],
+      },
+    })),
     page,
     totalPages,
     totalItems: total,
@@ -365,6 +408,14 @@ export async function getMediaLibrary(
       canDelete: canDeleteInClient(ctx, client.id),
       canMove: canMoveInClient(ctx, client.id),
       canManageFolders: canManageFoldersInClient(ctx, client.id),
+    },
+    patient: {
+      medical: patientContext.medical,
+      permissions: await libraryPatientPermissions(ctx, {
+        id: client.id,
+        ulid: client.ulid,
+        archived: patientContext.client?.archived ?? false,
+      }),
     },
   };
 }
