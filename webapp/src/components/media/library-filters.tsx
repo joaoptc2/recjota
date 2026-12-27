@@ -6,6 +6,12 @@ import { buttonClasses } from '@/components/ui/button';
 import { Input, Label, Select } from '@/components/ui/form';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
 import {
+  PATIENT_FILTERS,
+  type PatientFilter,
+  parsePatientFilter,
+  withPatientFilter,
+} from '@/shared/rules/consents';
+import {
   MEDIA_SEARCH_MAX,
   MEDIA_TYPE_FILTERS,
   type MediaTypeFilter,
@@ -32,21 +38,27 @@ import {
  * isso podia acontecer antes de o campo acompanhar a URL (a busca antiga
  * ficava escrita, achado do e2e). Só a busca que este campo mandou para a URL
  * não sobrescreve o que está sendo digitado.
+ *
+ * "Paciente" (ESPEC-FASE-5, C.5; trilha C1): Todas / Sem classificação / Com paciente / Sem
+ * autorização válida, também na URL (`?paciente=`).
  */
 export function LibraryFilters({
   clientUlid,
   folderUlid,
   search,
   type,
+  patient = 'todas',
 }: {
   clientUlid: string;
   folderUlid: string | null;
   search: string;
   type: MediaTypeFilter;
+  patient?: PatientFilter;
 }) {
   const router = useRouter();
   const [text, setText] = useState(search);
   const [kind, setKind] = useState<MediaTypeFilter>(type);
+  const [patientFilter, setPatientFilter] = useState<PatientFilter>(patient);
   const [, startTransition] = useTransition();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const field = useRef<HTMLInputElement>(null);
@@ -80,18 +92,25 @@ export function LibraryFilters({
     setKind(type);
   }, [type]);
 
-  function go(next: { busca: string; tipo: string }) {
+  useEffect(() => {
+    setPatientFilter(patient);
+  }, [patient]);
+
+  function go(next: { busca: string; tipo: string; paciente?: PatientFilter }) {
     clearTimeout(timer.current);
     const normalized = parseMediaSearch(next.busca);
     if (normalized !== search) {
       ownSearches.current.push(normalized);
     }
-    const url = MEDIA_ROUTES.library({
-      cliente: clientUlid,
-      pasta: folderUlid,
-      busca: next.busca.trim(),
-      tipo: next.tipo,
-    });
+    const url = withPatientFilter(
+      MEDIA_ROUTES.library({
+        cliente: clientUlid,
+        pasta: folderUlid,
+        busca: next.busca.trim(),
+        tipo: next.tipo,
+      }),
+      next.paciente ?? patientFilter,
+    );
     startTransition(() => router.replace(url, { scroll: false }));
   }
 
@@ -139,6 +158,25 @@ export function LibraryFilters({
           }}
         >
           {MEDIA_TYPE_FILTERS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div>
+        <Label htmlFor="paciente-midia">Paciente</Label>
+        <Select
+          id="paciente-midia"
+          name="paciente"
+          value={patientFilter}
+          onChange={(event) => {
+            const next = parsePatientFilter(event.target.value);
+            setPatientFilter(next);
+            go({ busca: text, tipo: kind, paciente: next });
+          }}
+        >
+          {PATIENT_FILTERS.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>

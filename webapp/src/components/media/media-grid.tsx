@@ -4,6 +4,8 @@ import { Download, ImageOff, LoaderCircle, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState, useTransition } from 'react';
 import { excluirMidias, moverMidias } from '@/app/_actions/media';
+import { PatientPanel } from '@/components/consents/patient-panel';
+import { PATIENT_OVERLAY_CLASSES } from '@/components/consents/status-badge';
 import { callActionSafely } from '@/components/feedback/action-connection';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
 import { Button, buttonClasses } from '@/components/ui/button';
@@ -12,6 +14,10 @@ import { ConfirmButton } from '@/components/ui/confirm-button';
 import { DialogContent, DialogRoot } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/display';
 import { Select } from '@/components/ui/form';
+import type {
+  LibraryPatientPermissions,
+  MediaPatientView,
+} from '@/server/modules/consents/library';
 import { MEDIA_LIBRARY_CONNECTION_MESSAGES } from '@/shared/rules/media';
 
 /** O que a grade recebe de cada mídia (a `MediaAssetView` do servidor; sem id inteiro nem caminho). */
@@ -30,6 +36,8 @@ export interface MediaGridItem {
   downloadUrl: string | null;
   createdAtLabel: string;
   folderLabel: string | null;
+  /** Marcação de paciente (ESPEC-FASE-5, C.5; trilha C1); ausente fora da Biblioteca. */
+  patient?: MediaPatientView;
 }
 
 /** Enquanto houver mídia "processando", a tela se atualiza a cada 3 s (até 2 min). */
@@ -103,12 +111,14 @@ function Thumb({ item, large = false }: { item: MediaGridItem; large?: boolean }
 function MediaDetails({
   item,
   canDelete,
+  patientPermissions,
   onClose,
   onDelete,
   onCloseAutoFocus,
 }: {
   item: MediaGridItem;
   canDelete: boolean;
+  patientPermissions: LibraryPatientPermissions | null;
   onClose: () => void;
   onDelete: (item: MediaGridItem) => Promise<boolean>;
   onCloseAutoFocus: (event: Event) => void;
@@ -224,6 +234,14 @@ function MediaDetails({
             )}
           </div>
         )}
+        {/* Depois das ações da mídia: "Excluir" e "Baixar original" ficam onde sempre estiveram. */}
+        {item.patient !== undefined && patientPermissions !== null && (
+          <PatientPanel
+            mediaUlid={item.ulid}
+            patient={item.patient}
+            permissions={patientPermissions}
+          />
+        )}
       </DialogContent>
     </DialogRoot>
   );
@@ -249,6 +267,7 @@ export function MediaGrid({
   currentFolderUlid,
   canDelete,
   canMove,
+  patientPermissions = null,
 }: {
   clientUlid: string;
   items: MediaGridItem[];
@@ -256,6 +275,8 @@ export function MediaGrid({
   currentFolderUlid: string | null;
   canDelete: boolean;
   canMove: boolean;
+  /** O que se pode fazer com a marcação de paciente (Biblioteca; trilha C1). */
+  patientPermissions?: LibraryPatientPermissions | null;
 }) {
   const router = useRouter();
   const show = usePageFeedback();
@@ -431,7 +452,7 @@ export function MediaGrid({
                   openedRemoved.current = false;
                   setOpenUlid(item.ulid);
                 }}
-                aria-label={`Ver detalhes de ${item.filename}`}
+                aria-label={`Ver detalhes de ${item.filename}${item.patient?.badge == null ? '' : ` (${item.patient.badge})`}`}
               >
                 <div
                   className={cn(
@@ -440,6 +461,19 @@ export function MediaGrid({
                   )}
                 >
                   <Thumb item={item} />
+                  {item.patient?.badge != null && (
+                    <Badge
+                      classes={
+                        PATIENT_OVERLAY_CLASSES[
+                          item.patient.badge === 'Paciente' ? 'patient' : 'unknown'
+                        ]
+                      }
+                      className="absolute right-1 top-1"
+                      data-testid="patient-badge"
+                    >
+                      {item.patient.badge}
+                    </Badge>
+                  )}
                   {item.isVideo && (
                     <Badge className="absolute right-1 bottom-1 bg-slate-900/80 text-white ring-0 dark:bg-slate-900/80 dark:text-white">
                       vídeo{item.durationLabel === null ? '' : ` · ${item.durationLabel}`}
@@ -474,6 +508,7 @@ export function MediaGrid({
           key={openItem.ulid}
           item={openItem}
           canDelete={canDelete}
+          patientPermissions={patientPermissions}
           onClose={() => setOpenUlid(null)}
           onDelete={async (item) => {
             const removed = await remove([item]);

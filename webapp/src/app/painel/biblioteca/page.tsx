@@ -17,6 +17,7 @@ import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { assertCanOpenAgencyArea, canOpenAgencyArea } from '@/server/modules/shell/navigation';
 import { MEDIA_ROUTES } from '@/shared/media-routes';
 import { CLIENT_ROUTES, withPanelError } from '@/shared/panel-notices';
+import { withPatientFilter } from '@/shared/rules/consents';
 import { emptySearchMessage } from '@/shared/rules/media';
 
 /** Título da aba: o da página, ou o do 403/404 quando a leitura nega (B-26). */
@@ -39,7 +40,7 @@ export async function generateMetadata({
 /** Estado vazio da grade: biblioteca vazia, pasta vazia ou busca sem resultado (MIDIA-193, MIDIA-341). */
 function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
   const { filters, client, folder } = library;
-  const filtered = filters.search !== '' || filters.type !== 'todos';
+  const filtered = filters.search !== '' || filters.type !== 'todos' || filters.patient !== 'todas';
   if (filtered) {
     return (
       <EmptyState
@@ -52,11 +53,13 @@ function EmptyLibrary({ library }: { library: MediaLibraryPage }) {
           focusAfterNavigation: 'busca-midia',
         }}
       >
-        {emptySearchMessage({
-          search: filters.search,
-          type: filters.type,
-          folderName: folder?.name ?? null,
-        })}
+        {filters.patient !== 'todas' && filters.search === '' && filters.type === 'todos'
+          ? 'Nenhuma mídia neste filtro de paciente. Escolha "Todas" em Paciente ou limpe a busca para ver tudo.'
+          : emptySearchMessage({
+              search: filters.search,
+              type: filters.type,
+              folderName: folder?.name ?? null,
+            })}
       </EmptyState>
     );
   }
@@ -120,6 +123,7 @@ export default async function MediaPage({
     downloadUrl: item.downloadUrl,
     createdAtLabel: item.createdAtLabel,
     folderLabel: item.folderUlid === null ? null : (folderLabels.get(item.folderUlid) ?? null),
+    patient: item.patient,
   }));
   const currentQuery = {
     cliente: client.ulid,
@@ -128,7 +132,8 @@ export default async function MediaPage({
     tipo: filters.type,
   };
   const pageParams: Record<string, string> = Object.fromEntries(
-    new URL(MEDIA_ROUTES.library(currentQuery), 'http://local').searchParams,
+    new URL(withPatientFilter(MEDIA_ROUTES.library(currentQuery), filters.patient), 'http://local')
+      .searchParams,
   );
 
   return (
@@ -142,8 +147,15 @@ export default async function MediaPage({
             options={library.clientOptions}
             selectedUlid={client.ulid}
             keep={Object.fromEntries(
-              Object.entries({ busca: filters.search, tipo: filters.type }).filter(
-                ([key, value]) => value !== '' && !(key === 'tipo' && value === 'todos'),
+              Object.entries({
+                busca: filters.search,
+                tipo: filters.type,
+                paciente: filters.patient,
+              }).filter(
+                ([key, value]) =>
+                  value !== '' &&
+                  !(key === 'tipo' && value === 'todos') &&
+                  !(key === 'paciente' && value === 'todas'),
               ),
             )}
           />
@@ -163,6 +175,7 @@ export default async function MediaPage({
               folderUlid={filters.folderUlid}
               search={filters.search}
               type={filters.type}
+              patient={filters.patient}
             />
             {permissions.canUpload && (
               <MediaUploader
@@ -201,6 +214,7 @@ export default async function MediaPage({
                   currentFolderUlid={filters.folderUlid}
                   canDelete={permissions.canDelete}
                   canMove={permissions.canMove}
+                  patientPermissions={library.patient.permissions}
                 />
                 <Pagination
                   className="mt-4"

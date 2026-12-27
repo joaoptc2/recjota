@@ -9,7 +9,10 @@ import { approvalLinks, clients, MorphType } from '@/server/db/schema';
 import { DomainError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { displayTimezone } from '@/server/modules/clients/queries';
+import { postMediaCoverage } from '@/server/modules/consents/records';
 import { PostStatus } from '@/shared/enums';
+import { localDateIn } from '@/shared/rules/agency-time';
+import { CONSENT_MESSAGES } from '@/shared/rules/consents';
 import { localInputToUtc } from '@/shared/rules/datetime';
 import {
   chosenPublishedAt,
@@ -57,6 +60,9 @@ export interface MarkPublishedResult {
  *   post publicado não volta ao cliente) e grava a auditoria: a mudança de status
  *   (`auditModelChange`) e a linha "Marcado como publicado" com a data e o link.
  *
+ * - Autorizações de imagem (ESPEC-FASE-5, trilha C1): mídia com termo revogado ou vencido, ou com
+ *   paciente sem termo válido, recusa com 409 citando o arquivo.
+ *
  * Pedidos de aprovação pendentes não existem para post aprovado ou agendado da versão atual (a
  * aprovação ou a dispensa dela é o que leva a esses estados); os de versões antigas já não
  * aparecem na fila nem geram lembrete (`remindPendingApprovals` confere a versão atual).
@@ -99,6 +105,32 @@ export async function markPostPublished(
     }
     if (isLocked(before, now)) {
       throw new DomainError(MANUAL_PUBLISH_MESSAGES.locked, { code: 'post_locked', status: 409 });
+    }
+    // Autorizações de imagem (ESPEC-FASE-5, revisão adversarial; trilha C1): na hora, para todo
+    // cliente, com as mídias e os termos travados em `FOR SHARE` depois do post (A.8). Termo
+    // revogado ou vencido, ou paciente sem termo válido → 409 com o arquivo; "Sem classificação"
+    // e "Sem paciente" não travam aqui (a conferência da C2 cobra a marcação no envio).
+    const coverage = await postMediaCoverage(
+      tx,
+      before.id,
+      localDateIn(now, displayTimezone(client.timezone)),
+      { lock: true },
+    );
+    const blocked = coverage.find(
+      (item) => item.coverage.kind === 'revoked' || item.coverage.kind === 'expired',
+    );
+    if (blocked !== undefined) {
+      throw new DomainError(CONSENT_MESSAGES.markPublishedBlocked(blocked.filename), {
+        code: 'consent_not_valid',
+        status: 409,
+      });
+    }
+    const missing = coverage.find((item) => item.coverage.kind === 'missing');
+    if (missing !== undefined) {
+      throw new DomainError(CONSENT_MESSAGES.markPublishedMissing(missing.filename), {
+        code: 'consent_missing',
+        status: 409,
+      });
     }
 
     let publishedAt = now;

@@ -12,6 +12,7 @@ import { logger } from '@/server/lib/logger';
 import { assertSameOrigin } from '@/server/lib/request-guards';
 import { isUlid, newUlid } from '@/server/lib/ulid';
 import { quoteAcceptanceAttachmentTarget } from '@/server/modules/commercial/attachments';
+import { imageConsentAttachmentTarget } from '@/server/modules/consents/files';
 import {
   financeEntryAttachmentTarget,
   financeInvoiceAttachmentTarget,
@@ -71,6 +72,8 @@ export const ATTACHMENT_TARGETS: Readonly<Record<string, AttachmentTarget>> = Ob
   // Fase 4 (financeiro, F4-4): comprovante/boleto do título e PDF/XML da nota
   finance_entry: financeEntryAttachmentTarget,
   finance_invoice: financeInvoiceAttachmentTarget,
+  // Fase 5 (autorizações de imagem, C1): o termo assinado; o nome original é descartado
+  image_consent: imageConsentAttachmentTarget,
 });
 
 /**

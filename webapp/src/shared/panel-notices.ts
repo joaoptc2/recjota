@@ -5,6 +5,7 @@ import { CLOUD_MESSAGES } from './rules/cloud';
 import { AGENCY_DOCUMENT_NOTICES } from './rules/commercial/agency-screens';
 import { COMMERCIAL_MESSAGES } from './rules/commercial/messages';
 import { COMMERCIAL_SCREEN_MESSAGES } from './rules/commercial/screens';
+import { CONSENT_MESSAGES } from './rules/consents';
 import { GALLERY_MESSAGES } from './rules/galleries';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LGPD_MESSAGES } from './rules/lgpd';
@@ -70,6 +71,11 @@ export const PANEL_NOTICES = Object.freeze({
   'fee-criado': 'Fee criado. As parcelas da janela já estão em A receber.',
   // Pedidos de material (Fase 5, ESPEC-FASE-5 FA.5; trilha A2): "Salvar rascunho".
   'pedido-material-salvo': MATERIAL_MESSAGES.savedNotice,
+  // Autorizações de imagem (Fase 5, ESPEC-FASE-5 C.5; trilha C1).
+  'autorizacao-cadastrada': CONSENT_MESSAGES.created,
+  'autorizacao-com-termo': CONSENT_MESSAGES.fileReceived,
+  'autorizacao-excluida': CONSENT_MESSAGES.deleted,
+  'autorizacao-sem-termo': CONSENT_MESSAGES.createdFileFailed,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 
