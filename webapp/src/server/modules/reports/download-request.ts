@@ -1,5 +1,5 @@
 import 'server-only';
-import { ERROR_CONTENT } from '@/components/errors/error-content';
+import { ERROR_CONTENT, PORTAL_FORBIDDEN_CONTENT } from '@/components/errors/error-content';
 import { getSessionState } from '@/server/auth/current-user';
 import { buildRequestContext } from '@/server/authz/context';
 import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
@@ -63,7 +63,8 @@ export async function handleReportDownload(
     });
   } catch (error) {
     if (error instanceof ForbiddenError) {
-      const content = ERROR_CONTENT[403];
+      // ESPEC-FASE-5, P-D19: o portal recebe o texto próprio, sem "módulo" nem "permissão".
+      const content = portal ? PORTAL_FORBIDDEN_CONTENT : ERROR_CONTENT[403];
       return standaloneErrorResponse({
         status: 403,
         heading: content.title,

@@ -1,4 +1,5 @@
 import 'server-only';
+import { ERROR_CONTENT } from '@/components/errors/error-content';
 import { getSessionState } from '@/server/auth/current-user';
 import { buildRequestContext } from '@/server/authz/context';
 import { ForbiddenError, NotFoundError, ServiceUnavailableError } from '@/server/lib/errors';
@@ -26,11 +27,12 @@ function redirect(location: string): Response {
   });
 }
 
+/** Só a agência chega aqui: o 403 da equipe (ESPEC-FASE-5, P-D19, papel e módulos). */
 const FORBIDDEN_PAGE = {
   status: 403,
-  heading: 'Você não tem acesso a isto',
-  todo: 'Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel. Nada foi alterado.',
-  action: { href: ROUTES.agencyHome, label: 'Voltar ao início' },
+  heading: ERROR_CONTENT[403].title,
+  todo: ERROR_CONTENT[403].whatToDo,
+  action: { href: ROUTES.agencyHome, label: ERROR_CONTENT[403].actionLabel },
 } as const;
 
 export async function handleInstagramCallback(request: Request): Promise<Response> {

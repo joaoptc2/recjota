@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as callbackRoute } from '@/app/api/oauth/instagram/callback/route';
+import { ERROR_CONTENT } from '@/components/errors/error-content';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { activityLog, clients, clientUser, MorphType, socialAccounts } from '@/server/db/schema';
@@ -1013,6 +1014,22 @@ describe('rota do callback', () => {
     );
     expect(body).not.toContain('codigo-que-nao-pode-sair');
     expect(body).not.toContain(state);
+  });
+
+  it('quem deixou de alcançar o cliente recebe o 403 da equipe com o texto novo (papel e módulos), sem o code no corpo (ESPEC-FASE-5, P-D19)', async () => {
+    const client = await createClient();
+    const gestor = await gestorOf(client.id);
+    const row = await session(gestor);
+    const state = await start(gestor, client.ulid, row.id);
+    await getDb().delete(clientUser).where(eq(clientUser.userId, gestor.id));
+    const response = await callbackRoute(request(`state=${state}&code=codigo-que-nao-pode-sair`));
+    expect(response.status).toBe(403);
+    const body = await response.text();
+    expect(body).toContain(ERROR_CONTENT[403].title);
+    expect(body).toContain(ERROR_CONTENT[403].whatToDo);
+    expect(body).not.toContain('peça a um gestor da agência para revisar o seu papel.');
+    expect(body).not.toContain('codigo-que-nao-pode-sair');
+    expect(http.calls()).toHaveLength(0);
   });
 
   it('sucesso: 303 para a página do cliente com o aviso de leitura única', async () => {

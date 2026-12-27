@@ -6,6 +6,7 @@ import { GET as listRoute } from '@/app/painel/relatorios/[ulid]/pdfs/route';
 import AgencyReportsPage from '@/app/painel/relatorios/page';
 import PortalReportsPage from '@/app/portal/relatorios/page';
 import { HEAD as downloadHead, GET as downloadRoute } from '@/app/relatorios/[ulid]/baixar/route';
+import { ERROR_CONTENT, PORTAL_FORBIDDEN_CONTENT } from '@/components/errors/error-content';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { clients, ReportRequestStatus, reportRequests, reports } from '@/server/db/schema';
@@ -14,7 +15,7 @@ import { listClientReports } from '@/server/modules/reports/queries';
 import { getStorage } from '@/server/storage';
 import { RoleName } from '@/shared/enums';
 import type { ReportListView } from '@/shared/report-view';
-import { loginUrl } from '@/shared/routes';
+import { loginUrl, ROUTES } from '@/shared/routes';
 import { REPORT_MESSAGES } from '@/shared/rules/reports';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -159,6 +160,35 @@ describe('download do PDF (route handler)', () => {
     expect(page).not.toContain(otherReport.path);
     await signIn(gestor.id);
     expect((await download(otherReport.ulid)).status).toBe(403);
+  });
+
+  it('o 403 do portal usa o texto do portal, sem "módulo" nem "permissão", e volta ao Seu painel; o da equipe cita o módulo (ESPEC-FASE-5, P-D19)', async () => {
+    const client = await createClient({ name: 'Cliente Próprio' });
+    const other = await createClient({ name: 'Cliente Alheio' });
+    const otherReport = await seedReport(other.id, '2026-09');
+
+    const portalUser = await createUser({
+      role: RoleName.ClientAdmin,
+      type: 'client',
+      clients: [client],
+    });
+    await signIn(portalUser.id);
+    const portal = await download(otherReport.ulid);
+    expect(portal.status).toBe(403);
+    const portalPage = await portal.text();
+    expect(portalPage).toContain(PORTAL_FORBIDDEN_CONTENT.happened);
+    expect(portalPage).toContain(PORTAL_FORBIDDEN_CONTENT.whatToDo);
+    expect(portalPage).toContain(`href="${ROUTES.clientHome}"`);
+    expect(portalPage.toLowerCase()).not.toContain('módulo');
+    expect(portalPage.toLowerCase()).not.toContain('permissão');
+
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [client] });
+    await signIn(gestor.id);
+    const team = await download(otherReport.ulid);
+    expect(team.status).toBe(403);
+    const teamPage = await team.text();
+    expect(teamPage).toContain(ERROR_CONTENT[403].whatToDo);
+    expect(teamPage).toContain(`href="${ROUTES.agencyHome}"`);
   });
 
   it('inexistente, malformado ou de cliente arquivado → 404; arquivo sumido do disco continua na lista e o download responde 404 que diz o que fazer, sem 500 (METRICAS-082, METRICAS-232, METRICAS-253)', async () => {
