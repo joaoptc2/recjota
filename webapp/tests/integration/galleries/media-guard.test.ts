@@ -91,9 +91,12 @@ describe('o original da foto de galeria não sai antes da liberação (resolveMe
     await signIn(portal.id);
     expect(await statuses(photo.ulid)).toEqual([404, 404, 404]);
     expect(await statuses(edited.ulid)).toEqual([404, 404, 404]);
-    expect(await statuses(loose.ulid)).toEqual([200, 200, 200]);
+    // Solta (fora de post e de galeria): o portal só baixa a mídia que vê pelos módulos, num post
+    // ou numa galeria (ESPEC-FASE-5, P-D6, revisão adversarial).
+    expect(await statuses(loose.ulid)).toEqual([404, 404, 404]);
 
     await signIn(gestor.id);
+    expect(await statuses(loose.ulid)).toEqual([200, 200, 200]);
     expect(await statuses(photo.ulid)).toEqual([200, 200, 200]);
     expect(await statuses(edited.ulid)).toEqual([200, 200, 200]);
 

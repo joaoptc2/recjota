@@ -9,8 +9,10 @@ import { RoleName } from './role-name';
  * `Permission` (o teste confere), e o tipo `AnyPermission` de `src/server/authz/permissions.ts`
  * junta os dois para as policies.
  *
- * As Fases 3 e 4 só acrescentam entradas (e as linhas da matriz): a Fase 3 trouxe as do comercial e a
- * Fase 4, as do financeiro (`FINANCE_MATRIX`).
+ * As Fases 3 a 5 só acrescentam entradas (e as linhas da matriz): a Fase 3 trouxe as do comercial, a
+ * Fase 4, as do financeiro (`FINANCE_MATRIX`), e a Fase 5, as quatro de `PHASE5_MATRIX`. O módulo de
+ * cada permissão fica em `PERMISSION_MODULE` (`src/server/authz/modules.ts`): permissão nova sem
+ * módulo não compila.
  */
 const base = defineEnum(
   'WebappPermission',
@@ -30,12 +32,18 @@ const base = defineEnum(
     FinanceManage: 'finance.manage',
     FinanceReceivables: 'finance.receivables',
     FinancePortal: 'finance.portal',
+    // Fase 5 (ESPEC-FASE-5, A.3; trilha P1), em bloco próprio: apagar fotos de galerias, conferência
+    // CFM e autorizações de imagem de paciente.
+    GalleriesPurge: 'galleries.purge',
+    ComplianceCheck: 'compliance.check',
+    ConsentsView: 'consents.view',
+    ConsentsManage: 'consents.manage',
   },
   {
     'galleries.view': 'Ver galerias',
     'galleries.manage': "Montar galerias (fotos, marca d'água, editadas)",
     'galleries.share': 'Publicar galerias e cuidar de links, pessoas e PIN',
-    'galleries.deliver': 'Liberar downloads e marcar extras como pagas',
+    'galleries.deliver': 'Liberar downloads e lançar no financeiro a cobrança das extras',
     'commercial.view': 'Ver orçamentos, contratos, contatos e catálogo',
     'commercial.manage': 'Fazer e enviar orçamentos e contratos; cuidar de contatos e links',
     'commercial.configure': 'Configurar dados da contratada, condições padrão e catálogo',
@@ -46,6 +54,10 @@ const base = defineEnum(
       'Lançar títulos, registrar recebimentos e notas, cuidar de fees, contas e categorias',
     'finance.receivables': 'Ver e cobrar o a receber dos clientes',
     'finance.portal': 'Ver os pagamentos e as notas fiscais no portal',
+    'galleries.purge': 'Apagar do servidor as fotos de galerias encerradas e decidir o que guardar',
+    'compliance.check': 'Confirmar a conferência de publicidade médica (CFM) antes do envio',
+    'consents.view': 'Ver autorizações de imagem e baixar o termo (dado de saúde)',
+    'consents.manage': 'Cadastrar, ligar, revogar e excluir autorizações de imagem',
   },
 );
 export type WebappPermission = (typeof base.values)[number];
@@ -122,12 +134,46 @@ const FINANCE_MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = 
   [RoleName.ClientViewer]: frozenList<WebappPermission>(),
 });
 
-/** A matriz inteira: a das fases anteriores (`MATRIX`) seguida da do financeiro. */
+/**
+ * Fase 5 (ESPEC-FASE-5, A.3), em bloco próprio: apagar fotos do servidor e decidir a guarda é só de
+ * owner e admin (`galleries.purge`); a conferência CFM e as autorizações de imagem (dado de saúde)
+ * são de owner, admin e gestor — o gestor só nos clientes vinculados (as policies usam `allows`). O
+ * criador não confirma nem vê termo; papel de cliente nunca (as policies exigem `isAgency()` além da
+ * permissão, CFM-D14).
+ */
+const PHASE5_MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.freeze({
+  [RoleName.Owner]: frozenList<WebappPermission>(
+    W.GalleriesPurge,
+    W.ComplianceCheck,
+    W.ConsentsView,
+    W.ConsentsManage,
+  ),
+  [RoleName.Admin]: frozenList<WebappPermission>(
+    W.GalleriesPurge,
+    W.ComplianceCheck,
+    W.ConsentsView,
+    W.ConsentsManage,
+  ),
+  [RoleName.Gestor]: frozenList<WebappPermission>(
+    W.ComplianceCheck,
+    W.ConsentsView,
+    W.ConsentsManage,
+  ),
+  [RoleName.Criador]: frozenList<WebappPermission>(),
+  [RoleName.ClientAdmin]: frozenList<WebappPermission>(),
+  [RoleName.ClientViewer]: frozenList<WebappPermission>(),
+});
+
+/** A matriz inteira: a das fases anteriores (`MATRIX`), a do financeiro e a da Fase 5. */
 const FULL_MATRIX: Readonly<Record<RoleName, readonly WebappPermission[]>> = Object.freeze(
   Object.fromEntries(
     RoleName.values.map((role) => [
       role,
-      frozenList<WebappPermission>(...MATRIX[role], ...FINANCE_MATRIX[role]),
+      frozenList<WebappPermission>(
+        ...MATRIX[role],
+        ...FINANCE_MATRIX[role],
+        ...PHASE5_MATRIX[role],
+      ),
     ]),
   ) as Record<RoleName, readonly WebappPermission[]>,
 );

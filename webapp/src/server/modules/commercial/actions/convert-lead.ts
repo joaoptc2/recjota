@@ -234,7 +234,9 @@ async function grantAccess(
   ) {
     return;
   }
-  assertCan(ctx, clientPolicy, 'manageTeam', client);
+  // Área `comercial` de `clients.manage_team` (ESPEC-FASE-5, A.3): quem converte pelo Comercial não
+  // precisa do módulo Clientes para dar acesso ao responsável pelo contato.
+  assertCan(ctx, clientPolicy, 'linkLeadOwner', client);
   const inserted = await tx
     .insert(clientUser)
     .values({ clientId: client.id, userId: person.id, role: person.role })

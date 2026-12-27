@@ -35,6 +35,7 @@ import {
 import { displayTimezone } from '@/server/modules/clients/queries';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import {
+  AppModule,
   GalleryCommentShortcut,
   GalleryDownloadStatus,
   GalleryItemKind,
@@ -331,7 +332,7 @@ const PORTAL_STATUS_LABELS: Readonly<Record<GalleryStatus, string>> = Object.fre
 
 /** Galerias que o usuário do cliente vê (publicadas; com paciente só para quem decide). */
 async function visibleGalleries(ctx: RequestContext) {
-  const decides = allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const decides = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Galerias);
   const rows = await getDb()
     .select({ gallery: galleries, clientName: clients.name, clientTimezone: clients.timezone })
     .from(galleries)
@@ -541,7 +542,7 @@ export async function portalPendingGalleries(
     rows.map((row) => row.gallery.id),
   );
   const showClient = new Set(rows.map((row) => row.gallery.clientId)).size > 1;
-  const decides = allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const decides = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Galerias);
   const count = rows.length;
   return {
     title: decides ? 'Fotos esperando sua escolha' : 'Fotos esperando a escolha',

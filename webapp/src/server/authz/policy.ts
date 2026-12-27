@@ -1,6 +1,13 @@
 import 'server-only';
 import { ForbiddenError } from '@/server/lib/errors';
+import type { AppModule } from '@/shared/enums';
 import type { RequestContext } from './context';
+import {
+  type AreasOf,
+  type ExclusivePermission,
+  moduleAllows,
+  type SharedPermission,
+} from './modules';
 import { type AnyPermission, rolesHavePermission } from './permissions';
 import { seesEveryClient as userSeesEveryClient } from './roles';
 import { canAccessClient } from './tenancy';
@@ -27,26 +34,78 @@ export function reachesClient(ctx: RequestContext, clientId: number | null | und
   return canAccessClient(ctx, clientId);
 }
 
-/** O papel de quem age tem a permissão (do catálogo do Laravel ou do webapp)? */
-export function hasPermission(ctx: RequestContext, permission: AnyPermission): boolean {
-  return ctx.system || rolesHavePermission(ctx.roles, permission);
+/**
+ * **Ponto único de decisão** (ESPEC-FASE-5, P-D5): o papel de quem age tem a permissão (do catálogo
+ * do Laravel ou do webapp) **e** a pessoa tem o módulo dela. O módulo só corta: nunca dá o que o
+ * papel não dá (P-D1). As 7 permissões compartilhadas exigem a área (`PERMISSION_MODULE`,
+ * `./modules.ts`); o tipo recusa a chamada sem ela. O contexto de sistema passa em tudo.
+ */
+export function hasPermission(ctx: RequestContext, permission: ExclusivePermission): boolean;
+export function hasPermission<P extends SharedPermission>(
+  ctx: RequestContext,
+  permission: P,
+  area: AreasOf<P> & AppModule,
+): boolean;
+export function hasPermission(
+  ctx: RequestContext,
+  permission: AnyPermission,
+  area?: string,
+): boolean {
+  if (ctx.system) {
+    return true;
+  }
+  return (
+    rolesHavePermission(ctx.roles, permission) &&
+    moduleAllows(ctx, permission, area as AppModule | undefined)
+  );
 }
 
-/** `allows` do TenantAware: alcança o cliente **e** tem a permissão (AUTH-133). */
+/** `allows` do TenantAware: alcança o cliente **e** tem a permissão (AUTH-133), com a área. */
+export function allows(
+  ctx: RequestContext,
+  permission: ExclusivePermission,
+  clientId: number | null | undefined,
+): boolean;
+export function allows<P extends SharedPermission>(
+  ctx: RequestContext,
+  permission: P,
+  clientId: number | null | undefined,
+  area: AreasOf<P> & AppModule,
+): boolean;
 export function allows(
   ctx: RequestContext,
   permission: AnyPermission,
   clientId: number | null | undefined,
+  area?: string,
 ): boolean {
-  return reachesClient(ctx, clientId) && hasPermission(ctx, permission);
+  return reachesClient(ctx, clientId) && decide(ctx, permission, area);
 }
 
-/** Ações sem registro (listar, criar): usuário ativo com a permissão (AUTH-134). */
-export function allowsGlobally(ctx: RequestContext, permission: AnyPermission): boolean {
+/** Ações sem registro (listar, criar): usuário ativo com a permissão (AUTH-134), com a área. */
+export function allowsGlobally(ctx: RequestContext, permission: ExclusivePermission): boolean;
+export function allowsGlobally<P extends SharedPermission>(
+  ctx: RequestContext,
+  permission: P,
+  area: AreasOf<P> & AppModule,
+): boolean;
+export function allowsGlobally(
+  ctx: RequestContext,
+  permission: AnyPermission,
+  area?: string,
+): boolean {
   if (ctx.system) {
     return true;
   }
-  return ctx.user?.isActive === true && hasPermission(ctx, permission);
+  return ctx.user?.isActive === true && decide(ctx, permission, area);
+}
+
+/** `hasPermission` sem as sobrecargas (as públicas já conferiram o tipo). */
+function decide(ctx: RequestContext, permission: AnyPermission, area: string | undefined) {
+  return (hasPermission as (c: RequestContext, p: AnyPermission, a?: string) => boolean)(
+    ctx,
+    permission,
+    area,
+  );
 }
 
 /** Usuário da agência (objetos técnicos exigem isso, AUTH-177). */
@@ -116,8 +175,16 @@ export function can<P extends object, A extends PolicyAction<P>>(
   return check(ctx, ...args);
 }
 
+/**
+ * Texto do 403 (P-D19): cita o módulo. A página de acesso negado do portal troca por
+ * `PORTAL_FORBIDDEN_MESSAGE`, sem "módulo" nem "permissão" (o portal nunca mostra tela técnica).
+ */
 export const FORBIDDEN_MESSAGE =
-  'Você não tem acesso a isto: a sua conta não tem permissão para esta ação ou o registro pertence a outro cliente. Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel.';
+  'Você não tem acesso a isto: a sua conta não tem permissão para esta ação, este módulo não está liberado para você ou o registro pertence a outro cliente. Se acha que deveria ter acesso, peça a quem cuida da equipe na agência para revisar o seu papel e os seus módulos.';
+
+/** Texto do 403 para o usuário do cliente (P-D19, revisão adversarial). */
+export const PORTAL_FORBIDDEN_MESSAGE =
+  'Você não tem acesso a esta área. Se acha que deveria ter, fale com a agência.';
 
 /** Como `can`, mas lança `ForbiddenError` (403 com página em pt-BR). */
 export function assertCan<P extends object, A extends PolicyAction<P>>(

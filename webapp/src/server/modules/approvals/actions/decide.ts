@@ -17,7 +17,7 @@ import { findPostByUlid, type PostRow } from '@/server/modules/posts/records';
 import { POST_MESSAGES } from '@/server/modules/posts/rules';
 import { transitionPost } from '@/server/modules/posts/transition';
 import type { MagicLinkComment, MagicLinkDecisionData } from '@/shared/approvals-view';
-import { ApprovalStatus, DecisionChannel, PostStatus } from '@/shared/enums';
+import { AppModule, ApprovalStatus, DecisionChannel, PostStatus } from '@/shared/enums';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import {
   APPROVAL_MESSAGES,
@@ -496,7 +496,9 @@ export async function approveAllPending(
   input: { clientUlid?: string | null; items?: unknown } = {},
   now: Date = new Date(),
 ): Promise<{ approved: number; skipped: number; message: string }> {
-  if (!allowsGlobally(ctx, Permission.ApprovalsDecide)) {
+  // Área `aprovacoes` (ESPEC-FASE-5, P-D5): quem só tem Fotos não aprova post nenhum por aqui; cada
+  // post ainda passa por `postPolicy.decide` (papel "Decide" no cliente, A.6).
+  if (!allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Aprovacoes)) {
     throw new ForbiddenError();
   }
   const db = getDb();

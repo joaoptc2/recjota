@@ -15,6 +15,7 @@ import * as schema from '@/server/db/schema';
 import {
   briefs,
   calendarEvents,
+  clientUser,
   commercialSettings,
   documentSequences,
   galleryComments,
@@ -33,6 +34,7 @@ import {
   AcceptanceChannel,
   AccountType,
   ApprovalLinkScope,
+  ApprovalRole,
   ApprovalStatus,
   BillingKind,
   BillingReleasedReason,
@@ -274,6 +276,8 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['clients', 'status', ClientStatus.values],
   ['report_requests', 'status', ReportRequestStatus.values],
   ['client_user', 'role', RoleName.values],
+  // Papel na aprovação (ESPEC-FASE-5, A-D2; migration 0017).
+  ['client_user', 'approval_role', ApprovalRole.values],
   ['social_accounts', 'platform', SocialPlatform.values],
   ['social_accounts', 'account_type', AccountType.values],
   ['social_accounts', 'connection_status', ConnectionStatus.values],
@@ -367,6 +371,16 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
  * na Fase 4, o do financeiro). Criada no C1; a Fase 4 acrescenta os seus.
  */
 const INTEGRITY_CHECKS: Array<[name: string, reason: string]> = [
+  // Módulos por usuário (ESPEC-FASE-5, P.3; migration 0017); violados um a um no fim deste arquivo.
+  ['users_modules_valid_check', 'módulos do catálogo, ao menos um, com as dependências'],
+  ['users_modules_audience_check', 'usuário do cliente só com módulos do portal'],
+  ['users_modules_owner_check', 'o proprietário nunca tem lista de módulos (tem todos)'],
+  [
+    'invitations_modules_valid_check',
+    'módulos do convite do catálogo, ao menos um, com as dependências',
+  ],
+  ['invitations_modules_audience_check', 'convite de cliente só com módulos do portal'],
+  ['invitations_modules_owner_check', 'convite de proprietário nunca tem lista de módulos'],
   [
     'commercial_settings_singleton_check',
     'as configurações do comercial são uma linha só (id = 1)',
@@ -911,5 +925,126 @@ describe('unicidades e chaves estrangeiras', () => {
       getDb().execute(sql`insert into clients (id, ulid, name) values (999, 'x', 'Manual')`),
       '428C9',
     );
+  });
+});
+
+describe('módulos e papel na aprovação (ESPEC-FASE-5, migration 0017)', () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  /** O CHECK que recusou (código 23514 e o nome da constraint). */
+  async function expectCheck(promise: Promise<unknown>, constraint: string): Promise<void> {
+    const error = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error, `esperava a violação de ${constraint}`).toBeDefined();
+    expect(pgErrorCode(error)).toBe('23514');
+    let current: unknown = error;
+    let name: unknown;
+    while (current instanceof Error && name === undefined) {
+      name = (current as { constraint?: unknown }).constraint;
+      current = current.cause;
+    }
+    expect(name).toBe(constraint);
+  }
+
+  const setModules = (table: 'users' | 'invitations', id: number, literal: string) =>
+    getDb().execute(sql.raw(`update ${table} set modules = ${literal} where id = ${id}`));
+
+  it('linhas existentes ficam nulas (nulo = todos os módulos que o papel permite)', async () => {
+    const client = await createClient();
+    const user = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
+    const { invitation } = await createInvitation();
+    expect(user.modules).toBeNull();
+    expect(invitation.modules).toBeNull();
+    const [link] = await getDb()
+      .select({ approvalRole: clientUser.approvalRole, approvalEmails: clientUser.approvalEmails })
+      .from(clientUser)
+      .where(eq(clientUser.userId, user.id));
+    expect(link).toEqual({ approvalRole: null, approvalEmails: null });
+  });
+
+  for (const table of ['users', 'invitations'] as const) {
+    it(`${table}: lista vazia, módulo fora do catálogo e dependência faltando violam ${table}_modules_valid_check`, async () => {
+      const id =
+        table === 'users'
+          ? (await createUser({ role: RoleName.Gestor })).id
+          : (await createInvitation({ role: RoleName.Gestor })).invitation.id;
+      for (const literal of [
+        `'{}'::text[]`,
+        `ARRAY['xyz']`,
+        `ARRAY['aprovacoes']`,
+        `ARRAY['campanhas','galerias']`,
+      ]) {
+        await expectCheck(setModules(table, id, literal), `${table}_modules_valid_check`);
+      }
+      await setModules(table, id, `ARRAY['conteudo','aprovacoes','campanhas']`);
+      await setModules(table, id, 'NULL');
+    });
+
+    it(`${table}: usuário do cliente só com módulos do portal (${table}_modules_audience_check)`, async () => {
+      const id =
+        table === 'users'
+          ? (await createUser({ role: RoleName.ClientAdmin })).id
+          : (
+              await createInvitation({
+                role: RoleName.ClientAdmin,
+                type: UserType.Client,
+                clientId: (await createClient()).id,
+              })
+            ).invitation.id;
+      for (const module of ['clientes', 'biblioteca', 'tarefas', 'integracoes', 'configuracoes']) {
+        await expectCheck(
+          setModules(table, id, `ARRAY['conteudo','${module}']`),
+          `${table}_modules_audience_check`,
+        );
+      }
+      await setModules(table, id, `ARRAY['conteudo','aprovacoes','galerias','briefings']`);
+      // A agência pode ter módulo da agência.
+      const agencyId =
+        table === 'users'
+          ? (await createUser({ role: RoleName.Criador })).id
+          : (await createInvitation({ role: RoleName.Criador })).invitation.id;
+      await setModules(table, agencyId, `ARRAY['biblioteca']`);
+    });
+
+    it(`${table}: proprietário nunca restrito (${table}_modules_owner_check)`, async () => {
+      const id =
+        table === 'users'
+          ? (await createUser({ role: RoleName.Owner })).id
+          : (await createInvitation({ role: RoleName.Owner })).invitation.id;
+      await expectCheck(setModules(table, id, `ARRAY['clientes']`), `${table}_modules_owner_check`);
+      // Promover a owner quem tem lista também é recusado (a troca grava nulo junto, P-D11).
+      const restricted =
+        table === 'users'
+          ? (await createUser({ role: RoleName.Admin, modules: ['clientes'] })).id
+          : (await createInvitation({ role: RoleName.Admin, modules: ['clientes'] })).invitation.id;
+      await expectCheck(
+        getDb().execute(sql.raw(`update ${table} set role = 'owner' where id = ${restricted}`)),
+        `${table}_modules_owner_check`,
+      );
+      await getDb().execute(
+        sql.raw(`update ${table} set role = 'owner', modules = NULL where id = ${restricted}`),
+      );
+    });
+  }
+
+  it('client_user: papel na aprovação fora do enum é recusado; e-mail aceita nulo, sim e não', async () => {
+    const client = await createClient();
+    const user = await createUser({ role: RoleName.ClientViewer, clients: [client] });
+    await expectCheck(
+      getDb().execute(
+        sql`update client_user set approval_role = 'aprova' where user_id = ${user.id}`,
+      ),
+      'client_user_approval_role_check',
+    );
+    for (const value of [true, false, null]) {
+      await getDb()
+        .update(clientUser)
+        .set({ approvalRole: 'follower', approvalEmails: value })
+        .where(eq(clientUser.userId, user.id));
+    }
   });
 });

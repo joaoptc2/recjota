@@ -1,7 +1,8 @@
 import 'server-only';
 import { QuoteStatus } from '@/shared/enums';
 import type { RequestContext } from '../context';
-import { type AnyPermission, WebappPermission } from '../permissions';
+import type { ExclusivePermission } from '../modules';
+import { WebappPermission } from '../permissions';
 import {
   allows,
   allowsGlobally,
@@ -29,7 +30,7 @@ import type { QuoteRecord } from './records';
 function agencyReaches(
   ctx: RequestContext,
   quote: QuoteRecord,
-  permission: AnyPermission,
+  permission: ExclusivePermission,
 ): boolean {
   if (!isAgency(ctx)) {
     return false;

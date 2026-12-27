@@ -32,6 +32,8 @@ export async function getMediaPickerPage(
   if (!isAgency(ctx)) {
     throw new ForbiddenError();
   }
+  // O seletor do composer exige Calendário e posts (ESPEC-FASE-5, P-D6), não a Biblioteca.
+  assertCan(ctx, mediaAssetPolicy, 'pick');
   const client = await findClientByUlid(params.get('cliente') ?? '');
   assertCan(ctx, clientPolicy, 'view', client);
   assertCan(ctx, mediaAssetPolicy, 'view', { clientId: client.id });

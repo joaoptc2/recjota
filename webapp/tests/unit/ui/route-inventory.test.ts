@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { AppModule } from '@/shared/enums';
+import { AGENCY_NAV, PORTAL_NAV } from '@/shared/navigation';
 
 /**
  * Inventário das rotas de `src/app` (páginas e route handlers), no estilo do
@@ -141,5 +143,139 @@ describe('inventário de rotas', () => {
       'src/server/modules/users/actions/accept-invitation.ts',
       'src/server/modules/users/actions/create-first-owner.ts',
     ]);
+  });
+});
+
+/**
+ * Inventário rota → módulo (ESPEC-FASE-5, P-D6 e P.8): toda página (e route handler) do painel e do portal diz de que
+ * módulo é ("painel" = o Painel e o "Seu painel", que todo mundo vê; "erro" = o 404 do portal).
+ * Uma página nova sem classificação quebra o teste: quem a cria decide o módulo e confere que a
+ * página passa por ele (a policy da área ou `assertCanOpenAgencyArea`); o
+ * `tests/integration/authz/module-enforcement.test.ts` prova o 403 nas áreas.
+ */
+const C = AppModule;
+const ROUTE_MODULE: Record<string, AppModule | 'painel' | 'erro'> = {
+  '/painel': 'painel',
+  '/painel/aprovacoes': C.Aprovacoes,
+  '/painel/biblioteca': C.Biblioteca,
+  '/painel/briefings': C.Briefings,
+  '/painel/briefings/novo': C.Briefings,
+  '/painel/calendario': C.Conteudo,
+  '/painel/calendario/eventos/[ulid]': C.Conteudo,
+  '/painel/calendario/eventos/novo': C.Conteudo,
+  '/painel/campanhas': C.Campanhas,
+  '/painel/campanhas/[ulid]/editar': C.Campanhas,
+  '/painel/campanhas/nova': C.Campanhas,
+  '/painel/clientes': C.Clientes,
+  '/painel/clientes/[ulid]': C.Clientes,
+  '/painel/clientes/[ulid]/editar': C.Clientes,
+  '/painel/clientes/novo': C.Clientes,
+  '/painel/comercial': C.Comercial,
+  '/painel/comercial/catalogo/[ulid]': C.Comercial,
+  '/painel/comercial/catalogo/novo': C.Comercial,
+  '/painel/comercial/contatos/[ulid]': C.Comercial,
+  '/painel/comercial/contatos/novo': C.Comercial,
+  '/painel/comercial/contratos/[ulid]': C.Comercial,
+  '/painel/comercial/contratos/[ulid]/editar': C.Comercial,
+  '/painel/comercial/orcamentos/[ulid]': C.Comercial,
+  '/painel/comercial/orcamentos/[ulid]/editar': C.Comercial,
+  '/painel/comercial/orcamentos/novo': C.Comercial,
+  '/painel/configuracoes': C.Configuracoes,
+  // Configurações › Comercial: `commercial.configure` (módulo Comercial).
+  '/painel/configuracoes/comercial': C.Comercial,
+  '/painel/financeiro': C.Financeiro,
+  '/painel/financeiro/configuracoes': C.Financeiro,
+  '/painel/financeiro/exportar': C.Financeiro,
+  '/painel/financeiro/fees': C.Financeiro,
+  '/painel/financeiro/fees/[ulid]': C.Financeiro,
+  '/painel/financeiro/fees/novo': C.Financeiro,
+  '/painel/financeiro/fluxo': C.Financeiro,
+  '/painel/financeiro/margem': C.Financeiro,
+  '/painel/financeiro/notas': C.Financeiro,
+  '/painel/financeiro/novo': C.Financeiro,
+  '/painel/financeiro/pagar': C.Financeiro,
+  '/painel/financeiro/receber': C.Financeiro,
+  '/painel/financeiro/titulos/[ulid]': C.Financeiro,
+  '/painel/galerias': C.Galerias,
+  '/painel/galerias/[ulid]': C.Galerias,
+  '/painel/galerias/[ulid]/comprovante/[rodada]': C.Galerias,
+  '/painel/galerias/nova': C.Galerias,
+  '/painel/integracoes': C.Integracoes,
+  // O post (página, edição, novo) é de Calendário e posts, sem item próprio no menu.
+  '/painel/posts/[ulid]': C.Conteudo,
+  '/painel/posts/[ulid]/editar': C.Conteudo,
+  '/painel/posts/novo': C.Conteudo,
+  '/painel/relatorios': C.Relatorios,
+  '/painel/relatorios/[ulid]/exportar.csv': C.Relatorios,
+  '/painel/relatorios/[ulid]/pdfs': C.Relatorios,
+  '/painel/integracoes/nuvem/[provedor]/conectar/[ulid]': C.Integracoes,
+  '/painel/integracoes/instagram/conectar/[ulid]': C.Integracoes,
+  '/painel/configuracoes/backups/[arquivo]': C.Configuracoes,
+  // Exportação LGPD: módulo Clientes e, além dele, todos os do teto do papel (`hasFullCeiling`,
+  // revisão adversarial; trilha X1).
+  '/painel/clientes/[ulid]/exportar-dados': C.Clientes,
+  '/painel/tarefas': C.Tarefas,
+  '/portal': 'painel',
+  '/portal/[...resto]': 'erro',
+  '/portal/aprovacoes': C.Aprovacoes,
+  '/portal/calendario': C.Conteudo,
+  '/portal/contratos': C.Comercial,
+  '/portal/contratos/[ulid]': C.Comercial,
+  '/portal/contratos/orcamentos/[ulid]': C.Comercial,
+  '/portal/galerias': C.Galerias,
+  '/portal/galerias/[ulid]': C.Galerias,
+  '/portal/pagamentos': C.Financeiro,
+  '/portal/pagamentos/[ulid]': C.Financeiro,
+  '/portal/pagamentos/[ulid]/arquivo/[fileUlid]': C.Financeiro,
+  '/portal/posts/[ulid]': C.Conteudo,
+  '/portal/relatorios': C.Relatorios,
+};
+
+/** Módulo de cada item do menu (o mesmo mapa do `shell-navigation.test.ts`). */
+const NAV_MODULE: Record<string, AppModule> = {
+  '/painel/clientes': C.Clientes,
+  '/painel/calendario': C.Conteudo,
+  '/painel/aprovacoes': C.Aprovacoes,
+  '/painel/biblioteca': C.Biblioteca,
+  '/painel/galerias': C.Galerias,
+  '/painel/tarefas': C.Tarefas,
+  '/painel/campanhas': C.Campanhas,
+  '/painel/briefings': C.Briefings,
+  '/painel/comercial': C.Comercial,
+  '/painel/financeiro': C.Financeiro,
+  '/painel/relatorios': C.Relatorios,
+  '/painel/integracoes': C.Integracoes,
+  '/painel/configuracoes': C.Configuracoes,
+  '/portal/calendario': C.Conteudo,
+  '/portal/aprovacoes': C.Aprovacoes,
+  '/portal/galerias': C.Galerias,
+  '/portal/pagamentos': C.Financeiro,
+  '/portal/contratos': C.Comercial,
+  '/portal/relatorios': C.Relatorios,
+};
+
+describe('inventário rota → módulo (ESPEC-FASE-5, P-D6)', () => {
+  it('toda página e route handler do painel e do portal está classificado (e nada sobra no mapa)', () => {
+    const pages = routes().filter((route) => /^\/(?:painel|portal)(?:\/|$)/.test(route));
+    expect(pages.length).toBeGreaterThan(50);
+    expect(pages).toEqual(Object.keys(ROUTE_MODULE).sort());
+  });
+
+  it('a página sob um item do menu é do módulo do item (exceto as exceções anotadas)', () => {
+    const navHrefs = [...AGENCY_NAV, ...PORTAL_NAV]
+      .map((item): string | null => item.href)
+      .filter((href): href is string => href !== null && href !== '/painel' && href !== '/portal');
+    for (const href of navHrefs) {
+      expect(NAV_MODULE[href], href).toBeDefined();
+    }
+    const exceptions = new Set(['/painel/configuracoes/comercial']);
+    for (const [route, module] of Object.entries(ROUTE_MODULE)) {
+      const owner = navHrefs
+        .filter((href) => route === href || route.startsWith(`${href}/`))
+        .sort((a, b) => b.length - a.length)[0];
+      if (owner !== undefined && !exceptions.has(route)) {
+        expect(module, route).toBe(NAV_MODULE[owner]);
+      }
+    }
   });
 });

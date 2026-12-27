@@ -1,8 +1,9 @@
 import 'server-only';
-import { PostStatus } from '@/shared/enums';
+import { AppModule, PostStatus } from '@/shared/enums';
+import { approvalRoleComments, approvalRoleDecides } from '@/shared/rules/approval-roles';
 import type { RequestContext } from '../context';
 import { Permission } from '../permissions';
-import { allows, allowsGlobally, definePolicy } from '../policy';
+import { allows, allowsGlobally, definePolicy, isAgency } from '../policy';
 import type { PostRecord } from './records';
 
 /**
@@ -12,6 +13,29 @@ import type { PostRecord } from './records';
  */
 function remove(ctx: RequestContext, post: PostRecord): boolean {
   return allows(ctx, Permission.PostsDelete, post.clientId) && post.status !== PostStatus.Published;
+}
+
+/**
+ * Decidir o post (ESPEC-FASE-5, A.6 e FA.4): `approvals.decide` na área `aprovacoes` e, para o
+ * usuário do cliente, o papel efetivo "Decide" naquele cliente (`ctx.approvalRoles`). Com as colunas
+ * do papel nulas, o `client_admin` é Decide: nada muda para quem usa hoje.
+ */
+function decide(ctx: RequestContext, post: PostRecord): boolean {
+  if (!allows(ctx, Permission.ApprovalsDecide, post.clientId, AppModule.Aprovacoes)) {
+    return false;
+  }
+  return isAgency(ctx) || approvalRoleDecides(ctx.approvalRoles.get(post.clientId) ?? null);
+}
+
+/**
+ * Comentar no post (A.6): `comments.create` na área `conteudo` e, para o usuário do cliente, papel
+ * diferente de "Acompanha". Com as colunas nulas, quem comenta hoje continua comentando.
+ */
+function comment(ctx: RequestContext, post: PostRecord): boolean {
+  if (!allows(ctx, Permission.CommentsCreate, post.clientId, AppModule.Conteudo)) {
+    return false;
+  }
+  return isAgency(ctx) || approvalRoleComments(ctx.approvalRoles.get(post.clientId) ?? null);
 }
 
 function schedule(ctx: RequestContext, post: PostRecord): boolean {
@@ -34,5 +58,6 @@ export const postPolicy = definePolicy({
     allows(ctx, Permission.PostsReviewInternal, post.clientId),
   requestApproval: (ctx, post: PostRecord) =>
     allows(ctx, Permission.ApprovalsRequest, post.clientId),
-  decide: (ctx, post: PostRecord) => allows(ctx, Permission.ApprovalsDecide, post.clientId),
+  decide,
+  comment,
 });

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { RequestContext } from '@/server/authz/context';
 import { clientRestrictedContext, systemContext } from '@/server/authz/context';
+import { PERMISSION_MODULE } from '@/server/authz/modules';
 import {
   approvalPolicy,
   clientPolicy,
@@ -23,7 +24,8 @@ import {
 import { allowsGlobally, assertCan, can } from '@/server/authz/policy';
 import { linkedClientIds } from '@/server/authz/tenancy';
 import { ForbiddenError } from '@/server/lib/errors';
-import { Permission, PostStatus, RoleName } from '@/shared/enums';
+import { type AppModule, Permission, PostStatus, RoleName } from '@/shared/enums';
+import { moduleCeiling } from '@/shared/rules/modules';
 import { contextFor } from '../../helpers/auth';
 import { resetDb } from '../../helpers/db';
 import {
@@ -376,7 +378,9 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(gestor, invitationPolicy, 'view', agencyInvite)).toBe(false);
     expect(can(gestor, invitationPolicy, 'revoke', clientInvite(a.id))).toBe(true);
     expect(can(gestor, invitationPolicy, 'revoke', clientInvite(b.id))).toBe(false);
-    expect(can(aprovador, invitationPolicy, 'view', clientInvite(a.id))).toBe(true);
+    // ESPEC-FASE-5, P-D20: `users.invite` do client_admin passa pela área `clientes`, que o portal
+    // não tem — com módulos, nunca passa para usuário do cliente (endurecimento; não havia tela).
+    expect(can(aprovador, invitationPolicy, 'view', clientInvite(a.id))).toBe(false);
     expect(can(admin, invitationPolicy, 'view', agencyInvite)).toBe(true);
   });
 
@@ -398,7 +402,9 @@ describe('policies e isolamento entre clientes', () => {
     }
     for (const role of RoleName.clientRoles()) {
       expect(can(gestor, invitationPolicy, 'revoke', { clientId: a.id, role })).toBe(true);
-      expect(can(aprovador, invitationPolicy, 'revoke', { clientId: a.id, role })).toBe(true);
+      // P-D20 (ESPEC-FASE-5): o client_admin não cuida de convites (a área Clientes não existe no
+      // portal).
+      expect(can(aprovador, invitationPolicy, 'revoke', { clientId: a.id, role })).toBe(false);
     }
   });
 
@@ -415,7 +421,10 @@ describe('policies e isolamento entre clientes', () => {
     expect(can(gestor, userPolicy, 'view', await target(viewerB))).toBe(false);
     expect(can(aprovador, userPolicy, 'view', await target(gestorRow))).toBe(false);
     expect(can(aprovador, userPolicy, 'view', await target(viewerA))).toBe(true);
-    expect(can(aprovador, userPolicy, 'update', await target(viewerA))).toBe(true);
+    // P-D20 (ESPEC-FASE-5): `users.manage` do client_admin passa pela área `configuracoes`, que o
+    // portal não tem; ele continua editando a si mesmo.
+    expect(can(aprovador, userPolicy, 'update', await target(viewerA))).toBe(false);
+    expect(can(aprovador, userPolicy, 'update', await target(aprovadorRow))).toBe(true);
     expect(can(gestor, userPolicy, 'update', await target(aprovadorRow))).toBe(false);
     expect(can(gestor, userPolicy, 'update', await target(gestorRow))).toBe(true);
     expect(can(owner, userPolicy, 'delete', await target(viewerB))).toBe(true);
@@ -494,17 +503,49 @@ describe('policies e isolamento entre clientes', () => {
     }
   });
 
-  it('matriz de permissões por papel: allowsGlobally segue Permission.forRole de cada papel', async () => {
+  it('matriz de permissões por papel: allowsGlobally segue Permission.forRole de cada papel (módulos nulos = o teto do papel; o módulo nunca dá o que o papel não dá)', async () => {
+    // A chamada sem as sobrecargas: percorre as 32 permissões, com a área nas compartilhadas.
+    const check = allowsGlobally as (
+      ctx: RequestContext,
+      permission: Permission,
+      area?: AppModule,
+    ) => boolean;
     for (const role of RoleName.values) {
-      const ctx = await contextFor(await createUser({ role, clients: [a] }));
+      const user = await createUser({ role, clients: [a] });
+      const ctx = await contextFor(user);
+      const ceiling = new Set(moduleCeiling(user.type, role));
       for (const permission of Permission.values) {
-        expect(allowsGlobally(ctx, permission), `${role} × ${permission}`).toBe(
-          Permission.roleHas(role, permission),
-        );
+        const rule = PERMISSION_MODULE[permission];
+        if (rule === 'base') {
+          expect(check(ctx, permission), `${role} × ${permission}`).toBe(
+            Permission.roleHas(role, permission),
+          );
+        } else if (typeof rule === 'string') {
+          // Com módulos nulos, toda permissão exclusiva que o papel tem está no teto dele.
+          expect(check(ctx, permission), `${role} × ${permission}`).toBe(
+            Permission.roleHas(role, permission),
+          );
+          if (Permission.roleHas(role, permission)) {
+            expect(ceiling.has(rule), `${role} × ${permission} no teto`).toBe(true);
+          }
+        } else {
+          for (const area of rule) {
+            expect(check(ctx, permission, area), `${role} × ${permission} (${area})`).toBe(
+              Permission.roleHas(role, permission) && ceiling.has(area),
+            );
+          }
+        }
       }
     }
     // Sem papel: nenhuma permissão.
     const none = await contextFor(await createUser());
-    expect(Permission.values.some((permission) => allowsGlobally(none, permission))).toBe(false);
+    expect(
+      Permission.values.some((permission) => {
+        const rule = PERMISSION_MODULE[permission];
+        return typeof rule === 'string'
+          ? check(none, permission)
+          : rule.some((area) => check(none, permission, area));
+      }),
+    ).toBe(false);
   });
 });

@@ -19,9 +19,11 @@ import {
 import { ConnectionStatus, MediaSource, RoleName } from '@/shared/enums';
 import { resetDb } from '../../helpers/db';
 import {
+  attachMediaToPost,
   createClient,
   createCloudConnection,
   createMediaAsset,
+  createPost,
   createUser,
 } from '../../helpers/factories';
 import {
@@ -242,15 +244,22 @@ describe('entrega autenticada /api/midia/<ulid>/<variante>', () => {
   });
 
   it('usuário do portal vê a mídia do próprio cliente; não a de outro (MIDIA-184, MIDIA-369)', async () => {
+    // Desde a Fase 5 (P-D6, revisão adversarial), "a mídia do próprio cliente" é a que ele vê por um
+    // post ou uma galeria; a solta é 404.
     const client = await createClient();
     const other = await createClient();
     const viewer = await createUser({ role: RoleName.ClientViewer, clients: [client] });
     const own = await storedAsset(await png(), { clientId: client.id });
+    const post = await createPost({ clientId: client.id });
+    await attachMediaToPost(post, own);
+    const loose = await storedAsset(await png(), { clientId: client.id });
     const foreign = await storedAsset(await png(), { clientId: other.id });
     await signIn(viewer.id);
 
     expect((await get(own.ulid, 'miniatura')).status).toBe(200);
     expect((await get(foreign.ulid, 'miniatura')).status).toBe(403);
+    // Revisão adversarial: o usuário do cliente só baixa o que vê pelos módulos (post ou galeria).
+    expect((await get(loose.ulid, 'miniatura')).status).toBe(404);
   });
 
   it('sem derivado: imagem cai no original com o MIME real; vídeo sem quadro de capa → 404 (MIDIA-105, MIDIA-244)', async () => {

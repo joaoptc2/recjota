@@ -1,4 +1,5 @@
 import 'server-only';
+import { AppModule } from '@/shared/enums';
 import type { RequestContext } from '../context';
 import { Permission } from '../permissions';
 import { allowsGlobally, definePolicy, isClient, isSelf, seesEveryClient } from '../policy';
@@ -8,6 +9,10 @@ import type { UserTarget } from './records';
  * ../app/Policies/UserPolicy.php (AUTH-163, AUTH-164). Ver a si mesmo é
  * sempre permitido (mesmo inativo); cliente não vê usuário da agência; os
  * demais precisam compartilhar ao menos um cliente.
+ *
+ * Módulos (ESPEC-FASE-5, P.4): `users.manage` e `users.invite` na área `configuracoes` (a equipe em
+ * Configurações). O `client_admin` tem as duas na matriz, mas o portal não tem a área: com módulos
+ * elas nunca passam para usuário do cliente (P-D20, endurecimento; a matriz não muda).
  */
 function view(ctx: RequestContext, target: UserTarget): boolean {
   if (isSelf(ctx, target)) {
@@ -36,18 +41,22 @@ function update(ctx: RequestContext, target: UserTarget): boolean {
   if (isSelf(ctx, target)) {
     return true;
   }
-  return allowsGlobally(ctx, Permission.UsersManage) && view(ctx, target);
+  return manages(ctx) && view(ctx, target);
+}
+
+function manages(ctx: RequestContext): boolean {
+  return allowsGlobally(ctx, Permission.UsersManage, AppModule.Configuracoes);
 }
 
 function remove(ctx: RequestContext, target: UserTarget): boolean {
-  return !isSelf(ctx, target) && allowsGlobally(ctx, Permission.UsersManage) && view(ctx, target);
+  return !isSelf(ctx, target) && manages(ctx) && view(ctx, target);
 }
 
 export const userPolicy = definePolicy({
   viewAny: (ctx) =>
-    allowsGlobally(ctx, Permission.UsersManage) || allowsGlobally(ctx, Permission.UsersInvite),
+    manages(ctx) || allowsGlobally(ctx, Permission.UsersInvite, AppModule.Configuracoes),
   view,
-  create: (ctx) => allowsGlobally(ctx, Permission.UsersInvite),
+  create: (ctx) => allowsGlobally(ctx, Permission.UsersInvite, AppModule.Configuracoes),
   update,
   delete: remove,
   restore: remove,

@@ -269,17 +269,18 @@ test('criador não vê Integrações nem Configurações e recebe 403 ao abrir p
   expect(response?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'Você não tem acesso a isto' })).toBeVisible();
   await expect(page.getByText('O que fazer')).toBeVisible();
-  // Os textos do Blade (AUTH-127) e o botão para o início; sem "Detalhe" (AUTH-128).
+  // Os textos do 403 da equipe (ESPEC-FASE-5, P-D19: citam o módulo; o do portal não) e o botão
+  // para o início; sem "Detalhe" (AUTH-128).
   const card = page.getByTestId('error-page');
   await expect(card.getByText('Erro 403')).toBeVisible();
   await expect(
     card.getByText(
-      'A sua conta não tem permissão para esta página ou este registro pertence a outro cliente.',
+      'A sua conta não tem permissão para esta ação, este módulo não está liberado para você ou o registro pertence a outro cliente.',
     ),
   ).toBeVisible();
   await expect(
     card.getByText(
-      'Se acha que deveria ter acesso, peça a um gestor da agência para revisar o seu papel. Nada foi alterado.',
+      'Se acha que deveria ter acesso, peça a quem cuida da equipe na agência para revisar o seu papel e os seus módulos. Nada foi alterado.',
     ),
   ).toBeVisible();
   await expect(card.getByRole('link', { name: 'Voltar ao início' })).toHaveAttribute('href', '/');

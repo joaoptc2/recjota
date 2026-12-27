@@ -10,6 +10,7 @@ import {
   assertCan,
   can,
   FORBIDDEN_MESSAGE,
+  PORTAL_FORBIDDEN_MESSAGE,
   reachesClient,
 } from '@/server/authz/policy';
 import {
@@ -21,6 +22,7 @@ import {
 import { canAccessClient } from '@/server/authz/tenancy';
 import { ForbiddenError } from '@/server/lib/errors';
 import { Permission, PostStatus, RoleName, UserType } from '@/shared/enums';
+import { contextExtras } from '../../helpers/unit-context';
 
 function user(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
@@ -35,6 +37,7 @@ function user(overrides: Partial<AuthUser> = {}): AuthUser {
     locale: 'pt_BR',
     avatarPath: null,
     lastLoginAt: null,
+    modules: null,
     ...overrides,
   };
 }
@@ -46,6 +49,7 @@ function ctx(u: AuthUser, clientIds: readonly number[] | 'all'): RequestContext 
     accessibleClientIds: clientIds,
     activeClientId: null,
     system: false,
+    ...contextExtras(u, clientIds),
   };
 }
 
@@ -89,6 +93,16 @@ describe('base das policies (TenantAware)', () => {
     expect(can(viewer, postPolicy, 'decide', post)).toBe(false);
     expect(() => assertCan(viewer, postPolicy, 'decide', post)).toThrow(ForbiddenError);
     expect(() => assertCan(viewer, postPolicy, 'decide', post)).toThrow(FORBIDDEN_MESSAGE);
+  });
+
+  it('texto do 403 (ESPEC-FASE-5, P-D19): cita o módulo e diz a quem pedir; o do portal não diz "módulo" nem "permissão"', () => {
+    expect(FORBIDDEN_MESSAGE).toBe(
+      'Você não tem acesso a isto: a sua conta não tem permissão para esta ação, este módulo não está liberado para você ou o registro pertence a outro cliente. Se acha que deveria ter acesso, peça a quem cuida da equipe na agência para revisar o seu papel e os seus módulos.',
+    );
+    expect(PORTAL_FORBIDDEN_MESSAGE).toBe(
+      'Você não tem acesso a esta área. Se acha que deveria ter, fale com a agência.',
+    );
+    expect(PORTAL_FORBIDDEN_MESSAGE.toLowerCase()).not.toMatch(/módulo|modulo|permiss/);
   });
 });
 

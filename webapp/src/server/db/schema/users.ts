@@ -1,5 +1,15 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  check,
+  type ExtraConfigColumn,
+  index,
+  jsonb,
+  pgTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+import { type AppModule, AppModule as AppModuleEnum } from '../../../shared/enums/app-module';
 import { RoleName } from '../../../shared/enums/role-name';
 import { UserType } from '../../../shared/enums/user-type';
 import {
@@ -12,6 +22,48 @@ import {
   ulidColumn,
 } from './_helpers';
 import { clients } from './clients';
+
+function sqlList(values: readonly string[]) {
+  return sql.raw(
+    `ARRAY[${values.map((value) => `'${value.replaceAll("'", "''")}'`).join(', ')}]::text[]`,
+  );
+}
+
+/** Módulos que o portal tem (o mesmo `MODULE_AUDIENCE.client` de `src/shared/rules/modules.ts`). */
+const PORTAL_MODULES = [
+  'conteudo',
+  'aprovacoes',
+  'galerias',
+  'comercial',
+  'financeiro',
+  'relatorios',
+  'briefings',
+] as const satisfies readonly AppModule[];
+
+/**
+ * Os três CHECKs dos módulos (ESPEC-FASE-5, P.3; migration 0017), iguais em `users` e
+ * `invitations`: catálogo, não vazio e dependências; usuário do cliente só com módulos do portal;
+ * proprietário nunca restrito. Nulo = todos os módulos que o papel permite.
+ */
+function moduleChecks(
+  table: 'users' | 'invitations',
+  t: { modules: ExtraConfigColumn; type: ExtraConfigColumn; role: ExtraConfigColumn },
+) {
+  return [
+    check(
+      `${table}_modules_valid_check`,
+      sql`${t.modules} IS NULL OR (cardinality(${t.modules}) >= 1 AND ${t.modules} <@ ${sqlList(AppModuleEnum.values)} AND (NOT ('aprovacoes' = ANY(${t.modules})) OR 'conteudo' = ANY(${t.modules})) AND (NOT ('campanhas' = ANY(${t.modules})) OR 'conteudo' = ANY(${t.modules})))`,
+    ),
+    check(
+      `${table}_modules_audience_check`,
+      sql`${t.modules} IS NULL OR ${t.type} = 'agency' OR ${t.modules} <@ ${sqlList(PORTAL_MODULES)}`,
+    ),
+    check(
+      `${table}_modules_owner_check`,
+      sql`${t.role} IS DISTINCT FROM 'owner' OR ${t.modules} IS NULL`,
+    ),
+  ];
+}
 
 /**
  * Usuários, sessões, redefinição de senha e convites.
@@ -49,6 +101,11 @@ export const users = pgTable(
     twoFactorConfirmedAt: timestamptz('two_factor_confirmed_at'),
     isActive: boolean('is_active').notNull().default(true),
     notificationPreferences: jsonb('notification_preferences').$type<Record<string, unknown>>(),
+    /**
+     * Módulos que a pessoa abre (ESPEC-FASE-5, P-D7). Nulo = todos os que o papel permite (todo
+     * usuário existente e o proprietário, sempre). Gravado normalizado (ordem do catálogo).
+     */
+    modules: text('modules').array().$type<AppModule[]>(),
     /** Legado do "lembrar-me" do Laravel; o webapp usa `sessions`. */
     rememberToken: text('remember_token'),
     ...timestamps(),
@@ -60,6 +117,7 @@ export const users = pgTable(
     index('users_is_active_index').on(t.isActive),
     enumCheck('users', t.type, UserType.values),
     enumCheck('users', t.role, RoleName.values),
+    ...moduleChecks('users', t),
   ],
 );
 
@@ -117,6 +175,8 @@ export const invitations = pgTable(
       onDelete: 'set null',
     }),
     revokedAt: timestamptz('revoked_at'),
+    /** Módulos do convite (P-D10): o aceite copia para `users.modules`. Nulo = o padrão do papel. */
+    modules: text('modules').array().$type<AppModule[]>(),
     ...timestamps(),
   },
   (t) => [
@@ -127,5 +187,6 @@ export const invitations = pgTable(
     index('invitations_accepted_user_id_index').on(t.acceptedUserId),
     index('invitations_client_id_index').on(t.clientId),
     index('invitations_invited_by_index').on(t.invitedBy),
+    ...moduleChecks('invitations', t),
   ],
 );

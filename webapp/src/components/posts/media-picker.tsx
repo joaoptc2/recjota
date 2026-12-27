@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 import { Input, Select } from '@/components/ui/form';
 import type { CloudPickerData } from '@/shared/cloud-view';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
 import { type ComposerMedia, type MediaPickerPage, POST_ROUTES } from '@/shared/posts-view';
 import { MEDIA_SEARCH_MAX } from '@/shared/rules/media';
 
@@ -222,6 +223,8 @@ export function MediaPicker({
           clientUlid={clientUlid}
           folderUlid={null}
           folderName={null}
+          // Envio pelo composer: área Calendário e posts (ESPEC-FASE-5, P-D6, `?origem=post`).
+          uploadUrl={MEDIA_ROUTES.upload(clientUlid, null, 'post')}
           onStored={onStored}
           resultsOutlet={cloudImportsOutlet}
         />

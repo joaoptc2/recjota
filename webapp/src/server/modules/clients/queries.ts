@@ -178,13 +178,14 @@ export interface ClientDetail {
 }
 
 /**
- * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-125): `view` no cliente
- * (gestor/criador sem vínculo → 403; owner/admin abrem qualquer um).
+ * `/painel/clientes/<ulid>` (CLIENTES-022, CLIENTES-125): `open` no cliente — `view` (gestor/criador
+ * sem vínculo → 403; owner/admin abrem qualquer um) **e** o módulo Clientes (ESPEC-FASE-5, P-D6:
+ * quem tem Galerias sem Clientes escolhe o cliente pelo nome e recebe 403 aqui).
  */
 export async function getClientDetail(ctx: RequestContext, ulid: string): Promise<ClientDetail> {
   const db = getDb();
   const client = await findClientByUlid(ulid, db);
-  assertCan(ctx, clientPolicy, 'view', client);
+  assertCan(ctx, clientPolicy, 'open', client);
   const [settingsRow] = await db
     .select()
     .from(clientSettings)

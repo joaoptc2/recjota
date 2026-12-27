@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
+import type { MediaUploadArea } from '@/server/authz/modules';
 import { withTransaction } from '@/server/db/client';
 import { mediaAssets, mediaFolders } from '@/server/db/schema';
 import { NotFoundError, ValidationError } from '@/server/lib/errors';
@@ -39,14 +40,15 @@ export interface UploadTarget {
 /**
  * Para onde vai o envio, conferido **antes** de ler o corpo: cliente por
  * ULID (inexistente → 404; fora do alcance ou sem `media.upload` nele → 403)
- * e pasta, que precisa ser desse cliente (MIDIA-339).
+ * e pasta, que precisa ser desse cliente (MIDIA-339). `area` é a área de `media.upload` que a
+ * origem do envio escolheu (`?origem=`, ESPEC-FASE-5 P-D6); sem ela, `biblioteca`.
  */
 export async function resolveUploadTarget(
   ctx: RequestContext,
-  input: { clientUlid: string; folderUlid: string | null },
+  input: { clientUlid: string; folderUlid: string | null; area?: MediaUploadArea },
 ): Promise<UploadTarget> {
   const client = await findClientByUlid(input.clientUlid);
-  assertCanUploadToClient(ctx, client);
+  assertCanUploadToClient(ctx, client, input.area);
   const folder =
     input.folderUlid === null ? null : await findFolderInClient(ctx, client.id, input.folderUlid);
   return { client, folder };
@@ -116,6 +118,7 @@ export async function storeUploadedMedia(
     folderUlid: string | null;
     filename: string | null;
     file: ReceivedFile;
+    area?: MediaUploadArea;
   },
 ): Promise<StoredMedia> {
   const received = input.file;

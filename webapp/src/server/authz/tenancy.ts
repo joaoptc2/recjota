@@ -4,6 +4,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { clients, clientUser } from '@/server/db/schema';
 import { ForbiddenError } from '@/server/lib/errors';
+import type { ApprovalRole, RoleName } from '@/shared/enums';
 import type { RequestContext } from './context';
 import { type RoleSubject, seesEveryClient } from './roles';
 
@@ -34,15 +35,39 @@ export async function clientIdsFor(
   return linkedClientIds(user.id, db);
 }
 
-/** Ids dos clientes (não arquivados) vinculados ao usuário, em ordem de vínculo. */
-export async function linkedClientIds(userId: number, db: DbOrTx = getDb()): Promise<number[]> {
-  const rows = await db
-    .select({ id: clientUser.clientId })
+/** Um vínculo com cliente: o papel do vínculo e o papel na aprovação (ESPEC-FASE-5, A.6). */
+export interface ClientLinkRow {
+  clientId: number;
+  role: RoleName;
+  approvalRole: ApprovalRole | null;
+  approvalEmails: boolean | null;
+}
+
+/**
+ * Vínculos (com cliente não arquivado) do usuário, em ordem de vínculo, com o papel do vínculo e as
+ * colunas do papel na aprovação (`client_user.approval_role`, `approval_emails`; migration 0017).
+ */
+export async function linkedClients(
+  userId: number,
+  db: DbOrTx = getDb(),
+): Promise<ClientLinkRow[]> {
+  return db
+    .select({
+      clientId: clientUser.clientId,
+      role: clientUser.role,
+      approvalRole: clientUser.approvalRole,
+      approvalEmails: clientUser.approvalEmails,
+    })
     .from(clientUser)
     .innerJoin(clients, eq(clients.id, clientUser.clientId))
     .where(and(eq(clientUser.userId, userId), isNull(clients.deletedAt)))
     .orderBy(clientUser.id);
-  return rows.map((row) => row.id);
+}
+
+/** Ids dos clientes (não arquivados) vinculados ao usuário, em ordem de vínculo. */
+export async function linkedClientIds(userId: number, db: DbOrTx = getDb()): Promise<number[]> {
+  const rows = await linkedClients(userId, db);
+  return rows.map((row) => row.clientId);
 }
 
 /**

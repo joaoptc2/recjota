@@ -4,8 +4,11 @@ import type { AuthUser } from '@/server/auth/auth-user';
 import { requireUser } from '@/server/auth/current-user';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { ForbiddenError } from '@/server/lib/errors';
-import { isClientUser, type RoleName, rolesOf } from './roles';
-import { canAccessClient, clientIdsFor } from './tenancy';
+import type { AppModule, ApprovalRole } from '@/shared/enums';
+import { effectiveApprovalRole } from '@/shared/rules/approval-roles';
+import { effectiveModules } from '@/shared/rules/modules';
+import { isClientUser, type RoleName, rolesOf, seesEveryClient } from './roles';
+import { canAccessClient, linkedClients } from './tenancy';
 
 /**
  * Contexto de quem age, passado a todo caso de uso (`(ctx, input)`) e a toda
@@ -18,6 +21,12 @@ import { canAccessClient, clientIdsFor } from './tenancy';
  * - `system`: contexto de jobs e scripts (`systemContext()`), irrestrito e
  *   **sempre explícito** — no Laravel, requisição sem usuário era irrestrita
  *   por padrão; aqui não existe contexto implícito.
+ * - `modules` (ESPEC-FASE-5, P.3): os módulos que a pessoa abre agora (papel ∩ módulos,
+ *   `effectiveModules`); `'all'` só no `systemContext()`; conjunto vazio no
+ *   `clientRestrictedContext()` (o link público é a credencial e não passa por módulo).
+ * - `approvalRoles` (A.6): o papel efetivo na aprovação por cliente vinculado, para o usuário do
+ *   cliente (`effectiveApprovalRole` com o papel **global** da conta como teto, o mesmo que decide
+ *   hoje); vazio para a agência, o sistema e o link.
  */
 export interface RequestContext {
   readonly user: AuthUser | null;
@@ -25,15 +34,35 @@ export interface RequestContext {
   readonly accessibleClientIds: readonly number[] | 'all';
   readonly activeClientId: number | null;
   readonly system: boolean;
+  readonly modules: ReadonlySet<AppModule> | 'all';
+  readonly approvalRoles: ReadonlyMap<number, ApprovalRole>;
 }
+
+const NO_MODULES: ReadonlySet<AppModule> = Object.freeze(new Set<AppModule>());
+const NO_APPROVAL_ROLES: ReadonlyMap<number, ApprovalRole> = Object.freeze(
+  new Map<number, ApprovalRole>(),
+);
 
 /** Monta o contexto do usuário (consulta os vínculos com clientes). */
 export async function buildRequestContext(
   user: AuthUser,
   db: DbOrTx = getDb(),
 ): Promise<RequestContext> {
-  const accessibleClientIds = await clientIdsFor(user, db);
+  const links = seesEveryClient(user) ? null : await linkedClients(user.id, db);
+  const accessibleClientIds = links === null ? 'all' : links.map((link) => link.clientId);
   const first = accessibleClientIds === 'all' ? undefined : accessibleClientIds[0];
+  const approvalRoles = new Map<number, ApprovalRole>();
+  if (isClientUser(user) && links !== null) {
+    for (const link of links) {
+      const role = effectiveApprovalRole({
+        accountRole: user.role,
+        approvalRole: link.approvalRole,
+      });
+      if (role !== null) {
+        approvalRoles.set(link.clientId, role);
+      }
+    }
+  }
   const activeClientId =
     isClientUser(user) &&
     accessibleClientIds !== 'all' &&
@@ -48,6 +77,10 @@ export async function buildRequestContext(
       accessibleClientIds === 'all' ? 'all' : Object.freeze([...accessibleClientIds]),
     activeClientId,
     system: false,
+    modules: Object.freeze(
+      new Set(effectiveModules({ type: user.type, role: user.role, modules: user.modules })),
+    ),
+    approvalRoles: Object.freeze(approvalRoles),
   });
 }
 
@@ -66,6 +99,8 @@ const SYSTEM_CONTEXT: RequestContext = Object.freeze({
   accessibleClientIds: 'all',
   activeClientId: null,
   system: true,
+  modules: 'all',
+  approvalRoles: NO_APPROVAL_ROLES,
 });
 
 /**
@@ -89,6 +124,8 @@ export function clientRestrictedContext(clientId: number): RequestContext {
     accessibleClientIds: Object.freeze([clientId]),
     activeClientId: null,
     system: false,
+    modules: NO_MODULES,
+    approvalRoles: NO_APPROVAL_ROLES,
   });
 }
 

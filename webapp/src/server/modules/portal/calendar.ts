@@ -24,7 +24,7 @@ import { coverMedia } from '@/server/modules/calendar/queries';
 import { displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
 import type { CalendarDayCell } from '@/shared/calendar-view';
-import { ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
+import { AppModule, ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
 import type { PortalCalendarItem, PortalCalendarPage } from '@/shared/portal-calendar-view';
 import { CLIENT_HIDDEN_STATUSES } from '@/shared/rules/approval-queue';
 import {
@@ -100,7 +100,7 @@ export async function getPortalCalendar(
     heading: listDayHeading(day),
     accessibleLabel: dayAccessibleLabel(day),
   }));
-  const canDecidePermission = allowsGlobally(ctx, Permission.ApprovalsDecide);
+  const canDecidePermission = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Aprovacoes);
   const base = {
     monthLabel: monthLabel(month),
     timeZoneNote: PORTAL_CALENDAR_TEXT.timeZoneNote(timezoneLabel(zone)),

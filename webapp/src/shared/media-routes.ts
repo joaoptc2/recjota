@@ -34,10 +34,14 @@ function libraryHref(query: LibraryQuery = {}): string {
 
 export const MEDIA_ROUTES = Object.freeze({
   library: libraryHref,
-  /** Envio de um arquivo (corpo cru, um arquivo por requisição; route handler). */
-  upload: (clientUlid: string, folderUlid: string | null) => {
+  /**
+   * Envio de um arquivo (corpo cru, um arquivo por requisição; route handler). `origem` diz de onde
+   * vem o envio (ESPEC-FASE-5, P-D6): sem ela, a Biblioteca; `post` é o composer.
+   */
+  upload: (clientUlid: string, folderUlid: string | null, origem?: 'post') => {
     const params = new URLSearchParams({ cliente: clientUlid });
     if (folderUlid) params.set('pasta', folderUlid);
+    if (origem) params.set('origem', origem);
     return `/api/midia/enviar?${params.toString()}`;
   },
   file: (ulid: string, variant: MediaVariant) =>
