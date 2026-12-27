@@ -305,24 +305,72 @@ Nenhuma das ferramentas pesquisadas junta as cinco coisas para o mercado médico
 
 ## Perguntas em aberto para a RecJota
 
+> Respostas do dono em 27/12/2026. O que ficou sem resposta segue aberto, marcado com **Segue aberto**.
+> As perguntas ficam como foram feitas; a resposta vem embaixo de cada uma, com as palavras do dono
+> entre aspas. O desenho de cada resposta no sistema está em `docs/ESPEC-FASE-5.md`, Parte 0.
+
 1. **Fotos e prazos:**
    - Quantas fotos uma sessão típica gera e quantas o pacote inclui?
    - Qual o preço da foto extra?
    - O que acontece quando o prazo de seleção vence (a agência escolhe, arquiva ou
      cobra reativação)?
+
+   **Resposta (27/12/2026):** cada pacote de fotos é personalizado, com nome, valor total,
+   quantidade incluída e preço da foto extra (não há um número único). Quando o prazo de seleção
+   vence, o link para de funcionar, mas as fotos ficam no servidor até a agência excluir; a agência
+   prorroga o prazo, registra a escolha, encerra ou exclui. **Segue aberto:** quantas fotos uma
+   sessão típica gera. Nas palavras do dono: "Vai ser possível criar pacotes de foto personalizados
+   com valor, quantidade e extra" e "O link não funciona mais mas as fotos permanecem no servidor até
+   que eu exclua".
 2. **Guarda de arquivos:** por quanto tempo guardar originais, brutos e galerias? Pode
    apagar o original depois da entrega e manter só o final?
+
+   **Resposta (27/12/2026):** o tempo de guarda é configurável (padrão: até a agência excluir), em
+   duas regras para as fotos das galerias: as não entregues (brutos e não escolhidas) e as entregues.
+   A biblioteca fora das galerias e os termos de imagem de paciente não entram nessa guarda.
+   **Segue aberto:** apagar o original e manter só o final fica a critério da agência, na própria
+   configuração (prazo para as não entregues, sem prazo para as entregues). Nas palavras do dono: "O
+   tempo de guardar vai ser configurável".
 3. **Fotos extras:** cobrar dentro da galeria (Pix e liberação depois da baixa) ou só
    registrar a escolha e cobrar pelo financeiro?
+
+   **Resposta (27/12/2026):** sem Pix dentro da galeria; a foto extra vira conta a receber no
+   financeiro, na mesma hora em que a escolha é enviada. Nas palavras do dono: "A foto extra é cobrada
+   pelo financeiro".
 4. **Clientes:** são mais PJ (clínicas) ou PF (médicos autônomos)? Isso muda a
    aplicação do CDC e a nota fiscal.
+
+   **Resposta (27/12/2026):** a maioria é PJ (clínicas, com CNPJ). O sistema usa CNPJ como padrão e
+   aceita CPF. **Segue aberto** (com o advogado): se o médico PF é consumidor e como fica o
+   contrato PJ. Nas palavras do dono: "Clientes mais cnpj".
 5. **Impostos:** qual o regime tributário e a alíquota efetiva que o contador usa? O
    município já está 100% no Emissor Nacional para ME/EPP?
+
+   **Resposta (27/12/2026):** Simples Nacional. **Segue aberto:** a alíquota efetiva (o contador
+   informa; até lá a provisão do DAS aparece como indisponível e nenhum número é inventado) e se
+   Recife já está 100% no Emissor Nacional para ME/EPP. Nas palavras do dono: "Regime simples
+   nacional, banco sicob".
 6. **Banco:** qual o banco PJ? Ele exporta OFX e mostra o txid do Pix no extrato?
+
+   **Resposta (27/12/2026):** Sicoob. **Segue aberto:** se exporta OFX e se o extrato mostra o txid
+   do Pix (conferir num extrato real). Nas palavras do dono: "Regime simples nacional, banco sicob".
 7. **Aprovação:** quem aprova em cada clínica (médico, sócio, secretária, marketing)? A
    aprovação deve ser de qualquer decisor ou em sequência?
+
+   **Resposta (27/12/2026):** fica o padrão: qualquer decisor aprova, sem sequência, e a primeira
+   decisão vale para todos. Quem é decisor, revisor ou só acompanha se define por cliente (Fase 5,
+   pessoas da aprovação). Nas palavras do dono: "qualquer decisor aprova".
 8. **Identificação:** basta ter a identificação (CRM e RQE) na bio do perfil ou ela vai
    em cada peça? Conferir no art. 6º da Resolução e no manual da Codame.
+
+   **Resposta (27/12/2026):** a escolha é por cliente (identificação CRM/RQE só na bio, ou em cada
+   peça; padrão: em cada peça). **Segue aberto:** conferir o art. 6º da Resolução e o manual da
+   Codame antes de virar texto de tela. Nas palavras do dono: "Deixe a escolha de crm para cada
+   cliente".
+
+Outras decisões do mesmo dia (permissões por módulo) e o que o dono já tinha dito (o CNPJ da agência
+ele cadastra depois, decisão C-D16 de 23/12/2026) estão em `docs/PRODUTO.md`, "Decisões do dono
+(27/12/2026)".
 
 ## Apêndice: todos os achados, com fontes
 

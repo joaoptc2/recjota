@@ -50,6 +50,16 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
   `contract-flow.ts`) precisam da revisão do advogado da RecJota antes do primeiro contrato real.
   Mudança de texto sobe a versão do modelo (o documento já enviado guarda o texto da época). Os
   testes recusam "cartório" e a Lei 14.063 como base (ARQUITETURA §37).
+- **Versão PJ do `contrato-v1` (dado que falta; decisão do dono de 27/12/2026, "Clientes mais
+  cnpj").** Como a maioria dos clientes é PJ, a versão entre empresas vai ser a mais usada. O texto
+  não muda até o advogado olhar (`docs/ESPEC-FASE-5.md`, D-D5); quem resolve é o advogado, antes do
+  primeiro contrato PJ real. Ele confere: a declaração de atividade profissional da cláusula 11, que
+  substitui os 7 dias de arrependimento; a cláusula 16 sem a ressalva do domicílio do consumidor; a
+  multa de 2% e os juros de 1% ao mês das Configurações › Comercial aplicados a PJ; e se clínica
+  pequena ou médico com empresa de uma pessoa pode ser tratado como consumidor (a pesquisa só
+  sustenta que a PJ "muitas vezes" não é consumidora e que o STJ abranda isso quando há
+  vulnerabilidade; `docs/PESQUISA-CAMPO.md`, "Consumidor, arras e juros"). Mudança de texto sobe a
+  versão do modelo.
 - **CNPJ da contratada.** Configurações › Comercial nasce sem CNPJ (decisão C-D16): o dono
   cadastra o número real antes do primeiro envio; sem ele, nenhum orçamento ou contrato sai. Um
   banco que já tinha gravado o CNPJ do material da marca (que não fecha o dígito verificador)
@@ -138,6 +148,12 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
 - **Link do Emissor Nacional.** "Abrir Emissor Nacional ↗" (Registrar nota emitida) vai a
   `https://www.nfse.gov.br/EmissorNacional` (`FINANCE_SCREEN_ROUTES.emissorNacional`, em
   `src/shared/finance-screens.ts`). Confirmar o endereço com o contador antes da primeira nota.
+- **Emissor Nacional em Recife (dado que falta).** O regime é Simples Nacional (decisão do dono de
+  27/12/2026). Quem resolve é o contador: Recife já está 100% no Emissor Nacional para ME/EPP do
+  Simples? A pesquisa registra, por fontes secundárias, a obrigação das ME/EPP do Simples no padrão
+  nacional desde 1º/11/2026 e pede conferir se houve nova prorrogação (`docs/PESQUISA-CAMPO.md`,
+  "NFS-e" e NF-01). Nada no código depende da resposta: ela confirma o fluxo da nota (emitir no
+  Emissor Nacional e registrar no sistema).
 - **Chave Pix e recebedor.** O Proprietário cadastra a chave, o nome do recebedor e a cidade na
   parte "Chave Pix" das configurações do financeiro (pede a senha). O CNPJ que a página de
   cobrança mostra para conferir o recebedor vem de Configurações › Comercial; sem ele, a página
@@ -146,6 +162,14 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
 - **Alíquota e dia do DAS.** A provisão de imposto do fluxo de caixa usa a alíquota efetiva e o
   dia do DAS que o contador informar (parte "Imposto" das configurações do financeiro); sem a
   alíquota, a provisão aparece como indisponível.
+- **Alíquota efetiva do DAS (dado que falta).** O dono confirmou o regime em 27/12/2026 ("Regime
+  simples nacional, banco sicob"), mas a alíquota efetiva não foi informada. Quem informa é o
+  contador; o sistema não inventa número (no Simples, a agência fica no Anexo III ou no V, conforme
+  o Fator R, e a alíquota efetiva muda ao longo do ano). Até lá, a provisão do DAS no fluxo de caixa
+  fica indisponível. Hoje a parte "Imposto" só salva com uma alíquota (o dia do DAS não salva
+  sozinho) e a mensagem de erro dá "6,00" de exemplo: não salve número que o contador não deu. Sem
+  salvar, vale o padrão: alíquota em branco e DAS no dia 20. A trilha D1 de `docs/ESPEC-FASE-5.md`
+  (D-D6 a D-D8) deixa a alíquota em branco, troca o exemplo por um neutro e mostra "não informada".
 
 ### Deixado pelas frentes da Fase 4
 
@@ -199,8 +223,34 @@ diz o que muda e onde mexer quando vier a vez (ARQUITETURA §36).
 - Recibo e notificação de cobrança em PDF (com `src/server/documents/`).
 - Retirada planejada na projeção e rateio de overhead na margem.
 - Importação de OFX e conciliação (o txid do Pix e o código do título já estão prontos para o
-  casamento).
+  casamento). **OFX do Sicoob (dado que falta):** o banco PJ é o Sicoob (decisão do dono de
+  27/12/2026), e o dono não pediu a importação. Antes de fazer, o dono separa um extrato real do
+  Sicoob e alguém confere: se o banco exporta OFX; se cada lançamento tem um identificador estável
+  (FITID), para a mesma linha não entrar duas vezes; se o txid do Pix aparece no histórico do
+  lançamento; e a codificação do arquivo (acentos).
 - Expurgo do que fica pela retenção fiscal depois dos 5 anos (o primeiro prazo vence em 2031).
+
+## Fase 5 — Aprofundamento
+
+### Dados que faltam e conferências externas (ESPEC-FASE-5, F.4)
+
+Não mudam o desenho da Fase 5: até a resposta, o sistema cita menos, mostra "indisponível" ou fica
+com o padrão conservador. Os dados que faltam do comercial e do financeiro estão nas Fases 3 e 4
+acima (versão PJ do contrato, Emissor Nacional em Recife, alíquota do DAS, OFX do Sicoob).
+
+- **Textos oficiais do CFM.** Antes de citar em tela os art. 4º, 5º, 6º e 9º da Res. CFM
+  2.336/2023 e o manual da Codame, alguém lê o texto oficial e confere. A pesquisa só teve fontes
+  secundárias para esses artigos (verificação parcial; os bloqueios de rede impediram a leitura
+  integral) e não confirmou a extensão da identificação às redes sociais (art. 6º), que é a base da
+  escolha "em cada peça" ou "basta na bio do perfil" (decisão do dono de 27/12/2026, "Deixe a
+  escolha de crm para cada cliente"). Até lá, as telas citam só o que a pesquisa confirmou (Código
+  de Ética Médica, art. 75; Res. CFM 2.336/2023, art. 14; artigos da LGPD), e identificação e preço
+  citam só a resolução, sem número de artigo (`docs/ESPEC-FASE-5.md`, CFM-D18).
+- **Termo de imagem para paciente anonimizado fora da área médica.** O advogado diz se é exigência
+  legal ou só prudência (a pesquisa só tem um parecer regional, do CREMAM, de 2018, e a
+  observação de que esconder o rosto não basta para anonimizar; `docs/PESQUISA-CAMPO.md`,
+  "Clientes (médicos e clínicas) e aprovação de posts"). Até a resposta, fica o padrão
+  conservador: o termo é exigido também nesse caso (`docs/ESPEC-FASE-5.md`, F.4).
 
 ## Fase E — Revisão
 
