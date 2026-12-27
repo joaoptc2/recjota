@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { prorrogarPrazo } from '@/app/_actions/galleries';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
 import { ExtendDeadlineDialog } from '@/components/galleries/admin/extend-deadline-dialog';
 import { GalleryTabs } from '@/components/galleries/admin/gallery-tabs';
@@ -103,7 +104,7 @@ export default async function GalleryPage({
                 <div className="mt-3 flex flex-wrap gap-2" data-testid="gallery-deadline-actions">
                   {header.deadline.canExtend && (
                     <ExtendDeadlineDialog
-                      galleryUlid={gallery.ulid}
+                      action={prorrogarPrazo.bind(null, gallery.ulid)}
                       lockVersion={header.deadline.lockVersion}
                       defaultDueLocal={header.deadline.defaultDueLocal}
                       timeZoneLabel={timezoneLabel(header.deadline.timeZone)}

@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { prorrogarPrazo } from '@/app/_actions/galleries';
+import type { GalleryFormState } from '@/app/_actions/galleries';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogRoot, DialogTrigger } from '@/components/ui/dialog';
 import { GALLERY_ACTION_FIELDS as A, GALLERY_FORM_FIELDS as F } from '@/shared/schemas/galleries';
@@ -15,18 +15,22 @@ import { ActionForm } from './action-form';
  * já enviada, outra pessoa salvou), o erro fica junto do campo ou no topo do diálogo. Funciona sem
  * JavaScript (a Server Action é o `action` do formulário).
  *
+ * A Server Action (`prorrogarPrazo` já ligada ao ULID da galeria) vem da página, como nos outros
+ * formulários da galeria: o `ActionForm` a usa só pela borda de conexão (`useConnectedActionState`,
+ * ARQUITETURA seção 15), sem chamada solta neste componente.
+ *
  * Diferente do `ActionFormDialog`, a página é recarregada daqui (`router.refresh()`), depois que o
  * aviso já foi para o topo: com o prazo de volta, o cabeçalho deixa de mostrar este botão, e um
  * `refresh()` na própria Server Action desmontaria o formulário na mesma renderização que traz o
  * resultado — o aviso de sucesso nunca apareceria.
  */
 export function ExtendDeadlineDialog({
-  galleryUlid,
+  action,
   lockVersion,
   defaultDueLocal,
   timeZoneLabel,
 }: {
-  galleryUlid: string;
+  action: (state: GalleryFormState, formData: FormData) => Promise<GalleryFormState>;
   lockVersion: number;
   defaultDueLocal: string;
   timeZoneLabel: string;
@@ -44,7 +48,7 @@ export function ExtendDeadlineDialog({
       >
         <div className="mt-4">
           <ActionForm
-            action={prorrogarPrazo.bind(null, galleryUlid)}
+            action={action}
             idPrefix="prorrogar"
             submitLabel="Prorrogar prazo"
             pendingLabel="Prorrogando…"
