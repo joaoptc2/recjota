@@ -156,7 +156,6 @@ describe('galerias da agência', () => {
         allowExtras: 'on',
         extraPrice: '40,00',
         dueLocal: localIn(7 * DAY),
-        deadlineRule: 'keep_open',
         expiresOn: dayIn(90),
         message: 'Escolha as suas preferidas.',
       });

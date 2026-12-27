@@ -38,11 +38,11 @@ describe('bloco Comercial do painel', () => {
 });
 
 describe('combinado do contrato na Nova galeria', () => {
-  it('"Usar o combinado do contrato: 25 fotos, R$ 40,00 a extra" (o texto da ESPEC)', () => {
+  it('"Combinado do contrato: 25 fotos, R$ 40,00 a extra" (o texto da ESPEC-FASE-5, G.5)', () => {
     const pkg = contractGalleryPackage({ photosIncluded: 25, extraPhotoCents: 4_000 });
-    expect(pkg).toEqual({ includedCount: 25, extraPhotoCents: 4_000 });
+    expect(pkg).toEqual({ includedCount: 25, extraPhotoCents: 4_000, name: null });
     expect(pkg && plain(contractPackageLabel(pkg))).toBe(
-      'Usar o combinado do contrato: 25 fotos, R$ 40,00 a extra',
+      'Combinado do contrato: 25 fotos, R$ 40,00 a extra',
     );
     expect(pkg && contractPackageFormValues(pkg)).toEqual({
       includedCount: '25',
@@ -54,9 +54,13 @@ describe('combinado do contrato na Nova galeria', () => {
   it('sem preço da extra no contrato: só as fotos, e as extras ficam como estão', () => {
     const pkg = contractGalleryPackage({ photosIncluded: 1, extraPhotoCents: null });
     expect(pkg && contractGalleryOffer(pkg)).toEqual({
-      label: 'Usar o combinado do contrato: 1 foto',
+      label: 'Combinado do contrato: 1 foto',
       values: { includedCount: '1', allowExtras: null, extraPrice: null },
     });
+    // Com o ULID do contrato, a opção do campo "Pacote" (G5-D4).
+    expect(pkg && contractGalleryOffer(pkg, '01JD0000000000000000000CT1').choice).toBe(
+      'contrato:01JD0000000000000000000CT1',
+    );
   });
 
   it('sem fotos no contrato, 0 fotos ou acima do teto da galeria: sem atalho', () => {
@@ -75,9 +79,13 @@ describe('combinado do contrato na Nova galeria', () => {
       photosIncluded: GALLERY_LIMITS.includedMax,
       extraPhotoCents: GALLERY_LIMITS.extraPriceMaxCents + 1,
     });
-    expect(pkg).toEqual({ includedCount: GALLERY_LIMITS.includedMax, extraPhotoCents: null });
+    expect(pkg).toEqual({
+      includedCount: GALLERY_LIMITS.includedMax,
+      extraPhotoCents: null,
+      name: null,
+    });
     expect(pkg && contractPackageLabel(pkg)).toBe(
-      `Usar o combinado do contrato: ${new Intl.NumberFormat('pt-BR').format(GALLERY_LIMITS.includedMax)} fotos`,
+      `Combinado do contrato: ${new Intl.NumberFormat('pt-BR').format(GALLERY_LIMITS.includedMax)} fotos`,
     );
   });
 });

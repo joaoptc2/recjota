@@ -33,6 +33,7 @@ describe('templates de e-mail', () => {
       'finance-pix-key-changed',
       'finance-receipt',
       'finance-recurrence-alert',
+      'gallery-deadline-extended',
       'gallery-expiring',
       'gallery-invite',
       'gallery-receipt',

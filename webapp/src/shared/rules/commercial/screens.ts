@@ -17,6 +17,8 @@ export const COMMERCIAL_SCREEN_MESSAGES = Object.freeze({
     leadsEmptyFiltered: 'Nenhum contato com estes filtros. Limpe os filtros para ver todos.',
     catalogArchivedEmpty:
       'Nenhum serviço arquivado. Quando você arquivar um serviço, ele aparece aqui.',
+    catalogPackagesEmpty:
+      "Nenhum pacote de fotos ainda. Toque em 'Novo item' e escolha a unidade 'Pacote de fotos'.",
     catalogReadOnly:
       'Só um proprietário ou administrador cadastra e muda os serviços. Fale com eles se faltar algum.',
     quotesFromCatalogHint: 'Ir para o catálogo',
@@ -62,6 +64,11 @@ export const COMMERCIAL_SCREEN_MESSAGES = Object.freeze({
     licenseHint:
       'Usada quando a unidade é "Licença de uso". O padrão recomendado é licença não exclusiva durante a vigência do contrato.',
     priceHint: 'Valor em reais, como 2.500,00. Pode mudar em cada orçamento.',
+    packagePriceLabel: 'Valor do pacote (R$)',
+    photosIncludedLabel: 'Fotos incluídas',
+    photosIncludedHint: 'De 1 a 1.000. A galeria nova já vem com esse número.',
+    extraPhotoLabel: 'Preço da foto extra (R$)',
+    extraPhotoHint: 'Vazio = este pacote não vende fotos extras.',
     zeroPrice: 'Preço a definir',
     archivedBadge: 'Arquivado',
   }),

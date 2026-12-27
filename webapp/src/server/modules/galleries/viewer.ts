@@ -40,6 +40,7 @@ import {
   GalleryDownloadStatus,
   GalleryItemKind,
   GalleryMode,
+  GalleryPackageSource,
   GalleryReviewerRole,
   GalleryStatus,
   Permission,
@@ -66,6 +67,8 @@ import {
   GALLERY_MESSAGES,
   galleryDeliverySource,
   galleryFirstName,
+  galleryHasReleased,
+  galleryTimeState,
   isSelectionLocked,
 } from '@/shared/rules/galleries';
 import { formatBrl } from '@/shared/rules/money';
@@ -111,7 +114,7 @@ export type VisitorPageView =
   | {
       kind: 'unavailable';
       agencyName: string;
-      state: 'revoked' | 'expired' | 'closed' | 'locked';
+      state: 'revoked' | 'expired' | 'closed' | 'deadline_expired' | 'locked';
       title: string;
       message: string;
     }
@@ -282,6 +285,29 @@ export async function getPortalGallery(
       ),
     };
   }
+  // G5-D7: prazo vencido sem escolha enviada (e nada liberado) = "Este link expirou" no portal.
+  if (
+    found.mode === GalleryMode.Selection &&
+    galleryTimeState({
+      now,
+      status: found.status,
+      selectionDueAt: found.selectionDueAt,
+      expiresAt: found.expiresAt,
+      hasReleased: galleryHasReleased(found),
+    }).linkExpired
+  ) {
+    return {
+      kind: 'unavailable',
+      agencyName,
+      galleryTitle: found.title,
+      title: galleryUnavailableTitle('deadline_expired'),
+      message: unavailableMessage('deadline_expired', {
+        gallery: found,
+        timeZone: displayTimezone(clientRow.timezone),
+        agency: agencyName,
+      }),
+    };
+  }
   const actor = await portalGalleryActor(ctx, galleryUlid, now);
   return {
     kind: 'viewer',
@@ -425,19 +451,13 @@ function portalCard(
   stats: { items: number; selected: number; coverItemUlid: string | null },
   showClient: boolean,
   now: Date,
+  agencyName: string,
 ): PortalGalleryCard {
   const { gallery } = row;
   const timeZone = displayTimezone(row.clientTimezone);
   const expired = gallery.expiresAt !== null && gallery.expiresAt.getTime() <= now.getTime();
   const live = GalleryStatus.isLive(gallery.status) && !expired;
   const open = gallery.status === GalleryStatus.Open && live;
-  const locked = isSelectionLocked({
-    now,
-    status: gallery.status,
-    selectionDueAt: gallery.selectionDueAt,
-    expiresAt: gallery.expiresAt,
-    deadlineRule: gallery.deadlineRule,
-  });
   const deadlinePassed =
     open && gallery.selectionDueAt !== null && gallery.selectionDueAt.getTime() <= now.getTime();
   const selectionGallery = gallery.mode === GalleryMode.Selection;
@@ -448,13 +468,14 @@ function portalCard(
     clientName: showClient ? row.clientName : null,
     statusLabel: expired ? PORTAL_STATUS_LABELS.closed : PORTAL_STATUS_LABELS[gallery.status],
     statusClasses: expired ? GALLERY_STATUS_BADGES.closed : GALLERY_STATUS_BADGES[gallery.status],
-    timeLabel: expired
-      ? null
-      : locked && open
-        ? 'Prazo encerrado'
-        : deadlinePassed
-          ? 'Prazo vencido'
-          : null,
+    // G5-D7: "Prazo encerrado em 15/01 · Fale com a {agência}" (o link expirou; nada foi apagado).
+    timeLabel:
+      expired || !deadlinePassed || !selectionGallery || gallery.selectionDueAt === null
+        ? null
+        : GALLERY_MESSAGES.portalDeadlineCard(
+            formatIn(gallery.selectionDueAt, 'dd/MM', timeZone),
+            agencyName,
+          ),
     dueLabel:
       open && !deadlinePassed && gallery.selectionDueAt !== null
         ? `Escolha até ${galleryViewerDueText(gallery.selectionDueAt, timeZone)}`
@@ -497,6 +518,7 @@ export async function listPortalGalleries(
         stats.get(row.gallery.id) ?? { items: 0, selected: 0, coverItemUlid: null },
         showClient,
         now,
+        agencyName,
       ),
     ),
   };
@@ -531,7 +553,6 @@ export async function portalPendingGalleries(
         status: gallery.status,
         selectionDueAt: gallery.selectionDueAt,
         expiresAt: gallery.expiresAt,
-        deadlineRule: gallery.deadlineRule,
       }),
   );
   if (rows.length === 0) {
@@ -544,6 +565,7 @@ export async function portalPendingGalleries(
   const showClient = new Set(rows.map((row) => row.gallery.clientId)).size > 1;
   const decides = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Galerias);
   const count = rows.length;
+  const agencyName = (await getAgencyBranding()).name;
   return {
     title: decides ? 'Fotos esperando sua escolha' : 'Fotos esperando a escolha',
     hint: decides
@@ -555,6 +577,7 @@ export async function portalPendingGalleries(
         stats.get(row.gallery.id) ?? { items: 0, selected: 0, coverItemUlid: null },
         showClient,
         now,
+        agencyName,
       ),
     ),
   };
@@ -589,7 +612,6 @@ function viewerMode(gallery: GalleryRow, now: Date): GalleryViewerMode {
     status: gallery.status,
     selectionDueAt: gallery.selectionDueAt,
     expiresAt: gallery.expiresAt,
-    deadlineRule: gallery.deadlineRule,
   })
     ? 'locked'
     : 'selecting';
@@ -851,10 +873,16 @@ async function buildViewerData(input: BuildInput): Promise<GalleryViewerData> {
 
   let notice: string | null = null;
   if (mode === 'locked' && gallery.selectionDueAt !== null) {
-    notice = GALLERY_MESSAGES.deadlineLocked(
-      formatIn(gallery.selectionDueAt, 'dd/MM', timeZone),
-      input.agencyName,
-    );
+    // G5-D9: com fotos já liberadas, o link segue abrindo e só a escolha trava.
+    notice = galleryHasReleased(gallery)
+      ? GALLERY_MESSAGES.deadlineReleasedNotice(
+          formatIn(gallery.selectionDueAt, 'dd/MM', timeZone),
+          gallery.expiresAt === null ? null : formatIn(gallery.expiresAt, 'dd/MM', timeZone),
+        )
+      : GALLERY_MESSAGES.deadlineLocked(
+          formatIn(gallery.selectionDueAt, 'dd/MM', timeZone),
+          input.agencyName,
+        );
   } else if (mode === 'submitted' && currentSubmission !== undefined) {
     const at = formatIn(currentSubmission.at, "dd/MM 'às' HH:mm", timeZone);
     notice =
@@ -927,6 +955,16 @@ async function buildViewerData(input: BuildInput): Promise<GalleryViewerData> {
       gallery.allowExtras &&
       gallery.extraPriceCents !== null
         ? formatBrl(gallery.extraPriceCents)
+        : null,
+    // G5-D4: "Seu pacote Essencial inclui 25 fotos. Cada foto extra custa R$ 60,00." (nunca o
+    // valor total do pacote).
+    packageBanner:
+      selectionGallery && gallery.includedCount !== null
+        ? GALLERY_MESSAGES.packageBanner(
+            gallery.packageSource === GalleryPackageSource.Custom ? null : gallery.packageName,
+            gallery.includedCount,
+            gallery.allowExtras ? gallery.extraPriceCents : null,
+          )
         : null,
     dueText:
       selectionGallery && mode === 'selecting' && gallery.selectionDueAt !== null

@@ -1,4 +1,3 @@
-import { GalleryDeadlineRule } from '../enums/gallery-deadline-rule';
 import { GalleryMode } from '../enums/gallery-mode';
 import { GalleryStatus } from '../enums/gallery-status';
 import { addCalendarDays, endOfLocalDay, localDateIn } from './agency-time';
@@ -68,6 +67,13 @@ export const GALLERY_LIMITS = Object.freeze({
   /** "Seleções paradas" do painel: sem atividade há mais de 7 dias; "prazos" nos próximos 3. */
   stalledSelectionDays: 7,
   dueSoonDays: 3,
+  /**
+   * Migração 0022 (ESPEC-FASE-5, G5-D10): galeria aberta com a regra antiga "Continuar aberta" e o
+   * prazo vencido ganhou estes dias de prazo na subida (nunca além de "Disponível até").
+   */
+  legacyDeadlineGraceDays: 7,
+  /** Pacote nomeado (cópia congelada na galeria, G5-D3): até 120 caracteres. */
+  packageNameMax: 120,
 });
 
 /** "410 MB", "1,2 GB", "820 KB": o tamanho de um arquivo para a tela e o e-mail. */
@@ -302,25 +308,36 @@ export interface GalleryTimeInput {
   status: GalleryStatus;
   selectionDueAt: Date | null;
   expiresAt: Date | null;
-  deadlineRule: GalleryDeadlineRule;
+  /**
+   * Já houve fotos liberadas (`release_version > 0`, ESPEC-FASE-5, G5-D9): com o prazo vencido, só
+   * a escolha trava; o link continua abrindo para baixar o que já foi liberado. Ausente = nenhuma.
+   */
+  hasReleased?: boolean;
 }
 
 export interface GalleryTimeState {
   /** Passou do "Disponível até". */
   expired: boolean;
-  /** Galeria aberta com o prazo de escolha vencido ("Prazo vencido"). */
+  /** Galeria aberta com o prazo de escolha vencido: a escolha travou (regra única, G5-D7). */
   deadlinePassed: boolean;
-  /** Prazo vencido com a regra "Travar a escolha" ("Travada pelo prazo"). */
-  lockedByDeadline: boolean;
+  /**
+   * Prazo vencido sem nada liberado: o link e o portal mostram "Este link expirou" (G5-D7). Com
+   * fotos já liberadas (G5-D9), `false`: a escolha trava, mas o link segue aberto para baixar.
+   */
+  linkExpired: boolean;
   /** Aberta, com o prazo nos próximos 3 dias (painel "Galerias pedindo ação"). */
   dueSoon: boolean;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** "Prazo vencido", "Travada pelo prazo" e "Expirada" são calculados, não situação (F.3.1). */
+/**
+ * "Link expirado", "Prazo vencido" e "Expirada" são calculados, não situação (F.3.1). Desde a
+ * Fase 5 o prazo vencido é regra única (a escolha trava sempre; a coluna `deadline_rule` saiu na
+ * 0022) e nada é apagado: a agência prorroga, registra a escolha, encerra ou exclui (G5-D8).
+ */
 export function galleryTimeState(input: GalleryTimeInput): GalleryTimeState {
-  const { now, status, selectionDueAt, expiresAt, deadlineRule } = input;
+  const { now, status, selectionDueAt, expiresAt } = input;
   const time = now.getTime();
   const expired = expiresAt !== null && expiresAt.getTime() <= time;
   const open = status === GalleryStatus.Open;
@@ -328,7 +345,7 @@ export function galleryTimeState(input: GalleryTimeInput): GalleryTimeState {
   return {
     expired,
     deadlinePassed,
-    lockedByDeadline: deadlinePassed && deadlineRule === GalleryDeadlineRule.Lock,
+    linkExpired: deadlinePassed && input.hasReleased !== true,
     dueSoon:
       open &&
       !deadlinePassed &&
@@ -337,13 +354,13 @@ export function galleryTimeState(input: GalleryTimeInput): GalleryTimeState {
   };
 }
 
-/** A escolha não pode mudar: não está aberta, expirou ou o prazo travou. */
+/** A escolha não pode mudar: não está aberta, expirou ou o prazo venceu. */
 export function isSelectionLocked(input: GalleryTimeInput): boolean {
   if (input.status !== GalleryStatus.Open) {
     return true;
   }
   const state = galleryTimeState(input);
-  return state.expired || state.lockedByDeadline;
+  return state.expired || state.deadlinePassed;
 }
 
 /** Prazos e validade de uma galeria nova ou editada (o que o Zod não confere sozinho). */
@@ -455,7 +472,8 @@ export type VisitorAccessState =
   | 'locked'
   | 'needs_pin'
   | 'expired'
-  | 'closed';
+  | 'closed'
+  | 'deadline_expired';
 
 export interface VisitorAccessInput {
   now: Date;
@@ -471,12 +489,21 @@ export interface VisitorAccessInput {
   pinRequired: boolean;
   /** Cookie de sessão válido (assinatura, versão do link e do PIN atuais). */
   sessionValid: boolean;
+  /** Prazo de escolha (ESPEC-FASE-5, G5-D7): vencido sem escolha enviada = link expirado. */
+  selectionDueAt: Date | null;
+  /** Galeria "Só entrega" não tem prazo de escolha. */
+  mode: GalleryMode;
+  /** Já houve fotos liberadas (G5-D9): o link continua abrindo para baixar. */
+  hasReleased: boolean;
 }
 
 /**
- * Estado do link, na ordem de A.4 (`firstUnavailableReason`): inexistente (token desconhecido,
- * galeria em rascunho, cliente arquivado ou excluído: 404) → revogado → vencido → encerrado →
- * travado → precisa de PIN. Vencido e encerrado mostram o mesmo texto ("ficou disponível até").
+ * Estado do link, na ordem de A.4 (`firstUnavailableReason`) com o prazo da Fase 5 (G.4):
+ * inexistente (token desconhecido, galeria em rascunho, cliente arquivado ou excluído: 404) →
+ * revogado → vencido → encerrado → **prazo vencido** (aberta, seleção, prazo passado e nada
+ * liberado: "Este link expirou") → travado → precisa de PIN. Vencido e encerrado mostram o mesmo
+ * texto ("ficou disponível até"). Com fotos já liberadas (G5-D9) o prazo vencido não fecha o link:
+ * a escolha trava (`isSelectionLocked`) e o resto segue `ok`.
  */
 export function visitorAccessState(input: VisitorAccessInput): VisitorAccessState {
   const status = input.galleryStatus;
@@ -494,10 +521,27 @@ export function visitorAccessState(input: VisitorAccessInput): VisitorAccessStat
   if (status === GalleryStatus.Closed) {
     return 'closed';
   }
+  if (
+    input.mode === GalleryMode.Selection &&
+    galleryTimeState({
+      now: input.now,
+      status,
+      selectionDueAt: input.selectionDueAt,
+      expiresAt: input.expiresAt,
+      hasReleased: input.hasReleased,
+    }).linkExpired
+  ) {
+    return 'deadline_expired';
+  }
   if (input.lockedAt !== null) {
     return 'locked';
   }
   return input.pinRequired && !input.sessionValid ? 'needs_pin' : 'ok';
+}
+
+/** A galeria já teve fotos liberadas (`release_version` só sobe com liberação, G5-D9). */
+export function galleryHasReleased(gallery: { releaseVersion: number }): boolean {
+  return gallery.releaseVersion > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,6 +1112,36 @@ export const GALLERY_MESSAGES = Object.freeze({
     `Download liberado: ${photos(count)}.${name === null ? '' : ` Avisamos ${name}.`}`,
   releaseNeedsItems: 'Escolha ao menos uma foto para liberar.',
 
+  // Prorrogar o prazo (ESPEC-FASE-5, G.4 e G.5)
+  deadlineFormHelp:
+    'Quando o prazo vencer, o link para de abrir. As fotos continuam guardadas e você pode prorrogar o prazo.',
+  extendDueRequired: 'Escolha a nova data e hora do prazo para escolher.',
+  extendDueMustBeFuture: 'O novo prazo precisa ser depois de agora.',
+  extendAfterExpiry: (expiresLabel: string) =>
+    `'Disponível até' (${expiresLabel}) vem antes do novo prazo. Mude 'Disponível até' em Configurações › Acesso e prorrogue de novo.`,
+  extendAlreadySubmitted: 'A escolha já foi enviada. Não há prazo para prorrogar.',
+  extendNotOpen:
+    'Esta galeria não está esperando a escolha agora (rascunho, encerrada ou só entrega). Publique ou reative a galeria antes de prorrogar o prazo.',
+  deadlineExtended: (dueLabel: string, name: string | null) =>
+    `Prazo prorrogado para ${dueLabel}. O link voltou a abrir.${name === null ? '' : ` Avisamos ${name}.`}`,
+  agencyLinkExpired: (dueLabel: string) => `Link expirado — prazo vencido em ${dueLabel}`,
+  agencyDeadlineReleased: (dueLabel: string) =>
+    `Prazo vencido em ${dueLabel} — a escolha travou; as fotos liberadas seguem para baixar`,
+
+  // Pacote de fotos (ESPEC-FASE-5, G5-D1 a G5-D6)
+  packageArchived:
+    "Este pacote foi arquivado agora há pouco. Escolha outro ou use 'Personalizado'.",
+  packageNotFound: "Não encontramos este pacote no catálogo. Escolha outro ou use 'Personalizado'.",
+  packageContractGone:
+    "O contrato deste cliente não tem mais um combinado de fotos. Escolha outro pacote ou use 'Personalizado'.",
+  // "Pacote Essencial" vira "Seu pacote Essencial" (sem repetir "pacote"); nunca o valor total.
+  packageBanner: (name: string | null, included: number, extraPriceCents: number | null) => {
+    const short = name?.replace(/^\s*pacote\s+/iu, '').trim() ?? '';
+    return `${short === '' ? 'Seu pacote' : `Seu pacote ${short}`} inclui ${photos(included)}.${extraPriceCents === null ? '' : ` Cada foto extra custa ${formatBrl(extraPriceCents)}.`}`;
+  },
+  packageNoneInCatalog:
+    'Nenhum pacote cadastrado. Preencha os campos abaixo ou cadastre pacotes em Comercial › Catálogo.',
+
   // Encerrar, reativar e excluir (F.2.1-I)
   reactivateNeedsExpiry: 'A data de disponibilidade já passou. Escolha uma nova data para reabrir.',
   deleteNeedsClosed: 'Encerre a galeria antes de excluir.',
@@ -1101,7 +1175,15 @@ export const GALLERY_MESSAGES = Object.freeze({
   expired: (dateLabel: string, agency: string) =>
     `Esta galeria ficou disponível até ${dateLabel}. Fale com a ${agency} para reabrir.`,
   deadlineLocked: (dateLabel: string, agency: string) =>
-    `O prazo para escolher terminou em ${dateLabel}. A ${agency} vai finalizar a escolha com você.`,
+    `O prazo para escolher terminou em ${dateLabel}. Fale com a ${agency} para receber um novo prazo.`,
+  // Prazo vencido = link expirado (ESPEC-FASE-5, G5-D7 a G5-D9): nada é apagado.
+  deadlineExpiredTitle: 'Este link expirou',
+  deadlineExpired: (dueLabel: string, agency: string) =>
+    `O prazo para escolher as fotos terminou em ${dueLabel}. Suas fotos continuam guardadas com a ${agency}. Fale com ela para receber um novo prazo.`,
+  deadlineReleasedNotice: (dueLabel: string, untilLabel: string | null) =>
+    `O prazo para escolher terminou em ${dueLabel}. Você ainda pode baixar as fotos já liberadas${untilLabel === null ? '.' : ` até ${untilLabel}.`}`,
+  portalDeadlineCard: (dueLabel: string, agency: string) =>
+    `Prazo encerrado em ${dueLabel} · Fale com a ${agency}`,
   alreadySubmitted: (name: string, dateLabel: string, agency: string) =>
     `A escolha já foi enviada por ${name} em ${dateLabel}. Para mudar, fale com a ${agency}.`,
   selectionChanged:

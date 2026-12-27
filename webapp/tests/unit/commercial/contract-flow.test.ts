@@ -281,6 +281,7 @@ describe('o que a Fase 2 lê do contrato assinado', () => {
     ).toEqual({
       photosIncluded: 30,
       extraPhotoCents: 2_500,
+      photoPackageName: null,
       piecesPerMonth: 12,
       revisionRoundsPerPiece: 2,
       extraPieceCents: 15_000,
@@ -289,10 +290,48 @@ describe('o que a Fase 2 lê do contrato assinado', () => {
     expect(entitlementsFromTerms({ monthly: null })).toEqual({
       photosIncluded: null,
       extraPhotoCents: null,
+      photoPackageName: null,
       piecesPerMonth: null,
       revisionRoundsPerPiece: null,
       extraPieceCents: null,
       extraRoundCents: null,
+    });
+  });
+
+  it('pacote de fotos do contrato (G5-D6): `photoPackage` primeiro; contratos de antes leem `monthly`', () => {
+    const monthly = {
+      piecesPerMonth: null,
+      revisionRoundsPerPiece: null,
+      extraPieceCents: null,
+      extraRoundCents: null,
+      photosIncluded: 30,
+      extraPhotoCents: 2_500,
+    };
+    expect(
+      entitlementsFromTerms({
+        monthly,
+        photoPackage: { name: 'Pacote Essencial', photosIncluded: 25, extraPhotoCents: 6_000 },
+      }),
+    ).toMatchObject({
+      photosIncluded: 25,
+      extraPhotoCents: 6_000,
+      photoPackageName: 'Pacote Essencial',
+    });
+    // Sem extra no pacote: a extra fica nula (não cai para a do mensal).
+    expect(
+      entitlementsFromTerms({
+        monthly,
+        photoPackage: { name: 'Pacote Essencial', photosIncluded: 25, extraPhotoCents: null },
+      }),
+    ).toMatchObject({ photosIncluded: 25, extraPhotoCents: null });
+    // O JSON congelado de antes não tem o campo: lê o mensal.
+    expect(entitlementsFromTerms({ monthly })).toMatchObject({
+      photosIncluded: 30,
+      extraPhotoCents: 2_500,
+      photoPackageName: null,
+    });
+    expect(entitlementsFromTerms({ monthly, photoPackage: null })).toMatchObject({
+      photosIncluded: 30,
     });
   });
 });

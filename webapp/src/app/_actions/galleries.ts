@@ -8,6 +8,7 @@ import {
   closeGalleryAction,
   createGalleryAction,
   deleteGalleryAction,
+  extendSelectionDeadlineAction,
   issueReviewerLinkAction,
   lightroomNamesAction,
   markExtrasPaidAction,
@@ -201,6 +202,18 @@ export async function excluirGaleria(
     redirect(result.redirectTo ?? GALLERY_ROUTES.list());
   }
   return result;
+}
+
+/**
+ * "Prorrogar prazo" (ESPEC-FASE-5, G5-D8): o mesmo link volta a abrir. Sem `refresh()` aqui: o
+ * diálogo recarrega a página depois de mostrar o aviso (`ExtendDeadlineDialog`).
+ */
+export async function prorrogarPrazo(
+  galleryUlid: string,
+  _previous: GalleryFormState,
+  formData: FormData,
+): Promise<GalleryFormState> {
+  return extendSelectionDeadlineAction(galleryUlid, formData);
 }
 
 export async function reabrirSelecao(

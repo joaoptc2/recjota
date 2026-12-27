@@ -11,6 +11,7 @@ import { ReportedAcceptanceChannel } from '../enums/reported-acceptance-channel'
 import { ServiceUnit } from '../enums/service-unit';
 import { BR_DOCUMENT_MESSAGES, normalizeBrDocument, parseBrDocument } from '../rules/br-document';
 import { parseDayKey } from '../rules/calendar';
+import { PHOTO_PACKAGE_LIMITS, PHOTO_PACKAGE_MESSAGES } from '../rules/commercial/catalog';
 import { QUOTE_CONDITION_KEYS, QUOTE_CONDITION_LIMITS } from '../rules/commercial/conditions';
 import {
   CONTRACT_TERMS_LIMITS,
@@ -273,7 +274,10 @@ function brl(maxCents: number = QUOTE_LIMITS.unitPriceMaxCents, tooHigh: string 
 }
 
 /** Valor em BRL opcional ('' = `null`). */
-function optionalBrl(maxCents: number = QUOTE_LIMITS.unitPriceMaxCents) {
+function optionalBrl(
+  maxCents: number = QUOTE_LIMITS.unitPriceMaxCents,
+  tooHigh: string = M.priceTooHigh,
+) {
   return z
     .union([z.string(), z.number(), z.null()])
     .optional()
@@ -288,7 +292,7 @@ function optionalBrl(maxCents: number = QUOTE_LIMITS.unitPriceMaxCents) {
         return z.NEVER;
       }
       if (parsed.cents > maxCents) {
-        context.addIssue({ code: 'custom', message: M.priceTooHigh });
+        context.addIssue({ code: 'custom', message: tooHigh });
         return z.NEVER;
       }
       return parsed.cents;
@@ -466,14 +470,82 @@ const catalogFields = {
     .transform((value) => value ?? null),
 };
 
-export const catalogItemCreateSchema = z.object(catalogFields);
+/**
+ * Pacote de fotos (ESPEC-FASE-5, G5-D1): "Fotos incluídas" (1 a 1.000) e "Preço da foto extra (R$)"
+ * (vazio = o pacote não vende extras). Os dois campos só valem na unidade "Pacote de fotos": nas
+ * outras, o que vier neles é ignorado (sem JavaScript o formulário mostra tudo) e sai `null`.
+ */
+const photoPackageFields = {
+  photosIncluded: z.union([z.string(), z.number(), z.null()]).optional(),
+  extraPhotoPrice: z.union([z.string(), z.number(), z.null()]).optional(),
+};
+
+interface PhotoPackageRaw {
+  unit: ServiceUnit;
+  photosIncluded?: string | number | null | undefined;
+  extraPhotoPrice?: string | number | null | undefined;
+}
+
+const photosIncludedSchema = int(
+  PHOTO_PACKAGE_LIMITS.photosMin,
+  PHOTO_PACKAGE_LIMITS.photosMax,
+  PHOTO_PACKAGE_MESSAGES.photosRequired,
+);
+const extraPhotoSchema = optionalBrl(
+  PHOTO_PACKAGE_LIMITS.extraPhotoMaxCents,
+  PHOTO_PACKAGE_MESSAGES.extraTooHigh,
+);
+
+/** Lê o pacote de fotos do item; fora da unidade "Pacote de fotos", os dois saem `null`. */
+function photoPackageOf(
+  data: PhotoPackageRaw,
+  context: z.RefinementCtx,
+): { photosIncluded: number | null; extraPhotoCents: number | null } {
+  if (data.unit !== ServiceUnit.PacoteFotos) {
+    return { photosIncluded: null, extraPhotoCents: null };
+  }
+  const photos = photosIncludedSchema.safeParse(
+    typeof data.photosIncluded === 'string' && data.photosIncluded.trim() === ''
+      ? undefined
+      : (data.photosIncluded ?? undefined),
+  );
+  if (!photos.success) {
+    context.addIssue({
+      code: 'custom',
+      path: ['photosIncluded'],
+      message: PHOTO_PACKAGE_MESSAGES.photosRequired,
+    });
+  }
+  const extra = extraPhotoSchema.safeParse(data.extraPhotoPrice);
+  if (!extra.success) {
+    for (const issue of extra.error.issues) {
+      context.addIssue({ code: 'custom', path: ['extraPhotoPrice'], message: issue.message });
+    }
+  }
+  return {
+    photosIncluded: photos.success ? photos.data : null,
+    extraPhotoCents: extra.success ? extra.data : null,
+  };
+}
+
+function withPhotoPackage<T extends PhotoPackageRaw>(data: T, context: z.RefinementCtx) {
+  const { photosIncluded: _photos, extraPhotoPrice: _extra, ...rest } = data;
+  return { ...rest, ...photoPackageOf(data, context) };
+}
+
+export const catalogItemCreateSchema = z
+  .object({ ...catalogFields, ...photoPackageFields })
+  .transform(withPhotoPackage);
 export type CatalogItemCreateData = z.output<typeof catalogItemCreateSchema>;
 
-export const catalogItemUpdateSchema = z.object({
-  itemUlid: ref(),
-  lockVersion: lockVersion(),
-  ...catalogFields,
-});
+export const catalogItemUpdateSchema = z
+  .object({
+    itemUlid: ref(),
+    lockVersion: lockVersion(),
+    ...catalogFields,
+    ...photoPackageFields,
+  })
+  .transform(withPhotoPackage);
 export type CatalogItemUpdateData = z.output<typeof catalogItemUpdateSchema>;
 
 export const catalogItemArchiveSchema = z.object({ itemUlid: ref(), lockVersion: lockVersion() });
@@ -576,32 +648,36 @@ export const partySnapshotSchema = z.object({
 });
 export type PartySnapshotData = z.output<typeof partySnapshotSchema>;
 
-const quoteItemSchema = z.object({
-  catalogItemUlid: optionalLine(26),
-  groupLabel: optionalLine(QUOTE_LIMITS.groupLabelMax),
-  name: requiredLine(1, QUOTE_LIMITS.itemNameMax, 'Dê um nome ao item (até 120 caracteres).'),
-  description: z
-    .string()
-    .optional()
-    .nullable()
-    .transform((value) => cleanMultilineText(value ?? '').trim())
-    .refine(
-      (value) => [...value].length <= QUOTE_LIMITS.itemDescriptionMax,
-      M.tooLong(QUOTE_LIMITS.itemDescriptionMax),
-    ),
-  unit: choice(ServiceUnit.values),
-  unitLabel: optionalLine(QUOTE_LIMITS.unitLabelMax),
-  quantity,
-  unitPrice: brl(),
-  billing: choice(BillingKind.values),
-  months: optionalInt(1, QUOTE_LIMITS.monthsMax),
-  includedRevisionRounds: optionalInt(0, QUOTE_LIMITS.revisionRoundsMax),
-  deliveryBusinessDays: optionalInt(0, QUOTE_LIMITS.deliveryBusinessDaysMax),
-  license: licenseTermsSchema
-    .nullable()
-    .optional()
-    .transform((value) => value ?? null),
-});
+const quoteItemSchema = z
+  .object({
+    catalogItemUlid: optionalLine(26),
+    groupLabel: optionalLine(QUOTE_LIMITS.groupLabelMax),
+    name: requiredLine(1, QUOTE_LIMITS.itemNameMax, 'Dê um nome ao item (até 120 caracteres).'),
+    description: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((value) => cleanMultilineText(value ?? '').trim())
+      .refine(
+        (value) => [...value].length <= QUOTE_LIMITS.itemDescriptionMax,
+        M.tooLong(QUOTE_LIMITS.itemDescriptionMax),
+      ),
+    unit: choice(ServiceUnit.values),
+    unitLabel: optionalLine(QUOTE_LIMITS.unitLabelMax),
+    quantity,
+    unitPrice: brl(),
+    billing: choice(BillingKind.values),
+    months: optionalInt(1, QUOTE_LIMITS.monthsMax),
+    includedRevisionRounds: optionalInt(0, QUOTE_LIMITS.revisionRoundsMax),
+    deliveryBusinessDays: optionalInt(0, QUOTE_LIMITS.deliveryBusinessDaysMax),
+    license: licenseTermsSchema
+      .nullable()
+      .optional()
+      .transform((value) => value ?? null),
+    // Pacote de fotos (G5-D6): copiado do catálogo e editável no rascunho.
+    ...photoPackageFields,
+  })
+  .transform(withPhotoPackage);
 export type QuoteItemData = z.output<typeof quoteItemSchema>;
 
 const installmentSchema = z
@@ -756,6 +832,21 @@ const monthlyTermsSchema = z.object({
   extraPhotoCents: optionalBrl(),
 });
 
+/**
+ * Pacote de fotos do contrato (ESPEC-FASE-5, G5-D6): copiado do item "Pacote de fotos" do orçamento
+ * aceito; o formulário só o devolve como veio (inteiros e centavos, sem conversão).
+ */
+const contractPhotoPackageSchema = z.object({
+  name: requiredLine(1, QUOTE_LIMITS.itemNameMax, M.invalidChoice),
+  photosIncluded: int(1, PHOTO_PACKAGE_LIMITS.photosMax),
+  extraPhotoCents: z
+    .number(M.invalidChoice)
+    .int(M.invalidChoice)
+    .min(0, M.invalidChoice)
+    .max(PHOTO_PACKAGE_LIMITS.extraPhotoMaxCents, M.invalidChoice)
+    .nullable(),
+});
+
 export const contractTermsSchema = z.object({
   scopeSummary: requiredText(
     1,
@@ -803,6 +894,7 @@ export const contractTermsSchema = z.object({
     cityUf: requiredLine(3, 80, 'Informe a cidade do foro, como em Recife/PE.'),
     consumerDomicileException: checkbox,
   }),
+  photoPackage: contractPhotoPackageSchema.nullable().optional(),
 });
 export type ContractTermsData = z.output<typeof contractTermsSchema>;
 

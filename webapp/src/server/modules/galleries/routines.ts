@@ -26,8 +26,8 @@ import {
 } from '@/server/modules/publishing/restore-list';
 import { getStorage, resolveStoragePath } from '@/server/storage';
 import {
+  AppModule,
   GalleryClosedReason,
-  GalleryDeadlineRule,
   GalleryDownloadStatus,
   GalleryEventKind,
   GalleryItemKind,
@@ -36,10 +36,12 @@ import {
   GalleryReviewerRole,
   GalleryStatus,
 } from '@/shared/enums';
+import { formatIn } from '@/shared/rules/datetime';
 import {
   GALLERY_EXPIRY_STAGES,
   GALLERY_LIMITS,
   GALLERY_REMINDER_STAGES,
+  galleryHasReleased,
   nextExpiryNotice,
   nextReminderStage,
 } from '@/shared/rules/galleries';
@@ -240,8 +242,6 @@ async function sendDeadlineReminders(now: Date, logger: Logger): Promise<number>
               galleryUlid: gallery.ulid,
               stage: reminderKind(stage),
               dueAt: gallery.selectionDueAt.toISOString(),
-              deadlineRule:
-                gallery.deadlineRule === GalleryDeadlineRule.Lock ? 'lock' : 'keep_open',
               timezone: timeZone,
               galleryUrl: person.url,
             },
@@ -260,10 +260,11 @@ async function sendDeadlineReminders(now: Date, logger: Logger): Promise<number>
 }
 
 /**
- * Prazo vencido sem a escolha enviada (G-D8): uma vez por prazo (`deadline_handled_at`, que volta
- * a nulo quando o prazo muda), aviso no app e no aparelho da equipe (gestores do cliente, ou
- * owner/admin, e quem criou a galeria). Com "Continuar aberta" ela segue aberta; com "Travar a
- * escolha" a trava é calculada (`isSelectionLocked`), não é situação.
+ * Prazo vencido sem a escolha enviada (G-D8; ESPEC-FASE-5, G5-D7): uma vez por prazo
+ * (`deadline_handled_at`, que volta a nulo quando o prazo muda ou é prorrogado), aviso no app e no
+ * aparelho da equipe com o módulo Galerias (gestores do cliente, ou owner/admin, e quem criou a
+ * galeria). Regra única: o link expira (calculado por `visitorAccessState`, não é situação) e nada
+ * é apagado; com fotos já liberadas (G5-D9) só a escolha trava.
  */
 async function handleDeadlinesPassed(now: Date, logger: Logger): Promise<number> {
   const candidates = await getDb()
@@ -303,21 +304,31 @@ async function handleDeadlinesPassed(now: Date, logger: Logger): Promise<number>
       if (claimed === undefined) {
         return false;
       }
-      const locked = gallery.deadlineRule === GalleryDeadlineRule.Lock;
+      const linkExpired = !galleryHasReleased(gallery);
       await recordGalleryEvent(tx, {
         gallery,
         kind: GalleryEventKind.DeadlinePassed,
-        details: { rule: gallery.deadlineRule, round: gallery.round },
+        details: { round: gallery.round },
       });
-      const team = await publishingManagersAndAuthor(tx, gallery.clientId, gallery.createdBy);
+      // P-D14: só quem tem o módulo Galerias recebe (o 4º argumento filtra por módulo).
+      const team = await publishingManagersAndAuthor(
+        tx,
+        gallery.clientId,
+        gallery.createdBy,
+        AppModule.Galerias,
+      );
       const client = await assertClientActive(tx, gallery.clientId);
+      const dueLabel = formatIn(
+        gallery.selectionDueAt,
+        'dd/MM',
+        displayTimezone(candidate.timezone),
+      );
       for (const person of team) {
         await insertNotification(tx, NotificationType.GalleryDeadlinePassed, person.id, {
           client_ulid: client.ulid,
           gallery_ulid: gallery.ulid,
           gallery_title: gallery.title,
           due_at: gallery.selectionDueAt.toISOString(),
-          locked,
         });
         if (await receivesAgencyPush(person.id, tx)) {
           outbox.push(
@@ -327,7 +338,8 @@ async function handleDeadlinesPassed(now: Date, logger: Logger): Promise<number>
               galleryTitle: gallery.title,
               galleryUlid: gallery.ulid,
               round: gallery.round,
-              locked,
+              dueLabel,
+              linkExpired,
             }),
             { clientUlid: client.ulid },
           );

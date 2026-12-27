@@ -86,6 +86,10 @@ function columnsOf(data: CatalogItemCreateData) {
     deliveryBusinessDays: data.deliveryBusinessDays,
     licenseDefaults:
       data.unit === ServiceUnit.LicencaUso ? (data.licenseDefaults ?? defaultLicenseTerms()) : null,
+    // G5-D1/D2: só o "Pacote de fotos" leva fotos incluídas e preço da extra (o Zod já zera nas
+    // outras unidades; o CHECK `service_catalog_items_photo_package_check` confere de novo).
+    photosIncluded: data.unit === ServiceUnit.PacoteFotos ? data.photosIncluded : null,
+    extraPhotoCents: data.unit === ServiceUnit.PacoteFotos ? data.extraPhotoCents : null,
   };
 }
 

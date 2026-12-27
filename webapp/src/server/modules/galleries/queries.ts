@@ -21,6 +21,7 @@ import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
 import {
   clients,
+  contracts,
   galleries,
   galleryComments,
   galleryDownloads,
@@ -32,6 +33,7 @@ import {
   gallerySuggestions,
   mediaAssets,
   mediaFolders,
+  serviceCatalogItems,
   users,
 } from '@/server/db/schema';
 import { ForbiddenError } from '@/server/lib/errors';
@@ -42,6 +44,7 @@ import {
   GalleryEventKind,
   type GalleryItemKind,
   GalleryMode,
+  GalleryPackageSource,
   GalleryProofStatus,
   type GalleryReviewerRole,
   GalleryStatus,
@@ -52,6 +55,7 @@ import { GALLERY_DEADLINE_PASSED_FILTER, type GalleryStatusFilter } from '@/shar
 import {
   GALLERY_LIMITS,
   type GalleryTimeState,
+  galleryHasReleased,
   galleryTimeState,
   naturalCompare,
   type WatermarkConfig,
@@ -152,14 +156,14 @@ function toListRows(
       status: gallery.status,
       selectionDueAt: gallery.selectionDueAt,
       expiresAt: gallery.expiresAt,
-      deadlineRule: gallery.deadlineRule,
+      hasReleased: galleryHasReleased(gallery),
     }),
   }));
 }
 
 /**
- * Filtro de situação da lista: uma situação, ou o calculado "Prazo vencido" (aberta com o prazo
- * de escolha já passado, F.6.1).
+ * Filtro de situação da lista: uma situação, ou o calculado "Link expirado" (aberta com o prazo
+ * de escolha já passado, F.6.1; o rótulo mudou na Fase 5, G.5).
  */
 function statusCondition(filter: GalleryStatusFilter | null, now: Date): SQL | undefined {
   if (filter === null) {
@@ -293,7 +297,12 @@ export interface GalleryAdmin {
     extraPriceCents: number | null;
     selectionDueAt: Date | null;
     expiresAt: Date | null;
-    deadlineRule: GalleryRow['deadlineRule'];
+    /** Pacote congelado (G5-D3): origem, nome e valor copiados na criação/configuração. */
+    packageSource: GalleryRow['packageSource'];
+    packageName: string | null;
+    packagePriceCents: number | null;
+    /** ULID do pacote do catálogo ou do contrato de origem (nulo em "Personalizado" ou apagado). */
+    packageRefUlid: string | null;
     containsPatients: boolean;
     hasPin: boolean;
     pinChangedAt: Date | null;
@@ -335,6 +344,47 @@ async function galleryForScreen(ctx: RequestContext, galleryUlid: string) {
   const client = await assertClientActive(db, gallery.clientId);
   assertCan(ctx, galleryPolicy, 'viewActivity', gallery);
   return { gallery, client };
+}
+
+/**
+ * ULID da origem do pacote congelado (G5-D3), para a aba Configurações voltar à mesma opção: o
+ * pacote do catálogo (é da agência, sem `client_id`) ou o contrato do mesmo cliente (com escopo).
+ * Nulo em "Personalizado" ou quando a origem já foi apagada (a FK zera).
+ */
+async function galleryPackageRefUlid(
+  ctx: RequestContext,
+  gallery: GalleryRow,
+): Promise<string | null> {
+  const db = getDb();
+  if (
+    gallery.packageSource === GalleryPackageSource.Catalog &&
+    gallery.packageCatalogItemId !== null
+  ) {
+    const [row] = await db
+      .select({ ulid: serviceCatalogItems.ulid })
+      .from(serviceCatalogItems)
+      .where(eq(serviceCatalogItems.id, gallery.packageCatalogItemId))
+      .limit(1);
+    return row?.ulid ?? null;
+  }
+  if (
+    gallery.packageSource === GalleryPackageSource.Contract &&
+    gallery.packageContractId !== null
+  ) {
+    const [row] = await db
+      .select({ ulid: contracts.ulid })
+      .from(contracts)
+      .where(
+        and(
+          eq(contracts.id, gallery.packageContractId),
+          eq(contracts.clientId, gallery.clientId),
+          tenantScope(ctx, contracts.clientId),
+        ),
+      )
+      .limit(1);
+    return row?.ulid ?? null;
+  }
+  return null;
 }
 
 /**
@@ -382,6 +432,7 @@ export async function getGalleryAdmin(
           )
           .limit(1),
   ]);
+  const packageRefUlid = await galleryPackageRefUlid(ctx, gallery);
   const selected = new Set(selectedRows.map((row) => row.itemId));
   const numbers = new Map(
     [...itemRows]
@@ -429,7 +480,10 @@ export async function getGalleryAdmin(
       extraPriceCents: gallery.extraPriceCents,
       selectionDueAt: gallery.selectionDueAt,
       expiresAt: gallery.expiresAt,
-      deadlineRule: gallery.deadlineRule,
+      packageSource: gallery.packageSource,
+      packageName: gallery.packageName,
+      packagePriceCents: gallery.packagePriceCents,
+      packageRefUlid,
       containsPatients: gallery.containsPatients,
       hasPin: gallery.pinEncrypted !== null,
       pinChangedAt: gallery.pinChangedAt,
@@ -452,7 +506,7 @@ export async function getGalleryAdmin(
       status: gallery.status,
       selectionDueAt: gallery.selectionDueAt,
       expiresAt: gallery.expiresAt,
-      deadlineRule: gallery.deadlineRule,
+      hasReleased: galleryHasReleased(gallery),
     }),
     items,
     reviewers: reviewerRows.map((reviewer) => ({

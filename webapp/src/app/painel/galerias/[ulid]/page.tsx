@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
 import { PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { ExtendDeadlineDialog } from '@/components/galleries/admin/extend-deadline-dialog';
 import { GalleryTabs } from '@/components/galleries/admin/gallery-tabs';
 import { PublishControl } from '@/components/galleries/admin/publish-control';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
+import { LinkButton } from '@/components/ui/button';
 import { Badge } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadGalleryPage, loadGalleryTab } from '@/server/modules/galleries/pages';
@@ -17,6 +19,7 @@ import {
   parseGalleryTab,
 } from '@/shared/galleries-view';
 import { panelNoticeText } from '@/shared/panel-notices';
+import { timezoneLabel } from '@/shared/rules/datetime';
 import { ActivityTab } from './_abas/atividade';
 import { SettingsTab } from './_abas/configuracoes';
 import { DeliveryTab } from './_abas/entrega';
@@ -96,6 +99,21 @@ export default async function GalleryPage({
                 )}
                 {header.expiresLabel !== null && <li>{header.expiresLabel}</li>}
               </ul>
+              {header.deadline !== null && (
+                <div className="mt-3 flex flex-wrap gap-2" data-testid="gallery-deadline-actions">
+                  {header.deadline.canExtend && (
+                    <ExtendDeadlineDialog
+                      galleryUlid={gallery.ulid}
+                      lockVersion={header.deadline.lockVersion}
+                      defaultDueLocal={header.deadline.defaultDueLocal}
+                      timeZoneLabel={timezoneLabel(header.deadline.timeZone)}
+                    />
+                  )}
+                  <LinkButton href={header.deadline.registerHref} variant="secondary">
+                    Registrar escolha pela agência
+                  </LinkButton>
+                </div>
+              )}
             </div>
             {gallery.status === GalleryStatus.Draft && (
               <PublishControl galleryUlid={gallery.ulid} canShare={admin.can.share} />
@@ -121,7 +139,11 @@ export default async function GalleryPage({
               <ActivityTab admin={admin} activity={tabData.activity} />
             )}
             {tabData.tab === 'configuracoes' && (
-              <SettingsTab admin={admin} watermarkLogo={data.watermarkLogo} />
+              <SettingsTab
+                admin={admin}
+                watermarkLogo={data.watermarkLogo}
+                packages={data.packages}
+              />
             )}
           </section>
         </div>

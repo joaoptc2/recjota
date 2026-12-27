@@ -101,7 +101,7 @@ describe('abas e filtros', () => {
     expect(parseGalleryTab(['escolha'])).toBe('fotos');
   });
 
-  it('filtro de situação inclui "Prazo vencido"', () => {
+  it('filtro de situação inclui "Link expirado" (o valor na URL continua prazo_vencido)', () => {
     expect(GALLERY_STATUS_FILTERS).toEqual([
       'draft',
       'open',
@@ -112,7 +112,7 @@ describe('abas e filtros', () => {
     ]);
     expect(parseGalleryStatusFilter('open')).toBe('open');
     expect(parseGalleryStatusFilter('qualquer')).toBeNull();
-    expect(galleryStatusFilterLabel('prazo_vencido')).toBe('Prazo vencido');
+    expect(galleryStatusFilterLabel('prazo_vencido')).toBe('Link expirado');
     expect(galleryStatusFilterLabel('submitted')).toBe('Escolha enviada');
   });
 
@@ -127,12 +127,18 @@ describe('rótulos das telas da agência', () => {
   // Quarta, 23/12/2026, 10:00 em São Paulo.
   const NOW = new Date('2026-12-23T13:00:00Z');
 
-  function deadline(dueIso: string | null, status: GalleryStatus = GalleryStatus.Open, tz = SP) {
+  function deadline(
+    dueIso: string | null,
+    status: GalleryStatus = GalleryStatus.Open,
+    tz = SP,
+    hasReleased = false,
+  ) {
     return galleryDeadlineLabel({
       status,
       selectionDueAt: dueIso === null ? null : new Date(dueIso),
       now: NOW,
       timeZone: tz,
+      hasReleased,
     });
   }
 
@@ -140,7 +146,13 @@ describe('rótulos das telas da agência', () => {
     expect(deadline('2026-12-26T21:00:00Z')).toBe('Prazo: sáb., 26/12, 18:00 · faltam 3 dias');
     expect(deadline('2026-12-24T21:00:00Z')).toBe('Prazo: qui., 24/12, 18:00 · falta 1 dia');
     expect(deadline('2026-12-23T21:00:00Z')).toBe('Prazo: qua., 23/12, 18:00 · termina hoje');
-    expect(deadline('2026-12-22T21:00:00Z')).toBe('Prazo vencido em 22/12');
+    // G.5: vencido = link expirado, com data e hora; com fotos já liberadas (G5-D9), só a escolha.
+    expect(deadline('2026-12-22T21:00:00Z')).toBe(
+      'Link expirado — prazo vencido em ter., 22/12, 18:00',
+    );
+    expect(deadline('2026-12-22T21:00:00Z', GalleryStatus.Open, SP, true)).toBe(
+      'Prazo vencido em ter., 22/12, 18:00 — a escolha travou; as fotos liberadas seguem para baixar',
+    );
     // 02:00 UTC do dia 24 ainda é dia 23 em São Paulo (termina hoje), mas já é 24 em UTC.
     expect(deadline('2026-12-24T02:00:00Z')).toBe('Prazo: qua., 23/12, 23:00 · termina hoje');
     expect(deadline('2026-12-24T02:00:00Z', GalleryStatus.Open, 'UTC')).toBe(
@@ -160,24 +172,21 @@ describe('rótulos das telas da agência', () => {
     }
   });
 
-  it('o tempo da galeria: expirada antes de travada, travada antes de prazo vencido; rascunho e encerrada, nada', () => {
-    const none = { expired: false, deadlinePassed: false, lockedByDeadline: false };
+  it('o tempo da galeria: expirada antes de link expirado, link expirado antes de prazo vencido; rascunho e encerrada, nada', () => {
+    const none = { expired: false, deadlinePassed: false, linkExpired: false };
     expect(galleryTimeLabel(GalleryStatus.Open, none)).toBeNull();
+    expect(
+      galleryTimeLabel(GalleryStatus.Open, { ...none, deadlinePassed: true, linkExpired: true }),
+    ).toBe('Link expirado');
+    // Com fotos já liberadas (G5-D9) o link segue abrindo: só "Prazo vencido".
     expect(galleryTimeLabel(GalleryStatus.Open, { ...none, deadlinePassed: true })).toBe(
       'Prazo vencido',
     );
     expect(
-      galleryTimeLabel(GalleryStatus.Open, {
-        ...none,
-        deadlinePassed: true,
-        lockedByDeadline: true,
-      }),
-    ).toBe('Travada pelo prazo');
-    expect(
       galleryTimeLabel(GalleryStatus.Delivered, {
         expired: true,
         deadlinePassed: true,
-        lockedByDeadline: true,
+        linkExpired: true,
       }),
     ).toBe('Expirada');
     expect(galleryTimeLabel(GalleryStatus.Closed, { ...none, expired: true })).toBeNull();

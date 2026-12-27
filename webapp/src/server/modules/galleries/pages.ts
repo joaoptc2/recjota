@@ -1,11 +1,11 @@
 import 'server-only';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
-import { galleryPolicy, settingPolicy } from '@/server/authz/policies';
+import { galleryPolicy, serviceCatalogItemPolicy, settingPolicy } from '@/server/authz/policies';
 import { assertCan, can, isAgency } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
-import { clients } from '@/server/db/schema';
+import { clients, serviceCatalogItems } from '@/server/db/schema';
 import { ForbiddenError } from '@/server/lib/errors';
 import {
   memoizePerRequest,
@@ -18,7 +18,8 @@ import {
   resolveClientSelection,
 } from '@/server/modules/clients/queries';
 import { activeCommercialTermsOfClients } from '@/server/modules/commercial/billing';
-import { GalleryMode, GalleryStatus } from '@/shared/enums';
+import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
+import { GalleryMode, GalleryPackageSource, GalleryStatus, ServiceUnit } from '@/shared/enums';
 import {
   GALLERY_ROUTES,
   GALLERY_STATUS_BADGES,
@@ -32,16 +33,22 @@ import {
 } from '@/shared/galleries-view';
 import { addCalendarDays, localDateIn } from '@/shared/rules/agency-time';
 import {
+  type CatalogPhotoPackage,
   CONTRACT_PACKAGE_PARAM,
   CONTRACT_PACKAGE_VALUE,
   type ContractGalleryFormValues,
   type ContractGalleryOffer,
+  CUSTOM_PACKAGE_CHOICE,
+  catalogPackageOffer,
   contractGalleryOffer,
   contractGalleryPackage,
+  frozenPackageLabel,
+  galleryPackageChoiceValue,
 } from '@/shared/rules/commercial/gallery-package';
 import { BRASILIA_TIMEZONE, formatIn, localInputToUtc } from '@/shared/rules/datetime';
 import {
   GALLERY_LIMITS,
+  galleryHasReleased,
   selectionCounterText,
   type WatermarkConfig,
 } from '@/shared/rules/galleries';
@@ -120,6 +127,8 @@ function cardOf(row: GalleryListRow, now: Date): GalleryCardView {
       selectionDueAt: row.selectionDueAt,
       now,
       timeZone: row.timeZone,
+      // G5-D9: prazo vencido com fotos liberadas não é link expirado.
+      hasReleased: row.time.deadlinePassed && !row.time.linkExpired,
     }),
     activityLabel: galleryActivityLabel(row.lastActivityAt, row.timeZone),
     containsPatients: row.containsPatients,
@@ -194,8 +203,51 @@ export interface NewGalleryPage {
    * combinado do contrato: …" (passo C12). Só os clientes com `photosIncluded` aparecem.
    */
   contractOffers: Record<string, ContractGalleryOffer>;
-  /** `?pacote=contrato` com o cliente escolhido: o formulário já abre com o combinado (sem JS). */
+  /**
+   * Os valores com que o formulário abre: o pacote do `?pacote=` (sem JS) ou, sem ele, o combinado
+   * do contrato do cliente escolhido, pré-escolhido (G5-D4). `null` = "Personalizado".
+   */
   contractPrefill: ContractGalleryFormValues | null;
+  /** O valor inicial do campo "Pacote". */
+  packageChoice: string;
+  /** Os pacotes de fotos ativos do catálogo (G5-D1). */
+  packageOffers: ContractGalleryOffer[];
+  /** "Comercial › Catálogo" (link só para quem pode cadastrar pacotes). */
+  catalogHref: string | null;
+}
+
+/**
+ * Os pacotes de fotos ativos do catálogo (ESPEC-FASE-5, G.4 `listGalleryPackages`), na ordem do
+ * catálogo: ULID, nome, valor, fotos incluídas e preço da extra. O catálogo é da agência (sem
+ * `client_id`); autoriza `galleryPolicy.create` (quem cria galeria vê os pacotes, mesmo sem o
+ * módulo Comercial).
+ */
+export async function listGalleryPackages(ctx: RequestContext): Promise<CatalogPhotoPackage[]> {
+  assertCan(ctx, galleryPolicy, 'create');
+  const rows = await getDb()
+    .select({
+      ulid: serviceCatalogItems.ulid,
+      name: serviceCatalogItems.name,
+      priceCents: serviceCatalogItems.defaultPriceCents,
+      photosIncluded: serviceCatalogItems.photosIncluded,
+      extraPhotoCents: serviceCatalogItems.extraPhotoCents,
+    })
+    .from(serviceCatalogItems)
+    .where(
+      and(
+        eq(serviceCatalogItems.unit, ServiceUnit.PacoteFotos),
+        isNull(serviceCatalogItems.archivedAt),
+      ),
+    )
+    .orderBy(asc(serviceCatalogItems.position), asc(serviceCatalogItems.id));
+  return rows.flatMap((row) =>
+    row.photosIncluded === null ? [] : [{ ...row, photosIncluded: row.photosIncluded }],
+  );
+}
+
+/** O link "Comercial › Catálogo" do campo "Pacote" (só para quem cadastra itens). */
+function catalogHrefFor(ctx: RequestContext): string | null {
+  return can(ctx, serviceCatalogItemPolicy, 'create') ? COMMERCIAL_ROUTES.catalogNew : null;
 }
 
 /**
@@ -229,8 +281,8 @@ async function contractOffersOf(
   for (const row of rows) {
     const active = terms.get(row.id);
     const pkg = active === undefined ? null : contractGalleryPackage(active.entitlements);
-    if (pkg !== null) {
-      offers[row.ulid] = contractGalleryOffer(pkg);
+    if (active !== undefined && pkg !== null) {
+      offers[row.ulid] = contractGalleryOffer(pkg, active.contractUlid);
     }
   }
   return offers;
@@ -282,15 +334,29 @@ async function getNewGalleryPage(
     ctx,
     selection.options.map((option) => option.ulid),
   );
-  const wantsPackage = first(query[CONTRACT_PACKAGE_PARAM]) === CONTRACT_PACKAGE_VALUE;
+  const packageOffers = (await listGalleryPackages(ctx)).map(catalogPackageOffer);
   const selectedOffer = selectedUlid === null ? undefined : contractOffers[selectedUlid];
+  // `?pacote=`: "contrato" (o atalho de antes), `contrato:<ULID>`, `catalogo:<ULID>` ou
+  // "personalizado". Sem ele, o combinado do contrato do cliente vem pré-escolhido (G5-D4).
+  const wanted = first(query[CONTRACT_PACKAGE_PARAM]);
+  const chosen =
+    wanted === undefined || wanted === CONTRACT_PACKAGE_VALUE
+      ? selectedOffer
+      : wanted === CUSTOM_PACKAGE_CHOICE
+        ? undefined
+        : [...(selectedOffer === undefined ? [] : [selectedOffer]), ...packageOffers].find(
+            (offer) => offer.choice === wanted,
+          );
   return {
     clientOptions: selection.options,
     selectedUlid,
     timeZone,
     defaults: newGalleryDefaults(now, timeZone),
     contractOffers,
-    contractPrefill: wantsPackage && selectedOffer !== undefined ? selectedOffer.values : null,
+    contractPrefill: chosen?.values ?? null,
+    packageChoice: chosen?.choice ?? CUSTOM_PACKAGE_CHOICE,
+    packageOffers,
+    catalogHref: catalogHrefFor(ctx),
   };
 }
 
@@ -310,6 +376,29 @@ export interface GalleryHeaderView {
   counterLabel: string | null;
   itemsLabel: string;
   expiresLabel: string | null;
+  /**
+   * Prazo vencido com a escolha aberta (G5-D7/D8): **Prorrogar prazo** (quem pode compartilhar)
+   * e **Registrar escolha pela agência** no cabeçalho. Nulo fora desse caso.
+   */
+  deadline: {
+    canExtend: boolean;
+    lockVersion: number;
+    /** Sugestão do novo prazo: daqui a 7 dias, às 18:00 do cliente (sem passar da validade). */
+    defaultDueLocal: string;
+    timeZone: string;
+    registerHref: string;
+  } | null;
+}
+
+/** O campo "Pacote" na aba Configurações (G5-D3/D4). */
+export interface GalleryPackagesView {
+  contractOffers: Record<string, ContractGalleryOffer>;
+  packageOffers: ContractGalleryOffer[];
+  /** A origem congelada (opção extra quando o pacote saiu do catálogo ou o contrato mudou). */
+  currentPackage: { value: string; label: string };
+  /** "Pacote Essencial (R$ 1.500,00)" — o que ficou congelado na galeria. */
+  frozenLabel: string | null;
+  catalogHref: string | null;
 }
 
 export interface GalleryPageData {
@@ -317,6 +406,7 @@ export interface GalleryPageData {
   header: GalleryHeaderView;
   /** Logo da marca d'água da agência (para escolher "Logo da agência" na marca). */
   watermarkLogo: { sha256: string } | null;
+  packages: GalleryPackagesView;
 }
 
 async function getGalleryPage(ctx: RequestContext, galleryUlid: string): Promise<GalleryPageData> {
@@ -327,9 +417,44 @@ async function getGalleryPage(ctx: RequestContext, galleryUlid: string): Promise
   const admin = await getGalleryAdmin(ctx, galleryUlid, now);
   const { gallery, client } = admin;
   const watermarkLogo = await readWatermarkLogo();
+  const hasReleased = galleryHasReleased(gallery);
+  const contractOffers = await contractOffersOf(ctx, [client.ulid]);
+  const canCreate = can(ctx, galleryPolicy, 'create');
+  const packageOffers = canCreate ? (await listGalleryPackages(ctx)).map(catalogPackageOffer) : [];
+  const currentChoice = galleryPackageChoiceValue({
+    source: gallery.packageSource,
+    ulid: gallery.packageRefUlid,
+  });
+  const deadlinePassed =
+    gallery.status === GalleryStatus.Open &&
+    gallery.mode === GalleryMode.Selection &&
+    gallery.selectionDueAt !== null &&
+    gallery.selectionDueAt.getTime() <= now.getTime();
+  const suggestedDue = newGalleryDefaults(now, client.timeZone).dueLocal;
   return {
     admin,
     watermarkLogo,
+    packages: {
+      contractOffers,
+      packageOffers,
+      currentPackage: {
+        value: currentChoice,
+        label: frozenPackageLabel({
+          source: gallery.packageSource,
+          name: gallery.packageName,
+          priceCents: gallery.packagePriceCents,
+        }),
+      },
+      frozenLabel:
+        gallery.packageSource === GalleryPackageSource.Custom
+          ? null
+          : frozenPackageLabel({
+              source: gallery.packageSource,
+              name: gallery.packageName,
+              priceCents: gallery.packagePriceCents,
+            }),
+      catalogHref: catalogHrefFor(ctx),
+    },
     header: {
       statusLabel: gallery.statusLabel,
       statusClasses: GALLERY_STATUS_BADGES[gallery.status],
@@ -339,7 +464,17 @@ async function getGalleryPage(ctx: RequestContext, galleryUlid: string): Promise
         selectionDueAt: gallery.selectionDueAt,
         now,
         timeZone: client.timeZone,
+        hasReleased,
       }),
+      deadline: deadlinePassed
+        ? {
+            canExtend: admin.can.share,
+            lockVersion: gallery.lockVersion,
+            defaultDueLocal: suggestedDue,
+            timeZone: client.timeZone,
+            registerHref: GALLERY_ROUTES.show(gallery.ulid, 'escolha'),
+          }
+        : null,
       counterLabel:
         gallery.mode === GalleryMode.Selection && gallery.status !== GalleryStatus.Draft
           ? selectionCounterText({

@@ -843,7 +843,7 @@ e não libera o download ("Peça a um gestor para liberar o download.").
 
 **Onde fica.** "Galerias" no menu da agência lista as galerias, com os filtros
 "Cliente" e "Situação" ("Rascunho", "Aguardando escolha", "Escolha enviada",
-"Entregue", "Encerrada" ou "Prazo vencido") e o botão "Filtrar". A página do
+"Entregue", "Encerrada" ou "Link expirado") e o botão "Filtrar". A página do
 cliente tem a seção "Galerias", com "Nova galeria" e "Ver todas". No "Painel",
 o bloco "Galerias pedindo ação" mostra o que espera a agência
 ([seção 3](#3-painel-da-agência)). A página de cada galeria tem as abas
@@ -856,18 +856,24 @@ o bloco "Galerias pedindo ação" mostra o que espera a agência
    entrega as editadas) ou "Só entrega" (as fotos já vão liberadas para baixar,
    sem escolha). O modo só muda enquanto a galeria é rascunho.
 3. Preencha o "Título" e, se quiser, a "Data da sessão (opcional)".
-4. Em "Mais opções": "Fotos incluídas no pacote" (vazio = sem limite),
-   "Permitir fotos extras" com o "Preço da foto extra (R$)", o "Prazo para
-   escolher", "Quando o prazo vencer" ("Continuar aberta e avisar a agência" ou
-   "Travar a escolha"), "Disponível até" (depois desse dia a galeria sai do ar
-   sozinha), "Tem fotos de paciente" e o "Recado para o cliente (opcional)",
-   que aparece no topo da galeria. O prazo e a validade já vêm preenchidos;
-   as datas seguem o fuso do cliente. Quando o cliente tem contrato assinado
-   com as fotos incluídas ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)),
-   o formulário oferece, por exemplo, "Usar o combinado do contrato: 25 fotos,
-   R$ 40,00 a extra": ele preenche as fotos incluídas, liga as extras e põe o
-   preço; tudo continua editável.
-5. Clique em "Criar galeria".
+4. No modo "Seleção e entrega", escolha o "Pacote": o combinado do contrato
+   assinado do cliente (por exemplo, "Combinado do contrato: 25 fotos, R$ 40,00
+   a extra", que já vem escolhido), um pacote de fotos do catálogo
+   ([seção 19](#19-comercial-orçamentos-contratos-e-assinatura)) ou
+   "Personalizado". Escolher um pacote preenche "Fotos incluídas no pacote"
+   (vazio = sem limite), liga "Permitir fotos extras" e põe o "Preço da foto
+   extra (R$)"; a tela confirma com "Pacote aplicado. Confira os campos
+   abaixo." e tudo continua editável. Sem pacote no catálogo, a tela diz
+   "Nenhum pacote cadastrado. Preencha os campos abaixo ou cadastre pacotes em
+   Comercial › Catálogo." A galeria guarda uma cópia do nome e do valor do
+   pacote: mudar ou arquivar o pacote no catálogo depois não muda a galeria.
+5. Confira o "Prazo para escolher" e "Disponível até" (depois desse dia a
+   galeria sai do ar sozinha); os dois já vêm preenchidos e seguem o fuso do
+   cliente. "Quando o prazo vencer, o link para de abrir. As fotos continuam
+   guardadas e você pode prorrogar o prazo." Marque "Tem fotos de paciente"
+   quando for o caso. Em "Mais opções" fica o "Recado para o cliente
+   (opcional)", que aparece no topo da galeria.
+6. Clique em "Criar galeria".
 
 Galeria com fotos de paciente exige PIN e validade de no máximo 90 dias, e não
 aparece para o "Visualizador do cliente" no portal: foto de paciente é dado de
@@ -959,10 +965,31 @@ o pedido como resolvido e "Marcar como pendente" volta atrás.
    computador (fica disponível por 7 dias); quando estiver pronto, aparece
    "Baixar .zip". "Preparar de novo" monta outra vez.
 
+**Prazo vencido = link expirado.** Quando o "Prazo para escolher" passa sem a
+escolha enviada, o link de cada pessoa e a galeria no portal deixam de abrir;
+nada é apagado (as fotos, as escolhas feitas até ali e os links continuam
+guardados). O cabeçalho da galeria mostra, por exemplo, "Link expirado — prazo
+vencido em sex., 15/01, 18:00", com duas saídas:
+
+- "Prorrogar prazo": escolha o "Novo prazo para escolher" (no fuso do cliente;
+  precisa ser depois de agora e antes de "Disponível até"), deixe marcado
+  "Avisar por e-mail quem decide" para mandar o novo prazo por e-mail e clique
+  em "Prorrogar prazo". O mesmo link volta a abrir, e o aviso no topo da
+  página diz o novo prazo, que o link voltou a abrir e quem foi avisado por
+  e-mail. Se "Disponível até" vier antes do novo prazo, mude "Disponível até"
+  em Configurações › Acesso e prorrogue de novo.
+- "Registrar escolha pela agência": quando o cliente mandou a lista por
+  mensagem (veja **Acompanhar e receber a escolha**).
+
+Se a agência já tinha liberado fotos para baixar, o prazo vencido só trava a
+escolha: as fotos liberadas continuam baixando pelo mesmo link até "Disponível
+até".
+
 **Configurações da galeria.** Na aba "Configurações":
 
 - "Dados da galeria": os mesmos campos da criação; clique em "Salvar
-  configurações".
+  configurações". Acima do formulário aparece o pacote que a galeria guardou,
+  com o valor. Depois que a escolha é enviada, o pacote não muda mais.
 - "Acesso": o PIN (veja acima).
 - "Marca d'água": "Tipo" ("Texto" ou "Logo da agência"), "Texto",
   "Opacidade", "Tamanho" ("Pequeno", "Médio" ou "Grande") e "Marcar também as
@@ -986,7 +1013,10 @@ o pedido como resolvido e "Marcar como pendente" volta atrás.
    tentativas restam antes de uma pausa.
 2. A grade tem os filtros "Todas", "Destaques", "Escolhidas" e "Não
    escolhidas" (quem decide também vê "Sugeridas"). O topo mostra quantas fotos
-   o pacote inclui, quantas já foram escolhidas e o prazo.
+   o pacote inclui, quantas já foram escolhidas e o prazo. Quando a galeria
+   veio de um pacote, uma faixa diz, por exemplo, "Seu pacote Essencial inclui
+   25 fotos. Cada foto extra custa R$ 60,00." (o valor total do pacote nunca
+   aparece para o cliente).
 3. Quem decide toca no coração da foto para incluí-la na escolha; quem só
    sugere toca para sugerir, e quem decide vê as sugestões. Tocar na foto abre
    a foto grande, com as setas para a anterior e a próxima, o X para fechar e
@@ -1016,8 +1046,12 @@ o pedido como resolvido e "Marcar como pendente" volta atrás.
 que fazer: "Galeria não encontrada" (o link chegou cortado: confira se ele veio
 inteiro na mensagem ou mande de novo), "Este link não vale mais" (o link foi
 trocado ou desativado: mande o link novo), "Link bloqueado" (10 PINs errados:
-use "Desbloquear" na aba "Pessoas") ou "Galeria encerrada" (encerrada ou
-passou de "Disponível até": use "Reativar galeria" se for o caso).
+use "Desbloquear" na aba "Pessoas"), "Este link expirou" (o prazo para
+escolher venceu: a tela mostra a data, diz que as fotos continuam guardadas e
+traz o botão para falar com a agência; use "Prorrogar prazo") ou "Galeria
+encerrada" (encerrada ou passou de "Disponível até": use "Reativar galeria" se
+for o caso). No portal, o cartão da galeria com o prazo vencido diz, por
+exemplo, "Prazo encerrado em 15/01 · Fale com a Agência Demo".
 
 ---
 
@@ -1093,7 +1127,14 @@ Gestor só consulta.
    "Todo mês"), as rodadas de revisão, o prazo em dias úteis e a descrição. Na
    unidade "Licença de uso" aparece a "Licença padrão": finalidades, mídias,
    prazo, território e se a agência pode usar no portfólio (deixe desmarcado
-   quando houver imagem de paciente).
+   quando houver imagem de paciente). Na unidade "Pacote de fotos" o preço
+   vira "Valor do pacote (R$)" e aparecem "Fotos incluídas" (de 1 a 1.000,
+   obrigatório) e "Preço da foto extra (R$)" ("Vazio = este pacote não vende
+   fotos extras."). O filtro "Pacotes de fotos" da lista mostra só os pacotes,
+   e a Nova galeria os oferece no campo "Pacote"
+   ([seção 17](#17-galerias-de-fotos)). No orçamento, o item de pacote leva as
+   fotos incluídas e o preço da extra (dá para mudar enquanto é rascunho), e o
+   contrato assinado passa esse combinado para a galeria.
 3. Clique em "Salvar serviço". Para tirar um serviço da lista, abra-o e use
    "Arquivar": os orçamentos que já o usam não mudam.
 

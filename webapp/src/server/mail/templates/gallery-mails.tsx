@@ -5,6 +5,7 @@ import { formatFileSize } from '@/shared/rules/galleries';
 import type { AgencyBranding } from '../branding';
 import type { MailTemplateData } from './definitions';
 import {
+  galleryDeadlineExtendedSentence,
   galleryExpiringSentence,
   galleryReminderHeading,
   galleryReminderSentence,
@@ -272,14 +273,46 @@ export function GalleryReminderMail({
 }) {
   const greeting = firstName(data.recipientName);
   const title = galleryReminderHeading(data.stage);
-  const locked = data.stage === 'after' && data.deadlineRule === 'lock';
+  // G5-D7 (G.5): depois do prazo o link expirou; o e-mail não leva botão nem link.
+  const expired = data.stage === 'after';
   return (
     <MailLayout branding={branding} preview={`${title} · ${branding.name}`}>
       <MailHeading>{title}</MailHeading>
       {greeting !== null && <MailText>Olá, {greeting}.</MailText>}
       <MailText>{galleryReminderSentence(data, branding.name)}</MailText>
+      {!expired && (
+        <MailButton href={data.galleryUrl} color={branding.primaryColor}>
+          Ver as fotos
+        </MailButton>
+      )}
+      <MailText muted>
+        {expired
+          ? 'Qualquer dúvida, responda este e-mail.'
+          : 'Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.'}
+      </MailText>
+      <MailText>{branding.name}</MailText>
+      {!expired && <MailFallbackLink href={data.galleryUrl} />}
+    </MailLayout>
+  );
+}
+
+/** Prazo prorrogado (`gallery-deadline-extended`, sensível: leva o link pessoal). */
+export function GalleryDeadlineExtendedMail({
+  data,
+  branding,
+}: {
+  data: MailTemplateData<'gallery-deadline-extended'>;
+  branding: AgencyBranding;
+}) {
+  const greeting = firstName(data.recipientName);
+  const title = 'Novo prazo para escolher suas fotos';
+  return (
+    <MailLayout branding={branding} preview={`${title} · ${branding.name}`}>
+      <MailHeading>{title}</MailHeading>
+      {greeting !== null && <MailText>Olá, {greeting}.</MailText>}
+      <MailText>{galleryDeadlineExtendedSentence(data, branding.name)}</MailText>
       <MailButton href={data.galleryUrl} color={branding.primaryColor}>
-        {locked ? 'Ver a galeria' : 'Ver as fotos'}
+        Escolher as fotos
       </MailButton>
       <MailText muted>
         Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.

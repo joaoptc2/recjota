@@ -306,6 +306,9 @@ async function writeDraftChildren(
         includedRevisionRounds: item.includedRevisionRounds,
         deliveryBusinessDays: item.deliveryBusinessDays,
         license: item.license,
+        // G5-D6: cópia das fotos incluídas e do preço da extra (só no "Pacote de fotos").
+        photosIncluded: item.photosIncluded,
+        extraPhotoCents: item.extraPhotoCents,
       })),
     );
   }

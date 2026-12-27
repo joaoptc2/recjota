@@ -45,6 +45,8 @@ export const CATALOG_FORM_FIELDS = Object.freeze([
   'billing',
   'includedRevisionRounds',
   'deliveryBusinessDays',
+  'photosIncluded',
+  'extraPhotoPrice',
   'lockVersion',
 ] as const);
 

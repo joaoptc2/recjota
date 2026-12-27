@@ -30,7 +30,11 @@ export type ContractHubFilter =
 /** Contatos: sem filtro = os em negociação (o vazio da ESPEC é "Nenhum contato em negociação"). */
 export type LeadHubFilter = { kind: 'status'; status: LeadStatus } | { kind: 'all' };
 
-export type CatalogHubFilter = { kind: 'active' } | { kind: 'archived' };
+export type CatalogHubFilter =
+  | { kind: 'active' }
+  | { kind: 'archived' }
+  /** Só os pacotes de fotos ativos (ESPEC-FASE-5, G5-D1). */
+  | { kind: 'photo-packages' };
 
 export interface HubFilterOption {
   value: string;
@@ -90,6 +94,7 @@ export const LEAD_FILTER_OPTIONS: readonly HubFilterOption[] = Object.freeze([
 
 export const CATALOG_FILTER_OPTIONS: readonly HubFilterOption[] = Object.freeze([
   { value: '', label: 'Ativos' },
+  { value: 'pacotes', label: 'Pacotes de fotos' },
   { value: 'arquivados', label: 'Arquivados' },
 ]);
 
@@ -110,7 +115,11 @@ export function parseLeadFilter(value: unknown): LeadHubFilter {
 }
 
 export function parseCatalogFilter(value: unknown): CatalogHubFilter {
-  return slug(value) === 'arquivados' ? { kind: 'archived' } : { kind: 'active' };
+  const key = slug(value);
+  if (key === 'arquivados') {
+    return { kind: 'archived' };
+  }
+  return key === 'pacotes' ? { kind: 'photo-packages' } : { kind: 'active' };
 }
 
 /** O valor do `?status=` que a aba entende (desconhecido = ''), para manter o filtro na URL. */

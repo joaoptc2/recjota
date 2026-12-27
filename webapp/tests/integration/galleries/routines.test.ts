@@ -19,8 +19,8 @@ import { runGalleryCleanup, runGalleryRoutines } from '@/server/modules/gallerie
 import { RESTORE_LIST_PATH, writeRestoreList } from '@/server/modules/publishing/restore-list';
 import { resolveStoragePath } from '@/server/storage';
 import {
+  AppModule,
   GalleryClosedReason,
-  GalleryDeadlineRule,
   GalleryDownloadStatus,
   GalleryEventKind,
   GalleryProofStatus,
@@ -284,16 +284,27 @@ describe('lembretes: fila parada, prazo novo e quem entra pelo portal', () => {
 describe('prazo vencido', () => {
   useInlineMail();
 
-  it('avisa a equipe no app uma vez por prazo; com "Travar a escolha" o aviso diz travada; a galeria continua aberta', async () => {
+  it('avisa a equipe (com o módulo Galerias) no app uma vez por prazo; o link expira, nada é apagado e a galeria continua aberta', async () => {
     const owner = await createUser({ role: RoleName.Owner });
     const client = await createClient({ timezone: RECIFE });
+    // Gestora do cliente sem o módulo Galerias (P-D14): não recebe; a com o módulo recebe.
+    await createUser({
+      role: RoleName.Gestor,
+      clients: [client],
+      modules: [AppModule.Conteudo],
+    });
+    const withModule = await createUser({
+      role: RoleName.Gestor,
+      clients: [client],
+      modules: [AppModule.Galerias],
+    });
     const gallery = await createGallery({
       clientId: client.id,
       state: 'published',
       selectionDueAt: new Date('2027-01-15T21:00:00Z'),
-      deadlineRule: GalleryDeadlineRule.Lock,
       createdBy: owner.id,
     });
+    const item = await createGalleryItem({ gallery });
     const now = new Date('2027-01-15T21:30:00Z');
     expect((await routines(now)).deadlines).toBe(1);
     expect((await routines(now)).deadlines).toBe(0);
@@ -301,16 +312,45 @@ describe('prazo vencido', () => {
       .select()
       .from(notifications)
       .where(eq(notifications.type, NotificationType.GalleryDeadlinePassed));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.data).toMatchObject({
-      client_ulid: client.ulid,
-      gallery_ulid: gallery.ulid,
-      locked: true,
-    });
-    expect(await eventsOf(gallery.id, GalleryEventKind.DeadlinePassed)).toHaveLength(1);
+    // A gestora com o módulo e quem criou a galeria; a sem o módulo fica de fora.
+    expect(rows.map((row) => row.notifiableId).sort((a, b) => a - b)).toEqual(
+      [owner.id, withModule.id].sort((a, b) => a - b),
+    );
+    for (const row of rows) {
+      expect(row.data).toMatchObject({ client_ulid: client.ulid, gallery_ulid: gallery.ulid });
+      expect(row.data).not.toHaveProperty('locked');
+    }
+    const events = await eventsOf(gallery.id, GalleryEventKind.DeadlinePassed);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.details).toEqual({ round: gallery.round });
     const after = await galleryRow(gallery.id);
     expect(after.status).toBe(GalleryStatus.Open);
     expect(after.deadlineHandledAt?.toISOString()).toBe(now.toISOString());
+    // Nada é apagado no prazo vencido (G5-D8).
+    const [kept] = await getDb().select().from(galleryItems).where(eq(galleryItems.id, item.id));
+    expect(kept?.id).toBe(item.id);
+  });
+
+  it('o lembrete de 2 dias depois diz que o link expirou e as fotos continuam guardadas, sem botão', async () => {
+    const client = await createClient({ name: 'Clínica Vida', timezone: RECIFE });
+    const gallery = await createGallery({
+      clientId: client.id,
+      state: 'published',
+      selectionDueAt: new Date('2027-01-15T21:00:00Z'),
+    });
+    await createGalleryReviewer({ gallery, email: 'ana@clinica.test' });
+    await getDb()
+      .update(galleries)
+      .set({ deadlineReminderStage: 2, deadlineHandledAt: new Date('2027-01-15T22:00:00Z') })
+      .where(eq(galleries.id, gallery.id));
+    expect((await routines(new Date('2027-01-17T12:00:00Z'))).reminders).toBe(1);
+    const mail = mailsTo('ana@clinica.test').at(-1);
+    expect(mail?.subject).toBe('O prazo para escolher passou — Clínica Vida');
+    expect(mail?.text).toContain(
+      'O prazo para escolher terminou em 15/01. Suas fotos continuam guardadas: fale com a',
+    );
+    expect(mail?.text).toContain('para combinar um novo prazo.');
+    expect(mail?.text).not.toContain('/galeria/');
   });
 });
 

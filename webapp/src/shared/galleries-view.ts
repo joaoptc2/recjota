@@ -51,7 +51,10 @@ export function parseGalleryTab(value: unknown): GalleryTab {
     : 'fotos';
 }
 
-/** Filtro de situação da lista: as situações e o calculado "Prazo vencido". */
+/**
+ * Filtro de situação da lista: as situações e o calculado "Link expirado" (prazo vencido sem a
+ * escolha enviada; ESPEC-FASE-5, G.5). O valor na URL continua `prazo_vencido`.
+ */
 export const GALLERY_DEADLINE_PASSED_FILTER = 'prazo_vencido';
 export type GalleryStatusFilter = GalleryStatus | typeof GALLERY_DEADLINE_PASSED_FILTER;
 
@@ -68,7 +71,7 @@ export function parseGalleryStatusFilter(value: unknown): GalleryStatusFilter | 
 }
 
 export function galleryStatusFilterLabel(filter: GalleryStatusFilter): string {
-  return filter === GALLERY_DEADLINE_PASSED_FILTER ? 'Prazo vencido' : GalleryStatus.label(filter);
+  return filter === GALLERY_DEADLINE_PASSED_FILTER ? 'Link expirado' : GalleryStatus.label(filter);
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +168,7 @@ export function visitorCookieName(reviewerUlid: string): string {
 export interface GalleryStatusBadge {
   status: GalleryStatus;
   label: string;
-  /** "Prazo vencido", "Travada pelo prazo" ou "Expirada" (nulo quando não se aplica). */
+  /** "Link expirado", "Prazo vencido" (com fotos liberadas) ou "Expirada" (nulo quando não se aplica). */
   timeLabel: string | null;
 }
 
@@ -290,15 +293,19 @@ export const GALLERY_STATUS_BADGES: Readonly<Record<GalleryStatus, string>> = Ob
   closed: BADGE_TONES.neutral,
 });
 
-/** Selo dos estados calculados ("Prazo vencido", "Travada pelo prazo", "Expirada"). */
+/** Selo dos estados calculados ("Link expirado", "Prazo vencido", "Expirada"). */
 export const GALLERY_ALERT_BADGE = BADGE_TONES.rose;
 /** Selo neutro de apoio ("Paciente", "Preparando"). */
 export const GALLERY_NEUTRAL_BADGE = BADGE_TONES.neutral;
 
-/** O que o tempo diz da galeria, além da situação; `null` quando nada se aplica. */
+/**
+ * O que o tempo diz da galeria, além da situação; `null` quando nada se aplica. Prazo vencido sem
+ * nada liberado = "Link expirado" (ESPEC-FASE-5, G5-D7); com fotos já liberadas (G5-D9), "Prazo
+ * vencido" (a escolha travou, o link segue aberto para baixar).
+ */
 export function galleryTimeLabel(
   status: GalleryStatus,
-  time: { expired: boolean; deadlinePassed: boolean; lockedByDeadline: boolean },
+  time: { expired: boolean; deadlinePassed: boolean; linkExpired: boolean },
 ): string | null {
   if (status === GalleryStatus.Closed || status === GalleryStatus.Draft) {
     return null;
@@ -306,8 +313,8 @@ export function galleryTimeLabel(
   if (time.expired) {
     return 'Expirada';
   }
-  if (time.lockedByDeadline) {
-    return 'Travada pelo prazo';
+  if (time.linkExpired) {
+    return 'Link expirado';
   }
   return time.deadlinePassed ? 'Prazo vencido' : null;
 }
@@ -323,27 +330,38 @@ function localDay(date: Date, timeZone: string): string {
   return formatIn(date, 'yyyy-MM-dd', timeZone);
 }
 
+/** "sex., 15/01, 18:00": data e hora do prazo no fuso do cliente (cabeçalho, link, e-mail). */
+export function galleryDueDateTimeLabel(selectionDueAt: Date, timeZone: string): string {
+  return `${shortWeekdayDate(selectionDueAt, timeZone)}, ${formatIn(selectionDueAt, 'HH:mm', timeZone)}`;
+}
+
 /**
  * Prazo de escolha no cabeçalho e na lista (F.2.1-F), no fuso do cliente: "Prazo: sex., 15/01,
- * 18:00 · faltam 3 dias", "… · termina hoje", "Prazo vencido em 10/01". Só com a escolha aberta
- * (depois de enviada o prazo não importa mais); sem prazo, `null`.
+ * 18:00 · faltam 3 dias", "… · termina hoje"; vencido, "Link expirado — prazo vencido em sex.,
+ * 15/01, 18:00" (ESPEC-FASE-5, G.5) ou, com fotos já liberadas (G5-D9), "Prazo vencido em … — a
+ * escolha travou…". Só com a escolha aberta (depois de enviada o prazo não importa mais); sem
+ * prazo, `null`.
  */
 export function galleryDeadlineLabel(input: {
   status: GalleryStatus;
   selectionDueAt: Date | null;
   now: Date;
   timeZone: string;
+  hasReleased?: boolean;
 }): string | null {
   const { status, selectionDueAt, now, timeZone } = input;
   if (status !== GalleryStatus.Open || selectionDueAt === null) {
     return null;
   }
   if (selectionDueAt.getTime() <= now.getTime()) {
-    return `Prazo vencido em ${formatIn(selectionDueAt, 'dd/MM', timeZone)}`;
+    const due = galleryDueDateTimeLabel(selectionDueAt, timeZone);
+    return input.hasReleased === true
+      ? GALLERY_MESSAGES.agencyDeadlineReleased(due)
+      : GALLERY_MESSAGES.agencyLinkExpired(due);
   }
   const days = calendarDaysBetween(localDay(now, timeZone), localDay(selectionDueAt, timeZone));
   const remaining = days <= 0 ? 'termina hoje' : days === 1 ? 'falta 1 dia' : `faltam ${days} dias`;
-  return `Prazo: ${shortWeekdayDate(selectionDueAt, timeZone)}, ${formatIn(selectionDueAt, 'HH:mm', timeZone)} · ${remaining}`;
+  return `Prazo: ${galleryDueDateTimeLabel(selectionDueAt, timeZone)} · ${remaining}`;
 }
 
 /** "ESCOLHA ENVIADA · RODADA 2" (a rodada só aparece a partir da segunda escolha ou enviada). */
@@ -456,7 +474,7 @@ export function galleryViewerHref(
 export type GalleryViewerMode =
   /** Aberta: o coração e o envio funcionam. */
   | 'selecting'
-  /** Aberta, mas o prazo venceu com "Travar a escolha": só leitura. */
+  /** Aberta, mas o prazo venceu com fotos já liberadas (G5-D9): só leitura e download. */
   | 'locked'
   /** Escolha enviada: só leitura até a agência reabrir ou liberar. */
   | 'submitted'
@@ -517,6 +535,11 @@ export interface GalleryViewerData {
   deciderName: string;
   /** Faixa do topo: "25 fotos" e "R$ 40,00" (nulos sem pacote ou sem extras). */
   packageIncluded: string | null;
+  /**
+   * "Seu pacote Essencial inclui 25 fotos. Cada foto extra custa R$ 60,00." (ESPEC-FASE-5, G.5):
+   * o nome congelado do pacote, sem o valor total (G5-D4); nulo sem limite de fotos.
+   */
+  packageBanner: string | null;
   extraPrice: string | null;
   /** "sex., 15/01, 18:00" (só com a escolha aberta). */
   dueText: string | null;
@@ -567,7 +590,7 @@ export function galleryViewerEyebrow(itemCount: number): string {
 
 /** "sex., 15/01, 18:00": o prazo da faixa do topo, no fuso do cliente. */
 export function galleryViewerDueText(selectionDueAt: Date, timeZone: string): string {
-  return `${shortWeekdayDate(selectionDueAt, timeZone)}, ${formatIn(selectionDueAt, 'HH:mm', timeZone)}`;
+  return galleryDueDateTimeLabel(selectionDueAt, timeZone);
 }
 
 /**
@@ -619,7 +642,7 @@ export function localSelectionSummary(
 
 /** Título da tela indisponível do link (o texto vem de `GALLERY_MESSAGES`). */
 export function galleryUnavailableTitle(
-  state: 'not_found' | 'revoked' | 'expired' | 'closed' | 'locked',
+  state: 'not_found' | 'revoked' | 'expired' | 'closed' | 'locked' | 'deadline_expired',
 ): string {
   switch (state) {
     case 'not_found':
@@ -628,6 +651,8 @@ export function galleryUnavailableTitle(
       return 'Este link não vale mais';
     case 'locked':
       return 'Link bloqueado';
+    case 'deadline_expired':
+      return GALLERY_MESSAGES.deadlineExpiredTitle;
     default:
       return 'Galeria encerrada';
   }

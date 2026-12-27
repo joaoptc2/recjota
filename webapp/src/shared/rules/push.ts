@@ -116,13 +116,19 @@ export function galleryDeadlinePassedPush(input: {
   galleryTitle: string;
   galleryUlid: string;
   round: number;
-  locked: boolean;
+  /** "15/01": o dia do prazo no fuso do cliente. */
+  dueLabel: string;
+  /**
+   * O link expirou (G5-D7)? Com fotos já liberadas (G5-D9) o link segue abrindo e só a escolha
+   * trava.
+   */
+  linkExpired: boolean;
 }): PushMessage {
   return message(
-    `Prazo de escolha vencido — ${input.clientName}`,
-    input.locked
-      ? `"${input.galleryTitle}": a escolha travou. Registre a escolha pela agência ou dê um novo prazo nas configurações da galeria.`
-      : `"${input.galleryTitle}" continua aberta sem a escolha enviada. Lembre o cliente pelo WhatsApp.`,
+    `Prazo de escolha vencido — ${input.galleryTitle}`,
+    input.linkExpired
+      ? `O link de ${input.clientName} expirou: prazo vencido em ${input.dueLabel}. As fotos continuam guardadas. Prorrogue o prazo ou registre a escolha.`
+      : `O prazo de ${input.clientName} venceu em ${input.dueLabel}: a escolha travou e as fotos liberadas seguem para baixar. Prorrogue o prazo ou registre a escolha.`,
     GALLERY_ROUTES.show(input.galleryUlid, 'atividade'),
     `galeria-prazo-${input.galleryUlid}-r${input.round}`,
   );

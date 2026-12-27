@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import { GalleryCommentShortcut } from '../enums/gallery-comment-shortcut';
-import { GalleryDeadlineRule } from '../enums/gallery-deadline-rule';
 import { GalleryMode } from '../enums/gallery-mode';
+import { GalleryPackageSource } from '../enums/gallery-package-source';
 import { GalleryReviewerRole } from '../enums/gallery-reviewer-role';
 import { parseDayKey } from '../rules/calendar';
+import {
+  type GalleryPackageChoice,
+  parseGalleryPackageChoice,
+} from '../rules/commercial/gallery-package';
 import {
   GALLERY_LIMITS,
   GALLERY_MESSAGES,
@@ -33,7 +37,8 @@ export const GALLERY_FORM_FIELDS = Object.freeze({
   allowExtras: 'allowExtras',
   extraPrice: 'extraPrice',
   dueLocal: 'dueLocal',
-  deadlineRule: 'deadlineRule',
+  /** "Pacote" (G5-D4): `personalizado`, `catalogo:<ULID>` ou `contrato:<ULID>`. */
+  package: 'package',
   expiresOn: 'expiresOn',
   containsPatients: 'containsPatients',
   message: 'message',
@@ -243,10 +248,24 @@ const extraPrice = z
   });
 
 const mode = z.enum(GalleryMode.values, { error: GALLERY_MESSAGES.invalidChoice });
-const deadlineRule = z
-  .enum(GalleryDeadlineRule.values, { error: GALLERY_MESSAGES.invalidChoice })
+
+/**
+ * Campo "Pacote" (ESPEC-FASE-5, G5-D4): de onde vêm os números. O servidor relê o pacote (catálogo
+ * `FOR SHARE`; contrato do mesmo cliente) e congela nome e valor; os números da galeria continuam
+ * vindo dos campos (G5-D3). Ausente = "Personalizado".
+ */
+const packageChoice = z
+  .string()
   .optional()
-  .transform((value) => value ?? GalleryDeadlineRule.KeepOpen);
+  .nullable()
+  .transform((value, context): GalleryPackageChoice => {
+    const parsed = parseGalleryPackageChoice(value);
+    if (parsed === null) {
+      context.addIssue({ code: 'custom', message: GALLERY_MESSAGES.invalidChoice });
+      return z.NEVER;
+    }
+    return parsed;
+  });
 
 /**
  * Campos da galeria (criar e configurar). No modo "Só entrega" não há escolha: pacote, extras e
@@ -265,7 +284,7 @@ const galleryFields = {
   allowExtras: checkbox,
   extraPrice,
   dueLocal: optionalLocalDateTime,
-  deadlineRule,
+  package: packageChoice,
   expiresOn: optionalDay,
   containsPatients: checkbox,
   message: optionalText(GALLERY_LIMITS.messageMax, GALLERY_MESSAGES.messageTooLong),
@@ -277,11 +296,24 @@ type GalleryFieldsOutput = {
   allowExtras: boolean;
   extraPrice: number | null;
   dueLocal: string | null;
+  package: GalleryPackageChoice;
 };
+
+const CUSTOM_PACKAGE: GalleryPackageChoice = Object.freeze({
+  source: GalleryPackageSource.Custom,
+  ulid: null,
+});
 
 function normalizeSelection<T extends GalleryFieldsOutput>(data: T): T {
   if (data.mode === GalleryMode.Delivery) {
-    return { ...data, includedCount: null, allowExtras: false, extraPrice: null, dueLocal: null };
+    return {
+      ...data,
+      includedCount: null,
+      allowExtras: false,
+      extraPrice: null,
+      dueLocal: null,
+      package: CUSTOM_PACKAGE,
+    };
   }
   if (data.includedCount === null || !data.allowExtras) {
     return {
@@ -533,6 +565,21 @@ export const reopenSelectionSchema = z.object({
   ),
   newDueLocal: optionalLocalDateTime,
 });
+
+/**
+ * "Prorrogar prazo" (ESPEC-FASE-5, G5-D8): o novo prazo é obrigatório e vem do `datetime-local`;
+ * a conversão para UTC (no fuso do cliente) e a regra "depois de agora" ficam no caso de uso.
+ */
+export const extendDeadlineSchema = z.object({
+  galleryUlid: ref(),
+  newDueLocal: optionalLocalDateTime.refine((value) => value !== null, {
+    error: GALLERY_MESSAGES.extendDueRequired,
+    abort: true,
+  }),
+  notify: checkbox,
+  lockVersion: version(GALLERY_MESSAGES.staleForm),
+});
+export type ExtendDeadlineData = z.output<typeof extendDeadlineSchema>;
 
 /** "Registrar escolha pela agência" (a lista colada já virou ULIDs por `parsePastedSelection`). */
 export const registerSelectionSchema = z.object({

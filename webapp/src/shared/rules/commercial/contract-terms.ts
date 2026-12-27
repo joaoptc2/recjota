@@ -47,6 +47,18 @@ export const PENALTY_KINDS = Object.freeze([
 ] as const);
 export type PenaltyKind = (typeof PENALTY_KINDS)[number];
 
+/**
+ * O pacote de fotos do contrato (ESPEC-FASE-5, G5-D6): cópia do item "Pacote de fotos" do orçamento
+ * aceito (nome, fotos incluídas e preço da extra), em qualquer contrato (de projeto ou mensal). A
+ * Nova galeria lê daqui primeiro (`entitlementsFromTerms`). Contratos assinados antes não têm o
+ * campo (o JSON congelado não muda).
+ */
+export interface ContractPhotoPackage {
+  name: string;
+  photosIncluded: number;
+  extraPhotoCents: number | null;
+}
+
 export interface ContractTerms {
   scopeSummary: string;
   monthly: {
@@ -88,6 +100,8 @@ export interface ContractTerms {
   /** Reter entregas por atraso: `false` por padrão; só por ação manual (CTR-05). */
   retainDeliverablesOnDefault: boolean;
   forum: { cityUf: string; consumerDomicileException: boolean };
+  /** Pacote de fotos (G5-D6); ausente ou nulo sem o item "Pacote de fotos". */
+  photoPackage?: ContractPhotoPackage | null;
 }
 
 export const CONTRACT_TERMS_LIMITS = Object.freeze({
@@ -134,6 +148,30 @@ export interface AcceptedItem {
   includedRevisionRounds: number | null;
   deliveryBusinessDays: number | null;
   license: LicenseTerms | null;
+  /** Só no item "Pacote de fotos" (G5-D6; `quote_items.photos_included`). */
+  photosIncluded?: number | null;
+  extraPhotoCents?: number | null;
+}
+
+/**
+ * O pacote de fotos do contrato a partir do orçamento aceito (G5-D6): o primeiro item "Pacote de
+ * fotos" com fotos incluídas; sem ele, `null` (o contrato não ganha o campo).
+ */
+export function contractPhotoPackage(items: readonly AcceptedItem[]): ContractPhotoPackage | null {
+  const item = items.find(
+    (candidate) =>
+      candidate.unit === 'pacote_fotos' &&
+      candidate.photosIncluded !== null &&
+      candidate.photosIncluded !== undefined,
+  );
+  if (item === undefined || item.photosIncluded === null || item.photosIncluded === undefined) {
+    return null;
+  }
+  return {
+    name: item.name,
+    photosIncluded: item.photosIncluded,
+    extraPhotoCents: item.extraPhotoCents ?? null,
+  };
 }
 
 export interface ContractDefaultsInput {
@@ -181,6 +219,7 @@ export function defaultContractTerms(input: ContractDefaultsInput): ContractTerm
     .map((item) => item.deliveryBusinessDays)
     .filter((value): value is number => value !== null);
   const licenseItem = input.items.find((item) => item.unit === 'licenca_uso' && item.license);
+  const photoPackage = contractPhotoPackage(input.items);
   return {
     scopeSummary: scopeSummaryFromItems(input.items),
     monthly:
@@ -231,6 +270,8 @@ export function defaultContractTerms(input: ContractDefaultsInput): ContractTerm
     termination: { noticeDays: 30, penaltyKind: 'sem_multa', penaltyValue: null },
     retainDeliverablesOnDefault: false,
     forum: { cityUf: input.settings.forumCityUf, consumerDomicileException: true },
+    // Só com o item "Pacote de fotos": sem ele o JSON fica como antes (mesmos bytes nas cláusulas).
+    ...(photoPackage === null ? {} : { photoPackage }),
   };
 }
 

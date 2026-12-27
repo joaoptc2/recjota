@@ -136,6 +136,13 @@ function scopeClause(terms: ContractTerms): string {
       );
     }
   }
+  // Pacote de fotos (ESPEC-FASE-5, G5-D6): só nos contratos com o item; os de antes não mudam.
+  const photoPackage = terms.photoPackage ?? null;
+  if (photoPackage !== null) {
+    lines.push(
+      `O pacote de fotos "${photoPackage.name}" inclui ${plural(photoPackage.photosIncluded, 'foto tratada', 'fotos tratadas')}${photoPackage.extraPhotoCents !== null ? `; cada foto extra custa ${formatBrl(photoPackage.extraPhotoCents)}` : ''}.`,
+    );
+  }
   lines.push('Serviços fora deste escopo são orçados à parte, por escrito, antes de começar.');
   return lines.join('\n');
 }

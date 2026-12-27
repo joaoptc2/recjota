@@ -171,7 +171,6 @@ describe('lembretes do prazo e aviso de validade (Fase 2, F.9)', () => {
     galleryUlid: '01JD0000000000000000000GA1',
     stage: 'before' as const,
     dueAt: '2027-01-15T21:00:00.000Z',
-    deadlineRule: 'keep_open' as const,
     timezone: 'America/Sao_Paulo',
     galleryUrl: 'http://localhost:3000/galeria/TOKENSECRETO',
   };
@@ -187,18 +186,47 @@ describe('lembretes do prazo e aviso de validade (Fase 2, F.9)', () => {
     expect(today.subject).toBe('Hoje é o último dia para escolher — Clínica Vida');
     expect(today.text).toContain('o prazo termina em 15/01/2027 18:00');
 
+    // ESPEC-FASE-5, G.5: o link expirou; nada foi apagado; sem botão nem link.
     const after = renderMail('gallery-reminder', { ...REMINDER, stage: 'after' }, BRANDING);
     expect(after.subject).toBe('O prazo para escolher passou — Clínica Vida');
-    expect(after.text).toContain('A galeria continua aberta');
-    const locked = renderMail(
+    expect(after.text).toContain(
+      'O prazo para escolher terminou em 15/01. Suas fotos continuam guardadas: fale com a RecJota para combinar um novo prazo.',
+    );
+    expect(after.text).not.toContain('TOKENSECRETO');
+    expect(after.html).not.toContain('TOKENSECRETO');
+    // Um job antigo na fila, com o campo `deadlineRule`, ainda renderiza.
+    const legacy = renderMail(
       'gallery-reminder',
-      { ...REMINDER, stage: 'after', deadlineRule: 'lock' },
+      { ...REMINDER, stage: 'after', deadlineRule: 'lock' } as unknown as typeof REMINDER,
       BRANDING,
     );
-    expect(locked.text).toContain('A RecJota vai finalizar a escolha com você.');
+    expect(legacy.text).toBe(after.text);
 
     expect(mailTemplates['gallery-reminder'].sensitive).toBe(true);
     expect(() => prepareMail('gallery-reminder', 'ana@clinica.test', REMINDER)).toThrow(
+      MissingClientMarkerError,
+    );
+  });
+
+  it('prazo prorrogado (G5-D8): assunto da ESPEC, o novo prazo no fuso e o mesmo link; sensível e do cliente', () => {
+    const DATA = {
+      recipientName: 'Dra. Ana Souza',
+      clientName: 'Clínica Vida',
+      galleryTitle: 'Sessão dezembro',
+      galleryUlid: '01JD0000000000000000000GA1',
+      dueAt: '2027-01-22T21:00:00.000Z',
+      timezone: 'America/Sao_Paulo',
+      galleryUrl: 'http://localhost:3000/galeria/TOKENSECRETO',
+    };
+    const mail = renderMail('gallery-deadline-extended', DATA, BRANDING);
+    expect(mail.subject).toBe('Novo prazo para escolher suas fotos — Clínica Vida');
+    expect(mail.text).toContain('Olá, Dra.');
+    expect(mail.text).toContain(
+      'A RecJota deu um novo prazo para escolher as fotos de "Sessão dezembro": até sex., 22/01, 18:00. O mesmo link voltou a abrir.',
+    );
+    expect(mail.html).toContain('href="http://localhost:3000/galeria/TOKENSECRETO"');
+    expect(mailTemplates['gallery-deadline-extended'].sensitive).toBe(true);
+    expect(() => prepareMail('gallery-deadline-extended', 'ana@clinica.test', DATA)).toThrow(
       MissingClientMarkerError,
     );
   });

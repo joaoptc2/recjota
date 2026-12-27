@@ -114,7 +114,7 @@ describe('telas das galerias da agência', () => {
     await resetRedis();
   });
 
-  it('lista: o gestor vê só as galerias dos clientes dele; "Prazo vencido" filtra as abertas com o prazo passado', async () => {
+  it('lista: o gestor vê só as galerias dos clientes dele; "Link expirado" filtra as abertas com o prazo passado', async () => {
     const acme = await createClient({ name: 'Acme Café' });
     const bonsai = await createClient({ name: 'Bonsai Studio' });
     const gestor = await createUser({ role: RoleName.Gestor, clients: [acme] });
@@ -133,7 +133,7 @@ describe('telas das galerias da agência', () => {
     expect(all).toContain('Ensaio atrasado');
     expect(all).not.toContain('Ensaio de outro cliente');
     expect(all).toContain('Nova galeria');
-    expect(all).toContain('Prazo vencido');
+    expect(all).toContain('Link expirado');
 
     const overdue = await markup(list({ status: 'prazo_vencido' }));
     expect(overdue).toContain('Ensaio atrasado');

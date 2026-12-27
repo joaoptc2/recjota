@@ -14,6 +14,27 @@ import { defaultLicenseTerms, type LicenseTerms } from './license';
  * descrição, e a agência ajusta a sua.
  */
 
+/**
+ * Pacote de fotos do catálogo (ESPEC-FASE-5, G5-D1): fotos incluídas de 1 a 1.000 (obrigatório) e
+ * preço da foto extra de R$ 0,00 a R$ 10.000,00 (opcional: vazio = o pacote não vende extras). Os
+ * mesmos limites estão no CHECK `*_photo_package_check` da migration 0021.
+ */
+export const PHOTO_PACKAGE_LIMITS = Object.freeze({
+  photosMin: 1,
+  photosMax: 1000,
+  extraPhotoMaxCents: 1_000_000,
+});
+
+export const PHOTO_PACKAGE_MESSAGES = Object.freeze({
+  photosRequired: 'Informe quantas fotos o pacote inclui (de 1 a 1.000).',
+  extraTooHigh: 'O preço da foto extra passa de R$ 10.000,00. Confira o valor.',
+});
+
+/** Unidade que leva fotos incluídas e preço da foto extra. */
+export function isPhotoPackageUnit(unit: ServiceUnit): boolean {
+  return unit === ServiceUnit.PacoteFotos;
+}
+
 export interface SuggestedCatalogItem {
   name: string;
   description: string;
@@ -121,6 +142,24 @@ export function catalogPriceLabel(item: {
     return `${price} por mês`;
   }
   return `${price} por ${catalogUnitLabel(item.unit, item.unitLabel).toLocaleLowerCase('pt-BR')}`;
+}
+
+/**
+ * "Pacote de fotos · 25 fotos · extra R$ 60,00" (ou "· sem extras"): a linha da lista do catálogo
+ * para o pacote de fotos (G5-D1). `null` para as outras unidades.
+ */
+export function catalogPhotoPackageLabel(item: {
+  unit: ServiceUnit;
+  photosIncluded: number | null;
+  extraPhotoCents: number | null;
+}): string | null {
+  if (!isPhotoPackageUnit(item.unit) || item.photosIncluded === null) {
+    return null;
+  }
+  const photos = item.photosIncluded === 1 ? '1 foto' : `${item.photosIncluded} fotos`;
+  const extra =
+    item.extraPhotoCents === null ? 'sem extras' : `extra ${formatBrl(item.extraPhotoCents)}`;
+  return `${ServiceUnit.label(ServiceUnit.PacoteFotos)} · ${photos} · ${extra}`;
 }
 
 /** Detalhes curtos do serviço: rodadas e prazo, quando informados. */

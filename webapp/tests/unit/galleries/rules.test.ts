@@ -11,6 +11,7 @@ import {
   GALLERY_LIMITS,
   GALLERY_MESSAGES,
   galleryDatesProblems,
+  galleryHasReleased,
   galleryTimeState,
   isSelectionLocked,
   lightroomList,
@@ -152,14 +153,13 @@ describe('prazo, validade e travas', () => {
     status: 'open' as const,
     selectionDueAt: new Date('2026-12-24T02:59:59Z'),
     expiresAt: new Date('2027-03-20T02:59:59Z'),
-    deadlineRule: 'keep_open' as const,
   };
 
   it('aberta e no prazo: nada vencido; prazo nos próximos 3 dias = "prazos" do painel', () => {
     expect(galleryTimeState(base)).toEqual({
       expired: false,
       deadlinePassed: false,
-      lockedByDeadline: false,
+      linkExpired: false,
       dueSoon: false,
     });
     expect(
@@ -168,19 +168,21 @@ describe('prazo, validade e travas', () => {
     expect(isSelectionLocked(base)).toBe(false);
   });
 
-  it('prazo vencido: "continuar aberta" não trava; "travar a escolha" trava', () => {
+  it('prazo vencido (G5-D7): a escolha trava e o link expira; com fotos já liberadas (G5-D9) só a escolha trava', () => {
     const passed = { ...base, selectionDueAt: new Date('2026-12-20T14:59:59Z') };
-    expect(galleryTimeState(passed)).toMatchObject({
-      deadlinePassed: true,
-      lockedByDeadline: false,
-    });
-    expect(isSelectionLocked(passed)).toBe(false);
-    const locked = { ...passed, deadlineRule: 'lock' as const };
-    expect(galleryTimeState(locked)).toMatchObject({
-      deadlinePassed: true,
-      lockedByDeadline: true,
-    });
-    expect(isSelectionLocked(locked)).toBe(true);
+    expect(galleryTimeState(passed)).toMatchObject({ deadlinePassed: true, linkExpired: true });
+    expect(isSelectionLocked(passed)).toBe(true);
+    const released = { ...passed, hasReleased: true };
+    expect(galleryTimeState(released)).toMatchObject({ deadlinePassed: true, linkExpired: false });
+    expect(isSelectionLocked(released)).toBe(true);
+    // No segundo exato do prazo já venceu; sem prazo, nunca expira por prazo.
+    expect(galleryTimeState({ ...base, selectionDueAt: now }).linkExpired).toBe(true);
+    expect(galleryTimeState({ ...base, selectionDueAt: null }).linkExpired).toBe(false);
+  });
+
+  it('galleryHasReleased: só depois da primeira liberação (release_version > 0)', () => {
+    expect(galleryHasReleased({ releaseVersion: 0 })).toBe(false);
+    expect(galleryHasReleased({ releaseVersion: 1 })).toBe(true);
   });
 
   it('expirada trava; enviada, entregue, encerrada e rascunho também; prazo só conta na aberta', () => {
@@ -324,9 +326,31 @@ describe('acesso do visitante pelo link', () => {
     linkRevokedAt: null,
     lockedAt: null,
     expiresAt: new Date('2027-01-01T00:00:00Z'),
+    selectionDueAt: null,
+    mode: 'selection' as const,
+    hasReleased: false,
     pinRequired: false,
     sessionValid: false,
   };
+
+  it('prazo vencido (G5-D7): "deadline_expired" depois de encerrado e antes de travado/PIN; nunca na entrega nem com fotos liberadas', () => {
+    const due = new Date(now.getTime() - 1000);
+    const passed = { ...ok, selectionDueAt: due };
+    expect(visitorAccessState(passed)).toBe('deadline_expired');
+    expect(visitorAccessState({ ...passed, lockedAt: now, pinRequired: true })).toBe(
+      'deadline_expired',
+    );
+    expect(visitorAccessState({ ...passed, linkRevokedAt: now })).toBe('revoked');
+    expect(visitorAccessState({ ...passed, expiresAt: now })).toBe('expired');
+    expect(visitorAccessState({ ...passed, galleryStatus: 'closed' })).toBe('closed');
+    expect(visitorAccessState({ ...passed, found: false })).toBe('not_found');
+    expect(visitorAccessState({ ...passed, hasReleased: true })).toBe('ok');
+    expect(visitorAccessState({ ...passed, mode: 'delivery' })).toBe('ok');
+    expect(visitorAccessState({ ...passed, galleryStatus: 'submitted' })).toBe('ok');
+    expect(visitorAccessState({ ...ok, selectionDueAt: new Date(now.getTime() + 60_000) })).toBe(
+      'ok',
+    );
+  });
 
   it('na ordem: inexistente → revogado → vencido → encerrado → travado → PIN', () => {
     expect(visitorAccessState(ok)).toBe('ok');

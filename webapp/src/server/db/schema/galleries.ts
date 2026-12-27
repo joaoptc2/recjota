@@ -13,7 +13,6 @@ import {
 } from 'drizzle-orm/pg-core';
 import { GalleryClosedReason } from '../../../shared/enums/gallery-closed-reason';
 import { GalleryCommentShortcut } from '../../../shared/enums/gallery-comment-shortcut';
-import { GalleryDeadlineRule } from '../../../shared/enums/gallery-deadline-rule';
 import { GalleryDownloadStatus } from '../../../shared/enums/gallery-download-status';
 import { GalleryEventKind } from '../../../shared/enums/gallery-event-kind';
 import { GalleryItemKind } from '../../../shared/enums/gallery-item-kind';
@@ -81,12 +80,13 @@ export const galleries = pgTable(
     allowExtras: boolean('allow_extras').notNull().default(true),
     /** Preço da foto extra, em centavos (obrigatório no Zod com extras e pacote). */
     extraPriceCents: bigint('extra_price_cents', { mode: 'number' }),
+    /**
+     * Prazo de escolha. Vencido sem a escolha enviada, o link e o portal mostram "Este link
+     * expirou" (ESPEC-FASE-5, G5-D7; a coluna `deadline_rule` saiu na 0022) e nada é apagado.
+     */
     selectionDueAt: timestamptz('selection_due_at'),
     /** "Disponível até". */
     expiresAt: timestamptz('expires_at'),
-    deadlineRule: text('deadline_rule', { enum: GalleryDeadlineRule.values })
-      .notNull()
-      .default(GalleryDeadlineRule.KeepOpen),
     containsPatients: boolean('contains_patients').notNull().default(false),
     /** PIN de 6 dígitos cifrado (`encryptSecret`); nunca sai em tela de cliente, log ou exportação. */
     pinEncrypted: text('pin_encrypted'),
@@ -160,7 +160,6 @@ export const galleries = pgTable(
     enumCheck('galleries', t.mode, GalleryMode.values),
     enumCheck('galleries', t.status, GalleryStatus.values),
     enumCheck('galleries', t.statusBeforeClose, GalleryStatus.values),
-    enumCheck('galleries', t.deadlineRule, GalleryDeadlineRule.values),
     enumCheck('galleries', t.closedReason, GalleryClosedReason.values),
     enumCheck('galleries', t.packageSource, GalleryPackageSource.values),
     index('galleries_package_catalog_item_id_index').on(t.packageCatalogItemId),

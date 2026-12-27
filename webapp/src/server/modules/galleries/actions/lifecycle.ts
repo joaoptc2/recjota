@@ -1,25 +1,41 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { auditWebappChange } from '@/server/audit/webapp';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
-import { withTransaction } from '@/server/db/client';
+import { getDb, withTransaction } from '@/server/db/client';
 import { galleries } from '@/server/db/schema';
 import { ConflictError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
 import { parseInput } from '@/server/lib/validation';
 import { getStorage } from '@/server/storage';
-import { GalleryClosedReason, GalleryEventKind, GalleryStatus } from '@/shared/enums';
+import {
+  GalleryClosedReason,
+  GalleryEventKind,
+  GalleryMode,
+  GalleryReviewerRole,
+  GalleryStatus,
+} from '@/shared/enums';
+import { galleryDueDateTimeLabel } from '@/shared/galleries-view';
+import { formatIn } from '@/shared/rules/datetime';
 import { GALLERY_MESSAGES, galleryDatesProblems } from '@/shared/rules/galleries';
 import {
   deleteGallerySchema,
+  extendDeadlineSchema,
   galleryRefSchema,
   reactivateGallerySchema,
 } from '@/shared/schemas/galleries';
 import { recordGalleryActivity, recordGalleryEvent } from '../activity';
+import { audienceLabel, galleryAudience, sendAudienceMail } from '../notify';
 import { enqueueGalleryProofs, galleryStorageFolder, itemsNeedingProof } from '../proofs';
 import { assertClientActive, type GalleryRow, lockGallery } from '../records';
 import { transitionGallery } from '../transition';
-import { clientTimeZone, expiresAtFromDay, galleryForAction, sameInstant } from './shared';
+import {
+  clientTimeZone,
+  dueAtFromLocal,
+  expiresAtFromDay,
+  galleryForAction,
+  sameInstant,
+} from './shared';
 
 /** Só o rascunho e a encerrada podem ser excluídas de vez. */
 const DELETABLE: readonly GalleryStatus[] = [GalleryStatus.Draft, GalleryStatus.Closed];
@@ -135,6 +151,123 @@ export async function reactivateGallery(
     logger,
   });
   return { gallery, message: GALLERY_MESSAGES.reactivated };
+}
+
+/** Situações em que a escolha já foi enviada: não há prazo para prorrogar. */
+const ALREADY_SUBMITTED: readonly GalleryStatus[] = [
+  GalleryStatus.Submitted,
+  GalleryStatus.Delivered,
+];
+
+/**
+ * "Prorrogar prazo" (ESPEC-FASE-5, G5-D8 e G.4, `extendSelectionDeadline`):
+ *
+ * - `galleryPolicy.extendDeadline` (= `share`); trava a galeria e confere a versão da tela (409);
+ * - só galeria de seleção **aberta**: escolha já enviada → 409 "A escolha já foi enviada…";
+ *   rascunho, encerrada ou só entrega → 409 com o próximo passo;
+ * - o novo prazo (no fuso do cliente) precisa ser depois de agora e antes de "Disponível até"
+ *   (422 no campo, com o que fazer);
+ * - grava o prazo, zera os lembretes (`deadline_reminder_stage`) e o aviso de vencido
+ *   (`deadline_handled_at`), `lock_version + 1`, e o evento `deadline_extended {de, para}`. O
+ *   mesmo link volta a abrir (o token não muda);
+ * - depois do commit, com "Avisar por e-mail", `gallery-deadline-extended` a quem decide e tem
+ *   e-mail (Redis fora não desfaz a prorrogação: só o log).
+ */
+export async function extendSelectionDeadline(
+  ctx: RequestContext,
+  input: unknown,
+  now: Date = new Date(),
+): Promise<{ gallery: GalleryRow; message: string }> {
+  const data = parseInput(extendDeadlineSchema, input);
+  const found = await galleryForAction(ctx, data.galleryUlid, 'extendDeadline');
+  const actor = requireContextUser(ctx);
+  const { gallery, client, timeZone } = await withTransaction(async (tx) => {
+    const before = await lockGallery(tx, found.id);
+    const lockedClient = await assertClientActive(tx, before.clientId);
+    if (ALREADY_SUBMITTED.includes(before.status)) {
+      throw new ConflictError(GALLERY_MESSAGES.extendAlreadySubmitted);
+    }
+    if (before.status !== GalleryStatus.Open || before.mode !== GalleryMode.Selection) {
+      throw new ConflictError(GALLERY_MESSAGES.extendNotOpen);
+    }
+    if (before.lockVersion !== data.lockVersion) {
+      throw new ConflictError(GALLERY_MESSAGES.staleForm);
+    }
+    const zone = clientTimeZone(lockedClient);
+    const dueAt = dueAtFromLocal(data.newDueLocal, zone, 'newDueLocal');
+    if (dueAt === null) {
+      throw ValidationError.field('newDueLocal', GALLERY_MESSAGES.extendDueRequired);
+    }
+    if (dueAt.getTime() <= now.getTime()) {
+      throw ValidationError.field('newDueLocal', GALLERY_MESSAGES.extendDueMustBeFuture);
+    }
+    if (before.expiresAt !== null && before.expiresAt.getTime() <= dueAt.getTime()) {
+      throw ValidationError.field(
+        'newDueLocal',
+        GALLERY_MESSAGES.extendAfterExpiry(formatIn(before.expiresAt, 'dd/MM', zone)),
+      );
+    }
+    const [after] = await tx
+      .update(galleries)
+      .set({
+        selectionDueAt: dueAt,
+        deadlineReminderStage: 0,
+        deadlineHandledAt: null,
+        lockVersion: sql`${galleries.lockVersion} + 1`,
+        updatedAt: now,
+      })
+      .where(and(eq(galleries.id, before.id), eq(galleries.lockVersion, data.lockVersion)))
+      .returning();
+    if (after === undefined) {
+      throw new ConflictError(GALLERY_MESSAGES.staleForm);
+    }
+    await recordGalleryEvent(tx, {
+      gallery: after,
+      kind: GalleryEventKind.DeadlineExtended,
+      userId: actor.id,
+      details: {
+        de: before.selectionDueAt?.toISOString() ?? null,
+        para: dueAt.toISOString(),
+      },
+    });
+    await auditWebappChange(tx, {
+      model: 'Gallery',
+      event: 'updated',
+      subjectId: after.id,
+      clientId: after.clientId,
+      before,
+      after,
+      causer: ctx,
+    });
+    return { gallery: after, client: lockedClient, timeZone: zone };
+  });
+
+  const due = gallery.selectionDueAt ?? now;
+  let notified: string | null = null;
+  if (data.notify) {
+    const audience = await galleryAudience(getDb(), gallery, {
+      roles: [GalleryReviewerRole.Decider],
+    });
+    await sendAudienceMail(
+      'gallery-deadline-extended',
+      audience,
+      (person) => ({
+        recipientName: person.name,
+        clientName: client.name,
+        galleryTitle: gallery.title,
+        galleryUlid: gallery.ulid,
+        dueAt: due.toISOString(),
+        timezone: timeZone,
+        galleryUrl: person.url,
+      }),
+      { clientUlid: client.ulid, galleryUlid: gallery.ulid },
+    );
+    notified = audienceLabel(audience);
+  }
+  return {
+    gallery,
+    message: GALLERY_MESSAGES.deadlineExtended(galleryDueDateTimeLabel(due, timeZone), notified),
+  };
 }
 
 /**

@@ -104,27 +104,32 @@ describe('mensagens do Web Push', () => {
   });
 });
 
-describe('aviso do prazo de escolha vencido (galerias, Fase 2)', () => {
-  it('título com o cliente, a galeria e o que acontece; abre a atividade da galeria; tag por rodada', () => {
-    const open = galleryDeadlinePassedPush({
+describe('aviso do prazo de escolha vencido (galerias; ESPEC-FASE-5, G.6)', () => {
+  it('link expirado: o texto novo, sem nada técnico; abre a atividade; tag por rodada', () => {
+    const expired = galleryDeadlinePassedPush({
       clientName: 'Clínica Vida',
       galleryTitle: 'Sessão dezembro',
       galleryUlid: '01JD0000000000000000000GA1',
       round: 2,
-      locked: false,
+      dueLabel: '15/01',
+      linkExpired: true,
     });
-    expect(open.title).toBe('Prazo de escolha vencido — Clínica Vida');
-    expect(open.body).toContain('Sessão dezembro');
-    expect(open.url).toContain('/painel/galerias/01JD0000000000000000000GA1');
-    expect(open.tag).toBe('galeria-prazo-01JD0000000000000000000GA1-r2');
-    const locked = galleryDeadlinePassedPush({
+    expect(expired.title).toBe('Prazo de escolha vencido — Sessão dezembro');
+    expect(expired.body).toBe(
+      'O link de Clínica Vida expirou: prazo vencido em 15/01. As fotos continuam guardadas. Prorrogue o prazo ou registre a escolha.',
+    );
+    expect(expired.url).toContain('/painel/galerias/01JD0000000000000000000GA1');
+    expect(expired.tag).toBe('galeria-prazo-01JD0000000000000000000GA1-r2');
+    const released = galleryDeadlinePassedPush({
       clientName: 'Clínica Vida',
       galleryTitle: 'Sessão dezembro',
       galleryUlid: '01JD0000000000000000000GA1',
       round: 2,
-      locked: true,
+      dueLabel: '15/01',
+      linkExpired: false,
     });
-    expect(locked.body).not.toBe(open.body);
+    expect(released.body).not.toBe(expired.body);
+    expect(released.body).toContain('as fotos liberadas seguem para baixar');
   });
 });
 

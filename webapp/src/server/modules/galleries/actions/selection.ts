@@ -154,7 +154,6 @@ async function selectionClosedError(
         status: gallery.status,
         selectionDueAt: gallery.selectionDueAt,
         expiresAt: null,
-        deadlineRule: gallery.deadlineRule,
       })
     ) {
       return new ConflictError(
@@ -174,14 +173,13 @@ async function selectionClosedError(
   return new ConflictError(GALLERY_MESSAGES.selectionNotOpen);
 }
 
-/** A escolha está trancada para esta galeria agora (não aberta, vencida ou prazo com trava)? */
+/** A escolha está trancada para esta galeria agora (não aberta, vencida ou prazo vencido)? */
 function lockedNow(gallery: GalleryRow, now: Date): boolean {
   return isSelectionLocked({
     now,
     status: gallery.status,
     selectionDueAt: gallery.selectionDueAt,
     expiresAt: gallery.expiresAt,
-    deadlineRule: gallery.deadlineRule,
   });
 }
 

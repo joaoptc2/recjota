@@ -6,6 +6,7 @@ import {
   commentOnItemSchema,
   deleteGallerySchema,
   enterGallerySchema,
+  extendDeadlineSchema,
   externalFinalUrlSchema,
   galleryCreateSchema,
   gallerySettingsSchema,
@@ -38,7 +39,7 @@ const createForm = {
   allowExtras: 'on',
   extraPrice: '40,00',
   dueLocal: '2026-03-17T18:00',
-  deadlineRule: 'lock',
+  package: 'personalizado',
   expiresOn: '2026-06-08',
   containsPatients: 'on',
   message: 'Olá!\r\nEscolham as preferidas.',
@@ -56,7 +57,7 @@ describe('galleryCreateSchema', () => {
       allowExtras: true,
       extraPrice: 4000,
       dueLocal: '2026-03-17T18:00',
-      deadlineRule: 'lock',
+      package: { source: 'custom', ulid: null },
       expiresOn: '2026-06-08',
       containsPatients: true,
       message: 'Olá!\nEscolham as preferidas.',
@@ -134,16 +135,66 @@ describe('galleryCreateSchema', () => {
     ).toMatchObject({ sessionDate: null, dueLocal: null, expiresOn: null });
   });
 
-  it('modo e regra do prazo fora da lista; regra ausente = continuar aberta; recado até 1.000', () => {
+  it('modo fora da lista; recado até 1.000; o campo "Pacote" (G5-D4) vira a escolha e ausente = Personalizado', () => {
     expect(messages(galleryCreateSchema.safeParse({ ...createForm, mode: 'qualquer' }))).toContain(
       GALLERY_MESSAGES.invalidChoice,
-    );
-    expect(galleryCreateSchema.parse({ ...createForm, deadlineRule: undefined }).deadlineRule).toBe(
-      'keep_open',
     );
     expect(
       messages(galleryCreateSchema.safeParse({ ...createForm, message: 'x'.repeat(1001) })),
     ).toContain(GALLERY_MESSAGES.messageTooLong);
+    expect(galleryCreateSchema.parse(createForm).package).toEqual({
+      source: 'custom',
+      ulid: null,
+    });
+    const ULID = '01JD0000000000000000000PK1';
+    expect(
+      galleryCreateSchema.parse({ ...createForm, package: `catalogo:${ULID}` }).package,
+    ).toEqual({ source: 'catalog', ulid: ULID });
+    expect(
+      galleryCreateSchema.parse({ ...createForm, package: `contrato:${ULID}` }).package,
+    ).toEqual({ source: 'contract', ulid: ULID });
+    for (const bad of ['catalogo:', 'catalogo:abc', 'outro:01JD0000000000000000000PK1', 'x:y:z']) {
+      expect(
+        messages(galleryCreateSchema.safeParse({ ...createForm, package: bad })),
+        bad,
+      ).toContain(GALLERY_MESSAGES.invalidChoice);
+    }
+    // A regra antiga do prazo saiu (G5-D7): um campo `deadlineRule` velho é ignorado.
+    expect(galleryCreateSchema.parse({ ...createForm, deadlineRule: 'lock' })).not.toHaveProperty(
+      'deadlineRule',
+    );
+    // "Só entrega" não tem pacote.
+    expect(
+      galleryCreateSchema.parse({ ...createForm, mode: 'delivery', package: `catalogo:${ULID}` })
+        .package,
+    ).toEqual({ source: 'custom', ulid: null });
+  });
+});
+
+describe('extendDeadlineSchema', () => {
+  it('novo prazo obrigatório no formato do datetime-local; aviso por e-mail é a caixa; versão inteira', () => {
+    const base = {
+      galleryUlid: '01JD0000000000000000000GA1',
+      newDueLocal: '2027-01-22T18:00',
+      notify: 'on',
+      lockVersion: '3',
+    };
+    expect(extendDeadlineSchema.parse(base)).toEqual({
+      galleryUlid: base.galleryUlid,
+      newDueLocal: '2027-01-22T18:00',
+      notify: true,
+      lockVersion: 3,
+    });
+    expect(extendDeadlineSchema.parse({ ...base, notify: undefined }).notify).toBe(false);
+    expect(messages(extendDeadlineSchema.safeParse({ ...base, newDueLocal: '' }))).toContain(
+      GALLERY_MESSAGES.extendDueRequired,
+    );
+    expect(messages(extendDeadlineSchema.safeParse({ ...base, newDueLocal: '22/01' }))).toContain(
+      GALLERY_MESSAGES.invalidDate,
+    );
+    expect(messages(extendDeadlineSchema.safeParse({ ...base, lockVersion: 'x' }))).toContain(
+      GALLERY_MESSAGES.staleForm,
+    );
   });
 });
 

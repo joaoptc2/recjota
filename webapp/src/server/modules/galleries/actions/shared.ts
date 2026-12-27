@@ -15,7 +15,13 @@ import { assertClientActive, findGalleryByUlid, type GalleryRow } from '../recor
  * → policy (403)" e as conversões de data no fuso do cliente.
  */
 
-export type GalleryAction = 'update' | 'share' | 'deliver' | 'delete' | 'viewActivity';
+export type GalleryAction =
+  | 'update'
+  | 'share'
+  | 'deliver'
+  | 'delete'
+  | 'viewActivity'
+  | 'extendDeadline';
 
 /** Galeria por ULID para um caso de uso da agência: 404, cliente arquivado 404, depois a policy. */
 export async function galleryForAction(

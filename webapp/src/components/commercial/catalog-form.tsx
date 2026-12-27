@@ -44,6 +44,9 @@ export interface CatalogFormInitial {
   billing: BillingKind;
   includedRevisionRounds: string;
   deliveryBusinessDays: string;
+  /** Pacote de fotos (ESPEC-FASE-5, G5-D1/D2). */
+  photosIncluded: string;
+  extraPhotoPrice: string;
 }
 
 const C = COMMERCIAL_SCREEN_MESSAGES.catalog;
@@ -59,7 +62,8 @@ function listValue(value: string | undefined, fallback: readonly string[]): read
 /**
  * Formulário do serviço do catálogo (ESPEC-FASES-2-4, G.2.1, item 3): Nome, Unidade, Preço padrão
  * (R$, `MoneyInput`), Cobrança ("Uma vez"/"Todo mês"), Rodadas incluídas, Prazo (dias úteis) e
- * Descrição; na unidade "Licença de uso", a licença padrão (tipo, finalidade, mídias, prazo em
+ * Descrição; na unidade "Pacote de fotos" (ESPEC-FASE-5, G5-D1), "Fotos incluídas" e "Preço da
+ * foto extra (R$)", e o preço vira "Valor do pacote (R$)"; na unidade "Licença de uso", a licença padrão (tipo, finalidade, mídias, prazo em
  * meses, território, exclusividade, crédito, edição e portfólio, este desligado por padrão). Sem
  * JavaScript tudo aparece; com ele, a licença só aparece na unidade "Licença de uso" (o servidor
  * também só lê a licença nessa unidade). No erro, os campos voltam com o que foi digitado.
@@ -95,6 +99,7 @@ export const CatalogItemForm = withActionConnection(function CatalogItemForm({
   );
   const [unit, setUnit] = useState<string>(text('unit'));
   const isLicense = unit === ServiceUnit.LicencaUso;
+  const isPhotoPackage = unit === ServiceUnit.PacoteFotos;
   const purposes = listValue(raw(L.purposes), license.purposes);
   const media = listValue(raw(L.media), license.media);
   const licenseError = (key: keyof LicenseTerms) => errors(`licenseDefaults.${key}`);
@@ -157,11 +162,41 @@ export const CatalogItemForm = withActionConnection(function CatalogItemForm({
           <MoneyInput
             id="servico-preco"
             name="defaultPrice"
-            label="Preço padrão (R$)"
+            label={isPhotoPackage ? C.packagePriceLabel : 'Preço padrão (R$)'}
             defaultValue={text('defaultPrice')}
             errors={errors('defaultPrice')}
             hint={C.priceHint}
           />
+          <fieldset
+            className={isPhotoPackage ? 'min-w-0 sm:col-span-2' : 'hidden'}
+            data-testid="catalog-photo-package"
+          >
+            <legend className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Pacote de fotos
+            </legend>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+              Só com a unidade “Pacote de fotos”. A galeria nova pode usar este pacote.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <TextField
+                id="servico-fotos-incluidas"
+                name="photosIncluded"
+                label={C.photosIncludedLabel}
+                defaultValue={text('photosIncluded')}
+                errors={errors('photosIncluded')}
+                inputMode="numeric"
+                hint={C.photosIncludedHint}
+              />
+              <MoneyInput
+                id="servico-preco-extra"
+                name="extraPhotoPrice"
+                label={C.extraPhotoLabel}
+                defaultValue={text('extraPhotoPrice')}
+                errors={errors('extraPhotoPrice')}
+                hint={C.extraPhotoHint}
+              />
+            </div>
+          </fieldset>
           <fieldset className="min-w-0">
             <legend className="label">Cobrança</legend>
             <div className="flex flex-wrap gap-2">

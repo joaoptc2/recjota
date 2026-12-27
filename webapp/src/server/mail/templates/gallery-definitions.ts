@@ -1,7 +1,9 @@
 import 'server-only';
 import { z } from 'zod';
 import { formatDate, formatDateTime } from '@/server/lib/dates';
+import { galleryDueDateTimeLabel } from '@/shared/galleries-view';
 import { firstName } from '@/shared/rules/approvals';
+import { formatIn } from '@/shared/rules/datetime';
 import { formatFileSize } from '@/shared/rules/galleries';
 import { formatBrl } from '@/shared/rules/money';
 import { define } from './define';
@@ -116,12 +118,36 @@ export const galleryReminderData = z.object({
   galleryUlid,
   stage: z.enum(GALLERY_REMINDER_KINDS),
   dueAt: isoDate,
-  /** Regra do prazo vencido: continua aberta ou trava a escolha (o texto do "passou"). */
-  deadlineRule: z.enum(['keep_open', 'lock']),
+  // `deadlineRule` saiu na Fase 5 (G5-D7, regra única); um job antigo na fila com o campo passa
+  // assim mesmo (o objeto do Zod descarta chaves que não conhece).
   timezone: z.string().min(1),
   /** O link pessoal da pessoa (ou a página do portal). */
   galleryUrl: httpUrl,
 });
+
+/** Prazo prorrogado (ESPEC-FASE-5, G5-D8): o mesmo link voltou a abrir. */
+export const galleryDeadlineExtendedData = z.object({
+  recipientName: z.string().nullable(),
+  clientName: z.string().min(1),
+  galleryTitle: z.string().min(1),
+  galleryUlid,
+  dueAt: isoDate,
+  timezone: z.string().min(1),
+  galleryUrl: httpUrl,
+});
+
+/** "Novo prazo para escolher suas fotos — {cliente}" (G.5). */
+export function galleryDeadlineExtendedSubject(data: { clientName: string }): string {
+  return `Novo prazo para escolher suas fotos — ${data.clientName}`;
+}
+
+/** A frase principal do e-mail de prazo prorrogado. */
+export function galleryDeadlineExtendedSentence(
+  data: z.output<typeof galleryDeadlineExtendedData>,
+  agencyName: string,
+): string {
+  return `A ${agencyName} deu um novo prazo para escolher as fotos de "${data.galleryTitle}": até ${galleryDueDateTimeLabel(new Date(data.dueAt), data.timezone)}. O mesmo link voltou a abrir.`;
+}
 
 /** Aviso de validade (F.9): 7 dias e 1 dia antes de "Disponível até". */
 export const galleryExpiringData = z.object({
@@ -169,9 +195,8 @@ export function galleryReminderSentence(
     case 'today':
       return `Hoje é o último dia para escolher as fotos de "${data.galleryTitle}": o prazo termina em ${due}.`;
     case 'after':
-      return data.deadlineRule === 'lock'
-        ? `O prazo para escolher as fotos de "${data.galleryTitle}" terminou em ${due}. A ${agencyName} vai finalizar a escolha com você.`
-        : `O prazo para escolher as fotos de "${data.galleryTitle}" terminou em ${due}. A galeria continua aberta: escolha assim que puder.`;
+      // G5-D7/D8 (G.5): o link expirou, mas nada foi apagado; sem botão.
+      return `O prazo para escolher terminou em ${formatIn(new Date(data.dueAt), 'dd/MM', data.timezone)}. Suas fotos continuam guardadas: fale com a ${agencyName} para combinar um novo prazo.`;
   }
 }
 
@@ -319,7 +344,30 @@ export const galleryTemplates = {
         ...greeting(data.recipientName),
         galleryReminderSentence(data, branding.name),
         '',
-        `${data.stage === 'after' && data.deadlineRule === 'lock' ? 'Ver a galeria' : 'Ver as fotos'}: ${data.galleryUrl}`,
+        ...(data.stage === 'after'
+          ? ['Qualquer dúvida, responda este e-mail.']
+          : [
+              `Ver as fotos: ${data.galleryUrl}`,
+              '',
+              'Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.',
+            ]),
+        '',
+        branding.name,
+      ].join('\n'),
+  }),
+  'gallery-deadline-extended': define({
+    schema: galleryDeadlineExtendedData,
+    sensitive: true,
+    aboutClient: () => true,
+    subject: (data) => galleryDeadlineExtendedSubject(data),
+    text: (data, branding) =>
+      [
+        'Novo prazo para escolher suas fotos',
+        '',
+        ...greeting(data.recipientName),
+        galleryDeadlineExtendedSentence(data, branding.name),
+        '',
+        `Escolher as fotos: ${data.galleryUrl}`,
         '',
         'Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.',
         '',

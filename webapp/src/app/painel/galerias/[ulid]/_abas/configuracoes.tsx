@@ -11,6 +11,7 @@ import { GalleryForm } from '@/components/galleries/admin/gallery-form';
 import { PinControls } from '@/components/galleries/admin/pin-controls';
 import { WatermarkForm } from '@/components/galleries/admin/watermark-form';
 import { Alert, Card } from '@/components/ui/display';
+import type { GalleryPackagesView } from '@/server/modules/galleries/pages';
 import type { GalleryAdmin } from '@/server/modules/galleries/queries';
 import { GalleryStatus } from '@/shared/enums';
 import { formatIn, timezoneLabel } from '@/shared/rules/datetime';
@@ -27,9 +28,12 @@ import { GALLERY_ACTION_FIELDS as A } from '@/shared/schemas/galleries';
 export function SettingsTab({
   admin,
   watermarkLogo,
+  packages,
 }: {
   admin: GalleryAdmin;
   watermarkLogo: { sha256: string } | null;
+  /** Campo "Pacote" e o pacote congelado (ESPEC-FASE-5, G5-D3/D4). */
+  packages: GalleryPackagesView;
 }) {
   const { gallery, client } = admin;
   const tz = client.timeZone;
@@ -44,12 +48,24 @@ export function SettingsTab({
     <div className="flex min-w-0 flex-col gap-4">
       <Card className="flex min-w-0 flex-col gap-3 p-4 sm:p-6">
         <h2 className="text-base font-semibold">Dados da galeria</h2>
+        {packages.frozenLabel !== null && (
+          <p
+            className="text-sm text-slate-700 dark:text-slate-200"
+            data-testid="gallery-frozen-package"
+          >
+            Pacote: <span className="font-medium">{packages.frozenLabel}</span>
+          </p>
+        )}
         {admin.can.manage ? (
           <GalleryForm
             action={salvarConfiguracoesGaleria.bind(null, gallery.ulid)}
             timeZoneLabel={timezoneLabel(tz)}
             submitLabel="Salvar configurações"
             modeLocked={gallery.status !== GalleryStatus.Draft}
+            contractOffers={packages.contractOffers}
+            packageOffers={packages.packageOffers}
+            currentPackage={packages.currentPackage}
+            catalogHref={packages.catalogHref}
             packageLockedNote={
               packageLocked
                 ? GALLERY_MESSAGES.packageLocked(gallery.includedCount, gallery.extraPriceCents)
@@ -67,7 +83,7 @@ export function SettingsTab({
                 gallery.selectionDueAt === null
                   ? ''
                   : formatIn(gallery.selectionDueAt, "yyyy-MM-dd'T'HH:mm", tz),
-              deadlineRule: gallery.deadlineRule,
+              package: packages.currentPackage.value,
               expiresOn:
                 gallery.expiresAt === null ? '' : formatIn(gallery.expiresAt, 'yyyy-MM-dd', tz),
               containsPatients: gallery.containsPatients,
