@@ -37,6 +37,10 @@ describe('templates de e-mail', () => {
       'gallery-reopened',
       'gallery-submitted',
       'gallery-zip-ready',
+      // Pedidos de material (Fase 5, trilha A2; grupo material-definitions.ts).
+      'material-ready',
+      'material-reminder',
+      'material-requested',
       'monthly-report-ready',
       'password-reset',
       'post-publish-failed',

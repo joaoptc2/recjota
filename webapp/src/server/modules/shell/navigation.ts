@@ -9,6 +9,7 @@ import {
   financeAccountPolicy,
   financeEntryPolicy,
   galleryPolicy,
+  materialRequestPolicy,
   mediaAssetPolicy,
   postPolicy,
   quotePolicy,
@@ -39,6 +40,8 @@ const CAN_OPEN: Record<AgencyNavKey, (ctx: RequestContext) => boolean> = {
   calendar: (ctx) => can(ctx, postPolicy, 'viewAny'),
   approvals: (ctx) => can(ctx, approvalPolicy, 'viewQueue'),
   media: (ctx) => can(ctx, mediaAssetPolicy, 'browse'),
+  // Pedidos de material (ESPEC-FASE-5, A-D19 e FA.5): `briefs.view` + módulo `briefings`.
+  materials: (ctx) => isAgency(ctx) && can(ctx, materialRequestPolicy, 'viewAny'),
   // `galleries.view` (ESPEC-FASES-2-4 F.4): toda a agência; a lista confere de novo.
   galleries: (ctx) => can(ctx, galleryPolicy, 'viewAny'),
   tasks: (ctx) => can(ctx, taskPolicy, 'viewAny'),
@@ -79,8 +82,8 @@ export function agencyNavigationFor(ctx: RequestContext): AgencyNavKey[] {
 }
 
 /**
- * Itens do menu do portal que o usuário vê: "Seu painel" e os "em breve"
- * sempre; Calendário (Fase 1) e Aprovações com `posts.view`, Fotos (Fase 2)
+ * Itens do menu do portal que o usuário vê: "Seu painel" sempre; Pedidos (Fase 5) com
+ * `briefs.view` e o módulo `briefings`; Calendário (Fase 1) e Aprovações com `posts.view`, Fotos (Fase 2)
  * com `galleries.view` (`galleryPolicy.viewAny`), Contratos (Fase 3) com
  * `commercial.portal` (`quotePolicy.viewAny`, só o client_admin), Pagamentos (Fase 4)
  * com `finance.portal` (também só o client_admin) e Relatórios com
@@ -102,8 +105,9 @@ const PORTAL_CAN_OPEN: Partial<Record<PortalNavKey, (ctx: RequestContext) => boo
   // Pagamentos (ESPEC-FASES-2-4 A.18, H.4 e H.2.6): `finance.portal`, que só o client_admin tem;
   // o client_viewer não vê valores (a URL dá 403 pela policy). Entrada explícita: o mapa é Partial.
   payments: (ctx) => isClient(ctx) && allowsGlobally(ctx, WebappPermission.FinancePortal),
-  // "Solicitações" continua "em breve" para todos, como hoje: a trilha A2 troca o item por "Pedidos"
-  // (módulo `briefings`) quando a página existir (ESPEC-FASE-5, A.2).
+  // Pedidos de material (ESPEC-FASE-5, A-D19 e FA.5; trilha A2): `briefs.view` + módulo
+  // `briefings`, no lugar do "Solicitações" em breve. A página confere de novo.
+  briefs: (ctx) => isClient(ctx) && can(ctx, materialRequestPolicy, 'viewAny'),
 };
 
 /** A mesma checagem do menu do portal, para uma chave (os itens sem checagem abrem sempre). */

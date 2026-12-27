@@ -388,7 +388,7 @@ describe('casos de borda da revisão adversarial', () => {
     await expectForbidden(() => listClients(ctx));
   });
 
-  it('envio com ?origem=galeria passa sem Biblioteca; sem origem (Biblioteca) é 403; origem inválida 422; pedido 422', async () => {
+  it('envio com ?origem=galeria passa sem Biblioteca; sem origem (Biblioteca) é 403; origem inválida 422; item de pedido inexistente 404', async () => {
     const gestor = await createUser({
       role: RoleName.Gestor,
       clients: [client],
@@ -427,7 +427,8 @@ describe('casos de borda da revisão adversarial', () => {
     expect(await upload({})).toBe(403);
     expect(await upload({ origem: 'biblioteca' })).toBe(403);
     expect(await upload({ origem: 'qualquer' })).toBe(422);
-    expect(await upload({ pedido: '01J00000000000000000000000' })).toBe(422);
+    // O envio por pedido (trilha A2) confere o item antes de ler o corpo.
+    expect(await upload({ pedido: '01J00000000000000000000000' })).toBe(404);
     expect(storage.root()).not.toBe('');
   });
 

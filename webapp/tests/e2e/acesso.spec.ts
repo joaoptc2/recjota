@@ -18,6 +18,8 @@ const AGENCY_AREAS = [
   'Calendário',
   'Aprovações',
   'Biblioteca',
+  // Pedidos de material (Fase 5, trilha A2): depois da Biblioteca (ESPEC-FASE-5, FA.5).
+  'Pedidos',
   'Galerias',
   'Tarefas',
   'Campanhas',
@@ -215,6 +217,8 @@ test('client_admin demo entra no portal com a marca do cliente e nada técnico',
           'Pagamentos',
           'Contratos',
           'Relatórios',
+          // Pedidos de material (Fase 5, trilha A2) no lugar do "Solicitações" em breve.
+          'Pedidos',
         ],
   );
   for (const technical of ['Integrações', 'Configurações', 'Clientes']) {

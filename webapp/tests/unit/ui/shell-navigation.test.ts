@@ -49,6 +49,7 @@ const EVERYTHING = [
   'calendar',
   'approvals',
   'media',
+  'materials',
   'galleries',
   'tasks',
   'campaigns',
@@ -82,6 +83,16 @@ describe('menu do painel por papel (o que a página abre, o menu mostra)', () =>
   it('criador vê Tarefas, Campanhas e Briefings (tasks.view, posts.view, briefs.view; POSTS-159)', () => {
     const keys = agencyNavigationFor(contextFor(RoleName.Criador));
     expect(keys).toEqual(expect.arrayContaining(['tasks', 'campaigns', 'briefs']));
+  });
+
+  it('Pedidos (de material) logo depois da Biblioteca, com briefs.view; fora da barra inferior do celular (ESPEC-FASE-5 FA.5)', () => {
+    const keys = agencyNavigationFor(contextFor(RoleName.Criador));
+    expect(keys.indexOf('materials')).toBe(keys.indexOf('media') + 1);
+    expect(keys.indexOf('materials')).toBeGreaterThan(3);
+    expect(canOpenAgencyArea(contextFor(null), 'materials')).toBe(false);
+    expect(canOpenAgencyArea(contextFor(RoleName.ClientAdmin, UserType.Client), 'materials')).toBe(
+      false,
+    );
   });
 
   it('Comercial: owner, admin e gestor (commercial.view); criador, sem papel e cliente, não (ESPEC-FASES-2-4 A.18)', () => {
@@ -172,8 +183,15 @@ describe('menu do portal por papel (TELAS-419)', () => {
     expect(portalNavigationFor(contextFor(RoleName.Gestor))).not.toContain('payments');
   });
 
-  it('usuário do cliente sem papel vê "Seu painel" e os "em breve", sem as áreas que dariam 403 (Calendário, Aprovações, Fotos e Relatórios)', () => {
-    expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual(['home', 'briefs']);
+  it('usuário do cliente sem papel vê só "Seu painel", sem as áreas que dariam 403 (Calendário, Aprovações, Fotos, Relatórios e Pedidos)', () => {
+    expect(portalNavigationFor(contextFor(null, UserType.Client))).toEqual(['home']);
+  });
+
+  it('Pedidos (de material) no lugar do "Solicitações" em breve: briefs.view no portal; a agência não recebe a chave (ESPEC-FASE-5 FA.5)', () => {
+    expect(portalNavigationFor(contextFor(RoleName.ClientViewer, UserType.Client))).toContain(
+      'briefs',
+    );
+    expect(portalNavigationFor(contextFor(RoleName.Owner))).not.toContain('briefs');
   });
 });
 
@@ -183,6 +201,7 @@ const AGENCY_NAV_MODULE: Record<Exclude<AgencyNavKey, 'dashboard'>, AppModule> =
   calendar: AppModule.Conteudo,
   approvals: AppModule.Aprovacoes,
   media: AppModule.Biblioteca,
+  materials: AppModule.Briefings,
   galleries: AppModule.Galerias,
   tasks: AppModule.Tarefas,
   campaigns: AppModule.Campanhas,
@@ -200,12 +219,17 @@ const PORTAL_NAV_MODULE: Partial<Record<PortalNavKey, AppModule>> = {
   payments: AppModule.Financeiro,
   contracts: AppModule.Comercial,
   reports: AppModule.Relatorios,
+  briefs: AppModule.Briefings,
 };
 
+/** Módulos que o menu abre, na ordem do catálogo (Briefings e Pedidos são o mesmo módulo). */
 function agencyModulesOpened(ctx: RequestContext): AppModule[] {
-  return agencyNavigationFor(ctx).flatMap((key) =>
-    key === 'dashboard' ? [] : [AGENCY_NAV_MODULE[key]],
+  const opened = new Set(
+    agencyNavigationFor(ctx).flatMap((key) =>
+      key === 'dashboard' ? [] : [AGENCY_NAV_MODULE[key]],
+    ),
   );
+  return AppModule.values.filter((module) => opened.has(module));
 }
 
 describe('módulos no menu (ESPEC-FASE-5, P-D4 e P-D6)', () => {
@@ -218,13 +242,11 @@ describe('módulos no menu (ESPEC-FASE-5, P-D4 e P-D6)', () => {
         const module = PORTAL_NAV_MODULE[key];
         return module === undefined ? [] : [module];
       });
-      // "Pedidos" (briefings) entra no teto do portal agora (A.2), mas só abre página com a trilha
-      // A2; até lá, o item "Solicitações" continua "em breve" para todos.
-      const expected = ROLE_MODULE_CEILING[role].filter((m) => m !== AppModule.Briefings);
+      // "Pedidos" (briefings) abre a página dos pedidos de material desde a trilha A2.
       expect(
         AppModule.values.filter((m) => opened.includes(m)),
         role,
-      ).toEqual(expected);
+      ).toEqual([...ROLE_MODULE_CEILING[role]]);
       expect(ROLE_MODULE_CEILING[role], role).toContain(AppModule.Briefings);
     }
   });
@@ -270,13 +292,7 @@ describe('módulos no menu (ESPEC-FASE-5, P-D4 e P-D6)', () => {
       AppModule.Galerias,
       AppModule.Relatorios,
     ]);
-    expect(portalNavigationFor(ctx)).toEqual([
-      'home',
-      'calendar',
-      'galleries',
-      'reports',
-      'briefs',
-    ]);
+    expect(portalNavigationFor(ctx)).toEqual(['home', 'calendar', 'galleries', 'reports']);
     const withApprovals = contextFor(RoleName.ClientAdmin, UserType.Client, [
       AppModule.Conteudo,
       AppModule.Aprovacoes,
@@ -287,7 +303,6 @@ describe('módulos no menu (ESPEC-FASE-5, P-D4 e P-D6)', () => {
       'calendar',
       'approvals',
       'payments',
-      'briefs',
     ]);
   });
 });

@@ -8,6 +8,7 @@ import { COMMERCIAL_SCREEN_MESSAGES } from './rules/commercial/screens';
 import { GALLERY_MESSAGES } from './rules/galleries';
 import { INSTAGRAM_CONNECTION_MESSAGES } from './rules/integrations';
 import { LGPD_MESSAGES } from './rules/lgpd';
+import { MATERIAL_MESSAGES } from './rules/material-requests';
 import { LOGO_MESSAGES } from './schemas/clients';
 
 /**
@@ -67,6 +68,8 @@ export const PANEL_NOTICES = Object.freeze({
   // criadas.") vai como retorno de leitura única; estes são os de quando o Redis está fora.
   'lancamento-criado': 'Lançamento criado. Ele já aparece na lista, pelo vencimento.',
   'fee-criado': 'Fee criado. As parcelas da janela já estão em A receber.',
+  // Pedidos de material (Fase 5, ESPEC-FASE-5 FA.5; trilha A2): "Salvar rascunho".
+  'pedido-material-salvo': MATERIAL_MESSAGES.savedNotice,
 });
 export type PanelNotice = keyof typeof PANEL_NOTICES;
 

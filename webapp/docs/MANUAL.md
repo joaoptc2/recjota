@@ -1469,3 +1469,71 @@ cobrança enviados depois dele deixam de valer; quem cuida do servidor recebe a
 lista do que registrar de novo (DEPLOY 8.4), e os lembretes automáticos desses
 títulos ficam parados por 7 dias, para o cliente não ser cobrado do que já
 pagou.
+
+---
+
+## 23. Pauta do mês e pedidos de material
+
+### Pedidos de material
+
+Quando faltam fotos, a logo ou um texto do cliente (o horário de
+funcionamento, a lista de serviços), a agência pede pelo sistema em vez de
+cobrar pelo WhatsApp. O pedido é um checklist: cada item diz o que mandar, e o
+cliente responde pelo portal, item por item, do próprio celular.
+
+**Montar o pedido (agência).** Em "Pedidos", escolha o cliente e use "Novo
+pedido". Preencha o "Título" (o cliente vê este título), a "Mensagem para o
+cliente (opcional)" e o "Prazo (opcional)". Em "O que o cliente precisa
+mandar", cada item tem "O que mandar", o "Tipo" ("Foto ou vídeo" ou "Texto"),
+se é "Obrigatório" ou "Opcional" e a "Dica para o cliente (opcional)"; use
+"Adicionar item" para mais linhas (até 30) e "Subir", "Descer" e "Remover" para
+arrumar a ordem. Linha sem nada escrito é ignorada. "Salvar rascunho" guarda o
+pedido sem avisar ninguém; o rascunho pode ser editado em "Editar rascunho".
+
+**Enviar.** Na página do pedido, "Quem recebe o aviso:" mostra quem do cliente
+vai receber o e-mail. "Enviar ao cliente" abre o pedido, cria a pasta dele na
+Biblioteca (dentro de "Pedidos de material") e avisa o cliente. Se ninguém do
+cliente pode responder pelo portal, a página diz isso: convide alguém do
+cliente ou registre o material em nome dele.
+
+**Responder (cliente).** No portal, "Pedidos" lista os pedidos abertos, com o
+que falta ("Faltam 2 de 5") e o prazo. Abrindo um pedido, cada item é um
+cartão:
+
+- Item de foto ou vídeo: "Enviar fotos" abre a galeria ou a câmera do
+  aparelho. O andamento do envio aparece no próprio cartão. Se a conexão cair
+  no meio, o cartão diz "O envio parou por falta de conexão. Os arquivos que já
+  subiram estão salvos. Toque em Enviar fotos para mandar o resto." Cada item
+  aceita até 30 arquivos.
+- Item de texto: escreva em "Sua resposta".
+- Depois, "Marcar como enviado" avisa a agência. Se não tem o material, use
+  "Não tenho isso"; o "Recado para a agência (opcional)" vai junto.
+
+Enquanto a agência não conferiu, quem enviou um arquivo pode tirá-lo com
+"Remover". Arquivo que a agência já usou num post não sai: a tela diz "Este
+arquivo já está em uso pela agência. Peça à agência para tirá-lo." O
+"Visualizador do cliente" vê os pedidos, mas não envia nem marca.
+
+**Conferir (agência).** A página do pedido mostra o "Andamento" e, em "Itens do
+pedido", o que chegou de cada item ("Baixar" baixa o arquivo; "Abrir a pasta na
+Biblioteca" leva aos arquivos). Em cada item respondido:
+
+- "Aceitar" dá o item por conferido.
+- "Pedir de novo" pede outra vez, com o recado em "O que o cliente precisa
+  mandar de novo" e o botão "Pedir de novo ao cliente".
+- "Dispensar" tira o item do que falta.
+- "Registrar em nome do cliente" serve para o material que chegou por outro
+  caminho (o arquivo por "Enviar arquivos" ou o texto em "Resposta que o
+  cliente mandou").
+
+Quando o último item obrigatório é aceito, o pedido fica "Concluído" sozinho;
+"Concluir pedido" fecha antes disso e "Cancelar pedido" encerra sem o
+material. Na lista, os filtros "Abertos", "Para conferir", "Atrasados",
+"Concluídos" e "Todos" separam os pedidos.
+
+**Lembretes.** Com prazo, o cliente recebe um lembrete por e-mail dois dias
+antes, no dia e dois dias depois, às 9h no fuso do cliente, só enquanto
+algum item estiver sem resposta.
+
+**Limites.** Pelo portal, cada pessoa envia até 50 arquivos por hora; cada
+pedido recebe até 200 arquivos e 5 GB. Passando disso, a tela diz o que fazer.

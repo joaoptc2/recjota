@@ -1,13 +1,20 @@
 import 'server-only';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
-import { galleryPolicy, mediaAssetPolicy, postPolicy } from '@/server/authz/policies';
+import {
+  galleryPolicy,
+  materialRequestItemPolicy,
+  mediaAssetPolicy,
+  postPolicy,
+} from '@/server/authz/policies';
 import { assertCan, can, isAgency } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import {
   clients,
   galleries,
   galleryItems,
+  materialRequestItems,
+  materialRequests,
   type mediaAssets,
   postMedia,
   posts,
@@ -38,9 +45,9 @@ const REFERENCES_CHECKED = 50;
  * que está num post que ele vê (`postPolicy.view`: `posts.view`, módulo Calendário) ou numa galeria
  * que ele vê (`galleryPolicy.view`: `galleries.view`, módulo Fotos, galeria publicada, paciente só
  * para quem decide). `media.view` é base, então sem este corte quem perdeu "Fotos" ainda baixaria
- * por ULID a foto liberada que já conhecia. A trilha A2 acrescenta "ou num item de pedido de
- * material que ele vê" (`briefs.view`, módulo Pedidos), quando a coluna
- * `media_assets.material_request_item_id` existir (migration 0018).
+ * por ULID a foto liberada que já conhecia. Também a que ele mandou (ou a agência registrou) num
+ * item de pedido de material que ele vê (`materialRequestItemPolicy.view`: `briefs.view`, módulo
+ * Pedidos, pedido fora de rascunho; trilha A2, `media_assets.material_request_item_id`).
  *
  * Telas do portal que mostram mídia pela rota autenticada (inventário na nota `f5-p1.md`): o
  * calendário, a fila e a página do post (posts) e os melhores posts de Relatórios (posts; sem
@@ -74,7 +81,29 @@ async function clientUserSeesMedia(
       or(eq(galleryItems.mediaAssetId, asset.id), eq(galleryItems.finalMediaAssetId, asset.id)),
     )
     .limit(REFERENCES_CHECKED);
-  return galleryRows.some((gallery) => can(ctx, galleryPolicy, 'view', gallery));
+  if (galleryRows.some((gallery) => can(ctx, galleryPolicy, 'view', gallery))) {
+    return true;
+  }
+  if (asset.materialRequestItemId === null) {
+    return false;
+  }
+  const [item] = await db
+    .select({
+      status: materialRequestItems.status,
+      clientId: materialRequests.clientId,
+      requestStatus: materialRequests.status,
+    })
+    .from(materialRequestItems)
+    .innerJoin(materialRequests, eq(materialRequests.id, materialRequestItems.requestId))
+    .where(eq(materialRequestItems.id, asset.materialRequestItemId))
+    .limit(1);
+  return (
+    item !== undefined &&
+    can(ctx, materialRequestItemPolicy, 'view', {
+      request: { clientId: item.clientId, status: item.requestStatus },
+      status: item.status,
+    })
+  );
 }
 
 /**
@@ -95,8 +124,9 @@ async function clientUserSeesMedia(
  * variantes para quem não é da agência (ESPEC-FASES-2-4, F.8.6): o arquivo em alta só sai depois
  * da liberação, e as rotas públicas da galeria leem só a prova e a grade.
  *
- * Para o usuário do cliente, a mídia só sai se ele vê pelos módulos um post ou uma galeria que a
- * usa (`clientUserSeesMedia`, ESPEC-FASE-5 P-D6); fora disso, 404 (como a de galeria não liberada).
+ * Para o usuário do cliente, a mídia só sai se ele vê pelos módulos um post, uma galeria ou um item
+ * de pedido de material que a usa (`clientUserSeesMedia`, ESPEC-FASE-5 P-D6 e A-D22); fora disso,
+ * 404 (como a de galeria não liberada).
  * A agência continua como antes.
  *
  * Caminho nulo ou arquivo ausente no disco → 404. Mídia de cliente arquivado também é 404, antes

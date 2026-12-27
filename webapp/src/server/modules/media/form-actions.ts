@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { getCurrentUser } from '@/server/auth/current-user';
 import { buildRequestContext, getRequestContext } from '@/server/authz/context';
+import { isClient } from '@/server/authz/policy';
 import { type ActionResult, actionFailure, formText } from '@/server/lib/action-result';
 import { DomainError, PayloadTooLargeError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
@@ -12,7 +13,9 @@ import {
   parseGalleryUploadRole,
   resolveGalleryUploadTarget,
 } from '@/server/modules/galleries/actions/items';
+import { uploadToMaterialItemRequest } from '@/server/modules/material-requests/upload';
 import { UPLOAD_FILENAME_HEADER } from '@/shared/media-routes';
+import { MATERIAL_MESSAGES } from '@/shared/rules/material-requests';
 import { MEDIA_MAX_UPLOAD_BYTES } from '@/shared/rules/media';
 import { UPLOAD_ORIGIN_AREA, type UploadOrigin } from './access';
 import { deleteMediaAssets } from './actions/delete-media';
@@ -68,8 +71,6 @@ const uploadOriginSchema = z.enum(
 
 const UNKNOWN_ORIGIN =
   'Não foi possível saber de onde veio este envio. Recarregue a página e envie o arquivo de novo.';
-const ORDER_UPLOAD_UNAVAILABLE =
-  'O envio de arquivos por pedido de material ainda não está disponível. Envie pela Biblioteca ou fale com a equipe.';
 
 /**
  * De onde vem o envio: com `galeria=` é `galeria` à força; com `pedido=`, `pedido` à força; senão o
@@ -99,6 +100,10 @@ function uploadOrigin(url: URL): UploadOrigin | null {
  * corpo —, depois o corpo em stream para a pasta temporária com teto de
  * 100 MB (acima: 413 com a mensagem, sem ler o resto) e o caso de uso.
  *
+ * Com `pedido=<ULID do item>`, o envio vai ao item do pedido de material
+ * (`uploadToMaterialItemRequest`, trilha A2): é o único caminho do usuário do cliente, que sem ele
+ * recebe 403 com o próximo passo ("Abra Pedidos e escolha o item").
+ *
  * Com `galeria=<ulid>` (e `papel=final` para as editadas), também antes de ler o corpo: a galeria
  * existe, é do mesmo cliente e a pessoa pode montá-la (ESPEC-FASES-2-4, F.9). Gravada a mídia
  * (duplicata inclusive), ela entra na galeria (`attachUploadedItem`); a recusa da galeria (escolha
@@ -124,8 +129,13 @@ export async function uploadMediaRequest(
       return failure(UNKNOWN_ORIGIN, 422);
     }
     if (origin === 'pedido') {
-      // Gancho da trilha A2 (pedidos de material): ela troca esta recusa pelo envio ao item.
-      return failure(ORDER_UPLOAD_UNAVAILABLE, 422);
+      // Envio ao item de um pedido de material (trilha A2): o fluxo cuida do próprio corpo.
+      bodyRead = true;
+      return await uploadToMaterialItemRequest(request, ctx, url);
+    }
+    if (isClient(ctx)) {
+      // O portal não tem biblioteca: os arquivos do cliente entram pelo item de um pedido (A-D22).
+      return failure(MATERIAL_MESSAGES.noOrder, 403);
     }
     const area = UPLOAD_ORIGIN_AREA[origin];
     clientUlid = url.searchParams.get('cliente') ?? '';
