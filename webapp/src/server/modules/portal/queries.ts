@@ -2,7 +2,7 @@ import 'server-only';
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { Permission } from '@/server/authz/permissions';
-import { approvalPolicy, commentPolicy, postPolicy } from '@/server/authz/policies';
+import { approvalPolicy, postPolicy } from '@/server/authz/policies';
 import { allowsGlobally, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb } from '@/server/db/client';
@@ -384,7 +384,8 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
     metaLine: `${PostType.label(post.type)} · ${account === undefined ? 'conta a definir' : accountHandle(account)}`,
     media: media.get(post.id) ?? [],
     comments: conversation.get(post.id) ?? [],
-    canComment: can(ctx, commentPolicy, 'create'),
+    // Quem acompanha o cliente não comenta (ESPEC-FASE-5, A.6: `postPolicy.comment`).
+    canComment: can(ctx, postPolicy, 'comment', post),
     decideHref: decides ? queueHref('portal', { post: post.ulid }) : null,
     waitingNote:
       awaiting && pending === undefined

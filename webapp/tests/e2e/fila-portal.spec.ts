@@ -480,7 +480,9 @@ test('visualizador do cliente só vê: sem "Aprovar", sem "Aprovar todos" e sem 
   await expect(page.getByRole('link', { name: 'Ver em Aprovações' })).toBeVisible();
   await page.goto('/portal/aprovacoes');
   const item = await card(page, post.ulid);
-  await expect(item).toContainText('Quem aprova pelo cliente decide este post');
+  // Fase 5 (A1): o visualizador revisa; a faixa do papel diz o que ele faz (sem decisor cadastrado,
+  // sem a lista de quem decide).
+  await expect(item).toContainText('Você revisa este cliente: comente o que achar.');
   await expect(item.getByTestId('queue-approve')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Aprovar todos' })).toHaveCount(0);
   const open = item.getByTestId('queue-toggle');

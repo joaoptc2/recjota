@@ -1,25 +1,47 @@
 import 'server-only';
 import { desc, eq } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
-import { approvalLinkPolicy, postPolicy } from '@/server/authz/policies';
+import {
+  approvalGuestPolicy,
+  approvalLinkPolicy,
+  clientPolicy,
+  postPolicy,
+} from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { approvalLinks, users } from '@/server/db/schema';
-import { displayTimezone } from '@/server/modules/clients/queries';
+import { displayTimezone, findClientByUlid } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
-import type { ApprovalLinkRowView, PostApprovalPanel } from '@/shared/approvals-view';
-import { ApprovalStatus, DecisionChannel } from '@/shared/enums';
+import type {
+  ApprovalLinkRowView,
+  ApprovalPeopleSectionView,
+  ApprovalPersonLinkOption,
+  ApprovalPersonRowView,
+  PostApprovalPanel,
+} from '@/shared/approvals-view';
+import { ApprovalLinkAccess, ApprovalRole, ApprovalStatus, DecisionChannel } from '@/shared/enums';
 import { approvalSendLabel } from '@/shared/rules/approval-queue';
+import {
+  APPROVAL_ROLE_MESSAGES,
+  linkAccessFor,
+  roleFitsAccount,
+} from '@/shared/rules/approval-roles';
 import {
   APPROVAL_MESSAGES,
   decisionVerb,
   isApprovalOverdue,
   MAGIC_LINK_REASONS,
   magicLinkUnavailableReason,
-  recipientStillApproves,
 } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
-import { approvalsOfPost, approversOf, clientBasics, settingsOfClient } from './records';
+import {
+  type ApprovalPerson,
+  approvalPeopleOf,
+  emailRecipients,
+  isEffectiveDecider,
+  personByEmail,
+} from './people';
+import { approvalsOfPost, clientBasics, settingsOfClient } from './records';
 
 /**
  * Seção "Aprovação" da página do post: o pedido pendente da versão atual
@@ -44,9 +66,11 @@ export const LINKS_PER_POST = 30;
  * destinatário, validade, usos e situação — **sem o token** —, com
  * "Revogar" (link válido, policy `revoke`) e "Reemitir" (link da versão
  * atual com pedido pendente dessa versão, policy `update`; cliente
- * arquivado, não). O link com e-mail de quem não é mais aprovador do
- * cliente (`approverEmails`, os de `approversOf` em minúsculas) não oferece
- * "Reemitir": a linha diz por quê, e o servidor recusaria (VS-02).
+ * arquivado, não). O link com e-mail de quem não está mais entre as
+ * pessoas da aprovação do cliente (`people`, de `approvalPeopleOf`) não
+ * oferece "Reemitir": a linha diz por quê, e o servidor recusaria (VS-02);
+ * nem o da pessoa com conta sem o módulo Aprovações (A.6 item 5). Cada linha
+ * diz o acesso gravado no link ("Decide", "Só comenta", "Só vê"; A-D6).
  */
 export function toLinkRows(
   ctx: RequestContext,
@@ -55,7 +79,7 @@ export function toLinkRows(
     currentVersion: number;
     hasPending: boolean;
     clientArchived: boolean;
-    approverEmails: ReadonlySet<string>;
+    people: readonly ApprovalPerson[];
     timeZone: string;
     now: Date;
   },
@@ -67,7 +91,10 @@ export function toLinkRows(
       !state.clientArchived &&
       link.boundVersion === state.currentVersion &&
       can(ctx, approvalLinkPolicy, 'update', link);
-    const stillApproves = recipientStillApproves(link.recipientEmail, state.approverEmails);
+    const person =
+      link.recipientEmail === null ? undefined : personByEmail(state.people, link.recipientEmail);
+    const stillApproves = link.recipientEmail === null || person !== undefined;
+    const withoutModule = person !== undefined && !person.hasApprovalsModule;
     return {
       ulid: link.ulid,
       recipientLabel: link.recipientName ?? link.recipientEmail ?? 'Link avulso',
@@ -76,11 +103,17 @@ export function toLinkRows(
       usesLabel: `${link.usedCount}/${link.maxUses} usos`,
       unavailableReason: reason === null ? null : MAGIC_LINK_REASONS[reason],
       hasRecipient: link.recipientName !== null || link.recipientEmail !== null,
+      accessLabel: ApprovalLinkAccess.label(link.access),
       canRevoke: reason === null && can(ctx, approvalLinkPolicy, 'revoke', link),
-      canReissue: reissuable && stillApproves,
-      reissueEmails: link.recipientEmail !== null,
-      notApproverNote:
-        reissuable && !stillApproves ? APPROVAL_MESSAGES.linkRecipientNotApprover : null,
+      canReissue: reissuable && stillApproves && !withoutModule,
+      reissueEmails: person?.receivesEmail === true,
+      notApproverNote: !reissuable
+        ? null
+        : !stillApproves
+          ? APPROVAL_MESSAGES.linkRecipientNotApprover
+          : withoutModule && person !== undefined
+            ? APPROVAL_ROLE_MESSAGES.noModuleForLink(person.name)
+            : null,
     };
   });
 }
@@ -113,8 +146,10 @@ export async function getPostApprovalPanel(
             .limit(1)
         )[0]?.name ?? null);
   const canRequest = can(ctx, postPolicy, 'requestApproval', post);
-  const approvers = await approversOf(post.clientId, db);
-  const hasApprovers = approvers.length > 0;
+  // Pessoas da aprovação (A1): "tem decisor" é o critério do envio (decide, com o módulo e
+  // e-mail); sem ele, o envio gera o link avulso e a tela pergunta o acesso dele (A-D6).
+  const { people } = await approvalPeopleOf(post.clientId, db);
+  const hasApprovers = emailRecipients(people).some(isEffectiveDecider);
   const internalReview = settings?.internalReviewRequired === true;
 
   const clientArchived = client.deletedAt !== null;
@@ -135,10 +170,29 @@ export async function getPostApprovalPanel(
     currentVersion: post.currentVersion,
     hasPending: pending !== null,
     clientArchived,
-    approverEmails: new Set(approvers.map((person) => person.email.toLowerCase())),
+    people,
     timeZone,
     now,
   });
+  // "Gerar link para {pessoa}" (A-D10): com pedido pendente da versão atual, para quem gere os
+  // links; a pessoa sem o módulo aparece com o motivo, sem o botão.
+  const personLinks: ApprovalPersonLinkOption[] =
+    canManageLinks &&
+    pending !== null &&
+    !clientArchived &&
+    can(ctx, approvalLinkPolicy, 'update', { clientId: post.clientId })
+      ? people.map((person) => ({
+          ulid: person.ulid,
+          name: person.name,
+          roleLabel: ApprovalRole.label(person.role),
+          accessLabel: ApprovalLinkAccess.label(linkAccessFor(person.role)),
+          withAccount: person.kind === 'member',
+          receivesEmail: person.receivesEmail,
+          note: person.hasApprovalsModule
+            ? null
+            : APPROVAL_ROLE_MESSAGES.noModuleForLink(person.name),
+        }))
+      : [];
 
   return {
     postUlid: post.ulid,
@@ -178,5 +232,47 @@ export async function getPostApprovalPanel(
     links,
     canManageLinks,
     hasApprovers,
+    personLinks,
+  };
+}
+
+function personRow(person: ApprovalPerson): ApprovalPersonRowView {
+  return {
+    kind: person.kind,
+    ulid: person.ulid,
+    name: person.name,
+    email: person.kind === 'guest' ? person.email : null,
+    phone: person.phone,
+    role: person.role,
+    roleLabel: ApprovalRole.label(person.role),
+    chosenRole: person.chosenRole,
+    receivesEmail: person.receivesEmail,
+    chosenReceivesEmail: person.chosenReceivesEmail,
+    canDecide: roleFitsAccount(person.accountRole, ApprovalRole.Decider),
+    note: person.hasApprovalsModule ? null : APPROVAL_ROLE_MESSAGES.noApprovalsModule,
+  };
+}
+
+/**
+ * Seção "Pessoas da aprovação" da página do cliente (ESPEC-FASE-5, FA.5): as pessoas com conta
+ * (papel efetivo, "recebe e-mail", módulo) e as sem conta, com a faixa "Qualquer decisor aprova".
+ * Só para quem abre a página do cliente (`clientPolicy.open`); quem muda é quem tem
+ * `clients.manage_team` no cliente (`approvalGuestPolicy`).
+ */
+export async function getApprovalPeopleSection(
+  ctx: RequestContext,
+  clientUlid: string,
+): Promise<ApprovalPeopleSectionView> {
+  const db = getDb();
+  const client = await findClientByUlid(clientUlid, db);
+  // A mesma regra da página do cliente (403 pela policy para cliente fora do alcance).
+  assertCan(ctx, clientPolicy, 'open', client);
+  const { people, shadowed } = await approvalPeopleOf(client.id, db);
+  return {
+    clientUlid: client.ulid,
+    canManage: can(ctx, approvalGuestPolicy, 'update', { clientId: client.id }),
+    hasDecider: emailRecipients(people).some(isEffectiveDecider),
+    people: people.map(personRow),
+    shadowed: shadowed.map(personRow),
   };
 }

@@ -7,7 +7,15 @@ import { postPolicy } from '@/server/authz/policies';
 import { allowsGlobally, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb, type Transaction, withTransaction } from '@/server/db/client';
-import { approvals, clients, comments, MorphType, posts } from '@/server/db/schema';
+import {
+  approvals,
+  clients,
+  clientUser,
+  comments,
+  MorphType,
+  posts,
+  users,
+} from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { createLogger } from '@/server/lib/logger';
 import { isUlid } from '@/server/lib/ulid';
@@ -17,8 +25,17 @@ import { findPostByUlid, type PostRow } from '@/server/modules/posts/records';
 import { POST_MESSAGES } from '@/server/modules/posts/rules';
 import { transitionPost } from '@/server/modules/posts/transition';
 import type { MagicLinkComment, MagicLinkDecisionData } from '@/shared/approvals-view';
-import { AppModule, ApprovalStatus, DecisionChannel, PostStatus } from '@/shared/enums';
+import {
+  AppModule,
+  ApprovalLinkAccess,
+  ApprovalRole,
+  ApprovalStatus,
+  DecisionChannel,
+  PostStatus,
+  UserType,
+} from '@/shared/enums';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { APPROVAL_ROLE_MESSAGES, effectiveApprovalRole } from '@/shared/rules/approval-roles';
 import {
   APPROVAL_MESSAGES,
   decisionSuccessMessage,
@@ -26,6 +43,7 @@ import {
   postStatusAfterDecision,
 } from '@/shared/rules/approvals';
 import { truncateToMinute } from '@/shared/rules/datetime';
+import { effectiveModules } from '@/shared/rules/modules';
 import {
   approveAllSchema,
   magicLinkDecisionSchema,
@@ -35,6 +53,7 @@ import { visibleComments } from '../comments-view';
 import { consumeLinkUse } from '../links';
 import { MagicLinkUnavailableError } from '../magic-link-errors';
 import { MailOutbox, notifyDecision } from '../notify';
+import { approvalPeopleOf, isEffectiveDecider, personByEmail } from '../people';
 import { assertPortalCan } from '../portal-access';
 import {
   type ApprovalRow,
@@ -309,6 +328,14 @@ export async function decideByMagicLink(
   if (reason !== null) {
     throw new MagicLinkUnavailableError(reason);
   }
+  // Link de revisão ou de acompanhamento não decide (A-D6): 403, nada gravado, nenhum uso gasto.
+  if (link.access !== ApprovalLinkAccess.Decide) {
+    throw new ForbiddenError(
+      link.access === ApprovalLinkAccess.Comment
+        ? APPROVAL_ROLE_MESSAGES.linkCommentCannotDecide
+        : APPROVAL_ROLE_MESSAGES.linkViewCannotDecide,
+    );
+  }
   const data = parseInput(magicLinkDecisionSchema, input);
   const ctx = clientRestrictedContext(link.clientId);
   const outbox = new MailOutbox();
@@ -330,6 +357,18 @@ export async function decideByMagicLink(
         code: 'approval_version_changed',
         status: 409,
       });
+    }
+    // O destinatário ainda decide (A.6): papel Decide e, com conta, o módulo Aprovações. As
+    // pessoas são lidas com `FOR SHARE` entre o post e o link (A.8: users → client_user →
+    // approval_guests): a troca de papel ou de módulos confirmada antes já vale, e a que chega
+    // depois espera esta decisão. Quem saiu ou foi rebaixado teve o link revogado (410); o 403
+    // cobre a pessoa que perdeu o módulo (o link fica, mas não decide) e os dados importados.
+    if (link.recipientEmail !== null) {
+      const { people } = await approvalPeopleOf(link.clientId, tx, { forLinks: true });
+      const person = personByEmail(people, link.recipientEmail);
+      if (person === undefined || !isEffectiveDecider(person)) {
+        throw new ForbiddenError(APPROVAL_ROLE_MESSAGES.linkRecipientNoLongerDecides);
+      }
     }
     // Revalida com o link travado: revogado, vencido ou esgotado no meio.
     const locked = await lockLinkById(link.id, tx);
@@ -412,6 +451,68 @@ function assertScreenVersion(post: PostRow, expectedVersion: number | null | und
 }
 
 /**
+ * Confere de novo, com as travas, que quem está logado ainda decide pelos posts do cliente
+ * (ESPEC-FASE-5, A.6 e A.8): o contexto da requisição foi montado antes, e a troca de papel, de
+ * módulos ou do papel na aprovação pode ter sido confirmada no meio. Trava `users` (`FOR SHARE`) e,
+ * para o usuário do cliente, a linha de `client_user` (`FOR SHARE`), nesta ordem, depois do post:
+ * a mesma de `changeUserRole` e de `setUserModules`, sem impasse (40P01). A conta precisa do
+ * módulo Aprovações; o usuário do cliente, do papel Decide (`effectiveApprovalRole` com o papel
+ * global como teto, o mesmo do contexto). Senão 403 com o que fazer; nada é gravado.
+ */
+async function assertStillDecides(
+  tx: Transaction,
+  ctx: RequestContext,
+  clientId: number,
+): Promise<void> {
+  const user = ctx.user;
+  if (ctx.system || user === null) {
+    return;
+  }
+  const [account] = await tx
+    .select({
+      type: users.type,
+      role: users.role,
+      modules: users.modules,
+      isActive: users.isActive,
+      deletedAt: users.deletedAt,
+    })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1)
+    .for('share');
+  const noLonger = new ForbiddenError(APPROVAL_ROLE_MESSAGES.portalNoLongerDecides);
+  if (
+    account === undefined ||
+    account.role === null ||
+    !account.isActive ||
+    account.deletedAt !== null ||
+    !effectiveModules({
+      type: account.type,
+      role: account.role,
+      modules: account.modules,
+    }).includes(AppModule.Aprovacoes)
+  ) {
+    throw noLonger;
+  }
+  if (account.type !== UserType.Client) {
+    return;
+  }
+  const [link] = await tx
+    .select({ approvalRole: clientUser.approvalRole })
+    .from(clientUser)
+    .where(and(eq(clientUser.clientId, clientId), eq(clientUser.userId, user.id)))
+    .limit(1)
+    .for('share');
+  const role =
+    link === undefined
+      ? null
+      : effectiveApprovalRole({ accountRole: account.role, approvalRole: link.approvalRole });
+  if (role !== ApprovalRole.Decider) {
+    throw noLonger;
+  }
+}
+
+/**
  * Decisão de quem está logado (portal do cliente e fila da agência, passo
  * D2): `decide` no post (owner, admin e client_admin; 403 para o resto,
  * APROVACAO-088, APROVACAO-095); canal `portal`, com o usuário e o nome dele
@@ -437,6 +538,7 @@ export async function decideFromPortal(
     const post = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
     await assertPortalCan(ctx, 'decide', post, tx);
     await assertClientNotArchived(post.clientId, tx);
+    await assertStillDecides(tx, ctx, post.clientId);
     assertScreenVersion(post, data.expectedVersion);
     const approval = await findPendingApproval(post.id, post.currentVersion, tx, {
       forUpdate: true,
@@ -547,6 +649,8 @@ export async function approveAllPending(
     try {
       await withTransaction(async (tx) => {
         const post = await findPostByUlid(candidate.ulid, tx, { forUpdate: true });
+        // O papel e os módulos de novo, com as travas (A.6): rebaixado no meio, o post é pulado.
+        await assertStillDecides(tx, ctx, post.clientId);
         const shown = versions.get(post.ulid);
         if (shown !== undefined && shown !== post.currentVersion) {
           throw new ChangedPost();

@@ -3,30 +3,34 @@ import { and, eq, isNull, or, type SQL, sql } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { approvalLinkPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
-import { type DbOrTx, withTransaction } from '@/server/db/client';
+import { type DbOrTx, type Transaction, withTransaction } from '@/server/db/client';
 import { approvalLinks } from '@/server/db/schema';
 import { DomainError, NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
 import { displayTimezone } from '@/server/modules/clients/queries';
-import { lockPostById } from '@/server/modules/posts/records';
+import { findPostByUlid, lockPostById, type PostRow } from '@/server/modules/posts/records';
 import type { IssuedLink } from '@/shared/approvals-view';
-import {
-  APPROVAL_MESSAGES,
-  deadlineHoursOf,
-  recipientStillApproves,
-} from '@/shared/rules/approvals';
-import { approvalLinkRefSchema } from '@/shared/schemas/approvals';
+import { ApprovalLinkAccess, PostStatus } from '@/shared/enums';
+import { APPROVAL_ROLE_MESSAGES, linkAccessFor } from '@/shared/rules/approval-roles';
+import { APPROVAL_MESSAGES, deadlineHoursOf } from '@/shared/rules/approvals';
+import { approvalLinkRefSchema, personLinkSchema } from '@/shared/schemas/approvals';
 import { issueBatchLink, issuePostLink, toIssuedLink } from '../links';
-import { MailOutbox, notifyApprovalRequested } from '../notify';
+import {
+  MailOutbox,
+  notifyApprovalRequested,
+  notifyFollowUp,
+  notifyReviewRequested,
+} from '../notify';
+import { type ApprovalPerson, approvalPeopleOf, personByEmail } from '../people';
 import {
   type ApprovalLinkRow,
-  approversOf,
   clientBasics,
   findLinkByUlid,
   findPendingApproval,
   lockLinkById,
   settingsOfClient,
 } from '../records';
+import { assertSameAsScreen } from './submit';
 
 /**
  * Gestão dos links emitidos (no Laravel, a policy `revoke` existia sem tela
@@ -107,10 +111,10 @@ export async function reissueApprovalLink(
     // o link e esperava o vínculo enquanto a remoção segurava o vínculo e
     // esperava o link (impasse, 40P01). O destinatário do link não muda, então
     // o da leitura sem trava basta para decidir se há a quem procurar.
-    const approvers =
+    const { people } =
       found.recipientEmail === null
-        ? []
-        : await approversOf(found.clientId, tx, { forLinks: true });
+        ? { people: [] }
+        : await approvalPeopleOf(found.clientId, tx, { forLinks: true });
     const old = await lockLinkById(found.id, tx);
     const client = await clientBasics(old.clientId, tx);
     if (client.deletedAt !== null) {
@@ -129,12 +133,21 @@ export async function reissueApprovalLink(
           ? { email: null, name: old.recipientName }
           : null;
 
-    // Os aprovadores lidos com FOR SHARE: a remoção confirmada antes já não a mostra, e a que
-    // chega depois espera esta transação (e revoga o link novo junto).
-    const stillApproves = recipientStillApproves(
-      old.recipientEmail,
-      new Set(approvers.map((person) => person.email.toLowerCase())),
-    );
+    // As pessoas lidas com FOR SHARE: a remoção confirmada antes já não a mostra, e a que chega
+    // depois espera esta transação (e revoga o link novo junto). Com e-mail, a pessoa tem de
+    // continuar entre as pessoas da aprovação (VS-02) e, com conta, ter o módulo Aprovações
+    // (A.6 item 5); o link novo sai com o acesso do papel **atual** (FA.4). Sem e-mail (avulso
+    // ou só com nome), fica o acesso do link de antes.
+    const person =
+      old.recipientEmail === null ? undefined : personByEmail(people, old.recipientEmail);
+    if (old.recipientEmail !== null && person !== undefined && !person.hasApprovalsModule) {
+      throw new DomainError(APPROVAL_ROLE_MESSAGES.noModuleForLink(person.name), {
+        code: 'recipient_without_module',
+        status: 409,
+      });
+    }
+    const stillApproves = old.recipientEmail === null || person !== undefined;
+    const access = person === undefined ? old.access : linkAccessFor(person.role);
 
     if (old.postId === null) {
       if (!stillApproves) {
@@ -155,6 +168,7 @@ export async function reissueApprovalLink(
         createdBy: ctx.user?.id ?? null,
         deadlineHours,
         now,
+        access,
       });
       return {
         link: toIssuedLink(issued, { clientName: client.name, scheduledAt: null, timeZone }),
@@ -192,33 +206,155 @@ export async function reissueApprovalLink(
       createdBy: ctx.user?.id ?? null,
       deadlineHours,
       now,
+      access,
     });
-    const recipientEmail = recipient?.email ?? null;
-    const approver =
-      recipientEmail === null
-        ? undefined
-        : approvers.find((person) => person.email.toLowerCase() === recipientEmail.toLowerCase());
-    if (approver !== undefined) {
-      await notifyApprovalRequested(tx, outbox, {
-        approver,
-        post,
-        client: { ulid: client.ulid, name: client.name, timezone: timeZone },
-        dueAt: approval.dueAt,
-        url: issued.url,
-        linkExpiresAt: issued.link.expiresAt,
-      });
-    }
+    // O e-mail sai de novo só para quem recebe e-mail (A-D10); para o resto, o link fica na tela.
+    const emailed = person?.receivesEmail
+      ? await notifyPersonLink(tx, outbox, person, {
+          post,
+          client: { ulid: client.ulid, name: client.name, timezone: timeZone },
+          dueAt: approval.dueAt,
+          url: issued.url,
+          linkExpiresAt: issued.link.expiresAt,
+        })
+      : false;
     return {
       link: toIssuedLink(issued, {
         clientName: client.name,
         scheduledAt: post.scheduledAt,
         timeZone,
       }),
-      emailed: approver !== undefined,
+      emailed,
       batch: false,
     };
   });
   // O e-mail que não entrou na fila (Redis fora do ar, B-14) não conta como enviado.
+  const flushed = await outbox.flush();
+  const emailFailed = flushed.mails.failed > 0;
+  return { ...result, emailed: result.emailed && !emailFailed, emailFailed };
+}
+
+/**
+ * O e-mail do link de uma pessoa, pelo papel (A-D4): "Aprovação pendente" para quem decide,
+ * "revise" para quem revisa, "acompanhe" para quem acompanha. Devolve `true` (houve e-mail).
+ */
+async function notifyPersonLink(
+  tx: Transaction,
+  outbox: MailOutbox,
+  person: ApprovalPerson,
+  input: {
+    post: PostRow;
+    client: { ulid: string; name: string; timezone: string };
+    dueAt: Date | null;
+    url: string;
+    linkExpiresAt: Date;
+  },
+): Promise<boolean> {
+  const recipient = { id: person.userId, name: person.name, email: person.email };
+  const access = linkAccessFor(person.role);
+  if (access === ApprovalLinkAccess.Decide) {
+    await notifyApprovalRequested(tx, outbox, { approver: recipient, ...input });
+  } else if (access === ApprovalLinkAccess.Comment) {
+    notifyReviewRequested(outbox, { recipient, ...input });
+  } else {
+    notifyFollowUp(outbox, {
+      recipient,
+      post: input.post,
+      client: input.client,
+      url: input.url,
+      linkExpiresAt: input.linkExpiresAt,
+    });
+  }
+  return true;
+}
+
+/**
+ * "Gerar link para {pessoa}" na página do post (ESPEC-FASE-5, A-D10): o link pessoal de uma
+ * pessoa da aprovação (com ou sem conta), com o acesso do papel atual dela, para a agência copiar
+ * ou mandar por WhatsApp — o caminho do decisor que não recebe e-mail. Usa as regras da
+ * reemissão: `approvals.request` no cliente (ApprovalLinkPolicy), post travado (`FOR UPDATE`)
+ * antes das pessoas (`FOR SHARE`, users → client_user → approval_guests) e dos links (A.8),
+ * pedido pendente da versão atual (senão 409), a versão da tela conferida (409), os links
+ * anteriores da pessoa para esta versão revogados. Pessoa que saiu → 409; com conta e sem o
+ * módulo Aprovações → 409 "… não tem o módulo Aprovações …" (A.6 item 5). Recebe e-mail → o e-mail
+ * do papel sai de novo.
+ */
+export async function issuePersonApprovalLink(
+  ctx: RequestContext,
+  input: unknown,
+  now: Date = new Date(),
+): Promise<{ link: IssuedLink; emailed: boolean; emailFailed: boolean; personName: string }> {
+  const data = parseInput(personLinkSchema, input);
+  const outbox = new MailOutbox();
+  const result = await withTransaction(async (tx) => {
+    const post = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
+    assertCan(ctx, approvalLinkPolicy, 'update', post);
+    const client = await clientBasics(post.clientId, tx);
+    if (client.deletedAt !== null || post.deletedAt !== null) {
+      throw new NotFoundError(APPROVAL_MESSAGES.linkNotFound);
+    }
+    assertSameAsScreen(post, { version: data.expectedVersion });
+    const { people } = await approvalPeopleOf(post.clientId, tx, { forLinks: true });
+    const person = people.find((candidate) => candidate.ulid === data.personUlid);
+    if (person === undefined) {
+      throw new DomainError(APPROVAL_ROLE_MESSAGES.personNotFound, {
+        code: 'person_not_found',
+        status: 409,
+      });
+    }
+    if (!person.hasApprovalsModule) {
+      throw new DomainError(APPROVAL_ROLE_MESSAGES.noModuleForLink(person.name), {
+        code: 'recipient_without_module',
+        status: 409,
+      });
+    }
+    const approval = await findPendingApproval(post.id, post.currentVersion, tx);
+    if (approval === null || post.status !== PostStatus.AwaitingClient) {
+      throw new DomainError(APPROVAL_ROLE_MESSAGES.personLinkNeedsPending, {
+        code: 'approval_not_pending',
+        status: 409,
+      });
+    }
+    await tx
+      .update(approvalLinks)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(approvalLinks.postId, post.id),
+          eq(approvalLinks.boundVersion, post.currentVersion),
+          isNull(approvalLinks.revokedAt),
+          sql`lower(${approvalLinks.recipientEmail}) = lower(${person.email})`,
+        ),
+      );
+    const settings = await settingsOfClient(post.clientId, tx);
+    const timeZone = displayTimezone(client.timezone);
+    const issued = await issuePostLink(tx, {
+      post,
+      recipient: { email: person.email, name: person.name },
+      createdBy: ctx.user?.id ?? null,
+      deadlineHours: deadlineHoursOf(settings),
+      now,
+      access: linkAccessFor(person.role),
+    });
+    const emailed = person.receivesEmail
+      ? await notifyPersonLink(tx, outbox, person, {
+          post,
+          client: { ulid: client.ulid, name: client.name, timezone: timeZone },
+          dueAt: approval.dueAt,
+          url: issued.url,
+          linkExpiresAt: issued.link.expiresAt,
+        })
+      : false;
+    return {
+      link: toIssuedLink(issued, {
+        clientName: client.name,
+        scheduledAt: post.scheduledAt,
+        timeZone,
+      }),
+      emailed,
+      personName: person.name,
+    };
+  });
   const flushed = await outbox.flush();
   const emailFailed = flushed.mails.failed > 0;
   return { ...result, emailed: result.emailed && !emailFailed, emailFailed };

@@ -46,7 +46,11 @@ export default async function MagicLinkBatchPage({ params }: { params: Params })
     // depois de cada "Aprovar este" (no cabeçalho ela ficaria com o número da abertura).
     <ApprovalShell brand={view.brand} agencyName={branding.name}>
       {view.kind === 'batch' && (
-        <MagicLinkBatchScreen posts={view.posts} action={decidirPorLink.bind(null, token)} />
+        <MagicLinkBatchScreen
+          posts={view.posts}
+          access={view.access}
+          action={decidirPorLink.bind(null, token)}
+        />
       )}
       {view.kind === 'unavailable' && (
         <LinkUnavailable reason={view.reason} next={APPROVAL_MESSAGES.unavailableNext} />

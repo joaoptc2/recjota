@@ -8,9 +8,13 @@ import {
   commentAction,
   decideByMagicLinkAction,
   decideFromQueueAction,
+  issuePersonLinkAction,
   reissueLinkAction,
+  removeApprovalGuestAction,
   revokeLinkAction,
   type SubmitPanelData,
+  saveApprovalGuestAction,
+  setMemberApprovalRoleAction,
   submitFromComposerAction,
   submitFromPostPageAction,
   submitFromQueueAction,
@@ -131,6 +135,59 @@ export async function aprovarTodos(
   formData: FormData,
 ): Promise<ActionResult> {
   const result = await approveAllAction(formData);
+  refresh();
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Pessoas da aprovação (ESPEC-FASE-5, trilha A1)
+
+/** "Gerar link para {pessoa}" na página do post: devolve o link novo (o token só existe agora). */
+export async function gerarLinkParaPessoa(
+  postUlid: string,
+  personUlid: string,
+  expectedVersion: number,
+): Promise<ActionResult<SubmitPanelData>> {
+  const result = await issuePersonLinkAction(postUlid, personUlid, expectedVersion);
+  if (result.ok || result.status === 409) {
+    refresh();
+  }
+  return result;
+}
+
+export type ApprovalPeopleFormState = ActionResult | null;
+
+/** "Mudar papel" de uma pessoa com conta na seção "Pessoas da aprovação" da página do cliente. */
+export async function mudarPapelNaAprovacao(
+  clientUlid: string,
+  userUlid: string,
+  _previous: ApprovalPeopleFormState,
+  formData: FormData,
+): Promise<ActionResult> {
+  const result = await setMemberApprovalRoleAction(clientUlid, userUlid, formData);
+  if (result.ok) {
+    refresh();
+  }
+  return result;
+}
+
+/** "Adicionar pessoa sem conta" e a edição dela (`guestUlid` nulo cadastra). */
+export async function salvarPessoaSemConta(
+  clientUlid: string,
+  guestUlid: string | null,
+  _previous: ApprovalPeopleFormState,
+  formData: FormData,
+): Promise<ActionResult> {
+  const result = await saveApprovalGuestAction(clientUlid, guestUlid, formData);
+  if (result.ok) {
+    refresh();
+  }
+  return result;
+}
+
+/** "Remover" uma pessoa sem conta (o diálogo confirma antes). */
+export async function removerPessoaSemConta(guestUlid: string): Promise<ActionResult> {
+  const result = await removeApprovalGuestAction(guestUlid);
   refresh();
   return result;
 }

@@ -9,6 +9,7 @@ import {
   reenviarConvite,
   removerAcesso,
 } from '@/app/_actions/users';
+import { ApprovalPeopleSection } from '@/components/clients/approval-people-section';
 import { ClientDataSection } from '@/components/clients/client-data-section';
 import { ClientCommercialSection } from '@/components/commercial/client-section';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
@@ -27,6 +28,7 @@ import { formatCalendarDate } from '@/server/lib/dates';
 import { instagramEnabled } from '@/server/lib/features';
 import { FLASH_PARAM, takeFlash } from '@/server/lib/flash';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { getApprovalPeopleSection } from '@/server/modules/approvals/queries';
 import { loadClientDetailPage } from '@/server/modules/clients/queries';
 import { getClientCloudSection } from '@/server/modules/cloud/queries';
 import { clientCommercialSection } from '@/server/modules/commercial/queries/client-section';
@@ -42,6 +44,7 @@ import { MESSAGES as USER_MESSAGES } from '@/server/modules/users/rules';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CLIENT_ROUTES, panelErrorText, panelNoticeText } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
+import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { autoPublishOnApprovalLabels } from '@/shared/rules/instagram-mode';
 
 type Params = { params: Promise<{ ulid: string }> };
@@ -81,6 +84,8 @@ export default async function ClientPage({
   const ctx = await requireAgencyContext();
   const detail = await withPageErrors(() => loadClientDetailPage(ctx, ulid));
   const people = await withPageErrors(() => getClientPeople(ctx, ulid));
+  // Pessoas da aprovação (ESPEC-FASE-5, trilha A1): quem decide, revisa ou acompanha.
+  const approvalPeople = await withPageErrors(() => getApprovalPeopleSection(ctx, ulid));
   const recent = await withPageErrors(() => getClientRecentPosts(ctx, ulid));
   // Publicação automática desligada (Fase 1, ARQUITETURA §34): sem a seção do Instagram (nem a
   // consulta dela); Google Drive e OneDrive continuam.
@@ -163,10 +168,6 @@ export default async function ClientPage({
                   <dd>{approval.approvalDeadlineHours} h</dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-slate-500 dark:text-slate-400">Aprovadores mínimos</dt>
-                  <dd>{approval.minApprovals}</dd>
-                </div>
-                <div className="flex justify-between gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">
                     {autoPublishOnApprovalLabels(showInstagram).short}
                   </dt>
@@ -179,6 +180,10 @@ export default async function ClientPage({
                   <dd>{detail.timezone}</dd>
                 </div>
               </dl>
+              {/* "Aprovadores mínimos" saiu (ESPEC-FASE-5, A-D5): a primeira decisão vale. */}
+              <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">
+                {APPROVAL_ROLE_MESSAGES.anyDeciderApproves}
+              </p>
               {!approval.configured && (
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                   Ainda sem configuração salva: os posts novos deste cliente pedem aprovação com
@@ -394,6 +399,8 @@ export default async function ClientPage({
                 retainedFinance={retainedFinance}
               />
             )}
+
+            <ApprovalPeopleSection section={approvalPeople} />
 
             <section className="card lg:col-span-3" aria-labelledby="pessoas">
               <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">

@@ -14,7 +14,11 @@ describe('templates de e-mail', () => {
     expect(MAIL_TEMPLATE_NAMES.sort()).toEqual([
       'approval-deadline',
       'approval-decided',
+      // Pessoas da aprovação com papel (Fase 5, trilha A1; grupo approval-role-definitions.ts).
+      'approval-follow-up',
       'approval-requested',
+      // Pessoas da aprovação com papel (Fase 5, trilha A1; grupo approval-role-definitions.ts).
+      'approval-review-requested',
       'cloud-connection-expired',
       'contract-agency-turn',
       'contract-signature-reminder',

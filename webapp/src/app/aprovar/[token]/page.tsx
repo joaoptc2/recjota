@@ -9,6 +9,7 @@ import { withPageErrors } from '@/server/lib/page-guards';
 import { openMagicLinkPost } from '@/server/modules/approvals/magic-link';
 import { getShellBranding } from '@/server/modules/shell/queries';
 import type { MagicLinkPageView } from '@/shared/approvals-view';
+import { linkPostTitle } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 
 type Params = Promise<{ token: string }>;
@@ -22,7 +23,8 @@ const load = cache(async (token: string) => {
 function titleOf(view: MagicLinkPageView): string {
   switch (view.kind) {
     case 'post':
-      return 'Aprovar post';
+      // O mesmo título do <h1>: "Revisar post"/"Acompanhar post" no link que não decide (A-D6).
+      return linkPostTitle(view.access);
     case 'unavailable':
       return 'Link indisponível';
     case 'throttled':

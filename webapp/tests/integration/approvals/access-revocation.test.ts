@@ -305,27 +305,23 @@ describe('link mágico de quem perde o acesso', () => {
     await expectValid(tokenOf(bonsai.link.url));
   });
 
-  it('"Reemitir" depois de "Mudar papel" para visualizador: recusado com 409 nos dois clientes; de volta a aprovador, a reemissão sai de novo (e-mail do link em maiúsculas inclusive) (VS-02)', async () => {
+  it('"Reemitir" depois de "Mudar papel" para visualizador: o visualizador revisa (Fase 5, A-D3), então o link novo sai "Só comenta", sem e-mail; de volta a aprovador, sai "Decide" e por e-mail (e-mail do link em maiúsculas inclusive) (VS-02, A1)', async () => {
     const s = await twoClientsScenario();
     await changeUserRole(s.ownerCtx, s.approver.ulid, { role: RoleName.ClientViewer }, T1);
 
+    // ESPEC-FASE-5 (FA.4): a reemissão sai com o acesso do papel **atual**; quem continua entre
+    // as pessoas da aprovação (o visualizador revisa) não recebe 409 — o link novo não decide.
     const panel = await getPostApprovalPanel(s.ownerCtx, s.bonsaiPost.ulid, T2);
     expect(panel.links.find((link) => link.recipientLabel === s.approver.name)).toMatchObject({
-      canReissue: false,
-      notApproverNote: 'Não é mais aprovador deste cliente',
+      canReissue: true,
+      reissueEmails: false,
+      notApproverNote: null,
     });
-    const before = await writtenState();
-    for (const post of [s.acmePost, s.bonsaiPost]) {
-      const link = await linkOf(s.approver.email, { postId: post.id });
-      await expectReissueRefused(s.ownerCtx, link.ulid, APPROVAL_MESSAGES.linkReissueNotApprover);
-    }
+    const bonsaiLink = await linkOf(s.approver.email, { postId: s.bonsaiPost.id });
+    const asReviewer = await reissueApprovalLink(s.ownerCtx, { linkUlid: bonsaiLink.ulid }, T2);
+    expect(asReviewer).toMatchObject({ emailed: false, batch: false });
+    expect(asReviewer.link.accessLabel).toBe('Só comenta');
     const batchLink = await linkOf(s.approver.email, { batchOfClient: s.client.id });
-    await expectReissueRefused(
-      s.ownerCtx,
-      batchLink.ulid,
-      APPROVAL_MESSAGES.linkReissueNotApproverBatch,
-    );
-    expect(await writtenState()).toEqual(before);
 
     // A regra é quem aprova agora: de volta a aprovador, a linha oferece "Reemitir" e ela sai.
     await changeUserRole(s.ownerCtx, s.approver.ulid, { role: RoleName.ClientAdmin }, T1);
@@ -337,6 +333,7 @@ describe('link mágico de quem perde o acesso', () => {
     const acmeLink = await linkOf(s.approver.email, { postId: s.acmePost.id });
     const reissued = await reissueApprovalLink(s.ownerCtx, { linkUlid: acmeLink.ulid }, T2);
     expect(reissued).toMatchObject({ emailed: true, batch: false });
+    expect(reissued.link.accessLabel).toBe('Decide');
     await expectValid(tokenOf(reissued.link.url));
     // O link de lote foi gravado com o e-mail em maiúsculas: a comparação não diferencia.
     expect(batchLink.recipientEmail).toBe(s.approver.email.toUpperCase());

@@ -14,7 +14,8 @@ import { assertPostReadyForApproval } from '@/server/modules/posts/approval-read
 import { findPostByUlid, lockPostById, type PostRow } from '@/server/modules/posts/records';
 import { transitionPost } from '@/server/modules/posts/transition';
 import type { IssuedLink } from '@/shared/approvals-view';
-import { ApprovalStatus, PostStatus } from '@/shared/enums';
+import { ApprovalLinkAccess, ApprovalStatus, PostStatus } from '@/shared/enums';
+import { linkAccessFor } from '@/shared/rules/approval-roles';
 import {
   APPROVAL_MESSAGES,
   approvalDueAt,
@@ -23,14 +24,15 @@ import {
 } from '@/shared/rules/approvals';
 import { composerSubmitSchema, submitApprovalSchema } from '@/shared/schemas/approvals';
 import { issuePostLink, toIssuedLink } from '../links';
-import { type FlushResult, MailOutbox, notifyApprovalRequested } from '../notify';
 import {
-  type ApprovalRow,
-  approversOf,
-  clientBasics,
-  findPendingApproval,
-  settingsOfClient,
-} from '../records';
+  type FlushResult,
+  MailOutbox,
+  notifyApprovalRequested,
+  notifyFollowUp,
+  notifyReviewRequested,
+} from '../notify';
+import { approvalPeopleOf, emailRecipients, isEffectiveDecider } from '../people';
+import { type ApprovalRow, clientBasics, findPendingApproval, settingsOfClient } from '../records';
 
 /**
  * Envio para aprovação (`PostComposer::sendForApproval`, `RequestApproval`,
@@ -77,7 +79,11 @@ export interface SubmitResult {
    * aprovador não recebeu o e-mail — a tela diz isso em vez de "a caminho".
    */
   emailsFailed: number;
-  /** O cliente não tem aprovador (`client_admin` ativo do tipo cliente). */
+  /**
+   * Nenhum link para decidir saiu por e-mail: o cliente não tem decisor que receba e-mail (com
+   * conta, também com o módulo Aprovações). Com as colunas novas nulas, é "sem `client_admin`
+   * ativo do tipo cliente", como antes (ESPEC-FASE-5, A-D7).
+   */
   withoutApprover: boolean;
 }
 
@@ -91,6 +97,8 @@ export interface SubmitOptions {
    * perdia, APROVACAO-198).
    */
   issueAnonymousLink: boolean;
+  /** O acesso do link avulso ("Gerar link" pergunta, A-D6); sem ele, para decidir. */
+  anonymousAccess?: ApprovalLinkAccess;
 }
 
 /**
@@ -243,38 +251,70 @@ export async function submitLockedPost(
     post = touched ?? post;
   }
 
-  // Um link por aprovador, com o e-mail dele (APROVACAO-021, APROVACAO-022).
+  // Um link por pessoa da aprovação que recebe e-mail, com o e-mail dela e o acesso do papel
+  // (APROVACAO-021, APROVACAO-022; ESPEC-FASE-5, A-D4 e A-D6): Decide recebe "Aprovação
+  // pendente" com o link para decidir (e o push, se tem conta), Revisa o e-mail "revise" com o
+  // link para comentar e Acompanha o "acompanhe" com o link só para ver. Com conta, só com o
+  // módulo Aprovações (A.6). Travadas FOR SHARE na ordem global (users → client_user →
+  // approval_guests, A.8).
   const timeZone = displayTimezone(client.timezone);
   const linkContext = { clientName: client.name, scheduledAt: post.scheduledAt, timeZone };
-  const approvers = await approversOf(post.clientId, tx, { forLinks: true });
-  for (const approver of approvers) {
+  const mailClient = { ulid: client.ulid, name: client.name, timezone: timeZone };
+  const { people } = await approvalPeopleOf(post.clientId, tx, { forLinks: true });
+  const recipients = emailRecipients(people);
+  for (const person of recipients) {
+    const access = linkAccessFor(person.role);
     const issued = await issuePostLink(tx, {
       post,
-      recipient: approver,
+      recipient: { email: person.email, name: person.name },
       createdBy: ctx.user?.id ?? null,
       deadlineHours,
       now,
+      access,
     });
-    await notifyApprovalRequested(tx, outbox, {
-      approver,
-      post,
-      client: { ulid: client.ulid, name: client.name, timezone: timeZone },
-      dueAt: approval.dueAt,
-      url: issued.url,
-      linkExpiresAt: issued.link.expiresAt,
-    });
+    const recipient = { id: person.userId, name: person.name, email: person.email };
+    if (access === ApprovalLinkAccess.Decide) {
+      await notifyApprovalRequested(tx, outbox, {
+        approver: recipient,
+        post,
+        client: mailClient,
+        dueAt: approval.dueAt,
+        url: issued.url,
+        linkExpiresAt: issued.link.expiresAt,
+      });
+    } else if (access === ApprovalLinkAccess.Comment) {
+      notifyReviewRequested(outbox, {
+        recipient,
+        post,
+        client: mailClient,
+        dueAt: approval.dueAt,
+        url: issued.url,
+        linkExpiresAt: issued.link.expiresAt,
+      });
+    } else {
+      notifyFollowUp(outbox, {
+        recipient,
+        post,
+        client: mailClient,
+        url: issued.url,
+        linkExpiresAt: issued.link.expiresAt,
+      });
+    }
     result.links.push(toIssuedLink(issued, linkContext));
   }
-  result.emails = approvers.length;
-  result.withoutApprover = approvers.length === 0;
-  if (approvers.length === 0 && options.issueAnonymousLink) {
-    // "Ficar em silêncio seria o pior desfecho" (APROVACAO-023).
+  result.emails = recipients.length;
+  // "Sem decisor" (A-D7): nenhum link para decidir saiu por e-mail.
+  result.withoutApprover = !recipients.some(isEffectiveDecider);
+  if (result.withoutApprover && options.issueAnonymousLink) {
+    // "Ficar em silêncio seria o pior desfecho" (APROVACAO-023): o link avulso, com o acesso
+    // escolhido em "Gerar link" (A-D6; padrão: para decidir).
     const issued = await issuePostLink(tx, {
       post,
       recipient: null,
       createdBy: ctx.user?.id ?? null,
       deadlineHours,
       now,
+      access: options.anonymousAccess ?? ApprovalLinkAccess.Decide,
     });
     result.links.push(toIssuedLink(issued, linkContext));
   }
@@ -296,7 +336,12 @@ export async function submitPostForApproval(
     const post = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
     assertCan(ctx, postPolicy, 'view', post);
     assertSameAsScreen(post, { version: data.expectedVersion, status: data.expectedStatus });
-    return submitLockedPost(tx, ctx, post, { now, outbox, issueAnonymousLink: true });
+    return submitLockedPost(tx, ctx, post, {
+      now,
+      outbox,
+      issueAnonymousLink: true,
+      anonymousAccess: data.anonymousAccess,
+    });
   });
   return withMailResult(result, await outbox.flush());
 }
@@ -332,11 +377,11 @@ export async function saveAndSubmitForApproval(
       const current = await findPostByUlid(data.postUlid, tx, { forUpdate: true });
       assertCan(ctx, postPolicy, 'requestApproval', current);
       assertSameAsScreen(current, { status: expectedStatus });
-      // Os aprovadores (FOR SHARE) antes do salvamento, que revoga os links
-      // da versão anterior: a ordem de "Remover acesso" (vínculo → links). Lidos
-      // só no envio, o composer segurava esses links e esperava o vínculo
-      // enquanto a remoção segurava o vínculo e esperava os links (40P01).
-      await approversOf(current.clientId, tx, { forLinks: true });
+      // As pessoas da aprovação (FOR SHARE, users → client_user → approval_guests) antes do
+      // salvamento, que revoga os links da versão anterior: a ordem de "Remover acesso" e da
+      // troca de papel (pessoa → links). Lidas só no envio, o composer segurava esses links e
+      // esperava o vínculo enquanto a remoção segurava o vínculo e esperava os links (40P01).
+      await approvalPeopleOf(current.clientId, tx, { forLinks: true });
     }
     const saved = await savePostDraftInTransaction(tx, ctx, data, { mode: 'save' });
     const locked = await lockPostById(saved.post.id, tx);

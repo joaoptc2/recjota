@@ -247,12 +247,15 @@ describe('telas de clientes', () => {
       'Aprovação obrigatória',
       'Revisão interna antes',
       'Prazo de decisão',
-      'Aprovadores mínimos',
       'Publicar ao aprovar',
       'Fuso de exibição',
     ]) {
       expect(page).toContain(label);
     }
+    // Fase 5 (A1, A-D5): "Aprovadores mínimos" saiu; a primeira decisão vale para todos.
+    expect(page).not.toContain('Aprovadores mínimos');
+    expect(page).toContain('Qualquer decisor aprova. A primeira decisão vale para todos.');
+    expect(page).toContain('Pessoas da aprovação');
     expect(page).toContain('24 h');
     expect(page).toContain('Editar configuração');
     expect(page).toContain('Editar cliente');

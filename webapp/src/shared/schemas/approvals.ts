@@ -1,6 +1,9 @@
 import { z } from 'zod';
+import { ApprovalLinkAccess } from '../enums/approval-link-access';
+import { ApprovalRole } from '../enums/approval-role';
 import { ApprovalStatus } from '../enums/approval-status';
 import { PostStatus } from '../enums/post-status';
+import { APPROVAL_ROLE_MESSAGES } from '../rules/approval-roles';
 import { APPROVAL_LIMITS, APPROVAL_MESSAGES } from '../rules/approvals';
 import { captionLength } from '../rules/posts';
 import { cleanMultilineText, cleanSingleLineText } from '../rules/text';
@@ -177,6 +180,16 @@ export const submitApprovalSchema = z.object({
   postUlid: postRef,
   expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
   expectedStatus: expectedStatusField,
+  /**
+   * Sem decisor que receba o link, sai um link avulso (A-D7): "Gerar link" pergunta se ele serve
+   * "Para decidir" (padrão) ou "Só para comentar" (A-D6).
+   */
+  anonymousAccess: z
+    .enum([ApprovalLinkAccess.Decide, ApprovalLinkAccess.Comment])
+    .optional()
+    .nullable()
+    .catch(null)
+    .transform((value) => value ?? ApprovalLinkAccess.Decide),
 });
 
 /**
@@ -191,4 +204,111 @@ export type SubmitApprovalInput = z.input<typeof submitApprovalSchema>;
 /** Link emitido (revogar, reemitir). ULID malformado → "não encontrado". */
 export const approvalLinkRefSchema = z.object({
   linkUlid: z.string(APPROVAL_MESSAGES.linkNotFound).trim().min(1, APPROVAL_MESSAGES.linkNotFound),
+});
+
+// ---------------------------------------------------------------------------
+// Pessoas da aprovação (ESPEC-FASE-5, trilha A1: A-D1 a A-D12)
+
+export const APPROVAL_PEOPLE_FIELDS = Object.freeze({
+  clientUlid: 'clientUlid',
+  userUlid: 'userUlid',
+  guestUlid: 'guestUlid',
+  personUlid: 'personUlid',
+  role: 'role',
+  receivesEmail: 'receivesEmail',
+  name: 'name',
+  email: 'email',
+  phone: 'phone',
+  /** "Gerar link" sem decisor: o acesso do link avulso (`decide` ou `comment`, A-D6). */
+  anonymousAccess: 'anonymousAccess',
+});
+
+export const APPROVAL_GUEST_NAME_MAX = 80;
+
+/** ULID de um registro do formulário (o formato é conferido no carregamento: malformado → 404). */
+const recordRef = z
+  .string(APPROVAL_ROLE_MESSAGES.personNotFound)
+  .trim()
+  .min(1, APPROVAL_ROLE_MESSAGES.personNotFound);
+
+const approvalRole = z.enum(ApprovalRole.values, { error: APPROVAL_ROLE_MESSAGES.invalidRole });
+
+/**
+ * Papel e e-mail de uma pessoa **com conta** num cliente (`client_user.approval_role` e
+ * `approval_emails`): `default` volta ao padrão derivado do papel da conta (coluna nula).
+ */
+export const memberApprovalRoleSchema = z.object({
+  clientUlid: recordRef,
+  userUlid: recordRef,
+  role: z.union([z.literal('default'), approvalRole], {
+    error: APPROVAL_ROLE_MESSAGES.invalidRole,
+  }),
+  receivesEmail: z.enum(['default', 'yes', 'no'], {
+    error: APPROVAL_ROLE_MESSAGES.invalidReceives,
+  }),
+});
+export type MemberApprovalRoleInput = z.input<typeof memberApprovalRoleSchema>;
+
+/**
+ * Pessoa **sem conta** (`approval_guests`): nome de 1 a 80 caracteres (texto limpo), e-mail
+ * obrigatório em minúsculas, WhatsApp opcional só com os dígitos (10 a 13), papel e "recebe
+ * e-mail" (caixa marcada = sim). `guestUlid` vazio = cadastro novo.
+ */
+export const approvalGuestSchema = z.object({
+  clientUlid: recordRef,
+  guestUlid: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value) => (value ?? '').trim() || null),
+  name: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value) => cleanSingleLineText(value ?? '').trim())
+    .refine((value) => value !== '', APPROVAL_ROLE_MESSAGES.guestNameRequired)
+    .refine(
+      (value) => captionLength(value) <= APPROVAL_GUEST_NAME_MAX,
+      APPROVAL_ROLE_MESSAGES.guestNameTooLong,
+    ),
+  email: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value) =>
+      cleanSingleLineText(value ?? '')
+        .trim()
+        .toLowerCase(),
+    )
+    .refine((value) => value !== '', APPROVAL_ROLE_MESSAGES.guestEmailRequired)
+    .pipe(z.email({ error: APPROVAL_ROLE_MESSAGES.guestEmailInvalid }).max(255)),
+  phone: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value) => (value ?? '').replace(/\D+/g, ''))
+    .refine(
+      (value) => value === '' || (value.length >= 10 && value.length <= 13),
+      APPROVAL_ROLE_MESSAGES.guestPhoneInvalid,
+    )
+    .transform((value) => (value === '' ? null : value)),
+  role: approvalRole,
+  receivesEmail: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .nullable()
+    .transform((value) => value === true || value === 'on' || value === '1' || value === 'true'),
+});
+export type ApprovalGuestInput = z.input<typeof approvalGuestSchema>;
+
+export const approvalGuestRefSchema = z.object({ guestUlid: recordRef });
+
+/**
+ * "Gerar link para {pessoa}" na página do post (A-D10): o post, a versão da tela e a pessoa (ULID
+ * da conta ou da pessoa sem conta).
+ */
+export const personLinkSchema = z.object({
+  postUlid: postRef,
+  personUlid: recordRef,
+  expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
 });

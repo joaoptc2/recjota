@@ -137,7 +137,8 @@ describe('telas da fila e do portal', () => {
     expect(html).toContain('data-testid="queue-card"');
     expect(html).not.toContain('Aprovar todos');
     expect(html).not.toContain('>Aprovar</button>');
-    expect(html).toContain('Quem aprova pelo cliente decide este post');
+    // Fase 5 (A.6, FA.5): o visualizador revisa por padrão; a faixa diz quem decide.
+    expect(html).toContain('Você revisa este cliente: comente o que achar. Quem decide:');
   });
 
   it('casca do portal: só o próprio cliente, nada técnico; menu com "Seu painel" (APROVACAO-141, APROVACAO-143, APROVACAO-246, APROVACAO-247)', async () => {

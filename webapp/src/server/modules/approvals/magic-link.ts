@@ -16,7 +16,13 @@ import type {
   MagicLinkMedia,
   MagicLinkPageView,
 } from '@/shared/approvals-view';
-import { ApprovalLinkScope, MediaProcessingStatus, PostStatus, PostType } from '@/shared/enums';
+import {
+  ApprovalLinkAccess,
+  ApprovalLinkScope,
+  MediaProcessingStatus,
+  PostStatus,
+  PostType,
+} from '@/shared/enums';
 import {
   APPROVAL_MESSAGES,
   captionExcerpt,
@@ -28,6 +34,7 @@ import { isImageMime, isVideoMime } from '@/shared/rules/media';
 import { visibleComments } from './comments-view';
 import { consumeLinkUse } from './links';
 import { approvalLogoUrl, approvalMediaUrl } from './media';
+import { approvalPeopleOf, currentLinkAccess, reviewerCommentCounts } from './people';
 import { type ApprovalLinkRow, findLinkByToken, findPendingApproval } from './records';
 
 /**
@@ -238,6 +245,15 @@ export async function openMagicLinkPost(
     return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS.exhausted };
   }
   const pending = await findPendingApproval(post.id, post.currentVersion, db);
+  // O acesso de agora (A-D6): o do link, limitado pelo papel atual do destinatário.
+  const { people } = await approvalPeopleOf(link.clientId, db);
+  const access = currentLinkAccess(link, people);
+  const reviewerComments =
+    access === ApprovalLinkAccess.Decide
+      ? ((await reviewerCommentCounts(db, [post], new Map([[link.clientId, people]]))).get(
+          post.id,
+        ) ?? 0)
+      : null;
   return {
     kind: 'post',
     brand,
@@ -259,6 +275,8 @@ export async function openMagicLinkPost(
     statusLabel: PostStatus.label(post.status),
     recipientName: link.recipientName,
     comments: await visibleComments(db, post.id, brand.timeZone),
+    access,
+    reviewerComments,
   };
 }
 
@@ -291,13 +309,27 @@ export async function openMagicLinkBatch(
   if (!(await consumeLinkUse(db, link.id, now))) {
     return { kind: 'unavailable', brand, reason: MAGIC_LINK_REASONS.exhausted };
   }
-  return { kind: 'batch', brand, posts: await batchPosts(link, brand.timeZone, now) };
+  const { people } = await approvalPeopleOf(link.clientId, db);
+  const access = currentLinkAccess(link, people);
+  return {
+    kind: 'batch',
+    brand,
+    posts: await batchPosts(
+      link,
+      brand.timeZone,
+      now,
+      access === ApprovalLinkAccess.Decide ? people : null,
+    ),
+    access,
+  };
 }
 
 async function batchPosts(
   link: ApprovalLinkRow,
   timeZone: string,
   now: Date,
+  /** Pessoas do cliente, só quando o link decide (conta os comentários de revisores). */
+  people: Awaited<ReturnType<typeof approvalPeopleOf>>['people'] | null,
 ): Promise<MagicLinkBatchItem[]> {
   const db = getDb();
   const rows = await db
@@ -312,6 +344,10 @@ async function batchPosts(
     )
     .orderBy(sql`${posts.scheduledAt} asc nulls first`, asc(posts.id));
   const media = await mediaRowsOfPosts(rows.map((post) => post.id));
+  const reviewerComments =
+    people === null
+      ? null
+      : await reviewerCommentCounts(db, rows, new Map([[link.clientId, people]]));
   return rows.map((post) => {
     const list = media.get(post.id) ?? [];
     const first = list[0];
@@ -325,6 +361,7 @@ async function batchPosts(
       // O cartão do lote mostra só a capa: só ela ganha URL assinada.
       cover: first === undefined ? null : toLinkMedia(link.ulid, first, 0, now),
       mediaCount: list.length,
+      reviewerComments: reviewerComments === null ? null : (reviewerComments.get(post.id) ?? 0),
     };
   });
 }

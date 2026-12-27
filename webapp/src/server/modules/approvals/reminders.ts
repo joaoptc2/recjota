@@ -6,11 +6,12 @@ import { getDb, type Transaction, withTransaction } from '@/server/db/client';
 import { approvals, posts } from '@/server/db/schema';
 import { createLogger, type Logger } from '@/server/lib/logger';
 import { displayTimezone } from '@/server/modules/clients/queries';
-import { ApprovalStatus } from '@/shared/enums';
+import { ApprovalLinkAccess, ApprovalStatus } from '@/shared/enums';
 import { APPROVAL_LIMITS, deadlineHoursOf } from '@/shared/rules/approvals';
 import { issuePostLink } from './links';
 import { MailOutbox, notifyDeadlineApproaching } from './notify';
-import { approversOf, clientBasics, settingsOfClient } from './records';
+import { approvalPeopleOf, emailRecipients, isEffectiveDecider } from './people';
+import { clientBasics, settingsOfClient } from './records';
 
 const moduleLog = createLogger({ component: 'approvals' });
 
@@ -144,17 +145,22 @@ async function remindOne(
   }
   const deadlineHours = deadlineHoursOf(await settingsOfClient(post.clientId, tx));
   const timeZone = displayTimezone(client.timezone);
-  const approvers = await approversOf(post.clientId, tx, { forLinks: true });
+  // Só quem decide e recebe e-mail (com conta, também com o módulo Aprovações) é lembrado
+  // (ESPEC-FASE-5, A-D4 e A.6): quem revisa ou acompanha não recebe "Faltam poucas horas".
+  // Pessoas travadas FOR SHARE na ordem global (post → users → client_user → approval_guests).
+  const { people } = await approvalPeopleOf(post.clientId, tx, { forLinks: true });
+  const approvers = emailRecipients(people).filter(isEffectiveDecider);
   for (const approver of approvers) {
     const issued = await issuePostLink(tx, {
       post,
-      recipient: approver,
+      recipient: { email: approver.email, name: approver.name },
       createdBy: null,
       deadlineHours,
       now: window.now,
+      access: ApprovalLinkAccess.Decide,
     });
     await notifyDeadlineApproaching(tx, outbox, {
-      approver,
+      approver: { id: approver.userId, name: approver.name, email: approver.email },
       post,
       client: { ulid: client.ulid, name: client.name, timezone: timeZone },
       dueAt: approval.dueAt,

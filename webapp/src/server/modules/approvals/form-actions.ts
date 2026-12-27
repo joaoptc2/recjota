@@ -12,12 +12,14 @@ import type { IssuedLink, MagicLinkDecisionData } from '@/shared/approvals-view'
 import { approvalSentNoticeUrl } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { withRefreshHint } from '@/shared/rules/approval-queue';
+import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
-import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
+import { APPROVAL_FORM_FIELDS as F, APPROVAL_PEOPLE_FIELDS as P } from '@/shared/schemas/approvals';
 import { POST_FORM_FIELDS } from '@/shared/schemas/posts';
 import { createPostComment } from './actions/comment';
 import { approveAllPending, decideByMagicLink, decideFromPortal } from './actions/decide';
-import { reissueApprovalLink, revokeApprovalLink } from './actions/links';
+import { issuePersonApprovalLink, reissueApprovalLink, revokeApprovalLink } from './actions/links';
+import { removeApprovalGuest, saveApprovalGuest, setMemberApprovalRole } from './actions/people';
 import { saveAndSubmitForApproval, submitPostForApproval } from './actions/submit';
 import { throttleMagicLink } from './magic-link';
 
@@ -152,6 +154,8 @@ async function submitFromPostPage(
       postUlid: formText(formData, F.postUlid),
       expectedVersion: formText(formData, F.expectedVersion),
       expectedStatus: formText(formData, F.expectedStatus),
+      // "Gerar link" sem decisor: o acesso do link avulso (A-D6); sem o campo, para decidir.
+      anonymousAccess: formText(formData, P.anonymousAccess),
     },
     now,
   );
@@ -307,5 +311,98 @@ export async function commentAction(formData: FormData): Promise<ActionResult> {
     return { ok: true, message: result.message };
   } catch (error) {
     return actionFailure(error, { values: { body, internal } });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pessoas da aprovação (ESPEC-FASE-5, trilha A1)
+
+/**
+ * "Gerar link para {pessoa}" na página do post (A-D10): o link pessoal com o acesso do papel. O
+ * retorno diz o acesso e se o e-mail saiu; o link vem em `data` para copiar ou mandar por WhatsApp.
+ */
+export async function issuePersonLinkAction(
+  postUlid: string,
+  personUlid: string,
+  expectedVersion: number,
+): Promise<ActionResult<SubmitPanelData>> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await issuePersonApprovalLink(ctx, { postUlid, personUlid, expectedVersion });
+    const message = result.emailFailed
+      ? APPROVAL_ROLE_MESSAGES.personLinkEmailFailed(result.personName)
+      : APPROVAL_ROLE_MESSAGES.personLinkIssued(
+          result.personName,
+          result.link.accessLabel,
+          result.emailed,
+        );
+    return { ok: true, message, data: { links: [result.link] } };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** "Mudar papel" de uma pessoa com conta (papel e "recebe e-mail" na aprovação do cliente). */
+export async function setMemberApprovalRoleAction(
+  clientUlid: string,
+  userUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const values = {
+    role: formText(formData, P.role) ?? '',
+    receivesEmail: formText(formData, P.receivesEmail) ?? '',
+  };
+  try {
+    const ctx = await getRequestContext();
+    const result = await setMemberApprovalRole(ctx, {
+      clientUlid,
+      userUlid,
+      role: values.role,
+      receivesEmail: values.receivesEmail,
+    });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error, { values });
+  }
+}
+
+/** "Adicionar pessoa sem conta" e a edição dela (o `guestUlid` vazio cadastra). */
+export async function saveApprovalGuestAction(
+  clientUlid: string,
+  guestUlid: string | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const values = {
+    name: formText(formData, P.name) ?? '',
+    email: formText(formData, P.email) ?? '',
+    phone: formText(formData, P.phone) ?? '',
+    role: formText(formData, P.role) ?? '',
+    receivesEmail: formData.get(P.receivesEmail) !== null ? '1' : '',
+  };
+  try {
+    const ctx = await getRequestContext();
+    const result = await saveApprovalGuest(ctx, {
+      clientUlid,
+      guestUlid,
+      name: values.name,
+      email: values.email,
+      phone: values.phone,
+      role: values.role,
+      receivesEmail: values.receivesEmail === '1',
+    });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error, { values });
+  }
+}
+
+/** "Remover" uma pessoa sem conta (ULID ligado ao botão; o diálogo confirma antes). */
+export async function removeApprovalGuestAction(guestUlid: string): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await removeApprovalGuest(ctx, { guestUlid });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
   }
 }
