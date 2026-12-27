@@ -1371,11 +1371,16 @@ Integração e operação:
 Fotos e galerias:
 4. Quantas fotos uma sessão gera, quantas vão para a galeria, quantas o pacote inclui e quanto custa a
    extra? (pesquisa 1)
+   (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
+   Segue aberto: quantas fotos uma sessão típica gera.
 5. Quando o prazo de escolha vence: vocês escolhem pelo cliente, travam ou cobram reativação?
+   (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
 6. Por quanto tempo guardar galerias, originais e finais? Dá para apagar o original depois da entrega?
-   (pesquisa 2)
+   (pesquisa 2) (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
 7. Quem escolhe, aprova e paga em cada clínica (médico, sócio, secretária, financeiro)? Pode haver mais
    de um decisor? Qual e-mail e WhatsApp recebem a cobrança? (pesquisa 7)
+   (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
+   Segue aberto: quem recebe a cobrança em cada clínica.
 8. A prova é o arquivo sem tratamento e a entrega é a editada, ou vocês já sobem editadas?
 9. Mostrar "IMG_1237" ao cliente ajuda ou confunde?
 10. Marca d'água: texto ou logo? Qual texto? Marcar também as miniaturas?
@@ -1385,10 +1390,13 @@ Fotos e galerias:
 14. Fotógrafo e videomaker são da equipe ou parceiros? Precisa de crédito nos finais? A RecJota tem
     cessão escrita dos parceiros?
 15. Fotos extras: cobrar dentro da galeria ou só registrar e cobrar pelo financeiro? (I6, pesquisa 3)
+    (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
 
 Comercial:
 16. Os clientes são mais PJ (clínicas) ou PF (médicos)? Médico que contrata para o consultório é
     consumidor? (pesquisa 4)
+    (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
+    Segue com o advogado: se o médico que contrata como PF é consumidor.
 17. Quem assina pela RecJota (nome, cargo, e-mail)? Um ou dois sócios?
 18. Qual o próximo número de orçamento em 2026 (o modelo mostra 112)? Existe numeração de contratos?
 19. Formas de pagamento mais usadas, percentual e tipo de sinal (confirmatório ou penitencial), dia do
@@ -1402,11 +1410,15 @@ Comercial:
 
 Financeiro:
 25. Qual o banco PJ? Ele mostra o txid do Pix no extrato e exporta OFX? (pesquisa 6)
+    (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
+    Segue aberto: o OFX e o txid, conferidos num extrato real.
 26. Qual chave Pix vai nas cobranças? Quem pode trocá-la?
 27. A régua de 3 dias antes, no dia, 3 e 10 dias depois serve? E-mail mesmo, ou só WhatsApp?
 28. Vocês cobram multa e juros hoje? Quanto?
 29. Qual o regime, a alíquota efetiva e o dia do DAS? Qual leiaute de planilha o contador quer?
     (pesquisa 5)
+    (respondida em 27/12/2026: veja ESPEC-FASE-5, Parte 0)
+    Seguem abertos: a alíquota efetiva, o dia do DAS e o leiaute da planilha do contador.
 30. NFS-e: uma por recebimento ou uma por mês por cliente? Algum cliente dispensa nota?
 31. Emitem boleto? Em qual banco? Mandam PDF ou só a linha digitável?
 32. Fees: quantos são, dia de vencimento, mês e índice de reajuste, mês do serviço ou seguinte, vigência?
