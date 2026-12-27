@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { systemContext } from '@/server/authz/context';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { rolesHavePermission, WebappPermission } from '@/server/authz/permissions';
 import { tenantScope } from '@/server/authz/tenancy';
 import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
@@ -13,6 +14,7 @@ import { MailOutbox } from '@/server/modules/notifications/outbox';
 import type { Recipient } from '@/server/modules/notifications/recipients';
 import { insertNotification } from '@/server/modules/notifications/records';
 import {
+  AppModule,
   FinanceAdjustmentIndex,
   FinanceRecurrenceStatus,
   RoleName,
@@ -45,7 +47,10 @@ export interface RecurrenceAlertsResult {
   failed: number;
 }
 
-/** Quem tem `finance.manage`: os papéis da matriz, ativos, da agência, por nome. */
+/**
+ * Quem tem `finance.manage`: os papéis da matriz, ativos, da agência, com o módulo Financeiro
+ * (ESPEC-FASE-5, P-D14; o proprietário nunca é cortado), por nome.
+ */
 export async function financeManagers(db: DbOrTx): Promise<Recipient[]> {
   const roles = RoleName.values.filter((role) =>
     rolesHavePermission([role], WebappPermission.FinanceManage),
@@ -62,6 +67,7 @@ export async function financeManagers(db: DbOrTx): Promise<Recipient[]> {
         eq(users.isActive, true),
         isNull(users.deletedAt),
         inArray(users.role, roles),
+        moduleGrantedSql(users.modules, AppModule.Financeiro),
       ),
     )
     .orderBy(byName(users.name), asc(users.id));

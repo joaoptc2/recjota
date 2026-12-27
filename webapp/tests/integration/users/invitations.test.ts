@@ -10,10 +10,12 @@ import { formatDateTime } from '@/server/lib/dates';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { acceptInvitation } from '@/server/modules/users/actions/accept-invitation';
 import { inviteUser } from '@/server/modules/users/actions/invite-user';
+import { resendInvitation } from '@/server/modules/users/actions/resend-invitation';
 import { revokeInvitation } from '@/server/modules/users/actions/revoke-invitation';
 import { toggleUserActive } from '@/server/modules/users/actions/toggle-user-active';
 import { getInvitationForAcceptance, inviteFormOptions } from '@/server/modules/users/queries';
-import { RoleName, UserType } from '@/shared/enums';
+import { AppModule, RoleName, UserType } from '@/shared/enums';
+import { moduleCeiling } from '@/shared/rules/modules';
 import { contextFor, TEST_META } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createInvitation, createUser } from '../../helpers/factories';
@@ -262,6 +264,7 @@ describe('convites', () => {
         canInvite: false,
         roles: [],
         defaultRole: null,
+        modules: { canChoose: false, byRole: {}, note: null },
       });
     });
 
@@ -901,6 +904,166 @@ describe('convites', () => {
       expect(
         await getDb().select().from(invitations).where(isNull(invitations.revokedAt)),
       ).toHaveLength(0);
+    });
+  });
+
+  describe('convite com módulos (ESPEC-FASE-5, P-D10; trilha P2)', () => {
+    async function invitationOf(email: string) {
+      const [row] = await getDb()
+        .select()
+        .from(invitations)
+        .where(and(eq(invitations.email, email), isNull(invitations.revokedAt)));
+      if (row === undefined) throw new Error(`sem convite para ${email}`);
+      return row;
+    }
+
+    it('owner escolhe os módulos: o convite guarda a lista (com a ordem do catálogo) e o aceite copia para o usuário', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      await inviteUser(await contextFor(owner), {
+        email: 'foto@agencia.test',
+        role: RoleName.Gestor,
+        modulesMode: 'custom',
+        modules: [AppModule.Galerias, AppModule.Clientes],
+      });
+      expect((await invitationOf('foto@agencia.test')).modules).toEqual([
+        AppModule.Clientes,
+        AppModule.Galerias,
+      ]);
+
+      const result = await acceptInvitation(
+        tokenFromMail('foto@agencia.test'),
+        { name: 'Foto', password: PASSWORD, passwordConfirmation: PASSWORD },
+        TEST_META,
+      );
+      const [user] = await getDb().select().from(users).where(eq(users.id, result.user.id));
+      expect(user?.modules).toEqual([AppModule.Clientes, AppModule.Galerias]);
+    });
+
+    it('padrão "todos": quem tem o teto inteiro grava nulo; o aceite cria o usuário com nulo', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      await inviteUser(await contextFor(owner), {
+        email: 'todos@agencia.test',
+        role: RoleName.Criador,
+      });
+      expect((await invitationOf('todos@agencia.test')).modules).toBeNull();
+      const result = await acceptInvitation(
+        tokenFromMail('todos@agencia.test'),
+        { name: 'Todos', password: PASSWORD, passwordConfirmation: PASSWORD },
+        TEST_META,
+      );
+      const [user] = await getDb().select().from(users).where(eq(users.id, result.user.id));
+      expect(user?.modules).toBeNull();
+    });
+
+    it('autor sem Financeiro: o padrão é o teto do papel ∩ os módulos dele; escolher Financeiro é recusado no campo', async () => {
+      const admin = await createUser({
+        role: RoleName.Admin,
+        modules: AppModule.values.filter((m) => m !== AppModule.Financeiro),
+      });
+      const ctx = await contextFor(admin);
+
+      await inviteUser(ctx, { email: 'restrito@agencia.test', role: RoleName.Gestor });
+      expect((await invitationOf('restrito@agencia.test')).modules).toEqual(
+        moduleCeiling(UserType.Agency, RoleName.Gestor).filter((m) => m !== AppModule.Financeiro),
+      );
+
+      const errors = await fieldErrors(
+        inviteUser(ctx, {
+          email: 'fin@agencia.test',
+          role: RoleName.Gestor,
+          modulesMode: 'custom',
+          modules: [AppModule.Clientes, AppModule.Financeiro],
+        }),
+      );
+      expect(errors.modules).toEqual([
+        'Você não tem o módulo Financeiro: só quem tem pode dar ou tirar. Peça ao proprietário.',
+      ]);
+      const empty = await fieldErrors(
+        inviteUser(ctx, {
+          email: 'vazio@agencia.test',
+          role: RoleName.Gestor,
+          modulesMode: 'custom',
+          modules: [],
+        }),
+      );
+      expect(empty.modules).toEqual([
+        'Escolha pelo menos um módulo, ou marque "Todos os módulos que o papel permite".',
+      ]);
+    });
+
+    it('convite de proprietário nasce sempre com nulo, mesmo com caixas escolhidas (P-D8)', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      await inviteUser(await contextFor(owner), {
+        email: 'dona@agencia.test',
+        role: RoleName.Owner,
+        modulesMode: 'custom',
+        modules: [AppModule.Clientes],
+      });
+      expect((await invitationOf('dona@agencia.test')).modules).toBeNull();
+    });
+
+    it('gestor convida pessoa do cliente sem escolher caixas: recebe o teto do papel no portal ∩ os módulos do gestor', async () => {
+      const client = await createClient();
+      const gestor = await createUser({
+        role: RoleName.Gestor,
+        clients: [client],
+        modules: [AppModule.Clientes, AppModule.Conteudo, AppModule.Aprovacoes],
+      });
+      await inviteUser(await contextFor(gestor), {
+        email: 'aprova@cliente.test',
+        role: RoleName.ClientAdmin,
+        clientUlid: client.ulid,
+        modulesMode: 'custom',
+        modules: [AppModule.Galerias],
+      });
+      expect((await invitationOf('aprova@cliente.test')).modules).toEqual([
+        AppModule.Conteudo,
+        AppModule.Aprovacoes,
+      ]);
+      expect(inviteFormOptions(await contextFor(gestor), { clientId: client.id }).modules).toEqual({
+        canChoose: false,
+        byRole: {},
+        note: 'A pessoa recebe os módulos do portal que o papel permite. Quem cuida da equipe pode ajustar depois.',
+      });
+    });
+
+    it('reenviar mantém a lista do convite', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const ctx = await contextFor(owner);
+      await inviteUser(ctx, {
+        email: 'reenvio@agencia.test',
+        role: RoleName.Criador,
+        modulesMode: 'custom',
+        modules: [AppModule.Conteudo],
+      });
+      const first = await invitationOf('reenvio@agencia.test');
+
+      await resendInvitation(ctx, first.ulid);
+
+      const second = await invitationOf('reenvio@agencia.test');
+      expect(second.id).not.toBe(first.id);
+      expect(second.modules).toEqual([AppModule.Conteudo]);
+    });
+
+    it('formulário de convite do owner: caixas por papel com o padrão marcado, sem o papel de proprietário', async () => {
+      const owner = await createUser({ role: RoleName.Owner });
+      const options = inviteFormOptions(await contextFor(owner), 'agency').modules;
+      expect(options.canChoose).toBe(true);
+      expect(Object.keys(options.byRole)).toEqual([
+        RoleName.Admin,
+        RoleName.Gestor,
+        RoleName.Criador,
+      ]);
+      const gestor = options.byRole[RoleName.Gestor];
+      expect(gestor?.coversRole).toBe(true);
+      expect(gestor?.rows.find((r) => r.key === AppModule.Configuracoes)).toMatchObject({
+        checked: false,
+        state: 'fora-do-papel',
+      });
+      expect(gestor?.rows.find((r) => r.key === AppModule.Financeiro)).toMatchObject({
+        checked: true,
+        state: 'livre',
+      });
     });
   });
 });

@@ -9,7 +9,7 @@ import { getDb } from '@/server/db/client';
 import { clients, commercialLeads, quotes, quoteVersions, users } from '@/server/db/schema';
 import { listClientOptions } from '@/server/modules/clients/queries';
 import { quoteNumberLabel } from '@/shared/commercial-view';
-import { LeadStatus, QuoteStatus } from '@/shared/enums';
+import { AppModule, LeadStatus, QuoteStatus } from '@/shared/enums';
 import { AGENCY_TIMEZONE } from '@/shared/rules/agency-time';
 import { formatBrDocument } from '@/shared/rules/br-document';
 import { HUB_PAGE_SIZE, type LeadHubFilter, likePattern } from '@/shared/rules/commercial/hub';
@@ -19,6 +19,7 @@ import {
   leadDisplayName,
   leadLabel,
 } from '@/shared/rules/commercial/leads';
+import { effectiveModules } from '@/shared/rules/modules';
 import { findLeadByUlid, leadRecord } from '../lead-records';
 
 /**
@@ -196,17 +197,28 @@ export async function listLeads(
   };
 }
 
-/** Pessoas da agência que podem ser responsáveis por contato (quem faz orçamentos), ativas. */
+/**
+ * Pessoas da agência que podem ser responsáveis por contato (quem faz orçamentos), ativas e com o
+ * módulo Comercial (ESPEC-FASE-5, P-D14).
+ */
 export async function leadOwnerCandidates(): Promise<PersonOption[]> {
   const rows = await getDb()
-    .select({ ulid: users.ulid, name: users.name, role: users.role })
+    .select({
+      ulid: users.ulid,
+      name: users.name,
+      type: users.type,
+      role: users.role,
+      modules: users.modules,
+    })
     .from(users)
     .where(and(eq(users.type, 'agency'), eq(users.isActive, true), isNull(users.deletedAt)))
     .orderBy(asc(users.name), asc(users.id));
   return rows
     .filter(
       (row) =>
-        row.role !== null && WebappPermission.roleHas(row.role, WebappPermission.CommercialManage),
+        row.role !== null &&
+        WebappPermission.roleHas(row.role, WebappPermission.CommercialManage) &&
+        effectiveModules(row).includes(AppModule.Comercial),
     )
     .map((row) => ({ ulid: row.ulid, name: row.name }));
 }

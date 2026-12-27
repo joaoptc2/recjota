@@ -13,9 +13,11 @@ import { ConflictError, ValidationError } from '@/server/lib/errors';
 import { dbClock } from '@/server/lib/evidence';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
+import { AppModule } from '@/shared/enums';
 import { agencyYear } from '@/shared/rules/agency-time';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { type NumberedScope, nextNumberProblem } from '@/shared/rules/commercial/next-number';
+import { effectiveModules } from '@/shared/rules/modules';
 import { commercialSettingsSchema, defaultConditionsSchema } from '@/shared/schemas/commercial';
 import { readSequenceState } from '../number-floor';
 import { type CommercialSettingsRow, lockCommercialSettings } from '../settings';
@@ -26,7 +28,8 @@ import { type CommercialSettingsRow, lockCommercialSettings } from '../settings'
  *
  * - Autoriza `commercialSettingsPolicy.update` (`commercial.configure`: owner e admin).
  * - Representante: proprietário ou administrador ativo da agência (quem tem
- *   `contracts.sign_for_agency`); outro → 422 no campo.
+ *   `contracts.sign_for_agency`) com o módulo Comercial (ESPEC-FASE-5, P-D14); outro → 422 no
+ *   campo.
  * - Numa transação: a linha única criada sob demanda e travada (`FOR UPDATE`), a trava otimista
  *   (`lockVersion`, 409 com o texto da tela), o "próximo número" de orçamento e de contrato no ano
  *   de Recife (só aumenta: 422 "O próximo número não pode voltar…") e o piso da sequência na mesma
@@ -43,7 +46,13 @@ async function resolveSigner(db: DbOrTx, ulid: string | null): Promise<number | 
     throw ValidationError.field('signerUserUlid', COMMERCIAL_MESSAGES.settings.signerMustBeManager);
   }
   const [signer] = await db
-    .select({ id: users.id, type: users.type, role: users.role, isActive: users.isActive })
+    .select({
+      id: users.id,
+      type: users.type,
+      role: users.role,
+      modules: users.modules,
+      isActive: users.isActive,
+    })
     .from(users)
     .where(and(eq(users.ulid, ulid), isNull(users.deletedAt)))
     .limit(1);
@@ -52,7 +61,8 @@ async function resolveSigner(db: DbOrTx, ulid: string | null): Promise<number | 
     signer.type !== 'agency' ||
     !signer.isActive ||
     signer.role === null ||
-    !MANAGER_ROLES.includes(signer.role)
+    !MANAGER_ROLES.includes(signer.role) ||
+    !effectiveModules(signer).includes(AppModule.Comercial)
   ) {
     throw ValidationError.field('signerUserUlid', COMMERCIAL_MESSAGES.settings.signerMustBeManager);
   }

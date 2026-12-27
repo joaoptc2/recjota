@@ -4,7 +4,7 @@ import type { DbOrTx } from '@/server/db/client';
 import { clients, cloudConnections, NotificationType, socialAccounts } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
 import { NotFoundError } from '@/server/lib/errors';
-import { CloudProvider } from '@/shared/enums';
+import { AppModule, CloudProvider } from '@/shared/enums';
 import { CLIENT_ROUTES } from '@/shared/panel-notices';
 import { accountHandle } from '@/shared/rules/posts';
 import type { MailOutbox } from './outbox';
@@ -51,7 +51,7 @@ export async function notifySocialAccountExpired(
   if (account === undefined) {
     throw new NotFoundError(`Conta ${input.socialAccountId} não encontrada para o aviso.`);
   }
-  const recipients = await publishingManagers(db, account.clientId);
+  const recipients = await publishingManagers(db, account.clientId, AppModule.Integracoes);
   const handle = accountHandle(account);
   for (const person of recipients) {
     await insertNotification(db, NotificationType.SocialAccountExpired, person.id, {
@@ -117,7 +117,7 @@ export async function notifyCloudConnectionExpired(
   // Como o Laravel: cliente arquivado não carrega e vira "um cliente" (APROVACAO-174). O ULID
   // dele vai assim mesmo no job, como marcador da exclusão LGPD (ARQUITETURA §30).
   const client = owner !== undefined && owner.deletedAt === null ? owner : undefined;
-  const recipients = await publishingManagers(db, connection.clientId);
+  const recipients = await publishingManagers(db, connection.clientId, AppModule.Integracoes);
   const providerLabel = CloudProvider.label(connection.provider);
   // `CloudConnection::label()`: e-mail da conta, senão o nome, senão o provedor (TELAS-378).
   const label = connection.accountEmail ?? connection.accountName ?? providerLabel;

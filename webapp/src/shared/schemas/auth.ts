@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AppModule } from '../enums/app-module';
 import { RoleName } from '../enums/role-name';
 import { cleanSingleLineText } from '../rules/text';
 
@@ -164,6 +165,26 @@ export const inviteUserSchema = z.object({
     .trim()
     .optional()
     .transform((value) => (value === undefined || value === '' ? null : value)),
+  /**
+   * Módulos do convite (ESPEC-FASE-5, P-D10; trilha P2): "todos que o papel permite" (`all`, o
+   * padrão quando o bloco "Acesso" fica fechado) ou "Escolher módulos" (`custom`, com as caixas).
+   * Só vale para quem pode editar módulos; para os outros, o caso de uso ignora e aplica o padrão.
+   */
+  modulesMode: z
+    .enum(['all', 'custom'], {
+      error: 'Escolha "todos os módulos que o papel permite" ou "Escolher módulos".',
+    })
+    .optional()
+    .transform((value) => value ?? 'all'),
+  modules: z
+    .array(
+      z.enum(AppModule.values, {
+        error: 'Um dos módulos escolhidos não existe. Atualize a página e escolha de novo.',
+      }),
+    )
+    .max(AppModule.values.length)
+    .optional()
+    .transform((value) => value ?? []),
 });
 export type InviteUserInput = z.input<typeof inviteUserSchema>;
 

@@ -127,4 +127,45 @@ export const MESSAGES = Object.freeze({
   firstAccessKeyInvalid:
     'Este link de primeiro acesso está incompleto ou não confere. Abra o link exibido no log do serviço que prepara o banco (docker compose logs migrate) ou crie o proprietário pela linha de comando (create-owner).',
   firstOwnerCreated: 'Instalação concluída. Entre com o e-mail e a senha que você acabou de criar.',
+
+  // Módulos por usuário (ESPEC-FASE-5, P.5; trilha P2)
+  modulesSaved: (name: string) =>
+    `Módulos de ${name} salvos. A mudança vale na próxima página que a pessoa abrir.`,
+  modulesSavedLinksRevoked: (name: string, links: string) =>
+    `Módulos de ${name} salvos. A mudança vale na próxima página que a pessoa abrir. Os ${links} enviados a essa pessoa deixaram de valer.`,
+  modulesUnchanged: (name: string) => `${name} já tinha esses módulos. Nada mudou.`,
+  modulesEmpty: (audience: 'agency' | 'portal') =>
+    audience === 'agency'
+      ? 'Escolha pelo menos um módulo. Para tirar todo o acesso, use Desativar na lista da equipe.'
+      : 'Escolha pelo menos um módulo. Para tirar todo o acesso, use Remover acesso na página do cliente.',
+  modulesDependency: (module: string, requires: string) =>
+    `${module} precisa de ${requires}. Marque os dois ou desmarque ${module}.`,
+  modulesOutsideRole: (roleLabel: string, module: string) =>
+    `O papel ${roleLabel} não abre ${module}. Mude o papel antes ou desmarque o módulo.`,
+  modulesActorLacks: (module: string) =>
+    `Você não tem o módulo ${module}: só quem tem pode dar ou tirar. Peça ao proprietário.`,
+  modulesAllWithoutAll:
+    'Você não tem todos os módulos que o papel permite. Escolha só os que você tem, ou peça ao proprietário.',
+  modulesChangedMeanwhile: (name: string) =>
+    `Os módulos de ${name} mudaram enquanto você editava. Atualize a página e confira antes de salvar.`,
+  cannotChangeOwnModules: 'Você não pode mudar os próprios módulos. Peça a outro administrador.',
+  ownerHasAllModules:
+    'O proprietário sempre tem todos os módulos e não pode ser restringido. Para limitar o acesso, mude o papel da pessoa antes.',
+  modulesNoRole:
+    'Esta pessoa está sem papel e não abre nenhum módulo. Escolha um papel antes de escolher os módulos.',
+  /** Troca de papel que cortou módulos de uma lista escolhida (P-D11). */
+  roleChangedModulesLost: (name: string, roleLabel: string, count: number) =>
+    `${name} agora é ${roleLabel}. Com este papel, a pessoa fica com ${count} ${count === 1 ? 'módulo' : 'módulos'}. Revise em Editar acesso.`,
+  roleChangedNoModules: (name: string, roleLabel: string) =>
+    `${name} agora é ${roleLabel}. Com este papel, a pessoa fica sem nenhum módulo e só vê o painel. Revise em Editar acesso.`,
+  /** Troca de papel feita por quem não tem todos os módulos do papel novo (revisão adversarial). */
+  roleChangedGrantable: (name: string, roleLabel: string, modules: string) =>
+    `${name} agora é ${roleLabel}, com os módulos que você pode dar (${modules}). Para liberar outros, peça ao proprietário.`,
+  roleChangeNoGrantableModules: (name: string, roleLabel: string) =>
+    `Você não tem nenhum dos módulos que o papel ${roleLabel} abre: ${name} ficaria sem acesso a nada. Peça ao proprietário para fazer a troca.`,
+  /** Frase dos links revogados, para juntar a outra mensagem de sucesso. */
+  linksRevokedSentence: (links: string) => `Os ${links} enviados a essa pessoa deixaram de valer.`,
+  /** Convite (P-D10). */
+  inviteNoGrantableModules: (roleLabel: string) =>
+    `Você não tem nenhum dos módulos que o papel ${roleLabel} abre, então não pode convidar alguém com esse papel. Peça ao proprietário.`,
 });

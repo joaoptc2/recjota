@@ -17,7 +17,7 @@ import { inviteUser } from './invite-user';
  * cancelado (vencido pode). Faz um convite novo com os mesmos dados pelo
  * `inviteUser`, que confere tudo de novo (usuário já existente, papel,
  * cliente, policy), revoga o antigo na mesma transação e manda o e-mail com
- * mais 7 dias.
+ * mais 7 dias. Os módulos do convite ficam os mesmos (ESPEC-FASE-5, P-D10).
  */
 export async function resendInvitation(
   ctx: RequestContext,
@@ -33,6 +33,7 @@ export async function resendInvitation(
       email: invitations.email,
       name: invitations.name,
       role: invitations.role,
+      modules: invitations.modules,
       clientId: invitations.clientId,
       acceptedAt: invitations.acceptedAt,
       revokedAt: invitations.revokedAt,
@@ -59,11 +60,16 @@ export async function resendInvitation(
       .limit(1);
     clientUlid = client?.ulid ?? null;
   }
-  await inviteUser(ctx, {
-    name: invitation.name ?? '',
-    email: invitation.email,
-    role: invitation.role,
-    clientUlid: clientUlid ?? '',
-  });
+  await inviteUser(
+    ctx,
+    {
+      name: invitation.name ?? '',
+      email: invitation.email,
+      role: invitation.role,
+      clientUlid: clientUlid ?? '',
+    },
+    // O convite novo mantém os módulos do anterior (ESPEC-FASE-5, P-D10).
+    { keepModules: invitation.modules ?? null },
+  );
   return { message: MESSAGES.invitationResent(invitation.email) };
 }

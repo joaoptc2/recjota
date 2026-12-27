@@ -11,7 +11,16 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/s
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { revokePublicLinksOfEmail } from '@/server/modules/public-links/revoke';
+import type { AppModule } from '@/shared/enums';
+import {
+  effectiveModules,
+  grantableRoleChange,
+  moduleCeiling,
+  normalizeModules,
+  removedModules,
+} from '@/shared/rules/modules';
 import { changeUserRoleSchema } from '@/shared/schemas/users';
+import { actorModules, audienceOf, moduleLabels } from '../module-edit';
 import { canChangeRoleOf } from '../role-change';
 import { MESSAGES, OWNER_GUARD_LOCK, revokedLinksNoun } from '../rules';
 
@@ -38,6 +47,18 @@ import { MESSAGES, OWNER_GUARD_LOCK, revokedLinksNoun } from '../rules';
  * - grava na auditoria um registro explícito `role_changed` com o papel
  *   antes e depois (no Laravel a atribuição de papel não era auditada,
  *   AUTH-313; aqui a troca é decisão de segurança e fica registrada).
+ *
+ * Módulos (ESPEC-FASE-5, P-D11 e revisão adversarial; trilha P2):
+ * - o alvo é lido `FOR UPDATE` (ordem das travas, A.8: `users` antes de
+ *   `client_user`), como em `setUserModules`, que trava a mesma linha;
+ * - mudar o papel não mexe nos módulos: o efetivo é recalculado (∩ teto);
+ * - virar proprietário grava `modules = null` no mesmo UPDATE (CHECK);
+ * - sem escalada (`grantableRoleChange`): com a lista nula, quem troca e não
+ *   tem todos os módulos do teto novo grava `teto novo ∩ (efetivo antes ∪
+ *   efetivo de quem troca)` (a lista explícita); vazia → 422;
+ * - a mensagem avisa quando a lista escolhida perdeu módulos com o papel
+ *   novo (ou ficou vazia) e quando a troca deu só os módulos de quem trocou;
+ * - o `role_changed` leva também `modules` antes e depois quando mudarem.
  */
 export async function changeUserRole(
   ctx: RequestContext,
@@ -57,7 +78,8 @@ export async function changeUserRole(
       .select()
       .from(users)
       .where(and(eq(users.ulid, targetUlid), isNull(users.deletedAt)))
-      .limit(1);
+      .limit(1)
+      .for('update');
     if (target === undefined) {
       throw new NotFoundError(MESSAGES.userNotFound);
     }
@@ -114,7 +136,46 @@ export async function changeUserRole(
       }
     }
 
-    await tx.update(users).set({ role: data.role }).where(eq(users.id, target.id));
+    // Módulos (P-D11): o efetivo de antes, o teto do papel novo e o que a troca grava.
+    const modulesBefore = target.modules === null ? null : normalizeModules(target.modules);
+    const effectiveBefore = effectiveModules({
+      type: target.type,
+      role: target.role,
+      modules: modulesBefore,
+    });
+    const roleModules = grantableRoleChange({
+      actorEffective: actorModules(ctx),
+      targetModules: modulesBefore,
+      targetEffectiveBefore: effectiveBefore,
+      newRole: data.role,
+      newCeiling: moduleCeiling(target.type, data.role),
+    });
+    if (roleModules.kind === 'explicit' && roleModules.modules.length === 0) {
+      throw new DomainError(
+        MESSAGES.roleChangeNoGrantableModules(target.name, RoleName.label(data.role)),
+        { code: 'role_change_without_modules', status: 422 },
+      );
+    }
+    const modulesAfter: AppModule[] | null =
+      roleModules.kind === 'clear'
+        ? null
+        : roleModules.kind === 'explicit'
+          ? roleModules.modules
+          : modulesBefore;
+    const effectiveAfter = effectiveModules({
+      type: target.type,
+      role: data.role,
+      modules: modulesAfter,
+    });
+
+    await tx
+      .update(users)
+      .set(
+        roleModules.kind === 'keep'
+          ? { role: data.role }
+          : { role: data.role, modules: modulesAfter },
+      )
+      .where(eq(users.id, target.id));
     // Quem chega aqui enxerga todos os clientes (canChangeRoleOf): trocar o
     // papel de todos os vínculos do alvo não alcança cliente alheio.
     const links = await tx
@@ -124,6 +185,8 @@ export async function changeUserRole(
       .returning({ clientId: clientUser.clientId });
     const leavesApprover =
       target.role === RoleName.ClientAdmin && data.role !== RoleName.ClientAdmin;
+    const modulesChanged =
+      roleModules.kind !== 'keep' && JSON.stringify(modulesBefore) !== JSON.stringify(modulesAfter);
     const revokedLinks = leavesApprover
       ? await revokePublicLinksOfEmail(tx, {
           email: target.email,
@@ -138,19 +201,63 @@ export async function changeUserRole(
         event: 'role_changed',
         subject: { type: MorphType.User, id: target.id },
         causerId: actor.id,
-        properties: { attributes: { role: data.role }, old: { role: target.role } },
+        properties: modulesChanged
+          ? {
+              attributes: { role: data.role, modules: modulesAfter },
+              old: { role: target.role, modules: modulesBefore },
+            }
+          : { attributes: { role: data.role }, old: { role: target.role } },
       },
       tx,
     );
     return {
-      message: revokedLinks
-        ? MESSAGES.roleChangedLinksRevoked(
-            target.name,
-            RoleName.label(data.role),
-            revokedLinksNoun(revokedLinks),
-          )
-        : MESSAGES.roleChanged(target.name, RoleName.label(data.role)),
+      message: roleChangeMessage({
+        name: target.name,
+        roleLabel: RoleName.label(data.role),
+        explicit: roleModules.kind === 'explicit' ? roleModules.modules : null,
+        audience: audienceOf(target.type),
+        // Só a lista escolhida "perde" módulos: com a lista nula, a pessoa fica com o padrão do
+        // papel novo, sem nada a revisar (P-D11).
+        lostFromChoice:
+          modulesBefore !== null && removedModules(effectiveBefore, effectiveAfter).length > 0,
+        effectiveCount: effectiveAfter.length,
+        // Como antes: quem deixa de ser aprovador sempre lê a frase dos links revogados.
+        links: revokedLinks === null ? null : revokedLinksNoun(revokedLinks),
+      }),
       changed: true,
     };
   });
+}
+
+/**
+ * A mensagem da troca de papel: a base ("{nome} agora é {papel}."), trocada pela da troca sem
+ * escalada (os módulos que quem trocou pode dar) ou pelo aviso de módulos perdidos da lista
+ * escolhida (P-D11), e a frase dos links revogados no fim.
+ */
+function roleChangeMessage(input: {
+  name: string;
+  roleLabel: string;
+  explicit: readonly AppModule[] | null;
+  audience: 'agency' | 'portal';
+  lostFromChoice: boolean;
+  effectiveCount: number;
+  links: string | null;
+}): string {
+  let base: string;
+  if (input.explicit !== null) {
+    base = MESSAGES.roleChangedGrantable(
+      input.name,
+      input.roleLabel,
+      moduleLabels(input.explicit, input.audience),
+    );
+  } else if (input.lostFromChoice && input.effectiveCount === 0) {
+    base = MESSAGES.roleChangedNoModules(input.name, input.roleLabel);
+  } else if (input.lostFromChoice) {
+    base = MESSAGES.roleChangedModulesLost(input.name, input.roleLabel, input.effectiveCount);
+  } else if (input.links !== null) {
+    return MESSAGES.roleChangedLinksRevoked(input.name, input.roleLabel, input.links);
+  } else {
+    return MESSAGES.roleChanged(input.name, input.roleLabel);
+  }
+  return input.links === null ? base : `${base} ${MESSAGES.linksRevokedSentence(input.links)}`;
 }

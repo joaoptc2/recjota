@@ -1,12 +1,14 @@
 import 'server-only';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { commercialSettingsPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { RoleName } from '@/server/authz/roles';
 import { getDb } from '@/server/db/client';
 import { users } from '@/server/db/schema';
 import { dbClock } from '@/server/lib/evidence';
+import { AppModule } from '@/shared/enums';
 import { agencyYear } from '@/shared/rules/agency-time';
 import { formatBrDocument, isValidCnpj } from '@/shared/rules/br-document';
 import type { QuoteCondition } from '@/shared/rules/commercial/conditions';
@@ -77,7 +79,10 @@ const ROLE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   [RoleName.Admin]: 'Administrador',
 });
 
-/** Proprietários e administradores ativos da agência (quem pode assinar pela RecJota). */
+/**
+ * Proprietários e administradores ativos da agência, com o módulo Comercial (quem pode assinar
+ * pela RecJota; ESPEC-FASE-5, P-D14).
+ */
 export async function signerCandidates(): Promise<SignerCandidate[]> {
   const rows = await getDb()
     .select({ ulid: users.ulid, name: users.name, role: users.role })
@@ -88,6 +93,7 @@ export async function signerCandidates(): Promise<SignerCandidate[]> {
         eq(users.isActive, true),
         isNull(users.deletedAt),
         inArray(users.role, [RoleName.Owner, RoleName.Admin]),
+        moduleGrantedSql(users.modules, AppModule.Comercial),
       ),
     )
     .orderBy(asc(users.name), asc(users.id));

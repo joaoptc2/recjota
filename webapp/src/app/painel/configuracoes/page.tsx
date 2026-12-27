@@ -36,6 +36,7 @@ import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
 import { FINANCE_ROUTES } from '@/shared/finance-view';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
+import { MODULES_TEXT } from '@/shared/schemas/users';
 
 /** Título da aba: o da página, ou o do 403 para quem não abre a área (B-26). */
 export async function generateMetadata(): Promise<Metadata> {
@@ -202,6 +203,13 @@ export default async function SettingsPage() {
                       <p className="text-xs text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                         {member.email} · {member.roleLabel}
                       </p>
+                      {/* Módulos (ESPEC-FASE-5, P.5): "Todos os módulos" ou "4 de 12 módulos". */}
+                      <p
+                        className="text-xs text-slate-600 dark:text-slate-300"
+                        data-testid="agency-user-modules"
+                      >
+                        {member.modulesSummary}
+                      </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <Badge classes={member.isActive ? ACTIVE_BADGE : NEUTRAL_BADGE}>
@@ -214,6 +222,17 @@ export default async function SettingsPage() {
                           current={member.role}
                           personName={member.name}
                         />
+                      )}
+                      {member.accessHref !== null && (
+                        <LinkButton
+                          href={member.accessHref}
+                          variant="secondary"
+                          className="px-3 py-1.5 text-xs"
+                          aria-label={`Editar acesso de ${member.name}`}
+                          prefetch={false}
+                        >
+                          Editar acesso
+                        </LinkButton>
                       )}
                       {member.canToggle &&
                         (member.isActive ? (
@@ -250,6 +269,7 @@ export default async function SettingsPage() {
                     action={convidarEquipe}
                     roles={invite.roles}
                     defaultRole={invite.defaultRole}
+                    modules={invite.modules}
                   />
                   <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                     Para convidar quem aprova pelo cliente, abra a página do cliente em Clientes.
@@ -278,6 +298,11 @@ export default async function SettingsPage() {
                           {invitation.clientName !== null ? ` · ${invitation.clientName}` : ''} ·
                           expira {invitation.expiresOn}
                         </p>
+                        {invitation.modulesSummary !== null && (
+                          <p className="text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
+                            {MODULES_TEXT.invitePendingAccess(invitation.modulesSummary)}
+                          </p>
+                        )}
                       </div>
                       {invitation.canRevoke && (
                         <div className="flex gap-2">

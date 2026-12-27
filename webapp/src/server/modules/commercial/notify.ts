@@ -1,5 +1,6 @@
 import 'server-only';
 import { and, eq, isNull } from 'drizzle-orm';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { type DbOrTx, getDb } from '@/server/db/client';
 import { type NotificationType, users } from '@/server/db/schema';
 import { getEnv } from '@/server/lib/env';
@@ -9,7 +10,7 @@ import type { FlushResult, MailOutbox } from '@/server/modules/notifications/out
 import { publishingManagers, type Recipient } from '@/server/modules/notifications/recipients';
 import { insertNotification } from '@/server/modules/notifications/records';
 import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
-import { UserType } from '@/shared/enums';
+import { AppModule, UserType } from '@/shared/enums';
 import type { PushMessage } from '@/shared/rules/push';
 import { limitText } from '@/shared/rules/text';
 import type { QuoteParty } from './quote-data';
@@ -47,6 +48,8 @@ async function activeAgencyUser(db: DbOrTx, userId: number | null): Promise<Reci
         eq(users.isActive, true),
         isNull(users.deletedAt),
         eq(users.type, UserType.Agency),
+        // Avisos do Comercial só para quem tem o módulo (ESPEC-FASE-5, P-D14 e A.5).
+        moduleGrantedSql(users.modules, AppModule.Comercial),
       ),
     )
     .limit(1);
@@ -56,14 +59,15 @@ async function activeAgencyUser(db: DbOrTx, userId: number | null): Promise<Reci
 /**
  * A equipe a avisar (A.13): os gestores do cliente (ou owners e admins, sem gestor, ou com o
  * orçamento de contato) mais o responsável pelo orçamento e, no contato, o responsável por ele —
- * sem repetir.
+ * sem repetir. Só quem tem o módulo Comercial (ESPEC-FASE-5, P-D14): gestor sem o módulo conta
+ * como "sem gestor" e o aviso vai à reserva (o proprietário nunca é cortado).
  */
 export async function quoteTeam(
   db: DbOrTx,
   quote: Pick<QuoteRow, 'clientId' | 'ownerUserId' | 'createdBy'>,
   party: QuoteParty,
 ): Promise<Recipient[]> {
-  const team = await publishingManagers(db, quote.clientId);
+  const team = await publishingManagers(db, quote.clientId, AppModule.Comercial);
   const extra = [quote.ownerUserId, party.lead?.ownerUserId ?? null, quote.createdBy];
   for (const userId of extra) {
     if (userId === null || team.some((person) => person.id === userId)) {
