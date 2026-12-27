@@ -9,13 +9,13 @@ import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { getCashflow } from '@/server/modules/finance/cashflow';
 import { assertWholeFinance } from '@/server/modules/finance/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
-import { FINANCE_SCREEN_TEXT as T } from '@/shared/finance-screens';
 import {
-  competenceLabel,
-  FINANCE_EMPTY_STATES,
-  FINANCE_ROUTES,
-  formatCalendarDate,
-} from '@/shared/finance-view';
+  cashflowTaxUnavailable,
+  FINANCE_SCREEN_TEXT as T,
+  taxProvisionLabel,
+} from '@/shared/finance-screens';
+import { competenceLabel, FINANCE_EMPTY_STATES, FINANCE_ROUTES } from '@/shared/finance-view';
+import { taxNameTitle } from '@/shared/rules/finance';
 import { PROJECTION_HORIZONS } from '@/shared/rules/finance-cashflow';
 
 type Query = Promise<Record<string, string | string[] | undefined>>;
@@ -33,12 +33,18 @@ export async function generateMetadata(): Promise<Metadata> {
  * aviso das retiradas acima do resultado, a projeção de 30/60/90 dias por semana com a provisão do
  * imposto no dia do DAS e a simulação "e se {cliente} atrasar N dias" (nada é gravado). Sem saldo
  * inicial de alguma conta, o próximo passo. Só owner e admin; o gestor → 403.
+ *
+ * Imposto pelo regime (ESPEC-FASE-5, D-D7 e D-D8): no Simples Nacional a provisão se chama "DAS";
+ * sem alíquota informada, a tela diz que a provisão está indisponível e que o saldo projetado não a
+ * desconta, com o próximo passo ("Informar a alíquota" para o owner; pedir ao proprietário, para o
+ * admin). Nenhum imposto inventado.
  */
 export default async function CashflowPage({ searchParams }: { searchParams: Query }) {
   const ctx = await requireAgencyContext();
   const query = await searchParams;
   const access = await withPageErrors(async () => assertWholeFinance(ctx));
   const view = await withPageErrors(() => getCashflow(ctx, query));
+  const taxLabel = taxNameTitle(view.taxRegime);
   return (
     <FinanceFrame tabs={access.tabs} current="fluxo" subtitle={T.cashflowTitle}>
       <FinanceSection
@@ -153,15 +159,47 @@ export default async function CashflowPage({ searchParams }: { searchParams: Que
         ) : (
           <>
             {!view.taxConfigured && (
-              <p className="mb-3 text-sm text-slate-700 dark:text-slate-200">{T.taxUnavailable}</p>
+              <div
+                className="mb-4 flex flex-col items-start gap-3"
+                data-testid="cashflow-tax-unavailable"
+              >
+                <p className="text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200">
+                  {cashflowTaxUnavailable(view.taxRegime)}
+                </p>
+                {access.canManageSettings ? (
+                  <LinkButton
+                    href={`${FINANCE_ROUTES.settings}#imposto`}
+                    prefetch={false}
+                    variant="secondary"
+                    className="min-h-11"
+                  >
+                    {T.informTaxRate}
+                  </LinkButton>
+                ) : (
+                  <p className="text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
+                    {T.taxAskOwner}
+                  </p>
+                )}
+              </div>
             )}
-            <ProjectionView projection={view.projection} testId="projection-weeks" />
+            <ProjectionView
+              projection={view.projection}
+              testId="projection-weeks"
+              taxLabel={taxLabel}
+            />
             {view.projection.provisions.length > 0 && (
-              <ul className="mt-3 flex flex-col gap-1 text-xs text-slate-600 dark:text-slate-300">
+              <ul
+                className="mt-3 flex flex-col gap-1 text-xs text-slate-600 dark:text-slate-300"
+                data-testid="cashflow-tax-provisions"
+              >
                 {view.projection.provisions.map((provision) => (
-                  <li key={provision.incomeMonth}>
-                    DAS de {competenceLabel(provision.incomeMonth)} em{' '}
-                    {formatCalendarDate(provision.dueOn)}: <Money cents={provision.taxCents} />
+                  <li key={provision.incomeMonth} className="[overflow-wrap:anywhere]">
+                    {taxProvisionLabel(
+                      view.taxRegime,
+                      competenceLabel(provision.incomeMonth),
+                      provision.dueOn,
+                    )}
+                    : <Money cents={provision.taxCents} />
                   </li>
                 ))}
               </ul>
@@ -228,7 +266,11 @@ export default async function CashflowPage({ searchParams }: { searchParams: Que
             <p className="mb-2 text-sm font-medium">
               E se {view.simulation.clientName} atrasar {view.simulation.days} dias:
             </p>
-            <ProjectionView projection={view.simulation.projection} testId="simulation-weeks" />
+            <ProjectionView
+              projection={view.simulation.projection}
+              testId="simulation-weeks"
+              taxLabel={taxLabel}
+            />
           </div>
         )}
       </FinanceSection>

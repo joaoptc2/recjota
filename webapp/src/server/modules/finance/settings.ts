@@ -16,13 +16,19 @@ import { parseInput } from '@/server/lib/validation';
 import { MailOutbox } from '@/server/modules/notifications/outbox';
 import { activeOwners } from '@/server/modules/notifications/recipients';
 import { insertNotification } from '@/server/modules/notifications/records';
-import { FinanceEventEntity, FinanceEventType, FinancePixKeyType } from '@/shared/enums';
+import {
+  FinanceEventEntity,
+  FinanceEventType,
+  FinancePixKeyType,
+  FinanceTaxRegime,
+} from '@/shared/enums';
 import { FINANCE_ROUTES } from '@/shared/finance-view';
 import { AGENCY_TIMEZONE } from '@/shared/rules/agency-time';
 import {
   FINANCE_LIMITS,
   FINANCE_MESSAGES,
   FINANCE_REMINDER_OFFSETS,
+  type FinanceTaxView,
   normalizeReminderOffsets,
 } from '@/shared/rules/finance';
 import { FINANCE_CORE_MESSAGES } from '@/shared/rules/finance-core';
@@ -31,12 +37,13 @@ import {
   financePixKeySchema,
   financeReminderSettingsSchema,
   financeTaxSettingsSchema,
+  parseStoredFinanceTax,
 } from '@/shared/schemas/finance';
 import { financeActor, recordFinanceEvent } from './events';
 
 /**
  * Configurações do financeiro (ESPEC-FASES-2-4, H.2.1, H.3.3, H.5 e H.9; passo F4-3): a chave Pix
- * das cobranças, o imposto (alíquota efetiva e dia do DAS) e a régua de lembretes. Ficam em
+ * das cobranças, o imposto (regime, alíquota efetiva e dia do vencimento) e a régua de lembretes. Ficam em
  * `settings` (linha da agência, `client_id` nulo), nas chaves `finance.pix`, `finance.tax` e
  * `finance.reminders` — fora de `AGENCY_SETTING_KEYS`, que é a lista da marca com cache próprio.
  *
@@ -48,6 +55,11 @@ import { financeActor, recordFinanceEvent } from './events';
  *   transação e e-mail `finance-pix-key-changed` depois do commit; sem push, que exige cliente).
  * - A Fase 4 não usa o `activity_log` (A.6 vence H.5): o histórico das configurações fica em
  *   `finance_events` (entidade `settings`).
+ * - Imposto (ESPEC-FASE-5, D-D6 a D-D9; decisão 8 do dono): o regime mora no mesmo JSON
+ *   (`finance.tax.regime`, **sem migration**); ausente vale Simples Nacional na leitura. A alíquota
+ *   pode ficar em branco (a provisão fica "indisponível"); o nome do imposto segue o regime ("DAS" ou
+ *   "imposto"). Mudou alíquota ou dia → `tax_rate_changed`; só o regime → `updated`; o regime vai no
+ *   antes e no depois dos dois.
  */
 
 const log = createLogger({ component: 'finance-settings' });
@@ -69,18 +81,14 @@ const storedPixSchema = z.object({
   updatedByUlid: z.string().nullable().optional(),
 });
 
-const storedTaxSchema = z.object({
-  effectiveRateBps: z.number().int().min(0).max(10_000).nullable(),
-  dasDueDay: z.number().int().min(1).max(31),
-});
-
 const storedRemindersSchema = z.object({
   enabled: z.boolean(),
   offsets: z.array(z.number().int()),
 });
 
 export type FinancePixSettings = z.output<typeof storedPixSchema>;
-export type FinanceTaxSettings = z.output<typeof storedTaxSchema>;
+/** O imposto com o regime já resolvido (o JSON antigo, sem regime, lê Simples Nacional). */
+export type FinanceTaxSettings = FinanceTaxView;
 export interface FinanceReminderSettings {
   enabled: boolean;
   offsets: number[];
@@ -94,8 +102,15 @@ export interface FinanceSettings {
 }
 
 export const FINANCE_SETTINGS_DEFAULTS: Readonly<Omit<FinanceSettings, 'pix'>> = Object.freeze({
-  /** Sem alíquota informada, a provisão do imposto fica "indisponível" (nunca zero). */
-  tax: Object.freeze({ effectiveRateBps: null, dasDueDay: FINANCE_LIMITS.dasDueDayDefault }),
+  /**
+   * Sem alíquota informada, a provisão do imposto fica "indisponível" (nunca zero). Regime padrão:
+   * Simples Nacional (decisão 8 do dono). Nenhuma alíquota é sugerida (D-D7).
+   */
+  tax: Object.freeze({
+    regime: FinanceTaxRegime.default,
+    effectiveRateBps: null,
+    dasDueDay: FINANCE_LIMITS.dasDueDayDefault,
+  }),
   reminders: Object.freeze({ enabled: true, offsets: [...FINANCE_REMINDER_OFFSETS] }),
 });
 
@@ -109,6 +124,20 @@ function parseStored<T>(key: string, schema: z.ZodType<T>, value: unknown): T | 
     return null;
   }
   return parsed.data;
+}
+
+/** O `finance.tax` gravado: o imposto resolvido e o regime gravado (`null` no JSON antigo). */
+function parseStoredTax(
+  value: unknown,
+): { tax: FinanceTaxSettings; storedRegime: FinanceTaxRegime | null } | null {
+  const parsed = parseStoredFinanceTax(value);
+  if (parsed === null && value !== null && value !== undefined) {
+    log.warn(
+      { key: FINANCE_SETTING_KEYS.tax },
+      'Configuração do financeiro ilegível: usando o padrão',
+    );
+  }
+  return parsed;
 }
 
 async function readRaw(
@@ -149,9 +178,7 @@ export async function getFinanceSettings(db: DbOrTx = getDb()): Promise<FinanceS
   );
   return {
     pix: parseStored(FINANCE_SETTING_KEYS.pix, storedPixSchema, pix),
-    tax: parseStored(FINANCE_SETTING_KEYS.tax, storedTaxSchema, tax) ?? {
-      ...FINANCE_SETTINGS_DEFAULTS.tax,
-    },
+    tax: parseStoredTax(tax)?.tax ?? { ...FINANCE_SETTINGS_DEFAULTS.tax },
     reminders:
       storedReminders === null
         ? { enabled: true, offsets: [...FINANCE_REMINDER_OFFSETS] }
@@ -174,7 +201,12 @@ export interface FinanceSettingsView {
     merchantName: string;
     merchantCity: string;
   } | null;
-  tax: FinanceTaxSettings;
+  tax: FinanceTaxSettings & {
+    /** "Simples Nacional" ou "Outro regime". */
+    regimeLabel: string;
+    /** "DAS" no Simples, "imposto" em outro regime (D-D8). */
+    taxName: 'DAS' | 'imposto';
+  };
   reminders: FinanceReminderSettings;
 }
 
@@ -195,7 +227,11 @@ export async function readFinanceSettings(ctx: RequestContext): Promise<FinanceS
             merchantName: current.pix.merchantName,
             merchantCity: current.pix.merchantCity,
           },
-    tax: current.tax,
+    tax: {
+      ...current.tax,
+      regimeLabel: FinanceTaxRegime.label(current.tax.regime),
+      taxName: FinanceTaxRegime.taxName(current.tax.regime),
+    },
     reminders: current.reminders,
   };
 }
@@ -301,38 +337,76 @@ export async function savePixKey(
   };
 }
 
-/** Imposto: alíquota efetiva e dia do DAS (só owner). */
+/** O imposto no histórico (`finance_events`): só regime, alíquota e dia, nunca texto livre. */
+function taxSnapshot(
+  regime: FinanceTaxRegime | null,
+  tax: { effectiveRateBps: number | null; dasDueDay: number },
+) {
+  return { regime, effectiveRateBps: tax.effectiveRateBps, dasDueDay: tax.dasDueDay };
+}
+
+/**
+ * **Salvar imposto** (só owner; admin e gestor → 403): regime, alíquota efetiva (pode ficar em
+ * branco) e dia do vencimento. Trava a linha `finance.tax` (`FOR UPDATE`; criada antes, se ainda
+ * não existe, para dois owners salvando ao mesmo tempo também se enfileirarem na primeira vez).
+ * Regime ausente no formulário mantém o salvo. Histórico (D-D9): alíquota ou dia mudaram →
+ * `tax_rate_changed`; só o regime → `updated` (o JSON antigo, sem regime, conta como regime
+ * mudado na primeira vez que alguém salva); nada mudou → nenhum evento.
+ */
 export async function saveTaxSettings(
   ctx: RequestContext,
   input: unknown,
 ): Promise<{ message: string; tax: FinanceTaxSettings }> {
   assertCan(ctx, settingPolicy, 'manageFinance');
   const data = parseInput(financeTaxSettingsSchema, input);
-  const tax: FinanceTaxSettings = {
-    effectiveRateBps: data.effectiveRate,
-    dasDueDay: data.dasDueDay,
-  };
-  await withTransaction(async (tx) => {
-    const before =
-      parseStored(
-        FINANCE_SETTING_KEYS.tax,
-        storedTaxSchema,
-        await readRaw(tx, FINANCE_SETTING_KEYS.tax, { forUpdate: true }),
-      ) ?? FINANCE_SETTINGS_DEFAULTS.tax;
-    await writeRaw(tx, FINANCE_SETTING_KEYS.tax, tax);
-    if (before.effectiveRateBps !== tax.effectiveRateBps || before.dasDueDay !== tax.dasDueDay) {
+  const tax = await withTransaction(async (tx) => {
+    await tx
+      .insert(settings)
+      .values({
+        key: FINANCE_SETTING_KEYS.tax,
+        value: {
+          effectiveRateBps: FINANCE_SETTINGS_DEFAULTS.tax.effectiveRateBps,
+          dasDueDay: FINANCE_SETTINGS_DEFAULTS.tax.dasDueDay,
+        },
+        clientId: null,
+      })
+      .onConflictDoNothing();
+    const stored = parseStoredTax(await readRaw(tx, FINANCE_SETTING_KEYS.tax, { forUpdate: true }));
+    const before = stored?.tax ?? FINANCE_SETTINGS_DEFAULTS.tax;
+    const beforeRegime = stored?.storedRegime ?? null;
+    const next: FinanceTaxSettings = {
+      regime: data.regime ?? before.regime,
+      effectiveRateBps: data.effectiveRate,
+      dasDueDay: data.dasDueDay,
+    };
+    await writeRaw(tx, FINANCE_SETTING_KEYS.tax, {
+      effectiveRateBps: next.effectiveRateBps,
+      dasDueDay: next.dasDueDay,
+      regime: next.regime,
+    });
+    const rateOrDayChanged =
+      before.effectiveRateBps !== next.effectiveRateBps || before.dasDueDay !== next.dasDueDay;
+    const regimeChanged = beforeRegime !== next.regime;
+    if (rateOrDayChanged || regimeChanged) {
       await recordFinanceEvent(tx, {
         entity: FinanceEventEntity.Settings,
         entityUlid: null,
         clientUlid: null,
-        event: FinanceEventType.TaxRateChanged,
+        event: rateOrDayChanged ? FinanceEventType.TaxRateChanged : FinanceEventType.Updated,
         actor: financeActor(ctx),
-        before: { effectiveRateBps: before.effectiveRateBps, dasDueDay: before.dasDueDay },
-        after: { effectiveRateBps: tax.effectiveRateBps, dasDueDay: tax.dasDueDay },
+        before: taxSnapshot(beforeRegime, before),
+        after: taxSnapshot(next.regime, next),
       });
     }
+    return next;
   });
-  return { message: FINANCE_CORE_MESSAGES.taxSaved, tax };
+  return {
+    message:
+      tax.effectiveRateBps === null
+        ? FINANCE_CORE_MESSAGES.taxSavedWithoutRate(FinanceTaxRegime.taxName(tax.regime))
+        : FINANCE_CORE_MESSAGES.taxSaved,
+    tax,
+  };
 }
 
 /** Régua de lembretes: ligada ou não, e os dias (só owner). */

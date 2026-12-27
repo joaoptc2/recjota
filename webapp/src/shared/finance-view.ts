@@ -1,3 +1,4 @@
+import { BrDocumentKind } from './enums/br-document-kind';
 import type { FinanceAccountKind } from './enums/finance-account-kind';
 import type { FinanceCollectionKind } from './enums/finance-collection-kind';
 import type { FinanceDirection } from './enums/finance-direction';
@@ -6,6 +7,8 @@ import type { FinanceEventType } from './enums/finance-event-type';
 import type { FinanceFileKind } from './enums/finance-file-kind';
 import type { FinancePaymentMethod } from './enums/finance-payment-method';
 import type { FinanceRecurrenceStatus } from './enums/finance-recurrence-status';
+import type { FinanceTaxRegime } from './enums/finance-tax-regime';
+import { formatBrDocument, parseBrDocument } from './rules/br-document';
 import type { ConnectionMessages } from './rules/connection';
 import {
   addMonthsToCompetence,
@@ -903,6 +906,10 @@ export interface FinanceCashflowView {
   projection: Projection | null;
   /** A alíquota foi informada? Sem ela, a provisão do imposto fica "indisponível". */
   taxConfigured: boolean;
+  /** Regime do imposto (ESPEC-FASE-5, D-D6): ausente nas configurações vale Simples Nacional. */
+  taxRegime: FinanceTaxRegime;
+  /** "DAS" no Simples, "imposto" em outro regime (D-D8): só o nome mostrado muda. */
+  taxName: 'DAS' | 'imposto';
   /** "E se {cliente} atrasar N dias" (0 a 90); `null` sem simulação pedida. */
   simulation: {
     clientUlid: string;
@@ -964,3 +971,26 @@ export function realizedMonthViews(months: readonly RealizedMonth[]): RealizedMo
 
 /** Nome mostrado no lugar do cliente excluído pela LGPD (H.9: `counterparty_name`). */
 export const FINANCE_ERASED_CLIENT_LABEL = 'Cliente excluído';
+
+/** O documento do tomador para "Dados para copiar" (D-D12): formatado quando válido, cru se não. */
+export function invoiceTakerDocument(stored: string | null | undefined): {
+  document: string | null;
+  documentLabel: string | null;
+  personLabel: string | null;
+  documentInvalid: boolean;
+} {
+  const raw = (stored ?? '').trim();
+  if (raw === '') {
+    return { document: null, documentLabel: null, personLabel: null, documentInvalid: false };
+  }
+  const parsed = parseBrDocument(raw);
+  if (!parsed.ok) {
+    return { document: raw, documentLabel: null, personLabel: null, documentInvalid: true };
+  }
+  return {
+    document: formatBrDocument(parsed.value),
+    documentLabel: BrDocumentKind.label(parsed.kind),
+    personLabel: BrDocumentKind.personLabel(parsed.kind),
+    documentInvalid: false,
+  };
+}

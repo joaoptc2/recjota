@@ -1288,11 +1288,15 @@ para os lados).
 "Financeiro" › "Abrir configurações do financeiro"):
 
 - "Contas": "Cadastrar conta" com "Nome", "Tipo" ("Conta bancária", "Caixa
-  (dinheiro)" ou "Cartão de crédito"), "Esta conta é da empresa", "Saldo" e
-  "Saldo em (data)" (no cartão, "Fecha no dia" e "Vence no dia"). Clique em
-  "Salvar conta"; o aviso diz "Conta salva. O saldo de hoje já entra no fluxo de
-  caixa.". Sem o saldo inicial, o saldo aparece como "indisponível". "Arquivar
-  conta" tira a conta das listas sem apagar o que já foi registrado.
+  (dinheiro)" ou "Cartão de crédito"), "Esta conta é da empresa", "Banco
+  (opcional)", "Saldo" e "Saldo em (data)" (no cartão, "Fecha no dia" e "Vence no
+  dia"). Na primeira conta, o formulário já vem com a conta PJ do Sicoob: "Sicoob
+  PJ", "Conta bancária" e o banco "Sicoob" ("Já vem com a conta PJ do Sicoob.
+  Mude o que precisar antes de salvar."); agência e número da conta não vêm
+  preenchidos, e contas já cadastradas nunca mudam sozinhas. Clique em "Salvar
+  conta"; o aviso diz "Conta salva. O saldo de hoje já entra no fluxo de caixa.".
+  Sem o saldo inicial, o saldo aparece como "indisponível". "Arquivar conta" tira
+  a conta das listas sem apagar o que já foi registrado.
 - "Categorias": "Salvar categoria" cria uma nova; "Renomear" e "Arquivar" mudam
   as existentes (as do sistema só mudam de nome).
 - "Chave Pix" (só o Proprietário): "Chave", "Nome do recebedor", "Cidade" e
@@ -1300,12 +1304,21 @@ para os lados).
   errada, a tela diz "Senha incorreta. Digite a senha que você usa para
   entrar.". Todos os proprietários recebem um e-mail quando a chave muda. Sem
   chave, as cobranças saem sem o código Pix.
-- "Imposto" (só o Proprietário): "Alíquota efetiva que o contador usa (%)" e "O
-  DAS vence no dia"; serve só para estimar o imposto no fluxo de caixa.
+- "Imposto" (só o Proprietário): "Regime tributário" ("Simples Nacional", que
+  já vem escolhido, ou "Outro regime"), "Alíquota efetiva que o contador usa (%)"
+  e "O DAS vence no dia" (em outro regime, "O imposto vence no dia"); clique em
+  "Salvar imposto". No Simples Nacional o imposto aparece como DAS. A alíquota
+  pode ficar em branco até o contador informar: a tela diz "não informada", pede
+  o número ao contador, e a provisão do DAS no fluxo de caixa fica indisponível
+  (o sistema nunca põe um número no lugar). Para escrever, use vírgula e até
+  duas casas, como "12,34". Serve só para estimar o imposto no fluxo de caixa;
+  não é o cálculo oficial.
 - "Lembretes" (só o Proprietário): "Enviar lembretes por e-mail" e "Quando
   lembrar" ("3 dias antes", "No dia", "3 dias depois", "10 dias depois").
 
-O Administrador vê a chave Pix mascarada, o imposto e os lembretes, sem mudar.
+O Administrador vê a chave Pix mascarada, o imposto (regime, alíquota ou "não
+informada", e o dia) e os lembretes, sem mudar: "Só o proprietário muda o
+regime, a alíquota e o dia."
 
 **Contato de cobrança do cliente.** Na página do cliente, a seção "Financeiro"
 mostra "A receber deste cliente", o fee mensal e os títulos. Em "Contato de
@@ -1422,8 +1435,13 @@ ou 90 dias ("Horizonte"), semana a semana, com o imposto estimado no dia do DAS.
 Semana com "Saldo negativo" aparece em vermelho, com o texto. Os vencidos ficam
 em "Vencidos (fora da soma)"; marque "Contar vencidos na projeção" para
 incluí-los. Em "Simular atraso", escolha "Se este cliente atrasar" e os "Dias de
-atraso (0 a 90)" e clique em "Simular": nada é gravado. Sem a alíquota, a
-provisão de imposto aparece como indisponível.
+atraso (0 a 90)" e clique em "Simular": nada é gravado. Com a alíquota, cada
+provisão aparece com o mês, o dia do vencimento e o valor (por exemplo, DAS de
+jan/2027 em 20/02/2027; em outro regime, Imposto de jan/2027). Sem a alíquota,
+o fluxo diz "Provisão do DAS indisponível" e
+avisa que o saldo projetado não desconta o DAS; o Proprietário tem o botão
+"Informar a alíquota", e o Administrador vê "Peça ao proprietário para informar
+a alíquota em Configurações › Financeiro."
 
 **Margem.** "Margem por cliente" mostra, no "Período", o recebido, as despesas
 ligadas ao cliente e a margem.

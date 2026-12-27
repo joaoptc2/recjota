@@ -1,11 +1,17 @@
+import { FinanceTaxRegime } from './enums/finance-tax-regime';
 import {
   FINANCE_ROUTES,
   type FinanceDueFilter,
   type FinanceStatusFilter,
   type FinanceTab,
 } from './finance-view';
-import { formatCalendarDate } from './rules/finance';
-import { formatBrl } from './rules/money';
+import {
+  FINANCE_MESSAGES,
+  type FinanceTaxView,
+  formatCalendarDate,
+  taxNameTitle,
+} from './rules/finance';
+import { formatBps, formatBrl } from './rules/money';
 
 /**
  * Telas do financeiro no painel (ESPEC-FASES-2-4, H.2 e H.7; passos F4-10 e F4-11): endereços que
@@ -121,6 +127,61 @@ export function weekCardLabel(weekEnd: string): string {
 /** Valor da nota e soma dos títulos marcados (aviso que não bloqueia). */
 export function invoiceSumText(selectedCents: number): string {
   return `Títulos marcados: ${formatBrl(selectedCents)}.`;
+}
+
+// ---------------------------------------------------------------------------
+// Imposto pelo regime (ESPEC-FASE-5, D-D6 a D-D8; decisão 8 do dono): no Simples Nacional o imposto
+// se chama "DAS"; em outro regime, "imposto". A alíquota pode estar em branco ("não informada"): a
+// provisão fica "indisponível" e o texto diz o próximo passo (pedir ao contador). Nenhum número de
+// alíquota aparece aqui (D-D7).
+
+/** "O DAS vence no dia" ou "O imposto vence no dia". */
+export function taxDueDayField(regime: FinanceTaxRegime): string {
+  return regime === FinanceTaxRegime.SimplesNacional
+    ? 'O DAS vence no dia'
+    : 'O imposto vence no dia';
+}
+
+/** A dica do campo da alíquota: a do Simples (Anexo III ou V, Fator R) ou a geral. */
+export function taxRateHint(regime: FinanceTaxRegime): string {
+  return regime === FinanceTaxRegime.SimplesNacional
+    ? FINANCE_MESSAGES.taxHelpSimples
+    : FINANCE_MESSAGES.taxHelp;
+}
+
+/** Configurações › Imposto com a alíquota em branco: o que falta e o próximo passo. */
+export function taxRateMissingText(regime: FinanceTaxRegime): string {
+  const name = FinanceTaxRegime.taxName(regime);
+  return `Alíquota do ${name}: não informada. Peça o número ao contador e preencha acima. Até lá, a provisão do ${name} no fluxo de caixa fica indisponível.`;
+}
+
+/**
+ * A linha só de leitura do Administrador: "Regime: Simples Nacional · Alíquota do DAS: não
+ * informada (a provisão fica indisponível) · DAS no dia 20." (ou com a alíquota).
+ */
+export function taxSummaryText(tax: FinanceTaxView): string {
+  const name = FinanceTaxRegime.taxName(tax.regime);
+  const rate =
+    tax.effectiveRateBps === null
+      ? 'não informada (a provisão fica indisponível)'
+      : formatBps(tax.effectiveRateBps);
+  return `Regime: ${FinanceTaxRegime.label(tax.regime)} · Alíquota do ${name}: ${rate} · ${taxNameTitle(tax.regime)} no dia ${tax.dasDueDay}.`;
+}
+
+/** Fluxo de caixa sem alíquota: a provisão fica indisponível e o saldo projetado não a desconta. */
+export function cashflowTaxUnavailable(regime: FinanceTaxRegime): string {
+  return regime === FinanceTaxRegime.SimplesNacional
+    ? 'Provisão do DAS indisponível: falta a alíquota efetiva do Simples Nacional, que o contador informa. O saldo projetado abaixo não desconta o DAS.'
+    : 'Provisão de imposto indisponível: falta a alíquota efetiva que o contador usa. O saldo projetado abaixo não desconta o imposto.';
+}
+
+/** "DAS de jan/2027 em 20/02/2027" ou "Imposto de jan/2027 em 20/02/2027" (o valor vem depois). */
+export function taxProvisionLabel(
+  regime: FinanceTaxRegime,
+  monthLabel: string,
+  dueOn: string,
+): string {
+  return `${taxNameTitle(regime)} de ${monthLabel} em ${formatCalendarDate(dueOn)}`;
 }
 
 export const FINANCE_SCREEN_TEXT = Object.freeze({
@@ -378,8 +439,8 @@ export const FINANCE_SCREEN_TEXT = Object.freeze({
   startBalance: 'Saldo de hoje (empresa)',
   overdueOutside: 'Vencidos (fora da soma)',
   negativeWeek: 'Saldo negativo',
-  taxUnavailable:
-    'Provisão de imposto indisponível: informe a alíquota em Configurações → Imposto.',
+  informTaxRate: 'Informar a alíquota',
+  taxAskOwner: 'Peça ao proprietário para informar a alíquota em Configurações › Financeiro.',
   simulationTitle: 'Simular atraso',
   simulationClient: 'Se este cliente atrasar',
   simulationDays: 'Dias de atraso (0 a 90)',
@@ -389,7 +450,6 @@ export const FINANCE_SCREEN_TEXT = Object.freeze({
   week: 'Semana',
   inflow: 'Entradas',
   outflow: 'Saídas',
-  tax: 'Imposto',
   balance: 'Saldo',
   income: 'Receitas',
   refunds: 'Devoluções',
@@ -421,6 +481,8 @@ export const FINANCE_SCREEN_TEXT = Object.freeze({
   settingsTitle: 'Configurações do financeiro',
   accountsTitle: 'Contas',
   accountsEmpty: 'Nenhuma conta ainda. Cadastre a conta PJ onde o dinheiro entra.',
+  /** A primeira conta já vem com o Sicoob (D-D10): tudo editável, nada de agência ou número. */
+  firstAccountHint: 'Já vem com a conta PJ do Sicoob. Mude o que precisar antes de salvar.',
   accountNameField: 'Nome',
   accountKindField: 'Tipo',
   accountBusinessField: 'Esta conta é da empresa',
@@ -449,9 +511,11 @@ export const FINANCE_SCREEN_TEXT = Object.freeze({
     'Nenhuma chave Pix configurada. As cobranças saem sem o código Pix até o proprietário configurar.',
   pixOnlyOwner: 'Só o proprietário troca a chave Pix, a alíquota e os lembretes.',
   taxTitle: 'Imposto',
+  taxRegimeField: 'Regime tributário',
   taxRateField: 'Alíquota efetiva que o contador usa (%)',
   dasDayField: 'O DAS vence no dia',
   saveTax: 'Salvar imposto',
+  taxOnlyOwner: 'Só o proprietário muda o regime, a alíquota e o dia.',
   remindersTitle: 'Lembretes',
   remindersEnabledField: 'Enviar lembretes por e-mail',
   remindersDaysField: 'Quando lembrar',

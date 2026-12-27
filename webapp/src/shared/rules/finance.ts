@@ -1,7 +1,9 @@
+import type { FinanceAccountKind } from '../enums/finance-account-kind';
 import type { FinanceCategoryKind } from '../enums/finance-category-kind';
 import type { FinanceDirection } from '../enums/finance-direction';
 import { FinanceEntryStatus } from '../enums/finance-entry-status';
 import { FinanceRecurrenceStatus } from '../enums/finance-recurrence-status';
+import { FinanceTaxRegime } from '../enums/finance-tax-regime';
 import { AGENCY_TIMEZONE, addCalendarDays, agencyToday, endOfAgencyDay } from './agency-time';
 import { formatBrl, splitWithDownPayment } from './money';
 import { dueReminderStage, type ReminderStage } from './reminders';
@@ -956,6 +958,34 @@ export function chargeWhatsAppUrl(phone: string | null, input: WhatsAppChargeInp
 }
 
 // ---------------------------------------------------------------------------
+// Regime, imposto e primeira conta (ESPEC-FASE-5, D-D6 a D-D10; decisão 8 do dono, "Regime
+// simples nacional, banco sicob")
+
+/** O imposto da agência como as telas o leem: regime resolvido, alíquota opcional e dia. */
+export interface FinanceTaxView {
+  regime: FinanceTaxRegime;
+  /** `null` = "não informada": a provisão do imposto fica "indisponível" (D-D7), nunca zero. */
+  effectiveRateBps: number | null;
+  dasDueDay: number;
+}
+
+/** "DAS" ou "Imposto": o nome do imposto no começo de uma frase ou numa coluna (D-D8). */
+export function taxNameTitle(regime: FinanceTaxRegime): 'DAS' | 'Imposto' {
+  return FinanceTaxRegime.taxName(regime) === 'DAS' ? 'DAS' : 'Imposto';
+}
+
+/**
+ * A primeira conta sugerida (D-D10): só com a base **sem nenhuma conta**, nem arquivada. Nome, tipo
+ * e banco vêm preenchidos e editáveis; agência e número da conta nunca (o sistema não inventa
+ * dado bancário). Conta que já existe nunca muda. A cobrança Pix não muda (BR Code estático).
+ */
+export const FIRST_ACCOUNT_SUGGESTION = Object.freeze({
+  name: 'Sicoob PJ',
+  kind: 'bank' as FinanceAccountKind,
+  bankName: 'Sicoob',
+});
+
+// ---------------------------------------------------------------------------
 // Textos (H.2): o que aconteceu e o que fazer
 
 export const FINANCE_MESSAGES = Object.freeze({
@@ -980,7 +1010,7 @@ export const FINANCE_MESSAGES = Object.freeze({
 
   // Contas e categorias (H.2.1)
   accountSaved: 'Conta salva. O saldo de hoje já entra no fluxo de caixa.',
-  accountNameRequired: 'Dê um nome à conta, como "Itaú PJ".',
+  accountNameRequired: 'Dê um nome à conta, como "Sicoob PJ".',
   accountNameTooLong: `Use até ${FINANCE_LIMITS.accountNameMax} caracteres no nome da conta.`,
   openingBalancePair:
     'Informe o saldo e a data dele juntos (ou deixe os dois em branco para informar depois).',
@@ -994,9 +1024,13 @@ export const FINANCE_MESSAGES = Object.freeze({
   pixSaved: 'Chave Pix salva. Mandamos um aviso por e-mail a todos os proprietários.',
   wrongPassword: 'Senha incorreta. Digite a senha que você usa para entrar.',
   passwordRequired: 'Digite sua senha para confirmar a troca da chave Pix.',
-  taxRateInvalid: 'Informe a alíquota em %, como 6,00.',
+  // Exemplo neutro (D-D7): nunca a alíquota de uma faixa do Simples, para não parecer sugestão.
+  taxRateInvalid:
+    'Escreva a alíquota em %, com vírgula e até duas casas (como 12,34), ou deixe em branco até o contador informar.',
   taxHelp:
     'Serve só para estimar o imposto no fluxo de caixa. Não é o cálculo oficial: confirme com seu contador.',
+  taxHelpSimples:
+    'No Simples Nacional, a agência fica no Anexo III ou no V, conforme o Fator R. A alíquota efetiva é a que o contador calcula e pode mudar ao longo do ano. Serve só para estimar o DAS no fluxo de caixa; não é o cálculo oficial.',
   remindersNoneChosen: 'Escolha pelo menos um dia de lembrete ou desligue os lembretes.',
 
   // Lançamento e parcelas (H.2.2-C)

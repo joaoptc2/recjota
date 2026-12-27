@@ -143,10 +143,12 @@ describe('Pix, imposto e régua (só owner)', () => {
 
   it('alíquota em % (vírgula, até 2 casas) e dia do DAS (padrão 20)', () => {
     expect(financeTaxSettingsSchema.parse({ effectiveRate: '6,00' })).toEqual({
+      regime: null,
       effectiveRate: 600,
       dasDueDay: 20,
     });
     expect(financeTaxSettingsSchema.parse({ effectiveRate: '4,62%', dasDueDay: '15' })).toEqual({
+      regime: null,
       effectiveRate: 462,
       dasDueDay: 15,
     });
