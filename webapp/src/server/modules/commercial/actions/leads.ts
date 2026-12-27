@@ -2,6 +2,7 @@ import 'server-only';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { auditWebappChange } from '@/server/audit/webapp';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { WebappPermission } from '@/server/authz/permissions';
 import { commercialLeadPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
@@ -12,11 +13,12 @@ import { ConflictError, ValidationError } from '@/server/lib/errors';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { insertNotification } from '@/server/modules/notifications/records';
-import { CommercialEventType, LeadStatus } from '@/shared/enums';
+import { AppModule, CommercialEventType, LeadStatus } from '@/shared/enums';
 import { brDocumentKindOf } from '@/shared/rules/br-document';
 import { leadDisplayName } from '@/shared/rules/commercial/leads';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
+import { effectiveModules } from '@/shared/rules/modules';
 import {
   type LeadCreateData,
   leadCreateSchema,
@@ -35,15 +37,16 @@ import { convertedLeadConflict, findLeadByUlid, type LeadRow, leadRecord } from 
  * (`FOR UPDATE`) e confere a versão lida (`lockVersion`, 409); audita (`CommercialLead`, sem
  * cliente) e grava a trilha `lead.created`/`lead.lost` na cadeia do contato.
  *
- * - Responsável: quem a pessoa escolher entre quem faz orçamentos (owner, admin e gestor ativos);
- *   sem escolha, quem cadastrou (assim o gestor continua vendo o contato).
+ * - Responsável: quem a pessoa escolher entre quem faz orçamentos (owner, admin e gestor ativos,
+ *   com o módulo Comercial — ESPEC-FASE-5, P-D14); sem escolha, quem cadastrou (assim o gestor
+ *   continua vendo o contato).
  * - E-mail repetido entre os contatos que não viraram cliente → 422 no campo com a clínica do
  *   existente ("Já existe um contato com este e-mail (Clínica Boa Vista)…").
  */
 
 const OWNER_FIELD = 'ownerUserUlid';
 const OWNER_MESSAGE =
-  'Escolha como responsável alguém da equipe que faz orçamentos (proprietário, administrador ou gestor ativo).';
+  'Escolha como responsável alguém da equipe que faz orçamentos (proprietário, administrador ou gestor ativo, com acesso ao Comercial).';
 
 async function resolveOwner(db: DbOrTx, ulid: string | null, fallback: number): Promise<number> {
   if (ulid === null) {
@@ -53,7 +56,13 @@ async function resolveOwner(db: DbOrTx, ulid: string | null, fallback: number): 
     throw ValidationError.field(OWNER_FIELD, OWNER_MESSAGE);
   }
   const [person] = await db
-    .select({ id: users.id, type: users.type, role: users.role, isActive: users.isActive })
+    .select({
+      id: users.id,
+      type: users.type,
+      role: users.role,
+      modules: users.modules,
+      isActive: users.isActive,
+    })
     .from(users)
     .where(and(eq(users.ulid, ulid), isNull(users.deletedAt)))
     .limit(1);
@@ -62,7 +71,8 @@ async function resolveOwner(db: DbOrTx, ulid: string | null, fallback: number): 
     person.type !== 'agency' ||
     !person.isActive ||
     person.role === null ||
-    !WebappPermission.roleHas(person.role, WebappPermission.CommercialManage)
+    !WebappPermission.roleHas(person.role, WebappPermission.CommercialManage) ||
+    !effectiveModules(person).includes(AppModule.Comercial)
   ) {
     throw ValidationError.field(OWNER_FIELD, OWNER_MESSAGE);
   }
@@ -279,8 +289,9 @@ export async function reopenLead(
 
 /**
  * O gestor (sem `clients.create`) pede a um proprietário ou administrador que cadastre o cliente
- * (G.2.3): uma notificação `LeadConversionNeeded` para cada owner e admin ativo, com o ULID do
- * contato (`lead_ulid`, que a exclusão do contato apaga) e quem pediu.
+ * (G.2.3): uma notificação `LeadConversionNeeded` para cada owner e admin ativo com o módulo
+ * Comercial (ESPEC-FASE-5, P-D14; o proprietário nunca é cortado), com o ULID do contato
+ * (`lead_ulid`, que a exclusão do contato apaga) e quem pediu.
  */
 export async function requestLeadConversion(
   ctx: RequestContext,
@@ -302,6 +313,7 @@ export async function requestLeadConversion(
           eq(users.isActive, true),
           isNull(users.deletedAt),
           inArray(users.role, [RoleName.Owner, RoleName.Admin]),
+          moduleGrantedSql(users.modules, AppModule.Comercial),
         ),
       );
     for (const manager of managers) {

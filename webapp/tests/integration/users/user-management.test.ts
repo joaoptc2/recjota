@@ -296,7 +296,13 @@ describe('gestão de usuários: listas', () => {
         { value: 'criador', label: 'Criador de conteúdo' },
       ],
       defaultRole: 'gestor',
+      // Bloco "Acesso" do convite (ESPEC-FASE-5, P.5): o owner escolhe módulos de todo papel menos
+      // o de proprietário (que sempre tem todos).
+      modules: expect.objectContaining({ canChoose: true, note: null }),
     });
+    expect(
+      Object.keys(inviteFormOptions(await contextFor(owner), 'agency').modules.byRole),
+    ).toEqual(['admin', 'gestor', 'criador']);
     expect(
       inviteFormOptions(await contextFor(admin), 'agency').roles.map((role) => role.value),
     ).toEqual(['admin', 'gestor', 'criador']);

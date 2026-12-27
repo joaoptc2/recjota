@@ -19,7 +19,8 @@ import { currentPasswordPolicy, MESSAGES } from '../rules';
 /**
  * Aceite de convite (InvitationController do Laravel, AUTH-030 a AUTH-036).
  * Numa transação: cria o usuário (nome digitado, **e-mail do convite**, tipo
- * coerente com o papel, fuso do cliente ou da agência, ativo), dá o papel,
+ * coerente com o papel, fuso do cliente ou da agência, ativo, com os módulos
+ * do convite — ESPEC-FASE-5, P-D10), dá o papel,
  * vincula ao cliente do convite (papel do convite, sem contato principal) e
  * marca o convite como aceito. Depois abre a sessão — a pessoa já entra.
  *
@@ -95,6 +96,8 @@ export async function acceptInvitation(
           password: passwordHash,
           type: RoleName.userType(invitation.role),
           role: invitation.role,
+          // Os módulos escolhidos no convite (ESPEC-FASE-5, P-D10): nulo = o padrão do papel.
+          modules: invitation.modules ?? null,
           timezone,
           isActive: true,
         })

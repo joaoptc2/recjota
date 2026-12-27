@@ -4,7 +4,7 @@ import type { AuthUser } from '@/server/auth/auth-user';
 import { findUsableInvitation } from '@/server/auth/tokens';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
 import { clientPolicy, invitationPolicy, userPolicy } from '@/server/authz/policies';
-import { assertCan, can } from '@/server/authz/policy';
+import { assertCan, can, FORBIDDEN_MESSAGE } from '@/server/authz/policy';
 import {
   invitableAgencyRoles,
   invitableRoles,
@@ -15,9 +15,27 @@ import {
 import { getDb } from '@/server/db/client';
 import { clients, clientUser, invitations, users } from '@/server/db/schema';
 import { formatDate } from '@/server/lib/dates';
-import { NotFoundError } from '@/server/lib/errors';
+import { ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
+import { memoizePerRequest } from '@/server/lib/request-memo';
+import { isUlid } from '@/server/lib/ulid';
 import { findClientByUlid } from '@/server/modules/clients/queries';
+import { effectiveModules, moduleCeiling, modulesSignature } from '@/shared/rules/modules';
+import { MODULES_TEXT, type ModulesMode } from '@/shared/schemas/users';
+import {
+  actorModules,
+  audienceOf,
+  canEditModules,
+  canEditModulesOf,
+  coversRole,
+  invitationModulesSummary,
+  inviteModuleRows,
+  type ModuleAudience,
+  type ModuleRow,
+  moduleRows,
+  modulesSummary,
+  userAccessHref,
+} from './module-edit';
 import { canChangeRoleOf } from './role-change';
 import { MESSAGES } from './rules';
 
@@ -148,6 +166,10 @@ export interface AgencyUserItem {
   canToggle: boolean;
   /** Papéis oferecidos em "Mudar papel" (vazio = sem o controle). */
   roleOptions: RoleOption[];
+  /** "Todos os módulos" ou "4 de 12 módulos" (ESPEC-FASE-5, P.5). */
+  modulesSummary: string;
+  /** "Editar acesso" (só para quem pode editar módulos; nunca na própria linha). */
+  accessHref: string | null;
 }
 
 /**
@@ -168,6 +190,7 @@ export async function listAgencyUsers(ctx: RequestContext): Promise<AgencyUserIt
       email: users.email,
       type: users.type,
       role: users.role,
+      modules: users.modules,
       isActive: users.isActive,
     })
     .from(users)
@@ -197,6 +220,8 @@ export async function listAgencyUsers(ctx: RequestContext): Promise<AgencyUserIt
         manageable && !ownerLocked && canChangeRoleOf(ctx, target)
           ? roleOptions(assignableRoles(actor, UserType.Agency))
           : [],
+      modulesSummary: modulesSummary(row),
+      accessHref: userAccessHref(ctx, { ...target, ulid: row.ulid }),
     };
   });
 }
@@ -210,6 +235,8 @@ export interface PendingInvitationItem {
   /** Validade em `dd/mm/aaaa` no fuso de quem vê (AUTH-188). */
   expiresOn: string;
   canRevoke: boolean;
+  /** Módulos escolhidos no convite ("Aprovações e Fotos"); nulo = o padrão do papel (P.5). */
+  modulesSummary: string | null;
 }
 
 /**
@@ -238,6 +265,7 @@ export async function listPendingInvitations(
       name: invitations.name,
       email: invitations.email,
       role: invitations.role,
+      modules: invitations.modules,
       clientId: invitations.clientId,
       expiresAt: invitations.expiresAt,
       clientName: clients.name,
@@ -257,7 +285,19 @@ export async function listPendingInvitations(
       clientName: row.clientName,
       expiresOn: formatDate(row.expiresAt, viewerTimezone),
       canRevoke: can(ctx, invitationPolicy, 'revoke', row),
+      modulesSummary: invitationModulesSummary(row.role, row.modules),
     }));
+}
+
+/**
+ * Módulos do convite por papel (ESPEC-FASE-5, P-D10 e P.5): quem pode escolher vê as caixas do
+ * papel escolhido (marcadas com o padrão); quem não pode lê a nota de que a pessoa recebe o padrão.
+ */
+export interface InviteModulesOptions {
+  canChoose: boolean;
+  byRole: Partial<Record<RoleName, { rows: ModuleRow[]; coversRole: boolean }>>;
+  /** Para quem não escolhe (o gestor): "A pessoa recebe os módulos do portal…". */
+  note: string | null;
 }
 
 export interface InviteFormOptions {
@@ -265,6 +305,29 @@ export interface InviteFormOptions {
   roles: RoleOption[];
   /** Papel pré-selecionado (gestor na agência, AUTH-039; aprovador no cliente). */
   defaultRole: RoleName | null;
+  modules: InviteModulesOptions;
+}
+
+function inviteModulesFor(ctx: RequestContext, roles: readonly RoleName[]): InviteModulesOptions {
+  if (!canEditModules(ctx)) {
+    return {
+      canChoose: false,
+      byRole: {},
+      note: roles.some((role) => RoleName.userType(role) === UserType.Client)
+        ? MODULES_TEXT.inviteFixedNote
+        : null,
+    };
+  }
+  const byRole: InviteModulesOptions['byRole'] = {};
+  for (const role of roles) {
+    if (role !== RoleName.Owner) {
+      byRole[role] = {
+        rows: inviteModuleRows(ctx, role),
+        coversRole: coversRole(ctx, RoleName.userType(role), role),
+      };
+    }
+  }
+  return { canChoose: true, byRole, note: null };
 }
 
 /**
@@ -277,7 +340,12 @@ export function inviteFormOptions(
   scope: { clientId: number } | 'agency',
 ): InviteFormOptions {
   if (!can(ctx, invitationPolicy, 'create') || ctx.user === null) {
-    return { canInvite: false, roles: [], defaultRole: null };
+    return {
+      canInvite: false,
+      roles: [],
+      defaultRole: null,
+      modules: { canChoose: false, byRole: {}, note: null },
+    };
   }
   const actor = ctx.user;
   if (scope === 'agency') {
@@ -288,6 +356,7 @@ export function inviteFormOptions(
       canInvite: roles.length > 0,
       roles: roleOptions(roles),
       defaultRole: roles.includes(RoleName.Gestor) ? RoleName.Gestor : (roles[0] ?? null),
+      modules: inviteModulesFor(ctx, roles),
     };
   }
   const roles = invitableRoles(actor).filter((role) =>
@@ -297,6 +366,7 @@ export function inviteFormOptions(
     canInvite: roles.length > 0,
     roles: roleOptions(roles),
     defaultRole: roles.includes(RoleName.ClientAdmin) ? RoleName.ClientAdmin : (roles[0] ?? null),
+    modules: inviteModulesFor(ctx, roles),
   };
 }
 
@@ -314,6 +384,10 @@ export interface ClientMemberItem {
   /** Mudar papel de usuário do cliente (aprovador ↔ visualizador); vazio = sem o controle. */
   roleOptions: RoleOption[];
   role: RoleName | null;
+  /** "Todos os módulos" ou "4 de 12 módulos" (ESPEC-FASE-5, P.5; a página do cliente mostra na X2). */
+  modulesSummary: string;
+  /** "Editar acesso" (só para quem pode editar módulos; nunca na própria linha). */
+  accessHref: string | null;
 }
 
 export interface ClientPeople {
@@ -349,6 +423,7 @@ export async function getClientPeople(
       email: users.email,
       type: users.type,
       role: users.role,
+      modules: users.modules,
       isActive: users.isActive,
       linkRole: clientUser.role,
       isPrimaryContact: clientUser.isPrimaryContact,
@@ -375,6 +450,8 @@ export async function getClientPeople(
       canUnlink: canManageTeam && !isSelf && can(ctx, userPolicy, 'view', target),
       roleOptions: canChangeRole ? roleOptions(assignableRoles(actor, UserType.Client)) : [],
       role: row.role,
+      modulesSummary: modulesSummary(row),
+      accessHref: userAccessHref(ctx, { ...target, ulid: row.ulid }),
     };
   });
 
@@ -422,3 +499,113 @@ export async function getClientPeople(
 
   return { members, invitations: invitationsList, invite, canManageTeam, linkable };
 }
+
+// ---------------------------------------------------------------------------
+// "Acesso de {nome}" (ESPEC-FASE-5, P.4 e P.5; trilha P2)
+
+export interface UserAccess {
+  ulid: string;
+  name: string;
+  email: string;
+  type: UserType;
+  role: RoleName | null;
+  roleLabel: string;
+  isActive: boolean;
+  /** Clientes vinculados (não arquivados), por nome — o cabeçalho da pessoa do cliente. */
+  clientNames: string[];
+  /** Rótulos da equipe ou do portal. */
+  audience: ModuleAudience;
+  modules: ModuleRow[];
+  /** `all` = lista nula (todos que o papel permite); `custom` = lista escolhida. */
+  mode: ModulesMode;
+  /** Assinatura da lista gravada (`expected` do formulário: a trava otimista). */
+  signature: string;
+  summary: string;
+  /** Pode salvar módulos (não é a própria pessoa, nem proprietário, nem sem papel). */
+  canEdit: boolean;
+  /** Pode escolher "Todos os módulos que o papel permite" (tem todo o teto do papel do alvo). */
+  canChooseAll: boolean;
+  isOwner: boolean;
+  isSelf: boolean;
+  /** Papéis oferecidos em "Mudar papel" (vazio = sem o controle). */
+  roleOptions: RoleOption[];
+}
+
+/**
+ * Dados da página `/painel/configuracoes/equipe/[ulid]` (P.4, `getUserAccess`). ULID malformado
+ * ou pessoa inexistente/excluída → 404; quem não pode editar módulos de ninguém, ou não alcança a
+ * pessoa (`canEditModulesOf`), → 403. A própria pessoa e o proprietário abrem a página só para ler
+ * (`canEdit` falso, com o motivo na tela).
+ */
+export async function getUserAccess(ctx: RequestContext, targetUlid: string): Promise<UserAccess> {
+  const actor = requireContextUser(ctx);
+  if (!isUlid(targetUlid)) {
+    throw new NotFoundError(MESSAGES.userNotFound);
+  }
+  const db = getDb();
+  const [target] = await db
+    .select({
+      id: users.id,
+      ulid: users.ulid,
+      name: users.name,
+      email: users.email,
+      type: users.type,
+      role: users.role,
+      modules: users.modules,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(and(eq(users.ulid, targetUlid), isNull(users.deletedAt)))
+    .limit(1);
+  if (target === undefined) {
+    throw new NotFoundError(MESSAGES.userNotFound);
+  }
+  const links = await db
+    .select({ clientId: clientUser.clientId, name: clients.name })
+    .from(clientUser)
+    .innerJoin(clients, eq(clients.id, clientUser.clientId))
+    .where(and(eq(clientUser.userId, target.id), isNull(clients.deletedAt)))
+    .orderBy(sql`${clients.name} collate "und-x-icu"`, asc(clients.id));
+  const record = { id: target.id, type: target.type, clientIds: links.map((l) => l.clientId) };
+  if (!canEditModulesOf(ctx, record)) {
+    throw new ForbiddenError(FORBIDDEN_MESSAGE, { details: { action: 'viewAccess' } });
+  }
+  const isSelf = target.id === actor.id;
+  const isOwner = target.role === RoleName.Owner;
+  const actorList = actorModules(ctx);
+  const actorSet = new Set(actorList);
+  const ceiling = moduleCeiling(target.type, target.role);
+  const manageable = !isSelf && can(ctx, userPolicy, 'update', record);
+  const ownerLocked = isOwner && actor.role !== RoleName.Owner;
+  return {
+    ulid: target.ulid,
+    name: target.name,
+    email: target.email,
+    type: target.type,
+    role: target.role,
+    roleLabel: primaryRoleLabel(target),
+    isActive: target.isActive,
+    clientNames: links.map((link) => link.name),
+    audience: audienceOf(target.type),
+    modules: moduleRows({
+      type: target.type,
+      role: target.role,
+      checked: effectiveModules(target),
+      actor: actorList,
+    }),
+    mode: target.modules === null || isOwner ? 'all' : 'custom',
+    signature: modulesSignature(target.modules),
+    summary: modulesSummary(target),
+    canEdit: !isSelf && !isOwner && target.role !== null,
+    canChooseAll: ceiling.every((module) => actorSet.has(module)),
+    isOwner,
+    isSelf,
+    roleOptions:
+      manageable && !ownerLocked && canChangeRoleOf(ctx, record)
+        ? roleOptions(assignableRoles(actor, target.type))
+        : [],
+  };
+}
+
+/** `getUserAccess` uma vez por requisição (a página e o `generateMetadata` leem o mesmo). */
+export const loadUserAccessPage = memoizePerRequest(getUserAccess);

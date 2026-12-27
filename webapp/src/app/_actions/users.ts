@@ -8,6 +8,7 @@ import {
   linkUserToClientAction,
   resendInvitationAction,
   revokeInvitationAction,
+  setUserModulesAction,
   toggleUserActiveAction,
   unlinkUserFromClientAction,
 } from '@/server/modules/users/form-actions';
@@ -61,6 +62,15 @@ export async function mudarPapel(
   formData: FormData,
 ) {
   return withRefresh(changeUserRoleAction(userUlid, formData));
+}
+
+/** "Salvar módulos" na página "Acesso de {nome}" (ESPEC-FASE-5, P.5). */
+export async function salvarModulos(
+  userUlid: string,
+  _previous: ActionResult | null,
+  formData: FormData,
+) {
+  return withRefresh(setUserModulesAction(userUlid, formData));
 }
 
 export async function darAcesso(

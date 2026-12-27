@@ -23,6 +23,7 @@ import { requestPasswordReset } from './actions/request-password-reset';
 import { resendInvitation } from './actions/resend-invitation';
 import { resetPassword } from './actions/reset-password';
 import { revokeInvitation } from './actions/revoke-invitation';
+import { setUserModules } from './actions/set-user-modules';
 import { toggleUserActive } from './actions/toggle-user-active';
 import { isValidFirstAccessKey } from './first-access-key';
 import { MESSAGES } from './rules';
@@ -165,10 +166,12 @@ export async function inviteUserAction(
   formData: FormData,
   options: InviteUserOptions = {},
 ): Promise<ActionResult<{ role: string }>> {
-  const fields = formFields(formData, ['name', 'email', 'role', 'clientUlid']);
+  const fields = formFields(formData, ['name', 'email', 'role', 'clientUlid', 'modulesMode']);
+  // As caixas de "Escolher módulos" (ESPEC-FASE-5, P-D10): um valor por caixa marcada.
+  const modules = formTexts(formData, 'modules');
   try {
     const ctx = await getRequestContext();
-    const result = await inviteUser(ctx, fields, options);
+    const result = await inviteUser(ctx, { ...fields, modules }, options);
     // O papel escolhido continua selecionado para o próximo convite (AUTH-041).
     return { ok: true, message: result.message, data: { role: result.invitation.role } };
   } catch (error) {
@@ -177,6 +180,10 @@ export async function inviteUserAction(
         name: fields.name?.trim() ?? '',
         email: fields.email?.trim() ?? '',
         role: fields.role ?? '',
+        // Na recusa, o bloco "Acesso" volta como estava (as caixas, separadas por vírgula), quando
+        // veio no envio.
+        ...(fields.modulesMode !== undefined ? { modulesMode: fields.modulesMode } : {}),
+        ...(modules.length > 0 ? { modules: modules.join(',') } : {}),
       },
     });
   }
@@ -233,6 +240,33 @@ export async function changeUserRoleAction(
   } catch (error) {
     return actionFailure(error);
   }
+}
+
+/**
+ * "Salvar módulos" (ESPEC-FASE-5, P.4): `mode` (`all`/`custom`), uma entrada `modules` por caixa
+ * marcada e a assinatura mostrada (`expected`).
+ */
+export async function setUserModulesAction(
+  userUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const fields = formFields(formData, ['mode', 'expected']);
+  const modules = formTexts(formData, 'modules');
+  try {
+    const ctx = await getRequestContext();
+    const result = await setUserModules(ctx, userUlid, { ...fields, modules });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    // Na recusa, as caixas voltam como a pessoa deixou (separadas por vírgula).
+    return actionFailure(error, {
+      values: { mode: fields.mode ?? '', modules: modules.join(',') },
+    });
+  }
+}
+
+/** Todos os valores de texto de um campo repetido (caixas marcadas). */
+function formTexts(formData: FormData, name: string): string[] {
+  return formData.getAll(name).filter((value): value is string => typeof value === 'string');
 }
 
 /** Dar acesso a um cliente para alguém da equipe (campo `userUlid`). */

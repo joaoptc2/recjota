@@ -229,6 +229,8 @@ const ROUTE_MODULE: Record<string, AppModule | 'painel' | 'erro'> = {
   '/portal/pagamentos/[ulid]/arquivo/[fileUlid]': C.Financeiro,
   '/portal/posts/[ulid]': C.Conteudo,
   '/portal/relatorios': C.Relatorios,
+  // "Acesso de {nome}" (ESPEC-FASE-5, P.5; trilha P2): Configurações + `canEditModulesOf`.
+  '/painel/configuracoes/equipe/[ulid]': C.Configuracoes,
 };
 
 /** Módulo de cada item do menu (o mesmo mapa do `shell-navigation.test.ts`). */

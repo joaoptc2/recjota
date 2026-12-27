@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { consumeRateLimit, RATE_LIMITS, rateLimitIp } from '@/server/auth/rate-limit';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { rolesHavePermission, WebappPermission } from '@/server/authz/permissions';
 import { financeEntryPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
@@ -31,6 +32,7 @@ import { parsePublicToken } from '@/server/modules/public-links';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import { getStorage } from '@/server/storage';
 import {
+  AppModule,
   FinanceCollectionKind,
   FinanceCollectionOutcome,
   FinanceEntryStatus,
@@ -357,7 +359,10 @@ export async function resolveChargeLinkFile(
 // ---------------------------------------------------------------------------
 // "Já paguei"
 
-/** Os gestores (papel `gestor`, com `finance.receivables`) vinculados ao cliente, ativos. */
+/**
+ * Os gestores (papel `gestor`, com `finance.receivables`) vinculados ao cliente, ativos e com o
+ * módulo Financeiro (ESPEC-FASE-5, P-D14).
+ */
 async function clientManagers(db: DbOrTx, clientId: number): Promise<Recipient[]> {
   if (!rolesHavePermission([RoleName.Gestor], WebappPermission.FinanceReceivables)) {
     return [];
@@ -373,6 +378,7 @@ async function clientManagers(db: DbOrTx, clientId: number): Promise<Recipient[]
         eq(users.type, UserType.Agency),
         eq(users.isActive, true),
         isNull(users.deletedAt),
+        moduleGrantedSql(users.modules, AppModule.Financeiro),
       ),
     )
     .orderBy(byName(users.name), asc(users.id));

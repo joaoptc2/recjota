@@ -5,7 +5,7 @@ import { clients, NotificationType, posts, socialAccounts } from '@/server/db/sc
 import { getEnv } from '@/server/lib/env';
 import { NotFoundError } from '@/server/lib/errors';
 import { displayTimezone } from '@/server/modules/clients/queries';
-import { PostType, PublishStage } from '@/shared/enums';
+import { AppModule, PostType, PublishStage } from '@/shared/enums';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { toLaravelIso8601 } from '@/shared/rules/datetime';
 import { accountHandle } from '@/shared/rules/posts';
@@ -103,7 +103,12 @@ export async function notifyPostPublished(
   input: { postId: number },
 ): Promise<number> {
   const post = await loadPost(db, input.postId);
-  const recipients = await publishingManagersAndAuthor(db, post.clientId, post.createdBy);
+  const recipients = await publishingManagersAndAuthor(
+    db,
+    post.clientId,
+    post.createdBy,
+    AppModule.Conteudo,
+  );
   const handle = handleOf(post);
   for (const person of recipients) {
     await insertNotification(db, NotificationType.PostPublished, person.id, {
@@ -144,7 +149,12 @@ export async function notifyPostPublishFailed(
   input: { postId: number; reason: string; stage: PublishStage },
 ): Promise<number> {
   const post = await loadPost(db, input.postId);
-  const recipients = await publishingManagersAndAuthor(db, post.clientId, post.createdBy);
+  const recipients = await publishingManagersAndAuthor(
+    db,
+    post.clientId,
+    post.createdBy,
+    AppModule.Conteudo,
+  );
   const handle = handleOf(post);
   for (const person of recipients) {
     await insertNotification(db, NotificationType.PostPublishFailed, person.id, {
@@ -197,7 +207,7 @@ export async function notifyPostRescheduledByQuota(
   input: { postId: number; previousScheduledAt: Date; quotaTotal: number },
 ): Promise<number> {
   const post = await loadPost(db, input.postId);
-  const recipients = await publishingManagers(db, post.clientId);
+  const recipients = await publishingManagers(db, post.clientId, AppModule.Conteudo);
   const handle = handleOf(post);
   for (const person of recipients) {
     await insertNotification(db, NotificationType.PostRescheduledByQuota, person.id, {
