@@ -63,7 +63,8 @@ describe('valores e rótulos', () => {
       [
         'FinanceEventSource',
         FinanceEventSource,
-        ['painel', 'portal', 'link', 'rotina', 'cli', 'restauracao'],
+        // `galeria`: Fase 5 (ESPEC-FASE-5, G5-D18; migration 0021), no fim da lista.
+        ['painel', 'portal', 'link', 'rotina', 'cli', 'restauracao', 'galeria'],
       ],
       ['FinancePixKeyType', FinancePixKeyType, ['cnpj', 'cpf', 'email', 'phone', 'evp']],
       // Passo F4-2: `finance_events.entity` e `finance_charge_links.revoked_reason` (A.4).
@@ -99,7 +100,7 @@ describe('valores e rótulos', () => {
     }
   });
 
-  it('FinanceEventType tem os 24 eventos de H.3.1, com rótulo', () => {
+  it('FinanceEventType tem os 24 eventos de H.3.1 e o da Fase 5 no fim, com rótulo', () => {
     expect([...FinanceEventType.values]).toEqual([
       'created',
       'updated',
@@ -125,6 +126,8 @@ describe('valores e rótulos', () => {
       'client_erased',
       'restored_after_backup',
       'materialized_from_quote',
+      // Fase 5 (ESPEC-FASE-5, G5-D18; migration 0021): o título das fotos extras da galeria.
+      'materialized_from_gallery',
     ]);
     for (const value of FinanceEventType.values) {
       expect(FinanceEventType.label(value)).not.toBe(value);

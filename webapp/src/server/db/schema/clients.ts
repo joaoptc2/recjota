@@ -1,4 +1,16 @@
-import { boolean, date, index, integer, jsonb, pgTable, text, unique } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  smallint,
+  text,
+  unique,
+} from 'drizzle-orm/pg-core';
 import { ApprovalRole } from '../../../shared/enums/approval-role';
 import { ClientStatus } from '../../../shared/enums/client-status';
 import { RoleName } from '../../../shared/enums/role-name';
@@ -77,20 +89,42 @@ export const clientUser = pgTable(
   ],
 );
 
-export const clientSettings = pgTable('client_settings', {
-  id: primaryId(),
-  clientId: bigintRef('client_id')
-    .notNull()
-    .unique()
-    .references(() => clients.id, { onDelete: 'cascade' }),
-  approvalRequired: boolean('approval_required').notNull().default(true),
-  internalReviewRequired: boolean('internal_review_required').notNull().default(false),
-  approvalDeadlineHours: integer('approval_deadline_hours')
-    .notNull()
-    .default(APPROVAL_DEFAULTS.deadlineHours),
-  autoPublishOnApproval: boolean('auto_publish_on_approval').notNull().default(false),
-  minApprovals: integer('min_approvals').notNull().default(APPROVAL_DEFAULTS.minApprovals),
-  notifyChannels: jsonb('notify_channels').$type<string[]>(),
-  brandGuidelines: text('brand_guidelines'),
-  ...timestamps(),
-});
+export const clientSettings = pgTable(
+  'client_settings',
+  {
+    id: primaryId(),
+    clientId: bigintRef('client_id')
+      .notNull()
+      .unique()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    approvalRequired: boolean('approval_required').notNull().default(true),
+    internalReviewRequired: boolean('internal_review_required').notNull().default(false),
+    approvalDeadlineHours: integer('approval_deadline_hours')
+      .notNull()
+      .default(APPROVAL_DEFAULTS.deadlineHours),
+    autoPublishOnApproval: boolean('auto_publish_on_approval').notNull().default(false),
+    minApprovals: integer('min_approvals').notNull().default(APPROVAL_DEFAULTS.minApprovals),
+    notifyChannels: jsonb('notify_channels').$type<string[]>(),
+    brandGuidelines: text('brand_guidelines'),
+    /**
+     * Só do webapp (ESPEC-FASE-5, A-D17; migration 0018): post fora de tema aprovado não vai para a
+     * aprovação do cliente. Padrão `false`: nada muda para quem não usa a pauta.
+     */
+    contentPlanRequired: boolean('content_plan_required').notNull().default(false),
+    /**
+     * Só do webapp (ESPEC-FASE-5, V-D6; migration 0019): rodadas de ajuste combinadas quando não há
+     * contrato com o número. Nulo = sem limite combinado aqui.
+     */
+    revisionRoundsLimit: smallint('revision_rounds_limit'),
+    ...timestamps(),
+  },
+  (t) => [
+    // 0 até `QUOTE_LIMITS.revisionRoundsMax` (20, valor literal: o schema não importa regra do
+    // comercial; `tests/integration/db/schema.test.ts` confere que os dois andam juntos). O nome da
+    // ESPEC (`client_settings_revision_rounds_limit_check`) é o reservado ao CHECK de enum da coluna.
+    check(
+      'client_settings_revision_rounds_range_check',
+      sql`${t.revisionRoundsLimit} is null or ${t.revisionRoundsLimit} between 0 and 20`,
+    ),
+  ],
+);

@@ -153,6 +153,53 @@ describe('isSensitiveKey', () => {
     });
   });
 
+  it('nome de paciente e texto livre do termo de imagem e da conferência (ESPEC-FASE-5, CFM-D11; trilha F0)', () => {
+    for (const key of [
+      'subject_name',
+      'subjectName',
+      'subject_name_encrypted',
+      'guardian_name',
+      'guardianName',
+      'guardian_name_encrypted',
+      'purpose',
+      'revocation_note',
+      'revocationNote',
+      'justification',
+    ]) {
+      expect(isSensitiveKey(key), key).toBe(true);
+    }
+    // O que fica: o tipo de pessoa, se é menor, os canais, as datas e os identificadores.
+    for (const key of [
+      'subject_kind',
+      'subjectIsMinor',
+      'channels',
+      'valid_until',
+      'consent_ulid',
+      'revoked_at',
+    ]) {
+      expect(isSensitiveKey(key), key).toBe(false);
+    }
+    expect(
+      redactDeep({
+        consent: {
+          consentUlid: '01JX',
+          subjectName: 'Maria',
+          purpose: 'Divulgação do tratamento de Maria',
+          channels: ['instagram'],
+        },
+        check: { justification: 'Maria autorizou', status: 'draft' },
+      }),
+    ).toEqual({
+      consent: {
+        consentUlid: '01JX',
+        subjectName: REDACTED,
+        purpose: REDACTED,
+        channels: ['instagram'],
+      },
+      check: { justification: REDACTED, status: 'draft' },
+    });
+  });
+
   it('auth e code dependem do valor: texto secreto sai, objeto e código de erro ficam', () => {
     expect(isSensitiveEntry('auth', 'chave-de-push')).toBe(true);
     expect(isSensitiveEntry('auth', { user: 'smtp-user', pass: 'x' })).toBe(false);

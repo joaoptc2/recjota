@@ -25,6 +25,11 @@ const base = defineEnum(
     Reactivated: 'reactivated',
     ReminderSent: 'reminder_sent',
     DeadlinePassed: 'deadline_passed',
+    // Fase 5 (ESPEC-FASE-5, G.3; migration 0021): prazo prorrogado, extras lançadas no financeiro
+    // e fotos apagadas do servidor.
+    DeadlineExtended: 'deadline_extended',
+    ExtrasBilled: 'extras_billed',
+    MediaPurged: 'media_purged',
   },
   {
     opened: 'Abriu a galeria',
@@ -45,6 +50,9 @@ const base = defineEnum(
     reactivated: 'Galeria reativada',
     reminder_sent: 'Lembrete enviado',
     deadline_passed: 'Prazo de escolha vencido',
+    deadline_extended: 'Prazo prorrogado',
+    extras_billed: 'Extras lançadas no financeiro',
+    media_purged: 'Fotos apagadas',
   },
 );
 export type GalleryEventKind = (typeof base.values)[number];

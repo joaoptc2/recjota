@@ -26,11 +26,28 @@ export const MorphType = Object.freeze({
   ServiceCatalogItem: 'service_catalog_item',
   SocialAccount: 'social_account',
   User: 'user',
+  // Só do webapp (ESPEC-FASE-5, A.7; trilha F0): fora de `LARAVEL_MORPH_CLASSES`. Auditoria das
+  // entidades novas e o comentário em tema da pauta (`content_idea`).
+  ApprovalGuest: 'approval_guest',
+  ClientComplianceProfile: 'client_compliance_profile',
+  ContentIdea: 'content_idea',
+  ImageConsent: 'image_consent',
+  MaterialRequest: 'material_request',
+  PostComplianceCheck: 'post_compliance_check',
 } as const);
 export type MorphType = (typeof MorphType)[keyof typeof MorphType];
 
-/** O que pode receber comentário (Post e Brief têm `comments()` no Laravel). */
-export const COMMENTABLE_TYPES = Object.freeze([MorphType.Post, MorphType.Brief] as const);
+/** O que recebia comentário no Laravel (Post e Brief têm `comments()`): o que o importador aceita. */
+export const LARAVEL_COMMENTABLE_TYPES = Object.freeze([MorphType.Post, MorphType.Brief] as const);
+
+/**
+ * O que pode receber comentário: os do Laravel e, só no webapp, o tema da pauta (ESPEC-FASE-5,
+ * A-D13; CHECK `comments_commentable_type_check` recriado na migration 0018).
+ */
+export const COMMENTABLE_TYPES = Object.freeze([
+  ...LARAVEL_COMMENTABLE_TYPES,
+  MorphType.ContentIdea,
+] as const);
 export type CommentableType = (typeof COMMENTABLE_TYPES)[number];
 
 /** Classe PHP do Laravel → apelido do webapp (para o importador). */

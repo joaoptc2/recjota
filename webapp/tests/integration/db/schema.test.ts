@@ -33,6 +33,7 @@ import { getEnv } from '@/server/lib/env';
 import {
   AcceptanceChannel,
   AccountType,
+  ApprovalLinkAccess,
   ApprovalLinkScope,
   ApprovalRole,
   ApprovalStatus,
@@ -49,7 +50,11 @@ import {
   CommercialLinkRevokedReason,
   CommercialOtpPurpose,
   CommercialPdfStatus,
+  ComplianceArea,
+  ComplianceCheckStatus,
+  ComplianceIdentityKind,
   ConnectionStatus,
+  ContentIdeaStatus,
   ContractStatus,
   ContractVersionStatus,
   DecisionChannel,
@@ -77,15 +82,22 @@ import {
   GalleryEventKind,
   GalleryItemKind,
   GalleryMode,
+  GalleryPackageSource,
   GalleryProofStatus,
   GalleryReviewerRole,
   GalleryStatus,
   GallerySubmissionChannel,
+  IdentificationPlacement,
+  ImageSubjectKind,
   InstallmentDueKind,
   InstallmentKind,
   LeadStatus,
+  MaterialItemKind,
+  MaterialItemStatus,
+  MaterialRequestStatus,
   MediaProcessingStatus,
   MediaSource,
+  PatientPresence,
   PaymentMethodHint,
   PostStatus,
   PostType,
@@ -104,6 +116,7 @@ import {
   UserType,
 } from '@/shared/enums';
 import { suggestedConditions } from '@/shared/rules/commercial/conditions';
+import { QUOTE_LIMITS } from '@/shared/rules/commercial/totals';
 import {
   createCatalogItem,
   createCommercialEvent,
@@ -111,7 +124,9 @@ import {
   createContract,
   createLead,
   createOtpChallenge,
+  createQuote,
   createQuoteAcceptance,
+  createQuoteVersion,
   createSentQuote,
 } from '../../helpers/commercial';
 import { listTables, quoteIdent, resetDb, testDatabaseName, withDatabase } from '../../helpers/db';
@@ -133,6 +148,16 @@ import {
   createUser,
 } from '../../helpers/factories';
 import {
+  createApprovalGuest,
+  createClientComplianceProfile,
+  createContentIdea,
+  createImageConsent,
+  createMaterialRequest,
+  createMaterialRequestItem,
+  createPostComplianceCheck,
+  linkImageConsentMedia,
+} from '../../helpers/fase5';
+import {
   createFinanceAccount,
   createFinanceChargeLink,
   createFinanceCollectionEvent,
@@ -146,11 +171,13 @@ import {
 
 const EXPECTED_TABLES = [
   'activity_log',
+  'approval_guests',
   'approval_links',
   'approvals',
   'briefs',
   'calendar_events',
   'campaigns',
+  'client_compliance_profiles',
   'client_settings',
   'client_user',
   'clients',
@@ -161,6 +188,7 @@ const EXPECTED_TABLES = [
   'commercial_links',
   'commercial_otp_challenges',
   'commercial_settings',
+  'content_ideas',
   'contract_signers',
   'contract_versions',
   'contracts',
@@ -187,13 +215,19 @@ const EXPECTED_TABLES = [
   'gallery_submissions',
   'gallery_suggestions',
   'hashtag_sets',
+  'image_consent_media',
+  'image_consent_post_takedowns',
+  'image_consents',
   'invitations',
+  'material_request_items',
+  'material_requests',
   'media_assets',
   'media_folders',
   'metrics_account_daily',
   'metrics_post',
   'notifications',
   'password_reset_tokens',
+  'post_compliance_checks',
   'post_media',
   'post_versions',
   'posts',
@@ -221,11 +255,17 @@ const EXPECTED_TABLES = [
  * As demais tabelas novas (escolhas, sugestões, eventos) nunca saem do servidor por chave.
  */
 const WEBAPP_ULID_TABLES: readonly string[] = [
+  // Fase 5 (ESPEC-FASE-5, A.7), em ordem alfabética no meio das outras: `approval_guests`,
+  // `content_ideas`, `image_consents`, `material_request_items`, `material_requests` e
+  // `post_compliance_checks`. O perfil CFM (um por cliente), os vínculos termo↔mídia e as retiradas
+  // não têm ulid; `comments.ulid` é anulável (linha antiga do Laravel) e tem o teste próprio.
+  'approval_guests',
   // Comercial (G.3.2): `commercial_settings` (linha única) e `document_sequences` não têm ulid.
   'commercial_events',
   'commercial_leads',
   'commercial_links',
   'commercial_otp_challenges',
+  'content_ideas',
   'contract_signers',
   'contract_versions',
   'contracts',
@@ -245,6 +285,10 @@ const WEBAPP_ULID_TABLES: readonly string[] = [
   'gallery_items',
   'gallery_reviewers',
   'gallery_submissions',
+  'image_consents',
+  'material_request_items',
+  'material_requests',
+  'post_compliance_checks',
   'quote_acceptances',
   'quote_installments',
   'quote_items',
@@ -292,7 +336,9 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['approvals', 'status', ApprovalStatus.values],
   ['approvals', 'decided_via', DecisionChannel.values],
   ['approval_links', 'scope', ApprovalLinkScope.values],
-  ['comments', 'commentable_type', ['post', 'brief']],
+  // `content_idea` (ESPEC-FASE-5, A3): comentário no tema da pauta; o importador só aceita os do
+  // Laravel (`LARAVEL_COMMENTABLE_TYPES`).
+  ['comments', 'commentable_type', ['post', 'brief', 'content_idea']],
   ['tasks', 'priority', TaskPriority.values],
   ['tasks', 'status', TaskStatus.values],
   ['calendar_events', 'type', CalendarEventType.values],
@@ -362,6 +408,23 @@ const ENUM_COLUMNS: Array<[table: string, column: string, values: readonly strin
   ['finance_events', 'entity', FinanceEventEntity.values],
   ['finance_events', 'event', FinanceEventType.values],
   ['finance_events', 'source', FinanceEventSource.values],
+  // Fase 5 (ESPEC-FASE-5, A.7 e B.1; migrations 0018 a 0021).
+  ['approval_guests', 'role', ApprovalRole.values],
+  ['approval_links', 'access', ApprovalLinkAccess.values],
+  ['content_ideas', 'format', PostType.values],
+  ['content_ideas', 'status', ContentIdeaStatus.values],
+  ['content_ideas', 'decided_via', DecisionChannel.values],
+  ['material_requests', 'status', MaterialRequestStatus.values],
+  ['material_request_items', 'kind', MaterialItemKind.values],
+  ['material_request_items', 'status', MaterialItemStatus.values],
+  ['client_compliance_profiles', 'area', ComplianceArea.values],
+  ['client_compliance_profiles', 'identity_kind', ComplianceIdentityKind.values],
+  ['client_compliance_profiles', 'identification_placement', IdentificationPlacement.values],
+  ['post_compliance_checks', 'status', ComplianceCheckStatus.values],
+  ['post_compliance_checks', 'identification_placement', IdentificationPlacement.values],
+  ['image_consents', 'subject_kind', ImageSubjectKind.values],
+  ['media_assets', 'patient_presence', PatientPresence.values],
+  ['galleries', 'package_source', GalleryPackageSource.values],
 ];
 
 /**
@@ -432,6 +495,54 @@ const INTEGRITY_CHECKS: Array<[name: string, reason: string]> = [
   ['finance_payments_void_check', 'estorno tem data e motivo juntos (o autor pode sumir)'],
   ['finance_invoices_amount_positive_check', 'valor da nota maior que zero'],
   ['finance_files_owner_check', 'arquivo tem exatamente um dono: o título ou a nota'],
+  // Fase 5 (ESPEC-FASE-5, B.1; migrations 0018 a 0021): violados um a um no fim deste arquivo. Dois
+  // nomes da ESPEC mudaram para não cair no padrão reservado ao enum (`<tabela>_<coluna>_check`):
+  // `content_ideas_planned_date_check` → `_format_check` e
+  // `client_settings_revision_rounds_limit_check` → `client_settings_revision_rounds_range_check`.
+  ['content_ideas_month_format_check', 'mês da pauta no formato AAAA-MM'],
+  [
+    'content_ideas_planned_date_format_check',
+    'data planejada AAAA-MM-DD dentro do mês do tema (ou vazia)',
+  ],
+  [
+    'content_ideas_decision_coherence_check',
+    'tema decidido tem data e versão da decisão; os outros não',
+  ],
+  ['content_ideas_sent_check', 'tema aguardando o cliente tem data de envio e prazo'],
+  ['material_requests_due_on_format_check', 'prazo do pedido de material AAAA-MM-DD (ou vazio)'],
+  [
+    'material_requests_status_coherence_check',
+    'pedido aberto foi enviado; concluído e cancelado têm a data',
+  ],
+  ['material_request_items_text_check', 'só item de texto guarda resposta escrita'],
+  ['comments_timecode_check', 'ponto do vídeo entre 0 e 3 horas (em milissegundos)'],
+  [
+    'approvals_round_excluded_check',
+    'rodada fora da conta tem data e motivo juntos, só em ajuste ou reprovação',
+  ],
+  [
+    'client_settings_revision_rounds_range_check',
+    'limite de rodadas de ajuste entre 0 e 20 (ou sem limite)',
+  ],
+  ['client_compliance_profiles_uf_format_check', 'UF do CRM com duas letras maiúsculas'],
+  ['post_compliance_checks_version_check', 'conferência de uma versão do post (1 ou mais)'],
+  [
+    'post_compliance_checks_confirmed_pair_check',
+    'conferência confirmada tem data e nome de quem confirmou; o rascunho não',
+  ],
+  ['image_consents_minor_guardian_check', 'termo de menor de idade tem o responsável'],
+  ['image_consents_channels_array_check', 'termo autoriza ao menos um canal (lista)'],
+  ['image_consents_valid_range_check', 'validade do termo não antes da assinatura'],
+  ['image_consents_file_set_check', 'arquivo do termo com caminho, tipo, tamanho e hash juntos'],
+  [
+    'service_catalog_items_photo_package_check',
+    'pacote de fotos tem fotos incluídas (1 a 1000); extra só no pacote',
+  ],
+  [
+    'quote_items_photo_package_check',
+    'item de pacote de fotos tem fotos incluídas (1 a 1000); extra só no pacote',
+  ],
+  ['finance_entries_gallery_check', 'só a receber nasce de galeria (extras da escolha)'],
 ];
 
 /**
@@ -451,6 +562,8 @@ const IMMUTABLE_TRIGGERS: Record<string, readonly string[]> = {
   // Financeiro (H.3.2): recebimento só muda pelo estorno; histórico só de inclusão.
   finance_payments: ['finance_payments_guard'],
   finance_events: ['finance_events_forbid_update'],
+  // Fase 5 (ESPEC-FASE-5, C-D9; migration 0020): conferência confirmada não muda.
+  post_compliance_checks: ['post_compliance_checks_frozen'],
 };
 
 /**
@@ -707,6 +820,16 @@ describe('check constraints dos enums', () => {
     await createFinanceCollectionEvent({ entry: financeEntry });
     await createFinanceEvent();
 
+    // Fase 5: uma linha por tabela nova com enum (o termo e a conferência do cliente de sempre; a
+    // conferência em rascunho, que o gatilho deixa mudar).
+    await createApprovalGuest({ clientId: client.id });
+    await createContentIdea({ clientId: client.id });
+    const materialRequest = await createMaterialRequest({ clientId: client.id, state: 'open' });
+    await createMaterialRequestItem({ request: materialRequest });
+    await createClientComplianceProfile({ clientId: client.id });
+    await createPostComplianceCheck({ post });
+    await createImageConsent({ clientId: client.id });
+
     for (const [table, column, values] of ENUM_COLUMNS) {
       const target = `${quoteIdent(table)} set ${quoteIdent(column)}`;
       await inRolledBackTransaction(table, async (conn) => {
@@ -841,10 +964,12 @@ describe('unicidades e chaves estrangeiras', () => {
   });
 
   it('ulid só nas 15 tabelas dos models com HasUlidKey: NOT NULL, único no banco e gerado na criação (AUTH-087)', async () => {
+    // `comments.ulid` (ESPEC-FASE-5, V-D14) é anulável e tem o teste próprio no fim do arquivo.
     const withUlid = (Object.values(schema) as unknown[]).flatMap((value) =>
       is(value, PgTable) &&
       'ulid' in getTableColumns(value) &&
-      !WEBAPP_ULID_TABLES.includes(getTableName(value))
+      !WEBAPP_ULID_TABLES.includes(getTableName(value)) &&
+      getTableName(value) !== 'comments'
         ? [value]
         : [],
     );
@@ -1046,5 +1171,335 @@ describe('módulos e papel na aprovação (ESPEC-FASE-5, migration 0017)', () =>
         .set({ approvalRole: 'follower', approvalEmails: value })
         .where(eq(clientUser.userId, user.id));
     }
+  });
+});
+
+describe('Fase 5: CHECKs de integridade, gatilhos e comments.ulid (ESPEC-FASE-5, B.1; migrations 0018 a 0021)', () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  interface Fixture {
+    clientId: number;
+    ideaId: number;
+    requestId: number;
+    mediaItemId: number;
+    commentId: number;
+    approvalId: number;
+    profileId: number;
+    checkId: number;
+    consentId: number;
+    catalogItemId: number;
+    draftQuoteItemId: number;
+    payableEntryId: number;
+  }
+
+  async function fixture(): Promise<Fixture> {
+    const client = await createClient({ settings: true });
+    const post = await createPost({ clientId: client.id });
+    const idea = await createContentIdea({ clientId: client.id, month: '2026-04' });
+    const request = await createMaterialRequest({ clientId: client.id });
+    const mediaItem = await createMaterialRequestItem({ request });
+    const comment = await createComment({ post });
+    const approval = await createApproval({ post });
+    const profile = await createClientComplianceProfile({ clientId: client.id });
+    const check = await createPostComplianceCheck({ post });
+    const consent = await createImageConsent({ clientId: client.id });
+    const catalog = await createCatalogItem();
+    const draftQuote = await createQuote();
+    const draft = await createQuoteVersion({ quote: draftQuote });
+    const payable = await createFinanceEntry({ direction: 'payable' });
+    return {
+      clientId: client.id,
+      ideaId: idea.id,
+      requestId: request.id,
+      mediaItemId: mediaItem.id,
+      commentId: comment.id,
+      approvalId: approval.id,
+      profileId: profile.id,
+      checkId: check.id,
+      consentId: consent.id,
+      catalogItemId: catalog.id,
+      draftQuoteItemId: draft.items[0]?.id ?? 0,
+      payableEntryId: payable.id,
+    };
+  }
+
+  /** Cada CHECK de integridade novo, com o comando que o viola numa linha válida da fixture. */
+  const VIOLATIONS: Record<string, (f: Fixture) => [string, unknown[]]> = {
+    content_ideas_month_format_check: (f) => [
+      "update content_ideas set month = '2026-13' where id = $1",
+      [f.ideaId],
+    ],
+    content_ideas_planned_date_format_check: (f) => [
+      // Data válida, mas de outro mês que o do tema (2026-04).
+      "update content_ideas set planned_date = '2026-05-10' where id = $1",
+      [f.ideaId],
+    ],
+    content_ideas_decision_coherence_check: (f) => [
+      "update content_ideas set status = 'approved' where id = $1",
+      [f.ideaId],
+    ],
+    content_ideas_sent_check: (f) => [
+      "update content_ideas set status = 'awaiting_client' where id = $1",
+      [f.ideaId],
+    ],
+    material_requests_due_on_format_check: (f) => [
+      "update material_requests set due_on = '12/03/2026' where id = $1",
+      [f.requestId],
+    ],
+    material_requests_status_coherence_check: (f) => [
+      "update material_requests set status = 'open' where id = $1",
+      [f.requestId],
+    ],
+    material_request_items_text_check: (f) => [
+      "update material_request_items set response_text = 'Segue o texto' where id = $1",
+      [f.mediaItemId],
+    ],
+    comments_timecode_check: (f) => [
+      'update comments set timecode_ms = 10800001 where id = $1',
+      [f.commentId],
+    ],
+    approvals_round_excluded_check: (f) => [
+      'update approvals set round_excluded_at = now() where id = $1',
+      [f.approvalId],
+    ],
+    client_settings_revision_rounds_range_check: (f) => [
+      'update client_settings set revision_rounds_limit = $2 where client_id = $1',
+      [f.clientId, QUOTE_LIMITS.revisionRoundsMax + 1],
+    ],
+    client_compliance_profiles_uf_format_check: (f) => [
+      "update client_compliance_profiles set crm_state = 'pe' where id = $1",
+      [f.profileId],
+    ],
+    post_compliance_checks_version_check: (f) => [
+      'update post_compliance_checks set post_version = 0 where id = $1',
+      [f.checkId],
+    ],
+    post_compliance_checks_confirmed_pair_check: (f) => [
+      "update post_compliance_checks set status = 'confirmed' where id = $1",
+      [f.checkId],
+    ],
+    image_consents_minor_guardian_check: (f) => [
+      'update image_consents set subject_is_minor = true where id = $1',
+      [f.consentId],
+    ],
+    image_consents_channels_array_check: (f) => [
+      "update image_consents set channels = '[]'::jsonb where id = $1",
+      [f.consentId],
+    ],
+    image_consents_valid_range_check: (f) => [
+      'update image_consents set valid_until = signed_on - 1 where id = $1',
+      [f.consentId],
+    ],
+    image_consents_file_set_check: (f) => [
+      'update image_consents set file_mime = null where id = $1',
+      [f.consentId],
+    ],
+    service_catalog_items_photo_package_check: (f) => [
+      'update service_catalog_items set photos_included = 10 where id = $1',
+      [f.catalogItemId],
+    ],
+    quote_items_photo_package_check: (f) => [
+      'update quote_items set photos_included = 10 where id = $1',
+      [f.draftQuoteItemId],
+    ],
+    finance_entries_gallery_check: (f) => [
+      // O CHECK roda antes da chave estrangeira: o id não precisa existir.
+      'update finance_entries set gallery_id = 999999 where id = $1',
+      [f.payableEntryId],
+    ],
+  };
+
+  /** Os CHECKs de integridade registrados pela Fase 5 (a fatia nova de INTEGRITY_CHECKS). */
+  const PHASE5_CHECKS = INTEGRITY_CHECKS.slice(
+    INTEGRITY_CHECKS.findIndex(([name]) => name === 'content_ideas_month_format_check'),
+  ).map(([name]) => name);
+
+  it('cada CHECK de integridade novo tem um caso de violação aqui (nenhum fica sem teste)', () => {
+    expect(PHASE5_CHECKS.length).toBe(20);
+    expect(Object.keys(VIOLATIONS).sort()).toEqual([...PHASE5_CHECKS].sort());
+  });
+
+  it.each(Object.keys(VIOLATIONS))('%s recusa a linha que o viola (23514)', async (name) => {
+    const ids = await fixture();
+    const [statement, values] = VIOLATIONS[name]?.(ids) ?? ['', []];
+    const error = await getPool()
+      .query(statement, values)
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(error, `esperava a violação de ${name}`).toBeDefined();
+    expect(pgErrorCode(error)).toBe('23514');
+    expect((error as { constraint?: string }).constraint).toBe(name);
+  });
+
+  it('a fixture passa em todos os CHECKs (o caso válido de cada um)', async () => {
+    const f = await fixture();
+    await getPool().query("update content_ideas set planned_date = '2026-04-30' where id = $1", [
+      f.ideaId,
+    ]);
+    await getPool().query('update comments set timecode_ms = 0 where id = $1', [f.commentId]);
+    await getPool().query('update comments set timecode_ms = 10800000 where id = $1', [
+      f.commentId,
+    ]);
+    for (const limit of [0, QUOTE_LIMITS.revisionRoundsMax, null]) {
+      await getPool().query(
+        'update client_settings set revision_rounds_limit = $2 where client_id = $1',
+        [f.clientId, limit],
+      );
+    }
+    await getPool().query(
+      "update service_catalog_items set unit = 'pacote_fotos', photos_included = 30, extra_photo_cents = 2500 where id = $1",
+      [f.catalogItemId],
+    );
+    await getPool().query(
+      "update image_consents set subject_is_minor = true, guardian_name_encrypted = 'cifrado' where id = $1",
+      [f.consentId],
+    );
+  });
+
+  it('o teto do limite de rodadas no banco é o mesmo QUOTE_LIMITS.revisionRoundsMax do orçamento', async () => {
+    const { rows } = await getPool().query<{ def: string }>(
+      `select pg_get_constraintdef(oid) as def from pg_constraint
+        where conname = 'client_settings_revision_rounds_range_check'`,
+    );
+    // O Postgres reescreve `between 0 and 20` como `>= 0 AND <= 20`.
+    expect(rows[0]?.def).toContain(`>= 0`);
+    expect(rows[0]?.def).toContain(`<= ${QUOTE_LIMITS.revisionRoundsMax})`);
+  });
+
+  it('conferência confirmada não muda (post_compliance_checks_frozen): só as autorias podem ficar nulas', async () => {
+    const author = await createUser({ role: RoleName.Gestor });
+    const check = await createPostComplianceCheck({
+      state: 'confirmed',
+      confirmedBy: author.id,
+      createdBy: author.id,
+    });
+    for (const statement of [
+      "update post_compliance_checks set status = 'draft', confirmed_at = null, confirmed_by_name = null where id = $1",
+      'update post_compliance_checks set detected_terms = \'["cura"]\'::jsonb where id = $1',
+      "update post_compliance_checks set answers = '{}'::jsonb where id = $1",
+      "update post_compliance_checks set content_sha256 = 'outro' where id = $1",
+      'update post_compliance_checks set post_version = post_version + 1 where id = $1',
+    ]) {
+      const error = await getPool()
+        .query(statement, [check.id])
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      expect(pgErrorCode(error), statement).toBe('P0001');
+      expect((error as Error).message).toContain('Conferência confirmada não muda');
+    }
+    // A conta apagada solta as autorias (SET NULL das chaves estrangeiras).
+    await getDb().delete(users).where(eq(users.id, author.id));
+    const { rows } = await getPool().query(
+      'select confirmed_by, created_by, status from post_compliance_checks where id = $1',
+      [check.id],
+    );
+    expect(rows[0]).toEqual({ confirmed_by: null, created_by: null, status: 'confirmed' });
+    // O rascunho muda à vontade.
+    const draft = await createPostComplianceCheck();
+    await getPool().query(
+      'update post_compliance_checks set answers = \'{"v":1}\'::jsonb, post_version = 2 where id = $1',
+      [draft.id],
+    );
+  });
+
+  it('termo e mídia do vínculo são do mesmo cliente do vínculo (image_consent_media_same_client)', async () => {
+    const client = await createClient();
+    const other = await createClient();
+    const consent = await createImageConsent({ clientId: client.id });
+    const mine = await createMediaAsset({ clientId: client.id });
+    const theirs = await createMediaAsset({ clientId: other.id });
+    const link = await linkImageConsentMedia({ consent, mediaAsset: mine });
+    const refused = async (statement: string, values: unknown[]) => {
+      const error = await getPool()
+        .query(statement, values)
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      expect(pgErrorCode(error), statement).toBe('P0001');
+      expect((error as Error).message).toContain('mesmo cliente');
+    };
+    // Mídia de outro cliente.
+    await refused(
+      `insert into image_consent_media (client_id, image_consent_id, media_asset_id)
+       values ($1, $2, $3)`,
+      [client.id, consent.id, theirs.id],
+    );
+    // Vínculo com client_id diferente do termo e da mídia.
+    await refused(
+      `insert into image_consent_media (client_id, image_consent_id, media_asset_id)
+       values ($1, $2, $3)`,
+      [other.id, consent.id, mine.id],
+    );
+    // UPDATE que troca a mídia por outra de outro cliente.
+    await refused('update image_consent_media set media_asset_id = $2 where id = $1', [
+      link.id,
+      theirs.id,
+    ]);
+  });
+
+  it('comments.ulid: preenchido na criação pelo app, anulável na linha antiga e único quando existe', async () => {
+    const client = await createClient();
+    const post = await createPost({ clientId: client.id });
+    const created = await createComment({ post });
+    expect(created.ulid).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    // Duas linhas antigas sem ulid convivem (índice único parcial).
+    for (let i = 0; i < 2; i += 1) {
+      await getPool().query(
+        `insert into comments (client_id, commentable_type, commentable_id, body)
+         values ($1, 'post', $2, 'linha antiga')`,
+        [client.id, post.id],
+      );
+    }
+    const error = await getPool()
+      .query(
+        `insert into comments (ulid, client_id, commentable_type, commentable_id, body)
+         values ($1, $2, 'post', $3, 'repetido')`,
+        [created.ulid, client.id, post.id],
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(pgErrorCode(error)).toBe('23505');
+    const { rows } = await getPool().query<{ nullable: string }>(
+      `select is_nullable as nullable from information_schema.columns
+        where table_schema = current_schema() and table_name = 'comments' and column_name = 'ulid'`,
+    );
+    expect(rows).toEqual([{ nullable: 'YES' }]);
+  });
+
+  it('colunas novas em tabelas antigas: linhas existentes ficam com o padrão', async () => {
+    const client = await createClient({ settings: true });
+    const post = await createPost({ clientId: client.id });
+    const media = await createMediaAsset({ clientId: client.id });
+    const link = await createApprovalLink({ post });
+    const gallery = await createGallery({ clientId: client.id });
+    const read = async (statement: string, id: number) =>
+      (await getPool().query(statement, [id])).rows[0];
+    expect(
+      await read(
+        'select content_plan_required, revision_rounds_limit from client_settings where client_id = $1',
+        client.id,
+      ),
+    ).toEqual({ content_plan_required: false, revision_rounds_limit: null });
+    expect(await read('select patient_presence from media_assets where id = $1', media.id)).toEqual(
+      { patient_presence: 'unknown' },
+    );
+    expect(await read('select access from approval_links where id = $1', link.link.id)).toEqual({
+      access: 'decide',
+    });
+    expect(
+      await read(
+        'select package_source, retention_hold, purge_notice_stage from galleries where id = $1',
+        gallery.id,
+      ),
+    ).toEqual({ package_source: 'custom', retention_hold: false, purge_notice_stage: 0 });
   });
 });

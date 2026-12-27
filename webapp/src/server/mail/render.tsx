@@ -6,6 +6,7 @@ import type { AgencyBranding } from './branding';
 import { ApprovalDeadlineMail } from './templates/approval-deadline';
 import { ApprovalDecidedMail } from './templates/approval-decided';
 import { ApprovalRequestedMail } from './templates/approval-requested';
+import { approvalRoleMailComponents } from './templates/approval-role-mails';
 import {
   QuoteAcceptedAgencyMail,
   QuoteAcceptedReceiptMail,
@@ -16,6 +17,8 @@ import {
   QuoteRenewalRequestedMail,
   QuoteSentMail,
 } from './templates/commercial-mails';
+import { consentMailComponents } from './templates/consent-mails';
+import { contentPlanMailComponents } from './templates/content-plan-mails';
 import {
   ContractAgencyTurnMail,
   ContractSignatureReminderMail,
@@ -48,6 +51,7 @@ import {
   GalleryZipReadyMail,
 } from './templates/gallery-mails';
 import { MailFrameContext } from './templates/layout';
+import { materialMailComponents } from './templates/material-mails';
 import {
   CloudConnectionExpiredMail,
   MonthlyReportReadyMail,
@@ -124,6 +128,11 @@ const components: Components = {
   'finance-charge': FinanceChargeMail,
   'finance-charge-reminder': FinanceChargeReminderMail,
   'finance-payer-notified': FinancePayerNotifiedMail,
+  // Fase 5 (ESPEC-FASE-5, trilha F0): um grupo por trilha, cada um no próprio arquivo.
+  ...approvalRoleMailComponents,
+  ...consentMailComponents,
+  ...materialMailComponents,
+  ...contentPlanMailComponents,
 };
 
 export interface RenderedMail {

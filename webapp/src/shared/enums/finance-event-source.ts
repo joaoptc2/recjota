@@ -10,6 +10,8 @@ const base = defineEnum(
     Rotina: 'rotina',
     Cli: 'cli',
     Restauracao: 'restauracao',
+    // Fase 5 (ESPEC-FASE-5, G5-D18; migration 0021): a escolha enviada na galeria.
+    Galeria: 'galeria',
   },
   {
     painel: 'Painel',
@@ -18,6 +20,7 @@ const base = defineEnum(
     rotina: 'Rotina automática',
     cli: 'Linha de comando',
     restauracao: 'Restauração do backup',
+    galeria: 'Galeria',
   },
 );
 export type FinanceEventSource = (typeof base.values)[number];

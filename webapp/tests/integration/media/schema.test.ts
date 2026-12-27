@@ -107,6 +107,10 @@ describe('schema da biblioteca', () => {
       'FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE',
       'FOREIGN KEY (external_account_id) REFERENCES cloud_connections(id) ON DELETE SET NULL',
       'FOREIGN KEY (folder_id) REFERENCES media_folders(id) ON DELETE SET NULL',
+      // Só do webapp (ESPEC-FASE-5): item do pedido de material (0018) e quem marcou a presença de
+      // paciente (0020).
+      'FOREIGN KEY (material_request_item_id) REFERENCES material_request_items(id) ON DELETE SET NULL',
+      'FOREIGN KEY (patient_presence_set_by) REFERENCES users(id) ON DELETE SET NULL',
       'FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL',
     ]);
   });

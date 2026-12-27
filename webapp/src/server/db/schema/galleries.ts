@@ -18,6 +18,7 @@ import { GalleryDownloadStatus } from '../../../shared/enums/gallery-download-st
 import { GalleryEventKind } from '../../../shared/enums/gallery-event-kind';
 import { GalleryItemKind } from '../../../shared/enums/gallery-item-kind';
 import { GalleryMode } from '../../../shared/enums/gallery-mode';
+import { GalleryPackageSource } from '../../../shared/enums/gallery-package-source';
 import { GalleryProofStatus } from '../../../shared/enums/gallery-proof-status';
 import { GalleryReviewerRole } from '../../../shared/enums/gallery-reviewer-role';
 import { GalleryStatus } from '../../../shared/enums/gallery-status';
@@ -33,6 +34,7 @@ import {
   ulidColumn,
 } from './_helpers';
 import { clients } from './clients';
+import { contracts, serviceCatalogItems } from './commercial';
 import { mediaAssets, mediaFolders } from './media';
 import { users } from './users';
 
@@ -119,6 +121,33 @@ export const galleries = pgTable(
      */
     lockVersion: integer('lock_version').notNull().default(0),
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * Pacote da galeria (ESPEC-FASE-5, G.3; migration 0021): de onde vieram as fotos incluídas e o
+     * preço da extra. Galerias de antes ficam `custom`, sem nome nem preço.
+     */
+    packageSource: text('package_source', { enum: GalleryPackageSource.values })
+      .notNull()
+      .default(GalleryPackageSource.Custom),
+    packageCatalogItemId: bigintRef('package_catalog_item_id').references(
+      () => serviceCatalogItems.id,
+      { onDelete: 'set null' },
+    ),
+    packageContractId: bigintRef('package_contract_id').references(() => contracts.id, {
+      onDelete: 'set null',
+    }),
+    /** Até 120 caracteres (Zod). */
+    packageName: text('package_name'),
+    /** Preço do pacote, em centavos (≥ 0 no Zod). */
+    packagePriceCents: bigint('package_price_cents', { mode: 'number' }),
+    /** "Guardar até eu excluir": a rotina de guarda não apaga nada desta galeria. */
+    retentionHold: boolean('retention_hold').notNull().default(false),
+    /** Quando apagar os originais e as entregas (nulo = nunca). */
+    rawPurgeAfter: timestamptz('raw_purge_after'),
+    deliveredPurgeAfter: timestamptz('delivered_purge_after'),
+    /** Avisos da guarda: 1 = 15 dias antes, 2 = 1 dia antes. */
+    purgeNoticeStage: smallint('purge_notice_stage').notNull().default(0),
+    rawPurgedAt: timestamptz('raw_purged_at'),
+    deliveredPurgedAt: timestamptz('delivered_purged_at'),
     ...timestamps(),
   },
   (t) => [
@@ -133,6 +162,16 @@ export const galleries = pgTable(
     enumCheck('galleries', t.statusBeforeClose, GalleryStatus.values),
     enumCheck('galleries', t.deadlineRule, GalleryDeadlineRule.values),
     enumCheck('galleries', t.closedReason, GalleryClosedReason.values),
+    enumCheck('galleries', t.packageSource, GalleryPackageSource.values),
+    index('galleries_package_catalog_item_id_index').on(t.packageCatalogItemId),
+    index('galleries_package_contract_id_index').on(t.packageContractId),
+    // A rotina de guarda (G2) acha o que vence sem varrer as galerias inteiras.
+    index('galleries_raw_purge_due_index')
+      .on(t.rawPurgeAfter)
+      .where(sql`${t.rawPurgedAt} is null and ${t.rawPurgeAfter} is not null`),
+    index('galleries_delivered_purge_due_index')
+      .on(t.deliveredPurgeAfter)
+      .where(sql`${t.deliveredPurgedAt} is null and ${t.deliveredPurgeAfter} is not null`),
   ],
 );
 

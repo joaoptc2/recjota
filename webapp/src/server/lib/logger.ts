@@ -55,6 +55,16 @@ export const SENSITIVE_KEYS = [
   'brcode',
   'pix_key',
   'boleto_line',
+  // Termos de imagem e conferência CFM (ESPEC-FASE-5, CFM-D11; trilha F0): nome de paciente nunca
+  // no log. O nome de quem aparece e o do responsável (`subjectName`, `subject_name_encrypted`
+  // também caem aqui pela normalização) e o texto livre que pode citar paciente: a finalidade do
+  // termo, a nota da revogação e a justificativa de um termo de atenção (revisão adversarial).
+  // Atenção: `purpose` redige também a finalidade de um link do comercial num log (só o valor).
+  'subject_name',
+  'guardian_name',
+  'purpose',
+  'revocation_note',
+  'justification',
 ] as const;
 
 /**

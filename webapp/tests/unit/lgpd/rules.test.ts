@@ -72,6 +72,11 @@ const ALLOWED_SECRET_LIKE = new Set([
   'commercial_leads.trail_hash',
   'quotes.trail_hash',
   'contracts.trail_hash',
+  // Guarda das fotos (ESPEC-FASE-5, G.3; migration 0021): as datas de quando os originais da galeria
+  // serão e foram apagados (`raw` aqui é "foto crua", não segredo); são colunas novas da galeria
+  // que a exportação leva (trilha X1).
+  'galleries.raw_purge_after',
+  'galleries.raw_purged_at',
 ]);
 
 describe('colunas exportadas', () => {

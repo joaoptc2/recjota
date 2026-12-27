@@ -1,5 +1,6 @@
 import 'server-only';
 import type {
+  ContentIdeaStatus,
   ContractStatus,
   ContractVersionStatus,
   FinanceDirection,
@@ -8,6 +9,8 @@ import type {
   FinanceRecurrenceStatus,
   GalleryStatus,
   LeadStatus,
+  MaterialItemStatus,
+  MaterialRequestStatus,
   PostStatus,
   QuoteStatus,
   QuoteVersionStatus,
@@ -195,4 +198,28 @@ export interface FinanceFileRecord {
   entry: FinanceEntryRecord | null;
   invoice: FinanceInvoiceRecord | null;
   visibleToClient: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Fase 5 (ESPEC-FASE-5, FA.4; trilha F0)
+
+/** Tema da pauta: o cliente nunca vê rascunho; só se apaga rascunho ou cancelado. */
+export interface ContentIdeaRecord extends ClientOwned {
+  status: ContentIdeaStatus;
+}
+
+/** Pedido de material: o cliente nunca vê rascunho e só marca item de pedido aberto. */
+export interface MaterialRequestRecord extends ClientOwned {
+  status: MaterialRequestStatus;
+}
+
+/** Item do pedido: segue o pedido pai (`request` nulo = pai inexistente, nega). */
+export interface MaterialRequestItemRecord {
+  request: MaterialRequestRecord | null;
+  status: MaterialItemStatus;
+}
+
+/** Arquivo enviado para o item: quem enviou (A-D22; nulo = conta apagada, só a agência remove). */
+export interface MaterialFileRecord {
+  uploadedBy: number | null;
 }

@@ -98,6 +98,19 @@ export const NotificationType = Object.freeze({
   FinancePayerNotified: 'FinancePayerNotified',
   FinanceRecurrenceAlert: 'FinanceRecurrenceAlert',
   FinancePixKeyChanged: 'FinancePixKeyChanged',
+  // Só do webapp (ESPEC-FASE-5, A.5; trilha F0): os 10 avisos da Fase 5, todos com `client_ulid` no
+  // `data` quando falam de um cliente (a exclusão LGPD apaga por ele). Nunca nome de paciente
+  // (CFM-D11): nas autorizações de imagem, só `consent_ulid` e contagens.
+  GalleryPurgeScheduled: 'GalleryPurgeScheduled',
+  GalleryExtrasPaid: 'GalleryExtrasPaid',
+  ImageConsentRevoked: 'ImageConsentRevoked',
+  ImageConsentExpiring: 'ImageConsentExpiring',
+  ImageConsentExpired: 'ImageConsentExpired',
+  ContentPlanAwaiting: 'ContentPlanAwaiting',
+  ContentPlanDecided: 'ContentPlanDecided',
+  MaterialRequested: 'MaterialRequested',
+  MaterialItemMarked: 'MaterialItemMarked',
+  MaterialRequestReady: 'MaterialRequestReady',
 } as const);
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
 

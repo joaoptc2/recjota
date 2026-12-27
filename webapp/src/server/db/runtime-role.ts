@@ -50,6 +50,12 @@ export const APPEND_ONLY_TABLES: ReadonlyArray<{
   { table: 'finance_events', revoke: 'update, delete' },
   { table: 'quote_acceptances', revoke: 'delete' },
   { table: 'finance_payments', revoke: 'delete' },
+  // Fase 5 (ESPEC-FASE-5, B.2; trilha F0): a conferência CFM confirmada é prova (o rascunho muda
+  // por UPDATE; a confirmada congela pelo gatilho `post_compliance_checks_frozen`) e o registro da
+  // retirada de um post publicado nunca muda. Sem UPDATE, o papel de runtime também não trava
+  // `image_consent_post_takedowns` com FOR UPDATE/SHARE: nenhuma lista de travas a inclui.
+  { table: 'post_compliance_checks', revoke: 'delete' },
+  { table: 'image_consent_post_takedowns', revoke: 'update, delete' },
 ];
 
 export type RuntimeRoleOutcome =
