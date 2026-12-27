@@ -392,7 +392,8 @@ test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicia
     ? page.getByRole('navigation', { name: 'Navegação inferior' })
     : page.getByRole('navigation', { name: 'Navegação do portal' });
   // Fotos (Fase 2) na barra do celular; Pagamentos (Fase 4) e Contratos (Fase 3), só do
-  // client_admin, e Relatórios ficam no menu do desktop (decisão I2).
+  // client_admin, Relatórios e Pedidos (Fase 5, trilha A2: pedidos de material, só no menu do
+  // topo) ficam no menu do desktop (decisão I2).
   await expect(nav.getByRole('link')).toHaveText(
     isMobile(page)
       ? ['Seu painel', 'Calendário', 'Aprovações', 'Fotos']
@@ -404,6 +405,7 @@ test('white-label: a logo do cliente no cabeçalho do portal; sem logo, a inicia
           'Pagamentos',
           'Contratos',
           'Relatórios',
+          'Pedidos',
         ],
   );
   await expect(nav.getByRole('link', { name: 'Seu painel' })).toHaveAttribute(
