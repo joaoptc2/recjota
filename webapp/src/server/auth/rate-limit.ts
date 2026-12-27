@@ -171,6 +171,12 @@ export const RATE_LIMITS = Object.freeze({
   chargePayerNoticeIp: { name: 'charge-payer-notice-ip', max: 20, windowMs: HOUR },
   /** "Enviar por e-mail" (folha Cobrar) por título: 10 por hora. */
   chargeEmail: { name: 'charge-email', max: 10, windowMs: HOUR },
+  /*
+   * Pedidos de material (ESPEC-FASE-5, FA.4 com a revisão adversarial; trilha A2): proteção do disco
+   * contra o envio em massa pelo portal (além dos 30 arquivos por item e 200 arquivos/5 GB por pedido).
+   */
+  /** Arquivos enviados a itens de pedido (`?pedido=`) por pessoa: 50 por hora. */
+  materialUpload: { name: 'material-upload', max: 50, windowMs: HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

@@ -13,6 +13,9 @@ export const AGENCY_NAV = [
   { key: 'calendar', label: 'Calendário', href: '/painel/calendario', icon: 'calendar' },
   { key: 'approvals', label: 'Aprovações', href: '/painel/aprovacoes', icon: 'approvals' },
   { key: 'media', label: 'Biblioteca', href: '/painel/biblioteca', icon: 'media' },
+  // Pedidos de material ao cliente (Fase 5, trilha A2, ESPEC-FASE-5 FA.5): depois da Biblioteca,
+  // para onde vão os arquivos que o cliente manda; módulo `briefings` ("Briefings e pedidos").
+  { key: 'materials', label: 'Pedidos', href: '/painel/pedidos', icon: 'files' },
   // Galerias de prova e entrega (Fase 2, ESPEC-FASES-2-4 A.18): depois da Biblioteca, de onde
   // vêm as fotos; fora da barra inferior do celular (os 4 primeiros não mudam).
   { key: 'galleries', label: 'Galerias', href: '/painel/galerias', icon: 'galleries' },
@@ -42,9 +45,16 @@ export type AgencyNavKey = (typeof AGENCY_NAV)[number]['key'];
  * do cliente, só leitura; ARQUITETURA §34); "Fotos" (as galerias de prova e
  * entrega, Fase 2, ESPEC-FASES-2-4 A.18) ocupa o lugar do "Arquivos" em breve;
  * "Pagamentos" (Fase 4, as cobranças com o Pix) e "Contratos" (Fase 3,
- * orçamentos e contratos do cliente) ficam só no menu do topo (`menuOnly`); Solicitações continua "em breve", como no Laravel
- * (ARQUITETURA seção 22).
+ * orçamentos e contratos do cliente) ficam só no menu do topo (`menuOnly`); "Pedidos" (Fase 5, os
+ * pedidos de material da agência) ocupa o lugar do "Solicitações" em breve do Laravel (ARQUITETURA
+ * seção 22).
  */
+/**
+ * Endereço de "Pedidos" no portal. O tipo largo (`string | null`) mantém o menu do portal pronto
+ * para item "em breve" (`href: null`), que hoje nenhum outro item usa.
+ */
+const PORTAL_MATERIALS_HREF = '/portal/pedidos' as string | null;
+
 export const PORTAL_NAV = [
   { key: 'home', label: 'Seu painel', href: '/portal', icon: 'dashboard', exact: true },
   { key: 'calendar', label: 'Calendário', href: '/portal/calendario', icon: 'calendar' },
@@ -70,7 +80,10 @@ export const PORTAL_NAV = [
     menuOnly: true,
   },
   { key: 'reports', label: 'Relatórios', href: '/portal/relatorios', icon: 'reports' },
-  { key: 'briefs', label: 'Solicitações', href: null, icon: 'briefs', soon: true },
+  // Pedidos de material da agência (Fase 5, trilha A2, ESPEC-FASE-5 FA.5) no lugar do
+  // "Solicitações" em breve: módulo `briefings` ("Pedidos" no portal). A chave continua `briefs`
+  // (a do módulo); chega-se também pelo e-mail e pelo push do pedido.
+  { key: 'briefs', label: 'Pedidos', href: PORTAL_MATERIALS_HREF, icon: 'files' },
 ] as const satisfies readonly NavItem[];
 
 export type PortalNavKey = (typeof PORTAL_NAV)[number]['key'];

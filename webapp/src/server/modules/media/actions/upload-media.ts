@@ -119,12 +119,19 @@ export async function storeUploadedMedia(
     filename: string | null;
     file: ReceivedFile;
     area?: MediaUploadArea;
+    /**
+     * Destino já conferido por quem chama (envio do portal pelo item de um pedido de material,
+     * `?pedido=`, ESPEC-FASE-5 A-D22, trilha A2): o usuário do cliente não passa pela regra da
+     * biblioteca (só a agência envia para ela), e quem chama autorizou pelo item antes de ler o
+     * corpo. Sem ele, `resolveUploadTarget` confere tudo, como sempre.
+     */
+    target?: UploadTarget;
   },
 ): Promise<StoredMedia> {
   const received = input.file;
   let moved: string | null = null;
   try {
-    const { client, folder } = await resolveUploadTarget(ctx, input);
+    const { client, folder } = input.target ?? (await resolveUploadTarget(ctx, input));
     const filename = uploadDisplayName(input.filename);
     if (received.size === 0) {
       throw ValidationError.field(UPLOAD_FIELD, MEDIA_MESSAGES.unreadable);

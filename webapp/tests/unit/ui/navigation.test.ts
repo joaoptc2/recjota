@@ -18,6 +18,8 @@ describe('navegação do painel e do portal', () => {
       ['Calendário', '/painel/calendario', 'calendar'],
       ['Aprovações', '/painel/aprovacoes', 'approvals'],
       ['Biblioteca', '/painel/biblioteca', 'media'],
+      // Fase 5 (pedidos de material, ESPEC-FASE-5 FA.5): logo depois da Biblioteca, ícone File.
+      ['Pedidos', '/painel/pedidos', 'files'],
       // Fase 2 (galerias): logo depois da Biblioteca, com o ícone Images.
       ['Galerias', '/painel/galerias', 'galleries'],
       ['Tarefas', '/painel/tarefas', 'tasks'],
@@ -52,7 +54,9 @@ describe('navegação do painel e do portal', () => {
       // Signature, depois de Pagamentos.
       ['Contratos', '/portal/contratos', 'contracts'],
       ['Relatórios', '/portal/relatorios', 'reports'],
-      ['Solicitações', null, 'briefs'],
+      // Fase 5 (trilha A2): "Pedidos" (pedidos de material) no lugar do "Solicitações" em breve
+      // do Laravel; o título deste teste é citado nas listas de paridade (TELAS-035).
+      ['Pedidos', '/portal/pedidos', 'files'],
     ]);
     const contracts = PORTAL_NAV.find((item) => item.key === 'contracts');
     expect(contracts !== undefined && 'menuOnly' in contracts && contracts.menuOnly).toBe(true);
@@ -112,7 +116,7 @@ describe('navegação do painel e do portal', () => {
     );
     const calendar = PORTAL_NAV.find((item) => item.key === 'calendar');
     expect(calendar !== undefined && isNavItemActive(calendar, '/portal/calendario')).toBe(true);
-    // Sem Calendário e Aprovações (usuário sem posts.view): os "em breve" completam as vagas.
+    // Sem Calendário e Aprovações (usuário sem posts.view): os seguintes completam as vagas.
     const withoutPosts = PORTAL_NAV.filter(
       (item) => item.key !== 'approvals' && item.key !== 'calendar',
     );
@@ -120,7 +124,7 @@ describe('navegação do painel e do portal', () => {
       'Seu painel',
       'Fotos',
       'Relatórios',
-      'Solicitações',
+      'Pedidos',
     ]);
     // Só o client_admin vê Contratos, e mesmo com 3 itens sobrando ele fica fora da barra.
     const onlyHomeAndContracts = PORTAL_NAV.filter(

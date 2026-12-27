@@ -201,6 +201,10 @@ const ROUTE_MODULE: Record<string, AppModule | 'painel' | 'erro'> = {
   '/painel/galerias/[ulid]/comprovante/[rodada]': C.Galerias,
   '/painel/galerias/nova': C.Galerias,
   '/painel/integracoes': C.Integracoes,
+  // Pedidos de material (Fase 5, trilha A2): módulo `briefings` ("Briefings e pedidos").
+  '/painel/pedidos': C.Briefings,
+  '/painel/pedidos/[ulid]': C.Briefings,
+  '/painel/pedidos/novo': C.Briefings,
   // O post (página, edição, novo) é de Calendário e posts, sem item próprio no menu.
   '/painel/posts/[ulid]': C.Conteudo,
   '/painel/posts/[ulid]/editar': C.Conteudo,
@@ -227,6 +231,8 @@ const ROUTE_MODULE: Record<string, AppModule | 'painel' | 'erro'> = {
   '/portal/pagamentos': C.Financeiro,
   '/portal/pagamentos/[ulid]': C.Financeiro,
   '/portal/pagamentos/[ulid]/arquivo/[fileUlid]': C.Financeiro,
+  '/portal/pedidos': C.Briefings,
+  '/portal/pedidos/[ulid]': C.Briefings,
   '/portal/posts/[ulid]': C.Conteudo,
   '/portal/relatorios': C.Relatorios,
 };
@@ -237,6 +243,7 @@ const NAV_MODULE: Record<string, AppModule> = {
   '/painel/calendario': C.Conteudo,
   '/painel/aprovacoes': C.Aprovacoes,
   '/painel/biblioteca': C.Biblioteca,
+  '/painel/pedidos': C.Briefings,
   '/painel/galerias': C.Galerias,
   '/painel/tarefas': C.Tarefas,
   '/painel/campanhas': C.Campanhas,
@@ -252,6 +259,7 @@ const NAV_MODULE: Record<string, AppModule> = {
   '/portal/pagamentos': C.Financeiro,
   '/portal/contratos': C.Comercial,
   '/portal/relatorios': C.Relatorios,
+  '/portal/pedidos': C.Briefings,
 };
 
 describe('inventário rota → módulo (ESPEC-FASE-5, P-D6)', () => {

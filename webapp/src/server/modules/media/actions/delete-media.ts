@@ -3,7 +3,7 @@ import { and, count, eq, isNull } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { clientPolicy, mediaAssetPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
-import { withTransaction } from '@/server/db/client';
+import { type Transaction, withTransaction } from '@/server/db/client';
 import { mediaAssets, postMedia, posts } from '@/server/db/schema';
 import { DomainError, ForbiddenError, NotFoundError } from '@/server/lib/errors';
 import { parseInput } from '@/server/lib/validation';
@@ -46,47 +46,61 @@ export async function deleteMediaAsset(
     throw new NotFoundError(MEDIA_MESSAGES.assetNotInLibrary);
   }
 
-  const removed = await withTransaction(async (tx) => {
-    const [locked] = await tx
-      .select()
-      .from(mediaAssets)
-      .where(and(eq(mediaAssets.id, asset.id), isNull(mediaAssets.deletedAt)))
-      .for('update')
-      .limit(1);
-    if (locked === undefined) {
-      throw new NotFoundError(MEDIA_MESSAGES.assetNotFound);
-    }
-    const [{ inUse } = { inUse: 0 }] = await tx
-      .select({ inUse: count() })
-      .from(postMedia)
-      .innerJoin(posts, eq(posts.id, postMedia.postId))
-      .where(and(eq(postMedia.mediaAssetId, asset.id), isNull(posts.deletedAt)));
-    if (inUse > 0) {
-      throw new DomainError(MEDIA_MESSAGES.inUse(inUse), {
-        code: 'media_in_use',
-        status: 409,
-        details: { posts: inUse },
-      });
-    }
-    // Foto ou editada de uma galeria (G4): a galeria mostra a prova feita dela e a entrega o
-    // original; sair da biblioteca deixaria a galeria sem o arquivo. A transação que põe a foto
-    // na galeria trava a mídia FOR SHARE: com a trava desta (FOR UPDATE), uma espera a outra.
-    const galleryTitle = await galleryUsingMedia(asset.id, tx);
-    if (galleryTitle !== null) {
-      throw new DomainError(GALLERY_MESSAGES.assetInGallery(galleryTitle), {
-        code: 'media_in_gallery',
-        status: 409,
-      });
-    }
-    await tx.update(mediaAssets).set({ deletedAt: new Date() }).where(eq(mediaAssets.id, asset.id));
-    return locked;
-  });
+  const removed = await withTransaction((tx) => softDeleteMediaInTx(tx, asset.id));
 
   await deleteAssetFiles(removed);
   return { filename: removed.filename, message: MEDIA_MESSAGES.deleted(removed.filename) };
 }
 
-async function deleteAssetFiles(asset: MediaAssetRow): Promise<void> {
+/**
+ * Núcleo da exclusão (revisão adversarial da Fase 5: extraído para `removeMaterialFile`, trilha A2),
+ * **sem** `assertAgencyLibrary` nem a policy de `media.delete`: quem chama autoriza antes, com a
+ * própria regra, e abre a transação (que pode já ter travado outras linhas na ordem global, A.8:
+ * pedido → item → mídia). Trava a mídia (`FOR UPDATE`), recusa a que está num post não excluído
+ * (409 `media_in_use`) ou numa galeria (409 `media_in_gallery`) e faz o soft delete. Devolve a linha
+ * travada: os arquivos saem do disco só **depois do commit** (`deleteAssetFiles`).
+ */
+export async function softDeleteMediaInTx(
+  tx: Transaction,
+  assetId: number,
+): Promise<MediaAssetRow> {
+  const [locked] = await tx
+    .select()
+    .from(mediaAssets)
+    .where(and(eq(mediaAssets.id, assetId), isNull(mediaAssets.deletedAt)))
+    .for('update')
+    .limit(1);
+  if (locked === undefined) {
+    throw new NotFoundError(MEDIA_MESSAGES.assetNotFound);
+  }
+  const [{ inUse } = { inUse: 0 }] = await tx
+    .select({ inUse: count() })
+    .from(postMedia)
+    .innerJoin(posts, eq(posts.id, postMedia.postId))
+    .where(and(eq(postMedia.mediaAssetId, assetId), isNull(posts.deletedAt)));
+  if (inUse > 0) {
+    throw new DomainError(MEDIA_MESSAGES.inUse(inUse), {
+      code: 'media_in_use',
+      status: 409,
+      details: { posts: inUse },
+    });
+  }
+  // Foto ou editada de uma galeria (G4): a galeria mostra a prova feita dela e a entrega o
+  // original; sair da biblioteca deixaria a galeria sem o arquivo. A transação que põe a foto
+  // na galeria trava a mídia FOR SHARE: com a trava desta (FOR UPDATE), uma espera a outra.
+  const galleryTitle = await galleryUsingMedia(assetId, tx);
+  if (galleryTitle !== null) {
+    throw new DomainError(GALLERY_MESSAGES.assetInGallery(galleryTitle), {
+      code: 'media_in_gallery',
+      status: 409,
+    });
+  }
+  await tx.update(mediaAssets).set({ deletedAt: new Date() }).where(eq(mediaAssets.id, assetId));
+  return locked;
+}
+
+/** Apaga do disco o original, a miniatura e o preview (depois do commit da exclusão). */
+export async function deleteAssetFiles(asset: MediaAssetRow): Promise<void> {
   const storage = getStorage();
   for (const relative of [asset.localPath, asset.localThumbPath, asset.localPreviewPath]) {
     await storage.delete(relative);

@@ -158,7 +158,8 @@ describe('telas da fila e do portal', () => {
       'Aprovações',
       'Fotos',
       'Relatórios',
-      'Solicitações',
+      // Fase 5 (trilha A2): "Pedidos" no lugar do "Solicitações" em breve.
+      'Pedidos',
     ]) {
       expect(shell).toContain(item);
     }
@@ -171,10 +172,10 @@ describe('telas da fila e do portal', () => {
     ]) {
       expect(shell).not.toContain(technical);
     }
-    // Os "em breve" não são link: texto indisponível, com a dica (TELAS-036).
-    expect(shell).toContain('em breve');
-    expect(shell).toContain('aria-disabled="true"');
-    expect(shell).toContain('title="Disponível em uma fase seguinte"');
+    // O menu do portal não tem mais item "em breve" (o último, "Solicitações", virou "Pedidos" na
+    // trilha A2); continua sem link vazio.
+    expect(shell).not.toContain('Solicitações');
+    expect(shell).toContain('href="/portal/pedidos"');
     expect(shell).not.toContain('href="#"');
   });
 
