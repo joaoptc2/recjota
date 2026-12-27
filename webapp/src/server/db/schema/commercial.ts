@@ -136,6 +136,10 @@ export const serviceCatalogItems = pgTable(
     includedRevisionRounds: smallint('included_revision_rounds'),
     deliveryBusinessDays: smallint('delivery_business_days'),
     licenseDefaults: jsonb('license_defaults').$type<LicenseTerms>(),
+    /** Só do webapp (ESPEC-FASE-5, G.3; migration 0021): fotos do pacote (`unit = pacote_fotos`). */
+    photosIncluded: integer('photos_included'),
+    /** Só do webapp (0021): preço de cada foto além do pacote, em centavos. */
+    extraPhotoCents: bigint('extra_photo_cents', { mode: 'number' }),
     position: integer('position').notNull().default(0),
     archivedAt: timestamptz('archived_at'),
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
@@ -151,6 +155,12 @@ export const serviceCatalogItems = pgTable(
     enumCheck('service_catalog_items', t.unit, ServiceUnit.values),
     enumCheck('service_catalog_items', t.billing, BillingKind.values),
     check('service_catalog_items_price_check', sql`${t.defaultPriceCents} >= 0`),
+    // Pacote de fotos (ESPEC-FASE-5, G.3; migration 0021): quantidade só no pacote (1 a 1.000) e preço
+    // da foto extra opcional, só no pacote (0 a R$ 10.000,00).
+    check(
+      'service_catalog_items_photo_package_check',
+      sql`(${t.unit} = 'pacote_fotos') = (${t.photosIncluded} is not null) and (${t.photosIncluded} is null or ${t.photosIncluded} between 1 and 1000) and (${t.extraPhotoCents} is null or (${t.unit} = 'pacote_fotos' and ${t.extraPhotoCents} between 0 and 1000000))`,
+    ),
   ],
 );
 
@@ -383,6 +393,10 @@ export const quoteItems = pgTable(
     includedRevisionRounds: smallint('included_revision_rounds'),
     deliveryBusinessDays: smallint('delivery_business_days'),
     license: jsonb('license').$type<LicenseTerms>(),
+    /** Só do webapp (ESPEC-FASE-5, G.3; migration 0021): fotos do pacote (`unit = pacote_fotos`). */
+    photosIncluded: integer('photos_included'),
+    /** Só do webapp (0021): preço de cada foto além do pacote, em centavos. */
+    extraPhotoCents: bigint('extra_photo_cents', { mode: 'number' }),
     ...createdAtOnly(),
   },
   (t) => [
@@ -392,6 +406,12 @@ export const quoteItems = pgTable(
     enumCheck('quote_items', t.billing, BillingKind.values),
     check('quote_items_quantity_check', sql`${t.quantityMilli} > 0`),
     check('quote_items_price_check', sql`${t.unitPriceCents} >= 0`),
+    // Pacote de fotos (ESPEC-FASE-5, G.3; migration 0021): quantidade só no pacote (1 a 1.000) e preço
+    // da foto extra opcional, só no pacote (0 a R$ 10.000,00).
+    check(
+      'quote_items_photo_package_check',
+      sql`(${t.unit} = 'pacote_fotos') = (${t.photosIncluded} is not null) and (${t.photosIncluded} is null or ${t.photosIncluded} between 1 and 1000) and (${t.extraPhotoCents} is null or (${t.unit} = 'pacote_fotos' and ${t.extraPhotoCents} between 0 and 1000000))`,
+    ),
   ],
 );
 

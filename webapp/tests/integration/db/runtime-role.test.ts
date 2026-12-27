@@ -53,8 +53,27 @@ import {
 } from '../../helpers/commercial';
 import { acceptedQuote, contractWorld, signedContract } from '../../helpers/contract-flow';
 import { quoteIdent, resetDb, resetRedis } from '../../helpers/db';
-import { createClient, createUser } from '../../helpers/factories';
+import {
+  createClient,
+  createGallery,
+  createGalleryItem,
+  createGallerySubmission,
+  createMediaAsset,
+  createPost,
+  createUser,
+} from '../../helpers/factories';
 import { obliterateQueues } from '../../helpers/failed-jobs';
+import {
+  createApprovalGuest,
+  createClientComplianceProfile,
+  createContentIdea,
+  createImageConsent,
+  createImageConsentPostTakedown,
+  createMaterialRequest,
+  createMaterialRequestItem,
+  createPostComplianceCheck,
+  linkImageConsentMedia,
+} from '../../helpers/fase5';
 import {
   createFinanceEntry,
   createFinanceEvent,
@@ -1713,5 +1732,216 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       vi.unstubAllEnvs();
       resetEnvCache();
     }
+  });
+
+  it('Fase 5 (F0): o papel do app não apaga conferência CFM nem altera ou apaga a retirada de post; a retirada nunca é travada com FOR UPDATE', async () => {
+    const client = await createClient();
+    const post = await createPost({ clientId: client.id, state: 'published' });
+    const confirmed = await createPostComplianceCheck({ post, state: 'confirmed' });
+    const draft = await createPostComplianceCheck({ post });
+    const consent = await createImageConsent({ clientId: client.id });
+    const takedown = await createImageConsentPostTakedown({ consent, post });
+    const otherPost = await createPost({ clientId: client.id, state: 'published' });
+
+    const user = `rjt_f5f0_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    try {
+      // Conferência: só de inclusão para apagar; o rascunho ainda muda (UPDATE fica).
+      await refusedWith(
+        app.query('delete from post_compliance_checks where id = $1', [confirmed.id]),
+        '42501',
+      );
+      await refusedWith(
+        app.query('delete from post_compliance_checks where id = $1', [draft.id]),
+        '42501',
+      );
+      await app.query(
+        'update post_compliance_checks set answers = \'{"v":1}\'::jsonb where id = $1',
+        [draft.id],
+      );
+      // A confirmada não muda nem com UPDATE permitido: o gatilho recusa.
+      await refusedWith(
+        app.query("update post_compliance_checks set content_sha256 = 'outro' where id = $1", [
+          confirmed.id,
+        ]),
+        'P0001',
+      );
+      // Retirada: inclui, mas não altera nem apaga; nenhuma trava de linha (FOR UPDATE, FOR KEY
+      // SHARE) é possível sem UPDATE — a exclusão LGPD (X1) não a põe na ordem de travas.
+      await app.query(
+        `insert into image_consent_post_takedowns
+           (client_id, image_consent_id, post_id, acknowledged_by_name, acknowledged_at)
+         values ($1, $2, $3, 'Gestor', now())`,
+        [client.id, consent.id, otherPost.id],
+      );
+      await refusedWith(
+        app.query(
+          "update image_consent_post_takedowns set acknowledged_by_name = 'outro' where id = $1",
+          [takedown.id],
+        ),
+        '42501',
+      );
+      await refusedWith(
+        app.query('delete from image_consent_post_takedowns where id = $1', [takedown.id]),
+        '42501',
+      );
+      for (const lock of ['for update', 'for no key update', 'for share', 'for key share']) {
+        await refusedWith(
+          app.query(`select id from image_consent_post_takedowns where id = $1 ${lock}`, [
+            takedown.id,
+          ]),
+          '42501',
+        );
+      }
+      // A conferência pode ser travada (o caso de uso trava o rascunho antes de confirmar).
+      await app.query('begin');
+      await app.query('select id from post_compliance_checks where id = $1 for update', [draft.id]);
+      await app.query('rollback');
+    } finally {
+      await app.end();
+    }
+  });
+
+  it('Fase 5 (F0): a exclusão LGPD pelo papel do app passa com conferências, termos (mídia e retirada), pauta, pedidos, perfil CFM e pessoas da aprovação', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ownerCtx = await contextFor(owner);
+    const agent = await createUser({ role: RoleName.Gestor });
+    const client = await createClient({ name: 'Clínica da Exclusão', settings: true });
+    const post = await createPost({ clientId: client.id, state: 'published' });
+    await createPostComplianceCheck({
+      post,
+      state: 'confirmed',
+      confirmedBy: agent.id,
+      createdBy: agent.id,
+    });
+    await createPostComplianceCheck({ post });
+    const consent = await createImageConsent({ clientId: client.id, subjectName: 'Pessoa X' });
+    const media = await createMediaAsset({ clientId: client.id });
+    await linkImageConsentMedia({ consent, mediaAsset: media, createdBy: agent.id });
+    await createImageConsentPostTakedown({ consent, post, acknowledgedBy: agent.id });
+    await createContentIdea({ clientId: client.id, state: 'approved' });
+    const request = await createMaterialRequest({ clientId: client.id, state: 'open' });
+    await createMaterialRequestItem({ request });
+    await createClientComplianceProfile({ clientId: client.id, bioCheckedBy: agent.id });
+    await createApprovalGuest({ clientId: client.id, createdBy: agent.id });
+    // Outro cliente com o mesmo tipo de dado: nada dele sai.
+    const other = await createClient({ name: 'Outro Cliente' });
+    const otherConsent = await createImageConsent({ clientId: other.id });
+    const otherCheck = await createPostComplianceCheck({
+      post: await createPost({ clientId: other.id }),
+      state: 'confirmed',
+    });
+
+    const user = `rjt_f5f0e_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    vi.stubEnv('DATABASE_URL', runtimeUrl);
+    resetEnvCache();
+    try {
+      await deleteClientData(ownerCtx, client.ulid, { confirmacao: client.name });
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
+
+    const count = async (table: string, clientId: number) =>
+      Number(
+        (
+          await getPool().query<{ n: string }>(
+            `select count(*)::text as n from ${quoteIdent(table)} where client_id = $1`,
+            [clientId],
+          )
+        ).rows[0]?.n,
+      );
+    for (const table of [
+      'post_compliance_checks',
+      'image_consents',
+      'image_consent_media',
+      'image_consent_post_takedowns',
+      'content_ideas',
+      'material_requests',
+      'material_request_items',
+      'client_compliance_profiles',
+      'approval_guests',
+    ]) {
+      expect(await count(table, client.id), table).toBe(0);
+    }
+    expect(await count('image_consents', other.id)).toBe(1);
+    expect(await count('post_compliance_checks', other.id)).toBe(1);
+    const { rows } = await getPool().query(
+      'select id from image_consents where id = $1 union all select id from post_compliance_checks where id = $2',
+      [otherConsent.id, otherCheck.id],
+    );
+    expect(rows).toHaveLength(2);
+  });
+
+  it('Fase 5 (F0): excluir a galeria pelo papel do app solta o título de extras pago (gallery_id e gallery_submission_id nulos); excluir o cliente anonimiza o título e também o solta', async () => {
+    const client = await createClient();
+    const gallery = await createGallery({ clientId: client.id, state: 'published' });
+    const item = await createGalleryItem({ gallery });
+    const submission = await createGallerySubmission({ gallery, items: [item] });
+    const paid = await createFinanceEntry({
+      clientId: client.id,
+      galleryId: gallery.id,
+      gallerySubmissionId: submission.id,
+      description: 'Fotos extras — Ensaio',
+    });
+    await createFinancePayment({ entry: paid });
+
+    // Segundo cliente: o título pago de extras dele é anonimizado na exclusão do cliente, e a
+    // galeria sai em cascata depois (SET NULL num título já anonimizado).
+    const erased = await createClient({ name: 'Cliente Excluído' });
+    const erasedGallery = await createGallery({ clientId: erased.id, state: 'published' });
+    const erasedEntry = await createFinanceEntry({
+      clientId: erased.id,
+      galleryId: erasedGallery.id,
+      description: 'Fotos extras — Casamento',
+    });
+    await createFinancePayment({ entry: erasedEntry });
+
+    const user = `rjt_f5f0g_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    const app = await connectAs(runtimeUrl);
+    try {
+      await app.query('delete from galleries where id = $1', [gallery.id]);
+      await app.query('delete from clients where id = $1', [erased.id]);
+    } finally {
+      await app.end();
+    }
+    const read = async (id: number) =>
+      (
+        await getPool().query<{
+          gallery_id: string | null;
+          gallery_submission_id: string | null;
+          status: string;
+          client_id: string | null;
+          anonymized: boolean;
+        }>(
+          `select gallery_id, gallery_submission_id, status, client_id::text,
+                  anonymized_at is not null as anonymized
+             from finance_entries where id = $1`,
+          [id],
+        )
+      ).rows[0];
+    expect(await read(paid.id)).toEqual({
+      gallery_id: null,
+      gallery_submission_id: null,
+      status: 'paid',
+      client_id: String(client.id),
+      anonymized: false,
+    });
+    expect(await read(erasedEntry.id)).toEqual({
+      gallery_id: null,
+      gallery_submission_id: null,
+      status: 'paid',
+      client_id: null,
+      anonymized: true,
+    });
   });
 });

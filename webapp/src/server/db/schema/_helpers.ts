@@ -40,6 +40,13 @@ export const ulidColumn = () =>
     .unique()
     .$defaultFn(() => ulidFactory());
 
+/**
+ * ULID que pode faltar: tabela do Laravel que ganhou chave pública no webapp (`comments.ulid`,
+ * ESPEC-FASE-5, V-D14). O app preenche em todo insert pelo padrão; linhas antigas ficam nulas e o
+ * importador grava o valor derivado de `created_at`. Índice único parcial na própria tabela.
+ */
+export const nullableUlidColumn = () => text('ulid').$defaultFn(() => ulidFactory());
+
 /** `created_at`/`updated_at` (o `updated_at` é renovado em todo UPDATE do Drizzle). */
 export const timestamps = () => ({
   createdAt: timestamptz('created_at').notNull().defaultNow(),

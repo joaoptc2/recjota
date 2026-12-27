@@ -94,6 +94,10 @@ export const EXPORT_OMITTED_BY_TABLE: Readonly<Record<string, readonly string[]>
   finance_entries: ['lock_version'],
   finance_payments: ['idempotency_key'],
   finance_files: ['path'],
+  // Fase 5 (ESPEC-FASE-5, C.7; bloco da trilha F0): o termo de autorização de imagem nunca sai com
+  // o nome cifrado nem com o caminho do arquivo. A trilha X1 leva os nomes decifrados em
+  // `autorizacoes_imagem.json` (só com `consents.view` de quem exporta) e completa as colunas internas.
+  image_consents: ['subject_name_encrypted', 'guardian_name_encrypted', 'file_path'],
 });
 
 /** Colunas JSON com respostas da API: passam de novo pela máscara de segredos. */

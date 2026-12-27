@@ -11,6 +11,7 @@ import { CloudProvider } from '../../../shared/enums/cloud-provider';
 import { ConnectionStatus } from '../../../shared/enums/connection-status';
 import { MediaProcessingStatus } from '../../../shared/enums/media-processing-status';
 import { MediaSource } from '../../../shared/enums/media-source';
+import { PatientPresence } from '../../../shared/enums/patient-presence';
 import {
   bigintRef,
   enumCheck,
@@ -21,6 +22,7 @@ import {
   ulidColumn,
 } from './_helpers';
 import { clients } from './clients';
+import { materialRequestItems } from './material-requests';
 import { users } from './users';
 
 /**
@@ -138,6 +140,27 @@ export const mediaAssets = pgTable(
     processingStatus: text('processing_status', { enum: MediaProcessingStatus.values })
       .notNull()
       .default(MediaProcessingStatus.Ready),
+    /**
+     * Só do webapp (ESPEC-FASE-5, A-D22; migration 0018): item do pedido de material que trouxe o
+     * arquivo. `set null`: o arquivo fica na biblioteca mesmo se o pedido sumir.
+     */
+    materialRequestItemId: bigintRef('material_request_item_id').references(
+      (): AnyPgColumn => materialRequestItems.id,
+      { onDelete: 'set null' },
+    ),
+    /**
+     * Só do webapp (ESPEC-FASE-5, CFM-D9; migration 0020): paciente na mídia. Toda mídia nasce
+     * `unknown` (inclusive as importadas). Subir a marcação é de quem envia arquivos na agência;
+     * baixar exige quem cuida das autorizações (`mediaAssetPolicy.classifyPatient` e
+     * `lowerPatientFlag`).
+     */
+    patientPresence: text('patient_presence', { enum: PatientPresence.values })
+      .notNull()
+      .default(PatientPresence.Unknown),
+    patientPresenceSetBy: bigintRef('patient_presence_set_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    patientPresenceSetAt: timestamptz('patient_presence_set_at'),
     ...timestamps(),
     ...softDeletes(),
   },
@@ -153,5 +176,9 @@ export const mediaAssets = pgTable(
     // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
     index('media_assets_folder_id_index').on(t.folderId),
     index('media_assets_uploaded_by_index').on(t.uploadedBy),
+    index('media_assets_material_request_item_id_index').on(t.materialRequestItemId),
+    enumCheck('media_assets', t.patientPresence, PatientPresence.values),
+    index('media_assets_patient_presence_set_by_index').on(t.patientPresenceSetBy),
+    index('media_assets_client_patient_idx').on(t.clientId, t.patientPresence),
   ],
 );

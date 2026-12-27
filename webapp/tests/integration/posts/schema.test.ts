@@ -73,6 +73,8 @@ describe('schema dos posts (POSTS-001 a POSTS-005, POSTS-084)', () => {
       ['approved_version', 'integer', 'YES', null],
       // Token de concorrência (não existe no Laravel; o trigger o soma a cada UPDATE, B-06).
       ['lock_version', 'integer', 'NO', /^0$/],
+      // Tema da pauta que originou o post (ESPEC-FASE-5, frente A; migration 0018; só do webapp).
+      ['content_idea_id', 'bigint', 'YES', null],
       ['created_at', 'timestamp with time zone', 'NO', null],
       ['updated_at', 'timestamp with time zone', 'NO', null],
       ['deleted_at', 'timestamp with time zone', 'YES', null],

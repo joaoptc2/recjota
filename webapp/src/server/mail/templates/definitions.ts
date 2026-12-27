@@ -2,13 +2,17 @@ import 'server-only';
 import { z } from 'zod';
 import { formatDateTime } from '@/server/lib/dates';
 import { firstName } from '@/shared/rules/approvals';
+import { approvalRoleTemplates } from './approval-role-definitions';
 import { commercialTemplates } from './commercial-definitions';
+import { consentTemplates } from './consent-definitions';
+import { contentPlanTemplates } from './content-plan-definitions';
 import { contractTemplates } from './contract-definitions';
 import { define } from './define';
 import { financeChargeTemplates } from './finance-charge-definitions';
 import { financeTemplates } from './finance-definitions';
 import { financeRecurrenceTemplates } from './finance-recurrence-definitions';
 import { galleryTemplates } from './gallery-definitions';
+import { materialTemplates } from './material-definitions';
 import { operationalTemplates } from './operational';
 import { otpTemplates } from './otp-definitions';
 
@@ -284,6 +288,13 @@ export const mailTemplates = {
   ...financeRecurrenceTemplates,
   // Cobrança (ESPEC-FASES-2-4, H.7 a H.9; passo F4-6): cobrança, lembrete e "Já paguei"
   ...financeChargeTemplates,
+  // Fase 5 (ESPEC-FASE-5, trilha F0): grupos que cada trilha preenche no próprio arquivo, sem
+  // editar este (pessoas da aprovação A1, autorizações de imagem C1, pedidos de material A2, pauta
+  // A3). A galeria da Fase 5 (G2) acrescenta os seus em `gallery-definitions.ts`.
+  ...approvalRoleTemplates,
+  ...consentTemplates,
+  ...materialTemplates,
+  ...contentPlanTemplates,
 } as const;
 
 export type MailTemplateName = keyof typeof mailTemplates;

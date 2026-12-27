@@ -40,12 +40,33 @@ const WEBAPP_ONLY_COLUMNS: Record<string, readonly string[]> = {
   // papel global (no Laravel, no spatie: lido de model_has_roles); `modules` (ESPEC-FASE-5, P-D7,
   // migration 0017): nulo = todos os módulos que o papel permite — importado fica nulo.
   users: ['role', 'modules'],
-  media_assets: ['processing_status'], // situação dos derivados (decidida na importação)
-  posts: ['lock_version'], // token de concorrência do composer: começa em 0 (§3.1)
+  // media_assets.processing_status: situação dos derivados (decidida na importação);
+  // posts.lock_version: token de concorrência do composer, começa em 0 (§3.1) — as duas listas
+  // ficam no bloco da Fase 5 abaixo, junto com as colunas novas.
   // Fase 5 (migration 0017): módulos do convite e papel na aprovação do vínculo; importados nulos
   // (o comportamento de hoje).
   invitations: ['modules'],
   client_user: ['approval_role', 'approval_emails'],
+  // Fase 5 (ESPEC-FASE-5, migrations 0018–0020): o Laravel não tem nada disso; importado fica o
+  // padrão (nulo, `false`, `'decide'`, `'unknown'`). `comments.ulid` é a exceção que o importador
+  // preenche (derivado do `created_at`, V-D14).
+  client_settings: ['content_plan_required', 'revision_rounds_limit'],
+  media_assets: [
+    'processing_status',
+    'material_request_item_id',
+    'patient_presence',
+    'patient_presence_set_by',
+    'patient_presence_set_at',
+  ],
+  posts: ['lock_version', 'content_idea_id'],
+  approvals: [
+    'round_excluded_at',
+    'round_excluded_by',
+    'round_excluded_reason',
+    'declaration_text',
+  ],
+  approval_links: ['access'],
+  comments: ['ulid', 'media_asset_id', 'timecode_ms'],
 };
 
 /**
@@ -59,6 +80,10 @@ const NON_ENUM_CHECKS: Record<string, readonly string[]> = {
     'invitations_modules_audience_check',
     'invitations_modules_owner_check',
   ],
+  // Fase 5 (ESPEC-FASE-5, migrations 0018–0019): regras de colunas só do webapp, nulas na importação.
+  client_settings: ['client_settings_revision_rounds_range_check'],
+  approvals: ['approvals_round_excluded_check'],
+  comments: ['comments_timecode_check'],
 };
 
 /** Tabelas que só o webapp tem (nada a importar). */
@@ -105,6 +130,16 @@ const WEBAPP_ONLY_TABLES = [
   'finance_charge_links',
   'finance_collection_events',
   'finance_events',
+  // Fase 5 (ESPEC-FASE-5, Parte A): as 9 tabelas novas; o importador não as olha.
+  'approval_guests',
+  'content_ideas',
+  'material_requests',
+  'material_request_items',
+  'client_compliance_profiles',
+  'post_compliance_checks',
+  'image_consents',
+  'image_consent_media',
+  'image_consent_post_takedowns',
 ];
 
 const webappTables = (Object.values(schema) as unknown[]).filter((value): value is PgTable =>
@@ -255,6 +290,9 @@ describe('mapeamento das tabelas do Laravel', () => {
     const order = TABLE_SPECS.map(tableNameOf);
     for (const [index, spec] of TABLE_SPECS.entries()) {
       for (const fk of foreignKeysOf(spec)) {
+        // Coluna só do webapp (Fase 5: `media_assets.material_request_item_id`,
+        // `posts.content_idea_id`…): o Laravel não a tem, a importação a deixa nula; a ordem não conta.
+        if ((WEBAPP_ONLY_COLUMNS[tableNameOf(spec)] ?? []).includes(fk.column)) continue;
         const parentIndex = order.indexOf(fk.parent);
         expect(parentIndex, `${order[index]}.${fk.column} → ${fk.parent}`).toBeGreaterThanOrEqual(
           0,
@@ -264,6 +302,27 @@ describe('mapeamento das tabelas do Laravel', () => {
         );
       }
     }
+  });
+
+  it('chave estrangeira em coluna só do webapp é anulável (a importação a deixa nula; Fase 5)', () => {
+    const found: string[] = [];
+    for (const spec of TABLE_SPECS) {
+      const only = WEBAPP_ONLY_COLUMNS[tableNameOf(spec)] ?? [];
+      for (const fk of foreignKeysOf(spec)) {
+        if (!only.includes(fk.column)) continue;
+        found.push(`${tableNameOf(spec)}.${fk.column}`);
+        expect(fk.nullable, `${tableNameOf(spec)}.${fk.column}`).toBe(true);
+      }
+    }
+    expect(found).toEqual(
+      expect.arrayContaining([
+        'media_assets.material_request_item_id',
+        'media_assets.patient_presence_set_by',
+        'posts.content_idea_id',
+        'approvals.round_excluded_by',
+        'comments.media_asset_id',
+      ]),
+    );
   });
 
   it('toda coluna com check de enum é conferida antes de gravar (valor desconhecido recusa no relatório)', () => {
@@ -348,5 +407,61 @@ describe('caminho de arquivo com NUL (o valor cru decide)', () => {
       'logo_path: caminho de arquivo recusado (caminho com caractere de controle ou barra invertida); o arquivo não é copiado e a tela mostra indisponível',
     ]);
     expect(withNul.report.errors.size).toBe(0);
+  });
+});
+
+describe('comments.ulid (ESPEC-FASE-5, V-D14): derivado do created_at, nunca do momento da importação', () => {
+  const spec = TABLE_SPECS.find((entry) => tableNameOf(entry) === 'comments');
+  function state(): ImportState {
+    return {
+      report: new ImportReport('simulate'),
+      source: {} as LaravelSource,
+      laravelKeys: [],
+      importStart: new Date('2026-11-15T12:00:00Z'),
+      skipped: new Map(),
+      accountTokens: new Map(),
+    };
+  }
+  const row = (id: number, createdAt: string | null) => ({
+    id,
+    commentable_type: 'App\\Models\\Post',
+    commentable_id: 3,
+    user_id: 5,
+    body: 'Ajustar a legenda',
+    created_at: createdAt,
+    updated_at: createdAt,
+  });
+  /** A hora gravada nos 10 primeiros caracteres do ULID (Crockford base32). */
+  function ulidTime(value: string): number {
+    const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    return [...value.slice(0, 10)].reduce((acc, char) => acc * 32 + alphabet.indexOf(char), 0);
+  }
+
+  it('cada linha ganha um ULID único com a hora do created_at (o Laravel não tem a coluna)', () => {
+    expect(spec).toBeDefined();
+    const current = state();
+    const first = convertRow(spec as never, row(1, '2025-03-10 14:20:00'), undefined, current);
+    const second = convertRow(spec as never, row(2, '2025-03-10 14:20:00'), undefined, current);
+    expect(first.ulid).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(second.ulid).not.toBe(first.ulid);
+    expect(ulidTime(first.ulid as string)).toBe(Date.parse('2025-03-10T14:20:00Z'));
+    expect(current.report.errors.size).toBe(0);
+  });
+
+  it('sem created_at: a hora é a do início da importação (a mesma que o timestamp recebe)', () => {
+    const current = state();
+    const out = convertRow(spec as never, row(3, null), undefined, current);
+    expect(ulidTime(out.ulid as string)).toBe(current.importStart.getTime());
+  });
+
+  it('tipo polimórfico só do webapp (content_idea) não vem do MySQL: recusado no relatório', () => {
+    const current = state();
+    convertRow(
+      spec as never,
+      { ...row(4, '2025-03-10 14:20:00'), commentable_type: 'content_idea' },
+      undefined,
+      current,
+    );
+    expect(current.report.errors.size).toBe(1);
   });
 });

@@ -32,6 +32,8 @@ const base = defineEnum(
     ClientErased: 'client_erased',
     RestoredAfterBackup: 'restored_after_backup',
     MaterializedFromQuote: 'materialized_from_quote',
+    // Fase 5 (ESPEC-FASE-5, G5-D18; migration 0021): o título das fotos extras da galeria.
+    MaterializedFromGallery: 'materialized_from_gallery',
   },
   {
     created: 'Criado',
@@ -58,6 +60,7 @@ const base = defineEnum(
     client_erased: 'Cliente excluído (LGPD)',
     restored_after_backup: 'Ajustado depois da restauração do backup',
     materialized_from_quote: 'Criado a partir do orçamento',
+    materialized_from_gallery: 'Criado a partir da escolha da galeria',
   },
 );
 export type FinanceEventType = (typeof base.values)[number];

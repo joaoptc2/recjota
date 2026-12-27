@@ -589,6 +589,16 @@ describe('comercial: imutabilidade e integridade no banco', () => {
         // (`quote_acceptances_version_guard`, migration 0016).
         [f.sentQuoteId, f.sentVersionId],
       ],
+      // Fase 5 (ESPEC-FASE-5, G; migration 0021): pacote de fotos; também em
+      // tests/integration/db/schema.test.ts.
+      service_catalog_items_photo_package_check: (f) => [
+        'update service_catalog_items set photos_included = 10 where id = $1',
+        [f.catalogItemId],
+      ],
+      quote_items_photo_package_check: (f) => [
+        'update quote_items set photos_included = 10 where id = $1',
+        [f.draftItemId],
+      ],
     };
 
     interface Fixture {

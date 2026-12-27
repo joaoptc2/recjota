@@ -225,6 +225,12 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
         'update finance_files set entry_id = $2 where id = $1',
         [f.invoiceFileId, f.receivableId],
       ],
+      // Fase 5 (ESPEC-FASE-5, G.4; migration 0021): só a receber nasce de galeria. O CHECK roda
+      // antes da chave estrangeira (o id não precisa existir); também em db/schema.test.ts.
+      finance_entries_gallery_check: (f) => [
+        'update finance_entries set gallery_id = 999999 where id = $1',
+        [f.payableId],
+      ],
     };
 
     async function fixture(): Promise<Fixture> {
@@ -265,8 +271,8 @@ describe('financeiro: schema, CHECKs e triggers no banco', () => {
         .filter((name: string) => !enumChecks.has(name))
         .sort();
       expect(integrity).toEqual(Object.keys(VIOLATIONS).sort());
-      // Os 21 de H.3.5.
-      expect(integrity).toHaveLength(21);
+      // Os 21 de H.3.5 e o da Fase 5 (`finance_entries_gallery_check`).
+      expect(integrity).toHaveLength(22);
     });
 
     it.each(Object.keys(VIOLATIONS))('%s recusa a linha que o viola (23514)', async (name) => {

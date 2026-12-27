@@ -1,6 +1,7 @@
 import 'server-only';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
+import { ulid } from 'ulid';
 import {
   isLegacyHash,
   isWellFormedLegacyHash,
@@ -37,7 +38,7 @@ import {
   tasks,
   users,
 } from '@/server/db/schema';
-import { COMMENTABLE_TYPES } from '@/server/db/schema/morph';
+import { LARAVEL_COMMENTABLE_TYPES } from '@/server/db/schema/morph';
 import { encryptSecret } from '@/server/lib/crypto';
 import { maskPayloadSecrets } from '@/server/lib/secret-mask';
 import { isUlid } from '@/server/lib/ulid';
@@ -847,7 +848,15 @@ export const TABLE_SPECS: readonly TableSpec[] = [
   {
     table: comments,
     identity: true,
-    overrides: { commentable_type: { kind: 'morph', allowed: COMMENTABLE_TYPES } },
+    // Só os tipos do Laravel (post, brief): `content_idea` é do webapp e não vem do MySQL.
+    overrides: { commentable_type: { kind: 'morph', allowed: LARAVEL_COMMENTABLE_TYPES } },
+    finalize(out, _row, _extra, state) {
+      // Chave pública do comentário (ESPEC-FASE-5, V-D14; só do webapp): derivada do `created_at`
+      // da linha (o ULID guarda a hora), com o gerador não monotônico — o monotônico trocaria a
+      // hora de uma linha antiga pela da última gerada.
+      const createdAt = out.createdAt instanceof Date ? out.createdAt : state.importStart;
+      out.ulid = ulid(createdAt.getTime());
+    },
   },
   { table: tasks, identity: true },
   { table: calendarEvents, identity: true },

@@ -6,6 +6,7 @@ import {
   webappAuditProperties,
 } from '@/server/audit/webapp';
 import { LARAVEL_MORPH_CLASSES, MorphType } from '@/server/db/schema';
+import { isSensitiveKey } from '@/server/lib/logger';
 
 /**
  * Auditoria das entidades só do webapp (ESPEC-FASES-2-4, A.6): mesmo formato do spatie, lista
@@ -22,8 +23,23 @@ describe('auditoria do webapp', () => {
       'selection_due_at',
       'expires_at',
       'contains_patients',
+      // Fase 5 (ESPEC-FASE-5, F0): pacote, guarda e apagamento dos arquivos.
+      'package_source',
+      'package_name',
+      'package_price_cents',
+      'retention_hold',
+      'raw_purge_after',
+      'delivered_purge_after',
+      'raw_purged_at',
+      'delivered_purged_at',
     ]);
-    for (const column of ['pin_encrypted', 'watermark_hash', 'lock_version', 'release_version']) {
+    for (const column of [
+      'pin_encrypted',
+      'watermark_hash',
+      'lock_version',
+      'release_version',
+      'purge_notice_stage',
+    ]) {
       expect(WEBAPP_AUDITABLE_ATTRIBUTES.Gallery as readonly string[]).not.toContain(column);
     }
   });
@@ -90,14 +106,16 @@ describe('auditoria do webapp', () => {
   });
 
   it('comercial (Fase 3): as 5 entradas, nunca token, OTP, hash, snapshot ou lock_version', () => {
-    expect(Object.keys(WEBAPP_AUDITABLE_ATTRIBUTES).sort()).toEqual([
-      'CommercialLead',
-      'CommercialSettings',
-      'Contract',
-      'Gallery',
-      'Quote',
-      'ServiceCatalogItem',
-    ]);
+    expect(Object.keys(WEBAPP_AUDITABLE_ATTRIBUTES)).toEqual(
+      expect.arrayContaining([
+        'CommercialLead',
+        'CommercialSettings',
+        'Contract',
+        'Gallery',
+        'Quote',
+        'ServiceCatalogItem',
+      ]),
+    );
     expect(WEBAPP_AUDITABLE_MORPH).toMatchObject({
       Quote: 'quote',
       Contract: 'contract',
@@ -146,5 +164,116 @@ describe('auditoria do webapp', () => {
     expect(webappAuditProperties('Gallery', 'deleted', { title: 'A' }, null, null)).toEqual({
       old: { title: 'A' },
     });
+  });
+});
+
+/**
+ * Fase 5 (ESPEC-FASE-5, F0 e A.7): pessoa sem conta, tema, pedido, perfil CFM, conferência e termo.
+ * Nome de paciente nunca na auditoria (CFM-D11): o termo não audita nome, responsável, finalidade
+ * nem nota da revogação.
+ */
+describe('auditoria do webapp (Fase 5)', () => {
+  it('as 12 entradas: as 6 de antes e as 6 novas', () => {
+    expect(Object.keys(WEBAPP_AUDITABLE_ATTRIBUTES).sort()).toEqual([
+      'ApprovalGuest',
+      'ClientComplianceProfile',
+      'CommercialLead',
+      'CommercialSettings',
+      'ContentIdea',
+      'Contract',
+      'Gallery',
+      'ImageConsent',
+      'MaterialRequest',
+      'PostComplianceCheck',
+      'Quote',
+      'ServiceCatalogItem',
+    ]);
+  });
+
+  it('apelidos novos no MorphType, fora do Laravel e da lista do Laravel', () => {
+    expect(WEBAPP_AUDITABLE_MORPH).toMatchObject({
+      ApprovalGuest: 'approval_guest',
+      ContentIdea: 'content_idea',
+      MaterialRequest: 'material_request',
+      ClientComplianceProfile: 'client_compliance_profile',
+      PostComplianceCheck: 'post_compliance_check',
+      ImageConsent: 'image_consent',
+    });
+    for (const model of [
+      'ApprovalGuest',
+      'ContentIdea',
+      'MaterialRequest',
+      'ClientComplianceProfile',
+      'PostComplianceCheck',
+      'ImageConsent',
+    ] as const) {
+      expect(Object.keys(AUDITABLE_ATTRIBUTES)).not.toContain(model);
+      expect(Object.keys(LARAVEL_MORPH_CLASSES)).not.toContain(WEBAPP_AUDITABLE_MORPH[model]);
+      expect(Object.values(MorphType)).toContain(WEBAPP_AUDITABLE_MORPH[model]);
+    }
+  });
+
+  it('termo de imagem: nunca nome, responsável, finalidade, nota da revogação ou caminho do arquivo', () => {
+    const columns = WEBAPP_AUDITABLE_ATTRIBUTES.ImageConsent as readonly string[];
+    for (const column of [
+      'subject_name_encrypted',
+      'subject_name',
+      'guardian_name_encrypted',
+      'guardian_name',
+      'purpose',
+      'revocation_note',
+      'file_path',
+      'file_sha256',
+    ]) {
+      expect(columns).not.toContain(column);
+    }
+    const properties = webappAuditProperties(
+      'ImageConsent',
+      'created',
+      null,
+      {
+        subject_kind: 'patient',
+        subject_is_minor: false,
+        channels: ['instagram'],
+        signed_on: '2026-03-01',
+        valid_until: null,
+        revoked_at: null,
+        has_file: true,
+        subject_name_encrypted: 'cifrado-nome',
+        purpose: 'Divulgação do tratamento de Maria',
+        revocation_note: 'Maria pediu',
+      },
+      42,
+    );
+    const text = JSON.stringify(properties);
+    expect(text).not.toContain('Maria');
+    expect(text).not.toContain('cifrado-nome');
+    expect(properties?.client_id).toBe(42);
+  });
+
+  it('conferência CFM: só status, versão do post e confirmação (respostas e justificativa ficam fora)', () => {
+    expect(WEBAPP_AUDITABLE_ATTRIBUTES.PostComplianceCheck).toEqual([
+      'status',
+      'post_version',
+      'confirmed_at',
+    ]);
+  });
+
+  it('perfil CFM: todas as colunas de identificação, nada de quem marcou', () => {
+    expect(WEBAPP_AUDITABLE_ATTRIBUTES.ClientComplianceProfile).toEqual(
+      expect.arrayContaining(['area', 'crm_number', 'crm_state', 'rqe_number', 'bio_checked_at']),
+    );
+    for (const column of ['bio_checked_by', 'created_by', 'lock_version']) {
+      expect(
+        WEBAPP_AUDITABLE_ATTRIBUTES.ClientComplianceProfile as readonly string[],
+      ).not.toContain(column);
+    }
+  });
+
+  it('nenhuma coluna auditada do webapp é chave sensível do logger (a auditoria a tiraria em silêncio)', () => {
+    const sensitive = Object.entries(WEBAPP_AUDITABLE_ATTRIBUTES).flatMap(([model, columns]) =>
+      (columns as readonly string[]).filter(isSensitiveKey).map((column) => `${model}.${column}`),
+    );
+    expect(sensitive).toEqual([]);
   });
 });

@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, check, index, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { ApprovalLinkAccess } from '../../../shared/enums/approval-link-access';
 import { ApprovalLinkScope } from '../../../shared/enums/approval-link-scope';
+import { ApprovalRole } from '../../../shared/enums/approval-role';
 import { ApprovalStatus } from '../../../shared/enums/approval-status';
 import { DecisionChannel } from '../../../shared/enums/decision-channel';
 import { bigintRef, enumCheck, primaryId, timestamps, timestamptz, ulidColumn } from './_helpers';
@@ -36,6 +38,20 @@ export const approvals = pgTable(
     decisionNote: text('decision_note'),
     decidedVia: text('decided_via', { enum: DecisionChannel.values }),
     remindedAt: timestamptz('reminded_at'),
+    /**
+     * Só do webapp (ESPEC-FASE-5, V-D8; migration 0019): rodada de ajuste que a agência marcou para
+     * "Não contar" (motivo até 500, Zod). Só vale em "Ajustes solicitados" ou "Reprovado".
+     */
+    roundExcludedAt: timestamptz('round_excluded_at'),
+    roundExcludedBy: bigintRef('round_excluded_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    roundExcludedReason: text('round_excluded_reason'),
+    /**
+     * Só do webapp (ESPEC-FASE-5, CFM-D16; migration 0020): texto da declaração de responsabilidade
+     * que o decisor da clínica aceitou ao aprovar (foto do texto do momento).
+     */
+    declarationText: text('declaration_text'),
     ...timestamps(),
   },
   (t) => [
@@ -53,6 +69,11 @@ export const approvals = pgTable(
     index('approvals_client_id_index').on(t.clientId),
     index('approvals_decided_by_index').on(t.decidedBy),
     index('approvals_requested_by_index').on(t.requestedBy),
+    index('approvals_round_excluded_by_index').on(t.roundExcludedBy),
+    check(
+      'approvals_round_excluded_check',
+      sql`(${t.roundExcludedAt} is null) = (${t.roundExcludedReason} is null) and (${t.roundExcludedAt} is null or ${t.status} in ('changes_requested', 'rejected'))`,
+    ),
   ],
 );
 
@@ -85,14 +106,63 @@ export const approvalLinks = pgTable(
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
     lastUsedAt: timestamptz('last_used_at'),
     revokedAt: timestamptz('revoked_at'),
+    /**
+     * Só do webapp (ESPEC-FASE-5, A-D6; migration 0018): o que o link deixa fazer, gravado na
+     * emissão. Links de antes e importados ficam `decide` (o link de hoje).
+     */
+    access: text('access', { enum: ApprovalLinkAccess.values })
+      .notNull()
+      .default(ApprovalLinkAccess.Decide),
     ...timestamps(),
   },
   (t) => [
     index('approval_links_expires_at_index').on(t.expiresAt),
     enumCheck('approval_links', t.scope, ApprovalLinkScope.values),
+    enumCheck('approval_links', t.access, ApprovalLinkAccess.values),
     // Índices das chaves estrangeiras (o InnoDB os criava sozinho; ARQUITETURA §3.1).
     index('approval_links_client_id_index').on(t.clientId),
     index('approval_links_created_by_index').on(t.createdBy),
     index('approval_links_post_id_index').on(t.postId),
+  ],
+);
+
+/**
+ * Pessoa da aprovação SEM conta (ESPEC-FASE-5, frente A, A-D1 a A-D5; migration 0018). Quem tem conta
+ * mora em `client_user.approval_role`. Recebe e decide só pelo link mágico (com o `access` do papel).
+ * Sai por `removed_at` (o histórico de quem decidiu fica no texto `decided_by_name`). Só do webapp.
+ * Ordem de travas: `users` → `client_user` → `approval_guests` (A.8). Os casos de uso são da trilha A1.
+ */
+export const approvalGuests = pgTable(
+  'approval_guests',
+  {
+    id: primaryId(),
+    ulid: ulidColumn(),
+    clientId: bigintRef('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'cascade' }),
+    /** 1 a 80 caracteres (Zod, `cleanSingleLineText`). */
+    name: text('name').notNull(),
+    /** Sempre em minúsculas (o caso de uso normaliza). */
+    email: text('email').notNull(),
+    /** Só dígitos, 10 a 13 (Zod). */
+    phone: text('phone'),
+    role: text('role', { enum: ApprovalRole.values }).notNull(),
+    receivesEmail: boolean('receives_email').notNull().default(true),
+    createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
+    removedBy: bigintRef('removed_by').references(() => users.id, { onDelete: 'set null' }),
+    removedAt: timestamptz('removed_at'),
+    ...timestamps(),
+  },
+  (t) => [
+    // Uma pessoa ativa por e-mail em cada cliente; a removida não conta (pode voltar).
+    uniqueIndex('approval_guests_client_email_active_unique')
+      .on(t.clientId, sql`lower(${t.email})`)
+      .where(sql`${t.removedAt} is null`),
+    // Revogação por e-mail (`revokePublicLinksOfEmail`) e busca do papel pelo e-mail do link.
+    index('approval_guests_email_lower_index').on(sql`lower(${t.email})`),
+    enumCheck('approval_guests', t.role, ApprovalRole.values),
+    index('approval_guests_client_id_index').on(t.clientId),
+    index('approval_guests_created_by_index').on(t.createdBy),
+    index('approval_guests_removed_by_index').on(t.removedBy),
   ],
 );

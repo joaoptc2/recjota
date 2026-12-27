@@ -127,6 +127,34 @@
       "when": 1798391952732,
       "tag": "0017_modulos_e_papeis",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798396400652,
+      "tag": "0018_aprovacao_pauta_pedidos",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798396463257,
+      "tag": "0019_revisao_video",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798396555176,
+      "tag": "0020_cfm_autorizacoes",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798396647192,
+      "tag": "0021_galerias_pacotes_guarda_extras",
+      "breakpoints": true
     }
   ]
 }

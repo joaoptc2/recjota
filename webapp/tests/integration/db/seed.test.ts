@@ -151,6 +151,17 @@ describe('seed de demonstração (npm run db:seed)', () => {
     }
   });
 
+  it('os comentários do seed têm ulid próprio (ESPEC-FASE-5, frente V; migration 0019)', async () => {
+    const { rows } = await getPool().query<{ ulid: string | null }>(
+      'select ulid from comments order by id',
+    );
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row.ulid).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    }
+    expect(new Set(rows.map((row) => row.ulid)).size).toBe(rows.length);
+  });
+
   it('rodar de novo reaplica papel e vínculo alterados, sem mexer em nome e senha', async () => {
     const db = getDb();
     await db

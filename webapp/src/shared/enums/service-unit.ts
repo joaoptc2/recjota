@@ -1,6 +1,10 @@
 import { defineEnum } from './define';
 
-/** Unidade do serviço do catálogo e do item do orçamento (ESPEC-FASES-2-4, G.3.1). Só do webapp. */
+/**
+ * Unidade do serviço do catálogo e do item do orçamento (ESPEC-FASES-2-4, G.3.1). Só do webapp. O
+ * "Pacote de fotos" (ESPEC-FASE-5, G5-D1; migration 0021) é o único que leva fotos incluídas e preço
+ * da foto extra (`*_photo_package_check`).
+ */
 const base = defineEnum(
   'ServiceUnit',
   {
@@ -14,6 +18,7 @@ const base = defineEnum(
     PacoteMensal: 'pacote_mensal',
     LicencaUso: 'licenca_uso',
     Outro: 'outro',
+    PacoteFotos: 'pacote_fotos',
   },
   {
     diaria: 'Diária',
@@ -26,6 +31,7 @@ const base = defineEnum(
     pacote_mensal: 'Pacote mensal',
     licenca_uso: 'Licença de uso',
     outro: 'Outro',
+    pacote_fotos: 'Pacote de fotos',
   },
 );
 export type ServiceUnit = (typeof base.values)[number];

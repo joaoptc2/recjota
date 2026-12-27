@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { approvalLinks, approvals } from './approvals';
+import { approvalGuests, approvalLinks, approvals } from './approvals';
 import { briefs } from './briefs';
 import { calendarEvents } from './calendar';
 import { campaigns } from './campaigns';
@@ -21,6 +21,9 @@ import {
   quoteVersions,
   serviceCatalogItems,
 } from './commercial';
+import { clientComplianceProfiles, postComplianceChecks } from './compliance';
+import { imageConsentMedia, imageConsentPostTakedowns, imageConsents } from './consents';
+import { contentIdeas } from './content-plan';
 import {
   financeAccounts,
   financeCategories,
@@ -45,6 +48,7 @@ import {
   gallerySubmissions,
   gallerySuggestions,
 } from './galleries';
+import { materialRequestItems, materialRequests } from './material-requests';
 import { cloudConnections, mediaAssets, mediaFolders } from './media';
 import { metricsAccountDaily, metricsPost } from './metrics';
 import { pushSubscriptions } from './notifications';
@@ -162,6 +166,11 @@ export const mediaAssetsRelations = relations(mediaAssets, ({ one, many }) => ({
   postMedia: many(postMedia),
   galleryItems: many(galleryItems, { relationName: 'galleryItemMedia' }),
   galleryFinals: many(galleryItems, { relationName: 'galleryItemFinal' }),
+  materialRequestItem: one(materialRequestItems, {
+    fields: [mediaAssets.materialRequestItemId],
+    references: [materialRequestItems.id],
+  }),
+  consentLinks: many(imageConsentMedia),
 }));
 
 export const postsRelations = relations(posts, ({ one, many }) => ({
@@ -185,6 +194,11 @@ export const postsRelations = relations(posts, ({ one, many }) => ({
   approvalLinks: many(approvalLinks),
   metrics: many(metricsPost),
   publishLogs: many(publishLogs),
+  contentIdea: one(contentIdeas, {
+    fields: [posts.contentIdeaId],
+    references: [contentIdeas.id],
+  }),
+  complianceChecks: many(postComplianceChecks),
 }));
 
 export const postMediaRelations = relations(postMedia, ({ one }) => ({
@@ -229,6 +243,7 @@ export const commentsRelations = relations(comments, ({ one, many }) => ({
     relationName: 'commentReplies',
   }),
   replies: many(comments, { relationName: 'commentReplies' }),
+  mediaAsset: one(mediaAssets, { fields: [comments.mediaAssetId], references: [mediaAssets.id] }),
 }));
 
 export const tasksRelations = relations(tasks, ({ one }) => ({
@@ -296,6 +311,14 @@ export const galleriesRelations = relations(galleries, ({ one, many }) => ({
     references: [mediaFolders.id],
   }),
   creator: one(users, { fields: [galleries.createdBy], references: [users.id] }),
+  packageCatalogItem: one(serviceCatalogItems, {
+    fields: [galleries.packageCatalogItemId],
+    references: [serviceCatalogItems.id],
+  }),
+  packageContract: one(contracts, {
+    fields: [galleries.packageContractId],
+    references: [contracts.id],
+  }),
   items: many(galleryItems),
   reviewers: many(galleryReviewers),
   selection: many(gallerySelectionItems),
@@ -578,6 +601,11 @@ export const financeEntriesRelations = relations(financeEntries, ({ one, many })
   files: many(financeFiles),
   chargeLinks: many(financeChargeLinks),
   collectionEvents: many(financeCollectionEvents),
+  gallery: one(galleries, { fields: [financeEntries.galleryId], references: [galleries.id] }),
+  gallerySubmission: one(gallerySubmissions, {
+    fields: [financeEntries.gallerySubmissionId],
+    references: [gallerySubmissions.id],
+  }),
 }));
 
 export const financePaymentsRelations = relations(financePayments, ({ one, many }) => ({
@@ -623,3 +651,109 @@ export const financeCollectionEventsRelations = relations(financeCollectionEvent
     references: [financeChargeLinks.id],
   }),
 }));
+
+// ---------------------------------------------------------------------------
+// Fase 5 (ESPEC-FASE-5, trilha F0): pessoas da aprovação, pauta, pedidos de material, conferência
+// CFM e termos de imagem.
+
+export const approvalGuestsRelations = relations(approvalGuests, ({ one }) => ({
+  client: one(clients, { fields: [approvalGuests.clientId], references: [clients.id] }),
+  creator: one(users, { fields: [approvalGuests.createdBy], references: [users.id] }),
+  remover: one(users, { fields: [approvalGuests.removedBy], references: [users.id] }),
+}));
+
+export const contentIdeasRelations = relations(contentIdeas, ({ one, many }) => ({
+  client: one(clients, { fields: [contentIdeas.clientId], references: [clients.id] }),
+  campaign: one(campaigns, { fields: [contentIdeas.campaignId], references: [campaigns.id] }),
+  brief: one(briefs, { fields: [contentIdeas.briefId], references: [briefs.id] }),
+  sender: one(users, { fields: [contentIdeas.sentBy], references: [users.id] }),
+  decider: one(users, { fields: [contentIdeas.decidedBy], references: [users.id] }),
+  creator: one(users, { fields: [contentIdeas.createdBy], references: [users.id] }),
+  posts: many(posts),
+  materialRequests: many(materialRequests),
+}));
+
+export const materialRequestsRelations = relations(materialRequests, ({ one, many }) => ({
+  client: one(clients, { fields: [materialRequests.clientId], references: [clients.id] }),
+  contentIdea: one(contentIdeas, {
+    fields: [materialRequests.contentIdeaId],
+    references: [contentIdeas.id],
+  }),
+  folder: one(mediaFolders, {
+    fields: [materialRequests.folderId],
+    references: [mediaFolders.id],
+  }),
+  sender: one(users, { fields: [materialRequests.sentBy], references: [users.id] }),
+  creator: one(users, { fields: [materialRequests.createdBy], references: [users.id] }),
+  items: many(materialRequestItems),
+}));
+
+export const materialRequestItemsRelations = relations(materialRequestItems, ({ one, many }) => ({
+  client: one(clients, { fields: [materialRequestItems.clientId], references: [clients.id] }),
+  request: one(materialRequests, {
+    fields: [materialRequestItems.requestId],
+    references: [materialRequests.id],
+  }),
+  markedByUser: one(users, { fields: [materialRequestItems.markedBy], references: [users.id] }),
+  reviewedByUser: one(users, {
+    fields: [materialRequestItems.reviewedBy],
+    references: [users.id],
+  }),
+  mediaAssets: many(mediaAssets),
+}));
+
+export const clientComplianceProfilesRelations = relations(clientComplianceProfiles, ({ one }) => ({
+  client: one(clients, { fields: [clientComplianceProfiles.clientId], references: [clients.id] }),
+  bioChecker: one(users, {
+    fields: [clientComplianceProfiles.bioCheckedBy],
+    references: [users.id],
+  }),
+  creator: one(users, { fields: [clientComplianceProfiles.createdBy], references: [users.id] }),
+}));
+
+export const postComplianceChecksRelations = relations(postComplianceChecks, ({ one }) => ({
+  client: one(clients, { fields: [postComplianceChecks.clientId], references: [clients.id] }),
+  post: one(posts, { fields: [postComplianceChecks.postId], references: [posts.id] }),
+  confirmer: one(users, { fields: [postComplianceChecks.confirmedBy], references: [users.id] }),
+  creator: one(users, { fields: [postComplianceChecks.createdBy], references: [users.id] }),
+}));
+
+export const imageConsentsRelations = relations(imageConsents, ({ one, many }) => ({
+  client: one(clients, { fields: [imageConsents.clientId], references: [clients.id] }),
+  revoker: one(users, { fields: [imageConsents.revokedBy], references: [users.id] }),
+  creator: one(users, { fields: [imageConsents.createdBy], references: [users.id] }),
+  mediaLinks: many(imageConsentMedia),
+  takedowns: many(imageConsentPostTakedowns),
+}));
+
+export const imageConsentMediaRelations = relations(imageConsentMedia, ({ one }) => ({
+  client: one(clients, { fields: [imageConsentMedia.clientId], references: [clients.id] }),
+  consent: one(imageConsents, {
+    fields: [imageConsentMedia.imageConsentId],
+    references: [imageConsents.id],
+  }),
+  mediaAsset: one(mediaAssets, {
+    fields: [imageConsentMedia.mediaAssetId],
+    references: [mediaAssets.id],
+  }),
+  creator: one(users, { fields: [imageConsentMedia.createdBy], references: [users.id] }),
+}));
+
+export const imageConsentPostTakedownsRelations = relations(
+  imageConsentPostTakedowns,
+  ({ one }) => ({
+    client: one(clients, {
+      fields: [imageConsentPostTakedowns.clientId],
+      references: [clients.id],
+    }),
+    consent: one(imageConsents, {
+      fields: [imageConsentPostTakedowns.imageConsentId],
+      references: [imageConsents.id],
+    }),
+    post: one(posts, { fields: [imageConsentPostTakedowns.postId], references: [posts.id] }),
+    acknowledger: one(users, {
+      fields: [imageConsentPostTakedowns.acknowledgedBy],
+      references: [users.id],
+    }),
+  }),
+);

@@ -42,6 +42,7 @@ import {
 } from './_helpers';
 import { clients } from './clients';
 import { quoteInstallments, quotes } from './commercial';
+import { galleries, gallerySubmissions } from './galleries';
 import { users } from './users';
 
 /**
@@ -375,6 +376,18 @@ export const financeEntries = pgTable(
     createdBy: bigintRef('created_by').references(() => users.id, { onDelete: 'set null' }),
     updatedBy: bigintRef('updated_by').references(() => users.id, { onDelete: 'set null' }),
     lockVersion: lockVersionColumn(),
+    /**
+     * Extras da galeria (ESPEC-FASE-5, G.3; migration 0021): o título nasce da escolha enviada.
+     * `set null`, não cascade: o título sobrevive à exclusão da galeria e do cliente (anonimizado
+     * pela 0015). Só no a receber.
+     */
+    galleryId: bigintRef('gallery_id').references((): AnyPgColumn => galleries.id, {
+      onDelete: 'set null',
+    }),
+    gallerySubmissionId: bigintRef('gallery_submission_id').references(
+      (): AnyPgColumn => gallerySubmissions.id,
+      { onDelete: 'set null' },
+    ),
     ...timestamps(),
   },
   (t) => [
@@ -401,6 +414,19 @@ export const financeEntries = pgTable(
     index('finance_entries_invoice_id_index').on(t.invoiceId),
     index('finance_entries_created_by_index').on(t.createdBy),
     index('finance_entries_updated_by_index').on(t.updatedBy),
+    index('finance_entries_gallery_id_index').on(t.galleryId),
+    index('finance_entries_gallery_submission_id_index').on(t.gallerySubmissionId),
+    // Um título por escolha enviada e um título de extras aberto por galeria (G2 soma no aberto).
+    uniqueIndex('finance_entries_gallery_submission_id_unique')
+      .on(t.gallerySubmissionId)
+      .where(sql`gallery_submission_id is not null`),
+    uniqueIndex('finance_entries_gallery_open_extras_unique')
+      .on(t.galleryId)
+      .where(sql`gallery_id is not null and status = 'open'`),
+    check(
+      'finance_entries_gallery_check',
+      sql`(${t.galleryId} is null and ${t.gallerySubmissionId} is null) or ${t.direction} = 'receivable'`,
+    ),
     enumCheck('finance_entries', t.direction, FinanceDirection.values),
     enumCheck('finance_entries', t.status, FinanceEntryStatus.values),
     enumCheck('finance_entries', t.paymentMethod, FinancePaymentMethod.values),

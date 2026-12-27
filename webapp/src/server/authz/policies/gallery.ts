@@ -18,6 +18,10 @@ import type { GalleryRecord } from './records';
  * Módulo (ESPEC-FASE-5, A.3): tudo na área `galerias` — inclusive `approvals.decide` (escolha e
  * galeria com paciente) e `comments.create` (sugerir), que são compartilhadas.
  *
+ * Fase 5 (G.4): prorrogar o prazo (`extendDeadline`) é `share`; apagar fotos do servidor, "Guardar
+ * até eu excluir" e o tempo de guarda (`purgeMedia`) exigem `galleries.purge` (owner e admin). Sem a
+ * galeria, `purgeMedia` é a checagem global (Configurações › Galerias).
+ *
  * O visitante do link não tem usuário: o caso de uso confere o link e consulta com
  * `clientRestrictedContext` (F.4, "O link é a credencial").
  */
@@ -49,6 +53,15 @@ function deliver(ctx: RequestContext, gallery: GalleryRecord): boolean {
   return isAgency(ctx) && allows(ctx, WebappPermission.GalleriesDeliver, gallery.clientId);
 }
 
+function purgeMedia(ctx: RequestContext, gallery?: GalleryRecord): boolean {
+  if (!isAgency(ctx)) {
+    return false;
+  }
+  return gallery === undefined
+    ? allowsGlobally(ctx, WebappPermission.GalleriesPurge)
+    : allows(ctx, WebappPermission.GalleriesPurge, gallery.clientId);
+}
+
 /** Quem abriu, o que escolheu, as pessoas e os links: só a agência. */
 function viewActivity(ctx: RequestContext, gallery: GalleryRecord): boolean {
   return isAgency(ctx) && allows(ctx, WebappPermission.GalleriesView, gallery.clientId);
@@ -64,6 +77,8 @@ export const galleryPolicy = definePolicy({
   share,
   deliver,
   viewActivity,
+  extendDeadline: share,
+  purgeMedia,
   /** No portal: monta a escolha e envia (o `client_admin`). */
   decide: (ctx, gallery: GalleryRecord) =>
     isClient(ctx) &&

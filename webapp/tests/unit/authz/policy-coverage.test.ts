@@ -149,7 +149,7 @@ describe('cobertura das policies', () => {
     // A contagem total (57 depois da Fase 3) é conferida no caso da Fase 4, que soma a dela.
   });
 
-  it('Fase 4: as 10 policies do financeiro e as 2 tabelas do financeiro sem policy (69 tabelas)', () => {
+  it('Fase 4: as 10 policies do financeiro e as 2 tabelas do financeiro sem policy', () => {
     const financeWithPolicy = [
       'finance_accounts',
       'finance_categories',
@@ -169,10 +169,34 @@ describe('cobertura das policies', () => {
     expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toEqual(
       expect.arrayContaining(financeWithout),
     );
-    // Fase 2 (6 + 3), Fase 3 (9 + 6) e Fase 4 (10 + 2) sobre as 33 de antes: 69 (A.2, A.16).
-    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toHaveLength(6 + 9 + 10);
-    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toHaveLength(3 + 6 + 2);
-    expect(tables).toHaveLength(69);
+    // A contagem total (69 depois da Fase 4) é conferida no caso da Fase 5, que soma a dela.
+  });
+
+  it('Fase 5: as 7 policies novas e as 2 tabelas sem policy (78 tabelas)', () => {
+    const phase5WithPolicy = [
+      'approval_guests',
+      'content_ideas',
+      'material_requests',
+      'material_request_items',
+      'client_compliance_profiles',
+      'post_compliance_checks',
+      'image_consents',
+    ];
+    const phase5Without = ['image_consent_media', 'image_consent_post_takedowns'];
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toEqual(expect.arrayContaining(phase5WithPolicy));
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toEqual(
+      expect.arrayContaining(phase5Without),
+    );
+    for (const table of phase5Without) {
+      // O motivo diz por onde a autorização passa (o termo, o post): nunca vazio.
+      const reason = (WEBAPP_TABLES_WITHOUT_POLICY as Readonly<Record<string, string>>)[table];
+      expect(reason?.length ?? 0, table).toBeGreaterThan(20);
+    }
+    // Fase 2 (6 + 3), Fase 3 (9 + 6), Fase 4 (10 + 2) e Fase 5 (7 + 2) sobre as 33 de antes: 78
+    // (ESPEC-FASES-2-4 A.2/A.16; ESPEC-FASE-5 A.7).
+    expect(Object.keys(WEBAPP_POLICIES_BY_TABLE)).toHaveLength(6 + 9 + 10 + 7);
+    expect(Object.keys(WEBAPP_TABLES_WITHOUT_POLICY)).toHaveLength(3 + 6 + 2 + 2);
+    expect(tables).toHaveLength(78);
   });
 
   it('toda policy cobre viewAny, view, create, update e delete', () => {

@@ -128,6 +128,205 @@ export function galleryDeadlinePassedPush(input: {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Fase 5 (ESPEC-FASE-5, A.5; trilha F0): os textos de push dos 10 avisos novos ficam todos aqui
+// (decisão 21 da ESPEC: as frentes G, C e A só chamam). Mesmas regras de sempre: só o nome do
+// cliente, o título do registro e um caminho do próprio site. **Nunca** nome de paciente ou de
+// quem aparece num termo de imagem (CFM-D11), token ou nada técnico.
+
+const enc = encodeURIComponent;
+
+/** Caminhos das telas da Fase 5 que os avisos abrem (as telas são das trilhas A2, A3 e C1). */
+export const FASE5_PUSH_ROUTES = Object.freeze({
+  consent: (clientUlid: string, consentUlid: string) =>
+    `/painel/clientes/${enc(clientUlid)}/autorizacoes/${enc(consentUlid)}`,
+  agencyContentPlan: (clientUlid: string, month: string) =>
+    `/painel/pauta/${enc(clientUlid)}/${enc(month)}`,
+  portalContentPlan: (month: string) => `/portal/pauta/${enc(month)}`,
+  agencyMaterialRequest: (requestUlid: string) => `/painel/pedidos/${enc(requestUlid)}`,
+  portalMaterialRequest: (requestUlid: string) => `/portal/pedidos/${enc(requestUlid)}`,
+});
+
+function postsCount(count: number): string {
+  return count === 1 ? '1 post' : `${count} posts`;
+}
+
+/** "Fotos de galeria serão apagadas — {cliente}" para a equipe (guarda das galerias, G5-D11). */
+export function galleryPurgeScheduledPush(input: {
+  clientName: string;
+  galleryTitle: string;
+  galleryUlid: string;
+  /** Data já formatada no fuso da agência ("12/03"). */
+  purgeDateLabel: string;
+  /** Estágio do aviso (1 = 15 dias antes, 2 = 1 dia antes): um push por estágio. */
+  stage: number;
+}): PushMessage {
+  return message(
+    `Fotos de galeria serão apagadas — ${input.clientName}`,
+    `"${input.galleryTitle}": as fotos saem do servidor em ${input.purgeDateLabel}. Para guardar, abra a galeria e ligue "Guardar até eu excluir".`,
+    GALLERY_ROUTES.show(input.galleryUlid),
+    `galeria-guarda-${input.galleryUlid}-${input.stage}`,
+  );
+}
+
+/** "Extras pagas — {cliente}" para a equipe: o título de extras da galeria foi quitado (G.4). */
+export function galleryExtrasPaidPush(input: {
+  clientName: string;
+  galleryTitle: string;
+  galleryUlid: string;
+  /** ULID do título quitado: um push por título. */
+  entryUlid: string;
+}): PushMessage {
+  return message(
+    `Extras pagas — ${input.clientName}`,
+    `As fotos extras de "${input.galleryTitle}" foram pagas. Abra a galeria para liberar os downloads.`,
+    GALLERY_ROUTES.show(input.galleryUlid, 'escolha'),
+    `galeria-extras-${input.entryUlid}`,
+  );
+}
+
+interface ConsentPushInput {
+  clientName: string;
+  clientUlid: string;
+  consentUlid: string;
+  /** Posts que dependem do termo (aguardando, aprovados ou agendados). */
+  postCount: number;
+}
+
+/** "Autorização de imagem revogada — {cliente}" para quem cuida das autorizações (CFM-D13). */
+export function imageConsentRevokedPush(input: ConsentPushInput): PushMessage {
+  return message(
+    `Autorização de imagem revogada — ${input.clientName}`,
+    input.postCount > 0
+      ? `${postsCount(input.postCount)} usava${input.postCount === 1 ? '' : 'm'} as mídias deste termo e saíram do fluxo. Abra o termo para conferir e registrar a retirada do que já foi publicado.`
+      : 'Nenhum post em andamento usava as mídias deste termo. Abra o termo para conferir.',
+    FASE5_PUSH_ROUTES.consent(input.clientUlid, input.consentUlid),
+    `termo-revogado-${input.consentUlid}`,
+  );
+}
+
+/** "Autorização de imagem vence em breve — {cliente}" (rotina `conferir-autorizacoes`, C.6). */
+export function imageConsentExpiringPush(
+  input: ConsentPushInput & { validUntilLabel: string },
+): PushMessage {
+  return message(
+    `Autorização de imagem vence em breve — ${input.clientName}`,
+    `Vence em ${input.validUntilLabel}; ${postsCount(input.postCount)} depende${input.postCount === 1 ? '' : 'm'} dela. Abra o termo para renovar ou trocar as mídias.`,
+    FASE5_PUSH_ROUTES.consent(input.clientUlid, input.consentUlid),
+    `termo-vencendo-${input.consentUlid}`,
+  );
+}
+
+/** "Autorização de imagem vencida — {cliente}": os posts que dependiam saíram do fluxo (C.6). */
+export function imageConsentExpiredPush(input: ConsentPushInput): PushMessage {
+  return message(
+    `Autorização de imagem vencida — ${input.clientName}`,
+    input.postCount > 0
+      ? `${postsCount(input.postCount)} saíra${input.postCount === 1 ? '' : 'm'} do fluxo de aprovação. Abra o termo para renovar ou trocar as mídias.`
+      : 'Nenhum post em andamento dependia dela. Abra o termo para renovar, se for usar as mídias de novo.',
+    FASE5_PUSH_ROUTES.consent(input.clientUlid, input.consentUlid),
+    `termo-vencido-${input.consentUlid}`,
+  );
+}
+
+/** "Pauta para aprovar — {cliente}" para quem decide no portal (A-D16). */
+export function contentPlanAwaitingPush(input: {
+  clientName: string;
+  /** Mês da pauta (`AAAA-MM`) e o rótulo dele ("março de 2026"). */
+  month: string;
+  monthLabel: string;
+  ideaCount: number;
+}): PushMessage {
+  const ideas = input.ideaCount === 1 ? '1 tema' : `${input.ideaCount} temas`;
+  return message(
+    `Pauta para aprovar — ${input.clientName}`,
+    `A pauta de ${input.monthLabel} tem ${ideas} esperando a sua resposta.`,
+    FASE5_PUSH_ROUTES.portalContentPlan(input.month),
+    `pauta-${input.month}`,
+  );
+}
+
+/** "{quem} respondeu a pauta — {cliente}" para a equipe (A-D14). */
+export function contentPlanDecidedPush(input: {
+  clientName: string;
+  clientUlid: string;
+  month: string;
+  monthLabel: string;
+  deciderName: string | null;
+  approved: number;
+  changesRequested: number;
+  rejected: number;
+}): PushMessage {
+  const parts = [
+    input.approved > 0 ? `${input.approved} aprovado${input.approved === 1 ? '' : 's'}` : null,
+    input.changesRequested > 0
+      ? `${input.changesRequested} com ajuste${input.changesRequested === 1 ? '' : 's'}`
+      : null,
+    input.rejected > 0 ? `${input.rejected} descartado${input.rejected === 1 ? '' : 's'}` : null,
+  ].filter((part): part is string => part !== null);
+  return message(
+    `${input.deciderName ?? 'O cliente'} respondeu a pauta — ${input.clientName}`,
+    parts.length > 0
+      ? `Pauta de ${input.monthLabel}: ${parts.join(', ')}.`
+      : `Pauta de ${input.monthLabel}: abra para ver a resposta.`,
+    FASE5_PUSH_ROUTES.agencyContentPlan(input.clientUlid, input.month),
+    `pauta-decidida-${input.clientUlid}-${input.month}`,
+  );
+}
+
+/** "Pedido de material — {cliente}" para quem envia no portal (A-D19). */
+export function materialRequestedPush(input: {
+  clientName: string;
+  requestTitle: string;
+  requestUlid: string;
+  /** Prazo já formatado ("12/03") ou nulo sem prazo. */
+  dueLabel: string | null;
+}): PushMessage {
+  return message(
+    `Pedido de material — ${input.clientName}`,
+    input.dueLabel === null
+      ? `A agência pediu: "${input.requestTitle}". Abra para enviar os arquivos.`
+      : `A agência pediu: "${input.requestTitle}", até ${input.dueLabel}. Abra para enviar os arquivos.`,
+    FASE5_PUSH_ROUTES.portalMaterialRequest(input.requestUlid),
+    `pedido-${input.requestUlid}`,
+  );
+}
+
+/** "{quem} respondeu um item — {cliente}" para quem criou o pedido e os gestores (A-D25). */
+export function materialItemMarkedPush(input: {
+  clientName: string;
+  requestTitle: string;
+  requestUlid: string;
+  itemLabel: string;
+  markerName: string | null;
+  /** `sent` = enviou; `unavailable` = "Não tenho isso". */
+  outcome: 'sent' | 'unavailable';
+}): PushMessage {
+  const who = input.markerName ?? 'O cliente';
+  return message(
+    `${who} respondeu um item — ${input.clientName}`,
+    input.outcome === 'sent'
+      ? `"${input.itemLabel}" chegou em "${input.requestTitle}". Abra o pedido para conferir.`
+      : `"${input.itemLabel}" em "${input.requestTitle}": o cliente não tem. Abra o pedido para combinar outra saída.`,
+    FASE5_PUSH_ROUTES.agencyMaterialRequest(input.requestUlid),
+    `pedido-item-${input.requestUlid}`,
+  );
+}
+
+/** "Material pronto para conferir — {cliente}": todos os itens obrigatórios chegaram (A-D25). */
+export function materialRequestReadyPush(input: {
+  clientName: string;
+  requestTitle: string;
+  requestUlid: string;
+}): PushMessage {
+  return message(
+    `Material pronto para conferir — ${input.clientName}`,
+    `Todos os itens obrigatórios de "${input.requestTitle}" chegaram. Abra o pedido para aceitar ou pedir de novo.`,
+    FASE5_PUSH_ROUTES.agencyMaterialRequest(input.requestUlid),
+    `pedido-pronto-${input.requestUlid}`,
+  );
+}
+
 /**
  * Serviços de push dos navegadores (o endereço da inscrição é sempre de um
  * deles): Chrome, Edge Android, Opera, Samsung e Brave usam o FCM; Firefox, o

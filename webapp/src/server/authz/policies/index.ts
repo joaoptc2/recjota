@@ -1,17 +1,20 @@
 import 'server-only';
 import type { BasicPolicy } from '../policy';
 import { approvalPolicy } from './approval';
+import { approvalGuestPolicy } from './approval-guest';
 import { approvalLinkPolicy } from './approval-link';
 import { briefPolicy } from './brief';
 import { calendarEventPolicy } from './calendar-event';
 import { campaignPolicy } from './campaign';
 import { clientPolicy } from './client';
+import { clientCompliancePolicy } from './client-compliance';
 import { clientSettingPolicy } from './client-setting';
 import { cloudConnectionPolicy } from './cloud-connection';
 import { commentPolicy } from './comment';
 import { commercialLeadPolicy } from './commercial-lead';
 import { commercialLinkPolicy } from './commercial-link';
 import { commercialSettingsPolicy } from './commercial-settings';
+import { contentIdeaPolicy } from './content-idea';
 import { contractPolicy } from './contract';
 import { contractSignerPolicy } from './contract-signer';
 import { contractVersionPolicy } from './contract-version';
@@ -32,12 +35,16 @@ import { galleryItemPolicy } from './gallery-item';
 import { galleryReviewerPolicy } from './gallery-reviewer';
 import { gallerySubmissionPolicy } from './gallery-submission';
 import { hashtagSetPolicy } from './hashtag-set';
+import { imageConsentPolicy } from './image-consent';
 import { invitationPolicy } from './invitation';
+import { materialRequestPolicy } from './material-request';
+import { materialRequestItemPolicy } from './material-request-item';
 import { mediaAssetPolicy } from './media-asset';
 import { mediaFolderPolicy } from './media-folder';
 import { metricAccountDailyPolicy } from './metric-account-daily';
 import { metricPostPolicy } from './metric-post';
 import { postPolicy } from './post';
+import { postCompliancePolicy } from './post-compliance';
 import { postMediaPolicy } from './post-media';
 import { postVersionPolicy } from './post-version';
 import { publishLogPolicy } from './publish-log';
@@ -57,17 +64,19 @@ export type * from './records';
  * Uma policy por model do Laravel (as 26 de ../app/Policies), todas com
  * viewAny/view/create/update/delete e as ações extras de lá, mais as policies das entidades que
  * só o webapp tem (galerias na Fase 2, comercial na Fase 3, financeiro na Fase 4; ESPEC-FASES-2-4,
- * A.2). Uso:
+ * A.2; pessoas da aprovação, pauta, pedidos de material, CFM e termos na Fase 5, ESPEC-FASE-5, A.7). Uso:
  *
  *   assertCan(ctx, postPolicy, 'update', post);          // lança ForbiddenError
  *   if (can(ctx, commentPolicy, 'createInternal')) ...
  */
 export {
+  approvalGuestPolicy,
   approvalLinkPolicy,
   approvalPolicy,
   briefPolicy,
   calendarEventPolicy,
   campaignPolicy,
+  clientCompliancePolicy,
   clientPolicy,
   clientSettingPolicy,
   cloudConnectionPolicy,
@@ -75,6 +84,7 @@ export {
   commercialLeadPolicy,
   commercialLinkPolicy,
   commercialSettingsPolicy,
+  contentIdeaPolicy,
   contractPolicy,
   contractSignerPolicy,
   contractVersionPolicy,
@@ -95,11 +105,15 @@ export {
   galleryReviewerPolicy,
   gallerySubmissionPolicy,
   hashtagSetPolicy,
+  imageConsentPolicy,
   invitationPolicy,
+  materialRequestItemPolicy,
+  materialRequestPolicy,
   mediaAssetPolicy,
   mediaFolderPolicy,
   metricAccountDailyPolicy,
   metricPostPolicy,
+  postCompliancePolicy,
   postMediaPolicy,
   postPolicy,
   postVersionPolicy,
@@ -193,6 +207,14 @@ export const WEBAPP_POLICIES_BY_TABLE = Object.freeze({
   finance_files: { policy: financeFilePolicy },
   finance_charge_links: { policy: financeChargeLinkPolicy },
   finance_collection_events: { policy: financeCollectionEventPolicy },
+  // Fase 5 (ESPEC-FASE-5, A.7; trilha F0).
+  approval_guests: { policy: approvalGuestPolicy },
+  content_ideas: { policy: contentIdeaPolicy },
+  material_requests: { policy: materialRequestPolicy },
+  material_request_items: { policy: materialRequestItemPolicy },
+  client_compliance_profiles: { policy: clientCompliancePolicy },
+  post_compliance_checks: { policy: postCompliancePolicy },
+  image_consents: { policy: imageConsentPolicy },
 } satisfies Record<string, WebappPolicyEntry>);
 
 /**
@@ -218,6 +240,11 @@ export const WEBAPP_TABLES_WITHOUT_POLICY = Object.freeze({
     'linha filha do fee: lida e gravada só pelo caso de uso do fee, que já checa a FinanceRecurrencePolicy',
   finance_events:
     'trilha só de inclusão; lida pela tela do registro, que já checa a policy dele (FinanceEntryPolicy.viewHistory e as demais)',
+  // Fase 5 (ESPEC-FASE-5, A.7; trilha F0).
+  image_consent_media:
+    'vínculo termo↔mídia; gravado pela ImageConsentPolicy (link) e lido com a MediaAssetPolicy (view)',
+  image_consent_post_takedowns:
+    'registro só de inclusão da retirada de post publicado; ImageConsentPolicy (acknowledgeTakedown)',
 } as const);
 
 /**

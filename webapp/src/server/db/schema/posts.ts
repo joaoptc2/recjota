@@ -24,6 +24,7 @@ import {
 } from './_helpers';
 import { campaigns } from './campaigns';
 import { clients } from './clients';
+import { contentIdeas } from './content-plan';
 import { mediaAssets } from './media';
 import { socialAccounts } from './social';
 import { users } from './users';
@@ -93,6 +94,13 @@ export const posts = pgTable(
      * gravado, só como expectativa; o importador deixa o padrão 0.
      */
     lockVersion: integer('lock_version').notNull().default(0),
+    /**
+     * Só do webapp (ESPEC-FASE-5, A-D17; migration 0018): tema da pauta de onde o post saiu (um tema
+     * gera vários posts). O caso de uso resolve o ULID e filtra pelo `client_id` do post.
+     */
+    contentIdeaId: bigintRef('content_idea_id').references((): AnyPgColumn => contentIdeas.id, {
+      onDelete: 'set null',
+    }),
     ...timestamps(),
     ...softDeletes(),
   },
@@ -115,6 +123,7 @@ export const posts = pgTable(
     index('posts_created_by_index').on(t.createdBy),
     index('posts_locked_by_index').on(t.lockedBy),
     index('posts_sibling_group_id_index').on(t.siblingGroupId),
+    index('posts_content_idea_id_index').on(t.contentIdeaId),
   ],
 );
 
