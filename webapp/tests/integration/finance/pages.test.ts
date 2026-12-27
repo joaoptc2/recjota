@@ -21,22 +21,36 @@ import EntryPage, {
 import DashboardPage from '@/app/painel/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
-import { financeCategories, financeEntries, financePayments } from '@/server/db/schema';
+import {
+  financeAccounts,
+  financeCategories,
+  financeEntries,
+  financePayments,
+  settings,
+} from '@/server/db/schema';
 import {
   cancelEntryAction,
   createEntryAction,
   registerPaymentAction,
+  saveTaxSettingsAction,
   voidPaymentAction,
 } from '@/server/modules/finance/form-actions';
 import { RoleName } from '@/shared/enums';
-import { FINANCE_SCREEN_TEXT as T } from '@/shared/finance-screens';
+import {
+  cashflowTaxUnavailable,
+  FINANCE_SCREEN_TEXT as T,
+  taxRateMissingText,
+  taxSummaryText,
+} from '@/shared/finance-screens';
 import { FINANCE_EMPTY_STATES, FINANCE_MESSAGES } from '@/shared/finance-view';
+import { FINANCE_CORE_MESSAGES } from '@/shared/rules/finance-core';
 import { resetDb, resetRedis } from '../../helpers/db';
 import { createClient, createUser } from '../../helpers/factories';
 import {
   createFinanceAccount,
   createFinanceClientProfile,
   createFinanceEntry,
+  createFinancePayment,
   createFinanceRecurrence,
   financeCategory,
 } from '../../helpers/finance';
@@ -488,5 +502,198 @@ describe('telas do Financeiro', () => {
     const detail = await markup(entry(first.ulid));
     expect(detail).toContain(T.reopenEntry);
     expect(detail).not.toContain('data-testid="payment-form"');
+  });
+});
+
+/**
+ * Simples Nacional e Sicoob nas telas (ESPEC-FASE-5, D-D6 a D-D10 e D-D12; decisão 8 do dono):
+ * Configurações › Imposto com o regime (Simples por padrão), a alíquota em branco dizendo o próximo
+ * passo e o resumo só de leitura do admin; o fluxo dizendo que a provisão do DAS está indisponível
+ * (com "Informar a alíquota" para o owner e o recado para o admin) ou mostrando "DAS de …"; a
+ * primeira conta já com o Sicoob (só com a base sem nenhuma conta, nem arquivada); o CNPJ formatado
+ * em "Dados para copiar"; a Server Action do imposto recusando o admin (403).
+ */
+describe('Simples Nacional e Sicoob (Fase 5)', () => {
+  beforeEach(async () => {
+    await resetDb();
+    await resetRedis();
+  });
+
+  async function setTax(value: Record<string, unknown>) {
+    await getDb().insert(settings).values({ key: 'finance.tax', value, clientId: null });
+  }
+
+  function provisionsOf(html: string): string {
+    const start = html.indexOf('data-testid="cashflow-tax-provisions"');
+    return start < 0 ? '' : html.slice(start, html.indexOf('</ul>', start));
+  }
+
+  /** Conta da empresa com o saldo de ontem (a projeção sai) e um recebimento de hoje (base do DAS). */
+  async function cashflowScenario() {
+    const account = await createFinanceAccount({
+      name: 'Conta PJ',
+      openingBalanceCents: 1_000_000,
+      openingBalanceOn: recifeYesterday(),
+    });
+    const client = await createClient({ name: 'Clínica Base' });
+    const entry = await createFinanceEntry({ clientId: client.id, amountCents: 500_000 });
+    await createFinancePayment({ entry, account, columns: { paidOn: recifeToday() } });
+  }
+
+  it('primeira conta: "Cadastrar conta" já vem com o Sicoob (nome e banco), sem agência nem número', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const html = await markup(page(FinanceSettingsPage));
+    expect(html).toContain(T.accountsEmpty);
+    expect(html).toContain(T.firstAccountHint);
+    expect(html).toMatch(/name="name"[^>]*value="Sicoob PJ"/);
+    expect(html).toMatch(/name="bankName"[^>]*value="Sicoob"/);
+    expect(html).toMatch(/<option value="bank" selected="">Conta bancária<\/option>/);
+    const accountForm = html.slice(
+      html.indexOf('data-testid="account-form"'),
+      html.indexOf('data-testid="settings-categories"'),
+    );
+    expect(accountForm).not.toMatch(/ag[eê]ncia|n[uú]mero da conta/i);
+  });
+
+  it('com qualquer conta (mesmo arquivada) não há sugestão, e a conta que existe não muda', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const archived = await createFinanceAccount({
+      name: 'Banco Antigo',
+      bankName: null,
+      archivedAt: new Date(),
+    });
+    await signIn(owner.id);
+    const html = await markup(page(FinanceSettingsPage));
+    expect(html).not.toContain(T.firstAccountHint);
+    expect(html).not.toContain('value="Sicoob PJ"');
+    const [row] = await getDb()
+      .select()
+      .from(financeAccounts)
+      .where(eq(financeAccounts.id, archived.id));
+    expect(row).toMatchObject({ name: 'Banco Antigo', bankName: null });
+    expect(await getDb().select().from(financeAccounts)).toHaveLength(1);
+  });
+
+  it('Imposto (owner): "Regime tributário" com Simples escolhido, alíquota em branco com o próximo passo', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const html = await markup(page(FinanceSettingsPage));
+    expect(html).toContain('data-testid="tax-form"');
+    expect(html).toContain(T.taxRegimeField);
+    expect(html).toMatch(/<option value="simples_nacional" selected="">Simples Nacional<\/option>/);
+    expect(html).toContain('<option value="outro">Outro regime</option>');
+    expect(html).toContain(taxRateMissingText('simples_nacional'));
+    expect(html).toContain('O DAS vence no dia');
+    expect(html).toContain('Anexo III ou no V, conforme o Fator R');
+    expect(html).toMatch(/name="effectiveRate"[^>]*value=""/);
+
+    await setTax({ effectiveRateBps: 1234, dasDueDay: 20, regime: 'outro' });
+    const other = await markup(page(FinanceSettingsPage));
+    expect(other).toMatch(/<option value="outro" selected="">Outro regime<\/option>/);
+    expect(other).toContain('O imposto vence no dia');
+    expect(other).toMatch(/name="effectiveRate"[^>]*value="12,34"/);
+    expect(other).not.toContain('data-testid="tax-rate-missing"');
+  });
+
+  it('Imposto (admin): só leitura com regime, "não informada" e o dia; nada de formulário', async () => {
+    const admin = await createUser({ role: RoleName.Admin });
+    await signIn(admin.id);
+    const html = await markup(page(FinanceSettingsPage));
+    expect(html).not.toContain('data-testid="tax-form"');
+    expect(html).toContain(
+      taxSummaryText({ regime: 'simples_nacional', effectiveRateBps: null, dasDueDay: 20 }),
+    );
+    expect(html).toContain(T.taxOnlyOwner);
+  });
+
+  it('Fluxo sem alíquota: provisão do DAS indisponível; o owner tem "Informar a alíquota", o admin o recado', async () => {
+    await cashflowScenario();
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const html = await markup(page(CashflowPage, { horizonte: '60' }));
+    expect(html).toContain(cashflowTaxUnavailable('simples_nacional'));
+    expect(html).toContain('href="/painel/financeiro/configuracoes#imposto"');
+    expect(html).toContain(T.informTaxRate);
+    expect(html).not.toContain('data-testid="cashflow-tax-provisions"');
+    expect(html).not.toMatch(/DAS de /);
+
+    const admin = await createUser({ role: RoleName.Admin });
+    await signIn(admin.id);
+    const adminHtml = await markup(page(CashflowPage, { horizonte: '60' }));
+    expect(adminHtml).toContain(cashflowTaxUnavailable('simples_nacional'));
+    expect(adminHtml).toContain(T.taxAskOwner);
+    expect(adminHtml).not.toContain(T.informTaxRate);
+  });
+
+  it('Fluxo com alíquota: "DAS de …" no Simples, "Imposto de …" em outro regime; sem o aviso', async () => {
+    await cashflowScenario();
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    await setTax({ effectiveRateBps: 600, dasDueDay: 20, regime: 'simples_nacional' });
+    const html = await markup(page(CashflowPage, { horizonte: '60' }));
+    expect(html).not.toContain('data-testid="cashflow-tax-unavailable"');
+    expect(html).toContain('data-testid="cashflow-tax-provisions"');
+    // 6% sobre o recebimento de R$ 5.000,00 de hoje: R$ 300,00 no mês seguinte.
+    expect(provisionsOf(html)).toMatch(
+      /DAS de [a-z]{3}\/\d{4} em \d{2}\/\d{2}\/\d{4}(<!-- -->)?: <span[^>]*>R\$\s300,00<\/span>/,
+    );
+    expect(html).toMatch(/· DAS R\$\s300,00/);
+
+    await getDb()
+      .update(settings)
+      .set({ value: { effectiveRateBps: 600, dasDueDay: 20, regime: 'outro' } });
+    const other = await markup(page(CashflowPage, { horizonte: '60' }));
+    expect(provisionsOf(other)).toMatch(
+      /Imposto de [a-z]{3}\/\d{4} em \d{2}\/\d{2}\/\d{4}(<!-- -->)?: <span/,
+    );
+    expect(other).toMatch(/· Imposto R\$\s300,00/);
+    expect(other).not.toMatch(/DAS de /);
+  });
+
+  it('"Dados para copiar" da nota: CNPJ formatado; valor antigo que não fecha sai como está', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const valid = await createClient({ name: 'Clínica CNPJ', document: '11222333000181' });
+    await createFinanceEntry({
+      clientId: valid.id,
+      status: 'paid',
+      paidCents: 150_000,
+      paidOn: recifeYesterday(),
+    });
+    const legacy = await createClient({ name: 'Clínica Antiga', document: 'abc-123' });
+    await createFinanceEntry({
+      clientId: legacy.id,
+      status: 'paid',
+      paidCents: 150_000,
+      paidOn: recifeYesterday(),
+    });
+    await signIn(owner.id);
+    const html = await markup(page(InvoicesPage, { cliente: valid.ulid }));
+    expect(html).toContain('11.222.333/0001-81');
+    expect(html).not.toContain('11222333000181');
+    const legacyHtml = await markup(page(InvoicesPage, { cliente: legacy.ulid }));
+    expect(legacyHtml).toContain('abc-123');
+  });
+
+  it('Server Action do imposto: o admin recebe 403 e nada é salvo; o owner salva com a mensagem certa', async () => {
+    const admin = await createUser({ role: RoleName.Admin });
+    await signIn(admin.id);
+    const denied = await saveTaxSettingsAction(
+      form({ regime: 'outro', effectiveRate: '', dasDueDay: '20' }),
+    );
+    expect(denied.ok).toBe(false);
+    expect(!denied.ok && denied.status).toBe(403);
+    expect(await getDb().select().from(settings)).toEqual([]);
+
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const saved = await saveTaxSettingsAction(
+      form({ regime: 'simples_nacional', effectiveRate: '', dasDueDay: '20' }),
+    );
+    expect(saved.ok && saved.message).toBe(FINANCE_CORE_MESSAGES.taxSavedWithoutRate('DAS'));
+    const forged = await saveTaxSettingsAction(form({ regime: 'mei', effectiveRate: '6' }));
+    expect(forged.ok).toBe(false);
+    expect(!forged.ok && forged.status).toBe(422);
+    expect(!forged.ok && forged.errors.regime?.[0]).toBe(FINANCE_MESSAGES.invalidChoice);
   });
 });

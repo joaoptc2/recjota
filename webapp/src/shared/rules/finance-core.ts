@@ -166,7 +166,10 @@ export const FINANCE_CORE_MESSAGES = Object.freeze({
   profileSaved: 'Contato de cobrança salvo.',
 
   // Configurações
-  taxSaved: 'Imposto salvo. A projeção do fluxo de caixa já usa a alíquota nova.',
+  taxSaved: 'Imposto salvo. A projeção do fluxo de caixa já usa estes dados.',
+  /** Salvo com a alíquota em branco (D-D7): diz que a provisão fica indisponível e o que falta. */
+  taxSavedWithoutRate: (taxName: 'DAS' | 'imposto') =>
+    `Imposto salvo. A projeção do fluxo de caixa já usa estes dados. A provisão do ${taxName} fica indisponível até você informar a alíquota.`,
   remindersSaved: 'Lembretes salvos.',
   pixTooManyAttempts:
     'Muitas tentativas de senha em pouco tempo. Espere alguns minutos e tente de novo.',

@@ -4,6 +4,7 @@ import { FinanceAdjustmentIndex } from '../enums/finance-adjustment-index';
 import { FinanceCategoryKind } from '../enums/finance-category-kind';
 import { FinanceDirection } from '../enums/finance-direction';
 import { FinancePaymentMethod } from '../enums/finance-payment-method';
+import { FinanceTaxRegime } from '../enums/finance-tax-regime';
 import {
   competenceFromMonthInput,
   daysBetween,
@@ -11,6 +12,7 @@ import {
   FINANCE_LIMITS,
   FINANCE_MESSAGES,
   FINANCE_REMINDER_OFFSETS,
+  type FinanceTaxView,
   installmentPlanProblem,
   isCalendarDate,
   isFirstOfMonth,
@@ -66,6 +68,7 @@ export const FINANCE_FORM_FIELDS = Object.freeze({
   merchantName: 'merchantName',
   merchantCity: 'merchantCity',
   password: 'password',
+  regime: 'regime',
   effectiveRate: 'effectiveRate',
   dasDueDay: 'dasDueDay',
   remindersEnabled: 'remindersEnabled',
@@ -580,12 +583,36 @@ export const financePixKeySchema = z
   });
 export type FinancePixKeyData = z.output<typeof financePixKeySchema>;
 
-/** Imposto: alíquota efetiva em % (0 a 100, até 2 casas) e o dia do DAS (padrão 20). */
+/**
+ * Imposto (ESPEC-FASE-5, D-D6 a D-D9): o regime tributário (Simples Nacional ou outro), a alíquota
+ * efetiva em % (0 a 100, até 2 casas) e o dia do vencimento (padrão 20).
+ *
+ * - A alíquota **pode ficar em branco** (D-D7): vazio vira `null` ("não informada") e a provisão do
+ *   imposto fica "indisponível" no fluxo de caixa. Nunca vira zero nem um número inventado; `0` é
+ *   valor informado.
+ * - O regime fora da lista é recusado (formulário forjado). Ausente ou vazio (formulário de antes da
+ *   Fase 5) vira `null`, e o caso de uso mantém o que já está salvo.
+ */
 export const financeTaxSettingsSchema = z.object({
+  regime: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value, context) => {
+      const text = (value ?? '').trim();
+      if (text === '') {
+        return null;
+      }
+      if (!(FinanceTaxRegime.values as readonly string[]).includes(text)) {
+        context.addIssue({ code: 'custom', message: FINANCE_MESSAGES.invalidChoice });
+        return z.NEVER;
+      }
+      return text as FinanceTaxRegime;
+    }),
   effectiveRate: percent({
     minBps: 0,
     maxBps: 10_000,
-    optional: false,
+    optional: true,
     message: FINANCE_MESSAGES.taxRateInvalid,
   }),
   dasDueDay: optionalIntRange(1, FINANCE_LIMITS.dueDayMax, FINANCE_MESSAGES.dayRange).transform(
@@ -593,6 +620,42 @@ export const financeTaxSettingsSchema = z.object({
   ),
 });
 export type FinanceTaxSettingsData = z.output<typeof financeTaxSettingsSchema>;
+
+/**
+ * O JSON gravado em `settings` (linha da agência, chave `finance.tax`). O `regime` é **opcional** no
+ * parse: o JSON de antes da Fase 5 não tem a chave e continua legível (D.3; nada de `.default()`
+ * aqui, senão a alíquota salva poderia sumir como "ilegível"). Ausente vale o padrão na leitura.
+ */
+export const storedFinanceTaxSchema = z.object({
+  effectiveRateBps: z.number().int().min(0).max(10_000).nullable(),
+  dasDueDay: z.number().int().min(1).max(31),
+  regime: z.enum(FinanceTaxRegime.values).optional(),
+});
+
+/**
+ * Lê o JSON de `finance.tax`: `null` quando não há valor ou ele é ilegível (quem chama usa o padrão
+ * e registra o aviso). `storedRegime` é o regime **gravado** (`null` no JSON antigo), para o
+ * histórico distinguir "escolheu Simples" de "nunca escolheu" (D-D9); `tax.regime` já vem resolvido.
+ */
+export function parseStoredFinanceTax(
+  value: unknown,
+): { tax: FinanceTaxView; storedRegime: FinanceTaxRegime | null } | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const parsed = storedFinanceTaxSchema.safeParse(value);
+  if (!parsed.success) {
+    return null;
+  }
+  return {
+    tax: {
+      regime: parsed.data.regime ?? FinanceTaxRegime.default,
+      effectiveRateBps: parsed.data.effectiveRateBps,
+      dasDueDay: parsed.data.dasDueDay,
+    },
+    storedRegime: parsed.data.regime ?? null,
+  };
+}
 
 /** Régua: ligada ou não, e os dias (−3, 0, 3, 10); ligada sem nenhum dia não vale. */
 export const financeReminderSettingsSchema = z

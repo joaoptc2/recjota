@@ -33,6 +33,7 @@ import {
   FinanceDirection,
   FinanceEntryStatus,
   FinanceRecurrenceStatus,
+  FinanceTaxRegime,
 } from '@/shared/enums';
 import {
   type FinanceCashflowView,
@@ -64,6 +65,9 @@ import { getFinanceSettings } from './settings';
  *   da empresa, onde quer que o dinheiro tenha caído), e a base do imposto também.
  * - A receber anonimizado pela LGPD (cliente excluído) fica fora da projeção: ninguém mais cobra.
  * - Fee pausado, encerrado ou de cliente arquivado não entra como fee virtual.
+ * - O regime do imposto (ESPEC-FASE-5, D-D6 e D-D8) só muda o nome mostrado ("DAS" no Simples,
+ *   "imposto" em outro regime); a conta é a mesma. Sem alíquota, `taxConfigured` é falso e a
+ *   provisão fica "indisponível" — nunca zero nem número inventado (D-D7).
  */
 
 /** Meses do realizado mostrados por padrão (o atual e os 5 anteriores) e o teto. */
@@ -228,7 +232,11 @@ async function projectionInput(
   today: string,
   horizonDays: cash.ProjectionHorizon,
   countOverdue: boolean,
-): Promise<{ input: cash.ProjectionInput; taxConfigured: boolean }> {
+): Promise<{
+  input: cash.ProjectionInput;
+  taxConfigured: boolean;
+  taxRegime: FinanceTaxRegime;
+}> {
   const end = addCalendarDays(today, horizonDays);
   const { companyBalanceCents } = await accountBalancesAt(db, today);
 
@@ -342,6 +350,7 @@ async function projectionInput(
   const rate = settings.tax.effectiveRateBps;
   return {
     taxConfigured: rate !== null,
+    taxRegime: settings.tax.regime,
     input: {
       today,
       horizonDays,
@@ -360,16 +369,20 @@ async function projectionInput(
 export async function projection(
   ctx: RequestContext,
   options: { horizon?: cash.ProjectionHorizon; countOverdue?: boolean; now?: Date } = {},
-): Promise<{ projection: cash.Projection | null; taxConfigured: boolean }> {
+): Promise<{
+  projection: cash.Projection | null;
+  taxConfigured: boolean;
+  taxRegime: FinanceTaxRegime;
+}> {
   assertSeesWholeFinance(ctx);
   const today = agencyToday(options.now ?? new Date());
-  const { input, taxConfigured } = await projectionInput(
+  const { input, taxConfigured, taxRegime } = await projectionInput(
     getDb(),
     today,
     options.horizon ?? 30,
     options.countOverdue ?? false,
   );
-  return { projection: cash.projection(input), taxConfigured };
+  return { projection: cash.projection(input), taxConfigured, taxRegime };
 }
 
 /**
@@ -468,7 +481,12 @@ export async function getCashflow(
   const db = getDb();
   const today = agencyToday(now);
   const realized = await realizedByMonth(ctx, { months: filters.meses, now });
-  const { input, taxConfigured } = await projectionInput(db, today, horizon, filters.vencidos);
+  const { input, taxConfigured, taxRegime } = await projectionInput(
+    db,
+    today,
+    horizon,
+    filters.vencidos,
+  );
   let simulation: FinanceCashflowView['simulation'] = null;
   if (filters.cliente !== undefined && filters.cliente !== '' && isUlid(filters.cliente)) {
     const [client] = await db
@@ -495,6 +513,8 @@ export async function getCashflow(
     startBalanceCents: input.startBalanceCents,
     projection: cash.projection(input),
     taxConfigured,
+    taxRegime,
+    taxName: FinanceTaxRegime.taxName(taxRegime),
     simulation,
     simulationClients: await simulationClients(db),
   };

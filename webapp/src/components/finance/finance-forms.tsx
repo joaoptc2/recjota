@@ -12,7 +12,13 @@ import { FinanceAccountKind } from '@/shared/enums/finance-account-kind';
 import { FinanceAdjustmentIndex } from '@/shared/enums/finance-adjustment-index';
 import { FinanceCategoryKind } from '@/shared/enums/finance-category-kind';
 import { FinanceFileKind } from '@/shared/enums/finance-file-kind';
-import { invoiceSumText, FINANCE_SCREEN_TEXT as T } from '@/shared/finance-screens';
+import { FinanceTaxRegime } from '@/shared/enums/finance-tax-regime';
+import {
+  invoiceSumText,
+  FINANCE_SCREEN_TEXT as T,
+  taxDueDayField,
+  taxRateHint,
+} from '@/shared/finance-screens';
 import {
   adjustmentPreviewText,
   FINANCE_MESSAGES,
@@ -330,18 +336,25 @@ export interface AccountInitial {
   cardDueDay: string;
 }
 
+/**
+ * Conta (cadastrar ou editar). `suggested` preenche o **Cadastrar conta** da primeira conta da base
+ * (ESPEC-FASE-5, D-D10: "Sicoob PJ", "Conta bancária", banco "Sicoob"), tudo editável; agência e
+ * número nunca vêm preenchidos (o sistema não inventa dado bancário).
+ */
 export function AccountForm({
   action,
   initial,
   today,
+  suggested = null,
   testId = 'account-form',
 }: {
   action: Action;
   initial: AccountInitial | null;
   today: string;
+  suggested?: { name: string; kind: FinanceAccountKind; bankName: string } | null;
   testId?: string;
 }) {
-  const [kind, setKind] = useState<FinanceAccountKind>(initial?.kind ?? 'bank');
+  const [kind, setKind] = useState<FinanceAccountKind>(initial?.kind ?? suggested?.kind ?? 'bank');
   const prefix = `${testId}-`;
   return (
     <FinanceForm
@@ -361,9 +374,9 @@ export function AccountForm({
             name="name"
             label={T.accountNameField}
             form={form}
-            defaultValue={initial?.name ?? ''}
+            defaultValue={initial?.name ?? suggested?.name ?? ''}
             maxLength={80}
-            placeholder="Itaú PJ"
+            placeholder="Sicoob PJ"
           />
           <Field id={`${prefix}kind`} label={T.accountKindField} errors={form.errors('kind')}>
             <Select
@@ -392,7 +405,7 @@ export function AccountForm({
             name="bankName"
             label={T.accountBankField}
             form={form}
-            defaultValue={initial?.bankName ?? ''}
+            defaultValue={initial?.bankName ?? suggested?.bankName ?? ''}
             maxLength={80}
           />
           {kind === 'card' ? (
@@ -589,24 +602,53 @@ export function PixForm({
   );
 }
 
+/**
+ * **Salvar imposto** (só o owner; ESPEC-FASE-5, D-D6 a D-D8): regime ("Simples Nacional" vem como
+ * padrão), alíquota efetiva **opcional** (em branco = "não informada"; a provisão fica
+ * "indisponível") e o dia do vencimento. Trocar o regime troca na hora o rótulo do dia ("O DAS vence
+ * no dia" / "O imposto vence no dia") e a dica da alíquota.
+ */
 export function TaxForm({
   action,
+  regime: initialRegime,
   rate,
   dasDay,
 }: {
   action: Action;
+  regime: FinanceTaxRegime;
   rate: string;
   dasDay: string;
 }) {
+  const [regime, setRegime] = useState<FinanceTaxRegime>(initialRegime);
   return (
     <FinanceForm
       action={action}
-      fields={['effectiveRate', 'dasDueDay']}
+      fields={['regime', 'effectiveRate', 'dasDueDay']}
       submitLabel={T.saveTax}
       testId="tax-form"
     >
       {(form) => (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field
+            id="tax-regime"
+            label={T.taxRegimeField}
+            errors={form.errors('regime')}
+            className="sm:col-span-2"
+          >
+            <Select
+              {...fieldA11y('tax-regime', form.errors('regime'))}
+              name="regime"
+              value={regime}
+              onChange={(event) => setRegime(event.currentTarget.value as FinanceTaxRegime)}
+              className="w-full sm:w-auto"
+            >
+              {FinanceTaxRegime.values.map((value) => (
+                <option key={value} value={value}>
+                  {FinanceTaxRegime.label(value)}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <TextInput
             id="tax-rate"
             name="effectiveRate"
@@ -614,14 +656,14 @@ export function TaxForm({
             form={form}
             defaultValue={rate}
             inputMode="decimal"
-            hint={FINANCE_MESSAGES.taxHelp}
+            hint={<span className="[overflow-wrap:anywhere]">{taxRateHint(regime)}</span>}
           />
           <TextInput
             id="tax-das"
             name="dasDueDay"
             type="number"
             inputMode="numeric"
-            label={T.dasDayField}
+            label={taxDueDayField(regime)}
             form={form}
             defaultValue={dasDay}
           />

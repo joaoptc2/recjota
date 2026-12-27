@@ -388,6 +388,76 @@ describe('a tela do fluxo', () => {
   });
 });
 
+/**
+ * Regime e alíquota no fluxo (ESPEC-FASE-5, D-D6 a D-D8): sem alíquota a provisão fica
+ * "indisponível" (`taxConfigured` falso, nenhuma provisão, nenhum imposto inventado); o nome do
+ * imposto segue o regime ("DAS" no Simples Nacional, "imposto" em outro); o JSON antigo, sem
+ * regime, lê Simples e continua provisionando pela alíquota salva.
+ */
+describe('regime do imposto no fluxo (Fase 5)', () => {
+  async function setTaxWithRegime(
+    regime: 'simples_nacional' | 'outro',
+    effectiveRateBps: number | null,
+  ) {
+    await getDb()
+      .insert(settings)
+      .values({
+        key: 'finance.tax',
+        value: { effectiveRateBps, dasDueDay: 20, regime },
+        clientId: null,
+      });
+  }
+
+  it('nada salvo: Simples Nacional, "DAS", provisão indisponível e nenhum imposto na projeção', async () => {
+    await scenario();
+    const view = await getCashflow(await owner(), {}, NOW);
+    expect(view.taxRegime).toBe('simples_nacional');
+    expect(view.taxName).toBe('DAS');
+    expect(view.taxConfigured).toBe(false);
+    expect(view.projection?.provisions).toEqual([]);
+    expect(view.projection?.weeks.every((week) => week.taxCents === 0)).toBe(true);
+  });
+
+  it('Simples com a alíquota em branco (salva pela tela): continua indisponível, nunca zero', async () => {
+    await scenario();
+    await setTaxWithRegime('simples_nacional', null);
+    const result = await projection(await owner(), { now: NOW });
+    expect(result.taxConfigured).toBe(false);
+    expect(result.taxRegime).toBe('simples_nacional');
+    expect(result.projection?.provisions).toEqual([]);
+  });
+
+  it('Simples com alíquota: a provisão do DAS entra no dia 20 do mês seguinte', async () => {
+    await scenario();
+    await setTaxWithRegime('simples_nacional', 600);
+    const view = await getCashflow(await owner(), {}, NOW);
+    expect(view.taxConfigured).toBe(true);
+    expect(view.taxName).toBe('DAS');
+    expect(view.projection?.provisions).toEqual([
+      { incomeMonth: '2026-12-01', dueOn: '2027-01-20', incomeCents: 1_000_000, taxCents: 60_000 },
+    ]);
+  });
+
+  it('outro regime: o nome vira "imposto"; a conta é a mesma', async () => {
+    await scenario();
+    await setTaxWithRegime('outro', 600);
+    const view = await getCashflow(await owner(), {}, NOW);
+    expect(view.taxRegime).toBe('outro');
+    expect(view.taxName).toBe('imposto');
+    expect(view.projection?.provisions[0]?.taxCents).toBe(60_000);
+  });
+
+  it('JSON antigo, sem regime: lê Simples ("DAS") e provisiona pela alíquota salva', async () => {
+    await scenario();
+    await setTax(600);
+    const view = await getCashflow(await owner(), {}, NOW);
+    expect(view.taxRegime).toBe('simples_nacional');
+    expect(view.taxName).toBe('DAS');
+    expect(view.taxConfigured).toBe(true);
+    expect(view.projection?.provisions).toHaveLength(1);
+  });
+});
+
 describe('quem vê', () => {
   it('gestor (mesmo vinculado), criador e usuário do cliente: 403 no saldo, fluxo e simulação', async () => {
     const s = await scenario();

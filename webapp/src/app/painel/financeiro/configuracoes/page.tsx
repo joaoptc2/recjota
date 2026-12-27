@@ -30,7 +30,11 @@ import {
 } from '@/server/modules/finance/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { FinanceCategoryKind } from '@/shared/enums/finance-category-kind';
-import { FINANCE_SCREEN_TEXT as T } from '@/shared/finance-screens';
+import {
+  FINANCE_SCREEN_TEXT as T,
+  taxRateMissingText,
+  taxSummaryText,
+} from '@/shared/finance-screens';
 import { agencyToday } from '@/shared/rules/agency-time';
 import { FINANCE_REMINDER_OFFSET_LABELS, isFinanceReminderOffset } from '@/shared/rules/finance';
 import { bpsToInput, centsToInput } from '@/shared/rules/money';
@@ -50,13 +54,17 @@ export async function generateMetadata(): Promise<Metadata> {
  * contas (com saldo inicial, cartão com fechamento e vencimento), categorias, chave Pix (só o
  * owner, com senha), imposto e lembretes (só o owner). O admin vê a chave mascarada e os valores;
  * o gestor → 403.
+ *
+ * Fase 5 (ESPEC-FASE-5, D-D6 a D-D10): o imposto tem regime (Simples Nacional por padrão, o
+ * imposto aparece como DAS) e a alíquota pode ficar em branco ("não informada", com o próximo
+ * passo); a primeira conta da base já vem preenchida com o Sicoob.
  */
 export default async function FinanceSettingsPage({ searchParams }: { searchParams: Query }) {
   const ctx = await requireAgencyContext();
   const query = await searchParams;
   const page = await withPageErrors(() => loadFinanceSettingsPage(ctx));
   const notice = await financeNotice(ctx, query);
-  const { access, balances, categories, settings, accountsRaw } = page;
+  const { access, balances, categories, settings, accountsRaw, firstAccountDefaults } = page;
   const today = agencyToday(new Date());
   const byKind = FinanceCategoryKind.values
     .map((kind) => ({ kind, items: categories.filter((category) => category.kind === kind) }))
@@ -141,7 +149,20 @@ export default async function FinanceSettingsPage({ searchParams }: { searchPara
         {access.canManage && (
           <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-700">
             <h3 className="mb-3 text-sm font-semibold">{T.registerAccount}</h3>
-            <AccountForm action={cadastrarConta} initial={null} today={today} />
+            {firstAccountDefaults !== null && (
+              <p
+                className="mb-3 text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200"
+                data-testid="first-account-hint"
+              >
+                {T.firstAccountHint}
+              </p>
+            )}
+            <AccountForm
+              action={cadastrarConta}
+              initial={null}
+              today={today}
+              suggested={firstAccountDefaults}
+            />
           </div>
         )}
       </FinanceSection>
@@ -219,21 +240,33 @@ export default async function FinanceSettingsPage({ searchParams }: { searchPara
 
       <FinanceSection id="imposto" title={T.taxTitle} testId="settings-tax">
         {settings.canManage ? (
-          <TaxForm
-            action={salvarImposto}
-            rate={
-              settings.tax.effectiveRateBps === null
-                ? ''
-                : bpsToInput(settings.tax.effectiveRateBps)
-            }
-            dasDay={String(settings.tax.dasDueDay)}
-          />
+          <>
+            {settings.tax.effectiveRateBps === null && (
+              <p
+                className="mb-4 text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200"
+                data-testid="tax-rate-missing"
+              >
+                {taxRateMissingText(settings.tax.regime)}
+              </p>
+            )}
+            <TaxForm
+              action={salvarImposto}
+              regime={settings.tax.regime}
+              rate={
+                settings.tax.effectiveRateBps === null
+                  ? ''
+                  : bpsToInput(settings.tax.effectiveRateBps)
+              }
+              dasDay={String(settings.tax.dasDueDay)}
+            />
+          </>
         ) : (
-          <p className="text-sm text-slate-700 dark:text-slate-200">
-            {settings.tax.effectiveRateBps === null
-              ? 'Alíquota não informada.'
-              : `Alíquota: ${bpsToInput(settings.tax.effectiveRateBps)}% · DAS no dia ${settings.tax.dasDueDay}.`}
-          </p>
+          <div className="flex flex-col gap-2" data-testid="tax-summary">
+            <p className="text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200">
+              {taxSummaryText(settings.tax)}
+            </p>
+            <p className="text-sm text-slate-600 dark:text-slate-300">{T.taxOnlyOwner}</p>
+          </div>
         )}
       </FinanceSection>
 

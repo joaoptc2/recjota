@@ -40,10 +40,11 @@ import {
   FINANCE_ROUTES,
   type FinanceTab,
   financeTabsFor,
+  invoiceTakerDocument,
 } from '@/shared/finance-view';
 import { panelNoticeText } from '@/shared/panel-notices';
 import { agencyToday } from '@/shared/rules/agency-time';
-import { formatCalendarDate, monthOf } from '@/shared/rules/finance';
+import { FIRST_ACCOUNT_SUGGESTION, formatCalendarDate, monthOf } from '@/shared/rules/finance';
 import { humanSize } from '@/shared/rules/media';
 import { ensureFinanceDefaultsIfMissing } from './defaults';
 import {
@@ -306,7 +307,18 @@ export interface InvoiceFormData {
   /** "Dados para copiar" do Emissor Nacional (H.2.2-G). */
   copy: {
     taker: string;
+    /**
+     * O CNPJ ou CPF do tomador **formatado** quando válido (ESPEC-FASE-5, D-D12): "12.345.678/0001-95".
+     * Valor antigo que não fecha como CNPJ nem CPF sai como está gravado (aparado), para a agência
+     * conferir; `null` sem documento.
+     */
     document: string | null;
+    /** "CNPJ" ou "CPF" pelo documento válido; `null` sem documento ou com valor que não fecha. */
+    documentLabel: string | null;
+    /** "Pessoa jurídica" ou "Pessoa física" pelo documento válido; `null` nos outros casos. */
+    personLabel: string | null;
+    /** O documento gravado não fecha como CNPJ nem como CPF (só a agência vê esta tela). */
+    documentInvalid: boolean;
     amountCents: number;
     description: string;
     competence: string;
@@ -363,7 +375,7 @@ export async function loadInvoiceForm(
     today: agencyToday(now),
     copy: {
       taker: client.name,
-      document,
+      ...invoiceTakerDocument(document),
       amountCents: rows.reduce((sum, row) => sum + row.amountCents, 0),
       description: first?.description ?? '',
       competence: competenceLabel(first?.competence ?? monthOf(agencyToday(now))),
@@ -446,6 +458,16 @@ export async function loadNewFeePage(
   };
 }
 
+/**
+ * Os valores que vêm preenchidos em "Cadastrar conta" (ESPEC-FASE-5, D-D10): a conta PJ do Sicoob,
+ * só enquanto a base não tem **nenhuma** conta (nem arquivada). Nada de agência ou número.
+ */
+export interface FirstAccountDefaults {
+  name: string;
+  kind: FinanceAccountKind;
+  bankName: string;
+}
+
 /** Configurações → Financeiro: contas, categorias, Pix, imposto e régua. */
 export async function loadFinanceSettingsPage(ctx: RequestContext) {
   const access = assertWholeFinance(ctx);
@@ -461,7 +483,9 @@ export async function loadFinanceSettingsPage(ctx: RequestContext) {
     .select()
     .from(financeAccounts)
     .orderBy(asc(financeAccounts.name), asc(financeAccounts.id));
-  return { access, balances, categories, settings, accountsRaw: raw };
+  const firstAccountDefaults: FirstAccountDefaults | null =
+    access.canManage && raw.length === 0 ? { ...FIRST_ACCOUNT_SUGGESTION } : null;
+  return { access, balances, categories, settings, accountsRaw: raw, firstAccountDefaults };
 }
 
 // ---------------------------------------------------------------------------

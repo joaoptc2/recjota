@@ -1,10 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import type { Locator, Page } from '@playwright/test';
+import pg from 'pg';
+import { ulid as newUlid } from 'ulid';
 import { expectNoOverflowAt } from './commercial-helpers';
 import { textContrast } from './contrast-helpers';
-import { DEMO, DEMO_PASSWORD, expect, login, test, waitForHydration } from './fixtures';
-import { E2E_PIX, seedCharge, tinyPdf } from './payment-helpers';
+import { DEMO, DEMO_PASSWORD, E2E_USERS, expect, login, test, waitForHydration } from './fixtures';
+import { E2E_PIX, seedCharge, seedFinanceAccount, tinyPdf } from './payment-helpers';
 import { ownerOfTest, planningClient, suffix, withDatabase } from './planning-helpers';
+import { E2E_OWNER_DATABASE_URL } from './run-env';
 
 /**
  * Financeiro completo no painel (ESPEC-FASES-2-4, H.2, H.7 e H.11; passo F4-13), no celular
@@ -32,6 +35,23 @@ async function expectKeyboardFocusRing(page: Page, target: Locator): Promise<voi
     await target.evaluate((element) => getComputedStyle(element).outlineStyle),
     'contorno do foco',
   ).toBe('solid');
+}
+
+/**
+ * Campo (`.input`): o foco chega pelo teclado e aparece como o anel de 2 px (`ring-2`, um
+ * box-shadow; o `outline` do campo é `none` de propósito, ARQUITETURA §15).
+ */
+async function expectFieldFocusRing(page: Page, target: Locator): Promise<void> {
+  const ringOf = () => target.evaluate((element) => getComputedStyle(element).boxShadow);
+  await target.blur();
+  const resting = await ringOf();
+  await target.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(target).toBeFocused();
+  const focused = await ringOf();
+  expect(focused, 'anel do foco no campo').not.toBe('none');
+  expect(focused, 'anel do foco diferente do repouso').not.toBe(resting);
 }
 
 async function downloadCsv(page: Page, kind: 'movimentos' | 'titulos'): Promise<string> {
@@ -322,3 +342,233 @@ async function clientUlid(clientId: number): Promise<string> {
     return String(rows[0]?.ulid);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Simples Nacional e Sicoob (ESPEC-FASE-5, D-D6 a D-D10; decisão 8 do dono, trilha D1)
+
+/**
+ * O imposto (`finance.tax`) é uma linha só da agência no banco do e2e: o teste que mexe nele segura
+ * um advisory lock de sessão próprio (chave só do e2e; o app não usa), para o celular e o desktop não
+ * gravarem ao mesmo tempo. A trava sai no `afterEach` (também quando o teste falha) e o Postgres solta
+ * sozinho se o worker morrer (a conexão cai). Nenhum outro e2e lê o imposto.
+ */
+const TAX_LOCK_KEY = 'e2e:financeiro:imposto';
+let taxLock: pg.Client | null = null;
+
+async function lockTaxSetting(): Promise<void> {
+  const client = new pg.Client({ connectionString: E2E_OWNER_DATABASE_URL });
+  client.on('error', () => undefined);
+  await client.connect();
+  try {
+    await client.query('set lock_timeout = 180000');
+    await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [TAX_LOCK_KEY]);
+  } catch (error) {
+    await client.end().catch(() => undefined);
+    throw new Error(
+      `A trava do imposto do e2e não saiu em 3 min (${error instanceof Error ? error.message : String(error)}). Veja em pg_locks (locktype = 'advisory') quem segura a trava e encerre essa execução.`,
+    );
+  }
+  taxLock = client;
+}
+
+async function releaseTaxSetting(): Promise<void> {
+  const client = taxLock;
+  taxLock = null;
+  await client?.end().catch(() => undefined);
+}
+
+async function readTaxSetting(): Promise<unknown> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ value: unknown }>(
+      "select value from settings where key = 'finance.tax' and client_id is null",
+    );
+    return rows[0]?.value ?? null;
+  });
+}
+
+async function writeTaxSetting(value: unknown): Promise<void> {
+  await withDatabase(async (db) => {
+    await db.query("delete from settings where key = 'finance.tax' and client_id is null");
+    if (value !== null) {
+      await db.query(
+        `insert into settings (key, value, client_id, created_at, updated_at)
+         values ('finance.tax', $1::jsonb, null, now(), now())`,
+        [JSON.stringify(value)],
+      );
+    }
+  });
+}
+
+/** Recebimento de hoje (Recife) numa conta da empresa: a base do imposto do mês no fluxo. */
+async function seedReceiptToday(): Promise<void> {
+  const account = `Conta DAS ${suffix()}`;
+  await seedFinanceAccount(account);
+  const charge = await seedCharge({ state: 'paid' });
+  await withDatabase((db) =>
+    db.query(
+      `insert into finance_payments (ulid, entry_id, account_id, paid_on, cash_cents,
+         principal_cents, method, idempotency_key)
+       select $1, e.id, a.id, (now() at time zone 'America/Recife')::date, 150000, 150000, 'pix',
+         gen_random_uuid()
+         from finance_entries e, finance_accounts a
+        where e.ulid = $2 and a.name = $3`,
+      [newUlid(), charge.entryUlid, account],
+    ),
+  );
+}
+
+async function financeAccountCount(): Promise<number> {
+  return withDatabase(async (db) => {
+    const { rows } = await db.query<{ total: string }>(
+      'select count(*) as total from finance_accounts',
+    );
+    return Number(rows[0]?.total ?? 0);
+  });
+}
+
+test.describe('Simples Nacional e Sicoob', () => {
+  test.afterEach(async () => {
+    await releaseTaxSetting();
+  });
+
+  test('imposto: Simples por padrão; alíquota em branco avisa e a provisão do DAS fica "indisponível" no fluxo; com a alíquota sai o DAS; o admin só lê', async ({
+    page,
+  }) => {
+    test.slow();
+    await lockTaxSetting();
+    const previous = await readTaxSetting();
+    try {
+      // Base sem imposto configurado (o padrão) e um recebimento de hoje para o fluxo ter o que provisionar.
+      await writeTaxSetting(null);
+      await seedReceiptToday();
+      await login(page, await ownerOfTest('financeiro-imposto'));
+      await expect(page).toHaveURL(/\/painel$/);
+
+      // Configurações › Imposto: Simples Nacional escolhido, alíquota em branco com o próximo passo.
+      await page.goto('/painel/financeiro/configuracoes');
+      const taxForm = page.getByTestId('tax-form');
+      await waitForHydration(taxForm.getByRole('button', { name: 'Salvar imposto' }));
+      const regime = taxForm.getByLabel('Regime tributário');
+      await expect(regime).toHaveValue('simples_nacional');
+      const rate = taxForm.getByLabel('Alíquota efetiva que o contador usa (%)');
+      await expect(rate).toHaveValue('');
+      await expect(taxForm.getByLabel('O DAS vence no dia')).toHaveValue('20');
+      await expect(page.getByTestId('tax-rate-missing')).toHaveText(
+        'Alíquota do DAS: não informada. Peça o número ao contador e preencha acima. Até lá, a provisão do DAS no fluxo de caixa fica indisponível.',
+      );
+      await expect(taxForm).toContainText('conforme o Fator R');
+      await taxForm.getByRole('button', { name: 'Salvar imposto' }).click();
+      await expect(taxForm).toContainText(
+        'Imposto salvo. A projeção do fluxo de caixa já usa estes dados. A provisão do DAS fica indisponível até você informar a alíquota.',
+      );
+      await expectNoOverflowAt(page, [390, 320]);
+      await expectFieldFocusRing(page, regime);
+
+      // Fluxo: sem alíquota, a provisão do DAS é "indisponível" (nunca zero) e o botão leva ao campo.
+      await page.goto('/painel/financeiro/fluxo');
+      const unavailable = page.getByTestId('cashflow-tax-unavailable');
+      await expect(unavailable).toContainText(
+        'Provisão do DAS indisponível: falta a alíquota efetiva do Simples Nacional, que o contador informa. O saldo projetado abaixo não desconta o DAS.',
+      );
+      await expect(page.getByTestId('cashflow-tax-provisions')).toHaveCount(0);
+      await expect(page.getByText(/DAS de [a-z]{3}\/\d{4}/)).toHaveCount(0);
+      const inform = unavailable.getByRole('link', { name: 'Informar a alíquota' });
+      await expectNoOverflowAt(page, [390, 320]);
+      await expectKeyboardFocusRing(page, inform);
+      await inform.click();
+      await expect(page).toHaveURL(/\/painel\/financeiro\/configuracoes#imposto$/);
+
+      // Alíquota escrita errado: o campo diz o que fazer; com vírgula, salva e o aviso some.
+      const form = page.getByTestId('tax-form');
+      await waitForHydration(form.getByRole('button', { name: 'Salvar imposto' }));
+      const rateField = form.getByLabel('Alíquota efetiva que o contador usa (%)');
+      await rateField.fill('seis');
+      await form.getByRole('button', { name: 'Salvar imposto' }).click();
+      await expect(rateField).toHaveAttribute('aria-invalid', 'true');
+      await expect(form).toContainText(
+        'Escreva a alíquota em %, com vírgula e até duas casas (como 12,34), ou deixe em branco até o contador informar.',
+      );
+      await rateField.fill('6,00');
+      await form.getByRole('button', { name: 'Salvar imposto' }).click();
+      await expect(form).toContainText(
+        'Imposto salvo. A projeção do fluxo de caixa já usa estes dados.',
+      );
+      await expect(form).not.toContainText('fica indisponível até você informar');
+      await expect(page.getByTestId('tax-rate-missing')).toHaveCount(0);
+
+      // Com a alíquota, o fluxo mostra a provisão com o nome do imposto do regime.
+      await page.goto('/painel/financeiro/fluxo');
+      await expect(page.getByTestId('cashflow-tax-unavailable')).toHaveCount(0);
+      await expect(page.getByTestId('cashflow-tax-provisions')).toContainText(
+        /DAS de [a-z]{3}\/\d{4} em \d{2}\/\d{2}\/\d{4}: R\$\s[\d.]+,\d{2}/,
+      );
+      await expectNoOverflowAt(page, [390, 320]);
+
+      // O admin vê o resumo só de leitura e, sem alíquota, o recado em vez do botão.
+      await writeTaxSetting(null);
+      await page.context().clearCookies();
+      await login(page, E2E_USERS.admin.email);
+      await expect(page).toHaveURL(/\/painel$/);
+      await page.goto('/painel/financeiro/configuracoes');
+      await expect(page.getByTestId('tax-form')).toHaveCount(0);
+      const summary = page.getByTestId('tax-summary');
+      await expect(summary).toContainText(
+        'Regime: Simples Nacional · Alíquota do DAS: não informada (a provisão fica indisponível) · DAS no dia 20.',
+      );
+      await expect(summary).toContainText('Só o proprietário muda o regime, a alíquota e o dia.');
+      await expectNoOverflowAt(page, [390, 320]);
+      await page.goto('/painel/financeiro/fluxo');
+      const adminUnavailable = page.getByTestId('cashflow-tax-unavailable');
+      await expect(adminUnavailable).toContainText('Provisão do DAS indisponível');
+      await expect(adminUnavailable).toContainText(
+        'Peça ao proprietário para informar a alíquota em Configurações › Financeiro.',
+      );
+      await expect(adminUnavailable.getByRole('link')).toHaveCount(0);
+      await expectNoOverflowAt(page, [390, 320]);
+    } finally {
+      await writeTaxSetting(previous);
+    }
+  });
+
+  test('primeira conta: com a base sem nenhuma conta, "Cadastrar conta" já vem com o Sicoob (sem agência nem número)', async ({
+    page,
+  }) => {
+    await login(page, await ownerOfTest('financeiro-sicoob'));
+    await expect(page).toHaveURL(/\/painel$/);
+    const before = await financeAccountCount();
+    await page.goto('/painel/financeiro/configuracoes');
+    const accountForm = page.getByTestId('account-form');
+    await waitForHydration(accountForm.getByRole('button', { name: 'Salvar conta' }));
+    const after = await financeAccountCount();
+    const hint = page.getByTestId('first-account-hint');
+    const suggested = (await hint.count()) > 0;
+    // As contas só aumentam (nem a arquivada sai): com conta antes, nunca sugere; sem conta depois, sempre.
+    if (before > 0) {
+      expect(suggested, 'sugestão com conta já cadastrada').toBe(false);
+    }
+    if (after === 0) {
+      expect(suggested, 'sugestão com a base sem conta').toBe(true);
+    }
+    await expect(accountForm.getByLabel(/ag[eê]ncia/i)).toHaveCount(0);
+    if (suggested) {
+      await expect(hint).toHaveText(
+        'Já vem com a conta PJ do Sicoob. Mude o que precisar antes de salvar.',
+      );
+      await expect(accountForm.getByLabel('Nome')).toHaveValue('Sicoob PJ');
+      await expect(accountForm.getByLabel('Tipo')).toHaveValue('bank');
+      await expect(accountForm.getByLabel('Banco (opcional)')).toHaveValue('Sicoob');
+      await expectNoOverflowAt(page, [390, 320]);
+      await expectFieldFocusRing(page, accountForm.getByLabel('Nome'));
+      await accountForm.getByLabel('Saldo', { exact: true }).fill('0,00');
+      await accountForm.getByRole('button', { name: 'Salvar conta' }).click();
+      await expect(accountForm).toContainText(
+        'Conta salva. O saldo de hoje já entra no fluxo de caixa.',
+      );
+      await expect(page.getByTestId('settings-accounts')).toContainText('Sicoob PJ');
+    } else {
+      await expect(accountForm.getByLabel('Nome')).toHaveValue('');
+      await expect(accountForm.getByLabel('Banco (opcional)')).toHaveValue('');
+      await expectNoOverflowAt(page, [390, 320]);
+    }
+  });
+});
