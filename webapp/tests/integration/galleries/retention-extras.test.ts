@@ -21,7 +21,11 @@ import {
 import { reopenSelection } from '@/server/modules/galleries/actions/review';
 import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { latestSubmissionExtras } from '@/server/modules/galleries/extras';
-import { getGalleryDelivery, getGallerySelection } from '@/server/modules/galleries/queries';
+import {
+  getGalleryActivity,
+  getGalleryDelivery,
+  getGallerySelection,
+} from '@/server/modules/galleries/queries';
 import {
   previewGalleryRetention,
   purgeGalleryMedia,
@@ -195,6 +199,11 @@ describe('extras cobradas pelo financeiro', () => {
     // `extras_paid_at` continua nulo: o pago vem só do título (G5-D20, nada é gravado de volta).
     const selection = await getGallerySelection(ctx, s.gallery.ulid);
     expect(selection.submissions[0]).toMatchObject({ extrasState: 'paid' });
+    // LENTE-06: a atividade diz de onde veio o pago.
+    const activity = await getGalleryActivity(ctx, s.gallery.ulid);
+    expect(activity.entries.find((entry) => entry.kind === 'extras_paid')?.label).toBe(
+      'Extras pagas no financeiro',
+    );
   });
 
   it('sem extra não cria título; a escolha dentro do pacote não passa pelo financeiro', async () => {

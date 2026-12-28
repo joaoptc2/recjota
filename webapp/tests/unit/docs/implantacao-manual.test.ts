@@ -510,15 +510,19 @@ type LabelCorpus = { text: string; templates: RegExp[] };
 
 /** Comentário de JSX (`{/* … *\/}`), que o esbuild mantém com `jsx: 'preserve'`. */
 const JSX_COMMENT = /\{\s*\/\*[\s\S]*?\*\/\s*\}/g;
-/** Atributo `aria-*` com valor (texto ou expressão com um nível de chaves): não é texto visível. */
-const ARIA_ATTRIBUTE = /\saria-[a-z]+=(?:"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\})/g;
+/**
+ * Atributo `aria-*` com valor (texto ou expressão com um nível de chaves): não é texto visível.
+ * Sem exigir espaço antes: com `minifyWhitespace` o esbuild cola o atributo no anterior
+ * (`title="…"aria-label={…}`).
+ */
+const ARIA_ATTRIBUTE = /(?<![\w-])aria-[a-z]+=(?:"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\})/g;
 /** Elemento com `className` literal que tem `sr-only`: o conteúdo só existe para o leitor de tela. */
 const SR_ONLY_ELEMENT =
   /<([A-Za-z][\w.]*)\b[^<>]*\bclassName="(?:[^"]*\s)?sr-only(?:\s[^"]*)?"[^<>]*>[\s\S]*?<\/\1>/g;
 
 /**
- * O que a tela mostra, de um arquivo de src/: o código sem comentários (o esbuild os tira, sem
- * mudar o texto dos literais), sem os valores de `aria-*` e sem o conteúdo de elementos `sr-only`
+ * O que a tela mostra, de um arquivo de src/: o código sem comentários (o esbuild os tira com
+ * `minifyWhitespace`, sem mudar o texto dos literais), sem os valores de `aria-*` e sem o conteúdo de elementos `sr-only`
  * — um rótulo do manual tem de ser texto que se vê, não um comentário de código, um nome
  * acessível de botão de ícone ou um texto só para leitor de tela. Limite conhecido: um texto que
  * vai por prop para um componente que o põe só em `aria-label` conta como visível.
@@ -529,6 +533,11 @@ function visibleText(source: string, file = 'x.tsx'): string {
     jsx: 'preserve',
     charset: 'utf8',
     legalComments: 'none',
+    // Sem isto o esbuild mantém o comentário que fica dentro de uma expressão (objeto, lista,
+    // argumento): "Marcar extras como pagas" num comentário de src/shared/rules/galleries.ts
+    // passava por rótulo da tela (LENTE-05 da revisão das ondas 1 a 4 da Fase 5). Os literais não
+    // mudam; o texto de JSX já é comparado com os espaços juntados.
+    minifyWhitespace: true,
   }).code;
   return withoutMetadata(code)
     .replace(JSX_COMMENT, ' ')

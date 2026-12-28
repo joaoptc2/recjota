@@ -130,7 +130,7 @@ cliente atribuído a você". As pessoas do cliente veem só o próprio cliente.
 | "Configurações" (agência, usuários, "Saúde do sistema") | sim | sim | — | — | — | — |
 | Galerias: ver, criar, enviar fotos e editadas, mudar os dados e a marca d'água | sim | sim | sim | sim | — | — |
 | Galerias: publicar, pessoas e links, PIN, reabrir a seleção, registrar escolha, encerrar, reativar e excluir | sim | sim | sim | — | — | — |
-| Galerias: "Liberar download" e "Marcar extras como pagas" | sim | sim | sim | — | — | — |
+| Galerias: "Liberar download" (o pago das extras vem do recebimento em Financeiro) | sim | sim | sim | — | — | — |
 | Galerias no portal ("Fotos"): escolher e enviar a escolha | — | — | — | — | sim | — |
 | Galerias no portal ("Fotos"): sugerir fotos para quem decide | — | — | — | — | — | sim |
 | Galerias no portal ("Fotos"): pedir ajuste numa foto | — | — | — | — | sim | sim |
@@ -702,7 +702,7 @@ pendente tem "Reenviar" e "Cancelar".
   antes da primeira vez, "ainda não rodou neste servidor"). Mais de um dia sem
   rodar vira atenção: os fees do mês e os lembretes podem não ter saído; avise
   quem cuida do servidor. "Conferência do financeiro" só aparece quando a
-  conferência achou algo ("Inconsistência no financeiro: …"): nada é corrigido
+  conferência achou algo (a linha começa com "Inconsistência no financeiro"): nada é corrigido
   sozinho; confira os títulos citados e avise quem cuida do servidor.
 - "Espaço em disco": quanto do disco do servidor está usado. Fica amarelo a
   partir de 80% e vermelho a partir de 90%, com o aviso "O disco do servidor
@@ -832,9 +832,6 @@ nota fiscal (PDF)". O link vale até 60 dias depois do vencimento.
 
 **Link do e-mail.** O aprovador também pode decidir sem entrar no portal,
 direto pelo link do e-mail (veja a [seção 9](#9-aprovação-link-por-e-mail-fila-e-portal)).
-
-**Ainda não disponível.** "Solicitações" aparece no menu com a marca "em
-breve" e ainda não abre.
 
 **Esqueceu a senha?** Na tela de entrada, use "Esqueci a senha" (veja a
 [seção 1](#1-entrar-senha-e-convite)).
@@ -1028,9 +1025,10 @@ até".
 2. A grade tem os filtros "Todas", "Destaques", "Escolhidas" e "Não
    escolhidas" (quem decide também vê "Sugeridas"). O topo mostra quantas fotos
    o pacote inclui, quantas já foram escolhidas e o prazo. Quando a galeria
-   veio de um pacote, uma faixa diz, por exemplo, "Seu pacote Essencial inclui
-   25 fotos. Cada foto extra custa R$ 60,00." (o valor total do pacote nunca
-   aparece para o cliente).
+   veio de um pacote, uma faixa diz o nome do pacote, quantas fotos ele inclui e
+   quanto custa cada foto extra (por exemplo, Seu pacote Essencial inclui 25
+   fotos. Cada foto extra custa R$ 60,00.); o valor total do pacote nunca
+   aparece para o cliente.
 3. Quem decide toca no coração da foto para incluí-la na escolha; quem só
    sugere toca para sugerir, e quem decide vê as sugestões. Tocar na foto abre
    a foto grande, com as setas para a anterior e a próxima, o X para fechar e

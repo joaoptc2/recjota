@@ -637,7 +637,7 @@ export async function getGalleryActivity(
   return {
     entries: events.map((event) => ({
       kind: event.kind,
-      label: GalleryEventKind.label(event.kind),
+      label: GalleryEventKind.activityLabel(event.kind, event.details),
       at: event.at,
       reviewerName: event.reviewerName,
       userName: event.userName,

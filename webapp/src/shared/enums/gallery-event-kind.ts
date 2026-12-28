@@ -42,7 +42,9 @@ const base = defineEnum(
     reopened: 'Seleção reaberta',
     selection_registered: 'Escolha registrada pela agência',
     released: 'Download liberado',
-    extras_paid: 'Extras marcadas como pagas',
+    // Desde a Fase 5 quem marca pago é o recebimento no financeiro (G5-D19); o evento antigo, sem
+    // `via`, mostra `legacyExtrasPaidLabel`.
+    extras_paid: 'Extras pagas no financeiro',
     downloaded_item: 'Baixou uma foto',
     zip_requested: 'Pediu o .zip',
     zip_downloaded: 'Baixou o .zip',
@@ -87,4 +89,27 @@ export const GalleryEventKind = Object.freeze({
   isSecurity(kind: GalleryEventKind): boolean {
     return SECURITY.includes(kind);
   },
+
+  /**
+   * Rótulo da linha da atividade. `extras_paid` gravado antes da Fase 5 (o botão "marcar como
+   * pagas", sem `via` nos detalhes) continua com o texto antigo; o de agora vem do recebimento no
+   * financeiro (`via: 'financeiro'`, LENTE-06 da revisão das ondas 1 a 4).
+   */
+  activityLabel(kind: GalleryEventKind, details: unknown): string {
+    if (kind === K.ExtrasPaid && !isFinanceDetails(details)) {
+      return LEGACY_EXTRAS_PAID_LABEL;
+    }
+    return base.label(kind);
+  },
 });
+
+/** Texto do `extras_paid` antigo (marcado à mão, antes do financeiro). */
+const LEGACY_EXTRAS_PAID_LABEL = 'Extras marcadas como pagas (antes do financeiro)';
+
+function isFinanceDetails(details: unknown): boolean {
+  return (
+    typeof details === 'object' &&
+    details !== null &&
+    (details as { via?: unknown }).via === 'financeiro'
+  );
+}

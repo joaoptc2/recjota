@@ -1421,10 +1421,13 @@ export const GALLERY_MESSAGES = Object.freeze({
   linkLockedAgency: 'Link bloqueado depois de 10 PINs errados.',
   lightroomCopied: (count: number) =>
     `${count === 1 ? '1 nome copiado' : `${count} nomes copiados`}. No Lightroom: Biblioteca › Filtro › Texto › Nome do arquivo › Contém, e cole.`,
+  /**
+   * Linha do comprovante quando a escolha tem `extras_paid_at` sem título no financeiro: marcada à
+   * mão antes da Fase 5 ou coberta pelo que já tinha sido pago (G5-D21). O pago de agora vem do
+   * recebimento no financeiro.
+   */
   extrasPaid: (dateLabel: string, by: string) =>
-    `Extras marcadas como pagas em ${dateLabel} por ${by}.`,
-  extrasAlreadyPaid: (dateLabel: string, by: string) =>
-    `As extras já estavam marcadas como pagas em ${dateLabel} por ${by}.`,
+    `Extras dadas como pagas em ${dateLabel} por ${by}, sem cobrança no financeiro.`,
   noExtras: 'Esta escolha não tem fotos extras.',
   reopenReasonRequired: 'Escreva o motivo (de 5 a 500 caracteres). O cliente vai ver.',
   reopened: (name: string) => `Seleção reaberta. Avisamos ${name}.`,
@@ -1437,7 +1440,7 @@ export const GALLERY_MESSAGES = Object.freeze({
   // Entrega (F.2.1-H)
   finalsMatched: (matched: number, unmatched: number) =>
     `${matched === 1 ? '1 editada pareada' : `${matched} editadas pareadas`} pelo nome.${unmatched === 0 ? '' : ` ${unmatched === 1 ? '1 sem par' : `${unmatched} sem par`}: escolha a foto de cada uma.`}`,
-  // Fase 5 (G5-D21, G5-D24): "pago" vem do financeiro; sem "Marcar extras como pagas".
+  // Fase 5 (G5-D21, G5-D24): "pago" vem do recebimento no financeiro.
   extrasUnpaid: (count: number) =>
     `${count === 1 ? '1 foto extra ainda não foi paga no financeiro' : `${count} fotos extras ainda não foram pagas no financeiro`}.`,
   releaseNeedsReason: (count: number) =>

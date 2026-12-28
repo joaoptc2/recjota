@@ -78,4 +78,18 @@ describe('GalleryEventKind', () => {
       'link_locked',
     ]);
   });
+
+  it('extras pagas: o recebimento no financeiro tem texto próprio; o evento antigo (marcado à mão) mantém o dele (LENTE-06)', () => {
+    expect(GalleryEventKind.activityLabel('extras_paid', { via: 'financeiro', round: 1 })).toBe(
+      'Extras pagas no financeiro',
+    );
+    expect(GalleryEventKind.label('extras_paid')).toBe('Extras pagas no financeiro');
+    expect(GalleryEventKind.activityLabel('extras_paid', null)).toBe(
+      'Extras marcadas como pagas (antes do financeiro)',
+    );
+    expect(GalleryEventKind.activityLabel('extras_paid', { by: 3 })).toBe(
+      'Extras marcadas como pagas (antes do financeiro)',
+    );
+    expect(GalleryEventKind.activityLabel('released', null)).toBe('Download liberado');
+  });
 });
