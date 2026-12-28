@@ -131,8 +131,25 @@ test('pedido de material: a agência monta e envia, o cliente manda a foto e o t
   await switchUser(page, admin.email);
   await expect(page).toHaveURL(/\/portal$/);
   if (isMobile(page)) {
-    // No celular o cliente chega pelo link do e-mail ou do aviso (Pedidos fica no menu de cima).
-    await page.goto('/portal/pedidos');
+    // No celular, Pedidos não cabe na barra inferior: fica no menu do cabeçalho (LENTE-04 da
+    // revisão das ondas 1 a 4), com alvo de 44 px; o menu cabe na tela e fecha quando a página
+    // nova chega.
+    await expect(
+      page.getByRole('navigation', { name: 'Navegação inferior' }).getByRole('link', {
+        name: 'Pedidos',
+      }),
+    ).toHaveCount(0);
+    const menu = page.getByTestId('portal-menu-button');
+    await waitForHydration(menu);
+    await expectTouchTarget(menu);
+    await menu.click();
+    const drawer = page.getByRole('navigation', { name: 'Menu do portal' });
+    const briefsLink = drawer.getByRole('link', { name: 'Pedidos' });
+    await expect(briefsLink).toHaveAttribute('href', '/portal/pedidos');
+    await expectTouchTarget(briefsLink);
+    await expectFitsPhone(page);
+    await briefsLink.click();
+    await expect(drawer).toBeHidden();
   } else {
     const nav = page.getByRole('navigation', { name: 'Navegação do portal' });
     await expect(nav.getByRole('link', { name: 'Pedidos' })).toHaveAttribute(

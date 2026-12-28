@@ -1643,7 +1643,9 @@ cliente pode responder pelo portal, a página diz isso: convide alguém do
 cliente ou registre o material em nome dele.
 
 **Responder (cliente).** No portal, "Pedidos" lista os pedidos abertos, com o
-que falta ("Faltam 2 de 5") e o prazo. Abrindo um pedido, cada item é um
+que falta ("Faltam 2 de 5") e o prazo. No celular, "Pedidos" fica no menu do
+cabeçalho (o ícone de três linhas, ao lado do tema), junto com Relatórios,
+Contratos e Pagamentos. Abrindo um pedido, cada item é um
 cartão:
 
 - Item de foto ou vídeo: "Enviar fotos" abre a galeria ou a câmera do

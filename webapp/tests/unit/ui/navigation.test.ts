@@ -6,6 +6,7 @@ import {
   isNavItemActive,
   PORTAL_NAV,
   portalBottomNav,
+  portalItemsOutsideBottomNav,
 } from '@/shared/navigation';
 
 describe('navegação do painel e do portal', () => {
@@ -139,6 +140,26 @@ describe('navegação do painel e do portal', () => {
     expect(portalBottomNav(onlyHomePaymentsAndContracts).map((item) => item.label)).toEqual([
       'Seu painel',
     ]);
+  });
+
+  it('no celular, Pedidos (e o que mais a barra não leva) vai para o menu do cabeçalho (LENTE-04)', () => {
+    // Aprovador com todos os módulos: a barra leva 4 itens; Pedidos, Relatórios, Contratos e
+    // Pagamentos ficam no menu do cabeçalho.
+    expect(portalItemsOutsideBottomNav(PORTAL_NAV).map((item) => item.label)).toEqual([
+      'Pagamentos',
+      'Contratos',
+      'Relatórios',
+      'Pedidos',
+    ]);
+    // Visualizador: Pedidos e Relatórios.
+    const viewer = PORTAL_NAV.filter((item) => item.key !== 'payments' && item.key !== 'contracts');
+    expect(portalItemsOutsideBottomNav(viewer).map((item) => item.label)).toEqual([
+      'Relatórios',
+      'Pedidos',
+    ]);
+    // Só "Seu painel" e Pedidos: tudo cabe na barra, o menu do cabeçalho nem aparece.
+    const onlyBriefs = PORTAL_NAV.filter((item) => item.key === 'home' || item.key === 'briefs');
+    expect(portalItemsOutsideBottomNav(onlyBriefs)).toEqual([]);
   });
 
   it('título do cabeçalho do celular = item ativo ou o texto padrão', () => {

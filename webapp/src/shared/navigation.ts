@@ -97,7 +97,10 @@ export interface NavItem {
   /** Ativo só no caminho exato (o Painel não fica ativo em /painel/clientes). */
   exact?: boolean;
   soon?: boolean;
-  /** Só no menu do topo (≥ 640 px), nunca na barra inferior do celular (decisão I2 da ESPEC). */
+  /**
+   * Só no menu do topo (≥ 640 px) e no menu do cabeçalho do celular, nunca na barra inferior
+   * (decisão I2 da ESPEC).
+   */
   menuOnly?: boolean;
 }
 
@@ -142,6 +145,19 @@ export function portalBottomNav<T extends { key: string; soon?: boolean; menuOnl
   const ready = candidates.filter((item) => item.soon !== true);
   const soon = candidates.filter((item) => item.soon === true);
   return [...ready, ...soon].slice(0, BOTTOM_NAV_SIZE);
+}
+
+/**
+ * Itens do portal que a barra inferior não mostra (celular): Pagamentos, Contratos, Relatórios e
+ * **Pedidos**. Ficam no menu do cabeçalho (ícone de menu, abaixo de 640 px), que só aparece quando
+ * esta lista não está vazia — sem ele, Pedidos não tinha caminho no celular (LENTE-04 da revisão
+ * das ondas 1 a 4 da Fase 5).
+ */
+export function portalItemsOutsideBottomNav<
+  T extends { key: string; href: string | null; soon?: boolean; menuOnly?: boolean },
+>(items: readonly T[]): T[] {
+  const bottom = new Set(portalBottomNav(items).map((item) => item.key));
+  return items.filter((item) => item.href !== null && !bottom.has(item.key));
 }
 
 /** Rótulo da tela atual para o cabeçalho do celular (item ativo ou `fallback`). */

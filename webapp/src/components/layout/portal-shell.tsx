@@ -5,7 +5,7 @@ import type { PortalNavKey } from '@/shared/navigation';
 import { ROUTES } from '@/shared/routes';
 import { readableTextColor } from '@/shared/rules/color';
 import { LogoutButton } from './logout-button';
-import { PortalBottomNav, PortalTopNav } from './portal-nav';
+import { PortalBottomNav, PortalMenuDrawer, PortalTopNav } from './portal-nav';
 import { RevealFocusedField } from './reveal-focused-field';
 import { SkipLink } from './skip-link';
 
@@ -87,6 +87,7 @@ export function PortalShell({
           </NextLink>
 
           <div className="flex items-center gap-1">
+            <PortalMenuDrawer keys={navKeys} title={clientName ?? 'Seu perfil'} />
             {/* As classes padrão (slate-500 no claro): o text-slate-400 do Laravel dá 2,56:1
                 sobre branco, abaixo dos 3:1 de componente (WCAG 1.4.11; ARQUITETURA §15). */}
             <ThemeToggle />
