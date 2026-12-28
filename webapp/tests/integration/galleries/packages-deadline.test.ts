@@ -466,7 +466,7 @@ describe('prazo vencido = link expirado (G5-D7 a G5-D9)', () => {
       lockVersion: String(before.lockVersion),
     });
     expect(result.message).toMatch(
-      /^Prazo prorrogado para [a-zé]{3}\., \d{2}\/\d{2}, 18:00\. O link voltou a abrir\. Avisamos Dra\. Ana Souza\.$/u,
+      /^Prazo prorrogado para \p{Ll}{3}\., \d{2}\/\d{2}, 18:00\. O link voltou a abrir\. Avisamos Dra\. Ana Souza\.$/u,
     );
     const after = await galleryRow(gallery.id);
     expect(after.deadlineReminderStage).toBe(0);

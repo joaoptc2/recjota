@@ -25,6 +25,7 @@ import {
   MaterialItemStatus,
   MaterialRequestStatus,
 } from '@/shared/enums';
+import { localDateIn } from '@/shared/rules/agency-time';
 import {
   createClient,
   createMediaAsset,
@@ -358,7 +359,9 @@ export async function createImageConsent(
           guardianName === undefined || guardianName === null ? null : encryptSecret(guardianName),
         purpose: 'Divulgação do tratamento nas redes da clínica.',
         channels: [ConsentChannel.Instagram],
-        signedOn: new Date().toISOString().slice(0, 10),
+        // "Hoje" no fuso padrão do cliente das fábricas (America/Sao_Paulo): a data em UTC passa à
+        // frente entre 00:00 e 03:00 UTC e a edição recusaria a assinatura "depois de hoje".
+        signedOn: localDateIn(new Date(), 'America/Sao_Paulo'),
         ...file,
         ...columns,
         clientId,

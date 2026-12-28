@@ -27,6 +27,7 @@ import {
 import { linkConsentMedia, unlinkConsentMedia } from '@/server/modules/consents/actions/links';
 import { countClientConsents, getImageConsent } from '@/server/modules/consents/queries';
 import { ApprovalStatus, PatientPresence, PostStatus, RoleName } from '@/shared/enums';
+import { localDateIn } from '@/shared/rules/agency-time';
 import { CONSENT_MESSAGES } from '@/shared/rules/consents';
 import { contextFor } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
@@ -54,7 +55,9 @@ vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHea
 
 const storage = setupTemporaryStorage('rj-autorizacoes-');
 const SECRET_NAME = 'Maria Paciente Sigilosa';
-const TODAY = new Date().toISOString().slice(0, 10);
+// "Hoje" no fuso do cliente das fábricas (America/Sao_Paulo), como o caso de uso confere: a data
+// em UTC passa à frente entre 00:00 e 03:00 UTC e a assinatura cairia "depois de hoje".
+const TODAY = localDateIn(new Date(), 'America/Sao_Paulo');
 
 function pdfBytes(extra = 0): Uint8Array<ArrayBuffer> {
   const text = `%PDF-1.4\n1 0 obj<<>>endobj\n${'%'.repeat(extra)}\ntrailer<<>>\n%%EOF\n`;
