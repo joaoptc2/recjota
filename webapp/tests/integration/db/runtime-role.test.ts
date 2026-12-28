@@ -18,8 +18,10 @@ import {
 import {
   clients,
   commercialEvents,
+  financeEntries,
   financeEvents,
   financePayments,
+  galleryEvents,
   quotes,
 } from '@/server/db/schema';
 import { QueueName } from '@/server/jobs/queues';
@@ -30,17 +32,23 @@ import {
   quoteDocumentKey,
   verifyCommercialTrail,
 } from '@/server/modules/commercial/events';
+import { registerPayment } from '@/server/modules/finance/payments';
+import { enterGallery } from '@/server/modules/galleries/access';
+import { closeGallery } from '@/server/modules/galleries/actions/lifecycle';
+import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
+import { purgeGalleryMedia } from '@/server/modules/galleries/retention';
 import { deleteClientData } from '@/server/modules/lgpd/actions/delete-client-data';
 import {
   FinanceDirection,
   FinanceEventSource,
   FinanceEventType,
+  GalleryEventKind,
   LeadStatus,
   RoleName,
 } from '@/shared/enums';
 import { FINANCE_ERASED_CLIENT_LABEL } from '@/shared/finance-view';
 import { anonymizedEntryDescription, FINANCE_LGPD_TEXT } from '@/shared/rules/finance-lgpd';
-import { contextFor } from '../../helpers/auth';
+import { contextFor, TEST_META } from '../../helpers/auth';
 import {
   type ContractBundle,
   createContract,
@@ -57,6 +65,7 @@ import {
   createClient,
   createGallery,
   createGalleryItem,
+  createGalleryReviewer,
   createGallerySubmission,
   createMediaAsset,
   createPost,
@@ -75,11 +84,13 @@ import {
   linkImageConsentMedia,
 } from '../../helpers/fase5';
 import {
+  createFinanceAccount,
   createFinanceEntry,
   createFinanceEvent,
   createFinanceInvoice,
   createFinancePayment,
 } from '../../helpers/finance';
+import { paymentInput } from '../../helpers/finance-core';
 import { sqlState } from '../../helpers/locks';
 import { captureLogger } from '../../helpers/log-capture';
 import { useInlineMail } from '../../helpers/mail';
@@ -1943,5 +1954,97 @@ describe('papel de runtime do banco (ensureRuntimeRole)', () => {
       client_id: null,
       anonymized: true,
     });
+  });
+  it('Fase 5 (G2, B.2): pelo papel do app, a escolha com extras cria o título (número e histórico), o recebimento avisa "Extras pagas", apagar as fotos da galeria encerrada passa e a exclusão LGPD do cliente leva tudo', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ownerCtx = await contextFor(owner);
+    const client = await createClient({ name: 'Clínica das Extras' });
+    const gallery = await createGallery({
+      clientId: client.id,
+      state: 'published',
+      includedCount: 1,
+      allowExtras: true,
+      extraPriceCents: 4000,
+      createdBy: owner.id,
+    });
+    const items = [
+      await createGalleryItem({
+        gallery,
+        mediaAsset: await createMediaAsset({ clientId: client.id }),
+      }),
+      await createGalleryItem({
+        gallery,
+        mediaAsset: await createMediaAsset({ clientId: client.id }),
+      }),
+    ];
+    const { token } = await createGalleryReviewer({ gallery, name: 'Dra. Bia Rocha' });
+    const account = await createFinanceAccount();
+
+    const user = `rjt_f5g2_${tag}`;
+    createdRoles.push(user);
+    const runtimeUrl = urlFor(user, randomBytes(12).toString('hex'));
+    await ensureRuntimeRole(getEnv().DATABASE_URL, runtimeUrl);
+    vi.stubEnv('DATABASE_URL', runtimeUrl);
+    resetEnvCache();
+    try {
+      const entered = await enterGallery(token as string, {}, { meta: TEST_META });
+      if (entered.kind !== 'entered') throw new Error('deveria entrar');
+      const access = {
+        kind: 'link' as const,
+        token: token as string,
+        sessionValue: entered.cookie.value,
+      };
+      let version = 0;
+      for (const item of items) {
+        version = (await setSelected(access, { itemUlid: item.ulid, selected: 'on' })).summary
+          .selectionVersion;
+      }
+      await submitSelection(
+        access,
+        { expectedSelectionVersion: String(version), acknowledgeExtras: 'on' },
+        { meta: TEST_META },
+      );
+      const [entry] = await getDb()
+        .select()
+        .from(financeEntries)
+        .where(eq(financeEntries.galleryId, gallery.id));
+      if (entry === undefined) throw new Error('título das extras');
+      expect(entry).toMatchObject({ status: 'open', amountCents: 4000 });
+      expect(entry.code).not.toBeNull();
+      await registerPayment(ownerCtx, paymentInput(entry, account));
+      const [paid] = await getDb()
+        .select()
+        .from(financeEntries)
+        .where(eq(financeEntries.id, entry.id));
+      expect(paid?.status).toBe('paid');
+      const paidEvents = await getDb()
+        .select()
+        .from(galleryEvents)
+        .where(eq(galleryEvents.galleryId, gallery.id));
+      expect(paidEvents.some((event) => event.kind === GalleryEventKind.ExtrasPaid)).toBe(true);
+
+      await closeGallery(ownerCtx, { galleryUlid: gallery.ulid });
+      const purged = await purgeGalleryMedia(ownerCtx, {
+        galleryUlid: gallery.ulid,
+        scope: 'all',
+        confirmTitle: gallery.title,
+      });
+      expect(purged.outcome.deleted).toBe(2);
+
+      await deleteClientData(ownerCtx, client.ulid, { confirmacao: client.name });
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
+    const { rows } = await getPool().query<{ client_id: string | null; anonymized: boolean }>(
+      `select client_id::text, anonymized_at is not null as anonymized from finance_entries where id in (
+         select id from finance_entries where description like 'Fotos extras%')`,
+    );
+    // O título com recebimento fica, sem o cliente (anonimizado pela 0015).
+    expect(rows).toEqual([{ client_id: null, anonymized: true }]);
+    const galleriesLeft = await getPool().query('select id from galleries where client_id = $1', [
+      client.id,
+    ]);
+    expect(galleriesLeft.rows).toHaveLength(0);
   });
 });

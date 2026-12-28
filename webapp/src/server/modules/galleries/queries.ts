@@ -22,6 +22,7 @@ import { getDb } from '@/server/db/client';
 import {
   clients,
   contracts,
+  financeEntries,
   galleries,
   galleryComments,
   galleryDownloads,
@@ -53,13 +54,18 @@ import {
 } from '@/shared/enums';
 import { GALLERY_DEADLINE_PASSED_FILTER, type GalleryStatusFilter } from '@/shared/galleries-view';
 import {
+  extrasSettled,
   GALLERY_LIMITS,
+  type GalleryExtrasState,
+  type GalleryExtrasStateInput,
   type GalleryTimeState,
+  galleryExtrasState,
   galleryHasReleased,
   galleryTimeState,
   naturalCompare,
   type WatermarkConfig,
 } from '@/shared/rules/galleries';
+import { latestSubmissionExtras } from './extras';
 import { assertClientActive, findGalleryByUlid, type GalleryRow } from './records';
 
 /**
@@ -676,6 +682,14 @@ export interface GallerySubmissionSummary {
   reopenReason: string | null;
   extrasPaidAt: Date | null;
   extrasPaidByName: string | null;
+  /**
+   * Situação das extras desta rodada (ESPEC-FASE-5, G5-D20): lida do título ligado no financeiro
+   * (`finance_entries.gallery_submission_id`); `extras_paid_at` só conta para a escolha antiga
+   * marcada paga antes da cobrança ou coberta pelo crédito (`covered`).
+   */
+  extrasState: GalleryExtrasState;
+  /** Dia do recebimento do título (`yyyy-mm-dd`), quando pago. */
+  extrasPaidOn: string | null;
 }
 
 export interface GalleryCommentRow {
@@ -704,6 +718,23 @@ export interface GallerySelectionScreen {
   itemCount: number;
 }
 
+/** Situação das extras de uma rodada pelo título ligado (G5-D20). */
+function submissionExtrasState(
+  submission: { extraCount: number; extrasPaidAt: Date | null },
+  entry: {
+    status: NonNullable<GalleryExtrasStateInput['entry']>['status'];
+    paidCents: number | bigint;
+    paidOn: string | null;
+  } | null,
+): { extrasState: GalleryExtrasState; extrasPaidOn: string | null } {
+  const extrasState = galleryExtrasState({
+    extraCount: submission.extraCount,
+    extrasPaidAt: submission.extrasPaidAt,
+    entry: entry === null ? null : { status: entry.status, paidCents: Number(entry.paidCents) },
+  });
+  return { extrasState, extrasPaidOn: extrasState === 'paid' ? (entry?.paidOn ?? null) : null };
+}
+
 /** Até onde a aba lista os pedidos de ajuste (os mais recentes primeiro dentro de cada foto). */
 export const GALLERY_COMMENTS_LIMIT = 300;
 
@@ -729,6 +760,23 @@ export async function getGallerySelection(
       ),
     )
     .orderBy(desc(gallerySubmissions.round), desc(gallerySubmissions.id));
+  // O título de cada rodada (G5-D20): só do mesmo cliente da galeria (A.9, tenancy do título).
+  const extrasEntries = await db
+    .select({
+      submissionId: financeEntries.gallerySubmissionId,
+      status: financeEntries.status,
+      paidCents: financeEntries.paidCents,
+      paidOn: financeEntries.paidOn,
+    })
+    .from(financeEntries)
+    .where(
+      and(eq(financeEntries.galleryId, gallery.id), eq(financeEntries.clientId, gallery.clientId)),
+    );
+  const entryBySubmission = new Map(
+    extrasEntries
+      .filter((entry) => entry.submissionId !== null)
+      .map((entry) => [entry.submissionId as number, entry]),
+  );
   const items = await db
     .select({
       id: galleryItems.id,
@@ -774,6 +822,7 @@ export async function getGallerySelection(
       reopenReason: submission.reopenReason,
       extrasPaidAt: submission.extrasPaidAt,
       extrasPaidByName: submission.extrasPaidAt === null ? null : paidByName,
+      ...submissionExtrasState(submission, entryBySubmission.get(submission.id) ?? null),
     })),
     selectedCount: selected,
     selectionVersion: gallery.selectionVersion,
@@ -891,16 +940,9 @@ export async function getGalleryDelivery(
         .where(eq(gallerySelectionItems.galleryId, gallery.id))
     ).map((row) => row.itemId),
   );
-  const [last] = await db
-    .select({
-      ulid: gallerySubmissions.ulid,
-      extraCount: gallerySubmissions.extraCount,
-      paidAt: gallerySubmissions.extrasPaidAt,
-    })
-    .from(gallerySubmissions)
-    .where(eq(gallerySubmissions.galleryId, gallery.id))
-    .orderBy(desc(gallerySubmissions.round))
-    .limit(1);
+  // O pago vem do financeiro (G5-D20/D21), como em `releaseDownloads`: a situação do título da
+  // última escolha (sem extras, cobertas pelo crédito ou pagas = não pede motivo).
+  const last = await latestSubmissionExtras(db, gallery);
   const [zip] = await db
     .select()
     .from(galleryDownloads)
@@ -923,7 +965,7 @@ export async function getGalleryDelivery(
     finalFilename: item.finalMediaAssetId === null ? null : (finalFilename ?? null),
     hasExternalFinal: item.externalFinalUrl !== null,
   }));
-  const extrasPaid = last !== undefined && (last.extraCount === 0 || last.paidAt !== null);
+  const extrasPaid = last !== null && extrasSettled(last.state);
   return {
     items,
     releasedCount: items.filter((item) => item.released).length,
@@ -931,8 +973,8 @@ export async function getGalleryDelivery(
     selectedUnreleased: items.filter((item) => item.selected && !item.released).length,
     allUnreleased: items.filter((item) => !item.released).length,
     extrasPaid,
-    unpaidExtras: last !== undefined && last.paidAt === null ? last.extraCount : 0,
-    lastSubmissionUlid: last?.ulid ?? null,
+    unpaidExtras: last !== null && !extrasPaid ? last.extraCount : 0,
+    lastSubmissionUlid: last?.submissionUlid ?? null,
     releaseVersion: gallery.releaseVersion,
     includedCount: gallery.includedCount,
     zip:

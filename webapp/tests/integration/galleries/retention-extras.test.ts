@@ -21,6 +21,7 @@ import {
 import { reopenSelection } from '@/server/modules/galleries/actions/review';
 import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { latestSubmissionExtras } from '@/server/modules/galleries/extras';
+import { getGalleryDelivery, getGallerySelection } from '@/server/modules/galleries/queries';
 import {
   previewGalleryRetention,
   purgeGalleryMedia,
@@ -179,6 +180,21 @@ describe('extras cobradas pelo financeiro', () => {
       );
     expect(paidEvents).toHaveLength(1);
     expect(JSON.stringify(paidEvents[0]?.details)).toContain(entry.ulid);
+  });
+
+  it('a entrega e a escolha leem o pago do financeiro (LENTE-02/SEG-03): título em aberto pede motivo; pago no financeiro, a entrega diz "pagas" e a linha da escolha também', async () => {
+    const s = await selectionScenario(1);
+    const ctx = await contextFor(s.owner);
+    const before = await getGalleryDelivery(ctx, s.gallery.ulid);
+    expect(before).toMatchObject({ extrasPaid: false, unpaidExtras: 1 });
+    const [entry] = await entriesOf(s.gallery.id);
+    if (entry === undefined) throw new Error('título');
+    await registerPayment(ctx, paymentInput(entry, await createFinanceAccount()));
+    const after = await getGalleryDelivery(ctx, s.gallery.ulid);
+    expect(after).toMatchObject({ extrasPaid: true, unpaidExtras: 0 });
+    // `extras_paid_at` continua nulo: o pago vem só do título (G5-D20, nada é gravado de volta).
+    const selection = await getGallerySelection(ctx, s.gallery.ulid);
+    expect(selection.submissions[0]).toMatchObject({ extrasState: 'paid' });
   });
 
   it('sem extra não cria título; a escolha dentro do pacote não passa pelo financeiro', async () => {

@@ -34,7 +34,7 @@ function photos(count: number): string {
   return count === 1 ? '1 foto' : `${count} fotos`;
 }
 
-/** "Dra. Ana enviou 27 fotos em 22/12 às 14:03 · 25 incluídas + 2 extras (R$ 80,00) · extras não pagas". */
+/** "Dra. Ana enviou 27 fotos em 22/12 às 14:03 · 25 incluídas + 2 extras (R$ 80,00) · extras em aberto no financeiro". */
 function submissionLine(submission: GallerySubmissionSummary, timeZone: string): string {
   const when = formatIn(submission.submittedAt, "dd/MM 'às' HH:mm", timeZone);
   const who =
@@ -50,19 +50,50 @@ function submissionLine(submission: GallerySubmissionSummary, timeZone: string):
         : `${included} incluídas`,
     );
   }
-  if (submission.extraCount > 0) {
-    parts.push(
-      submission.extrasPaidAt === null
-        ? 'extras não pagas'
-        : `extras pagas em ${formatIn(submission.extrasPaidAt, 'dd/MM', timeZone)}${submission.extrasPaidByName === null ? '' : ` por ${submission.extrasPaidByName}`}`,
-    );
+  const extras = extrasLabel(submission, timeZone);
+  if (extras !== null) {
+    parts.push(extras);
   }
   return parts.join(' · ');
 }
 
+/** "dd/mm" de uma data `yyyy-mm-dd` (dia do recebimento no financeiro). */
+function dayMonth(isoDate: string): string {
+  const [, month = '', day = ''] = isoDate.split('-');
+  return `${day}/${month}`;
+}
+
+/**
+ * Situação das extras da rodada (ESPEC-FASE-5, G5-D20): o "pago" vem do título no financeiro.
+ * `covered` com data e sem título é a escolha antiga marcada paga antes da cobrança (legado) ou a
+ * coberta pelo que já foi pago.
+ */
+function extrasLabel(submission: GallerySubmissionSummary, timeZone: string): string | null {
+  switch (submission.extrasState) {
+    case 'paid':
+      return submission.extrasPaidOn === null
+        ? 'extras pagas no financeiro'
+        : `extras pagas no financeiro em ${dayMonth(submission.extrasPaidOn)}`;
+    case 'partial':
+      return 'extras pagas em parte no financeiro';
+    case 'open':
+      return 'extras em aberto no financeiro';
+    case 'canceled':
+      return 'cobrança das extras cancelada no financeiro';
+    case 'not_billed':
+      return 'extras sem cobrança no financeiro';
+    case 'covered':
+      return submission.extrasPaidAt === null
+        ? 'extras cobertas'
+        : `extras cobertas em ${formatIn(submission.extrasPaidAt, 'dd/MM', timeZone)}${submission.extrasPaidByName === null ? '' : ` por ${submission.extrasPaidByName}`}`;
+    default:
+      return null;
+  }
+}
+
 /**
  * Aba **Escolha** (F.2.1-G): a escolha recebida ("Dra. Ana enviou 27 fotos em 22/12 às 14:03 · 25
- * incluídas + 2 extras (R$ 80,00) · extras não pagas"), **Copiar nomes para o Lightroom**,
+ * incluídas + 2 extras (R$ 80,00) · extras em aberto no financeiro"), **Copiar nomes para o Lightroom**,
  * **Baixar CSV**, **Ver comprovante**, a cobrança das extras no financeiro ("Cobrança 2026/0123 · Em
  * aberto · vence 29/12", **Ver no financeiro**, **Lançar cobrança no financeiro**), **Reabrir seleção** (motivo
  * que o cliente vê e novo prazo opcional), **Registrar escolha pela agência** (para a escolha que
