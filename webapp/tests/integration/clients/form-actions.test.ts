@@ -135,6 +135,7 @@ describe('funções para Server Actions (clientes, configurações e equipe)', (
     expect(await changeUserRoleAction(criador.ulid, form({ role: 'gestor' }))).toEqual({
       ok: true,
       message: 'Carla agora é Gestor de contas.',
+      data: { reviewHref: null },
     });
     expect(await linkUserToClientAction(client.ulid, form({ userUlid: criador.ulid }))).toEqual({
       ok: true,

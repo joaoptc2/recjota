@@ -174,6 +174,7 @@ describe('clientes: lista e detalhe', () => {
     expect(detail.permissions).toEqual({
       update: true,
       delete: true,
+      export: true,
       editSettings: true,
       manageTeam: true,
     });
@@ -199,12 +200,14 @@ describe('clientes: lista e detalhe', () => {
     expect((await getClientDetail(await contextFor(criador), client.ulid)).permissions).toEqual({
       update: false,
       delete: false,
+      export: false,
       editSettings: false,
       manageTeam: false,
     });
     expect((await getClientDetail(await contextFor(gestor), client.ulid)).permissions).toEqual({
       update: true,
       delete: false,
+      export: true,
       editSettings: true,
       manageTeam: true,
     });
