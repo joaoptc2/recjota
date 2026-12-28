@@ -57,19 +57,24 @@ function RetentionCard({ admin }: { admin: GalleryAdmin }) {
       >
         {retention.line}
       </p>
-      {admin.can.purge && !fullyPurged ? (
-        <div className="flex flex-wrap gap-2">
-          <ActionButton
-            action={guardarAteEuExcluir.bind(null, gallery.ulid, !retention.hold)}
-            className=""
-          >
-            {retention.hold ? 'Desligar Guardar até eu excluir' : 'Guardar até eu excluir'}
-          </ActionButton>
+      {admin.can.purge ? (
+        // A mesma árvore antes e depois de apagar: o diálogo fica montado (só o botão some) para o
+        // aviso "N fotos apagadas do servidor." chegar ao topo junto com a página relida.
+        <div className={fullyPurged ? 'contents' : 'flex flex-wrap gap-2'}>
+          {!fullyPurged && (
+            <ActionButton
+              action={guardarAteEuExcluir.bind(null, gallery.ulid, !retention.hold)}
+              className=""
+            >
+              {retention.hold ? 'Desligar Guardar até eu excluir' : 'Guardar até eu excluir'}
+            </ActionButton>
+          )}
           {closed && (
             <ActionFormDialog
               triggerLabel="Apagar fotos agora"
               triggerVariant="danger"
               triggerClassName=""
+              hideTrigger={fullyPurged}
               title="Apagar fotos agora"
               description={GALLERY_MESSAGES.purgeWarning}
               action={apagarFotosAgora.bind(null, gallery.ulid)}
@@ -104,7 +109,6 @@ function RetentionCard({ admin }: { admin: GalleryAdmin }) {
           )}
         </div>
       ) : (
-        !admin.can.purge &&
         !fullyPurged && (
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Para guardar ou apagar as fotos desta galeria, peça ao proprietário ou a um admin.

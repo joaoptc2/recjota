@@ -1,7 +1,7 @@
 'use client';
 
 import NextLink from 'next/link';
-import { type ChangeEvent, useEffect, useRef, useState, useTransition } from 'react';
+import { type ChangeEvent, Fragment, useEffect, useRef, useState, useTransition } from 'react';
 import {
   type GalleryFormState,
   previaTempoDeGuarda,
@@ -211,6 +211,13 @@ const RetentionForm = withActionConnection(function RetentionForm({
   }
 
   const ackErrors = fieldErrors(state, A.acknowledge);
+  // O React limpa os campos do formulário depois da ação: na recusa, eles voltam com o que foi
+  // enviado (como no ActionForm); no sucesso, com a regra salva.
+  const failedValues = state !== null && !state.ok ? state.values : undefined;
+  const sent = failedValues ?? connected.draft ?? undefined;
+  const rawValue = sent?.[A.rawMonths] ?? optionOf(rawMonths);
+  const deliveredValue = sent?.[A.deliveredMonths] ?? optionOf(deliveredMonths);
+  const formKey = JSON.stringify([sent ?? state?.ok ?? 0, rawMonths, deliveredMonths]);
   const rawId = 'guarda-brutos';
   const deliveredId = 'guarda-entregues';
   const ackId = 'guarda-entendi';
@@ -229,45 +236,47 @@ const RetentionForm = withActionConnection(function RetentionForm({
         fields={[A.rawMonths, A.deliveredMonths, A.acknowledge]}
         className=""
       />
-      <Field
-        id={rawId}
-        label="Fotos que não foram entregues (brutos e não escolhidas)"
-        errors={fieldErrors(state, A.rawMonths)}
-      >
-        <Select
-          name={A.rawMonths}
-          defaultValue={optionOf(rawMonths)}
-          onChange={refreshPreview}
-          className="w-full"
-          {...fieldA11y(rawId, fieldErrors(state, A.rawMonths))}
+      <Fragment key={formKey}>
+        <Field
+          id={rawId}
+          label="Fotos que não foram entregues (brutos e não escolhidas)"
+          errors={fieldErrors(state, A.rawMonths)}
         >
-          {MONTH_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field
-        id={deliveredId}
-        label="Fotos entregues ao cliente"
-        errors={fieldErrors(state, A.deliveredMonths)}
-        hint="Os prazos contam a partir do encerramento da galeria. Nunca sai foto usada em post."
-      >
-        <Select
-          name={A.deliveredMonths}
-          defaultValue={optionOf(deliveredMonths)}
-          onChange={refreshPreview}
-          className="w-full"
-          {...fieldA11y(deliveredId, fieldErrors(state, A.deliveredMonths))}
+          <Select
+            name={A.rawMonths}
+            defaultValue={rawValue}
+            onChange={refreshPreview}
+            className="w-full"
+            {...fieldA11y(rawId, fieldErrors(state, A.rawMonths))}
+          >
+            {MONTH_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          id={deliveredId}
+          label="Fotos entregues ao cliente"
+          errors={fieldErrors(state, A.deliveredMonths)}
+          hint="Os prazos contam a partir do encerramento da galeria. Nunca sai foto usada em post."
         >
-          {MONTH_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
-      </Field>
+          <Select
+            name={A.deliveredMonths}
+            defaultValue={deliveredValue}
+            onChange={refreshPreview}
+            className="w-full"
+            {...fieldA11y(deliveredId, fieldErrors(state, A.deliveredMonths))}
+          >
+            {MONTH_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </Fragment>
       <input type="hidden" name={A.confirmCount} value={preview?.count ?? ''} />
       <p
         role="status"
