@@ -582,6 +582,9 @@ describe('limpeza diária', () => {
       events: 2,
       folders: 1,
       zipFiles: 1,
+      mediaPurged: 0,
+      purgedPhotos: 0,
+      purgeRetried: 0,
     });
     const [purged] = await getDb().select().from(galleryItems).where(eq(galleryItems.id, item.id));
     expect(purged).toMatchObject({
@@ -611,6 +614,9 @@ describe('limpeza diária', () => {
       events: 0,
       folders: 0,
       zipFiles: 0,
+      mediaPurged: 0,
+      purgedPhotos: 0,
+      purgeRetried: 0,
     });
   });
 });
@@ -664,6 +670,7 @@ describe('lista do posts:before-restore pendente', () => {
       closed: 0,
       zipsExpired: 0,
       proofsRequeued: 0,
+      purgeNotices: 0,
     });
     expect(capture.text()).toContain('Rotina das galerias parada');
     expect(mailsTo('ana@clinica.test')).toEqual([]);

@@ -23,10 +23,13 @@ import { dbClock, type RequestEvidence, requestEvidence } from '@/server/lib/evi
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { displayTimezone } from '@/server/modules/clients/queries';
+import { billGalleryExtrasOrUnavailable } from '@/server/modules/finance/from-gallery';
 import { publishingManagersAndAuthor } from '@/server/modules/notifications/recipients';
 import { insertNotification } from '@/server/modules/notifications/records';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import {
+  AppModule,
+  FinanceEventSource,
   GalleryCommentShortcut,
   GalleryEventKind,
   GalleryReviewerRole,
@@ -84,6 +87,16 @@ import { transitionGallery } from '../transition';
  *
  * Os corações não viram evento (a trilha guarda o envio).
  */
+
+/**
+ * Quem aparece no histórico do financeiro quando a escolha do cliente gera a cobrança das extras:
+ * sem nome de pessoa (o histórico sobrevive à exclusão LGPD do cliente).
+ */
+const GALLERY_CLIENT_FINANCE_ACTOR = Object.freeze({
+  userUlid: null,
+  label: 'Escolha enviada na galeria',
+  source: FinanceEventSource.Galeria,
+});
 
 export interface SelectionOptions {
   now?: Date;
@@ -615,6 +628,12 @@ export async function submitSelection(
     if (submission === undefined) {
       throw new Error('O comprovante da escolha não foi gravado.');
     }
+    // ESPEC-FASE-5, G.4: as extras viram título a receber na mesma transação; falha desfaz o envio.
+    await billGalleryExtrasOrUnavailable(
+      tx,
+      { gallery, submission, actor: GALLERY_CLIENT_FINANCE_ACTOR, userId: null },
+      'client',
+    );
     const after = await transitionGallery(tx, gallery, GalleryStatus.Submitted, {
       submittedAt,
       lastActivityAt: submittedAt,
@@ -627,7 +646,12 @@ export async function submitSelection(
       meta,
       details: { items: entries.length, extras: extras.extras, round: after.round },
     });
-    const team = await publishingManagersAndAuthor(tx, after.clientId, after.createdBy);
+    const team = await publishingManagersAndAuthor(
+      tx,
+      after.clientId,
+      after.createdBy,
+      AppModule.Galerias,
+    );
     for (const person of team) {
       await insertNotification(tx, NotificationType.GallerySelectionSubmitted, person.id, {
         client_ulid: actor.client.ulid,

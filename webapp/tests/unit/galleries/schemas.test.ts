@@ -3,6 +3,7 @@ import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import {
   addItemsFromLibrarySchema,
   agencyWatermarkDefaultSchema,
+  billLegacyExtrasSchema,
   commentOnItemSchema,
   deleteGallerySchema,
   enterGallerySchema,
@@ -10,10 +11,12 @@ import {
   externalFinalUrlSchema,
   galleryCreateSchema,
   gallerySettingsSchema,
-  markExtrasPaidSchema,
+  purgeGalleryMediaSchema,
   registerSelectionSchema,
   releaseDownloadsSchema,
   reopenSelectionSchema,
+  saveExtrasBillingSchema,
+  saveGalleryRetentionSchema,
   saveGalleryReviewerSchema,
   saveGalleryWatermarkSchema,
   setItemFinalSchema,
@@ -432,9 +435,23 @@ describe('escolha recebida e entrega', () => {
     );
   });
 
-  it('extras pagas: observação opcional até 300', () => {
-    expect(markExtrasPaidSchema.parse({ submissionUlid: U1, note: '' }).note).toBeNull();
-    expect(markExtrasPaidSchema.parse({ submissionUlid: U1, note: ' Pix ' }).note).toBe('Pix');
+  it('tempo de guarda e extras (G2): meses da lista ou "Até eu excluir"; vencimento de 0 a 60', () => {
+    expect(saveGalleryRetentionSchema.parse({ rawMonths: '', deliveredMonths: '6' })).toMatchObject(
+      {
+        rawMonths: null,
+        deliveredMonths: 6,
+        confirmCount: null,
+        acknowledge: false,
+      },
+    );
+    expect(saveGalleryRetentionSchema.safeParse({ rawMonths: '5' }).success).toBe(false);
+    expect(saveExtrasBillingSchema.parse({ dueDays: '0' }).dueDays).toBe(0);
+    expect(saveExtrasBillingSchema.safeParse({ dueDays: '61' }).success).toBe(false);
+    expect(
+      purgeGalleryMediaSchema.safeParse({ galleryUlid: U1, scope: 'tudo', confirmTitle: 'x' })
+        .success,
+    ).toBe(false);
+    expect(billLegacyExtrasSchema.parse({ submissionUlid: U1 }).submissionUlid).toBe(U1);
   });
 
   it('liberar: "items" exige fotos; motivo opcional de 3 a 300; versão obrigatória', () => {

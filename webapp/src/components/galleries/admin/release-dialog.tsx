@@ -38,6 +38,11 @@ export interface ReleaseFacts {
   extrasPaid: boolean;
   unpaidExtras: number;
   lastSubmissionUlid: string | null;
+  /**
+   * A situação da cobrança das extras no financeiro ("Cobrança 2026/0123 · Em aberto · vence
+   * 29/12"), ESPEC-FASE-5 G.5; `null` sem cobrança.
+   */
+  extrasSituation?: string | null;
   releaseVersion: number;
   /** As fotos ainda não liberadas (para "Escolher quais liberar"). */
   unreleased: readonly ReleaseItemOption[];
@@ -47,7 +52,7 @@ export interface ReleaseFacts {
  * **Liberar download** (F.2.1-H): (•) "As escolhidas (27)"; ( ) "Todas as fotos da galeria (300)";
  * ( ) "Escolher quais liberar". Quando a liberação passa do pacote com extras não pagas
  * (`releaseCheck`, a mesma regra do caso de uso), aparece "2 fotos extras ainda não foram
- * marcadas como pagas." com **Marcar extras como pagas e liberar**, **Liberar sem pagamento**
+ * pagas no financeiro." com a situação da cobrança e **Liberar sem esperar o pagamento**
  * (pede o motivo, registrado) e **Cancelar**. A versão da liberação vai junto: se outra pessoa
  * liberou enquanto o diálogo estava aberto, a recusa pede para conferir de novo.
  */
@@ -226,21 +231,12 @@ const ReleaseForm = withActionConnection(function ReleaseForm({
           data-testid="release-unpaid"
         >
           <p className="font-medium">{GALLERY_MESSAGES.extrasUnpaid(check.extraCount)}</p>
-          {facts.lastSubmissionUlid !== null && facts.unpaidExtras > 0 && (
-            <div>
-              <SubmitButton
-                variant="primary"
-                name={A.markPaid}
-                value={facts.lastSubmissionUlid}
-                pendingLabel="Liberando…"
-              >
-                Marcar extras como pagas e liberar
-              </SubmitButton>
-            </div>
+          {facts.extrasSituation !== null && facts.extrasSituation !== undefined && (
+            <p data-testid="release-extras-situation">{facts.extrasSituation}</p>
           )}
           <div className="flex min-w-0 flex-col gap-1">
             <label htmlFor={reasonId} className="label">
-              Motivo para liberar sem pagamento (fica registrado)
+              Motivo para liberar sem esperar o pagamento (fica registrado)
             </label>
             <Textarea
               id={reasonId}
@@ -270,7 +266,7 @@ const ReleaseForm = withActionConnection(function ReleaseForm({
           pendingLabel="Liberando…"
           disabled={toRelease === 0}
         >
-          {check.kind === 'needs_reason' ? 'Liberar sem pagamento' : 'Liberar download'}
+          {check.kind === 'needs_reason' ? 'Liberar sem esperar o pagamento' : 'Liberar download'}
         </SubmitButton>
       </div>
     </form>

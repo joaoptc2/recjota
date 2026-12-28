@@ -16,6 +16,7 @@ import {
   gallerySubmissions,
 } from '@/server/db/schema';
 import { ConflictError, ForbiddenError, ValidationError } from '@/server/lib/errors';
+import { billLegacyGalleryExtras } from '@/server/modules/finance/from-gallery';
 import { enterGallery } from '@/server/modules/galleries/access';
 import {
   releaseDownloads,
@@ -23,7 +24,6 @@ import {
   setItemFinal,
 } from '@/server/modules/galleries/actions/release';
 import {
-  markExtrasPaid,
   registerSelectionOnBehalf,
   reopenSelection,
   replyToGalleryComment,
@@ -299,15 +299,16 @@ describe('revisão e entrega pela agência', () => {
       .from(gallerySubmissions)
       .where(eq(gallerySubmissions.galleryId, s.gallery.id));
     if (submission === undefined) throw new Error('comprovante');
-    await markExtrasPaid(ctx, { submissionUlid: submission.ulid, note: 'Pix' });
-    const twice = await markExtrasPaid(ctx, { submissionUlid: submission.ulid }).catch(
+    // ESPEC-FASE-5, G.4: a escolha com extras já nasceu com o título a receber; "Marcar extras
+    // como pagas" saiu e "Lançar cobrança no financeiro" recusa a escolha que já tem cobrança.
+    const twice = await billLegacyGalleryExtras(ctx, { submissionUlid: submission.ulid }).catch(
       (error: unknown) => error,
     );
     expect(twice).toBeInstanceOf(ConflictError);
-    expect((twice as Error).message).toMatch(/já estavam marcadas como pagas/);
+    expect((twice as Error).message).toMatch(/já tem cobrança no financeiro/);
     const portal = await createUser({ role: RoleName.ClientAdmin, clients: [s.client] });
     await expect(
-      markExtrasPaid(await contextFor(portal), { submissionUlid: submission.ulid }),
+      billLegacyGalleryExtras(await contextFor(portal), { submissionUlid: submission.ulid }),
     ).rejects.toBeInstanceOf(ForbiddenError);
   });
 

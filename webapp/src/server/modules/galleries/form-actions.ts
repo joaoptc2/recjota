@@ -3,6 +3,7 @@ import { getRequestContext } from '@/server/authz/context';
 import { getDb } from '@/server/db/client';
 import { type ActionResult, actionFailure, formFields, formText } from '@/server/lib/action-result';
 import { ValidationError } from '@/server/lib/errors';
+import { billLegacyGalleryExtras } from '@/server/modules/finance/from-gallery';
 import { getAgencyBranding } from '@/server/modules/settings/agency';
 import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { withPanelNotice } from '@/shared/panel-notices';
@@ -29,7 +30,6 @@ import { revealGalleryPin, setGalleryPin } from './actions/pin';
 import { publishGallery } from './actions/publish';
 import { releaseDownloads, setExternalFinalUrl, setItemFinal } from './actions/release';
 import {
-  markExtrasPaid,
   registerSelectionOnBehalf,
   reopenSelection,
   replyToGalleryComment,
@@ -49,6 +49,13 @@ import { requestGalleryZip } from './downloads';
 import { getLightroomNames } from './export';
 import { galleryPasteCandidates } from './queries';
 import { assertClientActive, findReviewerByUlid } from './records';
+import {
+  previewGalleryRetention,
+  purgeGalleryMedia,
+  saveExtrasBilling,
+  saveGalleryRetention,
+  setGalleryRetentionHold,
+} from './retention';
 import { saveAgencyWatermarkDefault } from './watermark-settings';
 
 /**
@@ -438,12 +445,15 @@ export async function extendSelectionDeadlineAction(
   }
 }
 
-/** "Excluir galeria" (título digitado): no sucesso, a lista do cliente com o aviso. */
+/**
+ * "Excluir galeria" (título digitado; com "Apagar também da biblioteca as fotos que não estão em
+ * post", as fotos saem do servidor na mesma transação): no sucesso, a lista com o aviso.
+ */
 export async function deleteGalleryAction(
   galleryUlid: string,
   formData: FormData,
 ): Promise<ActionResult> {
-  const fields = formFields(formData, [A.confirmTitle]);
+  const fields = formFields(formData, [A.confirmTitle, A.alsoPurgeMedia]);
   try {
     const ctx = await getRequestContext();
     await deleteGallery(ctx, { galleryUlid, ...fields });
@@ -508,11 +518,11 @@ export async function registerSelectionAction(
   }
 }
 
-/** "Marcar extras como pagas". */
-export async function markExtrasPaidAction(submissionUlid: string): Promise<ActionResult> {
+/** "Lançar cobrança no financeiro" (escolha antiga com extras e sem título, ESPEC-FASE-5 G.4). */
+export async function billLegacyExtrasAction(submissionUlid: string): Promise<ActionResult> {
   try {
     const ctx = await getRequestContext();
-    return success((await markExtrasPaid(ctx, { submissionUlid })).message);
+    return success((await billLegacyGalleryExtras(ctx, { submissionUlid })).message);
   } catch (error) {
     return actionFailure(error);
   }
@@ -570,26 +580,17 @@ export async function resolveCommentAction(
 // Entrega
 
 /**
- * "Liberar download": escolhidas, todas ou as marcadas; com `markPaid` ("Marcar extras como pagas
- * e liberar"), marca as extras da última escolha antes; o motivo de liberar sem pagamento vai
- * junto quando a regra das extras não fecha.
+ * "Liberar download": escolhidas, todas ou as marcadas; o motivo de liberar sem esperar o pagamento
+ * vai junto quando as extras não estão pagas no financeiro ("Marcar extras como pagas e liberar"
+ * saiu: quem marca pago é o recebimento no financeiro, ESPEC-FASE-5 G5-D19).
  */
 export async function releaseDownloadsAction(
   galleryUlid: string,
   formData: FormData,
 ): Promise<ActionResult> {
-  const fields = formFields(formData, [
-    A.scope,
-    A.unpaidReason,
-    A.expectedReleaseVersion,
-    A.markPaid,
-  ]);
+  const fields = formFields(formData, [A.scope, A.unpaidReason, A.expectedReleaseVersion]);
   try {
     const ctx = await getRequestContext();
-    const submissionUlid = fields.markPaid?.trim();
-    if (submissionUlid) {
-      await markExtrasPaid(ctx, { submissionUlid });
-    }
     const result = await releaseDownloads(ctx, {
       galleryUlid,
       scope: fields.scope,
@@ -637,5 +638,85 @@ export async function requestGalleryZipAction(galleryUlid: string): Promise<Acti
     return success((await requestGalleryZip({ kind: 'session', ctx, galleryUlid })).message);
   } catch (error) {
     return actionFailure(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tempo de guarda e extras pelo financeiro (ESPEC-FASE-5, G.4; trilha G2)
+
+/** Prévia do tempo de guarda (sem gravar): quantas galerias apagam e quando. */
+export async function previewGalleryRetentionAction(
+  formData: FormData,
+): Promise<ActionResult<{ count: number; firstLabel: string | null; confirmCount: number }>> {
+  const fields = formFields(formData, [A.rawMonths, A.deliveredMonths]);
+  try {
+    const ctx = await getRequestContext();
+    const preview = await previewGalleryRetention(ctx, fields);
+    return success(preview.message, {
+      count: preview.count,
+      firstLabel: preview.firstLabel,
+      confirmCount: preview.count,
+    });
+  } catch (error) {
+    return actionFailure(error, { values: values(fields) });
+  }
+}
+
+/** "Salvar tempo de guarda": a regra, a contagem conferida e "Entendi que as fotos apagadas não voltam." */
+export async function saveGalleryRetentionAction(formData: FormData): Promise<ActionResult> {
+  const fields = formFields(formData, [
+    A.rawMonths,
+    A.deliveredMonths,
+    A.confirmCount,
+    A.acknowledge,
+  ]);
+  try {
+    const ctx = await getRequestContext();
+    return success((await saveGalleryRetention(ctx, fields)).message);
+  } catch (error) {
+    return actionFailure(error, { values: values(fields) });
+  }
+}
+
+/** "Fotos extras": vencimento da cobrança em dias depois da escolha. */
+export async function saveExtrasBillingAction(formData: FormData): Promise<ActionResult> {
+  const fields = formFields(formData, [A.dueDays]);
+  try {
+    const ctx = await getRequestContext();
+    return success((await saveExtrasBilling(ctx, fields)).message);
+  } catch (error) {
+    return actionFailure(error, { values: values(fields) });
+  }
+}
+
+/** "Guardar até eu excluir" ligado (`hold = true`) ou desligado. */
+export async function setRetentionHoldAction(
+  galleryUlid: string,
+  hold: boolean,
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    return success((await setGalleryRetentionHold(ctx, { galleryUlid, hold })).message);
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** "Apagar fotos agora" (galeria encerrada, título digitado, o que apagar). */
+export async function purgeGalleryMediaAction(
+  galleryUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const fields = formFields(formData, [A.purgeScope, A.confirmTitle]);
+  try {
+    const ctx = await getRequestContext();
+    const result = await purgeGalleryMedia(ctx, {
+      galleryUlid,
+      scope: fields.purgeScope,
+      confirmTitle: fields.confirmTitle,
+    });
+    return success(result.message);
+  } catch (error) {
+    return actionFailure(error, { values: values(fields) });
   }
 }

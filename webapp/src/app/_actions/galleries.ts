@@ -5,14 +5,16 @@ import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/server/lib/action-result';
 import {
   addItemsFromLibraryAction,
+  billLegacyExtrasAction,
   closeGalleryAction,
   createGalleryAction,
   deleteGalleryAction,
   extendSelectionDeadlineAction,
   issueReviewerLinkAction,
   lightroomNamesAction,
-  markExtrasPaidAction,
+  previewGalleryRetentionAction,
   publishGalleryAction,
+  purgeGalleryMediaAction,
   reactivateGalleryAction,
   registerSelectionAction,
   releaseDownloadsAction,
@@ -27,12 +29,15 @@ import {
   reviewerWhatsAppAction,
   revokeReviewerLinkAction,
   saveAgencyWatermarkDefaultAction,
+  saveExtrasBillingAction,
+  saveGalleryRetentionAction,
   saveGalleryReviewerAction,
   saveGalleryWatermarkAction,
   setExternalFinalUrlAction,
   setGalleryPinAction,
   setItemFinalAction,
   setItemHighlightAction,
+  setRetentionHoldAction,
   unlockReviewerLinkAction,
   updateGallerySettingsAction,
 } from '@/server/modules/galleries/form-actions';
@@ -236,8 +241,9 @@ export async function registrarEscolhaPelaAgencia(
   return result;
 }
 
-export async function marcarExtrasPagas(submissionUlid: string) {
-  const result = await markExtrasPaidAction(submissionUlid);
+/** "Lançar cobrança no financeiro" (escolha antiga com extras e sem título). */
+export async function lancarCobrancaDasExtras(submissionUlid: string) {
+  const result = await billLegacyExtrasAction(submissionUlid);
   refresh();
   return result;
 }
@@ -334,4 +340,47 @@ export async function enviarEscolhaNoPortal(
 
 export async function baixarTodasNoPortal(galleryUlid: string) {
   return requestZipAction(portal(galleryUlid));
+}
+
+// ---------------------------------------------------------------------------
+// Tempo de guarda e extras pelo financeiro (ESPEC-FASE-5, G.4)
+
+/** Prévia do tempo de guarda (lê, não grava; não relê a página). */
+export async function previaTempoDeGuarda(formData: FormData) {
+  return previewGalleryRetentionAction(formData);
+}
+
+export async function salvarTempoDeGuarda(
+  _previous: GalleryFormState,
+  formData: FormData,
+): Promise<GalleryFormState> {
+  const result = await saveGalleryRetentionAction(formData);
+  refresh();
+  return result;
+}
+
+export async function salvarVencimentoDasExtras(
+  _previous: GalleryFormState,
+  formData: FormData,
+): Promise<GalleryFormState> {
+  const result = await saveExtrasBillingAction(formData);
+  refresh();
+  return result;
+}
+
+/** "Guardar até eu excluir" (ligar ou desligar). */
+export async function guardarAteEuExcluir(galleryUlid: string, hold: boolean) {
+  const result = await setRetentionHoldAction(galleryUlid, hold);
+  refresh();
+  return result;
+}
+
+export async function apagarFotosAgora(
+  galleryUlid: string,
+  _previous: GalleryFormState,
+  formData: FormData,
+): Promise<GalleryFormState> {
+  const result = await purgeGalleryMediaAction(galleryUlid, formData);
+  refresh();
+  return result;
 }

@@ -2,6 +2,8 @@ import 'server-only';
 import { and, eq, sql } from 'drizzle-orm';
 import { auditWebappChange } from '@/server/audit/webapp';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
+import { galleryPolicy } from '@/server/authz/policies';
+import { assertCan } from '@/server/authz/policy';
 import { getDb, withTransaction } from '@/server/db/client';
 import { galleries } from '@/server/db/schema';
 import { ConflictError, ValidationError } from '@/server/lib/errors';
@@ -17,7 +19,11 @@ import {
 } from '@/shared/enums';
 import { galleryDueDateTimeLabel } from '@/shared/galleries-view';
 import { formatIn } from '@/shared/rules/datetime';
-import { GALLERY_MESSAGES, galleryDatesProblems } from '@/shared/rules/galleries';
+import {
+  GALLERY_MESSAGES,
+  galleryDatesProblems,
+  galleryPurgeDates,
+} from '@/shared/rules/galleries';
 import {
   deleteGallerySchema,
   extendDeadlineSchema,
@@ -28,6 +34,13 @@ import { recordGalleryActivity, recordGalleryEvent } from '../activity';
 import { audienceLabel, galleryAudience, sendAudienceMail } from '../notify';
 import { enqueueGalleryProofs, galleryStorageFolder, itemsNeedingProof } from '../proofs';
 import { assertClientActive, type GalleryRow, lockGallery } from '../records';
+import {
+  assertReactivatable,
+  type PurgeOutcome,
+  purgeGalleryMediaInTx,
+  removePurgedFiles,
+} from '../retention';
+import { readRetentionRuleLocked } from '../retention-settings';
 import { transitionGallery } from '../transition';
 import {
   clientTimeZone,
@@ -54,12 +67,16 @@ export async function closeGallery(
   const found = await galleryForAction(ctx, data.galleryUlid, 'share');
   const actor = requireContextUser(ctx);
   const gallery = await withTransaction(async (tx) => {
+    // ESPEC-FASE-5, G.4: a regra do tempo de guarda é lida (FOR SHARE) antes de travar a galeria.
+    const rule = await readRetentionRuleLocked(tx, 'share');
     const before = await lockGallery(tx, found.id);
     await assertClientActive(tx, before.clientId);
     const after = await transitionGallery(tx, before, GalleryStatus.Closed, {
       statusBeforeClose: before.status,
       closedAt: now,
       closedReason: GalleryClosedReason.Agency,
+      ...galleryPurgeDates({ closedAt: now, hold: before.retentionHold, rule, floorFrom: now }),
+      purgeNoticeStage: 0,
     });
     await recordGalleryEvent(tx, {
       gallery: after,
@@ -97,6 +114,8 @@ export async function reactivateGallery(
   const gallery = await withTransaction(async (tx) => {
     const before = await lockGallery(tx, found.id);
     const client = await assertClientActive(tx, before.clientId);
+    // ESPEC-FASE-5, G5-D17: com fotos apagadas pelo tempo de guarda (ou à mão) não reativa.
+    await assertReactivatable(tx, before);
     const timeZone = clientTimeZone(client);
     const expiresAt =
       data.expiresOn === null ? before.expiresAt : expiresAtFromDay(data.expiresOn, timeZone);
@@ -125,6 +144,9 @@ export async function reactivateGallery(
         statusBeforeClose: null,
         closedAt: null,
         closedReason: null,
+        rawPurgeAfter: null,
+        deliveredPurgeAfter: null,
+        purgeNoticeStage: 0,
         ...(expiryChanged ? { expiryNoticeStage: 0 } : {}),
       },
     );
@@ -283,6 +305,12 @@ export async function deleteGallery(
 ): Promise<{ message: string; clientId: number }> {
   const data = parseInput(deleteGallerySchema, input);
   const found = await galleryForAction(ctx, data.galleryUlid, 'delete');
+  if (data.alsoPurgeMedia) {
+    // "Apagar também da biblioteca as fotos que não estão em post" exige `galleries.purge`.
+    assertCan(ctx, galleryPolicy, 'purgeMedia', found);
+  }
+  const actor = requireContextUser(ctx);
+  let purged: PurgeOutcome | null = null;
   const removed = await withTransaction(async (tx) => {
     const before = await lockGallery(tx, found.id);
     await assertClientActive(tx, before.clientId);
@@ -294,6 +322,12 @@ export async function deleteGallery(
       before.title.trim().toLocaleLowerCase('pt-BR')
     ) {
       throw ValidationError.field('confirmTitle', GALLERY_MESSAGES.deleteConfirmTitle);
+    }
+    if (data.alsoPurgeMedia) {
+      purged = await purgeGalleryMediaInTx(tx, before, 'all', {
+        userId: actor.id,
+        origin: 'exclusao',
+      });
     }
     await tx.delete(galleries).where(eq(galleries.id, before.id));
     await auditWebappChange(tx, {
@@ -313,6 +347,14 @@ export async function deleteGallery(
       { err: error, gallery: removed.ulid },
       'Galeria excluída, mas a pasta das provas não saiu do disco',
     );
+  }
+  const outcome = purged as PurgeOutcome | null;
+  if (outcome !== null) {
+    await removePurgedFiles(outcome.files, logger);
+    return {
+      message: GALLERY_MESSAGES.deletedWithPurge(removed.title, outcome.deleted),
+      clientId: removed.clientId,
+    };
   }
   return { message: GALLERY_MESSAGES.deleted(removed.title), clientId: removed.clientId };
 }

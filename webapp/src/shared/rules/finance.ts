@@ -238,7 +238,12 @@ export const FINANCE_DEFAULT_CATEGORIES: readonly DefaultFinanceCategory[] = Obj
   { systemKey: 'pro_labore', kind: 'owner_draw', name: 'Pró-labore' },
   { systemKey: 'distribuicao_lucros', kind: 'owner_draw', name: 'Distribuição de lucros' },
   { systemKey: 'aporte_socios', kind: 'owner_contribution', name: 'Aporte dos sócios' },
+  // ESPEC-FASE-5, G.4 (trilha G2): a cobrança das fotos extras da galeria nasce com esta categoria.
+  { systemKey: 'fotos_extras', kind: 'income', name: 'Fotos extras' },
 ]);
+
+/** A categoria da cobrança das fotos extras de uma galeria (ESPEC-FASE-5, G.4). */
+export const GALLERY_EXTRAS_CATEGORY_SYSTEM_KEY = 'fotos_extras';
 
 /** A categoria do fee mensal (o fee de um orçamento aceito nasce com ela, F4-8). */
 export const FEE_CATEGORY_SYSTEM_KEY = 'fee_mensal';

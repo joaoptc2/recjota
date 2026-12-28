@@ -7,6 +7,8 @@ import type { MailTemplateData } from './definitions';
 import {
   galleryDeadlineExtendedSentence,
   galleryExpiringSentence,
+  galleryPurgeScheduledSubject,
+  galleryPurgeScheduledTail,
   galleryReminderHeading,
   galleryReminderSentence,
   submissionCountText,
@@ -344,6 +346,39 @@ export function GalleryExpiringMail({
       <MailText muted>Este link é pessoal: não encaminhe.</MailText>
       <MailText>{branding.name}</MailText>
       <MailFallbackLink href={data.galleryUrl} />
+    </MailLayout>
+  );
+}
+
+/** Fotos que saem do servidor pelo tempo de guarda (`gallery-purge-scheduled`, ESPEC-FASE-5 G.4). */
+export function GalleryPurgeScheduledMail({
+  data,
+  branding,
+}: {
+  data: MailTemplateData<'gallery-purge-scheduled'>;
+  branding: AgencyBranding;
+}) {
+  const first = firstName(data.recipientName);
+  return (
+    <MailLayout branding={branding} preview={galleryPurgeScheduledSubject(data)}>
+      <MailHeading>Fotos de galerias vão sair do servidor</MailHeading>
+      {first === null ? null : <MailText>Olá, {first}.</MailText>}
+      <MailText>
+        As fotos destas galerias de {data.clientName} saem do servidor pelo tempo de guarda:
+      </MailText>
+      <MailPanel>
+        {data.galleries.map((gallery) => (
+          <MailText key={`${gallery.title}-${gallery.purgeDate}`}>
+            <strong>{gallery.title}</strong>: {gallery.purgeDate}
+          </MailText>
+        ))}
+      </MailPanel>
+      <MailText>A escolha e o comprovante continuam guardados; só as fotos saem.</MailText>
+      <MailText>{galleryPurgeScheduledTail(data.canHold)}</MailText>
+      <MailButton href={data.panelUrl} color={branding.primaryColor}>
+        Abrir no painel
+      </MailButton>
+      <MailText>{branding.name}</MailText>
     </MailLayout>
   );
 }

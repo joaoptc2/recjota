@@ -140,6 +140,7 @@ describe('categorias (H.3.2)', () => {
       'pro_labore',
       'distribuicao_lucros',
       'aporte_socios',
+      'fotos_extras',
     ]);
     const kindOf = (key: string) =>
       FINANCE_DEFAULT_CATEGORIES.find((category) => category.systemKey === key)?.kind;
@@ -148,7 +149,8 @@ describe('categorias (H.3.2)', () => {
     expect(kindOf('impostos_das')).toBe('tax');
     expect(kindOf('devolucao_cliente')).toBe('income_refund');
     expect(kindOf('aporte_socios')).toBe('owner_contribution');
-    expect(new Set(FINANCE_DEFAULT_CATEGORIES.map((category) => category.name)).size).toBe(19);
+    expect(kindOf('fotos_extras')).toBe('income');
+    expect(new Set(FINANCE_DEFAULT_CATEGORIES.map((category) => category.name)).size).toBe(20);
   });
 
   it('a mensagem de categoria trocada diz o que fazer (H.2.2-C)', () => {

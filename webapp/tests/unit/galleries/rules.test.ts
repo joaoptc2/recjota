@@ -634,7 +634,7 @@ describe('textos e limites', () => {
       'Confirme que está de acordo com as 2 fotos extras (R$ 80,00) antes de enviar.',
     );
     expect(GALLERY_MESSAGES.releaseNeedsReason(2)).toBe(
-      '2 fotos extras ainda não foram marcadas como pagas. Marque como pagas ou informe o motivo para liberar mesmo assim.',
+      '2 fotos extras ainda não foram pagas no financeiro. Informe o motivo para liberar sem esperar o pagamento.',
     );
     expect(plain(GALLERY_MESSAGES.packageLocked(25, 4000))).toBe(
       'A escolha já foi enviada com o pacote de 25 fotos e R$ 40,00 por extra. Reabra a seleção para mudar o pacote ou o preço.',

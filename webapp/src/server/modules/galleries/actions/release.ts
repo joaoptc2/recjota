@@ -1,22 +1,16 @@
 import 'server-only';
-import { and, count, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
 import { galleryItemPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
 import { getDb, type Transaction, withTransaction } from '@/server/db/client';
-import {
-  galleries,
-  galleryItems,
-  gallerySelectionItems,
-  gallerySubmissions,
-  mediaAssets,
-} from '@/server/db/schema';
+import { galleries, galleryItems, gallerySelectionItems, mediaAssets } from '@/server/db/schema';
 import { ConflictError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { logger } from '@/server/lib/logger';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { GalleryEventKind, GalleryItemKind, GalleryStatus } from '@/shared/enums';
-import { GALLERY_MESSAGES, releaseCheck } from '@/shared/rules/galleries';
+import { extrasSettled, GALLERY_MESSAGES, releaseCheck } from '@/shared/rules/galleries';
 import {
   externalFinalUrlSchema,
   releaseDownloadsSchema,
@@ -24,6 +18,7 @@ import {
 } from '@/shared/schemas/galleries';
 import { recordGalleryActivity, recordGalleryEvent } from '../activity';
 import { expireActiveDownloads, removeDownloadFiles } from '../downloads';
+import { latestSubmissionExtras } from '../extras';
 import { audienceLabel, galleryAudience, sendAudienceMail } from '../notify';
 import {
   assertClientActive,
@@ -39,7 +34,8 @@ import { clientTimeZone, galleryForAction } from './shared';
  * Entrega (ESPEC-FASES-2-4, F.5.1 e F.2.1-H):
  *
  * - `releaseDownloads` (`deliver`): escolhidas, todas ou as marcadas; `releaseCheck` exige o
- *   motivo quando a liberação passa do pacote sem as extras pagas ("Liberar sem pagamento",
+ *   motivo quando a liberação passa do pacote sem as extras pagas no financeiro ("Liberar sem
+ *   esperar o pagamento",
  *   registrado na auditoria); grava `released_at/by`, soma `release_version`, passa para
  *   "Entregue", expira os .zip velhos (arquivos apagados depois do commit) e manda
  *   `gallery-released` a todas as pessoas com e-mail (G-D11);
@@ -56,15 +52,16 @@ export interface ReleaseResult {
   message: string;
 }
 
-/** As extras da última escolha estão pagas? (sem escolha: não.) */
-async function lastExtrasPaid(tx: Transaction, galleryId: number): Promise<boolean> {
-  const [last] = await tx
-    .select({ paidAt: gallerySubmissions.extrasPaidAt, extras: gallerySubmissions.extraCount })
-    .from(gallerySubmissions)
-    .where(eq(gallerySubmissions.galleryId, galleryId))
-    .orderBy(desc(gallerySubmissions.round))
-    .limit(1);
-  return last !== undefined && (last.extras === 0 || last.paidAt !== null);
+/**
+ * As extras da última escolha estão quitadas? (ESPEC-FASE-5, G.4: pela situação no financeiro —
+ * sem extras, cobertas pelo crédito, pagas, ou marcadas pagas antes da cobrança). Sem escolha: não.
+ */
+async function lastExtrasPaid(
+  tx: Transaction,
+  gallery: { id: number; clientId: number },
+): Promise<boolean> {
+  const extras = await latestSubmissionExtras(tx, gallery);
+  return extras !== null && extrasSettled(extras.state);
 }
 
 async function targetItems(
@@ -137,7 +134,7 @@ export async function releaseDownloads(
       included: gallery.includedCount,
       alreadyReleased,
       toRelease: fresh.length,
-      extrasPaid: await lastExtrasPaid(tx, gallery.id),
+      extrasPaid: await lastExtrasPaid(tx, gallery),
     });
     if (check.kind === 'needs_reason' && data.unpaidReason === null) {
       throw ValidationError.field(
