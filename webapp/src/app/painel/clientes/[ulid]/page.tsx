@@ -395,6 +395,7 @@ export default async function ClientPage({
                 clientName={detail.name}
                 exportUrl={CLIENT_ROUTES.exportData(detail.ulid)}
                 canDelete={detail.permissions.delete}
+                canExport={detail.permissions.export}
                 signedContracts={signedContracts}
                 retainedFinance={retainedFinance}
               />

@@ -12,8 +12,9 @@ import { clients, systemHeartbeats } from '@/server/db/schema';
 import { getRedis } from '@/server/jobs/queues';
 import { putFlash } from '@/server/lib/flash';
 import { deleteClientDataAction } from '@/server/modules/lgpd/form-actions';
-import { ClientStatus, RoleName } from '@/shared/enums';
+import { AppModule, ClientStatus, RoleName } from '@/shared/enums';
 import { CLIENT_ROUTES, withPanelNotice } from '@/shared/panel-notices';
+import { LGPD_MESSAGES } from '@/shared/rules/lgpd';
 import { HEARTBEAT_NAME } from '@/shared/rules/system-health';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -368,6 +369,26 @@ describe('telas de clientes', () => {
       expect(page, user.email).not.toContain('Digite o nome do cliente para confirmar');
       expect(page, user.email).not.toContain('Exclusão definitiva:');
     }
+  });
+
+  it('LGPD com módulos restritos (SEG-01): o gestor sem todos os módulos do papel vê "Exportar dados (.zip)" desabilitado e o motivo', async () => {
+    const client = await createClient({ name: 'Acme' });
+    const restricted = await createUser({
+      role: RoleName.Gestor,
+      clients: [client],
+      modules: [AppModule.Clientes, AppModule.Conteudo],
+    });
+    await signIn(restricted.id);
+    const page = await html(detail(client.ulid));
+    expect(page).toContain('Exportar dados (.zip)');
+    expect(page).toContain(LGPD_MESSAGES.exportNeedsAllModules);
+    expect(page).toMatch(/<button[^>]*disabled=""[^>]*aria-describedby="exportar-bloqueado"/);
+
+    const full = await createUser({ role: RoleName.Gestor, clients: [client] });
+    await signIn(full.id);
+    const open = await html(detail(client.ulid));
+    expect(open).toContain('Exportar dados (.zip)');
+    expect(open).not.toContain(LGPD_MESSAGES.exportNeedsAllModules);
   });
 
   it('detalhe para o criador: sem editar, sem LGPD, sem convidar; sem vínculo, estado vazio que diz o próximo passo', async () => {

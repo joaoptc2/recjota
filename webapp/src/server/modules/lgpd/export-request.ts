@@ -25,7 +25,7 @@ import {
   exportStartedCookieName,
   LGPD_MESSAGES,
 } from '@/shared/rules/lgpd';
-import { precheckClientExport, startClientExport } from './export';
+import { EXPORT_NEEDS_ALL_MODULES, precheckClientExport, startClientExport } from './export';
 
 /**
  * `POST /painel/clientes/<ulid>/exportar-dados` (a rota `clients.export` do Laravel): o route
@@ -201,7 +201,12 @@ export async function handleClientExport(request: Request, clientUlid: string): 
       return failure(request, 413, LGPD_MESSAGES.exportTooLarge, back);
     }
     if (error instanceof ForbiddenError) {
-      return failure(request, 403, ERROR_CONTENT[403].happened, back);
+      return failure(
+        request,
+        403,
+        error.code === EXPORT_NEEDS_ALL_MODULES ? error.message : ERROR_CONTENT[403].happened,
+        back,
+      );
     }
     if (error instanceof NotFoundError) {
       return failure(request, 404, error.message, {

@@ -69,6 +69,13 @@ export const LGPD_MESSAGES = Object.freeze({
   confirmRequired: 'Digite o nome do cliente no campo para confirmar a exclusão definitiva.',
   alreadyDeleted:
     'Este cliente já tinha sido excluído (por você, em outra aba, ou por outra pessoa). Nada mais a fazer.',
+  /**
+   * Exportação recusada por módulos (ESPEC-FASE-5, A.4 e X1, revisão adversarial): o .zip junta
+   * dados de todas as áreas do cliente, então só exporta quem tem todos os módulos do seu papel.
+   * O mesmo texto fica ao lado do botão desabilitado e volta no 403.
+   */
+  exportNeedsAllModules:
+    'A exportação junta dados de todas as áreas do cliente. Peça a quem tem todos os módulos do seu papel, ou ao proprietário.',
   exportRateLimited: (wait: string) =>
     `Muitas exportações em pouco tempo. Aguarde ${wait} e exporte de novo.`,
   exportBusy:

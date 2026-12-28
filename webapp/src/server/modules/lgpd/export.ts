@@ -6,6 +6,7 @@ import type { PgTable } from 'drizzle-orm/pg-core';
 import { recordActivity } from '@/server/audit';
 import { consumeRateLimit, inspectRateLimit, RATE_LIMITS } from '@/server/auth/rate-limit';
 import type { RequestContext } from '@/server/authz/context';
+import { hasFullCeiling } from '@/server/authz/modules';
 import { clientPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
@@ -48,7 +49,13 @@ import {
   tasks,
   users,
 } from '@/server/db/schema';
-import { DomainError, describeWait, NotFoundError, RateLimitedError } from '@/server/lib/errors';
+import {
+  DomainError,
+  describeWait,
+  ForbiddenError,
+  NotFoundError,
+  RateLimitedError,
+} from '@/server/lib/errors';
 import { type Logger, logger as rootLogger } from '@/server/lib/logger';
 import {
   appendAndWait,
@@ -588,6 +595,27 @@ async function writeArchive(
   await finalizeArchive(archive);
 }
 
+/** Código do 403 da exportação por módulos (a página de erro mostra o texto próprio). */
+export const EXPORT_NEEDS_ALL_MODULES = 'export_needs_all_modules';
+
+/**
+ * Quem exporta (ESPEC-FASE-5, A.4 e X1, revisão adversarial): `update` no cliente **e** todos os
+ * módulos que o papel permite (`hasFullCeiling`). O .zip junta financeiro, comercial, galerias e
+ * conteúdo; um gestor ou admin com módulos restritos levaria por ele o que não abre na tela.
+ */
+function assertCanExport(
+  ctx: RequestContext,
+  client: Awaited<ReturnType<typeof findClientByUlid>>,
+): void {
+  assertCan(ctx, clientPolicy, 'update', client);
+  if (!hasFullCeiling(ctx)) {
+    throw new ForbiddenError(LGPD_MESSAGES.exportNeedsAllModules, {
+      code: EXPORT_NEEDS_ALL_MODULES,
+      details: { action: 'export' },
+    });
+  }
+}
+
 /**
  * Pré-checagem do botão (download nativo, Fase E, §30): as mesmas recusas de
  * `startClientExport` — cliente inexistente ou arquivado (404), sem `update` (403), vaga do
@@ -597,7 +625,7 @@ async function writeArchive(
  */
 export async function precheckClientExport(ctx: RequestContext, clientUlid: string): Promise<void> {
   const client = await findClientByUlid(clientUlid);
-  assertCan(ctx, clientPolicy, 'update', client);
+  assertCanExport(ctx, client);
   if (activeExports >= EXPORT_MAX_CONCURRENT) {
     throw new DomainError(LGPD_MESSAGES.exportBusy, { code: 'export_busy', status: 429 });
   }
@@ -630,7 +658,7 @@ export async function startClientExport(
   const now = options.now ?? new Date();
   const log = options.logger ?? rootLogger;
   const client = await findClientByUlid(clientUlid);
-  assertCan(ctx, clientPolicy, 'update', client);
+  assertCanExport(ctx, client);
   const actorId = ctx.user?.id ?? null;
   // A vaga do processo é conferida e reservada **antes** do limite por pessoa: a recusa "Há
   // outras exportações sendo geradas agora" não gasta uma das 5 exportações dos 10 minutos.

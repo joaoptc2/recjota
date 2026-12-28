@@ -43,6 +43,7 @@ export function ClientDataSection({
   clientName,
   exportUrl,
   canDelete,
+  canExport = true,
   signedContracts = 0,
   retainedFinance = false,
 }: {
@@ -51,6 +52,11 @@ export function ClientDataSection({
   /** `CLIENT_ROUTES.exportData(ulid)`. */
   exportUrl: string;
   canDelete: boolean;
+  /**
+   * Todos os módulos do papel (ESPEC-FASE-5, A.4 e X1): sem eles, o botão fica desabilitado com o
+   * motivo ao lado (o servidor também recusa com 403).
+   */
+  canExport?: boolean;
   /** Contratos assinados do cliente (Fase 3): com algum, aviso e caixa obrigatória. */
   signedContracts?: number;
   /** Recebimentos ou notas fiscais que ficam guardados sem o nome (Fase 4): só o aviso. */
@@ -65,7 +71,7 @@ export function ClientDataSection({
         <p className="text-xs text-slate-500 dark:text-slate-400">{LGPD_TEXTS.sectionSubtitle}</p>
       </header>
       <div className="grid min-w-0 gap-6 p-4 lg:grid-cols-2">
-        <ClientExport url={exportUrl} />
+        <ClientExport url={exportUrl} blocked={!canExport} />
         {canDelete && (
           <ClientDeleteForm
             clientUlid={clientUlid}
@@ -139,7 +145,7 @@ function clearStartedCookie(nonce: string): void {
  * vai direto ao route handler e o navegador baixa (como o Blade). O botão continua focável
  * durante a espera.
  */
-function ClientExport({ url }: { url: string }) {
+function ClientExport({ url, blocked }: { url: string; blocked: boolean }) {
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<ExportFeedback>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -177,7 +183,7 @@ function ClientExport({ url }: { url: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) {
+    if (pending || blocked) {
       return;
     }
     setPending(true);
@@ -220,6 +226,15 @@ function ClientExport({ url }: { url: string }) {
       <p className="text-xs text-slate-600 dark:text-slate-300">
         {LGPD_TEXTS.exportInternalNotice}
       </p>
+      {blocked && (
+        <p
+          id="exportar-bloqueado"
+          className="text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200"
+          data-testid="client-export-blocked"
+        >
+          {LGPD_MESSAGES.exportNeedsAllModules}
+        </p>
+      )}
       {feedback !== null && (
         <Alert
           type={feedback.tone}
@@ -235,6 +250,8 @@ function ClientExport({ url }: { url: string }) {
         className="text-xs"
         pending={pending}
         pendingLabel={LGPD_TEXTS.exportPending}
+        disabled={blocked}
+        aria-describedby={blocked ? 'exportar-bloqueado' : undefined}
       >
         {LGPD_TEXTS.exportButton}
       </Button>

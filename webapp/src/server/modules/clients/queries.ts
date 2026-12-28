@@ -2,6 +2,7 @@ import 'server-only';
 import { and, asc, eq, isNull, type SQL, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { RequestContext } from '@/server/authz/context';
+import { hasFullCeiling } from '@/server/authz/modules';
 import { clientPolicy, clientSettingPolicy } from '@/server/authz/policies';
 import { assertCan, can } from '@/server/authz/policy';
 import { tenantScope } from '@/server/authz/tenancy';
@@ -186,6 +187,11 @@ export interface ClientDetail {
     update: boolean;
     /** Exclusão definitiva (LGPD, §30): só o proprietário (`delete` na ClientPolicy). */
     delete: boolean;
+    /**
+     * Exportação LGPD (ESPEC-FASE-5, A.4 e X1): `update` **e** todos os módulos do papel
+     * (`hasFullCeiling`). Com `update` sem o teto inteiro, o botão aparece desabilitado com o motivo.
+     */
+    export: boolean;
     editSettings: boolean;
     manageTeam: boolean;
   };
@@ -225,6 +231,7 @@ export async function getClientDetail(ctx: RequestContext, ulid: string): Promis
     permissions: {
       update: canUpdate,
       delete: can(ctx, clientPolicy, 'delete', client),
+      export: canUpdate && hasFullCeiling(ctx),
       editSettings: canEditSettings(ctx, client.id, settingsRow !== undefined),
       manageTeam: can(ctx, clientPolicy, 'manageTeam', client),
     },

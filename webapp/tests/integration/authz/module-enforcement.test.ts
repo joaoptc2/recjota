@@ -6,6 +6,7 @@ import { moduleGrantedSql, peopleWhoCan } from '@/server/authz/modules';
 import {
   approvalPolicy,
   briefPolicy,
+  clientPolicy as clientPolicyForTest,
   financeEntryPolicy,
   galleryPolicy,
   mediaAssetPolicy,
@@ -31,6 +32,7 @@ import { getAgencyDashboard } from '@/server/modules/dashboard/queries';
 import { getFinanceSummary } from '@/server/modules/finance/queries';
 import { createGallery as createGalleryAction } from '@/server/modules/galleries/actions/create';
 import { getGalleryAdmin, listGalleries } from '@/server/modules/galleries/queries';
+import { precheckClientExport, startClientExport } from '@/server/modules/lgpd/export';
 import { canUploadToClient } from '@/server/modules/media/access';
 import { createMediaFolder } from '@/server/modules/media/actions/folders';
 import { resolveUploadTarget } from '@/server/modules/media/actions/upload-media';
@@ -71,8 +73,10 @@ import {
   type UserRow,
 } from '../../helpers/factories';
 import { createFinanceEntry } from '../../helpers/finance';
+import { captureLogger } from '../../helpers/log-capture';
 import { jpeg, setupTemporaryStorage, signIn } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
+import { readZip } from '../../helpers/zip';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
@@ -520,5 +524,38 @@ describe('casos de borda da revisão adversarial', () => {
     expect(home.showsApprovals).toBe(false);
     expect(home.showsPosts).toBe(false);
     expect(home.hasAreas).toBe(true);
+  });
+
+  it('exportação LGPD (SEG-01): gestor com módulos restritos recebe 403 na pré-checagem e na exportação; o gestor sem restrição exporta o financeiro', async () => {
+    await createFinanceEntry({
+      clientId: client.id,
+      direction: FinanceDirection.Receivable,
+      description: 'Mensalidade sigilosa',
+    });
+    const restricted = await contextFor(
+      await createUser({
+        role: RoleName.Gestor,
+        clients: [client],
+        modules: [AppModule.Clientes, AppModule.Conteudo],
+      }),
+    );
+    // O gestor restrito edita o cliente (a página abre), mas não leva o .zip de todas as áreas.
+    expect(can(restricted, clientPolicyForTest, 'update', client)).toBe(true);
+    await expectForbidden(() => precheckClientExport(restricted, client.ulid));
+    await expectForbidden(() =>
+      startClientExport(restricted, client.ulid, { logger: captureLogger().logger }),
+    );
+
+    const full = await contextFor(await createUser({ role: RoleName.Gestor, clients: [client] }));
+    await precheckClientExport(full, client.ulid);
+    const result = await startClientExport(full, client.ulid, { logger: captureLogger().logger });
+    const chunks: Uint8Array[] = [];
+    const reader = result.stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    expect(readZip(Buffer.concat(chunks)).allText()).toContain('Mensalidade sigilosa');
   });
 });
