@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { useEffect, useId } from 'react';
 import {
   type ConnectionProp,
@@ -11,7 +12,7 @@ import { Select } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 
-type State = ActionResult | null;
+type State = ActionResult<{ reviewHref: string | null }> | null;
 
 /**
  * "Mudar papel" de uma pessoa (tela nova, AUTH-312): select compacto +
@@ -35,6 +36,7 @@ export const RoleForm = withActionConnection(function RoleForm({
   personName: string;
 } & ConnectionProp) {
   const show = usePageFeedback();
+  const pathname = usePathname();
   const { state, formAction, onSubmit, draft } = useConnectedActionState<State>(
     connection,
     action,
@@ -43,12 +45,17 @@ export const RoleForm = withActionConnection(function RoleForm({
   );
   useEffect(() => {
     if (state !== null) {
+      // Na própria página de acesso da pessoa o formulário de módulos já está logo abaixo.
+      const target = state.ok ? (state.data?.reviewHref ?? null) : null;
+      const reviewHref = target === pathname ? null : target;
       show({
         ok: state.ok,
         message: state.ok ? state.message : (state.errors.role?.[0] ?? state.message),
+        // Troca que tirou módulos da lista escolhida: o próximo passo vai junto (LENTE-07).
+        link: reviewHref === null ? null : { href: reviewHref, label: 'Revisar módulos' },
       });
     }
-  }, [state, show]);
+  }, [state, show, pathname]);
   // useId: nomes iguais (duas "Ana Souza") ou com acento não geram ids
   // repetidos nem cortados; cada rótulo aponta para o próprio select.
   const selectId = useId();

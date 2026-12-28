@@ -20,7 +20,7 @@ import {
   removedModules,
 } from '@/shared/rules/modules';
 import { changeUserRoleSchema } from '@/shared/schemas/users';
-import { actorModules, audienceOf, moduleLabels } from '../module-edit';
+import { actorModules, audienceOf, moduleLabels, userAccessHref } from '../module-edit';
 import { canChangeRoleOf } from '../role-change';
 import { MESSAGES, OWNER_GUARD_LOCK, revokedLinksNoun } from '../rules';
 
@@ -65,7 +65,7 @@ export async function changeUserRole(
   targetUlid: string,
   input: unknown,
   now: Date = new Date(),
-): Promise<{ message: string; changed: boolean }> {
+): Promise<{ message: string; changed: boolean; reviewHref: string | null }> {
   const actor = requireContextUser(ctx);
   if (!isUlid(targetUlid)) {
     throw new NotFoundError(MESSAGES.userNotFound);
@@ -104,6 +104,7 @@ export async function changeUserRole(
       return {
         message: MESSAGES.roleUnchanged(target.name, RoleName.label(data.role)),
         changed: false,
+        reviewHref: null,
       };
     }
     if (
@@ -210,21 +211,28 @@ export async function changeUserRole(
       },
       tx,
     );
+    // Só a lista escolhida "perde" módulos: com a lista nula, a pessoa fica com o padrão do papel
+    // novo, sem nada a revisar (P-D11).
+    const lostFromChoice =
+      modulesBefore !== null && removedModules(effectiveBefore, effectiveAfter).length > 0;
     return {
       message: roleChangeMessage({
         name: target.name,
         roleLabel: RoleName.label(data.role),
         explicit: roleModules.kind === 'explicit' ? roleModules.modules : null,
         audience: audienceOf(target.type),
-        // Só a lista escolhida "perde" módulos: com a lista nula, a pessoa fica com o padrão do
-        // papel novo, sem nada a revisar (P-D11).
-        lostFromChoice:
-          modulesBefore !== null && removedModules(effectiveBefore, effectiveAfter).length > 0,
+        lostFromChoice,
         effectiveCount: effectiveAfter.length,
         // Como antes: quem deixa de ser aprovador sempre lê a frase dos links revogados.
         links: revokedLinks === null ? null : revokedLinksNoun(revokedLinks),
       }),
       changed: true,
+      // "Revisar módulos" junto do aviso de módulos perdidos (LENTE-07 da revisão das ondas 1 a
+      // 4): o caminho do "Editar acesso" da pessoa, quando quem trocou pode editá-lo.
+      reviewHref:
+        lostFromChoice && roleModules.kind !== 'explicit'
+          ? userAccessHref(ctx, { ...targetRecord, ulid: target.ulid })
+          : null,
     };
   });
 }

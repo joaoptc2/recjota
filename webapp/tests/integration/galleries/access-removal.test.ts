@@ -139,6 +139,7 @@ describe('links de galeria de quem perde o acesso', () => {
       message:
         'Marcos da Acme agora é Visualizador do cliente. Os links de galeria enviados a essa pessoa deixaram de valer.',
       changed: true,
+      reviewHref: null,
     });
     expect((await reviewerRow(s.acmeLink.id)).linkRevokedAt).toEqual(T1);
     expect((await reviewerRow(s.bonsaiLink.id)).linkRevokedAt).toEqual(T1);

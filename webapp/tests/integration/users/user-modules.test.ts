@@ -445,6 +445,8 @@ describe('troca de papel e módulos (changeUserRole)', () => {
     expect(result.message).toBe(
       'Ana agora é Criador de conteúdo. Com este papel, a pessoa fica com 1 módulo. Revise em Editar acesso.',
     );
+    // LENTE-07: o aviso leva ao "Editar acesso" da pessoa ("Revisar módulos" na tela).
+    expect(result.reviewHref).toBe(`/painel/configuracoes/equipe/${admin.ulid}`);
     expect(await modulesOf(admin)).toEqual([C.Clientes, C.Financeiro, C.Configuracoes]);
     const ctx = await contextFor(await reload(admin));
     expect(hasModule(ctx, C.Clientes)).toBe(true);
@@ -464,6 +466,7 @@ describe('troca de papel e módulos (changeUserRole)', () => {
     expect(result.message).toBe(
       'Gil agora é Criador de conteúdo. Com este papel, a pessoa fica sem nenhum módulo e só vê o painel. Revise em Editar acesso.',
     );
+    expect(result.reviewHref).toBe(`/painel/configuracoes/equipe/${gestor.ulid}`);
   });
 
   it('sem escalada na troca (revisão adversarial): admin sem Financeiro promove criador "todos" a gestor e a lista vira explícita sem Financeiro', async () => {

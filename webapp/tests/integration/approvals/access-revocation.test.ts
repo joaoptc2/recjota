@@ -231,6 +231,7 @@ describe('link mágico de quem perde o acesso', () => {
       message:
         'Marcos da Acme agora é Visualizador do cliente. Os links de aprovação enviados a essa pessoa deixaram de valer.',
       changed: true,
+      reviewHref: null,
     });
 
     await expectRevoked(s.acmeToken, s.acmePost.ulid);

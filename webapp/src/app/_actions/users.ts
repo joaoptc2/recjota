@@ -58,7 +58,7 @@ export async function alternarUsuario(userUlid: string, active: boolean) {
 
 export async function mudarPapel(
   userUlid: string,
-  _previous: ActionResult | null,
+  _previous: ActionResult<{ reviewHref: string | null }> | null,
   formData: FormData,
 ) {
   return withRefresh(changeUserRoleAction(userUlid, formData));

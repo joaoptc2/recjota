@@ -228,15 +228,19 @@ export async function resendInvitationAction(invitationUlid: string): Promise<Ac
   }
 }
 
-/** Mudar o papel de um usuário (campo `role`). */
+/**
+ * Mudar o papel de um usuário (campo `role`). Quando a troca tira módulos da lista escolhida, o
+ * retorno leva o endereço do "Editar acesso" da pessoa (`reviewHref`), mostrado como "Revisar
+ * módulos" junto do aviso (LENTE-07).
+ */
 export async function changeUserRoleAction(
   userUlid: string,
   formData: FormData,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ reviewHref: string | null }>> {
   try {
     const ctx = await getRequestContext();
     const result = await changeUserRole(ctx, userUlid, formFields(formData, ['role']));
-    return { ok: true, message: result.message };
+    return { ok: true, message: result.message, data: { reviewHref: result.reviewHref } };
   } catch (error) {
     return actionFailure(error);
   }

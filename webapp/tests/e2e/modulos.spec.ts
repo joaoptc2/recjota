@@ -11,16 +11,19 @@ import { expectNoHorizontalOverflow, ownerOfTest, suffix, withDatabase } from '.
  */
 
 /** Gestor só do teste (senha do seed), sem cliente: nenhum outro teste o toca. */
-async function gestorOfTest(): Promise<{ name: string; email: string }> {
+async function gestorOfTest(
+  modules: readonly string[] | null = null,
+): Promise<{ name: string; email: string }> {
   const tag = suffix();
   const person = { name: `Gestor Módulos ${tag}`, email: `gestor-modulos-${tag}@agencia-e2e.test` };
   await withDatabase((db) =>
     db.query(
       `insert into users (ulid, name, email, email_verified_at, password, type, role, timezone,
-         locale, is_active)
-       select $1, $2, $3, now(), password, 'agency', 'gestor', 'America/Sao_Paulo', 'pt_BR', true
+         locale, is_active, modules)
+       select $1, $2, $3, now(), password, 'agency', 'gestor', 'America/Sao_Paulo', 'pt_BR', true,
+         $5::text[]
          from users where email = $4`,
-      [newUlid(), person.name, person.email, DEMO.owner.email],
+      [newUlid(), person.name, person.email, DEMO.owner.email, modules],
     ),
   );
   return person;
@@ -147,6 +150,32 @@ test('proprietário deixa um gestor só com Galerias: o menu do gestor encolhe, 
   expect(items).toContain('Financeiro');
   expect(items).toContain('Galerias');
   expect(items).not.toContain('Configurações');
+});
+
+test('trocar o papel de quem tem módulos escolhidos avisa quantos ficam e leva a "Revisar módulos" (LENTE-07)', async ({
+  page,
+}) => {
+  const ownerEmail = await ownerOfTest('modulos-papel');
+  const gestor = await gestorOfTest(['clientes', 'galerias', 'financeiro']);
+  await login(page, ownerEmail);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/configuracoes');
+  const row = page.getByTestId('agency-user').filter({ hasText: gestor.name });
+  const role = row.getByLabel(`Papel de ${gestor.name}`);
+  await waitForHydration(role);
+  await role.selectOption({ label: 'Criador de conteúdo' });
+  await row.getByRole('button', { name: 'Mudar papel' }).click();
+  const notice = page.getByTestId('page-success');
+  await expect(notice).toContainText(`${gestor.name} agora é Criador de conteúdo.`);
+  await expect(notice).toContainText('Revise em Editar acesso.');
+  const review = notice.getByRole('link', { name: 'Revisar módulos' });
+  await expect(review).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await review.click();
+  await expect(page).toHaveURL(/\/painel\/configuracoes\/equipe\/[0-9A-HJKMNP-TV-Z]{26}$/);
+  await expect(
+    page.getByRole('heading', { level: 1, name: `Acesso de ${gestor.name}` }),
+  ).toBeVisible();
 });
 
 test('a própria pessoa abre "Acesso de" só para ler, com o motivo e sem "Salvar módulos"', async ({

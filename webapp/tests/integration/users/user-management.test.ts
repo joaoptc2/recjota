@@ -324,7 +324,11 @@ describe('gestão de usuários: mudar papel', () => {
     const gestor = await createUser({ role: RoleName.Gestor, name: 'Gabriel', clients: [client] });
 
     const result = await changeUserRole(await contextFor(owner), gestor.ulid, { role: 'admin' });
-    expect(result).toEqual({ message: 'Gabriel agora é Administrador.', changed: true });
+    expect(result).toEqual({
+      message: 'Gabriel agora é Administrador.',
+      changed: true,
+      reviewHref: null,
+    });
     const [row] = await getDb().select().from(users).where(eq(users.id, gestor.id));
     expect(row?.role).toBe('admin');
     const [link] = await getDb().select().from(clientUser).where(eq(clientUser.userId, gestor.id));
@@ -343,6 +347,7 @@ describe('gestão de usuários: mudar papel', () => {
     expect(await changeUserRole(await contextFor(owner), gestor.ulid, { role: 'admin' })).toEqual({
       message: 'Gabriel já é Administrador. Nada mudou.',
       changed: false,
+      reviewHref: null,
     });
   });
 

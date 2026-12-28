@@ -660,7 +660,8 @@ cobrança.": o botão "Abrir configurações do financeiro" leva à tela
 [seção 20](#20-financeiro-a-receber-a-pagar-cobrança-e-notas)).
 
 **"Usuários da agência".** Lista a equipe. "Mudar papel" troca o papel de uma
-pessoa; "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
+pessoa; se a troca tira módulos que tinham sido escolhidos para ela, o aviso diz
+quantos ficam e traz "Revisar módulos", que abre o acesso dela. "Desativar" bloqueia o acesso sem apagar o histórico, e "Ativar"
 devolve. Se outra pessoa já tinha feito o mesmo (a página estava desatualizada),
 nada muda e o aviso diz como a conta está.
 

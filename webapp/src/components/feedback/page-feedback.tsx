@@ -1,5 +1,6 @@
 'use client';
 
+import NextLink from 'next/link';
 import {
   createContext,
   type ReactNode,
@@ -29,11 +30,17 @@ import { callActionSafely } from './action-connection';
 export interface ActionOutcome {
   ok: boolean;
   message?: string;
+  /**
+   * Próximo passo junto do aviso (o "Revisar módulos" depois de uma troca de papel que tirou
+   * módulos, LENTE-07): um link dentro do alerta, logo depois do texto.
+   */
+  link?: { href: string; label: string } | null;
 }
 
 interface FeedbackState {
   type: 'success' | 'error';
   message: string;
+  link: { href: string; label: string } | null;
   key: number;
 }
 
@@ -64,9 +71,9 @@ export function PageFeedbackProvider({
 }) {
   const [state, setState] = useState<FeedbackState | null>(() => {
     if (initialError) {
-      return { type: 'error', message: initialError, key: 0 };
+      return { type: 'error', message: initialError, link: null, key: 0 };
     }
-    return initial ? { type: 'success', message: initial, key: 0 } : null;
+    return initial ? { type: 'success', message: initial, link: null, key: 0 } : null;
   });
   const anchor = useRef<HTMLDivElement>(null);
   const counter = useRef(1);
@@ -171,6 +178,7 @@ export function PageFeedbackProvider({
       setState({
         type: outcome.ok ? 'success' : 'error',
         message: outcome.message,
+        link: outcome.link ?? null,
         key: counter.current++,
       });
       rescueArmed.current = true;
@@ -202,6 +210,19 @@ export function PageFeedbackProvider({
             data-testid={state.type === 'success' ? 'page-success' : 'page-error'}
           >
             {state.message}
+            {state.link !== null && (
+              <>
+                {' '}
+                <NextLink
+                  href={state.link.href}
+                  prefetch={false}
+                  className="font-semibold underline underline-offset-2"
+                  data-testid="page-feedback-link"
+                >
+                  {state.link.label}
+                </NextLink>
+              </>
+            )}
           </Alert>
         )}
       </div>
