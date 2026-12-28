@@ -456,8 +456,15 @@ export async function deleteGalleryAction(
   const fields = formFields(formData, [A.confirmTitle, A.alsoPurgeMedia]);
   try {
     const ctx = await getRequestContext();
-    await deleteGallery(ctx, { galleryUlid, ...fields });
-    return { ok: true, redirectTo: withPanelNotice(GALLERY_ROUTES.list(), 'galeria-excluida') };
+    const { purged } = await deleteGallery(ctx, { galleryUlid, ...fields });
+    // O aviso vem pela lista (redirecionamento): com a caixa de apagar, não diz que as fotos ficaram.
+    return {
+      ok: true,
+      redirectTo: withPanelNotice(
+        GALLERY_ROUTES.list(),
+        purged ? 'galeria-excluida-fotos-apagadas' : 'galeria-excluida',
+      ),
+    };
   } catch (error) {
     return actionFailure(error, { values: values(fields) });
   }

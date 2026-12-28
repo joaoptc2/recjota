@@ -302,7 +302,7 @@ export async function extendSelectionDeadline(
 export async function deleteGallery(
   ctx: RequestContext,
   input: unknown,
-): Promise<{ message: string; clientId: number }> {
+): Promise<{ message: string; clientId: number; purged: boolean }> {
   const data = parseInput(deleteGallerySchema, input);
   const found = await galleryForAction(ctx, data.galleryUlid, 'delete');
   if (data.alsoPurgeMedia) {
@@ -354,7 +354,12 @@ export async function deleteGallery(
     return {
       message: GALLERY_MESSAGES.deletedWithPurge(removed.title, outcome.deleted),
       clientId: removed.clientId,
+      purged: true,
     };
   }
-  return { message: GALLERY_MESSAGES.deleted(removed.title), clientId: removed.clientId };
+  return {
+    message: GALLERY_MESSAGES.deleted(removed.title),
+    clientId: removed.clientId,
+    purged: false,
+  };
 }

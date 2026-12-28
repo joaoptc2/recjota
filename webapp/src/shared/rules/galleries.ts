@@ -1678,6 +1678,9 @@ export const GALLERY_MESSAGES = Object.freeze({
     'As fotos que estão em post ou em outra galeria continuam na biblioteca. Apagar não tem volta.',
   deletedWithPurge: (title: string, deleted: number) =>
     `A galeria "${title}" foi excluída. ${deleted === 1 ? '1 foto saiu' : `${deleted} fotos saíram`} do servidor; as que estão em post continuam na biblioteca.`,
+  /** Aviso fixo da lista depois de excluir com a caixa de apagar (o redirecionamento não leva a contagem). */
+  deletedWithPurgeNotice:
+    'Galeria excluída. As fotos que só estavam nela saíram do servidor; as que estão em post ou em outra galeria continuam na biblioteca.',
   fileDeleted: 'Arquivo apagado',
   purgeScheduledManagerTail:
     'Para guardar alguma, peça ao proprietário ou a um admin para ligar Guardar até eu excluir.',

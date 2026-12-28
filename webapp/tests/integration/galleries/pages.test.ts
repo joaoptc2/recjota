@@ -8,10 +8,14 @@ import NewGalleryPage from '@/app/painel/galerias/nova/page';
 import GalleriesPage from '@/app/painel/galerias/page';
 import DashboardPage from '@/app/painel/page';
 import { createSession, SESSION_COOKIE } from '@/server/auth/session';
-import { registerSelectionAction } from '@/server/modules/galleries/form-actions';
+import {
+  deleteGalleryAction,
+  registerSelectionAction,
+} from '@/server/modules/galleries/form-actions';
 import { newGalleryDefaults } from '@/server/modules/galleries/pages';
 import { getGalleryAdmin } from '@/server/modules/galleries/queries';
 import { GalleryMode, RoleName } from '@/shared/enums';
+import { panelNoticeText } from '@/shared/panel-notices';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { GALLERY_ACTION_FIELDS as A } from '@/shared/schemas/galleries';
 import { contextFor } from '../../helpers/auth';
@@ -410,5 +414,46 @@ describe('telas das galerias da agência', () => {
 
     const right = await registerSelectionAction(gallery.ulid, form('IMG_1203 e 2'));
     expect(right.ok).toBe(true);
+  });
+
+  it('"Excluir galeria" com a caixa de apagar não diz que as fotos continuam na biblioteca', async () => {
+    const acme = await createClient({ name: 'Acme Café' });
+    const owner = await createUser({ role: RoleName.Owner });
+    await signIn(owner.id);
+    const closedGallery = async (title: string) => {
+      const gallery = await createGallery({
+        clientId: acme.id,
+        state: 'closed',
+        closedAt: new Date(Date.now() - 86_400_000),
+        title,
+      });
+      const asset = await createMediaAsset({ clientId: acme.id, filename: `${title}.jpg` });
+      await createGalleryItem({ gallery, mediaAsset: asset, position: 1 });
+      return gallery;
+    };
+    const notice = (redirectTo: string | undefined) =>
+      panelNoticeText(new URL(redirectTo ?? '/', 'http://x').searchParams.get('aviso'));
+    const form = (title: string, purge: boolean) => {
+      const data = new FormData();
+      data.set(A.confirmTitle, title);
+      if (purge) {
+        data.set(A.alsoPurgeMedia, 'on');
+      }
+      return data;
+    };
+
+    const kept = await closedGallery('Ensaio sem apagar');
+    const plain = await deleteGalleryAction(kept.ulid, form('Ensaio sem apagar', false));
+    expect(plain.ok).toBe(true);
+    expect(notice(plain.ok ? plain.redirectTo : undefined)).toBe(
+      'Galeria excluída. As fotos continuam na biblioteca do cliente.',
+    );
+
+    const purged = await closedGallery('Ensaio apagando');
+    const withPurge = await deleteGalleryAction(purged.ulid, form('Ensaio apagando', true));
+    expect(withPurge.ok).toBe(true);
+    const text = notice(withPurge.ok ? withPurge.redirectTo : undefined);
+    expect(text).toBe(GALLERY_MESSAGES.deletedWithPurgeNotice);
+    expect(text).not.toContain('continuam na biblioteca do cliente');
   });
 });

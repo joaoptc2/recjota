@@ -52,6 +52,7 @@ export const PANEL_NOTICES = Object.freeze({
   // Galerias (Fase 2, ESPEC-FASES-2-4 F.2.1-A e I).
   'galeria-criada': GALLERY_MESSAGES.created,
   'galeria-excluida': 'Galeria excluída. As fotos continuam na biblioteca do cliente.',
+  'galeria-excluida-fotos-apagadas': GALLERY_MESSAGES.deletedWithPurgeNotice,
   // Comercial (Fase 3, ESPEC-FASES-2-4 G.2.1 e G.2.2; passo C10a): catálogo e contatos.
   'servico-criado': COMMERCIAL_MESSAGES.catalog.saved,
   'servico-arquivado': COMMERCIAL_MESSAGES.catalog.archived,
