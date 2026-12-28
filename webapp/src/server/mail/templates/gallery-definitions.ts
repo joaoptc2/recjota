@@ -219,6 +219,40 @@ function greeting(name: string | null): string[] {
   return first === null ? [] : [`Olá, ${first}.`, ''];
 }
 
+/**
+ * Aviso de fotos que saem do servidor pelo tempo de guarda (ESPEC-FASE-5, G.4): um e-mail por
+ * pessoa, cliente e estágio (15 dias e 1 dia antes), com as galerias e as datas no fuso da agência.
+ * Gestor não liga "Guardar até eu excluir": o texto manda pedir ao proprietário ou a um admin.
+ */
+export const galleryPurgeScheduledData = z.object({
+  recipientName: z.string().nullable(),
+  clientName: z.string().min(1),
+  daysBefore: z.number().int().min(0).max(60),
+  galleries: z
+    .array(z.object({ title: z.string().min(1), purgeDate: z.string().min(1) }))
+    .min(1)
+    .max(50),
+  canHold: z.boolean(),
+  /** Configurações › Galerias ou a galeria (uma só). */
+  panelUrl: httpUrl,
+});
+
+export function galleryPurgeScheduledSubject(
+  data: z.output<typeof galleryPurgeScheduledData>,
+): string {
+  const count = data.galleries.length;
+  const what = count === 1 ? 'Fotos de 1 galeria saem' : `Fotos de ${count} galerias saem`;
+  const when = data.daysBefore === 1 ? 'amanhã' : `em ${data.daysBefore} dias`;
+  return `${what} do servidor ${when} — ${data.clientName}`;
+}
+
+/** A frase final do aviso: quem pode guardar e o que fazer. */
+export function galleryPurgeScheduledTail(canHold: boolean): string {
+  return canHold
+    ? 'Para guardar, abra a galeria e toque em Guardar até eu excluir.'
+    : 'Para guardar alguma, peça ao proprietário ou a um admin para ligar Guardar até eu excluir.';
+}
+
 export const galleryTemplates = {
   'gallery-submitted': define({
     schema: gallerySubmittedData,
@@ -351,6 +385,27 @@ export const galleryTemplates = {
               '',
               'Este link é pessoal: não encaminhe. Qualquer dúvida, responda este e-mail.',
             ]),
+        '',
+        branding.name,
+      ].join('\n'),
+  }),
+  'gallery-purge-scheduled': define({
+    schema: galleryPurgeScheduledData,
+    sensitive: false,
+    aboutClient: () => true,
+    subject: (data) => galleryPurgeScheduledSubject(data),
+    text: (data, branding) =>
+      [
+        'Fotos de galerias vão sair do servidor',
+        '',
+        ...greeting(data.recipientName),
+        `As fotos destas galerias de ${data.clientName} saem do servidor pelo tempo de guarda:`,
+        ...data.galleries.map((gallery) => `- ${gallery.title}: ${gallery.purgeDate}`),
+        '',
+        'A escolha e o comprovante continuam guardados; só as fotos saem.',
+        galleryPurgeScheduledTail(data.canHold),
+        '',
+        `Abrir no painel: ${data.panelUrl}`,
         '',
         branding.name,
       ].join('\n'),

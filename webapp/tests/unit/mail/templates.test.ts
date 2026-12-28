@@ -40,6 +40,7 @@ describe('templates de e-mail', () => {
       'gallery-deadline-extended',
       'gallery-expiring',
       'gallery-invite',
+      'gallery-purge-scheduled',
       'gallery-receipt',
       'gallery-released',
       'gallery-reminder',

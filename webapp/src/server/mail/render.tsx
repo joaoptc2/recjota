@@ -44,6 +44,7 @@ import {
   GalleryDeadlineExtendedMail,
   GalleryExpiringMail,
   GalleryInviteMail,
+  GalleryPurgeScheduledMail,
   GalleryReceiptMail,
   GalleryReleasedMail,
   GalleryReminderMail,
@@ -103,6 +104,8 @@ const components: Components = {
   'gallery-expiring': GalleryExpiringMail,
   // Prazo prorrogado (ESPEC-FASE-5, G5-D8; trilha G1)
   'gallery-deadline-extended': GalleryDeadlineExtendedMail,
+  // ESPEC-FASE-5, G.4 (trilha G2): tempo de guarda das galerias.
+  'gallery-purge-scheduled': GalleryPurgeScheduledMail,
   // Código por e-mail (ESPEC-FASES-2-4, A.5; passo C2)
   'email-otp': EmailOtpMail,
   // Orçamento (ESPEC-FASES-2-4, G.7; passos C5 e C6)

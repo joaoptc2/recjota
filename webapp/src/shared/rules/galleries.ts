@@ -1,6 +1,6 @@
 import { GalleryMode } from '../enums/gallery-mode';
 import { GalleryStatus } from '../enums/gallery-status';
-import { addCalendarDays, endOfLocalDay, localDateIn } from './agency-time';
+import { AGENCY_TIMEZONE, addCalendarDays, endOfLocalDay, localDateIn } from './agency-time';
 import { formatIn } from './datetime';
 import { canonicalJson, sha256Hex } from './evidence';
 import { formatBrl } from './money';
@@ -74,6 +74,20 @@ export const GALLERY_LIMITS = Object.freeze({
   legacyDeadlineGraceDays: 7,
   /** Pacote nomeado (cópia congelada na galeria, G5-D3): até 120 caracteres. */
   packageNameMax: 120,
+  // Tempo de guarda e extras pelo financeiro (ESPEC-FASE-5, G.3 e G5-D11 a G5-D25; trilha G2).
+  /** Meses de guarda depois de encerrada ("Até eu excluir" = nulo). */
+  retentionMonthsOptions: Object.freeze([3, 6, 12, 24] as const),
+  /** Nada sai antes de 15 dias contados de quando a regra (ou a galeria) mudou (G5-D14). */
+  purgeFloorDays: 15,
+  /** Avisos antes de apagar: 15 dias e 1 dia antes, às 09:00 de Recife (G5-D15). */
+  purgeNoticeStages: Object.freeze([15, 1] as const),
+  /** Lista "Apagam nos próximos 30 dias" de Configurações › Galerias. */
+  purgeUpcomingDays: 30,
+  /** Galerias que a limpeza diária apaga por passada (uma por transação). */
+  purgeBatch: 50,
+  /** Vencimento da cobrança das extras: dias depois da escolha (padrão 7; 0 a 60, G5-D19). */
+  extrasDueDaysDefault: 7,
+  extrasDueDaysMax: 60,
 });
 
 /** "410 MB", "1,2 GB", "820 KB": o tamanho de um arquivo para a tela e o e-mail. */
@@ -941,6 +955,327 @@ export function whatsAppGalleryUrl(phone: string | null, input: WhatsAppGalleryI
 }
 
 // ---------------------------------------------------------------------------
+// Tempo de guarda (ESPEC-FASE-5, G5-D11 a G5-D17; trilha G2)
+
+/** Meses de guarda aceitos ("Até eu excluir" = `null`). */
+export type RetentionMonths = (typeof GALLERY_LIMITS.retentionMonthsOptions)[number];
+
+/** A regra de Configurações › Galerias › "Tempo de guarda" (padrão: as duas "Até eu excluir"). */
+export interface GalleryRetentionRule {
+  /** Fotos que não foram entregues (brutos e não escolhidas). */
+  rawMonths: RetentionMonths | null;
+  /** Fotos entregues ao cliente. */
+  deliveredMonths: RetentionMonths | null;
+}
+
+export const DEFAULT_RETENTION_RULE: GalleryRetentionRule = Object.freeze({
+  rawMonths: null,
+  deliveredMonths: null,
+});
+
+export function isRetentionMonths(value: unknown): value is RetentionMonths {
+  return (GALLERY_LIMITS.retentionMonthsOptions as readonly unknown[]).includes(value);
+}
+
+/** A regra nunca apaga nada sozinha (as duas "Até eu excluir")? */
+export function retentionIsOff(rule: GalleryRetentionRule): boolean {
+  return rule.rawMonths === null && rule.deliveredMonths === null;
+}
+
+/**
+ * Soma meses de calendário em UTC, como o `timestamptz + interval 'N months'` do Postgres com o
+ * banco em UTC: o dia que não existe no mês de destino vira o último dia dele (31/01 + 1 mês =
+ * 28/02 ou 29/02), e a hora fica a mesma.
+ */
+export function addMonthsUtc(date: Date, months: number): Date {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + months;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(
+      year,
+      month,
+      Math.min(date.getUTCDate(), lastDay),
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds(),
+    ),
+  );
+}
+
+/**
+ * Quando apagar (G5-D14): a maior entre "encerrada + meses" e "a partir de quando vale + 15 dias"
+ * (`floorFrom`: o momento em que a regra foi salva, a galeria foi encerrada ou o "Guardar até eu
+ * excluir" foi desligado). "Até eu excluir" (`months` nulo) → nunca (`null`).
+ */
+export function purgeAfter(input: {
+  closedAt: Date;
+  months: RetentionMonths | null;
+  floorFrom: Date;
+}): Date | null {
+  if (input.months === null) {
+    return null;
+  }
+  const byRule = addMonthsUtc(input.closedAt, input.months);
+  const floor = new Date(input.floorFrom.getTime() + GALLERY_LIMITS.purgeFloorDays * DAY_MS);
+  return byRule.getTime() >= floor.getTime() ? byRule : floor;
+}
+
+export interface GalleryPurgeDates {
+  rawPurgeAfter: Date | null;
+  deliveredPurgeAfter: Date | null;
+}
+
+/**
+ * As duas datas de uma galeria **encerrada** (G5-D13): com "Guardar até eu excluir" ligado ou sem
+ * data de encerramento, nunca. A parte que já foi apagada (`*PurgedAt`) guarda a data de antes.
+ */
+export function galleryPurgeDates(input: {
+  closedAt: Date | null;
+  hold: boolean;
+  rule: GalleryRetentionRule;
+  floorFrom: Date;
+  current?: Partial<GalleryPurgeDates> & {
+    rawPurgedAt?: Date | null;
+    deliveredPurgedAt?: Date | null;
+  };
+}): GalleryPurgeDates {
+  const current = input.current ?? {};
+  const compute = (months: RetentionMonths | null): Date | null =>
+    input.closedAt === null || input.hold
+      ? null
+      : purgeAfter({ closedAt: input.closedAt, months, floorFrom: input.floorFrom });
+  return {
+    rawPurgeAfter:
+      current.rawPurgedAt != null ? (current.rawPurgeAfter ?? null) : compute(input.rule.rawMonths),
+    deliveredPurgeAfter:
+      current.deliveredPurgedAt != null
+        ? (current.deliveredPurgeAfter ?? null)
+        : compute(input.rule.deliveredMonths),
+  };
+}
+
+export interface GalleryPurgeState {
+  rawPurgeAfter: Date | null;
+  deliveredPurgeAfter: Date | null;
+  rawPurgedAt: Date | null;
+  deliveredPurgedAt: Date | null;
+}
+
+/**
+ * A data pendente mais cedo (revisão adversarial): entre "não entregues" e "entregues", a que ainda
+ * não foi limpa. É a data dos avisos de 15 dias e 1 dia antes; nula sem nada pendente.
+ */
+export function pendingPurgeAt(state: GalleryPurgeState): Date | null {
+  const pending = [
+    state.rawPurgedAt === null ? state.rawPurgeAfter : null,
+    state.deliveredPurgedAt === null ? state.deliveredPurgeAfter : null,
+  ].filter((date): date is Date => date !== null);
+  if (pending.length === 0) {
+    return null;
+  }
+  return pending.reduce((earliest, date) =>
+    date.getTime() < earliest.getTime() ? date : earliest,
+  );
+}
+
+/** O que apagar: as fotos não entregues, as entregues ou as duas. */
+export type PurgeScope = 'raw' | 'delivered' | 'all';
+
+/** O que a limpeza diária deve apagar agora (a data passou e a parte ainda não saiu), ou nulo. */
+export function duePurgeScope(state: GalleryPurgeState, now: Date): PurgeScope | null {
+  const due = (after: Date | null, purgedAt: Date | null) =>
+    purgedAt === null && after !== null && after.getTime() <= now.getTime();
+  const raw = due(state.rawPurgeAfter, state.rawPurgedAt);
+  const delivered = due(state.deliveredPurgeAfter, state.deliveredPurgedAt);
+  if (raw && delivered) return 'all';
+  if (raw) return 'raw';
+  if (delivered) return 'delivered';
+  return null;
+}
+
+/** A parte do escopo que já foi apagada (o 409 "já foram apagadas em…"), ou nulo. */
+export function alreadyPurgedAt(state: GalleryPurgeState, scope: PurgeScope): Date | null {
+  if (scope === 'raw') return state.rawPurgedAt;
+  if (scope === 'delivered') return state.deliveredPurgedAt;
+  return state.rawPurgedAt !== null && state.deliveredPurgedAt !== null
+    ? state.rawPurgedAt.getTime() >= state.deliveredPurgedAt.getTime()
+      ? state.rawPurgedAt
+      : state.deliveredPurgedAt
+    : null;
+}
+
+/** Já saiu alguma foto desta galeria (raw ou entregue)? Então ela não reativa (G5-D17). */
+export function firstPurgedAt(state: Pick<GalleryPurgeState, 'rawPurgedAt' | 'deliveredPurgedAt'>) {
+  const dates = [state.rawPurgedAt, state.deliveredPurgedAt].filter(
+    (date): date is Date => date !== null,
+  );
+  return dates.length === 0
+    ? null
+    : dates.reduce((earliest, date) => (date.getTime() < earliest.getTime() ? date : earliest));
+}
+
+/** Avisos da guarda: 15 dias e 1 dia antes da data, a partir das 09:00 de Recife (G5-D15). */
+export const GALLERY_PURGE_NOTICE_STAGES: readonly ReminderStage[] = Object.freeze(
+  GALLERY_LIMITS.purgeNoticeStages.map((days) => ({ offsetDays: -days, notBeforeLocal: '09:00' })),
+);
+
+/** Fuso dos avisos internos da agência (A.9: guarda das galerias e vencimento das extras). */
+export const GALLERY_PURGE_TIMEZONE = AGENCY_TIMEZONE;
+
+/**
+ * O aviso devido agora (1 = 15 dias antes, 2 = 1 dia antes) ou nulo. O atraso aceito é largo (14
+ * dias): uma regra salva com o piso de 15 dias, ou a rotina parada por uns dias, ainda avisa com a
+ * data certa; depois da data, nada (a limpeza já roda).
+ */
+export function nextPurgeNotice(input: {
+  now: Date;
+  purgeAt: Date;
+  currentStage: number;
+}): number | null {
+  return dueReminderStage({
+    now: input.now,
+    dueAt: input.purgeAt,
+    currentStage: input.currentStage,
+    timeZone: GALLERY_PURGE_TIMEZONE,
+    stages: GALLERY_PURGE_NOTICE_STAGES,
+    catchUpDays: 14,
+  });
+}
+
+/** Um item da galeria para classificar o que foi entregue (G5-D12). */
+export interface ClassifiableGalleryItem {
+  mediaAssetId: number;
+  finalMediaAssetId: number | null;
+  /** A editada existe (não excluída). */
+  finalAvailable: boolean;
+  externalFinalUrl: string | null;
+  released: boolean;
+}
+
+/**
+ * Entregue e não entregue (G5-D12): de cada foto liberada, a editada (se houver), senão o original
+ * (vídeo entregue pelo link do master não tem arquivo entregue no servidor: o original fica como
+ * não entregue). Não entregue: todo o resto. A mídia que é entregue num item e bruta noutro conta
+ * como entregue (sai só com as entregues).
+ */
+export function classifyGalleryAssets(items: readonly ClassifiableGalleryItem[]): {
+  raw: number[];
+  delivered: number[];
+} {
+  const raw = new Set<number>();
+  const delivered = new Set<number>();
+  for (const item of items) {
+    if (item.released) {
+      const source = galleryDeliverySource({
+        hasValidFinal: item.finalMediaAssetId !== null && item.finalAvailable,
+        externalFinalUrl: item.externalFinalUrl,
+      });
+      if (source === 'final' && item.finalMediaAssetId !== null) {
+        delivered.add(item.finalMediaAssetId);
+        raw.add(item.mediaAssetId);
+      } else if (source === 'original') {
+        delivered.add(item.mediaAssetId);
+        if (item.finalMediaAssetId !== null) raw.add(item.finalMediaAssetId);
+      } else {
+        raw.add(item.mediaAssetId);
+        if (item.finalMediaAssetId !== null) raw.add(item.finalMediaAssetId);
+      }
+    } else {
+      raw.add(item.mediaAssetId);
+      if (item.finalMediaAssetId !== null) raw.add(item.finalMediaAssetId);
+    }
+  }
+  for (const id of delivered) raw.delete(id);
+  const byId = (a: number, b: number) => a - b;
+  return { raw: [...raw].sort(byId), delivered: [...delivered].sort(byId) };
+}
+
+// ---------------------------------------------------------------------------
+// Extras pelo financeiro (ESPEC-FASE-5, G5-D18 a G5-D25; trilha G2)
+
+/**
+ * Situação das extras de uma escolha, lida do título ligado (G5-D20: a galeria nunca grava "pago"):
+ * - `none`: sem extras;
+ * - `covered`: sem título, mas `extras_paid_at` gravado (cobertas pelo crédito da rodada anterior,
+ *   ou marcadas como pagas antes do financeiro);
+ * - `not_billed`: extras sem título (escolha de antes da Fase 5 ou falha antiga): "Lançar cobrança";
+ * - `open` / `partial` / `paid` / `canceled`: a situação do título.
+ */
+export type GalleryExtrasState =
+  | 'none'
+  | 'covered'
+  | 'not_billed'
+  | 'open'
+  | 'partial'
+  | 'paid'
+  | 'canceled';
+
+export interface GalleryExtrasStateInput {
+  extraCount: number;
+  extrasPaidAt: Date | null;
+  entry: { status: 'open' | 'paid' | 'canceled'; paidCents: number } | null;
+}
+
+export function galleryExtrasState(input: GalleryExtrasStateInput): GalleryExtrasState {
+  if (input.extraCount === 0) {
+    return 'none';
+  }
+  if (input.entry === null) {
+    return input.extrasPaidAt === null ? 'not_billed' : 'covered';
+  }
+  if (input.entry.status === 'paid') return 'paid';
+  if (input.entry.status === 'canceled') return 'canceled';
+  return input.entry.paidCents > 0 ? 'partial' : 'open';
+}
+
+/** As extras não seguram a liberação (G5-D21): sem extras, cobertas ou pagas. */
+export function extrasSettled(state: GalleryExtrasState): boolean {
+  return state === 'none' || state === 'covered' || state === 'paid';
+}
+
+/**
+ * Quanto cobrar numa escolha (G5-D22): o total das extras menos o que já foi recebido nos títulos
+ * de extras da galeria (crédito). Diferença ≤ 0: nada a cobrar; o que passar fica como crédito
+ * para acertar à mão.
+ */
+export function extrasDue(input: { totalCents: number; creditedCents: number }): {
+  dueCents: number;
+  surplusCents: number;
+} {
+  const difference = input.totalCents - input.creditedCents;
+  return { dueCents: Math.max(0, difference), surplusCents: Math.max(0, -difference) };
+}
+
+/** Descrição do título: até 140 caracteres (`FINANCE_LIMITS.descriptionMax`). */
+const EXTRAS_DESCRIPTION_MAX = 140;
+
+/**
+ * O título das extras (G5-D19): competência = mês do envio, vencimento = data do envio em Recife +
+ * `dueDays`, descrição "Fotos extras — {título}" (cortada com reticências em 140 caracteres).
+ */
+export function galleryExtrasEntryPlan(input: {
+  submittedAt: Date;
+  dueDays: number;
+  galleryTitle: string;
+  amountCents: number;
+}): { competence: string; dueOn: string; description: string; amountCents: number } {
+  const day = localDateIn(input.submittedAt, GALLERY_PURGE_TIMEZONE);
+  const full = `Fotos extras — ${input.galleryTitle.trim()}`;
+  const description =
+    full.length <= EXTRAS_DESCRIPTION_MAX
+      ? full
+      : `${full.slice(0, EXTRAS_DESCRIPTION_MAX - 1).trimEnd()}…`;
+  return {
+    competence: `${day.slice(0, 7)}-01`,
+    dueOn: addCalendarDays(day, input.dueDays),
+    description,
+    amountCents: input.amountCents,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Textos (F.2): o que aconteceu e o que fazer
 
 export const GALLERY_MESSAGES = Object.freeze({
@@ -1102,11 +1437,13 @@ export const GALLERY_MESSAGES = Object.freeze({
   // Entrega (F.2.1-H)
   finalsMatched: (matched: number, unmatched: number) =>
     `${matched === 1 ? '1 editada pareada' : `${matched} editadas pareadas`} pelo nome.${unmatched === 0 ? '' : ` ${unmatched === 1 ? '1 sem par' : `${unmatched} sem par`}: escolha a foto de cada uma.`}`,
+  // Fase 5 (G5-D21, G5-D24): "pago" vem do financeiro; sem "Marcar extras como pagas".
   extrasUnpaid: (count: number) =>
-    `${count === 1 ? '1 foto extra ainda não foi marcada como paga' : `${count} fotos extras ainda não foram marcadas como pagas`}.`,
+    `${count === 1 ? '1 foto extra ainda não foi paga no financeiro' : `${count} fotos extras ainda não foram pagas no financeiro`}.`,
   releaseNeedsReason: (count: number) =>
-    `${count === 1 ? '1 foto extra ainda não foi marcada como paga' : `${count} fotos extras ainda não foram marcadas como pagas`}. Marque como pagas ou informe o motivo para liberar mesmo assim.`,
-  unpaidReasonRequired: 'Escreva o motivo para liberar sem pagamento (de 3 a 300 caracteres).',
+    `${count === 1 ? '1 foto extra ainda não foi paga no financeiro' : `${count} fotos extras ainda não foram pagas no financeiro`}. Informe o motivo para liberar sem esperar o pagamento.`,
+  unpaidReasonRequired:
+    'Escreva o motivo para liberar sem esperar o pagamento (de 3 a 300 caracteres).',
   releaseStale: 'Outra pessoa liberou fotos enquanto você decidia. Confira a lista de novo.',
   released: (count: number, name: string | null) =>
     `Download liberado: ${photos(count)}.${name === null ? '' : ` Avisamos ${name}.`}`,
@@ -1281,6 +1618,111 @@ export const GALLERY_MESSAGES = Object.freeze({
   submissionNotFound:
     'Não encontramos esta escolha. Ela pode ter sido apagada com a galeria. Atualize a página.',
   downloadNotReady: 'O arquivo ainda está sendo preparado. Volte em alguns minutos.',
+
+  // Tempo de guarda (ESPEC-FASE-5, G5-D11 a G5-D17 e G.5; trilha G2)
+  packagesInCatalog: 'Pacotes de fotos ficam em Comercial › Catálogo.',
+  retentionDefault:
+    'As fotos ficam guardadas até você excluir. Para liberar espaço, escolha um tempo de guarda ou apague as fotos de uma galeria encerrada.',
+  retentionReadOnly:
+    'Só quem pode apagar fotos de galerias muda o tempo de guarda. Peça ao proprietário.',
+  retentionPreview: (count: number, firstLabel: string | null, days: number | null) =>
+    count === 0 || firstLabel === null
+      ? 'Com esta regra, nenhuma galeria encerrada entra na fila agora. As galerias encerradas daqui em diante seguem o prazo escolhido.'
+      : `Com esta regra, ${count === 1 ? '1 galeria encerrada entra' : `${count} galerias encerradas entram`} na fila. As primeiras fotos saem em ${firstLabel}${days === null ? '' : ` (daqui a ${days === 1 ? '1 dia' : `${days} dias`})`}. Você recebe avisos 15 dias e 1 dia antes.`,
+  retentionAcknowledge: 'Entendi que as fotos apagadas não voltam.',
+  retentionAcknowledgeRequired:
+    "Marque 'Entendi que as fotos apagadas não voltam.' para salvar um tempo de guarda.",
+  retentionChanged: 'A lista mudou enquanto você conferia. Confira de novo e salve.',
+  retentionInvalid: "Escolha 'Até eu excluir' ou um dos prazos da lista.",
+  retentionSaved: (queued: number) =>
+    queued === 0
+      ? 'Tempo de guarda salvo.'
+      : `Tempo de guarda salvo. ${queued === 1 ? '1 galeria entrou' : `${queued} galerias entraram`} na fila; você recebe avisos 15 dias e 1 dia antes.`,
+  retentionSavedOff:
+    'Tempo de guarda salvo: as fotos ficam guardadas até você excluir. Nenhuma galeria está na fila.',
+  upcomingPurgesEmpty: 'Nenhuma galeria para apagar nos próximos 30 dias. Nada a fazer agora.',
+  retentionLine: (rawLabel: string | null, deliveredLabel: string | null) =>
+    `Fotos não entregues: ${rawLabel === null ? 'até você excluir' : `apagam em ${rawLabel}`}. Entregues: ${deliveredLabel === null ? 'até você excluir' : `apagam em ${deliveredLabel}`}.`,
+  retentionOpenGallery:
+    'As datas de apagar contam a partir do encerramento da galeria, pelo tempo de guarda de Configurações › Galerias.',
+  retentionHoldOnLine:
+    'Guardar até eu excluir: ligado. Nenhuma foto desta galeria sai do servidor sozinha.',
+  holdOn: 'Guardar até eu excluir ligado. Nenhuma foto desta galeria sai do servidor sozinha.',
+  holdOff: (line: string) => `Guardar até eu excluir desligado. ${line}`,
+  purgeNeedsClosed: 'Encerre a galeria antes de apagar as fotos.',
+  purgeAlreadyDone: (dateLabel: string) =>
+    `As fotos desta galeria já foram apagadas em ${dateLabel}.`,
+  purgeWarning:
+    'Apagar tira as fotos do servidor e não tem volta. A escolha e o comprovante continuam aqui.',
+  purgeDone: (deleted: number, keptInPosts: number, keptInGalleries: number) =>
+    [
+      `${deleted === 1 ? '1 foto apagada' : `${deleted} fotos apagadas`} do servidor.`,
+      keptInPosts === 0
+        ? null
+        : `${keptInPosts === 1 ? '1 ficou porque está em post' : `${keptInPosts} ficaram porque estão em posts`}.`,
+      keptInGalleries === 0
+        ? null
+        : `${keptInGalleries === 1 ? '1 ficou porque está em outra galeria' : `${keptInGalleries} ficaram porque estão em outra galeria`}.`,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  purgedNotice: (dateLabel: string, byRetention: boolean) =>
+    `As fotos desta galeria foram apagadas em ${dateLabel}${byRetention ? ' (tempo de guarda)' : ''}. A escolha e o comprovante continuam aqui. Para entregar de novo, crie uma galeria nova com os arquivos.`,
+  reactivatePurged: (dateLabel: string, byRetention: boolean) =>
+    `As fotos desta galeria foram apagadas em ${dateLabel}${byRetention ? ' pelo tempo de guarda' : ''}. Não dá para reativar; crie uma galeria nova se precisar.`,
+  deleteAlsoPurge: 'Apagar também da biblioteca as fotos que não estão em post',
+  deleteAlsoPurgeHint:
+    'As fotos que estão em post ou em outra galeria continuam na biblioteca. Apagar não tem volta.',
+  deletedWithPurge: (title: string, deleted: number) =>
+    `A galeria "${title}" foi excluída. ${deleted === 1 ? '1 foto saiu' : `${deleted} fotos saíram`} do servidor; as que estão em post continuam na biblioteca.`,
+  fileDeleted: 'Arquivo apagado',
+  purgeScheduledManagerTail:
+    'Para guardar alguma, peça ao proprietário ou a um admin para ligar Guardar até eu excluir.',
+  purgeScheduledOwnerTail: 'Para guardar, abra a galeria e toque em Guardar até eu excluir.',
+
+  // Extras pelo financeiro (ESPEC-FASE-5, G5-D18 a G5-D25 e G.5; trilha G2)
+  extrasDueDaysInvalid: 'Informe de 0 a 60 dias para o vencimento da cobrança das extras.',
+  extrasBillingSaved: (days: number) =>
+    `Vencimento salvo: a cobrança das extras vence ${days === 0 ? 'no dia da escolha' : days === 1 ? '1 dia depois da escolha' : `${days} dias depois da escolha`}.`,
+  extrasLine: (count: number, unitCents: number | null, totalCents: number) =>
+    `Fotos extras: ${count} × ${formatBrl(unitCents ?? 0)} = ${formatBrl(totalCents)}`,
+  extrasEntryOpen: (code: string, dueLabel: string) =>
+    `Cobrança ${code} · Em aberto · vence ${dueLabel}`,
+  extrasEntryPaid: (dateLabel: string) => `Paga em ${dateLabel}`,
+  extrasEntryPartial: (paidCents: number, amountCents: number) =>
+    `Parcialmente paga: ${formatBrl(paidCents)} de ${formatBrl(amountCents)}`,
+  extrasEntryCanceled:
+    'Cancelada no financeiro. Para liberar, informe o motivo ou lance outra cobrança.',
+  extrasCovered: (creditCents: number) =>
+    `Cobertas pelo que já foi pago (${formatBrl(creditCents)}).`,
+  extrasMarkedPaidLegacy: (dateLabel: string) =>
+    `Marcadas como pagas em ${dateLabel}, antes da cobrança pelo financeiro.`,
+  extrasNotBilled:
+    'Estas fotos extras ainda não têm cobrança no financeiro. Toque em "Lançar cobrança no financeiro".',
+  extrasCredit: (surplusCents: number) =>
+    `O cliente tem ${formatBrl(surplusCents)} de extras pagas a mais. Combine a devolução ou o abatimento no financeiro.`,
+  extrasNotCurrent:
+    'Esta escolha não é mais a vigente (a seleção foi reaberta). Atualize a página para ver a escolha atual.',
+  extrasAlreadyBilled: (code: string) => `Esta escolha já tem cobrança no financeiro (${code}).`,
+  extrasAlreadyCovered:
+    'As extras desta escolha já estão cobertas pelo que o cliente pagou. Não há o que lançar.',
+  extrasBilled: (code: string, amountCents: number, dueLabel: string) =>
+    `Cobrança ${code} lançada no financeiro: ${formatBrl(amountCents)}, vence em ${dueLabel}.`,
+  extrasBillingUnavailable:
+    'Não deu para registrar sua escolha agora. As fotos que você marcou continuam salvas. Tente enviar de novo em alguns minutos.',
+  extrasBillingUnavailableAgency:
+    'Não deu para registrar a escolha agora: a cobrança das extras não pôde ser lançada no financeiro. Nada foi gravado; tente de novo em alguns minutos.',
+  extrasLegacyBillingUnavailable:
+    'Não deu para lançar a cobrança agora. Nada foi gravado; tente de novo em alguns minutos.',
+  reopenedBillingCanceled: (code: string) =>
+    `A cobrança das extras (${code}) foi cancelada e volta com a nova escolha.`,
+  reopenedCredit: (creditCents: number) =>
+    `As extras já pagas (${formatBrl(creditCents)}) contam como crédito na nova escolha.`,
+  extrasCancelReasonReopen: (dateLabel: string) =>
+    `Seleção reaberta em ${dateLabel}: a cobrança volta com a nova escolha.`,
+  extrasCancelReasonReplaced: (round: number) => `Substituído pela escolha da rodada ${round}.`,
+  entryOpenExtrasConflict: (galleryTitle: string, code: string) =>
+    `A galeria '${galleryTitle}' já tem outra cobrança de extras em aberto (${code}). Registre o recebimento nela ou cancele-a antes de reabrir esta.`,
 
   // Portal e listas
   portalEmpty: (agency: string) =>

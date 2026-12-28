@@ -25,6 +25,7 @@ import { FINANCE_CORE_MESSAGES, latestPaidOn } from '@/shared/rules/finance-core
 import { financePaymentSchema, financePaymentVoidSchema } from '@/shared/schemas/finance';
 import { activeAccountForForm } from './accounts';
 import { financeActor, recordFinanceEvent } from './events';
+import { notifyGalleryExtrasPaid } from './from-gallery';
 import {
   activePaymentsOf,
   type FinanceEntryRow,
@@ -262,6 +263,11 @@ export async function registerPayment(
   });
   if (!result.alreadyRecorded) {
     await outbox.flush();
+    if (result.entry.status === FinanceEntryStatus.Paid && result.entry.galleryId !== null) {
+      // ESPEC-FASE-5, G.4: extras da galeria pagas → aviso à equipe (melhor esforço, sem travar
+      // a galeria; falha só vai para o log).
+      await notifyGalleryExtrasPaid(result.entry.id);
+    }
   }
   return result;
 }

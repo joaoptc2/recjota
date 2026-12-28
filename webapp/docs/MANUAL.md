@@ -943,8 +943,12 @@ com o valor das extras) e oferece:
 - "Baixar CSV": a lista das fotos escolhidas em planilha.
 - "Ver comprovante": quem enviou, quando, por onde e quais fotos, com um código
   que não muda depois de enviado; "Imprimir ou salvar em PDF" guarda uma cópia.
-- "Marcar extras como pagas": quando o cliente pagou as fotos extras ("Marcar
-  como pagas" confirma).
+- Fotos extras: a escolha com extras já vira um título a receber no Financeiro
+  (categoria "Fotos extras"), com o vencimento escolhido em Configurações ›
+  Galerias. A aba mostra a situação da cobrança e "Ver no financeiro" (para quem
+  vê o Financeiro). O pagamento é registrado no Financeiro, nunca na galeria.
+  Escolha antiga com extras e sem cobrança mostra "Lançar cobrança no
+  financeiro".
 - "Reabrir seleção": o cliente volta a poder mudar a escolha. Escreva o "Motivo
   (o cliente vai ver)" e, se quiser, um "Novo prazo para escolher (opcional)",
   e clique em "Reabrir seleção". O comprovante anterior fica em "Rodadas
@@ -967,10 +971,10 @@ o pedido como resolvido e "Marcar como pendente" volta atrás.
    o "Link do arquivo final" (começando com https://) e clique em "Salvar
    link".
 3. "Liberar download": escolha "As escolhidas", "Todas as fotos da galeria" ou
-   "Escolher quais". Se há extras ainda não pagas, use "Marcar extras como
-   pagas e liberar", ou "Liberar sem pagamento" com o "Motivo para liberar sem
-   pagamento (fica registrado)". Cada pessoa da galeria que tem e-mail recebe o
-   aviso.
+   "Escolher quais". Se as extras ainda não foram pagas no Financeiro, a
+   liberação pede o "Motivo para liberar sem esperar o pagamento (fica
+   registrado)" e o botão vira "Liberar sem esperar o pagamento". Cada pessoa da
+   galeria que tem e-mail recebe o aviso.
 4. "Preparar .zip" junta as fotos liberadas num arquivo para baixar no
    computador (fica disponível por 7 dias); quando estiver pronto, aparece
    "Baixar .zip". "Preparar de novo" monta outra vez.

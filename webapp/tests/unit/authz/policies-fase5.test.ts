@@ -515,13 +515,14 @@ describe('ações novas em policies existentes', () => {
     expect(galleryPolicy.extendDeadline(clientAdmin, open)).toBe(false);
   });
 
-  it('gallerySubmissionPolicy.billExtras: a mesma regra de markPaid; sem galeria, nega', () => {
+  it('gallerySubmissionPolicy.billExtras: a mesma regra de deliver; sem galeria, nega', () => {
     const submission: GalleryChild = { gallery: open };
     for (const who of [owner, admin, gestor, criador, clientAdmin, clientViewer, magicLink]) {
       expect(gallerySubmissionPolicy.billExtras(who, submission)).toBe(
-        gallerySubmissionPolicy.markPaid(who, submission),
+        galleryPolicy.deliver(who, open),
       );
     }
+    expect('markPaid' in gallerySubmissionPolicy).toBe(false);
     expect(gallerySubmissionPolicy.billExtras(gestor, submission)).toBe(true);
     expect(gallerySubmissionPolicy.billExtras(owner, { gallery: null })).toBe(false);
   });

@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
 import { Badge } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
+import { selectionExtrasViewByUlid } from '@/server/modules/galleries/extras';
 import { loadGalleryPage, loadGalleryTab } from '@/server/modules/galleries/pages';
 import { requireAgencyContext } from '@/server/modules/shell/guards';
 import { GalleryStatus } from '@/shared/enums';
@@ -133,7 +134,11 @@ export default async function GalleryPage({
             {tabData.tab === 'fotos' && <PhotosTab admin={admin} />}
             {tabData.tab === 'pessoas' && <PeopleTab admin={admin} />}
             {tabData.tab === 'escolha' && (
-              <SelectionTab admin={admin} selection={tabData.selection} />
+              <SelectionTab
+                admin={admin}
+                selection={tabData.selection}
+                extras={await selectionExtrasViewByUlid(ctx, gallery.ulid)}
+              />
             )}
             {tabData.tab === 'entrega' && <DeliveryTab admin={admin} delivery={tabData.delivery} />}
             {tabData.tab === 'atividade' && (

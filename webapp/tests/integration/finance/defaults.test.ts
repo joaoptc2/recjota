@@ -30,10 +30,10 @@ describe('ensureFinanceDefaults', () => {
     await resetDb();
   });
 
-  it('cria as 19 categorias-modelo na ordem da lista, com tipo e nome', async () => {
+  it('cria as categorias-modelo (20, com Fotos extras) na ordem da lista, com tipo e nome', async () => {
     expect(await ensureFinanceDefaults(getDb())).toBe(FINANCE_DEFAULT_CATEGORIES.length);
     const rows = await systemCategories();
-    expect(rows).toHaveLength(19);
+    expect(rows).toHaveLength(FINANCE_DEFAULT_CATEGORIES.length);
     expect(rows).toEqual(
       FINANCE_DEFAULT_CATEGORIES.map((category, index) => ({
         systemKey: category.systemKey,
@@ -52,7 +52,7 @@ describe('ensureFinanceDefaults', () => {
       .where(eq(financeCategories.systemKey, 'producao_foto'));
     expect(await ensureFinanceDefaults(getDb())).toBe(0);
     const rows = await systemCategories();
-    expect(rows).toHaveLength(19);
+    expect(rows).toHaveLength(FINANCE_DEFAULT_CATEGORIES.length);
     expect(rows.find((row) => row.systemKey === 'producao_foto')?.name).toBe(
       'Ensaios fotográficos',
     );
@@ -62,7 +62,7 @@ describe('ensureFinanceDefaults', () => {
     await ensureFinanceDefaults(getDb());
     await getDb().delete(financeCategories).where(eq(financeCategories.systemKey, 'folha'));
     expect(await ensureFinanceDefaults(getDb())).toBe(1);
-    expect(await systemCategories()).toHaveLength(19);
+    expect(await systemCategories()).toHaveLength(FINANCE_DEFAULT_CATEGORIES.length);
   });
 
   it('duas chamadas ao mesmo tempo: uma cria, a outra não duplica nem falha', async () => {
@@ -71,13 +71,13 @@ describe('ensureFinanceDefaults', () => {
       ensureFinanceDefaults(getDb()),
     ]);
     expect(created.reduce((sum, n) => sum + n, 0)).toBe(FINANCE_DEFAULT_CATEGORIES.length);
-    expect(await systemCategories()).toHaveLength(19);
+    expect(await systemCategories()).toHaveLength(FINANCE_DEFAULT_CATEGORIES.length);
   });
 
   it('dentro de uma transação desfeita, nada fica', async () => {
     await getDb()
       .transaction(async (tx) => {
-        expect(await ensureFinanceDefaults(tx)).toBe(19);
+        expect(await ensureFinanceDefaults(tx)).toBe(FINANCE_DEFAULT_CATEGORIES.length);
         tx.rollback();
       })
       .catch(() => undefined);

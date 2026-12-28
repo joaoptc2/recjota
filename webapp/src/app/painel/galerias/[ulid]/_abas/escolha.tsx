@@ -1,6 +1,6 @@
 import {
+  lancarCobrancaDasExtras,
   marcarAjuste,
-  marcarExtrasPagas,
   reabrirSelecao,
   registrarEscolhaPelaAgencia,
   responderAjuste,
@@ -10,6 +10,7 @@ import { ActionFormDialog } from '@/components/galleries/admin/action-form-dialo
 import { CopyLightroomButton } from '@/components/galleries/admin/copy-lightroom-button';
 import { buttonClasses } from '@/components/ui/button';
 import { Badge, Card, EmptyState } from '@/components/ui/display';
+import type { SelectionExtrasView } from '@/server/modules/galleries/extras';
 import type {
   GalleryAdmin,
   GalleryCommentRow,
@@ -62,7 +63,8 @@ function submissionLine(submission: GallerySubmissionSummary, timeZone: string):
 /**
  * Aba **Escolha** (F.2.1-G): a escolha recebida ("Dra. Ana enviou 27 fotos em 22/12 às 14:03 · 25
  * incluídas + 2 extras (R$ 80,00) · extras não pagas"), **Copiar nomes para o Lightroom**,
- * **Baixar CSV**, **Ver comprovante**, **Marcar extras como pagas**, **Reabrir seleção** (motivo
+ * **Baixar CSV**, **Ver comprovante**, a cobrança das extras no financeiro ("Cobrança 2026/0123 · Em
+ * aberto · vence 29/12", **Ver no financeiro**, **Lançar cobrança no financeiro**), **Reabrir seleção** (motivo
  * que o cliente vê e novo prazo opcional), **Registrar escolha pela agência** (para a escolha que
  * chegou por mensagem) e a lista **Ajustes pedidos** com **Responder** e **Ajuste feito**. As
  * rodadas anteriores ficam embaixo, cada uma com o comprovante.
@@ -70,9 +72,12 @@ function submissionLine(submission: GallerySubmissionSummary, timeZone: string):
 export function SelectionTab({
   admin,
   selection,
+  extras = null,
 }: {
   admin: GalleryAdmin;
   selection: GallerySelectionScreen;
+  /** A cobrança das extras no financeiro (ESPEC-FASE-5, G.5); `null` sem extras. */
+  extras?: SelectionExtrasView | null;
 }) {
   const { gallery, client } = admin;
   if (gallery.mode === GalleryMode.Delivery) {
@@ -111,6 +116,16 @@ export function SelectionTab({
           <p className="text-base font-medium [overflow-wrap:anywhere]">
             {submissionLine(latest, client.timeZone)}
           </p>
+          {extras !== null && (
+            <ul
+              className="flex min-w-0 flex-col gap-1 text-sm [overflow-wrap:anywhere]"
+              data-testid="gallery-extras"
+            >
+              {extras.lines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
           {latest.reason !== null && (
             <p className="text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
               Motivo do registro: {latest.reason}
@@ -137,16 +152,24 @@ export function SelectionTab({
             >
               Ver comprovante
             </a>
-            {admin.can.share && latest.extraCount > 0 && latest.extrasPaidAt === null && (
+            {extras?.canBillLegacy && (
               <ActionButton
-                action={marcarExtrasPagas.bind(null, latest.ulid)}
-                confirm={`Marcar as ${latest.extraCount === 1 ? 'extra' : `${latest.extraCount} extras`} desta escolha como pagas (${formatBrl(latest.extraTotalCents)})?`}
-                confirmLabel="Marcar como pagas"
+                action={lancarCobrancaDasExtras.bind(null, extras.submissionUlid)}
+                confirm="Lançar no financeiro a cobrança das fotos extras desta escolha?"
+                confirmLabel="Lançar cobrança"
                 confirmVariant="primary"
               >
-                Marcar extras como pagas
+                Lançar cobrança no financeiro
               </ActionButton>
             )}
+            {extras?.entryHref ? (
+              <a
+                href={extras.entryHref}
+                className={buttonClasses('secondary', { className: 'px-3 py-1.5 text-xs' })}
+              >
+                Ver no financeiro
+              </a>
+            ) : null}
             {canReopen && (
               <ActionFormDialog
                 triggerLabel="Reabrir seleção"

@@ -30,7 +30,11 @@ export type GalleryAuditEvent =
   | 'reopened'
   | 'selection_registered'
   | 'released'
-  | 'extras_paid';
+  | 'extras_paid'
+  // ESPEC-FASE-5, G.4 (trilha G2): guarda e extras pelo financeiro.
+  | 'extras_billed'
+  | 'retention_hold_changed'
+  | 'media_purged';
 
 export async function recordGalleryActivity(
   db: DbOrTx,

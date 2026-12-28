@@ -11,6 +11,7 @@ import {
 import {
   GALLERY_LIMITS,
   GALLERY_MESSAGES,
+  isRetentionMonths,
   WATERMARK_LIMITS,
   WATERMARK_SIZES,
   type WatermarkConfig,
@@ -92,7 +93,6 @@ export const GALLERY_ACTION_FIELDS = Object.freeze({
   expectedSelectionVersion: 'expectedSelectionVersion',
   scope: 'scope',
   unpaidReason: 'unpaidReason',
-  markPaid: 'markPaid',
   expectedReleaseVersion: 'expectedReleaseVersion',
   note: 'note',
   body: 'body',
@@ -100,6 +100,14 @@ export const GALLERY_ACTION_FIELDS = Object.freeze({
   assetUlid: 'assetUlid',
   expiresOn: 'expiresOn',
   confirmTitle: 'confirmTitle',
+  // Tempo de guarda e extras (ESPEC-FASE-5, trilha G2).
+  alsoPurgeMedia: 'alsoPurgeMedia',
+  purgeScope: 'purgeScope',
+  rawMonths: 'rawMonths',
+  deliveredMonths: 'deliveredMonths',
+  confirmCount: 'confirmCount',
+  acknowledge: 'acknowledge',
+  dueDays: 'dueDays',
 });
 
 /** ULID (Crockford base32, 26 caracteres). */
@@ -136,17 +144,6 @@ function ulidList(options: { min: number; max: number; empty: string }) {
     .refine((list) => list.length >= options.min, options.empty)
     .refine((list) => list.length <= options.max, GALLERY_MESSAGES.tooManyAtOnce)
     .refine((list) => list.every((item) => ULID_PATTERN.test(item)), GALLERY_MESSAGES.itemsGone);
-}
-
-/** Uma linha, aparada; vazio = `null`; `max` em caracteres (pontos de código). */
-function optionalLine(max: number, message: string) {
-  return z
-    .string()
-    .optional()
-    .nullable()
-    .transform((value) => cleanSingleLineText(value ?? '').trim())
-    .refine((value) => [...value].length <= max, message)
-    .transform((value) => (value === '' ? null : value));
 }
 
 /** Uma linha obrigatória, aparada, de `min` a `max` caracteres. */
@@ -597,10 +594,8 @@ export const registerSelectionSchema = z.object({
   expectedSelectionVersion: version(GALLERY_MESSAGES.selectionChanged),
 });
 
-export const markExtrasPaidSchema = z.object({
-  submissionUlid: ref(),
-  note: optionalLine(GALLERY_LIMITS.extrasPaidNoteMax, GALLERY_MESSAGES.unpaidReasonRequired),
-});
+/** "Lançar cobrança no financeiro" (escolha antiga com extras e sem título, G5-D24). */
+export const billLegacyExtrasSchema = z.object({ submissionUlid: ref() });
 
 export const RELEASE_SCOPES = Object.freeze(['selection', 'all', 'items'] as const);
 export type ReleaseScope = (typeof RELEASE_SCOPES)[number];
@@ -663,13 +658,104 @@ export const replyToGalleryCommentSchema = z.object({
 
 export const reactivateGallerySchema = z.object({ galleryUlid: ref(), expiresOn: optionalDay });
 
-/** Excluir de vez: o título digitado é comparado no caso de uso com o da galeria. */
+const confirmTitle = z
+  .string(GALLERY_MESSAGES.deleteConfirmTitle)
+  .transform((value) => cleanSingleLineText(value).trim())
+  .refine((value) => value !== '', GALLERY_MESSAGES.deleteConfirmTitle);
+
+/**
+ * Excluir de vez: o título digitado é comparado no caso de uso com o da galeria. Com
+ * `alsoPurgeMedia` ("Apagar também da biblioteca as fotos que não estão em post", G5-D16), as fotos
+ * saem do servidor na mesma transação (exige `galleries.purge`).
+ */
 export const deleteGallerySchema = z.object({
   galleryUlid: ref(),
-  confirmTitle: z
-    .string(GALLERY_MESSAGES.deleteConfirmTitle)
-    .transform((value) => cleanSingleLineText(value).trim())
-    .refine((value) => value !== '', GALLERY_MESSAGES.deleteConfirmTitle),
+  confirmTitle,
+  alsoPurgeMedia: checkbox,
+});
+
+// ---------------------------------------------------------------------------
+// Tempo de guarda e extras pelo financeiro (ESPEC-FASE-5, G.4; trilha G2)
+
+export const PURGE_SCOPES = Object.freeze(['raw', 'delivered', 'all'] as const);
+
+/** "Apagar fotos agora" (galeria encerrada, título digitado). */
+export const purgeGalleryMediaSchema = z.object({
+  galleryUlid: ref(),
+  scope: z.enum(PURGE_SCOPES, { error: GALLERY_MESSAGES.invalidChoice }),
+  confirmTitle,
+});
+
+/** "Guardar até eu excluir" ligado ou desligado. */
+export const galleryRetentionHoldSchema = z.object({ galleryUlid: ref(), hold: checkbox });
+
+/** Meses de guarda vindos do formulário: vazio ou "ate-excluir" = "Até eu excluir". */
+const retentionMonths = z
+  .union([z.string(), z.number(), z.null()])
+  .optional()
+  .transform((value, context) => {
+    const text = value === undefined || value === null ? '' : String(value).trim();
+    if (text === '' || text === 'ate-excluir') {
+      return null;
+    }
+    const months = Number(text);
+    if (!isRetentionMonths(months)) {
+      context.addIssue({ code: 'custom', message: GALLERY_MESSAGES.retentionInvalid });
+      return z.NEVER;
+    }
+    return months;
+  });
+
+/** A regra guardada em `settings` (`galleries.retention`); valor estranho vale como o padrão. */
+export const galleryRetentionSettingSchema = z.object({
+  rawMonths: retentionMonths,
+  deliveredMonths: retentionMonths,
+  savedAt: z.string().nullable().optional(),
+  savedByUlid: z.string().nullable().optional(),
+});
+
+/** Prévia do tempo de guarda (sem gravar nada). */
+export const previewGalleryRetentionSchema = z.object({
+  rawMonths: retentionMonths,
+  deliveredMonths: retentionMonths,
+});
+
+/**
+ * "Salvar tempo de guarda": a regra, a contagem que a prévia mostrou (`confirmCount`) e a caixa
+ * "Entendi que as fotos apagadas não voltam." (exigida quando a regra apaga alguma coisa).
+ */
+export const saveGalleryRetentionSchema = z.object({
+  rawMonths: retentionMonths,
+  deliveredMonths: retentionMonths,
+  confirmCount: z
+    .union([z.string(), z.number(), z.null()])
+    .optional()
+    .transform((value) => {
+      const text = value === undefined || value === null ? '' : String(value).trim();
+      return /^\d{1,9}$/.test(text) ? Number(text) : null;
+    }),
+  acknowledge: checkbox,
+});
+
+/** Vencimento da cobrança das extras (`galleries.extras_billing`): 0 a 60 dias depois da escolha. */
+export const extrasBillingSettingSchema = z.object({
+  dueDays: z.coerce
+    .number(GALLERY_MESSAGES.extrasDueDaysInvalid)
+    .int(GALLERY_MESSAGES.extrasDueDaysInvalid)
+    .min(0, GALLERY_MESSAGES.extrasDueDaysInvalid)
+    .max(GALLERY_LIMITS.extrasDueDaysMax, GALLERY_MESSAGES.extrasDueDaysInvalid),
+});
+
+export const saveExtrasBillingSchema = z.object({
+  dueDays: z
+    .union([z.string(), z.number()], GALLERY_MESSAGES.extrasDueDaysInvalid)
+    .transform((value) => String(value).trim())
+    .refine((value) => /^\d{1,2}$/.test(value), GALLERY_MESSAGES.extrasDueDaysInvalid)
+    .transform(Number)
+    .refine(
+      (value) => value >= 0 && value <= GALLERY_LIMITS.extrasDueDaysMax,
+      GALLERY_MESSAGES.extrasDueDaysInvalid,
+    ),
 });
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ import 'server-only';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
 import { requireContextUser } from '@/server/authz/context';
-import { galleryCommentPolicy, gallerySubmissionPolicy } from '@/server/authz/policies';
+import { galleryCommentPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
 import { getDb, withTransaction } from '@/server/db/client';
 import {
@@ -11,17 +11,20 @@ import {
   galleryItems,
   gallerySelectionItems,
   gallerySubmissions,
-  users,
 } from '@/server/db/schema';
 import { ConflictError, NotFoundError } from '@/server/lib/errors';
 import { dbClock, type RequestEvidence, requestEvidence } from '@/server/lib/evidence';
 import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
+import { financeActor } from '@/server/modules/finance/events';
+import {
+  billGalleryExtrasOrUnavailable,
+  cancelOpenGalleryExtras,
+} from '@/server/modules/finance/from-gallery';
 import { GalleryEventKind, GalleryMode, GalleryReviewerRole, GalleryStatus } from '@/shared/enums';
 import { formatIn } from '@/shared/rules/datetime';
 import { extrasOf, GALLERY_MESSAGES, submissionSnapshotSha256 } from '@/shared/rules/galleries';
 import {
-  markExtrasPaidSchema,
   registerSelectionSchema,
   reopenSelectionSchema,
   replyToGalleryCommentSchema,
@@ -44,7 +47,9 @@ import { clientTimeZone, dueAtFromLocal, galleryForAction } from './shared';
  *   canal ("Colar lista"): substitui a escolha, grava o comprovante `channel = 'agency'` com IP e
  *   navegador de quem está na agência, passa para "Escolha enviada" e manda o comprovante a quem
  *   decide;
- * - `markExtrasPaid` (`deliver`): grava `extras_paid_*` uma vez;
+ * - "Marcar extras como pagas" saiu (ESPEC-FASE-5, G5-D19): as extras viram título a receber no
+ *   envio (`finance/from-gallery.ts`) e ficam pagas quando o financeiro registra o recebimento;
+ *   reabrir a seleção cancela o saldo em aberto (o já pago vira crédito da nova escolha);
  * - `resolveGalleryComment` / `replyToGalleryComment` (`update`).
  */
 
@@ -70,7 +75,7 @@ export async function reopenSelection(
   const timeZone = clientTimeZone(client);
   const dueAt = data.newDueLocal ? dueAtFromLocal(data.newDueLocal, timeZone, 'newDueLocal') : null;
 
-  const after = await withTransaction(async (tx) => {
+  const reopened = await withTransaction(async (tx) => {
     const gallery = await lockGallery(tx, found.id);
     if (gallery.status === GalleryStatus.Open) {
       throw new ConflictError(GALLERY_MESSAGES.alreadyOpen);
@@ -93,6 +98,13 @@ export async function reopenSelection(
         .set({ reopenedAt: now, reopenedBy: actor.id, reopenReason: data.reason, updatedAt: now })
         .where(eq(gallerySubmissions.id, last.id));
     }
+    // ESPEC-FASE-5, G.4: a cobrança das extras em aberto sai (só o saldo); o pago vira crédito.
+    const billing = await cancelOpenGalleryExtras(tx, {
+      gallery,
+      reason: GALLERY_MESSAGES.extrasCancelReasonReopen(dayLabel(now, timeZone)),
+      actor: financeActor(ctx),
+      userId: actor.id,
+    });
     const dueChanged = dueAt !== null;
     const updated = await transitionGallery(tx, gallery, GalleryStatus.Open, {
       round: gallery.round + 1,
@@ -115,9 +127,10 @@ export async function reopenSelection(
       properties: { round: updated.round, reason: data.reason },
     });
     await assertClientActive(tx, updated.clientId);
-    return updated;
+    return { updated, billing };
   });
 
+  const { updated: after, billing } = reopened;
   const audience = await galleryAudience(getDb(), after, { roles: [GalleryReviewerRole.Decider] });
   await sendAudienceMail(
     'gallery-reopened',
@@ -135,10 +148,14 @@ export async function reopenSelection(
     { clientUlid: client.ulid, galleryUlid: after.ulid },
   );
   const label = audienceLabel(audience);
-  return {
-    round: after.round,
-    message: label === null ? 'Seleção reaberta.' : GALLERY_MESSAGES.reopened(label),
-  };
+  const parts = [label === null ? 'Seleção reaberta.' : GALLERY_MESSAGES.reopened(label)];
+  for (const code of billing.canceledCodes) {
+    parts.push(GALLERY_MESSAGES.reopenedBillingCanceled(code));
+  }
+  if (billing.creditedCents > 0) {
+    parts.push(GALLERY_MESSAGES.reopenedCredit(billing.creditedCents));
+  }
+  return { round: after.round, message: parts.join(' ') };
 }
 
 /** "Registrar escolha pela agência" (F.2.1-G): substitui a escolha e grava o comprovante. */
@@ -237,6 +254,11 @@ export async function registerSelectionOnBehalf(
     if (submission === undefined) {
       throw new Error('O comprovante da escolha registrada não foi gravado.');
     }
+    const billing = await billGalleryExtrasOrUnavailable(
+      tx,
+      { gallery, submission, actor: financeActor(ctx), userId: actor.id },
+      'agency',
+    );
     const after = await transitionGallery(tx, gallery, GalleryStatus.Submitted, {
       submittedAt,
       lastActivityAt: submittedAt,
@@ -261,10 +283,10 @@ export async function registerSelectionOnBehalf(
       properties: { items: entries.length, round: after.round, reason: data.reason },
     });
     await assertClientActive(tx, after.clientId);
-    return { gallery: after, submission };
+    return { gallery: after, submission, billing };
   });
 
-  const { gallery, submission } = outcome;
+  const { gallery, submission, billing } = outcome;
   const audience = await galleryAudience(getDb(), gallery, {
     roles: [GalleryReviewerRole.Decider],
   });
@@ -288,85 +310,16 @@ export async function registerSelectionOnBehalf(
     }),
     { clientUlid: client.ulid, galleryUlid: gallery.ulid },
   );
+  const billed =
+    billing.kind === 'billed'
+      ? ` ${GALLERY_MESSAGES.extrasBilled(billing.code, billing.amountCents, `${billing.dueOn.slice(8, 10)}/${billing.dueOn.slice(5, 7)}`)}`
+      : billing.kind === 'covered'
+        ? ` ${GALLERY_MESSAGES.extrasCovered(billing.creditedCents)}`
+        : '';
   return {
     submissionUlid: submission.ulid,
-    message: GALLERY_MESSAGES.selectionRegistered(submission.itemCount, audienceLabel(audience)),
+    message: `${GALLERY_MESSAGES.selectionRegistered(submission.itemCount, audienceLabel(audience))}${billed}`,
   };
-}
-
-/** "Marcar extras como pagas" (F.2.1-G): uma vez só, com nota opcional. */
-export async function markExtrasPaid(
-  ctx: RequestContext,
-  input: unknown,
-  options: ReviewOptions = {},
-): Promise<{ message: string }> {
-  const data = parseInput(markExtrasPaidSchema, input);
-  const now = options.now ?? new Date();
-  const actor = requireContextUser(ctx);
-  if (!isUlid(data.submissionUlid)) {
-    throw new NotFoundError(GALLERY_MESSAGES.submissionNotFound);
-  }
-  const [row] = await getDb()
-    .select({ submission: gallerySubmissions, gallery: galleries })
-    .from(gallerySubmissions)
-    .innerJoin(galleries, eq(galleries.id, gallerySubmissions.galleryId))
-    .where(eq(gallerySubmissions.ulid, data.submissionUlid))
-    .limit(1);
-  if (row === undefined) {
-    throw new NotFoundError(GALLERY_MESSAGES.submissionNotFound);
-  }
-  const client = await assertClientActive(getDb(), row.gallery.clientId);
-  assertCan(ctx, gallerySubmissionPolicy, 'markPaid', { gallery: row.gallery });
-  const timeZone = clientTimeZone(client);
-
-  await withTransaction(async (tx) => {
-    const [submission] = await tx
-      .select()
-      .from(gallerySubmissions)
-      .where(eq(gallerySubmissions.id, row.submission.id))
-      .for('update')
-      .limit(1);
-    if (submission === undefined) {
-      throw new NotFoundError(GALLERY_MESSAGES.submissionNotFound);
-    }
-    if (submission.extraCount === 0) {
-      throw new ConflictError(GALLERY_MESSAGES.noExtras);
-    }
-    if (submission.extrasPaidAt !== null) {
-      const [by] =
-        submission.extrasPaidBy === null
-          ? []
-          : await tx
-              .select({ name: users.name })
-              .from(users)
-              .where(eq(users.id, submission.extrasPaidBy))
-              .limit(1);
-      throw new ConflictError(
-        GALLERY_MESSAGES.extrasAlreadyPaid(
-          dayLabel(submission.extrasPaidAt, timeZone),
-          by?.name ?? 'outra pessoa da equipe',
-        ),
-      );
-    }
-    await tx
-      .update(gallerySubmissions)
-      .set({ extrasPaidAt: now, extrasPaidBy: actor.id, extrasPaidNote: data.note, updatedAt: now })
-      .where(eq(gallerySubmissions.id, submission.id));
-    await recordGalleryEvent(tx, {
-      gallery: row.gallery,
-      kind: GalleryEventKind.ExtrasPaid,
-      userId: actor.id,
-      details: { round: submission.round, extras: submission.extraCount },
-    });
-    await recordGalleryActivity(tx, {
-      ctx,
-      gallery: row.gallery,
-      description: 'extras_paid',
-      properties: { round: submission.round, extras: submission.extraCount },
-    });
-    await assertClientActive(tx, row.gallery.clientId);
-  });
-  return { message: GALLERY_MESSAGES.extrasPaid(dayLabel(now, timeZone), actor.name) };
 }
 
 /** "Marcar como feito" / "Marcar como pendente" num pedido de ajuste. */

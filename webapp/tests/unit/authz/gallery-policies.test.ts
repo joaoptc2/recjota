@@ -223,7 +223,7 @@ describe('policies dos filhos da galeria (pai nulo nega)', () => {
     expect(galleryCommentPolicy.view(owner, orphan)).toBe(false);
   });
 
-  it('gallerySubmissionPolicy: vê a agência e quem decide; nunca muda nem sai; extras pagas é de quem libera', () => {
+  it('gallerySubmissionPolicy: vê a agência e quem decide; nunca muda nem sai; lançar extras no financeiro é de quem libera', () => {
     expect(gallerySubmissionPolicy.view(criador, child())).toBe(true);
     expect(gallerySubmissionPolicy.view(clientAdmin, child())).toBe(true);
     expect(gallerySubmissionPolicy.view(clientViewer, child())).toBe(false);
@@ -232,11 +232,13 @@ describe('policies dos filhos da galeria (pai nulo nega)', () => {
       expect(gallerySubmissionPolicy.update(c, child())).toBe(false);
       expect(gallerySubmissionPolicy.delete(c, child())).toBe(false);
     }
-    expect(gallerySubmissionPolicy.markPaid(gestor, child())).toBe(true);
-    expect(gallerySubmissionPolicy.markPaid(criador, child())).toBe(false);
-    expect(gallerySubmissionPolicy.markPaid(clientAdmin, child())).toBe(false);
+    expect(gallerySubmissionPolicy.billExtras(gestor, child())).toBe(true);
+    expect(gallerySubmissionPolicy.billExtras(criador, child())).toBe(false);
+    expect(gallerySubmissionPolicy.billExtras(clientAdmin, child())).toBe(false);
     expect(gallerySubmissionPolicy.view(owner, orphan)).toBe(false);
-    expect(gallerySubmissionPolicy.markPaid(owner, orphan)).toBe(false);
+    expect(gallerySubmissionPolicy.billExtras(owner, orphan)).toBe(false);
+    // "Marcar extras como pagas" saiu (ESPEC-FASE-5, G5-D19): quem marca pago é o financeiro.
+    expect('markPaid' in gallerySubmissionPolicy).toBe(false);
   });
 
   it('galleryDownloadPolicy: pede e baixa quem baixa da galeria; expirar ou apagar é de quem libera', () => {

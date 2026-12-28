@@ -1,10 +1,10 @@
 import 'server-only';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { type RequestContext, requireContextUser } from '@/server/authz/context';
 import { financeEntryPolicy } from '@/server/authz/policies';
 import { assertCan } from '@/server/authz/policy';
-import { type DbOrTx, getDb, withTransaction } from '@/server/db/client';
-import { financeAccounts, financeCategories, financeEntries } from '@/server/db/schema';
+import { type DbOrTx, getDb, type Transaction, withTransaction } from '@/server/db/client';
+import { financeAccounts, financeCategories, financeEntries, galleries } from '@/server/db/schema';
 import { nextDocumentNumber } from '@/server/lib/document-sequences';
 import { ConflictError, NotFoundError, ValidationError } from '@/server/lib/errors';
 import { newUlid } from '@/server/lib/ulid';
@@ -27,6 +27,7 @@ import {
   planCancel,
 } from '@/shared/rules/finance';
 import { FINANCE_CORE_MESSAGES } from '@/shared/rules/finance-core';
+import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import {
   financeEntryCancelSchema,
   financeEntryCreateSchema,
@@ -34,7 +35,13 @@ import {
   financeEntryUpdateSchema,
 } from '@/shared/schemas/finance';
 import { activeAccountForForm } from './accounts';
-import { changedFields, entrySnapshot, financeActor, recordFinanceEvent } from './events';
+import {
+  changedFields,
+  entrySnapshot,
+  type FinanceActor,
+  financeActor,
+  recordFinanceEvent,
+} from './events';
 import {
   type FinanceAccountRow,
   type FinanceCategoryRow,
@@ -384,6 +391,65 @@ async function recordEntryChanges(
   }
 }
 
+export interface CancelEntryCore {
+  /** O título travado (`lockEntryById`) antes da chamada. */
+  before: FinanceEntryRow;
+  reason: string;
+  actor: FinanceActor;
+  /** Quem cancelou (`canceled_by`/`updated_by`); `null` na rotina ou no envio do cliente. */
+  userId: number | null;
+}
+
+/**
+ * O núcleo de **cancelar** um título já travado (sem policy nem versão): cancela o saldo e grava o
+ * evento "Cancelado". Usado pela tela (`cancelEntry`) e pela galeria (ESPEC-FASE-5, G.4: reabrir a
+ * seleção ou a rede de segurança de uma escolha nova cancelam a cobrança das extras em aberto).
+ */
+export async function cancelEntryInTx(
+  tx: Transaction,
+  core: CancelEntryCore,
+): Promise<{ after: FinanceEntryRow; partial: boolean; canceledBalanceCents: number }> {
+  const { before } = core;
+  const plan = planCancel({
+    status: before.status,
+    amountCents: Number(before.amountCents),
+    paidCents: Number(before.paidCents),
+  });
+  if (!plan.ok) {
+    throw new ConflictError(plan.message);
+  }
+  FinanceEntryStatus.assertCanTransitionTo(before.status, FinanceEntryStatus.Canceled);
+  const [after] = await tx
+    .update(financeEntries)
+    .set({
+      status: FinanceEntryStatus.Canceled,
+      canceledAt: sql`now()`,
+      canceledBy: core.userId,
+      cancelReason: core.reason,
+      updatedBy: core.userId,
+    })
+    .where(eq(financeEntries.id, before.id))
+    .returning();
+  if (after === undefined) {
+    throw new Error('Não foi possível cancelar o título.');
+  }
+  await recordFinanceEvent(tx, {
+    entity: FinanceEventEntity.Entry,
+    entityUlid: after.ulid,
+    clientUlid: await clientUlidOf(tx, after.clientId),
+    event: FinanceEventType.Canceled,
+    actor: core.actor,
+    before: { status: before.status, paidCents: Number(before.paidCents) },
+    after: {
+      status: after.status,
+      paidCents: Number(after.paidCents),
+      canceledBalanceCents: plan.canceledBalanceCents,
+    },
+    reason: core.reason,
+  });
+  return { after, partial: plan.partial, canceledBalanceCents: plan.canceledBalanceCents };
+}
+
 /** **Cancelar** (motivo obrigatório; com recebimento parcial, cancela o saldo). */
 export async function cancelEntry(
   ctx: RequestContext,
@@ -407,46 +473,71 @@ export async function cancelEntry(
     if (before.lockVersion !== data.lockVersion) {
       throw conflictFor(before);
     }
-    FinanceEntryStatus.assertCanTransitionTo(before.status, FinanceEntryStatus.Canceled);
-    const [after] = await tx
-      .update(financeEntries)
-      .set({
-        status: FinanceEntryStatus.Canceled,
-        canceledAt: sql`now()`,
-        canceledBy: actor.id,
-        cancelReason: data.reason,
-        updatedBy: actor.id,
-      })
-      .where(eq(financeEntries.id, before.id))
-      .returning();
-    if (after === undefined) {
-      throw new Error('Não foi possível cancelar o título.');
-    }
-    await recordFinanceEvent(tx, {
-      entity: FinanceEventEntity.Entry,
-      entityUlid: after.ulid,
-      clientUlid: await clientUlidOf(tx, after.clientId),
-      event: FinanceEventType.Canceled,
-      actor: financeActor(ctx),
-      before: { status: before.status, paidCents: Number(before.paidCents) },
-      after: {
-        status: after.status,
-        paidCents: Number(after.paidCents),
-        canceledBalanceCents: plan.canceledBalanceCents,
-      },
+    return cancelEntryInTx(tx, {
+      before,
       reason: data.reason,
+      actor: financeActor(ctx),
+      userId: actor.id,
     });
-    return { after, plan };
   });
   return {
     entry: result.after,
-    message: result.plan.partial
+    message: result.partial
       ? FINANCE_CORE_MESSAGES.entryCanceledPartial(
           Number(result.after.paidCents),
-          result.plan.canceledBalanceCents,
+          result.canceledBalanceCents,
         )
       : FINANCE_CORE_MESSAGES.entryCanceled,
   };
+}
+
+const OPEN_EXTRAS_UNIQUE = 'finance_entries_gallery_open_extras_unique';
+
+function isOpenExtrasConflict(error: unknown): boolean {
+  for (let current: unknown = error; current; current = (current as { cause?: unknown }).cause) {
+    const pg = current as { code?: unknown; constraint?: unknown; constraint_name?: unknown };
+    if (pg.code === '23505') {
+      return pg.constraint === OPEN_EXTRAS_UNIQUE || pg.constraint_name === OPEN_EXTRAS_UNIQUE;
+    }
+  }
+  return false;
+}
+
+/** 409 "A galeria '{título}' já tem outra cobrança de extras em aberto ({código})…". */
+async function openExtrasConflict(db: DbOrTx, entry: FinanceEntryRow): Promise<ConflictError> {
+  const [other] = await db
+    .select({ code: financeEntries.code, title: galleries.title })
+    .from(financeEntries)
+    .innerJoin(galleries, eq(galleries.id, financeEntries.galleryId))
+    .where(
+      and(
+        eq(financeEntries.galleryId, entry.galleryId ?? 0),
+        eq(financeEntries.clientId, entry.clientId ?? 0),
+        eq(financeEntries.status, FinanceEntryStatus.Open),
+        ne(financeEntries.id, entry.id),
+      ),
+    )
+    .limit(1);
+  return new ConflictError(
+    GALLERY_MESSAGES.entryOpenExtrasConflict(other?.title ?? 'da cobrança', other?.code ?? '—'),
+  );
+}
+
+async function assertNoOtherOpenExtras(tx: Transaction, entry: FinanceEntryRow): Promise<void> {
+  const [other] = await tx
+    .select({ id: financeEntries.id })
+    .from(financeEntries)
+    .where(
+      and(
+        eq(financeEntries.galleryId, entry.galleryId ?? 0),
+        eq(financeEntries.status, FinanceEntryStatus.Open),
+        ne(financeEntries.id, entry.id),
+      ),
+    )
+    .limit(1);
+  if (other !== undefined) {
+    throw await openExtrasConflict(tx, entry);
+  }
 }
 
 /** **Reabrir** o título cancelado (motivo obrigatório). */
@@ -470,6 +561,10 @@ export async function reopenEntry(
       throw conflictFor(before);
     }
     FinanceEntryStatus.assertCanTransitionTo(before.status, FinanceEntryStatus.Open);
+    if (before.galleryId !== null) {
+      // ESPEC-FASE-5, G.4: uma galeria tem no máximo uma cobrança de extras em aberto.
+      await assertNoOtherOpenExtras(tx, before);
+    }
     const [after] = await tx
       .update(financeEntries)
       .set({
@@ -480,7 +575,13 @@ export async function reopenEntry(
         updatedBy: actor.id,
       })
       .where(eq(financeEntries.id, before.id))
-      .returning();
+      .returning()
+      .catch(async (error: unknown) => {
+        if (isOpenExtrasConflict(error) && before.galleryId !== null) {
+          throw await openExtrasConflict(getDb(), before);
+        }
+        throw error;
+      });
     if (after === undefined) {
       throw new Error('Não foi possível reabrir o título.');
     }

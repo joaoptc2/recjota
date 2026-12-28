@@ -3,19 +3,25 @@ import { readdir, stat } from 'node:fs/promises';
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { auditWebappChange } from '@/server/audit/webapp';
 import { systemContext } from '@/server/authz/context';
+import { moduleGrantedSql } from '@/server/authz/modules';
 import { tenantScope } from '@/server/authz/tenancy';
 import { getDb, type Transaction, withTransaction } from '@/server/db/client';
 import {
   clients,
+  clientUser,
   galleries,
   galleryDownloads,
   galleryEvents,
   galleryItems,
+  mediaAssets,
   NotificationType,
+  users,
 } from '@/server/db/schema';
+import { getEnv } from '@/server/lib/env';
 import type { Logger } from '@/server/lib/logger';
 import { receivesAgencyPush } from '@/server/modules/approvals/records';
 import { displayTimezone } from '@/server/modules/clients/queries';
+import { deleteAssetFiles } from '@/server/modules/media/actions/delete-media';
 import { MailOutbox } from '@/server/modules/notifications/outbox';
 import { publishingManagersAndAuthor } from '@/server/modules/notifications/recipients';
 import { insertNotification } from '@/server/modules/notifications/records';
@@ -35,21 +41,31 @@ import {
   GalleryProofStatus,
   GalleryReviewerRole,
   GalleryStatus,
+  RoleName,
+  UserType,
 } from '@/shared/enums';
 import { formatIn } from '@/shared/rules/datetime';
 import {
+  duePurgeScope,
   GALLERY_EXPIRY_STAGES,
   GALLERY_LIMITS,
+  GALLERY_MESSAGES,
+  GALLERY_PURGE_TIMEZONE,
   GALLERY_REMINDER_STAGES,
   galleryHasReleased,
+  galleryPurgeDates,
   nextExpiryNotice,
+  nextPurgeNotice,
   nextReminderStage,
+  pendingPurgeAt,
 } from '@/shared/rules/galleries';
-import { galleryDeadlinePassedPush } from '@/shared/rules/push';
+import { galleryDeadlinePassedPush, galleryPurgeScheduledPush } from '@/shared/rules/push';
 import { recordGalleryActivity, recordGalleryEvent } from './activity';
-import { galleryAudience } from './notify';
+import { galleryAudience, galleryPanelUrl } from './notify';
 import { enqueueGalleryProofs, galleryStorageFolder, removeFailedProofJobs } from './proofs';
 import { assertClientActive, type GalleryRow } from './records';
+import { purgeGalleryMediaInTx, removePurgedFiles } from './retention';
+import { readRetentionRuleLocked } from './retention-settings';
 import { transitionGallery } from './transition';
 
 /**
@@ -482,6 +498,8 @@ async function closeExpired(now: Date, logger: Logger): Promise<number> {
     .limit(GALLERY_ROUTINE_BATCH);
   const { done } = await eachCandidate(candidates, 'encerrar vencida', logger, async (candidate) =>
     withTransaction(async (tx) => {
+      // ESPEC-FASE-5, G.4: a regra do tempo de guarda antes da galeria (ordem settings → galleries).
+      const rule = await readRetentionRuleLocked(tx, 'share');
       const before = await lockForRoutine(tx, candidate.id);
       if (
         before === null ||
@@ -495,6 +513,8 @@ async function closeExpired(now: Date, logger: Logger): Promise<number> {
         statusBeforeClose: before.status,
         closedAt: now,
         closedReason: GalleryClosedReason.Expired,
+        ...galleryPurgeDates({ closedAt: now, hold: before.retentionHold, rule, floorFrom: now }),
+        purgeNoticeStage: 0,
       });
       await recordGalleryEvent(tx, {
         gallery: after,
@@ -629,6 +649,8 @@ export interface GalleryRoutinesResult {
   closed: number;
   zipsExpired: number;
   proofsRequeued: number;
+  /** Galerias avisadas de que as fotos saem do servidor (ESPEC-FASE-5, G.4). */
+  purgeNotices: number;
 }
 
 /** A rotina horária `gallery-routines` (agendador `galerias-rotina`). Só contagens no resultado. */
@@ -649,6 +671,7 @@ export async function runGalleryRoutines(options: {
       closed: 0,
       zipsExpired: 0,
       proofsRequeued: 0,
+      purgeNotices: 0,
     };
   }
   // O prazo vencido antes dos lembretes: o "+2 dias" sai depois do aviso à equipe.
@@ -659,6 +682,8 @@ export async function runGalleryRoutines(options: {
   const closed = await closeExpired(now, log);
   const zipsExpired = await expireZips(now, log);
   const proofsRequeued = await requeueStuckProofs(now, log);
+  // Depois de encerrar: a galeria encerrada agora já entra na conta dos avisos.
+  const purgeNotices = await notifyUpcomingPurges(now, log);
   const result: GalleryRoutinesResult = {
     ran: true,
     reminders,
@@ -667,6 +692,7 @@ export async function runGalleryRoutines(options: {
     closed,
     zipsExpired,
     proofsRequeued,
+    purgeNotices,
   };
   log.info(result, 'Rotina das galerias concluída');
   return result;
@@ -928,6 +954,12 @@ export interface GalleryCleanupResult {
   events: number;
   folders: number;
   zipFiles: number;
+  /** Galerias com fotos apagadas pelo tempo de guarda (ESPEC-FASE-5, G.4). */
+  mediaPurged: number;
+  /** Fotos que saíram do servidor nesta passada. */
+  purgedPhotos: number;
+  /** Arquivos de fotos já apagadas que ficaram no disco e saíram agora. */
+  purgeRetried: number;
 }
 
 /** A limpeza diária `gallery-cleanup` (agendador `galerias-limpeza`). Só contagens no resultado. */
@@ -947,8 +979,14 @@ export async function runGalleryCleanup(options: {
       events: 0,
       folders: 0,
       zipFiles: 0,
+      mediaPurged: 0,
+      purgedPhotos: 0,
+      purgeRetried: 0,
     };
   }
+  // Primeiro o que ficou da passada anterior; depois as galerias vencidas (no máximo 50).
+  const purgeRetried = await retryPurgedFiles(now, log);
+  const purged = await purgeDueGalleryMedia(now, log);
   const proofs = await purgeClosedProofs(now, log);
   const events = await purgeOldEvents(now);
   const swept = await sweepGalleryFolders(now, log);
@@ -959,7 +997,328 @@ export async function runGalleryCleanup(options: {
     events,
     folders: swept.folders,
     zipFiles: swept.zips,
+    mediaPurged: purged.galleries,
+    purgedPhotos: purged.photos,
+    purgeRetried,
   };
   log.info(result, 'Limpeza das galerias concluída');
   return result;
 }
+
+// ---------------------------------------------------------------------------
+// Tempo de guarda (ESPEC-FASE-5, G.4; trilha G2)
+
+interface PurgeRecipient {
+  id: number;
+  name: string;
+  email: string;
+  /** Owner ou admin (`galleries.purge`): pode ligar "Guardar até eu excluir". */
+  canHold: boolean;
+}
+
+/**
+ * Quem recebe o aviso das fotos que saem: owner e admin com o módulo Galerias, mais os gestores
+ * vinculados ao cliente com o módulo. Um aviso por pessoa (sem repetir quem está nas duas listas).
+ */
+async function purgeNoticeRecipients(clientId: number): Promise<PurgeRecipient[]> {
+  const db = getDb();
+  const active = and(
+    eq(users.isActive, true),
+    isNull(users.deletedAt),
+    eq(users.type, UserType.Agency),
+    moduleGrantedSql(users.modules, AppModule.Galerias),
+  );
+  const managers = await db
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(users)
+    .where(and(active, inArray(users.role, [RoleName.Owner, RoleName.Admin])))
+    .orderBy(asc(users.id));
+  const gestores = await db
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(clientUser)
+    .innerJoin(users, eq(users.id, clientUser.userId))
+    .where(and(eq(clientUser.clientId, clientId), eq(clientUser.role, RoleName.Gestor), active))
+    .orderBy(asc(users.id));
+  const out = new Map<number, PurgeRecipient>();
+  for (const person of managers) {
+    out.set(person.id, { ...person, canHold: true });
+  }
+  for (const person of gestores) {
+    if (!out.has(person.id)) {
+      out.set(person.id, { ...person, canHold: false });
+    }
+  }
+  return [...out.values()];
+}
+
+interface ClaimedNotice {
+  clientId: number;
+  clientUlid: string;
+  clientName: string;
+  galleryUlid: string;
+  title: string;
+  purgeAt: Date;
+  stage: number;
+}
+
+function purgeDayLabel(date: Date): string {
+  return formatIn(date, 'dd/MM/yyyy', GALLERY_PURGE_TIMEZONE);
+}
+
+/**
+ * Avisos 15 e 1 dia antes das fotos saírem (09:00 em Recife). A data é a mais cedo ainda pendente;
+ * o estágio é reivindicado por UPDATE condicional (duas passadas ao mesmo tempo nunca avisam duas
+ * vezes). Uma notificação e um e-mail por pessoa, cliente e estágio; push por galeria.
+ */
+async function notifyUpcomingPurges(now: Date, logger: Logger): Promise<number> {
+  const horizon = new Date(now.getTime() + 16 * DAY_MS);
+  const candidates = await getDb()
+    .select({ id: galleries.id, timezone: clients.timezone })
+    .from(galleries)
+    .innerJoin(clients, activeClient)
+    .where(
+      and(
+        tenantScope(systemContext(), galleries.clientId),
+        eq(galleries.status, GalleryStatus.Closed),
+        eq(galleries.retentionHold, false),
+        or(
+          and(isNull(galleries.rawPurgedAt), lte(galleries.rawPurgeAfter, horizon)),
+          and(isNull(galleries.deliveredPurgedAt), lte(galleries.deliveredPurgeAfter, horizon)),
+        ),
+      ),
+    )
+    .orderBy(asc(galleries.id))
+    .limit(GALLERY_ROUTINE_BATCH);
+  const claimed: ClaimedNotice[] = [];
+  await eachCandidate(candidates, 'avisar fotos que saem', logger, async (candidate) =>
+    withTransaction(async (tx) => {
+      const gallery = await lockForRoutine(tx, candidate.id);
+      if (gallery === null || gallery.status !== GalleryStatus.Closed || gallery.retentionHold) {
+        return false;
+      }
+      const purgeAt = pendingPurgeAt(gallery);
+      if (purgeAt === null) {
+        return false;
+      }
+      const stage = nextPurgeNotice({ now, purgeAt, currentStage: gallery.purgeNoticeStage });
+      if (stage === null) {
+        return false;
+      }
+      const updated = await tx
+        .update(galleries)
+        .set({ purgeNoticeStage: stage })
+        .where(
+          and(
+            eq(galleries.id, gallery.id),
+            eq(galleries.purgeNoticeStage, gallery.purgeNoticeStage),
+          ),
+        )
+        .returning({ id: galleries.id });
+      if (updated.length === 0) {
+        return false;
+      }
+      const [client] = await tx
+        .select({ ulid: clients.ulid, name: clients.name })
+        .from(clients)
+        .where(eq(clients.id, gallery.clientId))
+        .limit(1);
+      if (client === undefined) {
+        return false;
+      }
+      claimed.push({
+        clientId: gallery.clientId,
+        clientUlid: client.ulid,
+        clientName: client.name,
+        galleryUlid: gallery.ulid,
+        title: gallery.title,
+        purgeAt,
+        stage,
+      });
+      return true;
+    }),
+  );
+  if (claimed.length === 0) {
+    return 0;
+  }
+  const outbox = new MailOutbox();
+  const groups = new Map<string, ClaimedNotice[]>();
+  for (const notice of claimed) {
+    const key = `${notice.clientId}:${notice.stage}`;
+    groups.set(key, [...(groups.get(key) ?? []), notice]);
+  }
+  for (const notices of groups.values()) {
+    const first = notices[0];
+    if (first === undefined) {
+      continue;
+    }
+    const daysBefore =
+      GALLERY_PURGE_NOTICE_DAYS[Math.min(first.stage, GALLERY_PURGE_NOTICE_DAYS.length) - 1] ?? 1;
+    try {
+      const people = await purgeNoticeRecipients(first.clientId);
+      for (const person of people) {
+        await insertNotification(getDb(), NotificationType.GalleryPurgeScheduled, person.id, {
+          client_ulid: first.clientUlid,
+          stage: first.stage,
+          galleries: notices.map((notice) => ({
+            gallery_ulid: notice.galleryUlid,
+            gallery_title: notice.title,
+            purge_at: notice.purgeAt.toISOString(),
+          })),
+          can_hold: person.canHold,
+        });
+        outbox.add(
+          'gallery-purge-scheduled',
+          person.email,
+          {
+            recipientName: person.name,
+            clientName: first.clientName,
+            daysBefore,
+            galleries: notices.map((notice) => ({
+              title: notice.title,
+              purgeDate: purgeDayLabel(notice.purgeAt),
+            })),
+            canHold: person.canHold,
+            panelUrl:
+              notices.length === 1
+                ? galleryPanelUrl(first.galleryUlid, 'configuracoes')
+                : `${getEnv().APP_URL}/painel/configuracoes#galerias`,
+          },
+          { clientUlid: first.clientUlid },
+        );
+        if (await receivesAgencyPush(person.id, getDb())) {
+          for (const notice of notices) {
+            outbox.push(
+              person.id,
+              galleryPurgeScheduledPush({
+                clientName: notice.clientName,
+                galleryTitle: notice.title,
+                galleryUlid: notice.galleryUlid,
+                purgeDateLabel: formatIn(notice.purgeAt, 'dd/MM', GALLERY_PURGE_TIMEZONE),
+                stage: notice.stage,
+              }),
+              { clientUlid: notice.clientUlid },
+            );
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn(
+        { err: error, etapa: 'avisar fotos que saem' },
+        'Rotina das galerias: o aviso de fotos que saem não foi gravado para um cliente',
+      );
+    }
+  }
+  await flushOutbox(outbox, logger, 'avisos do tempo de guarda');
+  return claimed.length;
+}
+
+/** Os dias antes de cada estágio do aviso (1 → 15 dias, 2 → 1 dia). */
+const GALLERY_PURGE_NOTICE_DAYS = Object.freeze([...GALLERY_LIMITS.purgeNoticeStages]);
+
+/**
+ * As galerias cujas datas venceram (no máximo 50 por passada, uma por transação, travada
+ * `SKIP LOCKED`): confere de novo na transação (encerrada, sem "Guardar até eu excluir", data
+ * vencida) e apaga pelo núcleo; os arquivos saem depois do commit.
+ */
+async function purgeDueGalleryMedia(
+  now: Date,
+  logger: Logger,
+): Promise<{ galleries: number; photos: number }> {
+  const candidates = await getDb()
+    .select({ id: galleries.id, timezone: clients.timezone })
+    .from(galleries)
+    .innerJoin(clients, activeClient)
+    .where(
+      and(
+        tenantScope(systemContext(), galleries.clientId),
+        eq(galleries.status, GalleryStatus.Closed),
+        eq(galleries.retentionHold, false),
+        or(
+          and(isNull(galleries.rawPurgedAt), lte(galleries.rawPurgeAfter, now)),
+          and(isNull(galleries.deliveredPurgedAt), lte(galleries.deliveredPurgeAfter, now)),
+        ),
+      ),
+    )
+    .orderBy(asc(galleries.id))
+    .limit(GALLERY_LIMITS.purgeBatch);
+  let photos = 0;
+  const { done } = await eachCandidate(
+    candidates,
+    'apagar fotos vencidas',
+    logger,
+    async (candidate) => {
+      const outcome = await withTransaction(async (tx) => {
+        const gallery = await lockForRoutine(tx, candidate.id);
+        if (gallery === null || gallery.status !== GalleryStatus.Closed || gallery.retentionHold) {
+          return null;
+        }
+        const scope = duePurgeScope(gallery, now);
+        if (scope === null) {
+          return null;
+        }
+        const result = await purgeGalleryMediaInTx(tx, gallery, scope, {
+          userId: null,
+          origin: 'guarda',
+          now,
+        });
+        await assertClientActive(tx, gallery.clientId);
+        return result;
+      });
+      if (outcome === null) {
+        return false;
+      }
+      photos += outcome.deleted;
+      await removePurgedFiles(outcome.files, logger);
+      return true;
+    },
+  );
+  return { galleries: done, photos };
+}
+
+/**
+ * Fotos já apagadas de galerias (nos últimos 30 dias) cujo arquivo ficou no disco porque a remoção
+ * depois do commit falhou: saem agora. Só contagens no resultado.
+ */
+async function retryPurgedFiles(now: Date, logger: Logger): Promise<number> {
+  const since = new Date(now.getTime() - 30 * DAY_MS);
+  const rows = await getDb()
+    .select()
+    .from(mediaAssets)
+    .where(
+      and(
+        isNotNull(mediaAssets.deletedAt),
+        gt(mediaAssets.deletedAt, since),
+        sql`exists (
+          select 1 from gallery_items gi
+          join galleries g on g.id = gi.gallery_id
+          where (gi.media_asset_id = ${mediaAssets.id} or gi.final_media_asset_id = ${mediaAssets.id})
+            and (g.raw_purged_at is not null or g.delivered_purged_at is not null)
+        )`,
+      ),
+    )
+    .orderBy(asc(mediaAssets.id))
+    .limit(CLEANUP_BATCH);
+  const storage = getStorage();
+  let removed = 0;
+  for (const asset of rows) {
+    try {
+      if (asset.localPath === null || (await storage.stat(asset.localPath)) === null) {
+        continue;
+      }
+      await deleteAssetFiles(asset);
+      removed += 1;
+    } catch (error) {
+      logger.warn(
+        { err: error, media_ulid: asset.ulid },
+        'Limpeza das galerias: arquivo de foto apagada ficou para a próxima passada',
+      );
+    }
+  }
+  return removed;
+}
+
+/** Texto do aviso no painel (para a tela de notificações): mesmo do e-mail. */
+export const PURGE_NOTICE_TAILS = Object.freeze({
+  manager: GALLERY_MESSAGES.purgeScheduledManagerTail,
+  owner: GALLERY_MESSAGES.purgeScheduledOwnerTail,
+});
