@@ -30,6 +30,13 @@ import { NotFoundError } from '@/server/lib/errors';
 import { instagramEnabled } from '@/server/lib/features';
 import { memoizePerRequest, memoizePerRequestByQuery } from '@/server/lib/request-memo';
 import {
+  commentMedia,
+  reviewCommentColumns,
+  reviewCommentFields,
+  reviewDeliveriesView,
+} from '@/server/modules/approvals/comments-view';
+import { mediaOfDeliveries, revisionStateOfPost } from '@/server/modules/approvals/rounds';
+import {
   byName,
   type ClientOption,
   type ClientRow,
@@ -40,7 +47,16 @@ import {
 import { getLibraryCloudPicker } from '@/server/modules/cloud/queries';
 import { canUploadToClient } from '@/server/modules/media/access';
 import { type MediaAssetRow, toMediaAssetView } from '@/server/modules/media/queries';
-import { AppModule, ApprovalStatus, ConnectionStatus, PostStatus, PostType } from '@/shared/enums';
+import type { ReviewCommentFields, ReviewDelivery } from '@/shared/approvals-view';
+import {
+  AppModule,
+  ApprovalStatus,
+  ConnectionStatus,
+  PostStatus,
+  PostType,
+  UserType,
+} from '@/shared/enums';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
 import type {
   ComposerAccount,
   ComposerBestHours,
@@ -75,6 +91,7 @@ import {
   safePermalink,
 } from '@/shared/rules/publishing';
 import { limitText } from '@/shared/rules/text';
+import { CURRENT_UNSENT_OPTION_LABEL, versionSentAsLabel } from '@/shared/rules/video-review';
 import { findPostByUlid, type PostRow } from './records';
 import { POST_MESSAGES } from './rules';
 
@@ -416,17 +433,25 @@ export interface PostDetail {
     summary: string | null;
     authorName: string | null;
     createdAtLabel: string;
+    /** "enviada como V2" (trilha V, V-D4), ou `null` na versão que não foi ao cliente. */
+    sentAs: string | null;
   }>;
   /** Quantas versões o post tem ao todo (para "Mostrando as 20 … de N"). */
   versionsTotal: number;
-  comments: Array<{
-    id: string;
-    authorName: string;
-    isInternal: boolean;
-    body: string;
-    version: number | null;
-    createdAtLabel: string;
-  }>;
+  comments: Array<
+    ReviewCommentFields & {
+      id: string;
+      authorName: string;
+      isInternal: boolean;
+      body: string;
+      version: number | null;
+      createdAtLabel: string;
+      /** "Marcar como feito" (V-D14): pedido do cliente com ULID, para a agência. */
+      canMarkDone: boolean;
+    }
+  >;
+  /** Revisão de vídeo (trilha V): o player com o seletor de entregas. */
+  review: { deliveries: ReviewDelivery[] };
   /** Resultado do motor de publicação (ARQUITETURA, seção 25), ou `null` antes de publicar. */
   publication: PostPublicationView | null;
   /** "Marcar como publicado" (post aprovado ou agendado de cliente ativo; ARQUITETURA §34). */
@@ -521,14 +546,35 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       body: comments.body,
       isInternal: comments.isInternal,
       guestName: comments.guestName,
+      userId: comments.userId,
       userName: users.name,
+      userType: users.type,
       version: comments.postVersion,
       createdAt: comments.createdAt,
+      ...reviewCommentColumns,
     })
     .from(comments)
     .leftJoin(users, eq(users.id, comments.userId))
+    .leftJoin(commentMedia, eq(commentMedia.id, comments.mediaAssetId))
     .where(and(...commentConditions))
     .orderBy(desc(comments.createdAt), desc(comments.id));
+
+  // Revisão de vídeo (trilha V): entregas V1/V2, mídias de cada uma e "Marcar como feito".
+  const revision = await revisionStateOfPost(db, post);
+  const deliveryMedia = await mediaOfDeliveries(db, post, revision.deliveries);
+  const reviewContext = {
+    deliveries: revision.deliveries,
+    mediaByVersion: deliveryMedia.byVersion,
+    currentVersion: post.currentVersion,
+  };
+  // Só o pedido do cliente (não interno) ganha "Marcar como feito"; a policy decide quem marca.
+  const canResolve =
+    active &&
+    can(ctx, commentPolicy, 'resolve', {
+      clientId: post.clientId,
+      isInternal: false,
+      userId: null,
+    });
 
   return {
     ulid: post.ulid,
@@ -548,6 +594,7 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       summary: row.summary,
       authorName: row.authorName,
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
+      sentAs: versionSentAsLabel(revision.deliveries, row.version),
     })),
     versionsTotal,
     comments: commentRows.map((row, index) => ({
@@ -558,7 +605,25 @@ export async function getPostDetail(ctx: RequestContext, ulid: string): Promise<
       body: row.body,
       version: row.version,
       createdAtLabel: formatDateTimeIn(row.createdAt, timeZone),
+      ...reviewCommentFields(row, reviewContext),
+      canMarkDone:
+        canResolve &&
+        row.ulid !== null &&
+        !row.isInternal &&
+        (row.userId === null || row.userType === UserType.Client),
     })),
+    review: {
+      deliveries: reviewDeliveriesView(
+        post,
+        revision.deliveries,
+        deliveryMedia,
+        {
+          video: (assetUlid) => MEDIA_ROUTES.file(assetUlid, 'original'),
+          preview: (assetUlid) => MEDIA_ROUTES.file(assetUlid, 'preview'),
+        },
+        CURRENT_UNSENT_OPTION_LABEL,
+      ),
+    },
     publication: publicationView(
       post,
       timeZone,

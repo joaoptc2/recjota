@@ -7,6 +7,7 @@ import { generalError } from '@/components/auth/form-state';
 import { Alert, EmptyState } from '@/components/ui/display';
 import { useImageFallback } from '@/components/ui/image-fallback';
 import { SubmitButton } from '@/components/ui/submit-button';
+import { VideoReviewPlayer, VideoReviewProvider } from '@/components/video/video-review-player';
 import type {
   MagicLinkBatchItem,
   MagicLinkDecisionData,
@@ -16,8 +17,15 @@ import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
 import { APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+import { hasPlayableVideo } from '@/shared/rules/video-review';
 import { APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { ConnectionBoundary } from './connection-boundary';
+import {
+  type LinkCommentAction,
+  LinkCommentForm,
+  linkReviewDeliveries,
+  RoundsNote,
+} from './magic-link-post';
 
 /**
  * Tela do lote (`approval/lote.blade.php`, APROVACAO-118, APROVACAO-119,
@@ -39,12 +47,20 @@ type DecisionAction = (
 export function MagicLinkBatchScreen({
   posts,
   action,
+  commentAction,
   access = ApprovalLinkAccess.Decide,
+  canComment = false,
+  needsName = false,
 }: {
   posts: MagicLinkBatchItem[];
   action: DecisionAction;
+  /** "Comentar" pelo link (trilha V), ligado ao token. */
+  commentAction?: LinkCommentAction;
   /** O acesso do link (ESPEC-FASE-5, A-D6): só `decide` mostra "Aprovar este". */
   access?: ApprovalLinkAccess;
+  /** O link comenta (`decide` ou `comment`; V-D12). */
+  canComment?: boolean;
+  needsName?: boolean;
 }) {
   const decides = access === ApprovalLinkAccess.Decide;
   const [items, setItems] = useState(posts);
@@ -108,7 +124,15 @@ export function MagicLinkBatchScreen({
                 <p className="whitespace-pre-line text-sm leading-relaxed [overflow-wrap:anywhere]">
                   {item.captionExcerpt}
                 </p>
-                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{item.metaLabel}</p>
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  {item.deliveryLabel !== null && `${item.deliveryLabel} · `}
+                  {item.metaLabel}
+                </p>
+                {decides && (
+                  <div className="mt-2">
+                    <RoundsNote rounds={item.rounds} />
+                  </div>
+                )}
                 {decides && item.reviewerComments !== null && item.reviewerComments > 0 && (
                   <p
                     className="mt-2 text-xs text-slate-700 dark:text-slate-200"
@@ -117,6 +141,14 @@ export function MagicLinkBatchScreen({
                     {R.reviewerComments(item.reviewerComments)} — abra o post pelo link do e-mail
                     para ler antes de aprovar.
                   </p>
+                )}
+                {canComment && commentAction !== undefined && (
+                  <BatchComment
+                    item={item}
+                    action={commentAction}
+                    needsName={needsName}
+                    decides={decides}
+                  />
                 )}
                 {decides && (
                   <ConnectionBoundary>
@@ -217,5 +249,66 @@ function ApproveOne({
         Aprovar este
       </SubmitButton>
     </form>
+  );
+}
+
+/**
+ * "Comentar este post" no cartão do lote (trilha V): abre o player da capa (quando é vídeo) e o
+ * formulário, que manda a versão do cartão (409 se a equipe reenviou). O player só monta aberto
+ * (cada vídeo carregaria os metadados à toa).
+ */
+function BatchComment({
+  item,
+  action,
+  needsName,
+  decides,
+}: {
+  item: MagicLinkBatchItem;
+  action: LinkCommentAction;
+  needsName: boolean;
+  decides: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [sent, setSent] = useState(0);
+  const hasVideo = item.cover !== null && hasPlayableVideo([item.cover]);
+  const deliveries =
+    hasVideo && item.cover !== null ? linkReviewDeliveries([item.cover], item.deliveryLabel) : [];
+  return (
+    <details
+      className="mt-3"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      data-testid="batch-comment"
+    >
+      <summary className="btn-secondary min-h-11 w-full cursor-pointer list-none py-2.5 text-center [&::-webkit-details-marker]:hidden">
+        Comentar este post
+      </summary>
+      {open && (
+        <VideoReviewProvider deliveries={deliveries} canComment={hasVideo} linkMode>
+          <div className="mt-3">
+            {hasVideo && <VideoReviewPlayer />}
+            {decides && (
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                Para pedir ajustes depois de comentar, abra o post pelo link do e-mail.
+              </p>
+            )}
+            {sent > 0 && (
+              <p className="mt-2 text-sm text-slate-700 dark:text-slate-200">
+                Comentários enviados neste post: {sent}.
+              </p>
+            )}
+            <ConnectionBoundary>
+              <LinkCommentForm
+                action={action}
+                postUlid={item.postUlid}
+                expectedVersion={item.version}
+                needsName={needsName}
+                defaultName=""
+                onCommented={() => setSent((value) => value + 1)}
+              />
+            </ConnectionBoundary>
+          </div>
+        </VideoReviewProvider>
+      )}
+    </details>
   );
 }

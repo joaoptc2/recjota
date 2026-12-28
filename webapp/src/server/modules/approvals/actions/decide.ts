@@ -44,12 +44,13 @@ import {
 } from '@/shared/rules/approvals';
 import { truncateToMinute } from '@/shared/rules/datetime';
 import { effectiveModules } from '@/shared/rules/modules';
+import { teamRoundNote } from '@/shared/rules/video-review';
 import {
   approveAllSchema,
   magicLinkDecisionSchema,
   portalDecisionSchema,
 } from '@/shared/schemas/approvals';
-import { visibleComments } from '../comments-view';
+import { clientConversation } from '../comments-view';
 import { consumeLinkUse } from '../links';
 import { MagicLinkUnavailableError } from '../magic-link-errors';
 import { MailOutbox, notifyDecision } from '../notify';
@@ -64,6 +65,7 @@ import {
   lockLinkById,
   settingsOfClient,
 } from '../records';
+import { revisionStateOfPost } from '../rounds';
 
 /**
  * Decisão do cliente (`DecideApproval`, `SchedulePostAfterApproval`) pelos
@@ -197,9 +199,15 @@ export async function applyDecision(
     tx,
   );
 
-  // Avisa a equipe (gestores e criadores vinculados; APROVACAO-042).
+  // Avisa a equipe (gestores e criadores vinculados; APROVACAO-042). Revisão de vídeo (trilha V,
+  // V-D7): a decisão que devolve a peça além do combinado leva "3ª rodada; o combinado é 2."; a
+  // conta é lida aqui, na transação, já com esta decisão gravada. Nunca bloqueia.
   const client = await clientBasics(post.clientId, tx);
   const team = await decisionTeamOf(post.clientId, tx);
+  const roundNote =
+    decision === ApprovalStatus.Approved
+      ? null
+      : teamRoundNote((await revisionStateOfPost(tx, updated)).rounds);
   for (const member of team) {
     await notifyDecision(tx, outbox, {
       member,
@@ -209,6 +217,7 @@ export async function applyDecision(
       decidedByName: input.deciderName,
       note,
       postVersion: decided.postVersion,
+      roundNote,
     });
   }
   return { post: updated, approval: decided };
@@ -405,7 +414,11 @@ export async function decideByMagicLink(
       throw new MagicLinkUnavailableError('exhausted');
     }
     const client = await clientBasics(post.clientId, tx);
-    const commentList: MagicLinkComment[] = await visibleComments(tx, post.id, client.timezone);
+    const commentList: MagicLinkComment[] = await clientConversation(
+      tx,
+      decided.post,
+      client.timezone,
+    );
     return {
       decision: data.decision,
       data: {

@@ -85,6 +85,8 @@ export const approvalDecidedData = z.object({
   postVersion: z.number().int().positive(),
   note: z.string().nullable(),
   postUrl: httpUrl,
+  /** Revisão de vídeo (trilha V, V-D7): "3ª rodada; o combinado é 2.", só acima do limite. */
+  roundNote: z.string().nullable().optional(),
 });
 
 /**
@@ -234,6 +236,7 @@ export const mailTemplates = {
         `Cliente: ${data.clientName}`,
         `Post: ${data.postLabel}`,
         `Versão decidida: ${data.postVersion}`,
+        ...(data.roundNote == null ? [] : [`Rodadas: ${data.roundNote}`]),
         ...(data.note === null ? [] : ['', data.note]),
         '',
         `Abrir no painel: ${data.postUrl}`,

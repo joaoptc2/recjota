@@ -2,7 +2,7 @@
 
 import { ImageOff, Play } from 'lucide-react';
 import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
-import type { MagicLinkDecisionState } from '@/app/_actions/approvals';
+import type { MagicLinkCommentState, MagicLinkDecisionState } from '@/app/_actions/approvals';
 import { fieldErrors, generalError } from '@/components/auth/form-state';
 import {
   focusFirstInvalidField,
@@ -14,22 +14,32 @@ import { FieldError, fieldA11y, Input, Label, Textarea } from '@/components/ui/f
 import { useFormSizeGuard } from '@/components/ui/form-size-guard';
 import { useImageFallback } from '@/components/ui/image-fallback';
 import { SubmitButton } from '@/components/ui/submit-button';
+import { ReviewCommentMeta } from '@/components/video/timecode-button';
+import { VideoReviewPlayer, VideoReviewProvider } from '@/components/video/video-review-player';
 import type {
+  ClientRoundsView,
   MagicLinkComment,
+  MagicLinkCommentData,
   MagicLinkDecisionData,
   MagicLinkMedia,
   MagicLinkPostView,
+  ReviewDelivery,
+  ReviewMedia,
+  WhatChangedView,
 } from '@/shared/approvals-view';
 import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
 import { linkPostTitle, APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+import { hasPlayableVideo, VIDEO_REVIEW_MESSAGES as V } from '@/shared/rules/video-review';
 import {
   APPROVAL_NAME_MAX,
   APPROVAL_NOTE_MAX,
+  COMMENT_BODY_MAX,
   APPROVAL_FORM_FIELDS as F,
 } from '@/shared/schemas/approvals';
 import { ConnectionBoundary } from './connection-boundary';
+import { VideoMomentFields } from './post-comment-form';
 
 /**
  * Tela do link mágico (`approval/post.blade.php`, APROVACAO-109 a 115,
@@ -61,6 +71,38 @@ type DecisionAction = (
   formData: FormData,
 ) => Promise<NonNullable<MagicLinkDecisionState>>;
 
+/** "Comentar" pelo link (trilha V): a Server Action ligada ao token, vinda da página. */
+export type LinkCommentAction = (
+  previous: MagicLinkCommentState,
+  formData: FormData,
+) => Promise<NonNullable<MagicLinkCommentState>>;
+
+/** As mídias do link no formato do player ("Vídeo 1", "Foto 2" pela posição no post). */
+export function linkReviewDeliveries(
+  media: readonly MagicLinkMedia[],
+  deliveryLabel: string | null,
+): ReviewDelivery[] {
+  const items: ReviewMedia[] = media.map((item, index) => ({
+    key: item.ulid,
+    kind: item.isVideo ? 'video' : 'image',
+    label: `${item.isVideo ? 'Vídeo' : 'Foto'} ${index + 1}`,
+    videoUrl: item.videoUrl,
+    posterUrl: item.previewUrl,
+    alt: item.altText,
+    durationMs: item.durationMs,
+    processing: item.isVideo && item.videoUrl === null && item.placeholder === 'Processando…',
+  }));
+  const number = deliveryLabel === null ? null : Number(/^V(\d+)$/.exec(deliveryLabel)?.[1] ?? NaN);
+  return [
+    {
+      key: 'atual',
+      number: number !== null && Number.isFinite(number) ? number : null,
+      label: deliveryLabel ?? 'Versão atual',
+      media: items,
+    },
+  ];
+}
+
 interface Draft {
   note: string;
   name: string;
@@ -74,9 +116,35 @@ interface Decided {
 export function MagicLinkPostScreen({
   view,
   action,
+  commentAction,
 }: {
   view: MagicLinkPostView;
   action: DecisionAction;
+  commentAction?: LinkCommentAction;
+}) {
+  const hasVideo = hasPlayableVideo(view.media);
+  const deliveries = hasVideo ? linkReviewDeliveries(view.media, view.deliveryLabel) : [];
+  return (
+    <VideoReviewProvider
+      deliveries={deliveries}
+      canComment={hasVideo && view.canComment && commentAction !== undefined}
+      linkMode
+    >
+      <PostScreen view={view} action={action} commentAction={commentAction} hasVideo={hasVideo} />
+    </VideoReviewProvider>
+  );
+}
+
+function PostScreen({
+  view,
+  action,
+  commentAction,
+  hasVideo,
+}: {
+  view: MagicLinkPostView;
+  action: DecisionAction;
+  commentAction?: LinkCommentAction;
+  hasVideo: boolean;
 }) {
   const [decided, setDecided] = useState<Decided | null>(() =>
     view.pending === null ? { statusLabel: view.statusLabel, message: null } : null,
@@ -94,6 +162,10 @@ export function MagicLinkPostScreen({
     setDecided({ statusLabel: data.statusLabel, message: message ?? null });
     setComments(data.comments);
   }, []);
+  const onCommented = useCallback((data: MagicLinkCommentData) => {
+    setComments(data.comments);
+  }, []);
+  const canComment = view.canComment && commentAction !== undefined && decided === null;
 
   useEffect(() => {
     if (decided !== null && focusSuccess.current) {
@@ -119,7 +191,16 @@ export function MagicLinkPostScreen({
       )}
 
       <article className="card overflow-hidden">
-        <MediaBlock media={view.media} />
+        {hasVideo ? (
+          <div className="p-3">
+            {view.deliveryLabel !== null && (
+              <p className="mb-2 text-sm font-medium">{view.deliveryLabel}</p>
+            )}
+            <VideoReviewPlayer />
+          </div>
+        ) : (
+          <MediaBlock media={view.media} />
+        )}
         <div className="p-4">
           <p
             className="whitespace-pre-line text-sm leading-relaxed [overflow-wrap:anywhere]"
@@ -148,6 +229,31 @@ export function MagicLinkPostScreen({
         </div>
       </article>
 
+      <WhatChanged view={view.whatChanged} />
+      {canComment && commentAction !== undefined && (
+        <section className="card mt-4 p-4" aria-labelledby="comentar-link">
+          <h2 id="comentar-link" className="text-sm font-semibold">
+            Comentar
+          </h2>
+          {view.access === ApprovalLinkAccess.Decide && (
+            <p
+              className="mt-1 text-sm text-slate-600 dark:text-slate-300"
+              data-testid="finish-hint"
+            >
+              {V.finishHint}
+            </p>
+          )}
+          <ConnectionBoundary>
+            <LinkCommentForm
+              action={commentAction}
+              postUlid={view.postUlid}
+              needsName={view.needsName}
+              defaultName={view.recipientName ?? ''}
+              onCommented={onCommented}
+            />
+          </ConnectionBoundary>
+        </section>
+      )}
       {view.access !== ApprovalLinkAccess.Decide ? null : decided !== null ? (
         <div className="card mt-4 p-4 text-center" data-testid="already-decided">
           <p className="text-sm font-medium">Este post já foi decidido.</p>
@@ -166,6 +272,7 @@ export function MagicLinkPostScreen({
               {view.reviewerComments > 0 && ' — leia na conversa abaixo antes de decidir.'}
             </p>
           )}
+          <RoundsNote rounds={view.rounds} />
           <ConnectionBoundary>
             <DecisionForm
               action={action}
@@ -466,6 +573,7 @@ export function Conversation({ comments }: { comments: MagicLinkComment[] }) {
             className="border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800"
           >
             <p className="text-sm font-medium [overflow-wrap:anywhere]">{comment.authorName}</p>
+            <ReviewCommentMeta comment={comment} />
             <p className="mt-1 whitespace-pre-line text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
               {comment.body}
             </p>
@@ -476,5 +584,188 @@ export function Conversation({ comments }: { comments: MagicLinkComment[] }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+/** Contador de rodadas para o cliente e, perto de "Solicitar ajustes", o aviso de rodada extra. */
+export function RoundsNote({ rounds }: { rounds: ClientRoundsView }) {
+  if (rounds.extraWarning !== null) {
+    return (
+      <Alert type="info" data-testid="rounds-extra-warning">
+        {rounds.extraWarning}
+      </Alert>
+    );
+  }
+  if (rounds.counter === null) {
+    return null;
+  }
+  return (
+    <p className="text-sm text-slate-700 dark:text-slate-200" data-testid="rounds-counter">
+      {rounds.counter}
+    </p>
+  );
+}
+
+/** "O que mudou na V2" (V-D14): os pedidos da entrega anterior que a equipe marcou como feitos. */
+export function WhatChanged({ view }: { view: WhatChangedView | null }) {
+  if (view === null) {
+    return null;
+  }
+  return (
+    <section
+      className="card mt-4 p-4 text-sm"
+      aria-labelledby="o-que-mudou-link"
+      data-testid="what-changed"
+    >
+      <h2 id="o-que-mudou-link" className="font-semibold">
+        {view.title}
+      </h2>
+      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{V.whatChangedHint}</p>
+      <ul className="mt-2 list-disc space-y-1 pl-5">
+        {view.items.map((item) => (
+          <li key={item.key} className="whitespace-pre-line [overflow-wrap:anywhere]">
+            {item.timecodeLabel !== null && (
+              <span className="font-medium tabular-nums">[{item.timecodeLabel}] </span>
+            )}
+            {item.body}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * "Comentar" pelo link (V.4 item 2): texto, o momento do vídeo e, sem destinatário com nome,
+ * "Seu nome". Não relê a página (cada leitura conta um uso do link): a conversa nova vem no
+ * retorno. No erro, o texto fica; no sucesso, o campo volta vazio e o foco fica no botão.
+ */
+export function LinkCommentForm({
+  action,
+  postUlid,
+  expectedVersion,
+  needsName,
+  defaultName,
+  onCommented,
+}: {
+  action: LinkCommentAction;
+  postUlid: string;
+  /** No lote, a versão do cartão (409 se mudou). */
+  expectedVersion?: number;
+  needsName: boolean;
+  defaultName: string;
+  onCommented: (data: MagicLinkCommentData) => void;
+}) {
+  const [state, formAction] = useActionState<MagicLinkCommentState, FormData>(action, null);
+  const guard = useFormSizeGuard(state);
+  const [round, setRound] = useState(0);
+  const [body, setBody] = useState('');
+  const [name, setName] = useState(defaultName);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const handled = useRef<MagicLinkCommentState>(null);
+  const submitted = useRef<{ form: HTMLFormElement; focus: ReadonlyArray<Element | null> } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (state === null || handled.current === state) {
+      return;
+    }
+    handled.current = state;
+    if (state.ok && state.data) {
+      onCommented(state.data);
+      setBody('');
+      setRound((value) => value + 1);
+    }
+  }, [state, onCommented]);
+  useEffect(() => {
+    const sent = submitted.current;
+    if (sent === null || !hasFieldErrors(state)) {
+      return;
+    }
+    submitted.current = null;
+    if (sent.form.isConnected && focusUnclaimedSince(sent.focus)) {
+      focusFirstInvalidField(sent.form);
+    }
+  }, [state]);
+  const idPrefix = `comentario-${postUlid}`;
+  const bodyErrors = fieldErrors(state, F.body);
+  const nameErrors = fieldErrors(state, F.name);
+  const general = guard.error ?? generalError(state, [F.body, F.name, F.timecode, F.mediaUlid]);
+  const failed = state !== null && !state.ok ? state : null;
+  return (
+    <form
+      action={formAction}
+      onSubmit={(event) => {
+        guard.onSubmit(event);
+        if (!event.defaultPrevented) {
+          submitted.current = {
+            form: event.currentTarget,
+            focus: [document.activeElement, (event.nativeEvent as SubmitEvent).submitter ?? null],
+          };
+        }
+      }}
+      noValidate
+      className="mt-3"
+    >
+      <input type="hidden" name={F.postUlid} value={postUlid} />
+      {expectedVersion !== undefined && (
+        <input type="hidden" name={F.expectedVersion} value={expectedVersion} />
+      )}
+      <Label htmlFor={`${idPrefix}-texto`}>Seu comentário</Label>
+      <Textarea
+        {...fieldA11y(`${idPrefix}-texto`, bodyErrors)}
+        ref={bodyRef}
+        name={F.body}
+        rows={3}
+        maxLength={COMMENT_BODY_MAX}
+        value={body}
+        onChange={(event) => setBody(event.target.value)}
+        placeholder="O que precisa mudar neste ponto?"
+      />
+      <FieldError id={`${idPrefix}-texto`} messages={bodyErrors} />
+      <VideoMomentFields
+        key={round}
+        idPrefix={idPrefix}
+        initialTimecode={failed?.values?.timecode ?? ''}
+        initialMedia={failed?.values?.mediaUlid ?? ''}
+        timecodeErrors={fieldErrors(state, F.timecode)}
+        mediaErrors={fieldErrors(state, F.mediaUlid)}
+        focusRef={bodyRef}
+        currentOnly
+      />
+      {needsName && (
+        <>
+          <Label htmlFor={`${idPrefix}-nome`} className="mt-3">
+            Seu nome
+          </Label>
+          <Input
+            {...fieldA11y(`${idPrefix}-nome`, nameErrors)}
+            name={F.name}
+            type="text"
+            autoComplete="name"
+            maxLength={APPROVAL_NAME_MAX}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Para a equipe saber quem comentou"
+          />
+          <FieldError id={`${idPrefix}-nome`} messages={nameErrors} />
+        </>
+      )}
+      <div aria-live="polite">
+        {general !== null && (
+          <Alert type="error" live={false} className="mt-3" data-testid="link-comment-error">
+            {general}
+          </Alert>
+        )}
+        {state?.ok && (
+          <Alert type="success" live={false} className="mt-3" data-testid="link-comment-success">
+            {state.message}
+          </Alert>
+        )}
+      </div>
+      <SubmitButton className="mt-3 min-h-11" pendingLabel="Enviando…">
+        Comentar
+      </SubmitButton>
+    </form>
   );
 }

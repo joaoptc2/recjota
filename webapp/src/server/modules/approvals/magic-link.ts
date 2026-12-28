@@ -23,6 +23,7 @@ import {
   PostStatus,
   PostType,
 } from '@/shared/enums';
+import { accessComments } from '@/shared/rules/approval-roles';
 import {
   APPROVAL_MESSAGES,
   captionExcerpt,
@@ -31,11 +32,13 @@ import {
 } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import { isImageMime, isVideoMime } from '@/shared/rules/media';
-import { visibleComments } from './comments-view';
+import { deliveryOfVersion } from '@/shared/rules/video-review';
+import { visibleComments, whatChangedOf } from './comments-view';
 import { consumeLinkUse } from './links';
-import { approvalLogoUrl, approvalMediaUrl } from './media';
+import { approvalLogoUrl, approvalMediaUrl, approvalVideoUrl } from './media';
 import { approvalPeopleOf, currentLinkAccess, reviewerCommentCounts } from './people';
 import { type ApprovalLinkRow, findLinkByToken, findPendingApproval } from './records';
+import { clientRounds, mediaOfDeliveries, revisionStates } from './rounds';
 
 /**
  * Telas do link mágico, sem login (`MagicLinkController::show`/`batch`):
@@ -130,6 +133,9 @@ interface LinkMediaRow {
   altText: string | null;
   localThumbPath: string | null;
   localPreviewPath: string | null;
+  /** Só para saber se há arquivo a tocar (o vídeo vai pela variante `v`); nunca sai do servidor. */
+  hasOriginal: boolean;
+  durationMs: number | null;
   processingStatus: string;
 }
 
@@ -151,6 +157,8 @@ async function mediaRowsOfPosts(postIds: readonly number[]): Promise<Map<number,
       altText: postMedia.altText,
       localThumbPath: mediaAssets.localThumbPath,
       localPreviewPath: mediaAssets.localPreviewPath,
+      hasOriginal: sql<boolean>`${mediaAssets.localPath} is not null`,
+      durationMs: mediaAssets.durationMs,
       processingStatus: mediaAssets.processingStatus,
     })
     .from(postMedia)
@@ -188,12 +196,17 @@ function toLinkMedia(
     row.localPreviewPath !== null || image
       ? approvalMediaUrl(linkUlid, row.ulid, 'preview', now)
       : null;
+  const video = isVideoMime(row.mimeType);
   return {
     key: `m${index}`,
+    ulid: row.ulid,
+    // Revisão de vídeo (V-D11): o player toca o arquivo pela variante `v` (com `Range`).
+    videoUrl: video && row.hasOriginal ? approvalVideoUrl(linkUlid, row.ulid, now) : null,
+    durationMs: video ? row.durationMs : null,
     previewUrl,
     thumbUrl,
     altText: row.altText ?? '',
-    isVideo: isVideoMime(row.mimeType),
+    isVideo: video,
     placeholder:
       thumbUrl !== null && previewUrl !== null
         ? null
@@ -254,6 +267,10 @@ export async function openMagicLinkPost(
           post.id,
         ) ?? 0)
       : null;
+  // Revisão de vídeo (frente V): entregas, rodadas e a conversa com tempo e entrega.
+  const revision = (await revisionStates(db, [post])).get(post.id);
+  const deliveries = revision?.deliveries ?? [];
+  const deliveryMedia = await mediaOfDeliveries(db, post, deliveries);
   return {
     kind: 'post',
     brand,
@@ -274,9 +291,18 @@ export async function openMagicLinkPost(
           },
     statusLabel: PostStatus.label(post.status),
     recipientName: link.recipientName,
-    comments: await visibleComments(db, post.id, brand.timeZone),
+    comments: await visibleComments(db, post.id, brand.timeZone, {
+      deliveries,
+      mediaByVersion: deliveryMedia.byVersion,
+      currentVersion: post.currentVersion,
+    }),
     access,
     reviewerComments,
+    canComment: accessComments(access) && pending !== null,
+    needsName: link.recipientName === null,
+    deliveryLabel: deliveryOfVersion(deliveries, post.currentVersion)?.label ?? null,
+    rounds: clientRounds(revision?.rounds ?? null, access === ApprovalLinkAccess.Decide),
+    whatChanged: await whatChangedOf(db, post, deliveries),
   };
 }
 
@@ -319,8 +345,11 @@ export async function openMagicLinkBatch(
       brand.timeZone,
       now,
       access === ApprovalLinkAccess.Decide ? people : null,
+      access === ApprovalLinkAccess.Decide,
     ),
     access,
+    canComment: accessComments(access),
+    needsName: link.recipientName === null,
   };
 }
 
@@ -330,6 +359,7 @@ async function batchPosts(
   now: Date,
   /** Pessoas do cliente, só quando o link decide (conta os comentários de revisores). */
   people: Awaited<ReturnType<typeof approvalPeopleOf>>['people'] | null,
+  decides: boolean,
 ): Promise<MagicLinkBatchItem[]> {
   const db = getDb();
   const rows = await db
@@ -348,7 +378,9 @@ async function batchPosts(
     people === null
       ? null
       : await reviewerCommentCounts(db, rows, new Map([[link.clientId, people]]));
+  const revisions = await revisionStates(db, rows);
   return rows.map((post) => {
+    const revision = revisions.get(post.id);
     const list = media.get(post.id) ?? [];
     const first = list[0];
     return {
@@ -362,6 +394,9 @@ async function batchPosts(
       cover: first === undefined ? null : toLinkMedia(link.ulid, first, 0, now),
       mediaCount: list.length,
       reviewerComments: reviewerComments === null ? null : (reviewerComments.get(post.id) ?? 0),
+      deliveryLabel:
+        deliveryOfVersion(revision?.deliveries ?? [], post.currentVersion)?.label ?? null,
+      rounds: clientRounds(revision?.rounds ?? null, decides),
     };
   });
 }

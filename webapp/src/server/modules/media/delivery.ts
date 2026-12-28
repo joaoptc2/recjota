@@ -20,6 +20,7 @@ import {
   posts,
 } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
+import { postsDeliveringMedia } from '@/server/modules/approvals/rounds';
 import { isUnreleasedGalleryMedia } from '@/server/modules/galleries/media-guard';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import type { MediaVariant } from '@/shared/media-routes';
@@ -48,6 +49,9 @@ const REFERENCES_CHECKED = 50;
  * por ULID a foto liberada que já conhecia. Também a que ele mandou (ou a agência registrou) num
  * item de pedido de material que ele vê (`materialRequestItemPolicy.view`: `briefs.view`, módulo
  * Pedidos, pedido fora de rascunho; trilha A2, `media_assets.material_request_item_id`).
+ * Revisão de vídeo (trilha V, V-D10): também a mídia de uma **entrega anterior** (V1) de um post
+ * que ele vê, que a V2 tirou de `post_media` ("Ver vídeo da V1"): a foto da versão entregue a
+ * guarda (`postsDeliveringMedia`).
  *
  * Telas do portal que mostram mídia pela rota autenticada (inventário na nota `f5-p1.md`): o
  * calendário, a fila e a página do post (posts) e os melhores posts de Relatórios (posts; sem
@@ -67,6 +71,10 @@ async function clientUserSeesMedia(
     .where(and(eq(postMedia.mediaAssetId, asset.id), isNull(posts.deletedAt)))
     .limit(REFERENCES_CHECKED);
   if (postRows.some((post) => can(ctx, postPolicy, 'view', post))) {
+    return true;
+  }
+  const delivered = await postsDeliveringMedia(db, asset, REFERENCES_CHECKED);
+  if (delivered.some((post) => can(ctx, postPolicy, 'view', post))) {
     return true;
   }
   const galleryRows = await db

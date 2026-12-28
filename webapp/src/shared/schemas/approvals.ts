@@ -7,6 +7,7 @@ import { APPROVAL_ROLE_MESSAGES } from '../rules/approval-roles';
 import { APPROVAL_LIMITS, APPROVAL_MESSAGES } from '../rules/approvals';
 import { captionLength } from '../rules/posts';
 import { cleanMultilineText, cleanSingleLineText } from '../rules/text';
+import { parseTimecode, ROUND_REASON_MAX, VIDEO_REVIEW_MESSAGES } from '../rules/video-review';
 import { postComposerSchema } from './posts';
 
 /**
@@ -30,6 +31,18 @@ export const APPROVAL_FORM_FIELDS = Object.freeze({
   expectedStatus: 'expectedStatus',
   /** "Aprovar todos": um campo por post da lista (`ulid:versão`). */
   item: 'item',
+  // Revisão de vídeo (ESPEC-FASE-5, frente V)
+  /** Mídia do post comentada (vídeo ou foto do carrossel). */
+  mediaUlid: 'mediaUlid',
+  /** "Momento do vídeo (m:ss)". */
+  timecode: 'timecode',
+  /** Comentário de "Marcar como feito". */
+  commentUlid: 'commentUlid',
+  done: 'done',
+  /** Número da entrega (V1 = 1) de "Não contar esta rodada". */
+  delivery: 'delivery',
+  counted: 'counted',
+  reason: 'reason',
 });
 
 export const APPROVAL_NOTE_MAX = APPROVAL_LIMITS.noteMax;
@@ -140,23 +153,128 @@ export const approveAllSchema = z.object({
 });
 export type ApproveAllInput = z.input<typeof approveAllSchema>;
 
-/** Comentário na conversa do post (fila, página do post). */
+/** Texto do comentário: obrigatório, até 2000 caracteres, sem controles. */
+const commentBody = z
+  .string(APPROVAL_MESSAGES.commentRequired)
+  .transform((value) => cleanMultilineText(value))
+  .refine((value) => value.trim() !== '', APPROVAL_MESSAGES.commentRequired)
+  .refine((value) => captionLength(value) <= COMMENT_BODY_MAX, APPROVAL_MESSAGES.commentTooLong)
+  .transform((value) => value.trim());
+
+/**
+ * "Momento do vídeo (m:ss)" (ESPEC-FASE-5, V-D2): vazio = sem marca de tempo; "12", "0:12",
+ * "1:05" ou "1:02:03" viram milissegundos; qualquer outra coisa é recusada com o que fazer.
+ */
+export const timecodeField = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((value, context) => {
+    const text = cleanSingleLineText(value ?? '').trim();
+    if (text === '') {
+      return null;
+    }
+    const ms = parseTimecode(text);
+    if (ms === null) {
+      context.addIssue({ code: 'custom', message: VIDEO_REVIEW_MESSAGES.timecodeInvalid });
+      return z.NEVER;
+    }
+    return ms;
+  });
+
+/** ULID da mídia comentada (o formato é conferido no carregamento); vazio = nenhuma. */
+const mediaRef = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((value) => (value ?? '').trim() || null);
+
+/** Comentário na conversa do post (fila, página do post, portal). */
 export const commentSchema = z.object({
   postUlid: postRef,
-  body: z
-    .string(APPROVAL_MESSAGES.commentRequired)
-    .transform((value) => cleanMultilineText(value))
-    .refine((value) => value.trim() !== '', APPROVAL_MESSAGES.commentRequired)
-    .refine((value) => captionLength(value) <= COMMENT_BODY_MAX, APPROVAL_MESSAGES.commentTooLong)
-    .transform((value) => value.trim()),
+  body: commentBody,
   /** Caixa "Interno — o cliente não vê": quem não pode tem a marca ignorada (APROVACAO-104). */
   internal: z
     .union([z.boolean(), z.string()])
     .optional()
     .nullable()
     .transform((value) => value === true || value === 'on' || value === '1' || value === 'true'),
+  /** Mídia do post a que o comentário se refere (V-D2); com tempo, tem de ser vídeo. */
+  mediaUlid: mediaRef,
+  timecode: timecodeField,
 });
 export type CommentInput = z.input<typeof commentSchema>;
+
+/**
+ * Comentário avulso pelo link mágico (`commentByMagicLink`, V-D12): o nome vem do destinatário;
+ * sem ele, "Seu nome" é obrigatório (conferido no caso de uso, que conhece o link). No lote, a
+ * versão que o cartão mostrava (`expectedVersion`), como na decisão.
+ */
+export const magicLinkCommentSchema = z.object({
+  postUlid: postRef,
+  body: commentBody,
+  name: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((value) => cleanSingleLineText(value ?? '').trim())
+    .refine((value) => captionLength(value) <= APPROVAL_NAME_MAX, APPROVAL_MESSAGES.nameTooLong)
+    .transform((value) => (value === '' ? null : value)),
+  mediaUlid: mediaRef,
+  timecode: timecodeField,
+  expectedVersion: z.coerce.number().int().positive().optional().nullable().catch(null),
+});
+export type MagicLinkCommentInput = z.input<typeof magicLinkCommentSchema>;
+
+/** "Marcar como feito" / "Desfazer feito" num pedido do cliente (V-D14). */
+export const commentDoneSchema = z.object({
+  postUlid: postRef,
+  commentUlid: z
+    .string(APPROVAL_MESSAGES.postRequired)
+    .trim()
+    .min(1, VIDEO_REVIEW_MESSAGES.doneNoUlid),
+  done: z
+    .union([z.boolean(), z.string()])
+    .transform((value) => value === true || value === 'on' || value === '1' || value === 'true'),
+});
+export type CommentDoneInput = z.input<typeof commentDoneSchema>;
+
+/**
+ * "Não contar esta rodada" / "Contar esta rodada de novo" (V-D8): a entrega pelo número V e, para
+ * tirar da conta, o motivo (1 a 500 caracteres, só para a equipe).
+ */
+export const revisionRoundSchema = z
+  .object({
+    postUlid: postRef,
+    delivery: z.coerce
+      .number({ error: VIDEO_REVIEW_MESSAGES.deliveryNotFound })
+      .int(VIDEO_REVIEW_MESSAGES.deliveryNotFound)
+      .positive(VIDEO_REVIEW_MESSAGES.deliveryNotFound)
+      .max(10_000, VIDEO_REVIEW_MESSAGES.deliveryNotFound),
+    counted: z
+      .union([z.boolean(), z.string()])
+      .transform((value) => value === true || value === 'on' || value === '1' || value === 'true'),
+    reason: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((value) => cleanMultilineText(value ?? '').trim())
+      .refine(
+        (value) => captionLength(value) <= ROUND_REASON_MAX,
+        VIDEO_REVIEW_MESSAGES.roundReasonRequired,
+      )
+      .transform((value) => (value === '' ? null : value)),
+  })
+  .superRefine((value, context) => {
+    if (!value.counted && value.reason === null) {
+      context.addIssue({
+        code: 'custom',
+        path: ['reason'],
+        message: VIDEO_REVIEW_MESSAGES.roundReasonRequired,
+      });
+    }
+  });
+export type RevisionRoundInput = z.input<typeof revisionRoundSchema>;
 
 /**
  * Situação do post que a tela mostrava (`expectedStatus`): só um valor de

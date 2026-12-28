@@ -26,6 +26,12 @@ export function ApprovalDecidedMail({
         <strong>Post:</strong> {data.postLabel}
         <br />
         <strong>Versão decidida:</strong> {data.postVersion}
+        {data.roundNote != null && (
+          <>
+            <br />
+            <strong>Rodadas:</strong> {data.roundNote}
+          </>
+        )}
       </MailText>
       {data.note !== null && (
         <MailPanel>

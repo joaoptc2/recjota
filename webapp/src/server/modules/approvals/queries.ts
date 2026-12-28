@@ -1,13 +1,15 @@
 import 'server-only';
 import { desc, eq } from 'drizzle-orm';
 import type { RequestContext } from '@/server/authz/context';
+import { WebappPermission } from '@/server/authz/permissions';
 import {
   approvalGuestPolicy,
   approvalLinkPolicy,
+  approvalPolicy,
   clientPolicy,
   postPolicy,
 } from '@/server/authz/policies';
-import { assertCan, can } from '@/server/authz/policy';
+import { allowsGlobally, assertCan, can, isAgency } from '@/server/authz/policy';
 import { getDb } from '@/server/db/client';
 import { approvalLinks, users } from '@/server/db/schema';
 import { displayTimezone, findClientByUlid } from '@/server/modules/clients/queries';
@@ -17,6 +19,7 @@ import type {
   ApprovalPeopleSectionView,
   ApprovalPersonLinkOption,
   ApprovalPersonRowView,
+  DeliveryRowView,
   PostApprovalPanel,
 } from '@/shared/approvals-view';
 import { ApprovalLinkAccess, ApprovalRole, ApprovalStatus, DecisionChannel } from '@/shared/enums';
@@ -34,6 +37,7 @@ import {
   magicLinkUnavailableReason,
 } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
+import { agencyRoundsText, deliveryStateLabel } from '@/shared/rules/video-review';
 import {
   type ApprovalPerson,
   approvalPeopleOf,
@@ -42,6 +46,7 @@ import {
   personByEmail,
 } from './people';
 import { approvalsOfPost, clientBasics, settingsOfClient } from './records';
+import { revisionStateOfPost } from './rounds';
 
 /**
  * Seção "Aprovação" da página do post: o pedido pendente da versão atual
@@ -233,6 +238,50 @@ export async function getPostApprovalPanel(
     canManageLinks,
     hasApprovers,
     personLinks,
+    ...(await revisionPanel(ctx, post, client.name)),
+  };
+}
+
+/**
+ * Blocos "Rodadas de ajuste" e "Entregas" da seção "Aprovação" (V-D3, V-D5 a V-D8): a contagem
+ * com o limite lido na hora (o valor da rodada extra só para quem vê o comercial) e as entregas
+ * da mais nova para a mais antiga, com o motivo de "Não contar" (só a agência vê esta seção).
+ */
+async function revisionPanel(
+  ctx: RequestContext,
+  post: { id: number; clientId: number; currentVersion: number },
+  clientName: string,
+): Promise<Pick<PostApprovalPanel, 'rounds' | 'deliveries' | 'canManageRounds'>> {
+  const state = await revisionStateOfPost(getDb(), post);
+  const showValue = isAgency(ctx) && allowsGlobally(ctx, WebappPermission.CommercialView);
+  const reasons = new Map<number, string>();
+  for (const row of state.rows) {
+    if (row.roundExcludedReason !== null && !reasons.has(row.postVersion)) {
+      reasons.set(row.postVersion, row.roundExcludedReason);
+    }
+  }
+  const deliveries: DeliveryRowView[] = [...state.deliveries].reverse().map((delivery) => {
+    const excluded = delivery.returns > 0 && delivery.excluded === delivery.returns;
+    return {
+      number: delivery.number,
+      label: delivery.label,
+      versionLabel: `versão ${delivery.postVersion}`,
+      stateLabel: deliveryStateLabel(delivery.state),
+      isRound: delivery.returns > 0,
+      excluded,
+      excludedReason: excluded ? (reasons.get(delivery.postVersion) ?? null) : null,
+    };
+  });
+  return {
+    rounds:
+      state.deliveries.length === 0
+        ? null
+        : {
+            text: agencyRoundsText(state.rounds, { showValue, clientName }),
+            extra: state.rounds.isExtra,
+          },
+    deliveries,
+    canManageRounds: can(ctx, approvalPolicy, 'manageRounds', { clientId: post.clientId }),
   };
 }
 

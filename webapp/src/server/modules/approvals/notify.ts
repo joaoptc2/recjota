@@ -239,9 +239,12 @@ export async function notifyDecision(
     decidedByName: string | null;
     note: string | null;
     postVersion: number;
+    /** Revisão de vídeo (trilha V, V-D7): rodada acima do combinado; só avisa, nunca bloqueia. */
+    roundNote?: string | null;
   },
 ): Promise<void> {
   const { member, post, client } = input;
+  const roundNote = input.roundNote ?? null;
   await insertNotification(db, NotificationType.ApprovalDecided, member, {
     tipo: 'aprovacao_decidida',
     post_id: post.id,
@@ -249,6 +252,7 @@ export async function notifyDecision(
     decisao: input.decision,
     nota: input.note,
     cliente: client.name,
+    ...(roundNote === null ? {} : { rodada: roundNote }),
   });
   outbox.add(
     'approval-decided',
@@ -261,6 +265,7 @@ export async function notifyDecision(
       postVersion: input.postVersion,
       note: input.note,
       postUrl: absolute(POST_ROUTES.show(post.ulid)),
+      ...(roundNote === null ? {} : { roundNote }),
     },
     { clientUlid: client.ulid },
   );

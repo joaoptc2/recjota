@@ -5,9 +5,12 @@ import {
   type ApprovalPanelState,
   enviarPelaPagina,
   gerarLinkParaPessoa,
+  naoContarRodada,
+  type RevisionRoundState,
   reemitirLink,
   revogarLink,
 } from '@/app/_actions/approvals';
+import { fieldErrors, generalError } from '@/components/auth/form-state';
 import {
   type ConnectionProp,
   callActionSafely,
@@ -17,17 +20,21 @@ import {
 import { ActionButton } from '@/components/feedback/page-feedback';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
+import { DialogContent, DialogRoot, DialogTrigger } from '@/components/ui/dialog';
 import { Alert, Badge } from '@/components/ui/display';
+import { FieldError, fieldA11y, Label, Textarea } from '@/components/ui/form';
 import { isFocusUnclaimed } from '@/components/ui/form-keyboard';
 import { SubmitButton } from '@/components/ui/submit-button';
 import type {
   ApprovalLinkRowView,
   ApprovalPersonLinkOption,
+  DeliveryRowView,
   PostApprovalPanel,
 } from '@/shared/approvals-view';
 import { ApprovalLinkAccess } from '@/shared/enums/approval-link-access';
 import { APPROVAL_ROLE_MESSAGES as R } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
+import { ROUND_REASON_MAX, VIDEO_REVIEW_MESSAGES as V } from '@/shared/rules/video-review';
 import { APPROVAL_FORM_FIELDS as F, APPROVAL_PEOPLE_FIELDS as P } from '@/shared/schemas/approvals';
 import { IssuedLinks } from './issued-links';
 
@@ -106,10 +113,198 @@ export function PostApprovalSection({ panel }: { panel: PostApprovalPanel }) {
         )}
 
         {panel.canManageLinks && <ApprovalLinksDetails links={panel.links} />}
+
+        <RevisionRounds panel={panel} />
       </div>
     </section>
   );
 }
+
+const EXTRA_BADGE =
+  'bg-amber-50 text-amber-900 ring-amber-600/30 dark:bg-amber-500/10 dark:text-amber-200 dark:ring-amber-400/30';
+const EXCLUDED_BADGE =
+  'bg-slate-100 text-slate-700 ring-slate-500/20 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-500/30';
+
+/**
+ * "Rodadas de ajuste" e "Entregas" (ESPEC-FASE-5, V.5): o contador ("1 de 2 usadas · pelo contrato
+ * 2026/015"; acima do limite, "rodada extra" em destaque, só aviso), as entregas V1/V2/V3 da mais
+ * nova para a mais antiga com a versão interna, e "Não contar esta rodada" (diálogo com o motivo,
+ * que só a equipe vê) / "Contar esta rodada de novo" para quem pode (owner, admin, gestor).
+ */
+function RevisionRounds({ panel }: { panel: PostApprovalPanel }) {
+  return (
+    <div
+      className="border-t border-slate-200 pt-3 dark:border-slate-800"
+      data-testid="revision-rounds"
+    >
+      <h3 className="text-sm font-semibold">{V.roundsTitle}</h3>
+      {panel.rounds === null ? (
+        <p className="mt-1 text-slate-600 dark:text-slate-300">{V.notSentYet}</p>
+      ) : (
+        <p
+          className="mt-1 [overflow-wrap:anywhere]"
+          data-testid="revision-rounds-text"
+          data-extra={panel.rounds.extra ? 'true' : undefined}
+        >
+          {panel.rounds.extra && <Badge classes={EXTRA_BADGE}>rodada extra</Badge>}{' '}
+          {panel.rounds.text}
+        </p>
+      )}
+      {panel.deliveries.length > 0 && (
+        <>
+          <h4 className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+            {V.deliveriesTitle}
+          </h4>
+          <ol className="mt-1 space-y-2" data-testid="deliveries">
+            {panel.deliveries.map((delivery) => (
+              <DeliveryRow
+                key={delivery.number}
+                delivery={delivery}
+                postUlid={panel.postUlid}
+                canManage={panel.canManageRounds}
+              />
+            ))}
+          </ol>
+        </>
+      )}
+    </div>
+  );
+}
+
+function DeliveryRow({
+  delivery,
+  postUlid,
+  canManage,
+}: {
+  delivery: DeliveryRowView;
+  postUlid: string;
+  canManage: boolean;
+}) {
+  return (
+    <li className="min-w-0 rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/60">
+      <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span className="font-medium">{delivery.label}</span>
+        <span className="text-slate-600 dark:text-slate-300">
+          · {delivery.versionLabel} · {delivery.stateLabel}
+        </span>
+        {delivery.excluded && <Badge classes={EXCLUDED_BADGE}>{V.roundExcludedNote}</Badge>}
+      </p>
+      {delivery.excludedReason !== null && (
+        <p className="mt-1 whitespace-pre-line text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
+          Motivo: {delivery.excludedReason}
+        </p>
+      )}
+      {canManage && delivery.isRound && (
+        <div className="mt-2">
+          {delivery.excluded ? (
+            <RoundForm postUlid={postUlid} delivery={delivery} counted />
+          ) : (
+            <ExcludeRoundDialog postUlid={postUlid} delivery={delivery} />
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ExcludeRoundDialog({
+  postUlid,
+  delivery,
+}: {
+  postUlid: string;
+  delivery: DeliveryRowView;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <DialogRoot open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="secondary" className="min-h-11 px-3 py-1.5 text-xs">
+          {V.excludeRound}
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        title={`${V.excludeRound} — ${delivery.label}`}
+        description={V.excludeReasonHint}
+      >
+        <RoundForm
+          postUlid={postUlid}
+          delivery={delivery}
+          counted={false}
+          onSaved={() => setOpen(false)}
+        />
+      </DialogContent>
+    </DialogRoot>
+  );
+}
+
+/** O envio de "Não contar" (com o motivo) ou de "Contar de novo" de uma entrega. */
+const RoundForm = withActionConnection(function RoundForm({
+  postUlid,
+  delivery,
+  counted,
+  onSaved,
+  connection,
+}: {
+  postUlid: string;
+  delivery: DeliveryRowView;
+  counted: boolean;
+  onSaved?: () => void;
+} & ConnectionProp) {
+  const { state, formAction, onSubmit, lostAlert } = useConnectedActionState<RevisionRoundState>(
+    connection,
+    naoContarRodada.bind(null, postUlid),
+    null,
+  );
+  const reasonId = `motivo-rodada-${delivery.number}`;
+  const errors = fieldErrors(state, F.reason);
+  const general = generalError(state, [F.reason]);
+  const saved = useRef<RevisionRoundState>(null);
+  useEffect(() => {
+    if (state?.ok && saved.current !== state) {
+      saved.current = state;
+      onSaved?.();
+    }
+  }, [state, onSaved]);
+  return (
+    <form action={formAction} onSubmit={onSubmit} noValidate className={counted ? '' : 'mt-3'}>
+      <input type="hidden" name={F.delivery} value={delivery.number} />
+      <input type="hidden" name={F.counted} value={counted ? '1' : '0'} />
+      {!counted && (
+        <>
+          <Label htmlFor={reasonId}>{V.excludeReasonLabel}</Label>
+          <Textarea
+            {...fieldA11y(reasonId, errors)}
+            name={F.reason}
+            rows={3}
+            maxLength={ROUND_REASON_MAX}
+            placeholder="Ex.: o ajuste foi erro nosso no corte."
+          />
+          <FieldError id={reasonId} messages={errors} />
+        </>
+      )}
+      <div aria-live="polite">
+        {general !== null && (
+          <Alert type="error" live={false} className="mt-2">
+            {general}
+          </Alert>
+        )}
+        {state?.ok && counted && (
+          <Alert type="success" live={false} className="mt-2">
+            {state.message}
+          </Alert>
+        )}
+      </div>
+      {lostAlert !== null && <div className="mt-2">{lostAlert}</div>}
+      <SubmitButton
+        variant="secondary"
+        className={`${counted ? '' : 'mt-3'} min-h-11 px-3 py-1.5 text-xs`}
+        pendingLabel="Salvando…"
+      >
+        {counted ? V.includeRound : V.excludeRound}
+      </SubmitButton>
+    </form>
+  );
+});
 
 /** O envio que cabe na situação e o retorno dele, com os links recém-emitidos. */
 const SendForApproval = withActionConnection(function SendForApproval({

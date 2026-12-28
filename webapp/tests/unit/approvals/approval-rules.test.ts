@@ -358,6 +358,9 @@ describe('schemas', () => {
       postUlid: 'x',
       body: 'oi',
       internal: true,
+      // Fase 5 (V): sem mídia nem momento do vídeo, os dois campos vêm nulos.
+      mediaUlid: null,
+      timecode: null,
     });
     expect(commentSchema.parse({ postUlid: 'x', body: 'oi' }).internal).toBe(false);
   });

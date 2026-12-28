@@ -4,12 +4,15 @@ import { PostCommentForm } from '@/components/approvals/post-comment-form';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
-import { Badge, EmptyState } from '@/components/ui/display';
+import { Alert, Badge, EmptyState } from '@/components/ui/display';
+import { ReviewCommentMeta } from '@/components/video/timecode-button';
+import { VideoReviewPlayer, VideoReviewProvider } from '@/components/video/video-review-player';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { loadPortalPostPage } from '@/server/modules/portal/queries';
 import { requireClientContext } from '@/server/modules/shell/guards';
 import { PORTAL_ROUTES } from '@/shared/approval-queue-view';
 import { portalNoCommentsHintFor, QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
+import { hasPlayableVideo, VIDEO_REVIEW_MESSAGES } from '@/shared/rules/video-review';
 
 type Params = { params: Promise<{ ulid: string }> };
 
@@ -44,9 +47,15 @@ export default async function PortalPostPage({ params }: Params) {
   const { ulid } = await params;
   const ctx = await requireClientContext();
   const post = await withPageErrors(() => loadPortalPostPage(ctx, ulid));
+  // Revisão de vídeo (ESPEC-FASE-5, V.5): com vídeo, o player fica no lugar da grade; quem só
+  // acompanha vê o player sem "Comentar neste momento" (o formulário não aparece).
+  const hasVideo = post.deliveries.some((delivery) => hasPlayableVideo(delivery.media));
 
   return (
-    <>
+    <VideoReviewProvider
+      deliveries={hasVideo ? post.deliveries : []}
+      canComment={hasVideo && post.canComment}
+    >
       <BackLink href={PORTAL_ROUTES.home}>Seu painel</BackLink>
       <PageHeader
         variant="portal"
@@ -59,7 +68,13 @@ export default async function PortalPostPage({ params }: Params) {
           <span className="text-xs text-slate-600 dark:text-slate-400">{post.scheduledLine}</span>
         </div>
 
-        {post.media.length > 0 && (
+        {post.deliveryHeading !== null && (
+          <p className="mt-3 text-sm font-medium" data-testid="portal-delivery-heading">
+            {post.deliveryHeading}
+          </p>
+        )}
+        {hasVideo && <VideoReviewPlayer className="mt-3" />}
+        {!hasVideo && post.media.length > 0 && (
           <ul className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Mídias do post">
             {post.media.map((item, index) => (
               <li
@@ -105,8 +120,44 @@ export default async function PortalPostPage({ params }: Params) {
           {post.metaLine}
         </p>
 
+        {post.whatChanged !== null && (
+          <section
+            className="mt-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-950 dark:bg-emerald-950/50 dark:text-emerald-100"
+            aria-labelledby="o-que-mudou"
+            data-testid="what-changed"
+          >
+            <h2 id="o-que-mudou" className="font-semibold">
+              {post.whatChanged.title}
+            </h2>
+            <p className="mt-0.5 text-xs">{VIDEO_REVIEW_MESSAGES.whatChangedHint}</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              {post.whatChanged.items.map((item) => (
+                <li key={item.key} className="whitespace-pre-line [overflow-wrap:anywhere]">
+                  {item.timecodeLabel !== null && (
+                    <span className="font-medium tabular-nums">[{item.timecodeLabel}] </span>
+                  )}
+                  {item.body}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {post.rounds.counter !== null && post.rounds.extraWarning === null && (
+          <p
+            className="mt-4 text-sm text-slate-700 dark:text-slate-300"
+            data-testid="rounds-counter"
+          >
+            {post.rounds.counter}
+          </p>
+        )}
+
         {post.decideHref !== null && (
           <div className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+            {post.rounds.extraWarning !== null && (
+              <p className="mb-2" data-testid="rounds-extra-warning">
+                {post.rounds.extraWarning}
+              </p>
+            )}
             <p>Este post aguarda a sua decisão.</p>
             <LinkButton
               href={post.decideHref}
@@ -116,6 +167,11 @@ export default async function PortalPostPage({ params }: Params) {
               Decidir em Aprovações
             </LinkButton>
           </div>
+        )}
+        {post.decideHref === null && post.rounds.extraWarning !== null && (
+          <Alert type="info" className="mt-4" data-testid="rounds-extra-warning">
+            {post.rounds.extraWarning}
+          </Alert>
         )}
         {post.waitingNote !== null && (
           <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">{post.waitingNote}</p>
@@ -130,7 +186,9 @@ export default async function PortalPostPage({ params }: Params) {
         </header>
         {post.comments.length === 0 ? (
           <EmptyState title={QUEUE_MESSAGES.portalNoComments}>
-            {portalNoCommentsHintFor(post.decideHref !== null)}
+            {hasVideo && post.canComment
+              ? VIDEO_REVIEW_MESSAGES.emptyVideoComments
+              : portalNoCommentsHintFor(post.decideHref !== null)}
           </EmptyState>
         ) : (
           <ul data-testid="portal-post-comments">
@@ -140,6 +198,7 @@ export default async function PortalPostPage({ params }: Params) {
                 className="border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800"
               >
                 <p className="text-sm font-medium [overflow-wrap:anywhere]">{comment.authorName}</p>
+                <ReviewCommentMeta comment={comment} />
                 <p className="mt-1 whitespace-pre-line text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
                   {comment.body}
                 </p>
@@ -156,6 +215,6 @@ export default async function PortalPostPage({ params }: Params) {
           canCommentInternally={false}
         />
       </section>
-    </>
+    </VideoReviewProvider>
   );
 }

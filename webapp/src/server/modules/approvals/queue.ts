@@ -64,7 +64,9 @@ import {
 import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { captionExcerpt, isApprovalOverdue } from '@/shared/rules/approvals';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
+import { type Delivery, deliveryOfVersion, queueRoundBadge } from '@/shared/rules/video-review';
 import { APPROVE_ALL_MAX_ITEMS } from '@/shared/schemas/approvals';
+import { commentMedia, reviewCommentColumns, reviewCommentFields } from './comments-view';
 import {
   type ApprovalPerson,
   approvalPeopleByClient,
@@ -75,6 +77,7 @@ import {
 } from './people';
 import { LINKS_PER_POST, toLinkRows } from './queries';
 import { approvalEmailClientIds } from './records';
+import { clientRounds, type DeliveryMediaItem, revisionStates } from './rounds';
 
 /**
  * Fila de aprovação (`ApprovalQueue` do Laravel) nos dois lados:
@@ -167,6 +170,10 @@ export async function mediaByPost(
     const list = map.get(row.postId) ?? [];
     list.push({
       key: view.ulid,
+      ulid: view.ulid,
+      // Revisão de vídeo (V-D11): o player toca o original pela rota autenticada (com `Range`).
+      videoUrl: view.isVideo ? view.originalUrl : null,
+      durationMs: view.isVideo ? row.asset.durationMs : null,
       thumbUrl: view.thumbUrl,
       previewUrl: view.previewUrl,
       isVideo: view.isVideo,
@@ -183,16 +190,31 @@ export async function mediaByPost(
   return map;
 }
 
+/** O que a conversa precisa para rotular as entregas e as mídias de cada post (trilha V). */
+export interface CommentReviewContext {
+  deliveries: readonly Delivery[];
+  mediaByVersion: ReadonlyMap<number, readonly DeliveryMediaItem[]>;
+  currentVersion: number;
+}
+
+const NO_REVIEW: CommentReviewContext = {
+  deliveries: [],
+  mediaByVersion: new Map(),
+  currentVersion: 0,
+};
+
 /**
  * Conversa dos posts: a agência vê todos; o usuário do cliente, só os não
  * internos (o filtro é da consulta). Do mais novo para o mais antigo
  * (APROVACAO-060), com o autor ("Convidado" sem usuário nem nome) e a data
- * no fuso do cliente do post.
+ * no fuso do cliente do post. Cada comentário leva a entrega, a mídia e o momento do vídeo
+ * (trilha V), pelo contexto de cada post (`review`).
  */
 export async function commentsByPost(
   db: DbOrTx,
   ctx: RequestContext,
   rows: ReadonlyArray<{ id: number; clientTimezone: string | null }>,
+  review: ReadonlyMap<number, CommentReviewContext> = new Map(),
 ): Promise<Map<number, QueueComment[]>> {
   const map = new Map<number, QueueComment[]>();
   if (rows.length === 0) {
@@ -219,9 +241,11 @@ export async function commentsByPost(
       userName: users.name,
       version: comments.postVersion,
       createdAt: comments.createdAt,
+      ...reviewCommentColumns,
     })
     .from(comments)
     .leftJoin(users, eq(users.id, comments.userId))
+    .leftJoin(commentMedia, eq(commentMedia.id, comments.mediaAssetId))
     .where(and(...conditions))
     .orderBy(desc(comments.createdAt), desc(comments.id));
   for (const row of commentRows) {
@@ -233,6 +257,7 @@ export async function commentsByPost(
       isInternal: row.isInternal,
       version: row.version,
       createdAtLabel: formatDateTimeIn(row.createdAt, zones.get(row.postId) ?? 'UTC'),
+      ...reviewCommentFields(row, review.get(row.postId) ?? NO_REVIEW),
     });
     map.set(row.postId, list);
   }
@@ -379,10 +404,22 @@ export async function getApprovalQueue(
   const peopleByClient = new Map(
     [...(await approvalPeopleByClient(clientIds, db))].map(([id, list]) => [id, list.people]),
   );
+  // Revisão de vídeo (trilha V): entregas e rodadas de todos os posts numa leva só.
+  const revisions = await revisionStates(db, rows);
+  const reviewByPost = new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        deliveries: revisions.get(row.id)?.deliveries ?? [],
+        mediaByVersion: new Map<number, DeliveryMediaItem[]>(),
+        currentVersion: row.currentVersion,
+      },
+    ]),
+  );
   const [pending, media, conversation, sendContext, issued] = await Promise.all([
     pendingByPost(db, rows),
     mediaByPost(db, ids),
-    commentsByPost(db, ctx, rows),
+    commentsByPost(db, ctx, rows, reviewByPost),
     area === 'agency' ? sendContextByClient(db, clientIds, peopleByClient) : Promise.resolve(null),
     linksByPost(
       db,
@@ -423,6 +460,7 @@ export async function getApprovalQueue(
           : approvalRole === ApprovalRole.Follower
             ? APPROVAL_ROLE_MESSAGES.portalFollowerBanner
             : null;
+    const revision = revisions.get(row.id);
     const canSend =
       sendContext !== null &&
       canSendFromQueue(row.status) &&
@@ -482,6 +520,16 @@ export async function getApprovalQueue(
         timeZone,
         now,
       }),
+      roundBadge:
+        area === 'agency' && revision !== undefined
+          ? queueRoundBadge(revision.rounds, awaiting && request !== null)
+          : null,
+      deliveryLabel:
+        deliveryOfVersion(revision?.deliveries ?? [], row.currentVersion)?.label ?? null,
+      rounds:
+        area === 'portal'
+          ? clientRounds(revision?.rounds ?? null, canDecide)
+          : { counter: null, extraWarning: null },
     };
   });
 
