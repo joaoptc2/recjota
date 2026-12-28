@@ -7,7 +7,7 @@ import { PublishControl } from '@/components/galleries/admin/publish-control';
 import { BackLink } from '@/components/layout/back-link';
 import { PageHeader } from '@/components/layout/page-header';
 import { LinkButton } from '@/components/ui/button';
-import { Badge } from '@/components/ui/display';
+import { Alert, Badge } from '@/components/ui/display';
 import { titleOrHttpInterrupt, withPageErrors } from '@/server/lib/page-guards';
 import { selectionExtrasViewByUlid } from '@/server/modules/galleries/extras';
 import { loadGalleryPage, loadGalleryTab } from '@/server/modules/galleries/pages';
@@ -121,6 +121,11 @@ export default async function GalleryPage({
               <PublishControl galleryUlid={gallery.ulid} canShare={admin.can.share} />
             )}
           </div>
+          {admin.retention.notice !== null && (
+            <Alert type="info" live={false} data-testid="gallery-purged-notice">
+              {admin.retention.notice}
+            </Alert>
+          )}
           <GalleryTabs
             galleryUlid={gallery.ulid}
             current={tab}

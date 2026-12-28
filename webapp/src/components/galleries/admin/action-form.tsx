@@ -18,7 +18,7 @@ import { FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
 export interface ActionFormField {
   name: string;
   label: string;
-  kind?: 'text' | 'textarea' | 'url' | 'date' | 'datetime-local';
+  kind?: 'text' | 'textarea' | 'url' | 'date' | 'datetime-local' | 'number';
   hint?: ReactNode;
   required?: boolean;
   maxLength?: number;
@@ -125,6 +125,7 @@ export const ActionForm = withActionConnection(function ActionForm({
                 <Input
                   {...common}
                   type={field.kind ?? 'text'}
+                  inputMode={field.kind === 'number' ? 'numeric' : undefined}
                   autoComplete={field.autoComplete ?? 'off'}
                 />
               )}

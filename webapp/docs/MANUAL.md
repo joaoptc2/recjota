@@ -649,6 +649,20 @@ aparece "Trocar logo"). Em "Marca d'água padrão" ficam os mesmos campos da
 marca de cada galeria; clique em "Salvar marca d'água padrão". Ela vale para as
 galerias criadas daqui em diante; cada galeria pode mudar a sua.
 
+Ainda em "Galerias": os pacotes de fotos ficam em Comercial › Catálogo. Em
+"Fotos extras", o "Vencimento da cobrança" diz em quantos dias depois da
+escolha vence a cobrança das fotos extras (o padrão é 7; a cobrança vai para
+Financeiro › A receber); clique em "Salvar vencimento". Em "Tempo de guarda",
+escolha por quanto tempo guardar as fotos que não foram entregues e as
+entregues ao cliente, contado do encerramento da galeria ("Até eu excluir", 3,
+6, 12 ou 24 meses). O padrão é "Até eu excluir": nada sai do servidor sem você
+apagar. Ao trocar, a tela mostra quantas galerias encerradas entram na fila e
+quando saem as primeiras fotos (nunca antes de 15 dias; você recebe avisos 15
+dias e 1 dia antes). Marque "Entendi que as fotos apagadas não voltam." e
+clique em "Salvar tempo de guarda". Só o proprietário e o admin mudam o tempo
+de guarda; os demais veem a regra só para ler. A lista "Apagam nos próximos 30
+dias" mostra as galerias que vão perder fotos e leva a cada uma.
+
 **"Comercial".** O cartão "Comercial" leva aos dados da contratada, à
 numeração e às condições padrão dos orçamentos (veja a
 [seção 19](#19-comercial-orçamentos-contratos-e-assinatura)). O Gestor também
@@ -945,6 +959,8 @@ com o valor das extras) e oferece:
   (categoria "Fotos extras"), com o vencimento escolhido em Configurações ›
   Galerias. A aba mostra a situação da cobrança e "Ver no financeiro" (para quem
   vê o Financeiro). O pagamento é registrado no Financeiro, nunca na galeria.
+  No título, o Financeiro mostra de qual galeria e rodada a cobrança veio, com
+  "Abrir galeria" para quem pode ver a galeria.
   Escolha antiga com extras e sem cobrança mostra "Lançar cobrança no
   financeiro".
 - "Reabrir seleção": o cliente volta a poder mudar a escolha. Escreva o "Motivo
@@ -1014,9 +1030,21 @@ até".
 - "Encerrar galeria": o link e o portal passam a mostrar que ela não está mais
   disponível. "Reativar galeria" devolve (se a data de "Disponível até" já
   passou, escolha uma nova).
+- "Tempo de guarda": mostra até quando as fotos desta galeria ficam no
+  servidor: a data em que saem as fotos não entregues e a das entregues, ou
+  que ficam até você excluir. O proprietário e o admin veem "Guardar até
+  eu excluir" (nada desta galeria sai sozinho; clique de novo em "Desligar
+  Guardar até eu excluir" para voltar ao tempo de guarda) e, com a galeria
+  encerrada, "Apagar fotos agora": escolha o que apagar, digite o título e
+  clique em "Apagar fotos". Apagar não tem volta; a escolha e o comprovante
+  continuam aqui, e as fotos usadas em post ficam na Biblioteca. Depois,
+  a galeria avisa no topo que as fotos foram apagadas e a grade da aba "Fotos"
+  mostra "Arquivo apagado" no lugar da prévia.
 - "Excluir galeria": só para galeria em rascunho ou encerrada. Digite o título
   da galeria para confirmar. Excluir apaga as prévias, os links, as escolhas e
-  o comprovante; as fotos continuam na Biblioteca do cliente.
+  o comprovante; as fotos continuam na Biblioteca do cliente. O proprietário e
+  o admin também podem marcar "Apagar também da biblioteca as fotos que não
+  estão em post" para tirar as fotos do servidor junto.
 
 **O que o cliente vê pelo link.**
 

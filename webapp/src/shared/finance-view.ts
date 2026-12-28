@@ -585,6 +585,11 @@ export interface FinanceEntryDetailView {
   files: FinanceFileRow[];
   collections: FinanceCollectionRow[];
   events: FinanceEventRow[];
+  /**
+   * Título das fotos extras de uma galeria (ESPEC-FASE-5, G.5): "Origem: galeria 'Sessão
+   * consultório' (rodada 2)" e o endereço de **Abrir galeria** — nulo para quem não vê a galeria.
+   */
+  galleryOrigin: { label: string; href: string | null } | null;
   /** O que quem vê pode fazer (as policies, conferidas de novo em cada caso de uso). */
   can: {
     update: boolean;
@@ -597,6 +602,11 @@ export interface FinanceEntryDetailView {
     recordContact: boolean;
     manageFiles: boolean;
   };
+}
+
+/** "Origem: galeria 'Sessão consultório' (rodada 2)" (sem a rodada quando ela não é conhecida). */
+export function financeGalleryOriginLabel(title: string, round: number | null): string {
+  return `Origem: galeria '${title}'${round === null ? '' : ` (rodada ${round})`}`;
 }
 
 /** O bloco do Pix (página do link e portal): o código só aqui. */

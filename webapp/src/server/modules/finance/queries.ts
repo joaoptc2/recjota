@@ -23,6 +23,7 @@ import {
   financeCategoryPolicy,
   financeEntryPolicy,
   financeInvoicePolicy,
+  galleryPolicy,
 } from '@/server/authz/policies';
 import { agencyManagesFinanceEntry } from '@/server/authz/policies/finance-entry';
 import {
@@ -48,6 +49,8 @@ import {
   financePayments,
   financeRecurrenceAmounts,
   financeRecurrences,
+  galleries,
+  gallerySubmissions,
   quoteAcceptances,
   quoteInstallments,
   quotes,
@@ -104,6 +107,7 @@ import {
   type FinanceSummaryView,
   type FinanceWithoutInvoiceRow,
   financeDueRange,
+  financeGalleryOriginLabel,
   installmentLabel,
   overdueText,
   parseFinanceDueFilter,
@@ -112,6 +116,7 @@ import {
   portalDueText,
   shortCalendarDate,
 } from '@/shared/finance-view';
+import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { AGENCY_TIMEZONE, agencyToday } from '@/shared/rules/agency-time';
 import { formatDateTimeIn } from '@/shared/rules/datetime';
 import {
@@ -506,6 +511,51 @@ function atLabel(date: Date): string {
 }
 
 /**
+ * A galeria de origem do título das extras (G.5): título e rodada da escolha; o link só para quem
+ * vê a galeria (`galleryPolicy.view`). Galeria apagada ou de outro cliente: sem origem.
+ */
+async function entryGalleryOrigin(
+  ctx: RequestContext,
+  entry: FinanceEntryRow,
+  db: DbOrTx,
+): Promise<FinanceEntryDetailView['galleryOrigin']> {
+  if (entry.galleryId === null) {
+    return null;
+  }
+  const [gallery] = await db
+    .select({
+      ulid: galleries.ulid,
+      title: galleries.title,
+      clientId: galleries.clientId,
+      status: galleries.status,
+      containsPatients: galleries.containsPatients,
+    })
+    .from(galleries)
+    .where(eq(galleries.id, entry.galleryId))
+    .limit(1);
+  if (gallery === undefined || gallery.clientId !== entry.clientId) {
+    return null;
+  }
+  const [submission] =
+    entry.gallerySubmissionId === null
+      ? [undefined]
+      : await db
+          .select({ round: gallerySubmissions.round })
+          .from(gallerySubmissions)
+          .where(
+            and(
+              eq(gallerySubmissions.id, entry.gallerySubmissionId),
+              eq(gallerySubmissions.galleryId, entry.galleryId),
+            ),
+          )
+          .limit(1);
+  return {
+    label: financeGalleryOriginLabel(gallery.title, submission?.round ?? null),
+    href: can(ctx, galleryPolicy, 'view', gallery) ? GALLERY_ROUTES.show(gallery.ulid) : null,
+  };
+}
+
+/**
  * Detalhe do título para a agência (`/painel/financeiro/titulos/[ulid]`): valores, recebimentos,
  * arquivos, nota, cobranças e histórico (`finance_events`). Carrega sem escopo: quem não vê → 403
  * (o usuário do cliente também: o portal tem a sua consulta); ULID malformado ou inexistente → 404.
@@ -579,6 +629,7 @@ export async function getEntryDetail(
     .where(eq(financeEvents.entityUlid, entry.ulid))
     .orderBy(desc(financeEvents.createdAt), desc(financeEvents.id))
     .limit(DETAIL_HISTORY_LIMIT);
+  const galleryOrigin = await entryGalleryOrigin(ctx, entry, db);
   const shown = displayStatus(entry, today);
   const manages = agencyManagesFinanceEntry(ctx, record);
   // A conta é do caixa da agência: o gestor (sem `finance.view`) vê o título do cliente vinculado,
@@ -651,6 +702,7 @@ export async function getEntryDetail(
       actorName: row.actorName ?? null,
       message: row.event.message,
     })),
+    galleryOrigin,
     events: events.map((event) => ({
       event: event.event,
       eventLabel: FinanceEventType.label(event.event),

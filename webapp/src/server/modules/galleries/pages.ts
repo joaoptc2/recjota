@@ -68,6 +68,7 @@ import {
   listClientGalleries,
   listGalleries,
 } from './queries';
+import { loadRetentionSettings, type RetentionSettingsView } from './retention';
 import { readAgencyWatermarkDefault, readWatermarkLogo } from './watermark-settings';
 
 /**
@@ -634,15 +635,25 @@ export interface GalleryWatermarkSettings {
   watermark: WatermarkConfig;
   logo: { sha256: string } | null;
   logoUrl: string;
+  /** Tempo de guarda, vencimento das extras e "Apagam nos próximos 30 dias" (ESPEC-FASE-5, G.5). */
+  retention: RetentionSettingsView;
 }
 
-/** Marca padrão e logo da agência (só `settings.manage`; nulo para quem não gerencia). */
+/**
+ * Configurações › Galerias: marca padrão, logo, tempo de guarda e vencimento das extras (só
+ * `settings.manage`; nulo para quem não gerencia). Sem `galleries.purge`, o tempo de guarda vem
+ * só para leitura (`canEditRetention`).
+ */
 export async function loadGalleryWatermarkSettings(
   ctx: RequestContext,
 ): Promise<GalleryWatermarkSettings | null> {
   if (!can(ctx, settingPolicy, 'update', { clientId: null })) {
     return null;
   }
-  const [watermark, logo] = await Promise.all([readAgencyWatermarkDefault(), readWatermarkLogo()]);
-  return { watermark, logo, logoUrl: GALLERY_ROUTES.watermarkLogo };
+  const [watermark, logo, retention] = await Promise.all([
+    readAgencyWatermarkDefault(),
+    readWatermarkLogo(),
+    loadRetentionSettings(ctx),
+  ]);
+  return { watermark, logo, logoUrl: GALLERY_ROUTES.watermarkLogo, retention };
 }

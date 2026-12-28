@@ -491,6 +491,20 @@ export async function purgedInfo(
   return { at, byRetention: origin === 'guarda' };
 }
 
+/**
+ * O aviso da galeria com fotos apagadas ("As fotos desta galeria foram apagadas em 12/03 (tempo de
+ * guarda). A escolha e o comprovante continuam aqui…", G.5), ou nulo se nada foi apagado.
+ */
+export async function purgedNoticeFor(
+  db: DbOrTx,
+  gallery: Pick<GalleryRow, 'id' | 'rawPurgedAt' | 'deliveredPurgedAt'>,
+): Promise<string | null> {
+  const info = await purgedInfo(db, gallery);
+  return info === null
+    ? null
+    : GALLERY_MESSAGES.purgedNotice(shortDayLabel(info.at), info.byRetention);
+}
+
 /** Reativar com fotos apagadas: 409 com a data (G5-D17). Para `reactivateGallery`. */
 export async function assertReactivatable(tx: Transaction, gallery: GalleryRow): Promise<void> {
   const info = await purgedInfo(tx, gallery);

@@ -998,7 +998,13 @@ describe('galerias da agência', () => {
       expect(admin.reviewers).toEqual([
         expect.objectContaining({ ulid: reviewer.ulid, linkState: 'active', name: 'Dra. Ana' }),
       ]);
-      expect(admin.can).toEqual({ manage: true, share: true, deliver: true, delete: true });
+      expect(admin.can).toEqual({
+        manage: true,
+        share: true,
+        deliver: true,
+        delete: true,
+        purge: false,
+      });
       const serialized = JSON.stringify(admin);
       expect(serialized).not.toContain(token ?? '-');
       expect(serialized).not.toContain('tokenHash');

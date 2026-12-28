@@ -39,6 +39,7 @@ import {
 } from '@/server/db/schema';
 import { ForbiddenError } from '@/server/lib/errors';
 import { displayTimezone, findClientByUlid } from '@/server/modules/clients/queries';
+import { purgedNoticeFor, retentionLineFor } from '@/server/modules/galleries/retention';
 import {
   type GalleryCommentShortcut,
   GalleryDownloadStatus,
@@ -274,6 +275,20 @@ export interface GalleryAdminItem {
   released: boolean;
   hasFinal: boolean;
   hasExternalFinal: boolean;
+  /** O arquivo saiu do servidor ("Apagar fotos agora", tempo de guarda): a grade mostra "Arquivo apagado". */
+  fileDeleted: boolean;
+}
+
+/** Quadro "Tempo de guarda" da aba Configurações e o aviso da galeria com fotos apagadas (G.5). */
+export interface GalleryRetentionView {
+  /** "Guardar até eu excluir" ligado. */
+  hold: boolean;
+  /** "Fotos não entregues: apagam em 12/03/2027. Entregues: até você excluir." (ou a linha do hold). */
+  line: string;
+  rawPurged: boolean;
+  deliveredPurged: boolean;
+  /** "As fotos desta galeria foram apagadas em 12/03 (tempo de guarda)…", ou nulo. */
+  notice: string | null;
 }
 
 export interface GalleryAdminReviewer {
@@ -332,7 +347,9 @@ export interface GalleryAdmin {
   reviewers: GalleryAdminReviewer[];
   proofs: { total: number; ready: number; pending: number; failed: number };
   selectedCount: number;
-  can: { manage: boolean; share: boolean; deliver: boolean; delete: boolean };
+  retention: GalleryRetentionView;
+  /** `purge`: "Guardar até eu excluir", "Apagar fotos agora" e a caixa do excluir (`galleries.purge`). */
+  can: { manage: boolean; share: boolean; deliver: boolean; delete: boolean; purge: boolean };
 }
 
 function reviewerLinkState(reviewer: typeof galleryReviewers.$inferSelect): ReviewerLinkState {
@@ -439,6 +456,33 @@ export async function getGalleryAdmin(
           .limit(1),
   ]);
   const packageRefUlid = await galleryPackageRefUlid(ctx, gallery);
+  const assetIds = [
+    ...new Set(
+      itemRows.flatMap((item) =>
+        item.finalMediaAssetId === null
+          ? [item.mediaAssetId]
+          : [item.mediaAssetId, item.finalMediaAssetId],
+      ),
+    ),
+  ];
+  const deletedAssets = new Set(
+    assetIds.length === 0
+      ? []
+      : (
+          await db
+            .select({ id: mediaAssets.id })
+            .from(mediaAssets)
+            .where(
+              and(
+                inArray(mediaAssets.id, assetIds),
+                eq(mediaAssets.clientId, gallery.clientId),
+                tenantScope(ctx, mediaAssets.clientId),
+                isNotNull(mediaAssets.deletedAt),
+              ),
+            )
+        ).map((row) => row.id),
+  );
+  const purgedNotice = await purgedNoticeFor(db, gallery);
   const selected = new Set(selectedRows.map((row) => row.itemId));
   const numbers = new Map(
     [...itemRows]
@@ -470,6 +514,7 @@ export async function getGalleryAdmin(
       released: item.releasedAt !== null,
       hasFinal: item.finalMediaAssetId !== null,
       hasExternalFinal: item.externalFinalUrl !== null,
+      fileDeleted: deletedAssets.has(item.mediaAssetId),
     };
   });
   return {
@@ -529,11 +574,19 @@ export async function getGalleryAdmin(
     })),
     proofs: { total: items.length, ready, pending, failed },
     selectedCount: selected.size,
+    retention: {
+      hold: gallery.retentionHold,
+      line: retentionLineFor(gallery),
+      rawPurged: gallery.rawPurgedAt !== null,
+      deliveredPurged: gallery.deliveredPurgedAt !== null,
+      notice: purgedNotice,
+    },
     can: {
       manage: can(ctx, galleryPolicy, 'update', gallery),
       share: can(ctx, galleryPolicy, 'share', gallery),
       deliver: can(ctx, galleryPolicy, 'deliver', gallery),
       delete: can(ctx, galleryPolicy, 'delete', gallery),
+      purge: can(ctx, galleryPolicy, 'purgeMedia', gallery),
     },
   };
 }

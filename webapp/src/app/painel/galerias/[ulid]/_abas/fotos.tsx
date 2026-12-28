@@ -37,12 +37,13 @@ export function PhotosTab({ admin }: { admin: GalleryAdmin }) {
     stale: !item.proofCurrent,
     selected: item.selected,
     released: item.released,
+    fileDeleted: item.fileDeleted,
   }));
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <AutoRefresh active={proofs.pending > 0} />
-      {proofs.total > 0 && proofs.pending > 0 && (
+      <AutoRefresh active={proofs.pending > 0 && admin.retention.notice === null} />
+      {proofs.total > 0 && proofs.pending > 0 && admin.retention.notice === null && (
         <Alert type="info" data-testid="proofs-progress">
           {GALLERY_MESSAGES.proofsProgress(proofs.ready, proofs.total)}
         </Alert>

@@ -99,6 +99,19 @@ export default async function EntryPage({
       <PageFeedbackProvider initial={notice} consumeUrlNotice>
         <div className="mt-4 flex min-w-0 flex-col gap-4">
           {extras.anonymized && <Alert type="info">{T.anonymized}</Alert>}
+          {detail.galleryOrigin !== null && (
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-sm text-slate-700 dark:text-slate-200"
+              data-testid="entry-gallery-origin"
+            >
+              <p className="min-w-0 [overflow-wrap:anywhere]">{detail.galleryOrigin.label}</p>
+              {detail.galleryOrigin.href !== null && (
+                <LinkButton href={detail.galleryOrigin.href} variant="secondary">
+                  Abrir galeria
+                </LinkButton>
+              )}
+            </div>
+          )}
 
           <FinanceSection id="valores" title={T.values} testId="entry-values">
             <DetailList

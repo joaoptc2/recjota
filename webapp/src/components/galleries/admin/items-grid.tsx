@@ -31,6 +31,8 @@ export interface AdminItemView {
   stale: boolean;
   selected: boolean;
   released: boolean;
+  /** O arquivo saiu do servidor (tempo de guarda ou "Apagar fotos agora"): "Arquivo apagado". */
+  fileDeleted?: boolean;
 }
 
 /**
@@ -95,7 +97,14 @@ function ItemCard({
       data-testid="gallery-item"
     >
       <div className="relative aspect-square bg-slate-100 dark:bg-slate-800">
-        {item.proofStatus === 'ready' && !broken ? (
+        {item.fileDeleted ? (
+          <p
+            className="flex size-full items-center justify-center p-2 text-center text-xs font-medium text-slate-700 dark:text-slate-200"
+            data-testid="gallery-item-deleted"
+          >
+            {GALLERY_MESSAGES.fileDeleted}
+          </p>
+        ) : item.proofStatus === 'ready' && !broken ? (
           // biome-ignore lint/performance/noImgElement: arquivo privado da galeria, servido pelo route handler com a policy (sem otimização do Next).
           <img
             ref={imgRef}

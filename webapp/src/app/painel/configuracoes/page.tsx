@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { forbidden } from 'next/navigation';
-import { salvarMarcaDaguaPadrao } from '@/app/_actions/galleries';
+import { salvarMarcaDaguaPadrao, salvarVencimentoDasExtras } from '@/app/_actions/galleries';
 import { salvarBranding } from '@/app/_actions/settings';
 import {
   alternarUsuario,
@@ -10,6 +10,7 @@ import {
   reenviarConvite,
 } from '@/app/_actions/users';
 import { ActionButton, PageFeedbackProvider } from '@/components/feedback/page-feedback';
+import { GalleryRetentionSettings } from '@/components/galleries/admin/retention-settings';
 import { WatermarkForm } from '@/components/galleries/admin/watermark-form';
 import { WatermarkLogoForm } from '@/components/galleries/admin/watermark-logo-form';
 import { PageHeader } from '@/components/layout/page-header';
@@ -34,6 +35,7 @@ import {
 } from '@/server/modules/users/queries';
 import { COMMERCIAL_ROUTES } from '@/shared/commercial-view';
 import { FINANCE_ROUTES } from '@/shared/finance-view';
+import { GALLERY_ROUTES } from '@/shared/galleries-view';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { MODULES_TEXT } from '@/shared/schemas/users';
@@ -102,7 +104,7 @@ export default async function SettingsPage() {
                     Galerias
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Marca d'água padrão das galerias novas e o logo usado nela.
+                    Marca d'água padrão, fotos extras e tempo de guarda das fotos.
                   </p>
                 </header>
                 <div className="flex min-w-0 flex-col gap-6 p-4">
@@ -123,6 +125,21 @@ export default async function SettingsPage() {
                       note={GALLERY_MESSAGES.watermarkDefaultNote}
                     />
                   </div>
+                  <GalleryRetentionSettings
+                    extrasAction={salvarVencimentoDasExtras}
+                    rawMonths={galleries.retention.rule.rawMonths}
+                    deliveredMonths={galleries.retention.rule.deliveredMonths}
+                    dueDays={galleries.retention.dueDays}
+                    canEditRetention={galleries.retention.canEditRetention}
+                    canEditExtras={galleries.retention.canEditExtras}
+                    upcoming={galleries.retention.upcoming.map((row) => ({
+                      galleryUlid: row.galleryUlid,
+                      title: row.title,
+                      clientName: row.clientName,
+                      purgeLabel: row.purgeLabel,
+                      href: GALLERY_ROUTES.show(row.galleryUlid, 'configuracoes'),
+                    }))}
+                  />
                 </div>
               </section>
             )}

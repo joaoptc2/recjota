@@ -1,6 +1,8 @@
 import {
+  apagarFotosAgora,
   encerrarGaleria,
   excluirGaleria,
+  guardarAteEuExcluir,
   reativarGaleria,
   salvarConfiguracoesGaleria,
   salvarMarcaDaguaGaleria,
@@ -11,6 +13,7 @@ import { GalleryForm } from '@/components/galleries/admin/gallery-form';
 import { PinControls } from '@/components/galleries/admin/pin-controls';
 import { WatermarkForm } from '@/components/galleries/admin/watermark-form';
 import { Alert, Card } from '@/components/ui/display';
+import { Checkbox, Field, Select } from '@/components/ui/form';
 import type { GalleryPackagesView } from '@/server/modules/galleries/pages';
 import type { GalleryAdmin } from '@/server/modules/galleries/queries';
 import { GalleryStatus } from '@/shared/enums';
@@ -19,11 +22,111 @@ import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { centsToInput } from '@/shared/rules/money';
 import { GALLERY_ACTION_FIELDS as A } from '@/shared/schemas/galleries';
 
+const PURGE_SCOPE_LABELS = {
+  all: 'Todas as fotos da galeria',
+  raw: 'Só as fotos que não foram entregues (brutos e não escolhidas)',
+  delivered: 'Só as fotos entregues ao cliente',
+} as const;
+
+/**
+ * Quadro **Tempo de guarda** (ESPEC-FASE-5, G.5): a linha com as datas de apagar, **Guardar até eu
+ * excluir** (liga e desliga) e **Apagar fotos agora** (só encerrada, título digitado, o que apagar).
+ * Os botões são de quem tem `galleries.purge` (owner e admin); o caso de uso confere de novo.
+ */
+function RetentionCard({ admin }: { admin: GalleryAdmin }) {
+  const { gallery, retention } = admin;
+  const closed = gallery.status === GalleryStatus.Closed;
+  const fullyPurged = retention.rawPurged && retention.deliveredPurged;
+  const scopes = (['all', 'raw', 'delivered'] as const).filter((scope) =>
+    scope === 'all'
+      ? !retention.rawPurged && !retention.deliveredPurged
+      : scope === 'raw'
+        ? !retention.rawPurged
+        : !retention.deliveredPurged,
+  );
+  return (
+    <Card
+      className="flex min-w-0 scroll-mt-24 flex-col gap-3 p-4 sm:p-6"
+      id="tempo-de-guarda"
+      data-testid="gallery-retention"
+    >
+      <h2 className="text-base font-semibold">Tempo de guarda</h2>
+      <p
+        className="text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200"
+        data-testid="gallery-retention-line"
+      >
+        {retention.line}
+      </p>
+      {admin.can.purge && !fullyPurged ? (
+        <div className="flex flex-wrap gap-2">
+          <ActionButton
+            action={guardarAteEuExcluir.bind(null, gallery.ulid, !retention.hold)}
+            className=""
+          >
+            {retention.hold ? 'Desligar Guardar até eu excluir' : 'Guardar até eu excluir'}
+          </ActionButton>
+          {closed && (
+            <ActionFormDialog
+              triggerLabel="Apagar fotos agora"
+              triggerVariant="danger"
+              triggerClassName=""
+              title="Apagar fotos agora"
+              description={GALLERY_MESSAGES.purgeWarning}
+              action={apagarFotosAgora.bind(null, gallery.ulid)}
+              idPrefix="apagar-fotos"
+              submitLabel="Apagar fotos"
+              submitVariant="danger"
+              pendingLabel="Apagando…"
+              testId="purge-gallery-form"
+              fields={[
+                {
+                  name: A.confirmTitle,
+                  label: `Digite o título da galeria para confirmar: ${gallery.title}`,
+                  required: true,
+                },
+              ]}
+            >
+              <Field id="apagar-fotos-escopo" label="O que apagar">
+                <Select
+                  id="apagar-fotos-escopo"
+                  name={A.purgeScope}
+                  defaultValue={scopes[0]}
+                  className="w-full"
+                >
+                  {scopes.map((scope) => (
+                    <option key={scope} value={scope}>
+                      {PURGE_SCOPE_LABELS[scope]}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </ActionFormDialog>
+          )}
+        </div>
+      ) : (
+        !admin.can.purge &&
+        !fullyPurged && (
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Para guardar ou apagar as fotos desta galeria, peça ao proprietário ou a um admin.
+          </p>
+        )
+      )}
+      {admin.can.purge && !closed && !fullyPurged && (
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          {GALLERY_MESSAGES.purgeNeedsClosed}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 /**
  * Aba **Configurações** (F.2.1-A/C/D/I): os dados da galeria (o mesmo formulário da criação, com a
  * versão lida; o modo só muda no rascunho e o pacote só depois de reabrir), a **Marca d'água**
  * com a prévia numa foto da galeria, **Acesso** (o PIN) e, por último, **Encerrar galeria**,
- * **Reativar** e **Excluir galeria** (só rascunho ou encerrada, com o título digitado).
+ * **Reativar** e **Excluir galeria** (só rascunho ou encerrada, com o título digitado; com
+ * `galleries.purge`, a caixa "Apagar também da biblioteca as fotos que não estão em post"). Antes,
+ * o quadro **Tempo de guarda** (G.5).
  */
 export function SettingsTab({
   admin,
@@ -135,6 +238,8 @@ export function SettingsTab({
         />
       </Card>
 
+      <RetentionCard admin={admin} />
+
       {(admin.can.share || admin.can.delete) && (
         <Card className="flex min-w-0 flex-col gap-3 p-4 sm:p-6" data-testid="gallery-lifecycle">
           <h2 className="text-base font-semibold">Encerrar, reativar e excluir</h2>
@@ -194,7 +299,20 @@ export function SettingsTab({
                     required: true,
                   },
                 ]}
-              />
+              >
+                {admin.can.purge && (
+                  <div className="flex flex-col gap-1">
+                    <Checkbox
+                      id="excluir-apagar-fotos"
+                      name={A.alsoPurgeMedia}
+                      label={GALLERY_MESSAGES.deleteAlsoPurge}
+                    />
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {GALLERY_MESSAGES.deleteAlsoPurgeHint}
+                    </p>
+                  </div>
+                )}
+              </ActionFormDialog>
             )}
           </div>
           {admin.can.delete && !deletable && (

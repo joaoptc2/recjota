@@ -12,6 +12,7 @@ import {
 } from '@/server/db/schema';
 import { ConflictError, ForbiddenError, ValidationError } from '@/server/lib/errors';
 import { registerPayment } from '@/server/modules/finance/payments';
+import { getEntryDetail } from '@/server/modules/finance/queries';
 import { enterGallery } from '@/server/modules/galleries/access';
 import {
   closeGallery,
@@ -21,8 +22,10 @@ import {
 import { reopenSelection } from '@/server/modules/galleries/actions/review';
 import { setSelected, submitSelection } from '@/server/modules/galleries/actions/selection';
 import { latestSubmissionExtras } from '@/server/modules/galleries/extras';
+import { loadGalleryWatermarkSettings } from '@/server/modules/galleries/pages';
 import {
   getGalleryActivity,
+  getGalleryAdmin,
   getGalleryDelivery,
   getGallerySelection,
 } from '@/server/modules/galleries/queries';
@@ -35,9 +38,12 @@ import {
 import { readRetentionRule } from '@/server/modules/galleries/retention-settings';
 import { runGalleryCleanup } from '@/server/modules/galleries/routines';
 import { getStorage } from '@/server/storage';
-import { GalleryEventKind, GalleryStatus, RoleName } from '@/shared/enums';
+import { AppModule, GalleryEventKind, GalleryStatus, RoleName } from '@/shared/enums';
+import { financeGalleryOriginLabel } from '@/shared/finance-view';
+import { GALLERY_ROUTES } from '@/shared/galleries-view';
+import { formatIn } from '@/shared/rules/datetime';
 import { GALLERY_EXTRAS_CATEGORY_SYSTEM_KEY } from '@/shared/rules/finance';
-import { GALLERY_MESSAGES } from '@/shared/rules/galleries';
+import { GALLERY_LIMITS, GALLERY_MESSAGES } from '@/shared/rules/galleries';
 import { contextFor, TEST_META } from '../../helpers/auth';
 import { resetDb, resetRedis } from '../../helpers/db';
 import {
@@ -387,5 +393,98 @@ describe('tempo de guarda', () => {
     expect(again).toMatchObject({ mediaPurged: 0, purgedPhotos: 0 });
     const row = await galleryRow(s.gallery.id);
     expect(row.rawPurgedAt).not.toBeNull();
+  });
+});
+
+describe('telas do tempo de guarda e das extras (revisão LENTE-01)', () => {
+  async function closedWithPhotos() {
+    const client = await createClient({ name: 'Estúdio Mar' });
+    const owner = await createUser({ role: RoleName.Owner });
+    const gallery = await createGallery({
+      clientId: client.id,
+      state: 'closed',
+      closedAt: new Date(Date.now() - 5 * DAY_MS),
+      title: 'Ensaio da Ana',
+    });
+    const kept = await photo(client.id, 'IMG_0200.jpg');
+    const gone = await photo(client.id, 'IMG_0201.jpg');
+    const keptItem = await createGalleryItem({ gallery, mediaAsset: kept });
+    const goneItem = await createGalleryItem({ gallery, mediaAsset: gone });
+    const post = await createPost({ clientId: client.id });
+    await attachMediaToPost(post, kept);
+    return { client, owner, gallery, keptItem, goneItem, ctx: await contextFor(owner) };
+  }
+
+  it('Configurações › Galerias traz a regra, o vencimento das extras e a lista dos próximos 30 dias', async () => {
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    const view = await loadGalleryWatermarkSettings(owner);
+    expect(view?.retention).toMatchObject({
+      rule: { rawMonths: null, deliveredMonths: null },
+      dueDays: GALLERY_LIMITS.extrasDueDaysDefault,
+      canEditRetention: true,
+      canEditExtras: true,
+      upcoming: [],
+    });
+  });
+
+  it('aba Configurações: o quadro "Tempo de guarda", quem pode apagar e "Arquivo apagado" depois de apagar', async () => {
+    const s = await closedWithPhotos();
+    const before = await getGalleryAdmin(s.ctx, s.gallery.ulid);
+    expect(before.can.purge).toBe(true);
+    expect(before.retention).toMatchObject({
+      hold: false,
+      line: GALLERY_MESSAGES.retentionLine(null, null),
+      rawPurged: false,
+      deliveredPurged: false,
+      notice: null,
+    });
+    expect(before.items.every((item) => !item.fileDeleted)).toBe(true);
+
+    const gestor = await contextFor(
+      await createUser({ role: RoleName.Gestor, clients: [s.client] }),
+    );
+    expect((await getGalleryAdmin(gestor, s.gallery.ulid)).can.purge).toBe(false);
+
+    await setGalleryRetentionHold(s.ctx, { galleryUlid: s.gallery.ulid, hold: 'on' });
+    expect((await getGalleryAdmin(s.ctx, s.gallery.ulid)).retention).toMatchObject({
+      hold: true,
+      line: GALLERY_MESSAGES.retentionHoldOnLine,
+    });
+
+    await purgeGalleryMedia(s.ctx, {
+      galleryUlid: s.gallery.ulid,
+      scope: 'all',
+      confirmTitle: 'Ensaio da Ana',
+    });
+    const after = await getGalleryAdmin(s.ctx, s.gallery.ulid);
+    expect(after.retention.rawPurged).toBe(true);
+    expect(after.retention.deliveredPurged).toBe(true);
+    expect(after.retention.notice).toBe(
+      GALLERY_MESSAGES.purgedNotice(formatIn(new Date(), 'dd/MM', 'America/Sao_Paulo'), false),
+    );
+    const byUlid = new Map(after.items.map((item) => [item.ulid, item]));
+    expect(byUlid.get(s.goneItem.ulid)?.fileDeleted).toBe(true);
+    // A foto que está num post continua na biblioteca: não aparece como apagada.
+    expect(byUlid.get(s.keptItem.ulid)?.fileDeleted).toBe(false);
+  });
+
+  it('o título das extras mostra a origem "galeria … (rodada N)" com o link só para quem vê a galeria', async () => {
+    const s = await selectionScenario(1);
+    const [entry] = await entriesOf(s.gallery.id);
+    if (entry === undefined) throw new Error('título');
+    const ownerDetail = await getEntryDetail(await contextFor(s.owner), entry.ulid);
+    expect(ownerDetail.galleryOrigin).toEqual({
+      label: financeGalleryOriginLabel(s.gallery.title, 1),
+      href: GALLERY_ROUTES.show(s.gallery.ulid),
+    });
+
+    const financeOnly = await contextFor(
+      await createUser({ role: RoleName.Admin, modules: [AppModule.Financeiro] }),
+    );
+    const detail = await getEntryDetail(financeOnly, entry.ulid);
+    expect(detail.galleryOrigin).toEqual({
+      label: financeGalleryOriginLabel(s.gallery.title, 1),
+      href: null,
+    });
   });
 });
