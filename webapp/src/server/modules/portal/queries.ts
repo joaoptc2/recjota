@@ -133,7 +133,7 @@ const portalRowColumns = {
  * Módulos (ESPEC-FASE-5, P-D6 e P.5): cada cartão só com o módulo dele — a faixa "aguardam" e o
  * "Nada aguardando" com Aprovações (`approvalPolicy.viewQueue`); os indicadores e as próximas
  * publicações com Calendário (`postPolicy.viewAny`). Fotos, Contratos e Pagamentos cortam pelas
- * próprias consultas. `hasAreas` = alguma área liberada além do "Seu painel" (sem nenhuma, a tela
+ * próprias consultas. `hasAreas` = alguma área liberada além do "Seu painel", Pedidos inclusive (sem nenhuma, a tela
  * diz para falar com a agência, sem "módulo" nem "permissão").
  */
 export interface PortalHomeView extends PortalHomePage {
@@ -152,7 +152,8 @@ export async function getPortalHome(
   const canDecide = allowsGlobally(ctx, Permission.ApprovalsDecide, AppModule.Aprovacoes);
   const showsApprovals = can(ctx, approvalPolicy, 'viewQueue');
   const showsPosts = can(ctx, postPolicy, 'viewAny');
-  const hasAreas = portalNavigationFor(ctx).some((key) => key !== 'home' && key !== 'briefs');
+  // "Pedidos" (A2) é área de verdade desde a Fase 5: conta como área liberada (LENTE-03).
+  const hasAreas = portalNavigationFor(ctx).some((key) => key !== 'home');
   const portalZone = await portalTimeZone(ctx);
   const monthLabel = formatIn(now, "MMMM 'de' yyyy", portalZone);
 

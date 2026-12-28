@@ -526,6 +526,18 @@ describe('casos de borda da revisão adversarial', () => {
     expect(home.hasAreas).toBe(true);
   });
 
+  it('portal só com Pedidos (LENTE-03): o "Seu painel" conta Pedidos como área (sem o vazio "Nenhuma área liberada")', async () => {
+    const onlyRequests = await createUser({
+      role: RoleName.ClientAdmin,
+      clients: [client],
+      modules: [AppModule.Briefings],
+    });
+    const home = await getPortalHome(await contextFor(onlyRequests));
+    expect(home.hasAreas).toBe(true);
+    expect(home.showsApprovals).toBe(false);
+    expect(home.showsPosts).toBe(false);
+  });
+
   it('exportação LGPD (SEG-01): gestor com módulos restritos recebe 403 na pré-checagem e na exportação; o gestor sem restrição exporta o financeiro', async () => {
     await createFinanceEntry({
       clientId: client.id,
