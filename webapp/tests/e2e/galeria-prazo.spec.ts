@@ -42,7 +42,7 @@ test('link expirado: o cliente vê "Este link expirou"; a agência prorroga e o 
   const unavailable = page.getByTestId('gallery-unavailable');
   await expect(unavailable.getByRole('heading', { level: 1 })).toHaveText('Este link expirou');
   await expect(unavailable).toContainText(
-    /O prazo para escolher as fotos terminou em [a-zé]{3}\., \d{2}\/\d{2}, \d{2}:\d{2}\. Suas fotos continuam guardadas com a .+\. Fale com ela para receber um novo prazo\./u,
+    /O prazo para escolher as fotos terminou em \p{Ll}{3}\., \d{2}\/\d{2}, \d{2}:\d{2}\. Suas fotos continuam guardadas com a .+\. Fale com ela para receber um novo prazo\./u,
   );
   await expect(unavailable.getByTestId('public-contact')).toContainText('Falar com a');
   await expect(page.getByText('IMG_0001.jpg')).toHaveCount(0);
@@ -60,7 +60,7 @@ test('link expirado: o cliente vê "Este link expirou"; a agência prorroga e o 
   await page.goto(`/painel/galerias/${gallery.ulid}`);
   const header = page.getByTestId('gallery-header');
   await expect(header).toContainText(
-    /Link expirado — prazo vencido em [a-zé]{3}\., \d{2}\/\d{2}, \d{2}:\d{2}/u,
+    /Link expirado — prazo vencido em \p{Ll}{3}\., \d{2}\/\d{2}, \d{2}:\d{2}/u,
   );
   const actions = page.getByTestId('gallery-deadline-actions');
   await expect(
@@ -87,7 +87,7 @@ test('link expirado: o cliente vê "Este link expirou"; a agência prorroga e o 
   await dialog.getByRole('button', { name: 'Prorrogar prazo' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('page-feedback')).toContainText(
-    /Prazo prorrogado para [a-zé]{3}\., \d{2}\/\d{2}, 18:00\. O link voltou a abrir\. Avisamos Dra\. Ana/u,
+    /Prazo prorrogado para \p{Ll}{3}\., \d{2}\/\d{2}, 18:00\. O link voltou a abrir\. Avisamos Dra\. Ana/u,
   );
   // O prazo voltou a valer: as saídas do link expirado somem do cabeçalho.
   await expect(page.getByTestId('gallery-deadline-actions')).toHaveCount(0);

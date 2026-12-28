@@ -411,7 +411,7 @@ describe('prazo vencido = link expirado (G5-D7 a G5-D9)', () => {
     });
     if (page.kind !== 'unavailable') throw new Error('deveria estar indisponível');
     expect(page.message).toMatch(
-      /^O prazo para escolher as fotos terminou em [a-zé]{3}\., \d{2}\/\d{2}, \d{2}:\d{2}\. Suas fotos continuam guardadas com a .+\. Fale com ela para receber um novo prazo\.$/u,
+      /^O prazo para escolher as fotos terminou em \p{Ll}{3}\., \d{2}\/\d{2}, \d{2}:\d{2}\. Suas fotos continuam guardadas com a .+\. Fale com ela para receber um novo prazo\.$/u,
     );
 
     const gone = await errorOf(
