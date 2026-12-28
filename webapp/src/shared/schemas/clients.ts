@@ -100,6 +100,29 @@ export const clientFormSchema = z.object({
     .transform((value) => (value === null ? null : value.toUpperCase())),
 });
 
+/**
+ * Textos do documento do cliente (ESPEC-FASE-5, D-D1, D-D3 e D.5; a revisão adversarial trocou o
+ * "Ele é cobrado quando você enviar um orçamento", que era falso: o envio só exige o nome do
+ * contratante). O cadastro valida e grava o CNPJ ou CPF normalizado; o rótulo do campo continua
+ * "CNPJ ou CPF (opcional)". Servidor e navegador usam os mesmos textos.
+ */
+export const CLIENT_DOCUMENT_TEXT = Object.freeze({
+  label: 'CNPJ ou CPF (opcional)',
+  hint: 'Quase todo cliente é empresa: digite o CNPJ. Para médico sem empresa, use o CPF. A pontuação entra sozinha.',
+  /** Detalhe do cliente sem documento: a linha mostra "—" e este texto. */
+  missing: 'Sem CNPJ ou CPF. Toque em Editar para cadastrar; ele entra no orçamento e no contrato.',
+  /** Quem abre o cliente mas não edita (sem o botão "Editar"). */
+  missingReadOnly:
+    'Sem CNPJ ou CPF. Peça a quem cuida do cadastro do cliente para incluir; ele entra no orçamento e no contrato.',
+  /** Valor antigo (importado do Laravel ou gravado antes da Fase 5) que não fecha: só na agência. */
+  legacyInvalid:
+    'Confira este documento: ele não fecha como CNPJ nem como CPF. Toque em Editar para corrigir.',
+  legacyInvalidReadOnly:
+    'Confira este documento: ele não fecha como CNPJ nem como CPF. Peça a quem cuida do cadastro do cliente para corrigir.',
+  /** Linha do detalhe sem documento. */
+  none: '—',
+});
+
 export type ClientFormInput = z.input<typeof clientFormSchema>;
 export type ClientFormData = z.output<typeof clientFormSchema>;
 

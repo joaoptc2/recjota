@@ -2,6 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
 import {
+  clients,
   commercialEvents,
   commercialOtpChallenges,
   NotificationType,
@@ -16,7 +17,7 @@ import {
   RateLimitedError,
   ValidationError,
 } from '@/server/lib/errors';
-import { reviseQuote } from '@/server/modules/commercial/actions/quotes';
+import { createQuote, reviseQuote } from '@/server/modules/commercial/actions/quotes';
 import { quoteDocumentKey, verifyCommercialTrail } from '@/server/modules/commercial/events';
 import {
   acceptQuoteInPortal,
@@ -232,6 +233,34 @@ describe('aceite pelo link', () => {
     expect((error as ValidationError).fieldErrors.document).toEqual([
       COMMERCIAL_MESSAGES.publicQuote.documentMismatch,
     ]);
+  });
+
+  it('PF com CPF gravado formatado no cadastro: o orçamento leva o normalizado e o CPF confere (ESPEC-FASE-5, D-D4)', async () => {
+    const world = await quoteWorld();
+    // Cadastro antigo: o CPF ficou gravado com pontuação.
+    await getDb()
+      .update(clients)
+      .set({ document: '529.982.247-25' })
+      .where(eq(clients.id, world.client.id));
+    const created = await createQuote(world.ownerCtx, {
+      clientUlid: world.client.ulid,
+      title: 'Ensaio da Dra. Ana',
+    });
+    expect(created.version.contratante).toMatchObject({ kind: 'cpf', document: TEST_CPF });
+    // O mesmo retrato vai para o envio; quem aceita digita o CPF (o Zod normaliza) e confere.
+    const { tokens } = await sentQuote(world, {
+      contratante: pfContratante(created.version.contratante.document),
+    });
+    const token = tokens[0] as string;
+    const view = await openView(token);
+    const sent = await requestAcceptanceCode(token, {
+      ...pjCodeInput(view.contentSha256, {
+        document: '529.982.247-25',
+        powersConfirmed: undefined,
+      }),
+      role: '',
+    });
+    expect(sent.challengeUlid).toBeTruthy();
   });
 
   it('hash mostrado diferente do guardado responde 409 (o documento mudou)', async () => {

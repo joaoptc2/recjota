@@ -7,6 +7,7 @@ import {
   useConnectedActionState,
   withActionConnection,
 } from '@/components/feedback/action-connection';
+import { BrDocumentInput } from '@/components/ui/br-document-input';
 import { LinkButton } from '@/components/ui/button';
 import { ColorField } from '@/components/ui/color-field';
 import { Field, fieldA11y, Input, Select, Textarea } from '@/components/ui/form';
@@ -15,7 +16,12 @@ import { SubmitButton } from '@/components/ui/submit-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import { ClientStatus } from '@/shared/enums/client-status';
 import { CREATE_CONNECTION_MESSAGES, FORM_CONNECTION_MESSAGES } from '@/shared/rules/connection';
-import { CLIENT_TEXT_MAX, DOCUMENT_MAX, NOTES_MAX } from '@/shared/schemas/clients';
+import {
+  CLIENT_DOCUMENT_TEXT,
+  CLIENT_TEXT_MAX,
+  DOCUMENT_MAX,
+  NOTES_MAX,
+} from '@/shared/schemas/clients';
 
 type State = ActionResult | null;
 
@@ -112,12 +118,21 @@ export const ClientForm = withActionConnection(function ClientForm({
             defaultValue={value('legalName')}
           />
         </Field>
-        <Field id="document" label="CNPJ ou CPF (opcional)" errors={errors('document')}>
-          <Input
+        {/* CNPJ primeiro (ESPEC-FASE-5, D-D1 a D-D3): teclado de texto (o CNPJ novo tem letras) e
+            a pontuação entra ao sair do campo; o servidor valida e grava normalizado. */}
+        <Field
+          id="document"
+          label={CLIENT_DOCUMENT_TEXT.label}
+          errors={errors('document')}
+          hint={CLIENT_DOCUMENT_TEXT.hint}
+        >
+          <BrDocumentInput
             {...fieldA11y('document', errors('document'))}
             name="document"
+            accepts="any"
+            // O limite do schema (32), não o 24 do componente: o valor antigo fora do padrão pode ter
+            // até 32 caracteres e continua editável (ESPEC-FASE-5, D-D3; desvio em _notas/f5-d2.md).
             maxLength={DOCUMENT_MAX}
-            inputMode="numeric"
             defaultValue={value('document')}
           />
         </Field>

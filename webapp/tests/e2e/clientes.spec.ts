@@ -992,3 +992,86 @@ test.describe('cadastro e convite sem conexão', () => {
     await expect(invite.getByRole('button', { name: 'Enviar convite' })).toBeFocused();
   });
 });
+
+test('CNPJ ou CPF do cliente: teclado de texto, pontuação ao sair do campo, letras do CNPJ novo, erro com o foco no campo e o documento formatado na página (ESPEC-FASE-5, D-D1 a D-D3)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  await login(page, DEMO.owner.email);
+  await expect(page).toHaveURL(/\/painel$/);
+  await page.goto('/painel/clientes/novo');
+  const field = page.getByLabel('CNPJ ou CPF (opcional)');
+  await waitForHydration(field);
+  // CNPJ primeiro: dica, placeholder e teclado de texto (o CNPJ novo tem letras).
+  await expect(
+    page.getByText(
+      'Quase todo cliente é empresa: digite o CNPJ. Para médico sem empresa, use o CPF. A pontuação entra sozinha.',
+    ),
+  ).toBeVisible();
+  await expect(field).toHaveAttribute('placeholder', '00.000.000/0000-00');
+  await expect(field).toHaveAttribute('inputmode', 'text');
+  await expect(field).toHaveAttribute('autocapitalize', 'characters');
+  await expect(field).toHaveAttribute('spellcheck', 'false');
+  await expect(field).toHaveAttribute('autocomplete', 'off');
+
+  // Só números: a pontuação entra ao sair do campo; CNPJ novo em minúsculas vira maiúsculas.
+  await field.fill('12345678000195');
+  await field.press('Tab');
+  await expect(field).toHaveValue('12.345.678/0001-95');
+  await field.fill('12abc34501de35');
+  await field.press('Tab');
+  await expect(field).toHaveValue('12.ABC.345/01DE-35');
+  // Inválido fica como foi digitado (sem máscara que esconda o erro).
+  await field.fill('12.345.678/0001-90');
+  await field.press('Tab');
+  await expect(field).toHaveValue('12.345.678/0001-90');
+
+  // Enviar com o dígito errado: a mensagem do campo diz o que fazer e o foco vai ao campo.
+  const name = unique(testInfo, 'Documento');
+  await page.getByLabel('Nome do cliente').fill(name);
+  await page.getByRole('button', { name: 'Cadastrar cliente' }).click();
+  const invalid =
+    'Este CNPJ ou CPF não é válido. Confira os números (e as letras, no CNPJ novo) e tente de novo.';
+  await expect(page.getByText(invalid)).toBeVisible();
+  const again = page.getByLabel('CNPJ ou CPF (opcional)');
+  await expect(again).toBeFocused();
+  await expect(again).toHaveAttribute('aria-invalid', 'true');
+  await expect(again).toHaveAccessibleDescription(new RegExp(invalid.slice(0, 30)));
+  await expect(again).toHaveValue('12.345.678/0001-90');
+  await expect(page).toHaveURL(/\/painel\/clientes\/novo$/);
+
+  // Tamanho errado: a mensagem diz quantos caracteres cada documento tem.
+  await again.fill('1234-5678');
+  await page.getByRole('button', { name: 'Cadastrar cliente' }).click();
+  await expect(
+    page.getByText(
+      'O CNPJ tem 14 caracteres e o CPF tem 11. Você digitou 8. Confira e tente de novo.',
+    ),
+  ).toBeVisible();
+
+  // Nada passa da largura a 320 px com o erro na tela.
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expectNoHorizontalScroll(page);
+  if (original !== null) {
+    await page.setViewportSize(original);
+  }
+
+  // CPF válido colado com espaços: grava e a página mostra o documento formatado.
+  await page.getByLabel('CNPJ ou CPF (opcional)').fill(' 529 982 247 25 ');
+  await page.getByRole('button', { name: 'Cadastrar cliente' }).click();
+  await expect(page).toHaveURL(/\/painel\/clientes\/[0-9A-HJKMNP-TV-Z]{26}\?aviso=cliente-criado$/);
+  await expect(page.getByText('529.982.247-25').first()).toBeVisible();
+  const ulid = /\/painel\/clientes\/([0-9A-HJKMNP-TV-Z]{26})/.exec(page.url())?.[1];
+  expect(ulid).toBeDefined();
+  const stored = await withDatabase(async (db) => {
+    const { rows } = await db.query<{ document: string | null }>(
+      'select document from clients where ulid = $1',
+      [ulid],
+    );
+    return rows[0]?.document;
+  });
+  expect(stored).toBe('52998224725');
+  await page.goto(`/painel/clientes/${ulid}/editar`);
+  await expect(page.getByLabel('CNPJ ou CPF (opcional)')).toHaveValue('529.982.247-25');
+});

@@ -57,13 +57,14 @@ describe('texto livre com NUL e controles de direção não dá erro 500', () =>
       ...BASE_CLIENT,
       name: `Padaria${NUL} Central${RLO}`,
       legalName: `Padaria\nCentral${NUL} LTDA`,
-      document: `12.345${NUL}.678/0001-90`,
+      document: `12.345${NUL}.678/0001-95`,
       notes: `Linha 1\r\nLinha${NUL} 2\tfim${BELL}`,
     });
     expect(created).toMatchObject({
       name: 'Padaria Central',
       legalName: 'Padaria Central LTDA',
-      document: '12.345.678/0001-90',
+      // CNPJ conferido e gravado normalizado (ESPEC-FASE-5, D-D3).
+      document: '12345678000195',
       notes: 'Linha 1\nLinha 2\tfim',
     });
 

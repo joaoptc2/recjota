@@ -8,7 +8,7 @@ import { clients } from '@/server/db/schema';
 import { parseInput } from '@/server/lib/validation';
 import { type ClientFormData, clientFormSchema } from '@/shared/schemas/clients';
 import type { ClientRow } from '../queries';
-import { withPrimaryColor } from '../rules';
+import { resolveClientDocument, withPrimaryColor } from '../rules';
 
 /**
  * Cadastra um cliente. O Laravel não tem esta tela (CLIENTES-186); ela
@@ -18,13 +18,16 @@ import { withPrimaryColor } from '../rules';
  * - grava `created_by` e a cor em `brand_colors.primary` (maiúsculas);
  * - não cria `client_settings` (a linha continua opcional, CLIENTES-015: a
  *   página mostra os padrões e "Editar configuração" a cria);
+ * - CNPJ ou CPF validado e gravado normalizado (ESPEC-FASE-5, D-D3, `resolveClientDocument`):
+ *   vazio → `null`; inválido → 422 no campo, com a mensagem que não repete o valor;
  * - audita `created` com as colunas auditáveis do Client (CLIENTES-010).
  */
 export async function createClient(ctx: RequestContext, input: unknown): Promise<ClientRow> {
   assertCan(ctx, clientPolicy, 'create');
   const actor = requireContextUser(ctx);
   const data = parseInput(clientFormSchema, input);
-  return withTransaction((tx) => insertClientRow(tx, data, actor.id, ctx));
+  const document = resolveClientDocument(null, data.document);
+  return withTransaction((tx) => insertClientRow(tx, { ...data, document }, actor.id, ctx));
 }
 
 /**
@@ -32,6 +35,7 @@ export async function createClient(ctx: RequestContext, input: unknown): Promise
  * o `convertLeadToClient` criar o cliente na mesma transação que leva os orçamentos do contato).
  * Não autoriza: quem chama já conferiu `clientPolicy.create`. Grava `created_by`, a cor em
  * `brand_colors.primary` e a auditoria `created` do Client (com `causer`, o contexto de quem agiu).
+ * O documento chega já resolvido por quem chama (normalizado ou `null`, ESPEC-FASE-5, D-D3).
  */
 export async function insertClientRow(
   tx: DbOrTx,

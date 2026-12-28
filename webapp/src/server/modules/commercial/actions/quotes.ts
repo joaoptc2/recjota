@@ -22,6 +22,7 @@ import { isUlid } from '@/server/lib/ulid';
 import { parseInput } from '@/server/lib/validation';
 import { MailOutbox } from '@/server/modules/notifications/outbox';
 import {
+  BrDocumentKind,
   CommercialEventType,
   CommercialLinkRevokedReason,
   ContractStatus,
@@ -29,7 +30,7 @@ import {
   QuoteStatus,
   QuoteVersionStatus,
 } from '@/shared/enums';
-import { brDocumentKindOf } from '@/shared/rules/br-document';
+import { parseBrDocument } from '@/shared/rules/br-document';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { emptyParty, type PartySnapshot } from '@/shared/rules/commercial/party';
 import { quoteSendBlockers } from '@/shared/rules/commercial/quote-blockers';
@@ -96,23 +97,36 @@ async function catalogIdsByUlid(
   return new Map(rows.map((row) => [row.ulid, row.id]));
 }
 
+/**
+ * Retrato do contratante a partir do cliente (ESPEC-FASE-5, D-D1 e D-D4). O documento do cliente
+ * entra **normalizado**: o aceite compara o CPF de quem aceita com o do retrato normalizado
+ * (`acceptancePayloadOf`), e o cliente com "123.456.789-09" gravado (legado ou importado) dava
+ * "documento não confere" se o orçamento saísse sem o editor salvar o contratante. Documento que não
+ * fecha (legado inválido) fica de fora; sem documento, PJ (CNPJ é o padrão).
+ */
 function contratanteFromClient(client: {
   name: string;
   legalName: string | null;
   document: string | null;
 }): PartySnapshot {
-  const kind = brDocumentKindOf(client.document) ?? 'cnpj';
+  const parsed = client.document === null ? null : parseBrDocument(client.document);
+  const valid = parsed?.ok === true ? parsed : null;
   const legal = client.legalName?.trim() || client.name;
   return {
-    ...emptyParty(kind),
+    ...emptyParty(valid?.kind ?? BrDocumentKind.Cnpj),
     name: legal,
     tradeName: legal === client.name ? null : client.name,
-    document: brDocumentKindOf(client.document) === null ? null : client.document,
+    document: valid?.value ?? null,
   };
 }
 
+/**
+ * Retrato do contratante a partir do contato (ESPEC-FASE-5, D-D1): o tipo segue o documento do
+ * contato; sem documento, PJ (antes caía em PF quando o contato não tinha clínica). PJ leva a
+ * clínica (ou o nome do contato) como razão social e o contato como representante.
+ */
 function contratanteFromLead(lead: LeadRow): PartySnapshot {
-  const kind = lead.documentKind ?? (lead.organizationName ? 'cnpj' : 'cpf');
+  const kind = lead.documentKind ?? BrDocumentKind.Cnpj;
   const isCompany = kind === 'cnpj';
   return {
     ...emptyParty(kind),

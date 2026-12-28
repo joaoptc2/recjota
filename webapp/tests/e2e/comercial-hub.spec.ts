@@ -141,7 +141,7 @@ test('contato: cadastrar, abrir e converter em cliente; a página do cliente mos
   const convert = page.getByTestId('lead-convert-form');
   await waitForHydration(convert);
   await expect(convert.getByLabel('Nome do cliente')).toHaveValue(clinic);
-  await convert.getByLabel('CPF ou CNPJ').fill(uniqueCpf());
+  await convert.getByLabel('CNPJ ou CPF').fill(uniqueCpf());
   await convert.getByRole('button', { name: 'Criar cliente' }).click();
 
   await expect(page.getByTestId('lead-converted')).toContainText(

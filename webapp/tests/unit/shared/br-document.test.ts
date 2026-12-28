@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   BR_DOCUMENT_MESSAGES,
   brDocumentKindOf,
+  brDocumentPlaceholder,
   cnpjCheckDigits,
   cpfCheckDigits,
   formatBrDocument,
+  formatBrDocumentOnBlur,
   formatCnpj,
   formatCpf,
   isValidCnpj,
   isValidCpf,
   normalizeBrDocument,
   parseBrDocument,
+  parseCnpjOrCpf,
   sameBrDocument,
 } from '@/shared/rules/br-document';
 
@@ -158,5 +161,104 @@ describe('parseBrDocument', () => {
     expect(sameBrDocument('123.456.789-09', '12345678909')).toBe(true);
     expect(sameBrDocument('123.456.789-09', '529.982.247-25')).toBe(false);
     expect(sameBrDocument('', '')).toBe(false);
+  });
+});
+
+describe('CNPJ ou CPF com o CNPJ primeiro (ESPEC-FASE-5, D-D1 a D-D3)', () => {
+  it('wrongLength diz quantos caracteres a pessoa digitou', () => {
+    expect(BR_DOCUMENT_MESSAGES.wrongLength(9)).toBe(
+      'O CNPJ tem 14 caracteres e o CPF tem 11. Você digitou 9. Confira e tente de novo.',
+    );
+    expect(BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf).toBe(
+      'Este CNPJ ou CPF não é válido. Confira os números (e as letras, no CNPJ novo) e tente de novo.',
+    );
+  });
+
+  it('colado com espaços, espaço não separável e pontuação: normaliza e aceita', () => {
+    expect(parseCnpjOrCpf(' 12.345.678/0001-95 ')).toMatchObject({
+      ok: true,
+      kind: 'cnpj',
+      value: '12345678000195',
+      formatted: '12.345.678/0001-95',
+    });
+    expect(parseCnpjOrCpf('12\u00a0345\u00a0678\u00a00001\u00a095')).toMatchObject({
+      ok: true,
+      value: '12345678000195',
+    });
+    expect(parseCnpjOrCpf('123 456 789-09')).toMatchObject({
+      ok: true,
+      kind: 'cpf',
+      value: '12345678909',
+    });
+  });
+
+  it('CNPJ com letras minúsculas sai em maiúsculas', () => {
+    expect(parseCnpjOrCpf('12.abc.345/01de-35')).toMatchObject({
+      ok: true,
+      kind: 'cnpj',
+      value: '12ABC34501DE35',
+      formatted: '12.ABC.345/01DE-35',
+    });
+  });
+
+  it('tamanho errado (contado sem a pontuação) → wrongLength; tamanho certo e dígito errado → inválido', () => {
+    expect(parseCnpjOrCpf('123.456.789')).toEqual({
+      ok: false,
+      message: BR_DOCUMENT_MESSAGES.wrongLength(9),
+    });
+    expect(parseCnpjOrCpf('12.345.678/0001-9')).toEqual({
+      ok: false,
+      message: BR_DOCUMENT_MESSAGES.wrongLength(13),
+    });
+    expect(parseCnpjOrCpf('12.345.678/0001-90')).toEqual({
+      ok: false,
+      message: BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf,
+    });
+    expect(parseCnpjOrCpf('111.111.111-11')).toEqual({
+      ok: false,
+      message: BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf,
+    });
+    // Letra no lugar dos dígitos verificadores ou caractere fora de A–Z/0–9: inválido, não tamanho.
+    expect(parseCnpjOrCpf('12ABC34501DE3A')).toEqual({
+      ok: false,
+      message: BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf,
+    });
+    expect(parseCnpjOrCpf('')).toEqual({ ok: false, message: BR_DOCUMENT_MESSAGES.empty });
+    expect(parseCnpjOrCpf(' ./- ')).toEqual({ ok: false, message: BR_DOCUMENT_MESSAGES.empty });
+  });
+
+  it('nenhuma mensagem de erro repete o valor digitado', () => {
+    for (const typed of ['98765', '98.765.432/1098-76', 'ZZZ999', '111.111.111-11']) {
+      const parsed = parseCnpjOrCpf(typed);
+      expect(parsed.ok, typed).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.message).not.toContain(typed);
+        expect(parsed.message).not.toContain(normalizeBrDocument(typed));
+      }
+    }
+  });
+
+  it('formatar ao sair do campo: válido sai formatado; o resto fica como a pessoa escreveu', () => {
+    expect(formatBrDocumentOnBlur('12345678000195')).toBe('12.345.678/0001-95');
+    expect(formatBrDocumentOnBlur('12abc34501de35')).toBe('12.ABC.345/01DE-35');
+    expect(formatBrDocumentOnBlur('12345678909')).toBe('123.456.789-09');
+    expect(formatBrDocumentOnBlur('1234')).toBe('1234');
+    expect(formatBrDocumentOnBlur('12345678000190')).toBe('12345678000190');
+    expect(formatBrDocumentOnBlur('')).toBe('');
+    // Campo de um tipo só: o documento do outro tipo não é formatado (o servidor recusa).
+    expect(formatBrDocumentOnBlur('12345678909', 'cnpj')).toBe('12345678909');
+    expect(formatBrDocumentOnBlur('12345678000195', 'cpf')).toBe('12345678000195');
+    expect(formatBrDocumentOnBlur('12345678000195', 'cnpj')).toBe('12.345.678/0001-95');
+  });
+
+  it('exemplo do campo: o do CNPJ onde ele é aceito; o do CPF só no campo de CPF', () => {
+    expect(brDocumentPlaceholder('any')).toBe('00.000.000/0000-00');
+    expect(brDocumentPlaceholder('cnpj')).toBe('00.000.000/0000-00');
+    expect(brDocumentPlaceholder('cpf')).toBe('000.000.000-00');
+  });
+
+  it('formatBrDocument de valor antigo inválido devolve o normalizado, sem inventar máscara', () => {
+    expect(formatBrDocument('abc-123')).toBe('ABC123');
+    expect(formatBrDocument('12.345.678/0001-90')).toBe('12.345.678/0001-90');
   });
 });

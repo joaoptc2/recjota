@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   buildContractClauses,
@@ -393,5 +394,28 @@ describe('pacote de fotos no contrato (ESPEC-FASE-5, G5-D6; trilha G1)', () => {
     );
     const noExtra = pjTerms([{ ...photoPackageItem, extraPhotoCents: null }]);
     expect(noExtra.photoPackage?.extraPhotoCents).toBeNull();
+  });
+});
+
+describe('o texto do contrato não muda com o CNPJ como padrão (ESPEC-FASE-5, D-D5; regressão)', () => {
+  /** sha256 do JSON das cláusulas de um caso fixo, medido antes da trilha D2 (27/12/2026). */
+  const PJ_CLAUSES_SHA256 = '2e71eff69e7bb286bb3ead764f96d7100483e2b5c418b4ef2d39036e3d52cda4';
+  const PF_CLAUSES_SHA256 = '1559ee7826e64c67ceb88860c3e9253455995f1692be844af7bb582b940361c4';
+
+  function sha256(text: string): string {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+  }
+
+  it('o modelo continua contrato-v1', () => {
+    expect(CONTRACT_TEMPLATE_VERSION).toBe('contrato-v1');
+  });
+
+  it('as cláusulas PJ e PF de um caso fixo saem iguais às de antes (mesmo hash)', () => {
+    expect(sha256(JSON.stringify(buildContractClauses(pjTerms(), context())))).toBe(
+      PJ_CLAUSES_SHA256,
+    );
+    expect(sha256(JSON.stringify(buildContractClauses(pfTerms(), pfContext())))).toBe(
+      PF_CLAUSES_SHA256,
+    );
   });
 });

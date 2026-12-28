@@ -4,6 +4,7 @@ import { type FormEvent, useRef, useState, useTransition } from 'react';
 import { callActionSafely } from '@/components/feedback/action-connection';
 import { focusFirstInvalidField } from '@/components/feedback/field-error-focus';
 import { usePageFeedback } from '@/components/feedback/page-feedback';
+import { BrDocumentInput } from '@/components/ui/br-document-input';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogRoot, DialogTrigger } from '@/components/ui/dialog';
 import { Alert } from '@/components/ui/display';
@@ -131,12 +132,13 @@ export function ReportedAcceptanceForm({
               required
             />
           </Field>
+          {/* Aceita CPF ou CNPJ (o rótulo continua "CPF ou CNPJ"); teclado de texto para as letras do
+              CNPJ novo e pontuação ao sair do campo (ESPEC-FASE-5, D-D1 e D-D2). */}
           <Field id="ra-document" label={M.reportedDocument} errors={err('signerDocument')}>
-            <Input
+            <BrDocumentInput
               {...fieldA11y('ra-document', err('signerDocument'))}
               name="signerDocument"
-              inputMode="numeric"
-              maxLength={20}
+              accepts="any"
               required
             />
           </Field>

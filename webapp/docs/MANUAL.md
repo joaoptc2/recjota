@@ -210,6 +210,14 @@ sem gestor (são eles que recebem, então, o aviso de publicação com falha).
 2. Preencha "Nome do cliente" e, se quiser, "Razão social (opcional)", "CNPJ ou
    CPF (opcional)", "Cor do cliente (opcional)", "Início do contrato
    (opcional)" e "Observações (opcional)".
+   - No "CNPJ ou CPF (opcional)", digite o CNPJ: quase todo cliente é empresa.
+     Para médico sem empresa, use o CPF. Pode colar com ou sem pontuação; ao sair
+     do campo, a pontuação entra sozinha. O CNPJ novo, com letras, também vale (o
+     celular abre o teclado de letras).
+   - Número que não fecha volta com o erro embaixo do campo, dizendo o que
+     conferir (por exemplo, "O CNPJ tem 14 caracteres e o CPF tem 11"). O
+     documento cadastrado vai para o orçamento e o contrato do cliente; o envio
+     do orçamento não exige o documento.
 3. Escolha o "Fuso horário" do cliente: as datas que ele vê no portal e no
    e-mail seguem esse fuso.
 4. Escolha a "Situação": "Ativo", "Pausado" ou "Encerrado".
@@ -217,7 +225,9 @@ sem gestor (são eles que recebem, então, o aviso de publicação com falha).
 
 **Editar.** Na página do cliente, "Editar cliente" abre os dados (mude o que
 precisar e clique em "Salvar dados do cliente"), a "Logo" ("Enviar logo",
-"Remover logo") e a "Configuração de aprovação".
+"Remover logo") e a "Configuração de aprovação". Um documento antigo que não
+fecha como CNPJ nem como CPF (de antes desta versão) não impede salvar os outros
+dados: ele só é conferido quando você o troca.
 
 **Configuração de aprovação.** Em "Editar configuração":
 
@@ -1141,13 +1151,14 @@ Gestor só consulta.
 **Contatos em negociação.** Quem pediu orçamento e ainda não é cliente.
 
 1. Em "Contatos", clique em "Novo contato", preencha o nome, a clínica ou o
-   nome profissional, o e-mail, o WhatsApp e a origem, e clique em
-   "Cadastrar contato". O responsável é quem faz os orçamentos dele.
+   nome profissional, o e-mail, o WhatsApp, o "CNPJ ou CPF (opcional)" e a
+   origem, e clique em "Cadastrar contato". O responsável é quem faz os
+   orçamentos dele.
 2. Na página do contato, mude os dados e clique em "Salvar contato". Se a
    negociação não seguir, use "Marcar como perdido" (o motivo é opcional) e,
    se ele voltar, "Voltar para em negociação".
 3. Para virar cliente, o Proprietário ou o Administrador usa a parte "Virar
-   cliente": "Criar cliente" com os dados (o nome, o CPF ou CNPJ e o fuso vêm
+   cliente": "Criar cliente" com os dados (o nome, o "CNPJ ou CPF" e o fuso vêm
    preenchidos) ou "Vincular ao cliente" que já existe. Os orçamentos do
    contato passam para o cliente. O Gestor vê "Pedir para cadastrar o cliente":
    o pedido fica registrado para o Proprietário e o Administrador.
@@ -1175,8 +1186,11 @@ os clientes a que tem acesso e para os contatos de que é responsável).
    Escolha em "Para quem é o orçamento" o "Cliente" ou o "Contato em
    negociação", dê o "Título do orçamento" e clique em "Criar orçamento". Ele
    nasce como rascunho, sem número.
-2. No editor, preencha o "Contratante" (pessoa física com CPF ou empresa com
-   CNPJ; o documento pode ficar para depois enquanto for rascunho) e os "Itens":
+2. No editor, preencha o "Contratante": em "Quem contrata", "Empresa (CNPJ)" vem
+   primeiro e já fica marcada para cliente com CNPJ ou sem documento e para
+   contato sem documento; "Pessoa física (CPF)" vale para quem não tem empresa.
+   O documento do cliente vem do cadastro e pode ficar para depois enquanto for
+   rascunho. Depois preencha os "Itens":
    "Adicionar do catálogo" traz um serviço cadastrado e "Item em branco" abre um
    item para escrever. Cada item tem nome, descrição do que está incluído,
    quantidade, preço unitário, cobrança ("Uma vez" ou "Todo mês") e, se quiser,

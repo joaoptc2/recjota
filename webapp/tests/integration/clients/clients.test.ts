@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSession, SESSION_COOKIE } from '@/server/auth/session';
 import { getDb } from '@/server/db/client';
 import { activityLog, clientSettings, clients, MorphType } from '@/server/db/schema';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/server/lib/errors';
@@ -7,6 +8,7 @@ import { newUlid } from '@/server/lib/ulid';
 import { createClient } from '@/server/modules/clients/actions/create-client';
 import { saveClientSettings } from '@/server/modules/clients/actions/save-client-settings';
 import { updateClient } from '@/server/modules/clients/actions/update-client';
+import { createClientAction } from '@/server/modules/clients/form-actions';
 import {
   getClientDetail,
   getClientForEdit,
@@ -15,6 +17,8 @@ import {
   resolveClientSelection,
 } from '@/server/modules/clients/queries';
 import { ClientStatus, RoleName } from '@/shared/enums';
+import { BR_DOCUMENT_MESSAGES } from '@/shared/rules/br-document';
+import { CLIENT_DOCUMENT_TEXT } from '@/shared/schemas/clients';
 import { contextFor } from '../../helpers/auth';
 import { resetDb } from '../../helpers/db';
 import {
@@ -23,6 +27,9 @@ import {
   createUser,
   createClient as makeClient,
 } from '../../helpers/factories';
+import { fakeRequest, resetFakeRequest } from '../../helpers/next';
+
+vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
@@ -42,7 +49,8 @@ async function fieldErrors(promise: Promise<unknown>) {
 const VALID = {
   name: '  Padaria Central ',
   legalName: 'Padaria Central LTDA',
-  document: '12.345.678/0001-90',
+  // CNPJ válido digitado com pontuação: grava normalizado (ESPEC-FASE-5, D-D3).
+  document: '12.345.678/0001-95',
   timezone: 'America/Manaus',
   contractStart: '2026-03-01',
   status: 'active',
@@ -217,7 +225,7 @@ describe('clientes: cadastro, edição e configuração', () => {
     expect(created).toMatchObject({
       name: 'Padaria Central',
       legalName: 'Padaria Central LTDA',
-      document: '12.345.678/0001-90',
+      document: '12345678000195',
       timezone: 'America/Manaus',
       contractStart: '2026-03-01',
       status: 'active',
@@ -241,7 +249,7 @@ describe('clientes: cadastro, edição e configuração', () => {
       attributes: {
         name: 'Padaria Central',
         legal_name: 'Padaria Central LTDA',
-        document: '12.345.678/0001-90',
+        document: '12345678000195',
         status: 'active',
         timezone: 'America/Manaus',
         notes: 'Atende de terça a domingo.',
@@ -491,6 +499,146 @@ describe('clientes: cadastro, edição e configuração', () => {
     });
     expect(data.canEditSettings).toBe(true);
     expect(data.logoUrl).toBeNull();
+  });
+});
+
+describe('documento do cliente: CNPJ como padrão (ESPEC-FASE-5, D-D3 e D-D12)', () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  const BASE = { name: 'Clínica Sol', timezone: 'America/Recife', status: 'active' } as const;
+
+  it('cadastro: CNPJ formatado, CPF e CNPJ alfanumérico em minúsculas gravam normalizados', async () => {
+    const ctx = await contextFor(await createUser({ role: RoleName.Owner }));
+    const cnpj = await createClient(ctx, { ...BASE, document: ' 12.345.678/0001-95 ' });
+    expect(cnpj.document).toBe('12345678000195');
+    const cpf = await createClient(ctx, { ...BASE, name: 'Dra. Ana', document: '123.456.789-09' });
+    expect(cpf.document).toBe('12345678909');
+    const alpha = await createClient(ctx, {
+      ...BASE,
+      name: 'Nova',
+      document: '12.abc.345/01de-35',
+    });
+    expect(alpha.document).toBe('12ABC34501DE35');
+    // Controles (o NUL dava 500 no Postgres) saem antes de conferir.
+    const withNul = await createClient(ctx, {
+      ...BASE,
+      name: 'Com NUL',
+      document: '529.982\u0000.247-25',
+    });
+    expect(withNul.document).toBe('52998224725');
+  });
+
+  it('cadastro: inválido → 422 no campo com a mensagem da D.5, sem repetir o valor e sem gravar', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    expect(
+      await fieldErrors(createClient(ctx, { ...BASE, document: '12.345.678/0001-90' })),
+    ).toEqual({ document: [BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf] });
+    expect(await fieldErrors(createClient(ctx, { ...BASE, document: '1234-5678' }))).toEqual({
+      document: [BR_DOCUMENT_MESSAGES.wrongLength(8)],
+    });
+    // Pela Server Action: a mensagem e os erros não repetem o documento (os campos voltam no
+    // `values`, para o formulário reaparecer com o que foi digitado).
+    resetFakeRequest();
+    const { token } = await createSession(owner.id, {});
+    fakeRequest.cookies.set(SESSION_COOKIE, { name: SESSION_COOKIE, value: token, options: {} });
+    const formData = new FormData();
+    for (const [key, value] of Object.entries({ ...BASE, document: '98.765.432/1098-76' })) {
+      formData.set(key, value);
+    }
+    const result = await createClientAction(formData);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(422);
+      expect(JSON.stringify([result.message, result.errors])).not.toMatch(/98\.?765/);
+      expect(result.errors.document).toEqual([BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf]);
+    }
+    expect(await getDb().select().from(clients)).toHaveLength(0);
+  });
+
+  it('edição: valor antigo fora do padrão não trava a edição dos outros campos e não muda', async () => {
+    const client = await makeClient({ name: 'Legado', document: 'abc-123' });
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    const { client: after } = await updateClient(ctx, client.ulid, {
+      ...BASE,
+      name: 'Legado Novo Nome',
+      document: 'abc-123',
+    });
+    expect(after).toMatchObject({ name: 'Legado Novo Nome', document: 'abc-123' });
+    // A mesma coisa digitada de outro jeito (normalizado igual) também mantém o gravado.
+    const again = await updateClient(ctx, client.ulid, { ...BASE, document: 'ABC 123' });
+    expect(again.client.document).toBe('abc-123');
+    const [log] = await getDb()
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.subjectId, client.id), eq(activityLog.event, 'updated')))
+      .limit(1);
+    expect(log?.properties).not.toHaveProperty('attributes.document');
+
+    // Trocar o legado por um inválido → 422; por um válido → normalizado; vazio → apaga.
+    expect(
+      await fieldErrors(updateClient(ctx, client.ulid, { ...BASE, document: 'abc-124' })),
+    ).toEqual({ document: [BR_DOCUMENT_MESSAGES.wrongLength(6)] });
+    const valid = await updateClient(ctx, client.ulid, { ...BASE, document: '529.982.247-25' });
+    expect(valid.client.document).toBe('52998224725');
+    const cleared = await updateClient(ctx, client.ulid, { ...BASE, document: '' });
+    expect(cleared.client.document).toBeNull();
+  });
+
+  it('edição: gestor sem vínculo recebe 403 (não 404 nem 422), mesmo com documento inválido', async () => {
+    const own = await makeClient({ name: 'Do gestor' });
+    const other = await makeClient({ name: 'Alheio', document: '12345678000195' });
+    const gestor = await createUser({ role: RoleName.Gestor, clients: [own] });
+    expect(
+      await rejection(
+        updateClient(await contextFor(gestor), other.ulid, { ...BASE, document: 'lixo' }),
+      ),
+    ).toBeInstanceOf(ForbiddenError);
+    const [unchanged] = await getDb().select().from(clients).where(eq(clients.id, other.id));
+    expect(unchanged?.document).toBe('12345678000195');
+  });
+
+  it('detalhe e edição: documento formatado, linha "Pessoa jurídica · CNPJ …" e os avisos', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const pj = await makeClient({ name: 'PJ', document: '12345678000195' });
+    const pf = await makeClient({ name: 'PF', document: '123.456.789-09' });
+    const none = await makeClient({ name: 'Sem', document: null });
+    const legacy = await makeClient({ name: 'Antigo', document: 'abc-123' });
+    const ctx = await contextFor(owner);
+
+    expect(await getClientDetail(ctx, pj.ulid)).toMatchObject({
+      document: '12.345.678/0001-95',
+      documentLine: 'Pessoa jurídica · CNPJ 12.345.678/0001-95',
+      documentMissing: false,
+      documentWarning: null,
+    });
+    expect(await getClientDetail(ctx, pf.ulid)).toMatchObject({
+      documentLine: 'Pessoa física · CPF 123.456.789-09',
+      documentWarning: null,
+    });
+    expect(await getClientDetail(ctx, none.ulid)).toMatchObject({
+      document: null,
+      documentLine: '—',
+      documentMissing: true,
+      documentWarning: CLIENT_DOCUMENT_TEXT.missing,
+    });
+    expect(await getClientDetail(ctx, legacy.ulid)).toMatchObject({
+      document: 'abc-123',
+      documentLine: 'abc-123',
+      documentMissing: false,
+      documentWarning: CLIENT_DOCUMENT_TEXT.legacyInvalid,
+    });
+    // Quem abre mas não edita (criador vinculado) não ouve "Toque em Editar".
+    const criador = await createUser({ role: RoleName.Criador, clients: [none] });
+    expect((await getClientDetail(await contextFor(criador), none.ulid)).documentWarning).toBe(
+      CLIENT_DOCUMENT_TEXT.missingReadOnly,
+    );
+
+    expect((await getClientForEdit(ctx, pj.ulid)).form.document).toBe('12.345.678/0001-95');
+    expect((await getClientForEdit(ctx, legacy.ulid)).form.document).toBe('abc-123');
   });
 });
 

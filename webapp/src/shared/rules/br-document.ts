@@ -23,6 +23,15 @@ export const BR_DOCUMENT_MESSAGES = Object.freeze({
   invalidCpf: 'Este CPF não é válido. Confira os números e tente de novo.',
   invalidCnpj: 'Este CNPJ não é válido. Confira os números e as letras e tente de novo.',
   empty: 'Informe o CPF ou o CNPJ.',
+  /**
+   * Campos com CNPJ primeiro (ESPEC-FASE-5, D-D1 e D.5: cadastro do cliente). As páginas públicas
+   * (aceite, assinatura) continuam com `invalid`.
+   */
+  invalidCnpjOrCpf:
+    'Este CNPJ ou CPF não é válido. Confira os números (e as letras, no CNPJ novo) e tente de novo.',
+  /** Tamanho que não é de CNPJ (14) nem de CPF (11), contado depois de tirar a pontuação. */
+  wrongLength: (typed: number) =>
+    `O CNPJ tem 14 caracteres e o CPF tem 11. Você digitou ${typed}. Confira e tente de novo.`,
 });
 
 const CPF_LENGTH = 11;
@@ -161,6 +170,48 @@ export function parseBrDocument(
     value,
     formatted: kind === 'cpf' ? formatCpf(value) : formatCnpj(value),
   };
+}
+
+/** O que o campo de documento aceita: os dois (CNPJ primeiro) ou um tipo só. */
+export type BrDocumentAccepts = 'any' | BrDocumentKind;
+
+/** Exemplo do campo (ESPEC-FASE-5, D-D2): o do CNPJ onde ele é aceito; o do CPF no campo só de CPF. */
+export function brDocumentPlaceholder(accepts: BrDocumentAccepts): string {
+  return accepts === 'cpf' ? '000.000.000-00' : '00.000.000/0000-00';
+}
+
+/**
+ * O texto do campo ao sair dele (ESPEC-FASE-5, D-D2: máscara no `blur`, não durante a digitação):
+ * documento válido para o campo sai formatado ("12.345.678/0001-95", letras em maiúsculas); o resto
+ * (vazio, incompleto, dígito errado, de outro tipo) fica como a pessoa escreveu, para o servidor
+ * dizer o que falta.
+ */
+export function formatBrDocumentOnBlur(text: string, accepts: BrDocumentAccepts = 'any'): string {
+  if (normalizeBrDocument(text) === '') {
+    return text;
+  }
+  const parsed = parseBrDocument(text, accepts === 'any' ? undefined : accepts);
+  return parsed.ok ? parsed.formatted : text;
+}
+
+/**
+ * CNPJ ou CPF digitado num campo que aceita os dois com o CNPJ primeiro (ESPEC-FASE-5, D-D3: o
+ * cadastro do cliente). Mesmo resultado de `parseBrDocument`, com as mensagens da D.5: tamanho
+ * errado diz quantos caracteres a pessoa digitou (`wrongLength`, contado sem a pontuação); tamanho
+ * certo e dígito errado (ou letra fora do lugar) dá `invalidCnpjOrCpf`. Nenhuma mensagem repete o
+ * valor digitado. Vazio (ou só pontuação) dá `empty`: quem aceita vazio confere antes.
+ */
+export function parseCnpjOrCpf(text: string | null | undefined): BrDocumentParseResult {
+  const value = normalizeBrDocument(text);
+  if (value === '') {
+    return { ok: false, message: BR_DOCUMENT_MESSAGES.empty };
+  }
+  const typed = [...value].length;
+  if (typed !== CPF_LENGTH && typed !== CNPJ_LENGTH) {
+    return { ok: false, message: BR_DOCUMENT_MESSAGES.wrongLength(typed) };
+  }
+  const parsed = parseBrDocument(value);
+  return parsed.ok ? parsed : { ok: false, message: BR_DOCUMENT_MESSAGES.invalidCnpjOrCpf };
 }
 
 /** Os dois são o mesmo documento (compara normalizados; vazio nunca é igual). */

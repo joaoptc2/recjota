@@ -14,7 +14,7 @@ import { insertClientRow } from '@/server/modules/clients/actions/create-client'
 import { type ClientRow, findClientByUlid } from '@/server/modules/clients/queries';
 import { CLIENT_MESSAGES } from '@/server/modules/clients/rules';
 import { ClientStatus, CommercialEventType, LeadStatus } from '@/shared/enums';
-import { formatBrDocument, normalizeBrDocument } from '@/shared/rules/br-document';
+import { normalizeBrDocument } from '@/shared/rules/br-document';
 import { COMMERCIAL_MESSAGES } from '@/shared/rules/commercial/messages';
 import { COMMERCIAL_SCREEN_MESSAGES } from '@/shared/rules/commercial/screens';
 import { formatDocumentNumber } from '@/shared/rules/document-number';
@@ -31,7 +31,8 @@ import { convertedLeadConflict, findLeadByUlid, leadRecord } from '../lead-recor
  * - Autoriza `commercialLeadPolicy.convert` (`clients.create`). Contato que já virou cliente →
  *   409 "Este contato já virou cliente (Clínica Sol)." (antes da policy, que nega o convertido).
  * - `mode: 'create'`: cria o cliente pelo mesmo caminho do "Cadastrar cliente"
- *   (`insertClientRow`, com a auditoria `created` do Client); documento que já é de outro cliente
+ *   (`insertClientRow`, com a auditoria `created` do Client; o documento vai normalizado, como no
+ *   cadastro, ESPEC-FASE-5, D-D3); documento que já é de outro cliente
  *   → 409 "Já existe o cliente Clínica Boa Vista com este CNPJ. Vincule o orçamento a ele ou crie
  *   um cliente novo." (a tela oferece "Vincular").
  * - `mode: 'link'`: leva o contato para um cliente que já existe e que a pessoa alcança
@@ -137,10 +138,11 @@ export async function convertLeadToClient(
       client = await insertClientRow(
         tx,
         {
-          // Em "Criar cliente" o Zod garante nome e documento.
+          // Em "Criar cliente" o Zod garante nome e documento (já conferido e normalizado: o
+          // cliente guarda o CNPJ ou CPF normalizado, como o cadastro, ESPEC-FASE-5, D-D3).
           name: data.name ?? '',
           legalName: data.legalName,
-          document: formatBrDocument(data.document ?? ''),
+          document: data.document,
           timezone: data.timezone,
           contractStart: null,
           status: ClientStatus.Active,
