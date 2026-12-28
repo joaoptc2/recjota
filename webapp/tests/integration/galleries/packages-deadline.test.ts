@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/server/db/client';
@@ -31,7 +33,7 @@ import { createGallery } from '@/server/modules/galleries/actions/create';
 import { extendSelectionDeadline } from '@/server/modules/galleries/actions/lifecycle';
 import { setSelected } from '@/server/modules/galleries/actions/selection';
 import { updateGallerySettings } from '@/server/modules/galleries/actions/settings';
-import { resolveVisitorSession } from '@/server/modules/galleries/delivery';
+import { resolveSessionItemFile, resolveVisitorSession } from '@/server/modules/galleries/delivery';
 import { getPortalGallery, loadVisitorPage } from '@/server/modules/galleries/viewer';
 import {
   BillingKind,
@@ -53,13 +55,17 @@ import {
   createGalleryItem,
   createGalleryReviewer,
   createGallery as createGalleryRow,
+  createMediaAsset,
   createUser,
 } from '../../helpers/factories';
 import { mailsTo, useInlineMail } from '../../helpers/mail';
+import { setupTemporaryStorage } from '../../helpers/media';
 import { resetFakeRequest } from '../../helpers/next';
 import { draftQuote, quoteWorld } from '../../helpers/quote-flow';
 
 vi.mock('next/headers', async () => (await import('../../helpers/next')).nextHeadersMock);
+
+setupTemporaryStorage('rj-galeria-prazo-');
 
 /**
  * Trilha G1 (ESPEC-FASE-5, G5-D1 a G5-D10): o pacote de fotos do catálogo e do contrato congelado
@@ -439,6 +445,47 @@ describe('prazo vencido = link expirado (G5-D7 a G5-D9)', () => {
     const view = await getPortalGallery(ctx, gallery.ulid);
     expect(view).toMatchObject({ kind: 'unavailable', title: 'Este link expirou' });
     expect(await errorOf(portalGalleryActor(ctx, gallery.ulid))).toBeInstanceOf(GoneError);
+  });
+
+  it('no portal, a rota autenticada dos itens (SEG-02): prazo vencido sem nada liberado → prova, grade e arquivo 404; com fotos já liberadas (G5-D9), a foto liberada continua baixando', async () => {
+    const { client, gallery, item } = await expiredGallery();
+    const { getStorage } = await import('@/server/storage');
+    const media = await createMediaAsset({
+      clientId: client.id,
+      filename: 'IMG_0001.jpg',
+      localPath: `clients/${client.id}/midia/IMG_0001.jpg`,
+    });
+    for (const relative of [
+      item.proofPath as string,
+      item.gridPath as string,
+      media.localPath as string,
+    ]) {
+      const absolute = getStorage().absolutePath(relative);
+      await mkdir(path.dirname(absolute), { recursive: true });
+      await writeFile(absolute, Buffer.from('conteudo'));
+    }
+    await getDb()
+      .update(galleryItems)
+      .set({ mediaAssetId: media.id })
+      .where(eq(galleryItems.id, item.id));
+    const decider = await createUser({ role: RoleName.ClientAdmin, clients: [client] });
+    const ctx = await contextFor(decider);
+    for (const variant of ['prova', 'grade', 'arquivo'] as const) {
+      const refused = await errorOf(resolveSessionItemFile(ctx, item.ulid, variant));
+      expect(refused, variant).toBeInstanceOf(NotFoundError);
+    }
+    // A agência continua vendo a prova (a galeria não foi apagada).
+    const owner = await contextFor(await createUser({ role: RoleName.Owner }));
+    expect((await resolveSessionItemFile(owner, item.ulid, 'prova')).kind).toBe('file');
+
+    // G5-D9: com algo já liberado, o link e o portal seguem abrindo; a foto liberada baixa.
+    await getDb().update(galleries).set({ releaseVersion: 1 }).where(eq(galleries.id, gallery.id));
+    await getDb()
+      .update(galleryItems)
+      .set({ releasedAt: new Date() })
+      .where(eq(galleryItems.id, item.id));
+    expect((await resolveSessionItemFile(ctx, item.ulid, 'prova')).kind).toBe('file');
+    expect((await resolveSessionItemFile(ctx, item.ulid, 'arquivo')).kind).toBe('file');
   });
 
   it('com fotos já liberadas (G5-D9): o link continua abrindo (só a escolha trava)', async () => {

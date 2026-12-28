@@ -17,12 +17,13 @@ import type { RequestEvidence } from '@/server/lib/evidence';
 import { logger } from '@/server/lib/logger';
 import { isUlid } from '@/server/lib/ulid';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
-import { GalleryEventKind, GalleryItemKind, GalleryStatus } from '@/shared/enums';
+import { GalleryEventKind, GalleryItemKind, GalleryMode, GalleryStatus } from '@/shared/enums';
 import type { GalleryItemVariant, GalleryVisitorVariant } from '@/shared/galleries-view';
 import {
   GALLERY_MESSAGES,
   galleryDeliverySource,
   galleryHasReleased,
+  galleryTimeState,
   visitorAccessState,
 } from '@/shared/rules/galleries';
 import { verifyGallerySession } from './access';
@@ -417,6 +418,22 @@ export async function resolveSessionItemFile(
     const expired = gallery.expiresAt !== null && gallery.expiresAt.getTime() <= now.getTime();
     if (!GalleryStatus.isLive(gallery.status) || expired) {
       throw new ForbiddenError(GALLERY_MESSAGES.selectionNotOpen);
+    }
+    // G5-D7/D9 (revisão SEG-02): prazo de escolha vencido sem nada liberado = link expirado, também
+    // na rota autenticada dos itens. O portal (`getPortalGallery`, `portalGalleryActor`) e o link
+    // (`resolveVisitorSession`) já tratam assim; aqui a mídia responde 404, como a do visitante
+    // (G.8). Com algo liberado, o portal continua abrindo e a foto liberada continua baixando.
+    if (
+      gallery.mode === GalleryMode.Selection &&
+      galleryTimeState({
+        now,
+        status: gallery.status,
+        selectionDueAt: gallery.selectionDueAt,
+        expiresAt: gallery.expiresAt,
+        hasReleased: galleryHasReleased(gallery),
+      }).linkExpired
+    ) {
+      throw notFound();
     }
   }
   if (variant !== 'arquivo') {
