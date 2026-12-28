@@ -1,4 +1,10 @@
-import type { ApprovalLinkRowView } from './approvals-view';
+import type {
+  ApprovalLinkRowView,
+  ClientRoundsView,
+  ReviewCommentFields,
+  ReviewDelivery,
+  WhatChangedView,
+} from './approvals-view';
 import type { PostStatus } from './enums/post-status';
 import {
   DEFAULT_QUEUE_FILTER,
@@ -61,9 +67,15 @@ export interface QueueMedia {
   alt: string;
   /** "Processando…" ou "Sem miniatura" quando não há imagem. */
   placeholder: string | null;
+  // Revisão de vídeo (ESPEC-FASE-5, trilha V)
+  /** ULID da mídia (o comentário com tempo guarda e manda). */
+  ulid: string;
+  /** Vídeo pela rota autenticada (`original`, com `Range`); `null` na foto ou sem arquivo. */
+  videoUrl: string | null;
+  durationMs: number | null;
 }
 
-export interface QueueComment {
+export interface QueueComment extends ReviewCommentFields {
   key: string;
   authorName: string;
   body: string;
@@ -107,6 +119,13 @@ export interface QueueCard {
   comments: QueueComment[];
   /** "Links enviados" do post (só na agência, para quem gere os links): Revogar e Reemitir. */
   links: ApprovalLinkRowView[];
+  // Revisão de vídeo (ESPEC-FASE-5, trilha V)
+  /** Selo "Rodada 2 de 2" / "Rodada extra" (só na agência, com limite combinado). */
+  roundBadge: string | null;
+  /** "V2" da entrega atual, ou `null` antes do primeiro envio. */
+  deliveryLabel: string | null;
+  /** Contador e aviso de rodada extra como o cliente vê (portal; vazio na agência). */
+  rounds: ClientRoundsView;
 }
 
 export interface QueueFilterLink {
@@ -201,4 +220,11 @@ export interface PortalPostPage {
   /** "Decidir em Aprovações": quem decide, aguardando, com pedido da versão atual. */
   decideHref: string | null;
   waitingNote: string | null;
+  // Revisão de vídeo (ESPEC-FASE-5, trilha V)
+  /** "V2 — versão mais recente" quando a versão atual é a última entrega; senão `null`. */
+  deliveryHeading: string | null;
+  /** As entregas com as mídias de cada uma ("Ver vídeo da V1"), da mais nova para a mais antiga. */
+  deliveries: ReviewDelivery[];
+  whatChanged: WhatChangedView | null;
+  rounds: ClientRoundsView;
 }

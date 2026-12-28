@@ -9,9 +9,15 @@ import { getDb } from '@/server/db/client';
 import { approvals, clients, posts, socialAccounts } from '@/server/db/schema';
 import { NotFoundError } from '@/server/lib/errors';
 import { memoizePerRequest } from '@/server/lib/request-memo';
+import { reviewDeliveriesView, whatChangedOf } from '@/server/modules/approvals/comments-view';
 import { assertPortalCan } from '@/server/modules/approvals/portal-access';
 import { commentsByPost, mediaByPost } from '@/server/modules/approvals/queue';
 import { approvalEmailClientIds, receivesPortalPush } from '@/server/modules/approvals/records';
+import {
+  clientRounds,
+  mediaOfDeliveries,
+  revisionStateOfPost,
+} from '@/server/modules/approvals/rounds';
 import { byName, displayTimezone, listClientOptions } from '@/server/modules/clients/queries';
 import { findPostByUlid } from '@/server/modules/posts/records';
 import { portalNavigationFor } from '@/server/modules/shell/navigation';
@@ -25,6 +31,7 @@ import {
   queueHref,
 } from '@/shared/approval-queue-view';
 import { AppModule, ApprovalStatus, PostStatus, PostType } from '@/shared/enums';
+import { MEDIA_ROUTES } from '@/shared/media-routes';
 import {
   isPostVisibleToClient,
   portalAwaitingTitle,
@@ -41,6 +48,7 @@ import {
   monthWindowAround,
 } from '@/shared/rules/datetime';
 import { accountHandle } from '@/shared/rules/posts';
+import { clientDeliveryHeading, latestDelivery } from '@/shared/rules/video-review';
 
 /**
  * Leituras do portal do cliente (`Portal\DashboardController`,
@@ -363,13 +371,27 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
       ),
     )
     .limit(1);
+  // Revisão de vídeo (trilha V): entregas, mídias de cada V, rodadas e "O que mudou".
+  const revision = await revisionStateOfPost(db, post);
+  const deliveryMedia = await mediaOfDeliveries(db, post, revision.deliveries);
+  const reviewContext = new Map([
+    [
+      post.id,
+      {
+        deliveries: revision.deliveries,
+        mediaByVersion: deliveryMedia.byVersion,
+        currentVersion: post.currentVersion,
+      },
+    ],
+  ]);
   const [media, conversation, options] = await Promise.all([
     mediaByPost(db, [post.id]),
-    commentsByPost(db, ctx, [{ id: post.id, clientTimezone: client.timezone }]),
+    commentsByPost(db, ctx, [{ id: post.id, clientTimezone: client.timezone }], reviewContext),
     listClientOptions(ctx),
   ]);
   const awaiting = post.status === PostStatus.AwaitingClient;
   const decides = awaiting && pending !== undefined && can(ctx, postPolicy, 'decide', post);
+  const latest = latestDelivery(revision.deliveries);
   return {
     postUlid: post.ulid,
     clientName: client.name,
@@ -393,6 +415,22 @@ export async function getPortalPost(ctx: RequestContext, ulid: string): Promise<
           ? QUEUE_MESSAGES.waitingResendPortal
           : QUEUE_MESSAGES.waitingResendPortalViewer
         : null,
+    deliveryHeading:
+      latest !== null && latest.postVersion === post.currentVersion
+        ? clientDeliveryHeading(latest)
+        : null,
+    deliveries: reviewDeliveriesView(
+      post,
+      revision.deliveries,
+      deliveryMedia,
+      {
+        video: (assetUlid) => MEDIA_ROUTES.file(assetUlid, 'original'),
+        preview: (assetUlid) => MEDIA_ROUTES.file(assetUlid, 'preview'),
+      },
+      'Versão atual',
+    ),
+    whatChanged: await whatChangedOf(db, post, revision.deliveries),
+    rounds: clientRounds(revision.rounds, decides),
   };
 }
 

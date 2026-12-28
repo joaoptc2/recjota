@@ -8,7 +8,11 @@ import {
   formText,
 } from '@/server/lib/action-result';
 import { ValidationError } from '@/server/lib/errors';
-import type { IssuedLink, MagicLinkDecisionData } from '@/shared/approvals-view';
+import type {
+  IssuedLink,
+  MagicLinkCommentData,
+  MagicLinkDecisionData,
+} from '@/shared/approvals-view';
 import { approvalSentNoticeUrl } from '@/shared/panel-notices';
 import { POST_ROUTES } from '@/shared/posts-view';
 import { withRefreshHint } from '@/shared/rules/approval-queue';
@@ -16,10 +20,11 @@ import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { APPROVAL_MESSAGES } from '@/shared/rules/approvals';
 import { APPROVAL_FORM_FIELDS as F, APPROVAL_PEOPLE_FIELDS as P } from '@/shared/schemas/approvals';
 import { POST_FORM_FIELDS } from '@/shared/schemas/posts';
-import { createPostComment } from './actions/comment';
+import { commentByMagicLink, createPostComment, setCommentDone } from './actions/comment';
 import { approveAllPending, decideByMagicLink, decideFromPortal } from './actions/decide';
 import { issuePersonApprovalLink, reissueApprovalLink, revokeApprovalLink } from './actions/links';
 import { removeApprovalGuest, saveApprovalGuest, setMemberApprovalRole } from './actions/people';
+import { setRevisionRoundCounted } from './actions/rounds';
 import { saveAndSubmitForApproval, submitPostForApproval } from './actions/submit';
 import { throttleMagicLink } from './magic-link';
 
@@ -301,16 +306,95 @@ export async function reissueLinkAction(linkUlid: string): Promise<ActionResult<
 export async function commentAction(formData: FormData): Promise<ActionResult> {
   const body = formText(formData, F.body) ?? '';
   const internal = formData.get(F.internal) !== null ? '1' : '';
+  // Revisão de vídeo (trilha V): o momento e a mídia também voltam no erro.
+  const timecode = formText(formData, F.timecode) ?? '';
+  const mediaUlid = formText(formData, F.mediaUlid) ?? '';
   try {
     const ctx = await getRequestContext();
     const result = await createPostComment(ctx, {
       postUlid: formText(formData, F.postUlid),
       body: formText(formData, F.body),
       internal: formText(formData, F.internal),
+      mediaUlid: formText(formData, F.mediaUlid),
+      timecode: formText(formData, F.timecode),
     });
     return { ok: true, message: result.message };
   } catch (error) {
-    return actionFailure(error, { values: { body, internal } });
+    return actionFailure(error, { values: { body, internal, timecode, mediaUlid } });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Revisão de vídeo (ESPEC-FASE-5, trilha V)
+
+/**
+ * "Comentar neste momento" pelo link mágico (V-D12): sem login, não gasta uso do link e tem
+ * limites próprios (por IP e por link). O texto, o nome e o momento voltam no erro: o que a pessoa
+ * escreveu continua no campo.
+ */
+export async function magicLinkCommentAction(
+  token: string,
+  formData: FormData,
+  now: Date = new Date(),
+): Promise<ActionResult<MagicLinkCommentData>> {
+  const values = {
+    body: formText(formData, F.body) ?? '',
+    name: formText(formData, F.name) ?? '',
+    timecode: formText(formData, F.timecode) ?? '',
+    mediaUlid: formText(formData, F.mediaUlid) ?? '',
+  };
+  try {
+    const meta = await getRequestMeta();
+    const result = await commentByMagicLink(
+      token,
+      {
+        postUlid: formText(formData, F.postUlid),
+        body: formText(formData, F.body),
+        name: formText(formData, F.name),
+        mediaUlid: formText(formData, F.mediaUlid),
+        timecode: formText(formData, F.timecode),
+        expectedVersion: formText(formData, F.expectedVersion),
+      },
+      { ip: meta.ip, now },
+    );
+    return { ok: true, message: result.message, data: result.data };
+  } catch (error) {
+    return actionFailure(error, { values });
+  }
+}
+
+/** "Marcar como feito" / "Desfazer feito" num pedido do cliente (V-D14). */
+export async function commentDoneAction(
+  postUlid: string,
+  commentUlid: string,
+  done: boolean,
+): Promise<ActionResult> {
+  try {
+    const ctx = await getRequestContext();
+    const result = await setCommentDone(ctx, { postUlid, commentUlid, done });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+/** "Não contar esta rodada" / "Contar esta rodada de novo" (V-D8); o motivo volta no erro. */
+export async function revisionRoundAction(
+  postUlid: string,
+  formData: FormData,
+): Promise<ActionResult> {
+  const reason = formText(formData, F.reason) ?? '';
+  try {
+    const ctx = await getRequestContext();
+    const result = await setRevisionRoundCounted(ctx, {
+      postUlid,
+      delivery: formText(formData, F.delivery),
+      counted: formText(formData, F.counted),
+      reason: formText(formData, F.reason),
+    });
+    return { ok: true, message: result.message };
+  } catch (error) {
+    return actionFailure(error, { values: { reason } });
   }
 }
 

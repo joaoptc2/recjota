@@ -26,15 +26,19 @@ import { cn } from '@/components/ui/cn';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Alert, Badge, Card, EmptyState } from '@/components/ui/display';
 import { FieldError, fieldA11y, Label, Textarea } from '@/components/ui/form';
+import { ReviewCommentMeta } from '@/components/video/timecode-button';
+import { VideoReviewPlayer, VideoReviewProvider } from '@/components/video/video-review-player';
 import type { ApprovalQueuePage, QueueCard, QueueMedia } from '@/shared/approval-queue-view';
 import { queueCardId } from '@/shared/approval-queue-view';
-import type { IssuedLink } from '@/shared/approvals-view';
+import type { IssuedLink, ReviewDelivery } from '@/shared/approvals-view';
 import { ApprovalStatus } from '@/shared/enums/approval-status';
 import { QUEUE_MESSAGES } from '@/shared/rules/approval-queue';
 import { APPROVAL_ROLE_MESSAGES } from '@/shared/rules/approval-roles';
 import { exceedsServerActionBodyLimit, FORM_TOO_LARGE_MESSAGE } from '@/shared/rules/form-size';
+import { hasPlayableVideo } from '@/shared/rules/video-review';
 import { APPROVAL_NOTE_MAX, APPROVAL_FORM_FIELDS as F } from '@/shared/schemas/approvals';
 import { IssuedLinks } from './issued-links';
+import { RoundsNote } from './magic-link-post';
 import { ApprovalLinksDetails } from './post-approval-panel';
 import { PostCommentForm } from './post-comment-form';
 
@@ -435,7 +439,20 @@ function QueueCardItem({
               </span>
             )}
             <span className="text-xs text-slate-500 dark:text-slate-400">v{card.version}</span>
+            {card.deliveryLabel !== null && (
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {card.deliveryLabel}
+              </span>
+            )}
             {card.overdue && <Badge classes={OVERDUE_BADGE}>prazo vencido</Badge>}
+            {card.roundBadge !== null && (
+              <Badge
+                classes={card.roundBadge === 'Rodada extra' ? ROUND_EXTRA_BADGE : ROUND_BADGE}
+                data-testid="queue-round-badge"
+              >
+                {card.roundBadge}
+              </Badge>
+            )}
           </div>
           <p
             id={captionId}
@@ -505,73 +522,116 @@ function QueueCardItem({
       </div>
 
       {open && (
-        <div
-          ref={panelRef}
-          id={panelId}
-          className="min-w-0 border-t border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60"
-          data-testid="queue-panel"
+        <VideoReviewProvider
+          deliveries={queueDeliveries(card)}
+          canComment={page.canComment && card.canComment}
         >
-          {card.caption !== '' && (
-            <p className="whitespace-pre-line text-sm [overflow-wrap:anywhere]">{card.caption}</p>
-          )}
-          <MediaStrip media={card.media} />
+          <div
+            ref={panelRef}
+            id={panelId}
+            className="min-w-0 border-t border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60"
+            data-testid="queue-panel"
+          >
+            {card.caption !== '' && (
+              <p className="whitespace-pre-line text-sm [overflow-wrap:anywhere]">{card.caption}</p>
+            )}
+            {hasPlayableVideo(card.media) ? (
+              <VideoReviewPlayer className="mt-3" />
+            ) : (
+              <MediaStrip media={card.media} />
+            )}
 
-          {card.canDecide && (
-            <div className="mt-4">
-              {card.reviewerComments !== null && (
-                <p
-                  className="mb-2 text-sm text-slate-700 dark:text-slate-200"
-                  data-testid="reviewer-comments"
-                >
-                  {APPROVAL_ROLE_MESSAGES.reviewerComments(card.reviewerComments)}
-                  {card.reviewerComments > 0 && ' — veja na conversa abaixo antes de decidir.'}
-                </p>
-              )}
-              <Label htmlFor={noteId}>Comentário da decisão</Label>
-              <Textarea
-                {...fieldA11y(noteId, error?.noteErrors)}
-                rows={3}
-                maxLength={APPROVAL_NOTE_MAX}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder={QUEUE_MESSAGES.decisionNotePlaceholder}
-              />
-              <FieldError id={noteId} messages={error?.noteErrors} />
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  variant="secondary"
-                  className="px-3 py-2 text-xs"
-                  pending={busy === ApprovalStatus.ChangesRequested}
-                  pendingLabel="Enviando…"
-                  onClick={() => decide(ApprovalStatus.ChangesRequested, 'panel')}
-                >
-                  Solicitar ajustes
-                </Button>
-                <Button
-                  variant="secondary"
-                  className="px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
-                  pending={busy === ApprovalStatus.Rejected}
-                  pendingLabel="Enviando…"
-                  onClick={() => decide(ApprovalStatus.Rejected, 'panel')}
-                >
-                  Reprovar
-                </Button>
+            {card.canDecide && (
+              <div className="mt-4">
+                <div className="mb-2">
+                  <RoundsNote rounds={card.rounds} />
+                </div>
+                {card.reviewerComments !== null && (
+                  <p
+                    className="mb-2 text-sm text-slate-700 dark:text-slate-200"
+                    data-testid="reviewer-comments"
+                  >
+                    {APPROVAL_ROLE_MESSAGES.reviewerComments(card.reviewerComments)}
+                    {card.reviewerComments > 0 && ' — veja na conversa abaixo antes de decidir.'}
+                  </p>
+                )}
+                <Label htmlFor={noteId}>Comentário da decisão</Label>
+                <Textarea
+                  {...fieldA11y(noteId, error?.noteErrors)}
+                  rows={3}
+                  maxLength={APPROVAL_NOTE_MAX}
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder={QUEUE_MESSAGES.decisionNotePlaceholder}
+                />
+                <FieldError id={noteId} messages={error?.noteErrors} />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    className="px-3 py-2 text-xs"
+                    pending={busy === ApprovalStatus.ChangesRequested}
+                    pendingLabel="Enviando…"
+                    onClick={() => decide(ApprovalStatus.ChangesRequested, 'panel')}
+                  >
+                    Solicitar ajustes
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    className="px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+                    pending={busy === ApprovalStatus.Rejected}
+                    pendingLabel="Enviando…"
+                    onClick={() => decide(ApprovalStatus.Rejected, 'panel')}
+                  >
+                    Reprovar
+                  </Button>
+                </div>
+                <CardErrorRegion error={error?.origin === 'panel' ? error : null} />
               </div>
-              <CardErrorRegion error={error?.origin === 'panel' ? error : null} />
-            </div>
-          )}
+            )}
 
-          {card.links.length > 0 && (
-            <div className="mt-4 text-sm">
-              <ApprovalLinksDetails links={card.links} />
-            </div>
-          )}
+            {card.links.length > 0 && (
+              <div className="mt-4 text-sm">
+                <ApprovalLinksDetails links={card.links} />
+              </div>
+            )}
 
-          <QueueConversation card={card} page={page} />
-        </div>
+            <QueueConversation card={card} page={page} />
+          </div>
+        </VideoReviewProvider>
       )}
     </li>
   );
+}
+
+const ROUND_BADGE =
+  'bg-slate-100 text-slate-800 ring-slate-500/20 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-500/30';
+const ROUND_EXTRA_BADGE =
+  'bg-amber-50 text-amber-900 ring-amber-600/30 dark:bg-amber-500/10 dark:text-amber-200 dark:ring-amber-400/30';
+
+/** As mídias do cartão no formato do player (só a versão atual; "Vídeo 1", "Foto 2"). */
+function queueDeliveries(card: QueueCard): ReviewDelivery[] {
+  if (!hasPlayableVideo(card.media)) {
+    return [];
+  }
+  const number =
+    card.deliveryLabel === null ? null : Number(/^V(\d+)$/.exec(card.deliveryLabel)?.[1] ?? NaN);
+  return [
+    {
+      key: 'atual',
+      number: number !== null && Number.isFinite(number) ? number : null,
+      label: card.deliveryLabel ?? 'Versão atual',
+      media: card.media.map((item, index) => ({
+        key: item.ulid,
+        kind: item.isVideo ? 'video' : 'image',
+        label: `${item.isVideo ? 'Vídeo' : 'Foto'} ${index + 1}`,
+        videoUrl: item.videoUrl,
+        posterUrl: item.previewUrl,
+        alt: item.alt,
+        durationMs: item.durationMs,
+        processing: item.isVideo && item.videoUrl === null && item.placeholder === 'Processando…',
+      })),
+    },
+  ];
 }
 
 /** Erro do cartão (fora do campo): junto do botão que agiu, com a lista do que falta no envio. */
@@ -699,6 +759,7 @@ function QueueConversation({ card, page }: { card: QueueCard; page: ApprovalQueu
                   </span>
                 )}
               </div>
+              <ReviewCommentMeta comment={comment} />
               <p className="mt-1 whitespace-pre-line text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
                 {comment.body}
               </p>

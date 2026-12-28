@@ -177,6 +177,15 @@ export const RATE_LIMITS = Object.freeze({
    */
   /** Arquivos enviados a itens de pedido (`?pedido=`) por pessoa: 50 por hora. */
   materialUpload: { name: 'material-upload', max: 50, windowMs: HOUR },
+  /*
+   * Comentário avulso pelo link mágico (ESPEC-FASE-5, V-D12; trilha V): limites próprios, fora dos
+   * 10 por hora da abertura do link (o comentário não gasta uso do link; uma sessão de revisão de
+   * vídeo tem muitos comentários).
+   */
+  /** Comentários pelo link por IP: 60 por hora. */
+  magicLinkComment: { name: 'magic-link-comment-ip', max: 60, windowMs: HOUR },
+  /** Comentários por link: 100 por dia. */
+  magicLinkCommentPerLink: { name: 'magic-link-comment-link', max: 100, windowMs: 24 * HOUR },
 } satisfies Record<string, RateLimit>);
 
 export interface RateLimitState {

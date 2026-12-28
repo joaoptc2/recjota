@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { cache } from 'react';
-import { decidirPorLink } from '@/app/_actions/approvals';
+import { comentarPorLink, decidirPorLink } from '@/app/_actions/approvals';
 import { ApprovalShell, LinkUnavailable } from '@/components/approvals/approval-shell';
 import { MagicLinkBatchScreen } from '@/components/approvals/magic-link-batch';
 import { Alert } from '@/components/ui/display';
@@ -49,7 +49,10 @@ export default async function MagicLinkBatchPage({ params }: { params: Params })
         <MagicLinkBatchScreen
           posts={view.posts}
           access={view.access}
+          canComment={view.canComment}
+          needsName={view.needsName}
           action={decidirPorLink.bind(null, token)}
+          commentAction={comentarPorLink.bind(null, token)}
         />
       )}
       {view.kind === 'unavailable' && (

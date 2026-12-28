@@ -6,11 +6,14 @@ import type { ActionResult } from '@/server/lib/action-result';
 import {
   approveAllAction,
   commentAction,
+  commentDoneAction,
   decideByMagicLinkAction,
   decideFromQueueAction,
   issuePersonLinkAction,
+  magicLinkCommentAction,
   reissueLinkAction,
   removeApprovalGuestAction,
+  revisionRoundAction,
   revokeLinkAction,
   type SubmitPanelData,
   saveApprovalGuestAction,
@@ -19,7 +22,7 @@ import {
   submitFromPostPageAction,
   submitFromQueueAction,
 } from '@/server/modules/approvals/form-actions';
-import type { MagicLinkDecisionData } from '@/shared/approvals-view';
+import type { MagicLinkCommentData, MagicLinkDecisionData } from '@/shared/approvals-view';
 
 /**
  * Server Actions de aprovação: só repassam para
@@ -189,5 +192,50 @@ export async function salvarPessoaSemConta(
 export async function removerPessoaSemConta(guestUlid: string): Promise<ActionResult> {
   const result = await removeApprovalGuestAction(guestUlid);
   refresh();
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Revisão de vídeo (ESPEC-FASE-5, trilha V)
+
+export type MagicLinkCommentState = ActionResult<MagicLinkCommentData> | null;
+
+/**
+ * "Comentar neste momento" pelo link mágico: não relê a página (a leitura da tela gasta uso do
+ * link); a conversa nova vem no próprio retorno.
+ */
+export async function comentarPorLink(
+  token: string,
+  _previous: MagicLinkCommentState,
+  formData: FormData,
+): Promise<ActionResult<MagicLinkCommentData>> {
+  return magicLinkCommentAction(token, formData);
+}
+
+/** "Marcar como feito" / "Desfazer feito" (post e comentário ligados ao botão). */
+export async function marcarComoFeito(
+  postUlid: string,
+  commentUlid: string,
+  done: boolean,
+): Promise<ActionResult> {
+  const result = await commentDoneAction(postUlid, commentUlid, done);
+  if (result.ok) {
+    refresh();
+  }
+  return result;
+}
+
+export type RevisionRoundState = ActionResult | null;
+
+/** "Não contar esta rodada" / "Contar esta rodada de novo" (post ligado ao formulário). */
+export async function naoContarRodada(
+  postUlid: string,
+  _previous: RevisionRoundState,
+  formData: FormData,
+): Promise<ActionResult> {
+  const result = await revisionRoundAction(postUlid, formData);
+  if (result.ok) {
+    refresh();
+  }
   return result;
 }

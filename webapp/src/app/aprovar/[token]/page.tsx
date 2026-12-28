@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { cache } from 'react';
-import { decidirPorLink } from '@/app/_actions/approvals';
+import { comentarPorLink, decidirPorLink } from '@/app/_actions/approvals';
 import { ApprovalShell, LinkUnavailable } from '@/components/approvals/approval-shell';
 import { MagicLinkPostScreen } from '@/components/approvals/magic-link-post';
 import { Alert } from '@/components/ui/display';
@@ -57,7 +57,11 @@ export default async function MagicLinkPage({ params }: { params: Params }) {
   return (
     <ApprovalShell brand={view.brand} agencyName={branding.name}>
       {view.kind === 'post' && (
-        <MagicLinkPostScreen view={view} action={decidirPorLink.bind(null, token)} />
+        <MagicLinkPostScreen
+          view={view}
+          action={decidirPorLink.bind(null, token)}
+          commentAction={comentarPorLink.bind(null, token)}
+        />
       )}
       {view.kind === 'unavailable' && (
         <LinkUnavailable reason={view.reason} next={APPROVAL_MESSAGES.unavailableNext} />

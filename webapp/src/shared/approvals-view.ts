@@ -17,9 +17,81 @@ export const APPROVAL_ROUTES = Object.freeze({
   media: (signed: string) => `/aprovar/midia/${encodeURIComponent(signed)}`,
 });
 
+// ---------------------------------------------------------------------------
+// Revisão de vídeo (ESPEC-FASE-5, frente V)
+
+/**
+ * Uma mídia do player da revisão (painel, portal e link): o vídeo toca pelo original (o export
+ * leve que a equipe sobe), com o preview como pôster; a foto aparece pelo preview. `key` é o ULID
+ * da mídia (o que o comentário guarda e o formulário manda).
+ */
+export interface ReviewMedia {
+  key: string;
+  kind: 'video' | 'image';
+  /** "Vídeo 1", "Foto 2" (posição no post). */
+  label: string;
+  /** URL do vídeo (com `Range`); `null` na foto ou com o arquivo ainda sem processar. */
+  videoUrl: string | null;
+  /** Pôster do vídeo ou imagem da foto (preview); `null` sem derivado. */
+  posterUrl: string | null;
+  alt: string;
+  durationMs: number | null;
+  /** "O vídeo ainda está sendo preparado…" enquanto o worker processa; senão `null`. */
+  processing: boolean;
+}
+
+/** Uma entrega do seletor "Entrega: V3 (atual) / V2 / V1" (V-D15) com as mídias dela. */
+export interface ReviewDelivery {
+  /** `atual` (versão atual do post) ou `v2`. */
+  key: string;
+  /** Número da V; `null` na versão atual ainda não enviada. */
+  number: number | null;
+  label: string;
+  media: ReviewMedia[];
+}
+
+/** Campos da revisão de vídeo em cada comentário (V-D2, V-D3, V-D14). */
+export interface ReviewCommentFields {
+  /** ULID do comentário (`null` em comentário antigo, que não ganha "Feito"). */
+  ulid: string | null;
+  timecodeMs: number | null;
+  /** "0:12" quando há marca de tempo. */
+  timecodeLabel: string | null;
+  /** ULID da mídia comentada, `null` sem mídia; com a mídia removida, `mediaRemoved`. */
+  mediaKey: string | null;
+  /** A mídia do comentário saiu da biblioteca ("vídeo removido do post"). */
+  mediaRemoved: boolean;
+  /** "Vídeo 1"/"Foto 2" da mídia na entrega do comentário, quando se sabe. */
+  mediaLabel: string | null;
+  /** Número da entrega a que o comentário pertence (V1 = 1), ou `null`. */
+  deliveryNumber: number | null;
+  /** "V2", ou `null` fora de uma entrega. */
+  deliveryLabel: string | null;
+  /** Marcado como feito pela agência (V-D14). */
+  done: boolean;
+}
+
+/** "O que mudou na V2" (V-D14): pedidos da entrega anterior marcados como feitos. */
+export interface WhatChangedView {
+  title: string;
+  items: Array<{ key: string; body: string; timecodeLabel: string | null }>;
+}
+
+/** Contador de rodadas como o cliente vê (sem número interno nem fonte técnica). */
+export interface ClientRoundsView {
+  counter: string | null;
+  /** Aviso perto de "Solicitar ajustes" quando o próximo pedido passa do combinado. */
+  extraWarning: string | null;
+}
+
 /** Mídia na tela do link: URLs assinadas (o visitante não tem sessão). */
 export interface MagicLinkMedia {
   key: string;
+  /** ULID da mídia (o comentário com tempo guarda e manda). */
+  ulid: string;
+  /** Vídeo pelo link (variante `v`, só vídeo do post e da versão do link); `null` na foto. */
+  videoUrl: string | null;
+  durationMs: number | null;
   /** `null`: sem preview a servir (vídeo sem quadro de capa); a tela mostra a reserva. */
   previewUrl: string | null;
   /** `null`: sem miniatura a servir (vídeo sem quadro de capa); a tela mostra a reserva. */
@@ -34,7 +106,7 @@ export interface MagicLinkMedia {
   placeholder: string | null;
 }
 
-export interface MagicLinkComment {
+export interface MagicLinkComment extends ReviewCommentFields {
   key: string;
   authorName: string;
   body: string;
@@ -70,6 +142,14 @@ export interface MagicLinkPostView {
   access: ApprovalLinkAccess;
   /** "Comentários de revisores (N)" acima dos botões (A-D11); `null` fora do link que decide. */
   reviewerComments: number | null;
+  /** O link comenta agora (`decide` ou `comment`, pedido pendente da versão atual; V-D12). */
+  canComment: boolean;
+  /** Sem destinatário com nome: "Seu nome" é obrigatório no comentário. */
+  needsName: boolean;
+  /** "V2" da entrega atual (o cliente nunca vê o número interno da versão). */
+  deliveryLabel: string | null;
+  rounds: ClientRoundsView;
+  whatChanged: WhatChangedView | null;
 }
 
 export interface MagicLinkBatchItem {
@@ -82,6 +162,9 @@ export interface MagicLinkBatchItem {
   mediaCount: number;
   /** "Comentários de revisores (N)" do post (A-D11); `null` fora do link que decide. */
   reviewerComments: number | null;
+  /** "V2" da entrega atual, ou `null`. */
+  deliveryLabel: string | null;
+  rounds: ClientRoundsView;
 }
 
 export interface MagicLinkBatchView {
@@ -90,6 +173,10 @@ export interface MagicLinkBatchView {
   posts: MagicLinkBatchItem[];
   /** O que o link deixa fazer agora (A-D6): só `decide` mostra "Aprovar este". */
   access: ApprovalLinkAccess;
+  /** O link comenta (`decide` ou `comment`; V-D12). */
+  canComment: boolean;
+  /** Sem destinatário com nome: "Seu nome" é obrigatório no comentário. */
+  needsName: boolean;
 }
 
 export interface MagicLinkUnavailableView {
@@ -118,6 +205,12 @@ export interface IssuedLink {
   accessLabel: string;
   url: string;
   whatsAppUrl: string;
+}
+
+/** Resultado do comentário pelo link (V-D12): a conversa de novo, sem reler a página. */
+export interface MagicLinkCommentData {
+  postUlid: string;
+  comments: MagicLinkComment[];
 }
 
 /** Resultado da decisão pelo link (a tela mostra o estado decidido sem recarregar). */
@@ -196,6 +289,27 @@ export interface PostApprovalPanel {
   hasApprovers: boolean;
   /** "Gerar link para {pessoa}" (A-D10); vazio sem pedido pendente ou sem permissão. */
   personLinks: ApprovalPersonLinkOption[];
+  /** Bloco "Rodadas de ajuste" (V-D5 a V-D7); `null` antes da primeira entrega. */
+  rounds: { text: string; extra: boolean } | null;
+  /** Lista "Entregas" (V-D3, V-D8), da mais nova para a mais antiga. */
+  deliveries: DeliveryRowView[];
+  /** "Não contar esta rodada" (`approvalPolicy.manageRounds`). */
+  canManageRounds: boolean;
+}
+
+/** Uma linha de "Entregas" da seção "Aprovação" da página do post. */
+export interface DeliveryRowView {
+  number: number;
+  label: string;
+  /** "versão 5" (o número interno, só na agência). */
+  versionLabel: string;
+  stateLabel: string;
+  /** A entrega devolveu a peça (ajustes ou reprovação) e pode sair da conta. */
+  isRound: boolean;
+  /** Todas as rodadas desta entrega estão fora da conta. */
+  excluded: boolean;
+  /** Motivo de "Não contar" (só na agência). */
+  excludedReason: string | null;
 }
 
 /** Uma pessoa da aprovação no "Gerar link para {pessoa}" da página do post. */

@@ -8,7 +8,7 @@ import { isUlid } from '@/server/lib/ulid';
 import { getStorage, type StoredFileInfo } from '@/server/storage';
 import { APPROVAL_ROUTES } from '@/shared/approvals-view';
 import { PostStatus } from '@/shared/enums';
-import { isImageMime } from '@/shared/rules/media';
+import { isImageMime, isVideoMime } from '@/shared/rules/media';
 
 /**
  * Mídia e logo da tela do link mágico, para quem **não tem sessão**. No
@@ -32,6 +32,12 @@ import { isImageMime } from '@/shared/rules/media';
  * cliente** (a tela do lote só mostra esses; decidido, retirado pela equipe
  * ou excluído → 410). A logo só confere o link e o cliente (não arquivado):
  * ela aparece também na tela "Link indisponível".
+ *
+ * Revisão de vídeo (ESPEC-FASE-5, V-D11): a variante `v` serve o arquivo original **só se a mídia
+ * for vídeo** (foto com `v` → 404: continua valendo "nunca o original de foto") e estiver no post
+ * do link (no link de um post, `post_media` do post na versão do link; fora dele → 410; no lote,
+ * num post que aguarda o cliente, como as outras variantes). A rota responde com `Range` (206),
+ * para o `<video>` do celular buscar só o pedaço que vai tocar.
  */
 
 export const APPROVAL_MEDIA_PURPOSE = 'approval-media';
@@ -44,7 +50,7 @@ const payloadSchema = z.union([
     k: z.literal('m'),
     l: linkRef,
     a: z.string(),
-    v: z.enum(['p', 't']),
+    v: z.enum(['p', 't', 'v']),
   }),
   z.object({ k: z.literal('logo'), l: linkRef }),
 ]);
@@ -64,6 +70,11 @@ export function approvalMediaUrl(
   now: Date,
 ): string {
   return sign({ k: 'm', l: linkUlid, a: assetUlid, v: variant === 'preview' ? 'p' : 't' }, now);
+}
+
+/** URL do vídeo (variante `v`, o arquivo original, só vídeo) de uma mídia, para a tela do link. */
+export function approvalVideoUrl(linkUlid: string, assetUlid: string, now: Date): string {
+  return sign({ k: 'm', l: linkUlid, a: assetUlid, v: 'v' }, now);
 }
 
 /** URL do logo do cliente do link. */
@@ -147,6 +158,18 @@ export async function resolveApprovalMedia(
       if (post === undefined || post.deletedAt !== null || post.version !== link.boundVersion) {
         return { ok: false, status: 410 };
       }
+      if (payload.v === 'v') {
+        // O vídeo só sai se for do post do link (a versão já foi conferida acima).
+        const [inPost] = await db
+          .select({ id: postMedia.id })
+          .from(postMedia)
+          .innerJoin(mediaAssets, eq(mediaAssets.id, postMedia.mediaAssetId))
+          .where(and(eq(postMedia.postId, link.postId), eq(mediaAssets.ulid, payload.a)))
+          .limit(1);
+        if (inPost === undefined) {
+          return { ok: false, status: 410 };
+        }
+      }
     }
   }
 
@@ -176,7 +199,14 @@ export async function resolveApprovalMedia(
       return { ok: false, status: 404 };
     }
     const derived = payload.v === 't' ? asset.localThumbPath : asset.localPreviewPath;
-    if (derived !== null) {
+    if (payload.v === 'v') {
+      // Vídeo: o original (o export leve que a equipe sobe), nunca de foto.
+      if (!isVideoMime(asset.mimeType)) {
+        return { ok: false, status: 404 };
+      }
+      relativePath = asset.localPath;
+      contentType = asset.mimeType ?? 'application/octet-stream';
+    } else if (derived !== null) {
       relativePath = derived;
       contentType = 'image/webp';
     } else {
