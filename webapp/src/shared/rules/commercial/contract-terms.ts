@@ -15,7 +15,8 @@ import { defaultLicenseTerms, type LicenseTerms } from './license';
  * - **Cessão** só com o item "Licença de uso" precificado e prazo escrito (Lei 9.610, arts. 49 e
  *   50); o padrão é licença não exclusiva durante a vigência.
  * - **Portfólio com imagem de paciente** é bloqueado (LGPD, art. 11, §4º; C-D15).
- * - **Prazo** é obrigatório (CDC, art. 39, XII); pacote mensal exige as rodadas por peça.
+ * - **Prazo** é obrigatório (para PF, CDC, art. 39, XII; a mensagem da PJ não cita o CDC,
+ *   ESPEC-FASE-5, D-D5); pacote mensal exige as rodadas por peça.
  * - **Sinal** é confirmatório, penitencial ou nenhum: nunca "não reembolsável" (FIN-06).
  *
  * Código puro.
@@ -125,8 +126,15 @@ export const CONTRACT_TERMS_MESSAGES = Object.freeze({
     "Uso em portfólio com imagem de paciente exige base legal própria da agência (LGPD, art. 11, §4º). Escolha 'Não usar em portfólio'.",
   monthlyRounds:
     'Falta o número de rodadas de revisão por peça do pacote mensal. Diga quantas rodadas cada peça inclui.',
+  /** Contratante pessoa física (consumidor): cita o CDC. */
   deadlineRequired:
     'Falta o prazo de entrega. Diga em quantos dias úteis as entregas saem (CDC, art. 39, XII).',
+  /**
+   * Contratante empresa (ESPEC-FASE-5, D-D5): o prazo continua obrigatório, mas o CDC não vale
+   * entre empresas, e a mensagem não o cita.
+   */
+  deadlineRequiredBusiness:
+    'Falta o prazo de entrega. Diga em quantos dias úteis as entregas saem.',
   consumerReasonRequired:
     "Para desmarcar 'consumidor' num contratante pessoa física, escreva a justificativa (até 500 caracteres).",
   fixedInterestRequired: 'Falta o percentual de juros ao mês. Escreva o valor ou use a taxa legal.',
@@ -369,7 +377,9 @@ export function validateContractTerms(
   if (terms.deadlines.deliveryBusinessDays === null) {
     blockers.push({
       field: 'deadlines.deliveryBusinessDays',
-      message: CONTRACT_TERMS_MESSAGES.deadlineRequired,
+      message: isPf
+        ? CONTRACT_TERMS_MESSAGES.deadlineRequired
+        : CONTRACT_TERMS_MESSAGES.deadlineRequiredBusiness,
     });
   }
 

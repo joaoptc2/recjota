@@ -8,6 +8,7 @@ import {
   useConnectedActionState,
   withActionConnection,
 } from '@/components/feedback/action-connection';
+import { BrDocumentInput } from '@/components/ui/br-document-input';
 import { Field, fieldA11y, Select } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
 import { CONVERT_LEAD_FIELDS } from '@/shared/rules/commercial/form-fields';
@@ -22,7 +23,7 @@ const M = COMMERCIAL_SCREEN_MESSAGES.leads;
 
 /**
  * Conversão do contato em cliente (ESPEC-FASES-2-4, G.2.3; owner e admin): **Criar cliente**
- * com os dados do aceite (ou do contato), pré-preenchidos (nome, razão social, CPF/CNPJ, fuso), ou
+ * com os dados do aceite (ou do contato), pré-preenchidos (nome, razão social, CNPJ ou CPF, fuso), ou
  * **Vincular** a um cliente que já existe (documento já cadastrado: "Já existe o cliente … com
  * este CNPJ. Vincule o orçamento a ele ou crie um cliente novo."). A caixa "Dar acesso ao cliente
  * para {responsável}" aparece quando o responsável ainda não alcança o cliente. Os orçamentos do
@@ -133,15 +134,16 @@ export const LeadConvertForm = withActionConnection(function LeadConvertForm({
               errors={errors('legalName')}
               maxLength={160}
             />
-            <TextField
-              id="converter-documento"
-              name="document"
-              label="CPF ou CNPJ"
-              defaultValue={raw('document') ?? defaults.document}
-              errors={errors('document')}
-              required
-              maxLength={18}
-            />
+            {/* CNPJ primeiro, teclado de texto e máscara ao sair do campo (ESPEC-FASE-5, D-D1 e D-D2). */}
+            <Field id="converter-documento" label="CNPJ ou CPF" errors={errors('document')}>
+              <BrDocumentInput
+                {...fieldA11y('converter-documento', errors('document'))}
+                name="document"
+                accepts="any"
+                aria-required="true"
+                defaultValue={raw('document') ?? defaults.document}
+              />
+            </Field>
           </fieldset>
           <div className={mode === 'create' ? 'min-w-0' : 'hidden'}>
             <Field

@@ -40,7 +40,8 @@ export const QUOTE_EDITOR_MESSAGES = Object.freeze({
   titleLabel: 'Título',
   subtitleLabel: 'Subtítulo (opcional)',
   partyKindLabel: 'Quem contrata',
-  partyKind: Object.freeze({ cpf: 'Pessoa física (CPF)', cnpj: 'Empresa (CNPJ)' }),
+  /** "Empresa (CNPJ)" vem primeiro: a maioria dos clientes é PJ (ESPEC-FASE-5, D-D1). */
+  partyKind: Object.freeze({ cnpj: 'Empresa (CNPJ)', cpf: 'Pessoa física (CPF)' }),
   partyNamePf: 'Nome completo',
   partyNamePj: 'Razão social',
   partyTradeName: 'Clínica ou nome profissional (opcional)',

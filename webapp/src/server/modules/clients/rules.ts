@@ -1,6 +1,14 @@
 import 'server-only';
+import { ValidationError } from '@/server/lib/errors';
+import { BrDocumentKind } from '@/shared/enums/br-document-kind';
+import {
+  normalizeBrDocument,
+  parseBrDocument,
+  parseCnpjOrCpf,
+  sameBrDocument,
+} from '@/shared/rules/br-document';
 import { APPROVAL_DEFAULTS } from '@/shared/rules/limits';
-import { LOGO_MESSAGES } from '@/shared/schemas/clients';
+import { CLIENT_DOCUMENT_TEXT, LOGO_MESSAGES } from '@/shared/schemas/clients';
 
 /**
  * Textos e regras puras do módulo de clientes. Mensagens do Laravel quando
@@ -125,4 +133,81 @@ export function clientLogoUrl(client: { ulid: string; logoPath: string | null })
   }
   const version = client.logoPath.split('/').pop() ?? '';
   return `/api/clientes/${client.ulid}/logo?v=${encodeURIComponent(version)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Documento do cliente (ESPEC-FASE-5, D-D3 e D-D12)
+
+/**
+ * O documento que o cadastro grava (`createClient`, `updateClient`; ESPEC-FASE-5, D-D3 e D.4):
+ * - vazio (ou só pontuação) → `null`;
+ * - **mesmo documento que já estava gravado** (comparado normalizado) → o valor gravado, como está:
+ *   o valor antigo fora do padrão (importado do Laravel, formatado ou que nem fecha) não trava a
+ *   edição dos outros campos;
+ * - senão, CNPJ ou CPF válido → normalizado (11 ou 14 caracteres, letras em maiúsculas);
+ * - inválido → 422 no campo `document`, com a mensagem da D.5 (que nunca repete o valor digitado).
+ * Sem CHECK no banco e sem migration de dados: a convenção é só de escrita.
+ */
+export function resolveClientDocument(before: string | null, input: string | null): string | null {
+  if (input === null || normalizeBrDocument(input) === '') {
+    return null;
+  }
+  if (before !== null && sameBrDocument(before, input)) {
+    return before;
+  }
+  const parsed = parseCnpjOrCpf(input);
+  if (!parsed.ok) {
+    throw ValidationError.field('document', parsed.message);
+  }
+  return parsed.value;
+}
+
+/** O documento como a página do cliente mostra (ESPEC-FASE-5, D-D12 e D.5; a tela é da X2). */
+export interface ClientDocumentView {
+  /** "Pessoa jurídica · CNPJ 12.345.678/0001-95"; sem documento, "—"; valor antigo que não fecha, cru. */
+  line: string;
+  missing: boolean;
+  /** O texto embaixo da linha: o que fazer sem documento ou com o antigo que não fecha (`null` se válido). */
+  warning: string | null;
+}
+
+/**
+ * Linha do documento no detalhe do cliente. `canEdit` escolhe o próximo passo: quem tem "Editar"
+ * ouve "Toque em Editar…"; quem só abre o cliente, para pedir a quem cuida do cadastro.
+ */
+export function clientDocumentView(document: string | null, canEdit: boolean): ClientDocumentView {
+  if (document === null || normalizeBrDocument(document) === '') {
+    return {
+      line: CLIENT_DOCUMENT_TEXT.none,
+      missing: true,
+      warning: canEdit ? CLIENT_DOCUMENT_TEXT.missing : CLIENT_DOCUMENT_TEXT.missingReadOnly,
+    };
+  }
+  const parsed = parseBrDocument(document);
+  if (!parsed.ok) {
+    return {
+      line: document,
+      missing: false,
+      warning: canEdit
+        ? CLIENT_DOCUMENT_TEXT.legacyInvalid
+        : CLIENT_DOCUMENT_TEXT.legacyInvalidReadOnly,
+    };
+  }
+  return {
+    line: `${BrDocumentKind.personLabel(parsed.kind)} · ${BrDocumentKind.label(parsed.kind)} ${parsed.formatted}`,
+    missing: false,
+    warning: null,
+  };
+}
+
+/**
+ * O documento no formulário de edição: válido sai formatado ("12.345.678/0001-95"); o antigo que
+ * não fecha, como está gravado (salvar sem mexer mantém o valor, `resolveClientDocument`).
+ */
+export function clientDocumentFormValue(document: string | null): string {
+  if (document === null) {
+    return '';
+  }
+  const parsed = parseBrDocument(document);
+  return parsed.ok ? parsed.formatted : document;
 }

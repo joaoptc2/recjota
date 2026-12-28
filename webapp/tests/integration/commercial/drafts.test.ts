@@ -11,8 +11,10 @@ import {
   reviseQuote,
 } from '@/server/modules/commercial/actions/quotes';
 import { openQuoteLink } from '@/server/modules/commercial/public-quote';
-import { QuoteStatus, QuoteVersionStatus } from '@/shared/enums';
+import { BrDocumentKind, QuoteStatus, QuoteVersionStatus } from '@/shared/enums';
+import { createLead } from '../../helpers/commercial';
 import { resetDb, resetRedis } from '../../helpers/db';
+import { createClient } from '../../helpers/factories';
 import { obliterateQueues } from '../../helpers/failed-jobs';
 import { useInlineMail } from '../../helpers/mail';
 import { setupTemporaryStorage } from '../../helpers/media';
@@ -94,5 +96,44 @@ describe('rascunho do orçamento', () => {
       notifyRecipients: false,
     });
     expect((await openQuoteLink(tokens[0] as string)).state).toBe('canceled');
+  });
+
+  it('contratante do rascunho: CNPJ primeiro e documento do cliente normalizado (ESPEC-FASE-5, D-D1 e D-D4)', async () => {
+    const world = await quoteWorld();
+    // Contato sem documento e sem clínica: antes caía em PF; agora começa em "Empresa (CNPJ)".
+    const lead = await createLead({ organizationName: null, document: null, documentKind: null });
+    const fromLead = await createQuote(world.ownerCtx, { leadUlid: lead.ulid, title: 'Contato' });
+    expect(fromLead.version.contratante).toMatchObject({
+      kind: BrDocumentKind.Cnpj,
+      name: lead.contactName,
+      document: null,
+      representativeName: lead.contactName,
+    });
+    // Contato com CPF continua PF.
+    const pfLead = await createLead({ document: '12345678909', documentKind: BrDocumentKind.Cpf });
+    const fromPfLead = await createQuote(world.ownerCtx, { leadUlid: pfLead.ulid, title: 'PF' });
+    expect(fromPfLead.version.contratante).toMatchObject({
+      kind: BrDocumentKind.Cpf,
+      document: '12345678909',
+      representativeName: null,
+    });
+
+    // Cliente com CPF gravado formatado (cadastro antigo): o retrato leva o normalizado e o tipo.
+    const pf = await createClient({ name: 'Dra. Ana', document: '123.456.789-09' });
+    const fromPf = await createQuote(world.ownerCtx, { clientUlid: pf.ulid, title: 'Ensaio' });
+    expect(fromPf.version.contratante).toMatchObject({
+      kind: BrDocumentKind.Cpf,
+      document: '12345678909',
+    });
+    // Valor antigo que não fecha como CNPJ nem CPF não vai para o orçamento (fica para preencher).
+    const legacy = await createClient({ name: 'Antigo', document: 'abc-123' });
+    const fromLegacy = await createQuote(world.ownerCtx, {
+      clientUlid: legacy.ulid,
+      title: 'Velho',
+    });
+    expect(fromLegacy.version.contratante).toMatchObject({
+      kind: BrDocumentKind.Cnpj,
+      document: null,
+    });
   });
 });

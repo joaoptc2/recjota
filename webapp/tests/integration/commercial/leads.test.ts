@@ -258,13 +258,14 @@ describe('contato vira cliente', () => {
       mode: 'create',
       name: 'Clínica Sol',
       legalName: 'Clínica Sol Ltda',
-      document: TEST_CNPJ,
+      document: '11.222.333/0001-81',
       timezone: 'America/Recife',
       grantAccessToOwner: 'on',
       lockVersion: lead.lockVersion,
     });
     expect(message).toBe(COMMERCIAL_MESSAGES.leads.converted('Clínica Sol', '2026/113'));
-    expect(client.document).toBe('11.222.333/0001-81');
+    // Normalizado, como no "Cadastrar cliente" (ESPEC-FASE-5, D-D3): a tela formata ao mostrar.
+    expect(client.document).toBe(TEST_CNPJ);
     expect(client.createdBy).toBe(owner.id);
     const [moved] = await getDb().select().from(quotes).where(eq(quotes.id, quote.id));
     expect(moved?.clientId).toBe(client.id);
@@ -308,6 +309,31 @@ describe('contato vira cliente', () => {
     expect(afterDetail.convertedClient?.ulid).toBe(client.ulid);
     expect(afterDetail.can.convert).toBe(false);
     expect(afterDetail.can.erase).toBe(false);
+  });
+
+  it('documento de cliente cadastrado já normalizado → 409 mesmo digitado com pontuação (ESPEC-FASE-5, D-D3)', async () => {
+    const owner = await createUser({ role: RoleName.Owner });
+    const ctx = await contextFor(owner);
+    await createClientAction(ctx, {
+      name: 'Clínica Mar',
+      timezone: 'America/Recife',
+      status: 'active',
+      document: '11.222.333/0001-81',
+    });
+    const lead = await createLeadRow();
+    const conflict = await expectRejects(
+      convertLeadToClient(ctx, {
+        leadUlid: lead.ulid,
+        mode: 'create',
+        name: 'Outro nome',
+        document: ' 11.222.333/0001-81 ',
+        timezone: 'America/Recife',
+        lockVersion: 0,
+      }),
+      ConflictError,
+    );
+    expect(conflict.message).toBe(COMMERCIAL_MESSAGES.leads.documentInOtherClient('Clínica Mar'));
+    expect(await getDb().select().from(clients)).toHaveLength(1);
   });
 
   it('documento que já é de outro cliente → 409; vincular ao existente leva os orçamentos', async () => {

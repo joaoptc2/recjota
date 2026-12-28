@@ -18,6 +18,8 @@ import {
   approvalSettingsFormDefaults,
   approvalSettingsView,
   CLIENT_MESSAGES,
+  clientDocumentFormValue,
+  clientDocumentView,
   clientLogoUrl,
   storedPrimaryColor,
 } from './rules';
@@ -160,7 +162,19 @@ export interface ClientDetail {
   ulid: string;
   name: string;
   legalName: string | null;
+  /**
+   * Para mostrar: formatado quando válido ("12.345.678/0001-95"; gravado normalizado desde a
+   * ESPEC-FASE-5, D-D3); o valor antigo que não fecha, como está gravado.
+   */
   document: string | null;
+  /**
+   * ESPEC-FASE-5, D-D12 (a linha na página é da X2): "Pessoa jurídica · CNPJ 12.345.678/0001-95";
+   * sem documento, "—"; valor antigo que não fecha, cru.
+   */
+  documentLine: string;
+  documentMissing: boolean;
+  /** O que fazer sem documento ou com o antigo que não fecha; `null` com documento válido. */
+  documentWarning: string | null;
   status: ClientStatus;
   timezone: string;
   contractStart: string | null;
@@ -191,11 +205,16 @@ export async function getClientDetail(ctx: RequestContext, ulid: string): Promis
     .from(clientSettings)
     .where(eq(clientSettings.clientId, client.id))
     .limit(1);
+  const canUpdate = can(ctx, clientPolicy, 'update', client);
+  const documentView = clientDocumentView(client.document, canUpdate);
   return {
     ulid: client.ulid,
     name: client.name,
     legalName: client.legalName,
-    document: client.document,
+    document: client.document === null ? null : clientDocumentFormValue(client.document),
+    documentLine: documentView.line,
+    documentMissing: documentView.missing,
+    documentWarning: documentView.warning,
     status: client.status,
     timezone: displayTimezone(client.timezone),
     contractStart: client.contractStart,
@@ -204,7 +223,7 @@ export async function getClientDetail(ctx: RequestContext, ulid: string): Promis
     logoUrl: clientLogoUrl(client),
     approval: approvalSettingsView(settingsRow ?? null),
     permissions: {
-      update: can(ctx, clientPolicy, 'update', client),
+      update: canUpdate,
       delete: can(ctx, clientPolicy, 'delete', client),
       editSettings: canEditSettings(ctx, client.id, settingsRow !== undefined),
       manageTeam: can(ctx, clientPolicy, 'manageTeam', client),
@@ -258,7 +277,8 @@ export async function getClientForEdit(ctx: RequestContext, ulid: string): Promi
     form: {
       name: client.name,
       legalName: client.legalName ?? '',
-      document: client.document ?? '',
+      // Válido sai formatado; o antigo que não fecha, como está (ESPEC-FASE-5, D-D3).
+      document: clientDocumentFormValue(client.document),
       timezone: displayTimezone(client.timezone),
       contractStart: client.contractStart ?? '',
       status: client.status,

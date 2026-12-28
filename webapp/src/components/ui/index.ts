@@ -1,3 +1,8 @@
+export {
+  BR_DOCUMENT_INPUT_MAX,
+  BrDocumentInput,
+  type BrDocumentInputProps,
+} from './br-document-input';
 export { Button, type ButtonProps, type ButtonVariant, buttonClasses, LinkButton } from './button';
 export { cn } from './cn';
 export { ConfirmButton, type ConfirmButtonProps } from './confirm-button';

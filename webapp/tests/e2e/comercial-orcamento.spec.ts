@@ -71,7 +71,7 @@ test('catálogo sugerido → orçamento para contato novo → plano 50/50 → bl
   );
   await expect(page.getByTestId('hub-catalog')).toContainText('Diária de foto');
 
-  // 2) Contato novo, sem clínica (pessoa física), com WhatsApp.
+  // 2) Contato novo, sem clínica e sem documento, com WhatsApp.
   await page.goto('/painel/comercial/contatos/novo');
   const leadForm = page.getByTestId('lead-form');
   await waitForHydration(leadForm);
@@ -93,10 +93,18 @@ test('catálogo sugerido → orçamento para contato novo → plano 50/50 → bl
   await newForm.getByRole('button', { name: 'Criar orçamento' }).click();
   await expect(page).toHaveURL(/\/painel\/comercial\/orcamentos\/[0-9A-HJKMNP-TV-Z]{26}\/editar/);
 
-  // 4) Editor: o contratante veio do contato; dois itens do catálogo com preço.
+  // 4) Editor: o contratante veio do contato; dois itens do catálogo com preço. Sem documento,
+  // o contratante começa como empresa: "Empresa (CNPJ)" vem primeiro e marcado (ESPEC-FASE-5, D-D1).
   const editor = page.getByTestId('quote-editor');
   await waitForHydration(editor.getByTestId('quote-add-catalog'));
-  await expect(editor.getByLabel('Nome completo')).toHaveValue(person);
+  const partyKinds = editor.getByRole('radio');
+  await expect(partyKinds.first()).toHaveAccessibleName('Empresa (CNPJ)');
+  await expect(editor.getByRole('radio', { name: 'Empresa (CNPJ)' })).toBeChecked();
+  await expect(editor.getByLabel('Razão social')).toHaveValue(person);
+  await expect(editor.getByLabel('CNPJ (opcional no rascunho)')).toHaveAttribute(
+    'inputmode',
+    'text',
+  );
   await addFromCatalog(page, editor, 'Diária de foto');
   await addFromCatalog(page, editor, 'Meia-diária');
   // Acordeão do catálogo: com ele aberto, o Tab segue adiante e o Shift+Tab volta sem armadilha.

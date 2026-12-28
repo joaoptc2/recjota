@@ -251,3 +251,31 @@ describe('validateContractTerms', () => {
     expect(result.blockers).toEqual([]);
   });
 });
+
+describe('mensagem do prazo por tipo de contratante (ESPEC-FASE-5, D-D5)', () => {
+  function withoutDeadline(kind: 'cpf' | 'cnpj') {
+    const input = defaultContractTerms({
+      contratanteKind: kind,
+      items: [item()],
+      installmentKinds: [],
+      settings,
+    });
+    input.deadlines.deliveryBusinessDays = null;
+    return validateContractTerms(input, kind, { items: [item()] }).blockers.find(
+      (blocker) => blocker.field === 'deadlines.deliveryBusinessDays',
+    );
+  }
+
+  it('pessoa física: o prazo é obrigatório e a mensagem cita o CDC', () => {
+    expect(withoutDeadline('cpf')?.message).toBe(CONTRACT_TERMS_MESSAGES.deadlineRequired);
+    expect(CONTRACT_TERMS_MESSAGES.deadlineRequired).toContain('CDC, art. 39, XII');
+  });
+
+  it('empresa: o prazo continua obrigatório, mas a mensagem não cita o CDC', () => {
+    expect(withoutDeadline('cnpj')?.message).toBe(CONTRACT_TERMS_MESSAGES.deadlineRequiredBusiness);
+    expect(CONTRACT_TERMS_MESSAGES.deadlineRequiredBusiness).not.toContain('CDC');
+    expect(CONTRACT_TERMS_MESSAGES.deadlineRequiredBusiness).toContain(
+      'Diga em quantos dias úteis as entregas saem',
+    );
+  });
+});

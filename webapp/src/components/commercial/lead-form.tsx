@@ -8,6 +8,7 @@ import {
   useConnectedActionState,
   withActionConnection,
 } from '@/components/feedback/action-connection';
+import { BrDocumentInput } from '@/components/ui/br-document-input';
 import { LinkButton } from '@/components/ui/button';
 import { Field, fieldA11y, Select } from '@/components/ui/form';
 import { SubmitButton } from '@/components/ui/submit-button';
@@ -21,7 +22,8 @@ export type LeadFormInitial = Record<LeadField, string>;
 
 /**
  * "Novo contato" e a edição do contato (ESPEC-FASES-2-4, G.2.2, item 1): Nome, Clínica ou nome
- * profissional, CPF/CNPJ (opcional), E-mail, WhatsApp, Cidade, Origem, Observações e o
+ * profissional, CNPJ ou CPF (opcional; CNPJ primeiro e máscara ao sair do campo, ESPEC-FASE-5,
+ * D-D1 e D-D2), E-mail, WhatsApp, Cidade, Origem, Observações e o
  * responsável (quem faz orçamentos). E-mail repetido volta embaixo do campo com o contato que já
  * existe. Funciona sem JavaScript; no erro, os campos voltam com o que foi digitado.
  */
@@ -98,7 +100,18 @@ export const LeadForm = withActionConnection(function LeadForm({
                 autoComplete: 'tel',
                 placeholder: '(81) 99999-0000',
               })}
-              {field('document', 'CPF ou CNPJ (opcional)', { maxLength: 18 })}
+              <Field
+                id="contato-document"
+                label="CNPJ ou CPF (opcional)"
+                errors={errors('document')}
+              >
+                <BrDocumentInput
+                  {...fieldA11y('contato-document', errors('document'))}
+                  name="document"
+                  accepts="any"
+                  defaultValue={text('document')}
+                />
+              </Field>
               {field('city', 'Cidade (opcional)', { maxLength: 80 })}
               {field('source', 'Origem (opcional)', {
                 maxLength: 80,

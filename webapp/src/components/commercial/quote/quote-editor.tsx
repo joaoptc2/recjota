@@ -4,10 +4,11 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { callActionSafely } from '@/components/feedback/action-connection';
 import { focusFirstInvalidField } from '@/components/feedback/field-error-focus';
+import { BrDocumentInput } from '@/components/ui/br-document-input';
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Alert } from '@/components/ui/display';
-import { Checkbox, Field, Input, Select } from '@/components/ui/form';
+import { Checkbox, Field, fieldA11y, Input, Select } from '@/components/ui/form';
 import { WhatsAppButton } from '@/components/ui/whatsapp-button';
 import type { ActionResult } from '@/server/lib/action-result';
 import type {
@@ -662,8 +663,9 @@ export function QuoteEditor(props: QuoteEditorProps) {
           <legend className="text-sm font-medium text-slate-700 dark:text-slate-200">
             {M.partyKindLabel}
           </legend>
+          {/* "Empresa (CNPJ)" primeiro: a maioria dos clientes é PJ (ESPEC-FASE-5, D-D1). */}
           <div className="flex flex-col gap-2 sm:flex-row sm:gap-6">
-            {(['cpf', 'cnpj'] as const).map((kind) => (
+            {(['cnpj', 'cpf'] as const).map((kind) => (
               <label key={kind} className="flex min-h-11 items-center gap-2 text-sm">
                 <input
                   type="radio"
@@ -695,15 +697,20 @@ export function QuoteEditor(props: QuoteEditorProps) {
             errors={errors}
             maxLength={160}
           />
-          <TextField
+          {/* CNPJ com teclado de texto (letras do CNPJ novo); CPF com teclado numérico; a
+              pontuação entra ao sair do campo (ESPEC-FASE-5, D-D2). */}
+          <Field
             id={fid('contratante.document')}
             label={pj ? M.partyDocumentPj : M.partyDocumentPf}
-            value={state.contratante.document}
-            onChange={(document) => updateParty({ document })}
-            errors={errors}
-            inputMode="numeric"
-            maxLength={20}
-          />
+            errors={errors[fid('contratante.document')]}
+          >
+            <BrDocumentInput
+              {...fieldA11y(fid('contratante.document'), errors[fid('contratante.document')])}
+              accepts={pj ? 'cnpj' : 'cpf'}
+              value={state.contratante.document}
+              onValueChange={(document) => updateParty({ document })}
+            />
+          </Field>
           <TextField
             id={fid('contratante.cityUf')}
             label={M.partyCity}
