@@ -3,12 +3,13 @@
     $nav = [
         ['label' => 'Painel', 'route' => 'painel.dashboard', 'icon' => $icons['dashboard'], 'soon' => false],
         ['label' => 'Clientes', 'route' => 'painel.clients.index', 'icon' => $icons['clients'], 'soon' => false],
-        ['label' => 'Calendário', 'route' => null, 'icon' => $icons['calendar'], 'soon' => true],
-        ['label' => 'Aprovações', 'route' => null, 'icon' => $icons['approvals'], 'soon' => true],
-        ['label' => 'Biblioteca', 'route' => null, 'icon' => $icons['media'], 'soon' => true],
-        ['label' => 'Tarefas', 'route' => null, 'icon' => $icons['tasks'], 'soon' => true],
-        ['label' => 'Relatórios', 'route' => null, 'icon' => $icons['reports'], 'soon' => true],
-        ['label' => 'Configurações', 'route' => null, 'icon' => $icons['settings'], 'soon' => true],
+        ['label' => 'Calendário', 'route' => 'painel.calendar', 'icon' => $icons['calendar'], 'soon' => false],
+        ['label' => 'Aprovações', 'route' => 'painel.approvals', 'icon' => $icons['approvals'], 'soon' => false],
+        ['label' => 'Biblioteca', 'route' => 'painel.media', 'icon' => $icons['media'], 'soon' => false],
+        ['label' => 'Tarefas', 'route' => 'painel.tasks', 'icon' => $icons['tasks'], 'soon' => false],
+        ['label' => 'Relatórios', 'route' => 'painel.reports', 'icon' => $icons['reports'], 'soon' => false],
+        ['label' => 'Integrações', 'route' => 'painel.integrations', 'icon' => $icons['integrations'], 'soon' => false],
+        ['label' => 'Configurações', 'route' => 'painel.settings', 'icon' => $icons['settings'], 'soon' => false],
     ];
 @endphp
 <!DOCTYPE html>
@@ -91,6 +92,10 @@
                     <x-alert type="success" class="mt-4">{{ session('status') }}</x-alert>
                 @endif
 
+                @if ($errors->any())
+                    <x-alert type="error" class="mt-4">{{ $errors->first() }}</x-alert>
+                @endif
+
                 <div class="mt-4 lg:mt-6">
                     @yield('content')
                 </div>
@@ -100,7 +105,7 @@
 
     {{-- Navegação inferior abaixo de 640px: 4 ícones, nada mais (Seção 9.2) --}}
     <nav class="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200 bg-white lg:hidden dark:border-slate-800 dark:bg-slate-900" aria-label="Navegação inferior">
-        @foreach (array_slice($nav, 0, 4) as $item)
+        @foreach (collect($nav)->reject(fn ($i) => $i['soon'])->take(4) as $item)
             @php $isActive = $item['route'] && request()->routeIs($item['route'].'*'); @endphp
             <a href="{{ $item['route'] ? route($item['route']) : '#' }}"
                @if ($item['soon']) aria-disabled="true" @endif

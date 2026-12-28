@@ -1,0 +1,85 @@
+{
+    "gerado_por": "scripts/parity/laravel-fixtures.sh",
+    "app_key": "base64:bGFyYXZlbC1maXh0dXJlLWtleS1vbmx5LXRlc3RzISE=",
+    "previous_key": "base64:bGFyYXZlbC1maXh0dXJlLU9MRC1rZXktdGVzdHMhISE=",
+    "mysql_time_zone": "+00:00",
+    "passwords": {
+        "ana@agencia.test": "senha-antiga-do-laravel",
+        "bruno@agencia.test": "outra-senha-antiga-123"
+    },
+    "approval_link_token": "LinkFixtureToken0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJK",
+    "invitation_token": "ConviteFixtureToken0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH",
+    "tokens": {
+        "social_a": "IGAA-fixture-token-cliente-a-xxxxxxxxxxxxxxxxxxxxxxxx",
+        "social_c": "IGAA-fixture-token-cliente-c-yyyyyyyyyyyyyyyyyyyyyyyy",
+        "cloud_access": "ya29.fixture-google-access-gggggggggggggggggggg",
+        "cloud_refresh": "1//fixture-google-refresh-rrrrrrrrrrrrrrrrrrrr",
+        "onedrive_access": "EwB-fixture-onedrive-oooooooooooooooooooo"
+    },
+    "files": {
+        "foto": {
+            "original": "clients/1/midia/01K000000000000000000UP001-pao-de-queijo.jpg",
+            "thumb": "clients/1/derivados/01K000000000000000000MA001-thumb.webp",
+            "preview": "clients/1/derivados/01K000000000000000000MA001-preview.webp"
+        },
+        "video": {
+            "original": "clients/1/midia/01K000000000000000000UP002-bastidores.mp4"
+        },
+        "sem_arquivo": {
+            "original": "clients/1/midia/01K000000000000000000UP003-sumiu.png"
+        },
+        "lixeira": {
+            "original": "clients/1/midia/01K000000000000000000UP004-antiga.jpg"
+        },
+        "relatorio": {
+            "pdf": "clients/1/relatorios/2026-10-abcdefghijkl.pdf"
+        },
+        "relatorio_sumido": {
+            "pdf": "clients/1/relatorios/2026-09-mnopqrstuvwx.pdf"
+        },
+        "logo": {
+            "logo": "clients/1/logo.webp"
+        }
+    },
+    "ids": {
+        "owner": 1,
+        "admin": 2,
+        "gestor": 3,
+        "criador": 4,
+        "aprovadora": 5,
+        "visualizador": 6,
+        "apagada": 7,
+        "ex_agencia": 8,
+        "sem_papel": 9,
+        "cliente_a": 1,
+        "cliente_b": 2,
+        "cliente_c": 3,
+        "conta_a": 1,
+        "conta_c": 2,
+        "nuvem_a": 1,
+        "nuvem_agencia": 2,
+        "foto": 1,
+        "video": 2,
+        "sem_arquivo": 3,
+        "lixeira": 4,
+        "da_nuvem": 5,
+        "pasta_filha": 1,
+        "pasta_raiz": 2,
+        "posts": {
+            "rascunho": 1,
+            "publicado": 2,
+            "falha_rede": 3,
+            "falha_recusa": 4,
+            "falha_sem_log": 5,
+            "publicando_pronto": 6,
+            "publicando_processando": 7,
+            "falha_codigo2": 8,
+            "aguardando": 9,
+            "irmao_a": 10,
+            "irmao_b": 11,
+            "lixeira": 12
+        },
+        "relatorio": 1,
+        "relatorio_sumido": 2
+    }
+}

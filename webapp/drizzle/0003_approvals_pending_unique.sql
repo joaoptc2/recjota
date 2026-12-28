@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "approvals_pending_post_version_unique" ON "approvals" USING btree ("post_id","post_version") WHERE status = 'pending';

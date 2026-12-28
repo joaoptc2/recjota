@@ -5,17 +5,33 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Models\Client;
+use App\Models\CloudConnection;
+use App\Models\MediaAsset;
 use App\Models\Post;
+use App\Models\Report;
 use App\Models\Scopes\ClientScope;
+use App\Services\Integrations\Instagram\InstagramInsights;
+use App\Services\Integrations\Instagram\InstagramPublisher;
+use App\Services\Integrations\SocialInsightsInterface;
+use App\Services\Integrations\SocialPublisherInterface;
+use App\Services\Media\CloudSourceReader;
+use App\Services\Media\CompositeSourceReader;
+use App\Services\Media\Contracts\MediaSourceReader;
+use App\Services\Media\MediaProcessor;
+use App\Services\Media\UploadSourceReader;
 use App\Support\Icons;
 use App\Support\Installation;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\LazyLoadingViolationException;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
+use Intervention\Image\Drivers\Gd\Driver;
+use Intervention\Image\ImageManager;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -25,6 +41,22 @@ class AppServiceProvider extends ServiceProvider
         $this->app->scoped(TenantContext::class, fn () => new TenantContext);
 
         $this->useFileDriversBeforeInstall();
+
+        // GD e não Imagick: é a extensão garantida no plano (R6).
+        $this->app->singleton(ImageManager::class, fn () => new ImageManager(new Driver));
+        $this->app->singleton(MediaProcessor::class);
+
+        // Ponte de mídia pública (Seção 7.4): o leitor composto escolhe entre
+        // upload local e nuvem (Drive/OneDrive) pela origem do asset.
+        $this->app->bind(MediaSourceReader::class, fn ($app) => new CompositeSourceReader(
+            $app->make(UploadSourceReader::class),
+            $app->make(CloudSourceReader::class),
+        ));
+
+        // O motor de publicação (Seção 8) só conhece a interface; hoje a única
+        // plataforma é o Instagram.
+        $this->app->bind(SocialPublisherInterface::class, InstagramPublisher::class);
+        $this->app->bind(SocialInsightsInterface::class, InstagramInsights::class);
     }
 
     /**
@@ -57,10 +89,21 @@ class AppServiceProvider extends ServiceProvider
         // Atribuir coluna inexistente falha alto fora de produção.
         Model::preventSilentlyDiscardingAttributes(! app()->isProduction());
 
-        // preventLazyLoading fica para a Fase 7 (caça a N+1), junto com o
-        // eager loading explícito das telas. Ligar agora quebraria Policies que
-        // resolvem o registro pai sob demanda.
-        Model::preventLazyLoading(false);
+        // Fora de produção, qualquer relação carregada preguiçosamente numa
+        // coleção estoura: é assim que os N+1 aparecem nos testes antes de
+        // chegarem à hospedagem. Em produção só registra no log.
+        Model::preventLazyLoading(! app()->isProduction());
+        Model::handleLazyLoadingViolationUsing(function (Model $model, string $relation): void {
+            $mensagem = sprintf('Lazy loading de [%s] em [%s]', $relation, $model::class);
+
+            if (app()->isProduction()) {
+                Log::warning($mensagem);
+
+                return;
+            }
+
+            throw new LazyLoadingViolationException($model, $relation);
+        });
 
         Password::defaults(fn () => app()->isProduction()
             ? Password::min(10)->letters()->numbers()->uncompromised()
@@ -96,5 +139,8 @@ class AppServiceProvider extends ServiceProvider
 
         Route::bind('client', $unscoped(Client::class));
         Route::bind('post', $unscoped(Post::class));
+        Route::bind('asset', $unscoped(MediaAsset::class));
+        Route::bind('connection', $unscoped(CloudConnection::class));
+        Route::bind('report', $unscoped(Report::class));
     }
 }

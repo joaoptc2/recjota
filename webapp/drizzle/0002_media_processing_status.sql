@@ -1,0 +1,3 @@
+ALTER TABLE "media_assets" ADD COLUMN "processing_status" text DEFAULT 'ready' NOT NULL;--> statement-breakpoint
+CREATE INDEX "media_assets_processing_status_idx" ON "media_assets" USING btree ("processing_status","created_at");--> statement-breakpoint
+ALTER TABLE "media_assets" ADD CONSTRAINT "media_assets_processing_status_check" CHECK ("media_assets"."processing_status" in ('pending', 'ready', 'failed'));

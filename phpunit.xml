@@ -19,6 +19,8 @@
     </source>
     <php>
         <env name="APP_ENV" value="testing"/>
+        <env name="APP_URL" value="http://localhost"/>
+        <env name="LOG_LEVEL" value="debug"/>
         <env name="APP_TIMEZONE" value="UTC"/>
         <env name="APP_LOCALE" value="pt_BR"/>
         <env name="APP_FAKER_LOCALE" value="pt_BR"/>
