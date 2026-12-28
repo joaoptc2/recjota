@@ -1468,7 +1468,10 @@ título"); "Cancelar título" e "Reabrir título" pedem o motivo. Em "Arquivos",
 escolha o "Tipo" e o "Arquivo" e clique em "Enviar arquivo"; cada arquivo diz
 "O cliente vê" ou "Só a agência vê", com "Mostrar ao cliente" e "Esconder do
 cliente". O boleto e o PDF da nota já entram visíveis; o comprovante e o XML,
-não. Os arquivos do a pagar nunca ficam visíveis ao cliente.
+não. Os arquivos do a pagar nunca ficam visíveis ao cliente. O título das fotos
+extras de uma galeria diz de que galeria e de que rodada veio, com "Abrir
+galeria" para quem pode ver a galeria; registrar o recebimento dele é o que dá
+as extras como pagas na galeria.
 
 **Cobrar.** O botão "Cobrar" abre a folha com:
 
